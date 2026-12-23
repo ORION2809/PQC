@@ -36,6 +36,7 @@ and not an emulator. The Android emulator and iPhone simulator runs are listed a
 | C10 | A draft survives a reload | Interface test | passed |
 | V1 | Ring, answer, decline, caller gives up | Interface test | passed |
 | V2 | Three people, grid and speaker view | Interface test | passed |
+| V2 | Eight people in one video call: everyone sees and hears everyone, also after someone leaves | `tests/ui/bigcall.mjs`, [picture](evidence/big-call.webp) | passed |
 | V3 | Mute, camera, another microphone, screen sharing | Interface test | passed |
 | V4 | The media server freezes and comes back | Interface test | passed |
 | U1 | Pictures in both sizes, light and dark | Interface test | passed |
