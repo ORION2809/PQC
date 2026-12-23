@@ -39,8 +39,8 @@ use ruma::events::{
     room::topic::{OriginalRoomTopicEvent, RoomTopicEventContent},
 };
 use ruma::{
-    DeviceId, DeviceKeyAlgorithm, DeviceKeyId, MilliSecondsSinceUnixEpoch, OneTimeKeyAlgorithm,
-    RoomId, TransactionId, UserId,
+    DeviceId, DeviceKeyAlgorithm, DeviceKeyId, MilliSecondsSinceUnixEpoch, RoomId, TransactionId,
+    UserId,
     api::client::{
         keys::{get_keys, get_keys::v3::Response as KeysQueryResponse, upload_keys},
         sync::sync_events::DeviceLists,
@@ -66,6 +66,7 @@ use vodozemac::{
 };
 
 use super::CrossSigningBootstrapRequests;
+use crate::types::one_time_key_algorithm;
 use crate::{
     Account, DecryptionSettings, Device, DeviceData, EncryptionSettings, LocalTrust, MegolmError,
     OlmError, OlmMachineBuilder, RoomEventDecryptionResult, TrustRequirement,
@@ -201,7 +202,7 @@ async fn test_generate_one_time_keys() {
         .await
         .unwrap();
 
-    response.one_time_key_counts.insert(OneTimeKeyAlgorithm::SignedCurve25519, uint!(50));
+    response.one_time_key_counts.insert(one_time_key_algorithm(), uint!(50));
 
     machine.receive_keys_upload_response(&response).await.unwrap();
 
@@ -307,7 +308,7 @@ async fn test_keys_for_upload() {
     let decryption_settings =
         DecryptionSettings { sender_device_trust_requirement: TrustRequirement::Untrusted };
 
-    let key_counts = BTreeMap::from([(OneTimeKeyAlgorithm::SignedCurve25519, 49u8.into())]);
+    let key_counts = BTreeMap::from([(one_time_key_algorithm(), 49u8.into())]);
 
     machine
         .receive_sync_changes(
@@ -362,10 +363,9 @@ async fn test_keys_for_upload() {
         let account = cache.account().await.unwrap();
 
         let mut response = keys_upload_response();
-        response.one_time_key_counts.insert(
-            OneTimeKeyAlgorithm::SignedCurve25519,
-            account.max_one_time_keys().try_into().unwrap(),
-        );
+        response
+            .one_time_key_counts
+            .insert(one_time_key_algorithm(), account.max_one_time_keys().try_into().unwrap());
 
         response
     };
@@ -550,8 +550,15 @@ async fn test_missing_sessions_calculation() {
     let alice = alice_id();
     let alice_device = alice_device_id();
 
-    let (_, missing_sessions) =
-        machine.get_missing_sessions(iter::once(alice)).await.unwrap().unwrap();
+    let missing_sessions = machine.get_missing_sessions(iter::once(alice)).await.unwrap();
+
+    // Alice's device is a classical one, so we don't even ask for its keys.
+    if cfg!(feature = "post-quantum") {
+        assert!(missing_sessions.is_none());
+        return;
+    }
+
+    let (_, missing_sessions) = missing_sessions.unwrap();
 
     assert!(missing_sessions.one_time_keys.contains_key(alice));
     let user_sessions = missing_sessions.one_time_keys.get(alice).unwrap();

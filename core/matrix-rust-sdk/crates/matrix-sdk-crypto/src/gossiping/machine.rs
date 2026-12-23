@@ -33,8 +33,7 @@ use std::{
 
 use matrix_sdk_common::locks::RwLock as StdRwLock;
 use ruma::{
-    DeviceId, OneTimeKeyAlgorithm, OwnedDeviceId, OwnedTransactionId, OwnedUserId, RoomId,
-    TransactionId, UserId,
+    DeviceId, OwnedDeviceId, OwnedTransactionId, OwnedUserId, RoomId, TransactionId, UserId,
     api::client::keys::claim_keys::v3::Request as KeysClaimRequest,
     events::secret::request::{
         RequestAction, SecretName, ToDeviceSecretRequestEvent as SecretRequestEvent,
@@ -60,6 +59,7 @@ use crate::{
             room_key_request::RoomKeyRequestEvent,
             secret_send::SecretSendContent,
         },
+        one_time_key_algorithm,
         requests::{OutgoingRequest, ToDeviceRequest},
     },
 };
@@ -185,10 +185,8 @@ impl GossipMachine {
             .read()
             .iter()
             .map(|(key, value)| {
-                let device_map = value
-                    .iter()
-                    .map(|d| (d.to_owned(), OneTimeKeyAlgorithm::SignedCurve25519))
-                    .collect();
+                let device_map =
+                    value.iter().map(|d| (d.to_owned(), one_time_key_algorithm())).collect();
 
                 (key.to_owned(), device_map)
             })

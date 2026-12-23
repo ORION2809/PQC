@@ -97,6 +97,10 @@ pub enum ToDeviceEncryptedEventContent {
     /// algorithm.
     #[cfg(feature = "experimental-algorithms")]
     OlmV2Curve25519AesSha2(Box<OlmV2Curve25519AesSha2Content>),
+    /// The event content for events encrypted with the hybrid post-quantum
+    /// version 3 of Olm.
+    #[cfg(feature = "post-quantum")]
+    OlmV3Curve25519MlKemAesSha2(Box<OlmV3Curve25519MlKemAesSha2Content>),
     /// An event content that was encrypted with an unknown encryption
     /// algorithm.
     Unknown(UnknownEncryptedContent),
@@ -118,6 +122,10 @@ impl ToDeviceEncryptedEventContent {
             #[cfg(feature = "experimental-algorithms")]
             ToDeviceEncryptedEventContent::OlmV2Curve25519AesSha2(_) => {
                 EventEncryptionAlgorithm::OlmV2Curve25519AesSha2
+            }
+            #[cfg(feature = "post-quantum")]
+            ToDeviceEncryptedEventContent::OlmV3Curve25519MlKemAesSha2(_) => {
+                EventEncryptionAlgorithm::OlmV3Curve25519MlKemAesSha2
             }
             ToDeviceEncryptedEventContent::Unknown(c) => c.algorithm.to_owned(),
         }
@@ -147,6 +155,23 @@ pub struct OlmV1Curve25519AesSha2Content {
 #[cfg(feature = "experimental-algorithms")]
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct OlmV2Curve25519AesSha2Content {
+    /// The encrypted content of the event.
+    pub ciphertext: OlmMessage,
+
+    /// The Curve25519 key of the sender.
+    #[serde(deserialize_with = "deserialize_curve_key", serialize_with = "serialize_curve_key")]
+    pub sender_key: Curve25519PublicKey,
+
+    /// The unique ID of this content.
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "org.matrix.msgid")]
+    pub message_id: Option<String>,
+}
+
+/// The event content for events encrypted with Olm version 3, which uses
+/// Curve25519 and ML-KEM together.
+#[cfg(feature = "post-quantum")]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct OlmV3Curve25519MlKemAesSha2Content {
     /// The encrypted content of the event.
     pub ciphertext: OlmMessage,
 
@@ -424,14 +449,29 @@ scheme_serialization!(
     MegolmV1AesSha2 => MegolmV1AesSha2Content,
 );
 
-#[cfg(feature = "experimental-algorithms")]
+#[cfg(all(feature = "experimental-algorithms", feature = "post-quantum"))]
+scheme_serialization!(
+    ToDeviceEncryptedEventContent,
+    OlmV1Curve25519AesSha2 => OlmV1Curve25519AesSha2Content,
+    OlmV2Curve25519AesSha2 => OlmV2Curve25519AesSha2Content,
+    OlmV3Curve25519MlKemAesSha2 => OlmV3Curve25519MlKemAesSha2Content,
+);
+
+#[cfg(all(feature = "experimental-algorithms", not(feature = "post-quantum")))]
 scheme_serialization!(
     ToDeviceEncryptedEventContent,
     OlmV1Curve25519AesSha2 => OlmV1Curve25519AesSha2Content,
     OlmV2Curve25519AesSha2 => OlmV2Curve25519AesSha2Content,
 );
 
-#[cfg(not(feature = "experimental-algorithms"))]
+#[cfg(all(not(feature = "experimental-algorithms"), feature = "post-quantum"))]
+scheme_serialization!(
+    ToDeviceEncryptedEventContent,
+    OlmV1Curve25519AesSha2 => OlmV1Curve25519AesSha2Content,
+    OlmV3Curve25519MlKemAesSha2 => OlmV3Curve25519MlKemAesSha2Content,
+);
+
+#[cfg(all(not(feature = "experimental-algorithms"), not(feature = "post-quantum")))]
 scheme_serialization!(
     ToDeviceEncryptedEventContent,
     OlmV1Curve25519AesSha2 => OlmV1Curve25519AesSha2Content,

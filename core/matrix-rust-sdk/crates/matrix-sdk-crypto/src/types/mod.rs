@@ -256,6 +256,11 @@ pub enum EventEncryptionAlgorithm {
     #[ruma_enum(rename = "m.olm.v2.curve25519-aes-sha2")]
     OlmV2Curve25519AesSha2,
 
+    /// Olm version 3 using Curve25519 and ML-KEM together, AES-256, and SHA-256.
+    #[cfg(feature = "post-quantum")]
+    #[ruma_enum(rename = "io.github.orion2809.olm.v3.curve25519-mlkem-aes-sha2")]
+    OlmV3Curve25519MlKemAesSha2,
+
     /// Megolm version 1 using AES-256 and SHA-256.
     #[ruma_enum(rename = "m.megolm.v1.aes-sha2")]
     MegolmV1AesSha2,

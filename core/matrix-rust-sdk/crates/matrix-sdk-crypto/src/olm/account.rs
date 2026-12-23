@@ -61,8 +61,11 @@ use super::{
 };
 #[cfg(feature = "unstable-msc3814")]
 use crate::dehydrated_devices::DehydrationError;
+#[cfg(not(feature = "post-quantum"))]
+use crate::types::events::room::encrypted::OlmV1Curve25519AesSha2Content;
 #[cfg(feature = "experimental-algorithms")]
 use crate::types::events::room::encrypted::OlmV2Curve25519AesSha2Content;
+use crate::types::one_time_key_algorithm;
 #[cfg(feature = "experimental-x509-identity-verification")]
 use crate::x509::{RawX509Signer, X509Signer};
 use crate::{
@@ -78,10 +81,7 @@ use crate::{
         CrossSigningKey, DeviceKeys, EventEncryptionAlgorithm, OneTimeKey, SignedKey,
         events::{
             olm_v1::AnyDecryptedOlmEvent,
-            room::encrypted::{
-                EncryptedToDeviceEvent, OlmV1Curve25519AesSha2Content,
-                ToDeviceEncryptedEventContent,
-            },
+            room::encrypted::{EncryptedToDeviceEvent, ToDeviceEncryptedEventContent},
         },
         requests::UploadSigningKeysRequest,
     },
@@ -181,10 +181,20 @@ pub struct StaticAccountData {
     creation_local_time: MilliSecondsSinceUnixEpoch,
 }
 
+/// What we publish as a one-time or fallback key.
+#[cfg(feature = "post-quantum")]
+type PublishedKey = vodozemac::olm::HybridPreKey;
+#[cfg(not(feature = "post-quantum"))]
+type PublishedKey = Curve25519PublicKey;
+
 impl StaticAccountData {
     const ALGORITHMS: &'static [&'static EventEncryptionAlgorithm] = &[
+        // A post-quantum device doesn't take part in classical Olm at all.
+        #[cfg(feature = "post-quantum")]
+        &EventEncryptionAlgorithm::OlmV3Curve25519MlKemAesSha2,
+        #[cfg(not(feature = "post-quantum"))]
         &EventEncryptionAlgorithm::OlmV1Curve25519AesSha2,
-        #[cfg(feature = "experimental-algorithms")]
+        #[cfg(all(feature = "experimental-algorithms", not(feature = "post-quantum")))]
         &EventEncryptionAlgorithm::OlmV2Curve25519AesSha2,
         &EventEncryptionAlgorithm::MegolmV1AesSha2,
         #[cfg(feature = "experimental-algorithms")]
@@ -524,6 +534,14 @@ impl Account {
         self.inner.one_time_keys()
     }
 
+    /// Get the one-time keys of the account with their ML-KEM parts.
+    ///
+    /// This can be empty, keys need to be generated first.
+    #[cfg(feature = "post-quantum")]
+    pub fn hybrid_one_time_keys(&self) -> HashMap<KeyId, vodozemac::olm::HybridPreKey> {
+        self.inner.hybrid_one_time_keys()
+    }
+
     /// Generate count number of one-time keys.
     pub fn generate_one_time_keys(&mut self, count: usize) -> OneTimeKeyGenerationResult {
         self.inner.generate_one_time_keys(count)
@@ -557,14 +575,9 @@ impl Account {
         is_missing_count_zero: bool,
     ) {
         let count = if is_missing_count_zero {
-            Some(
-                one_time_key_counts
-                    .get(&OneTimeKeyAlgorithm::SignedCurve25519)
-                    .copied()
-                    .unwrap_or(uint!(0)),
-            )
+            Some(one_time_key_counts.get(&one_time_key_algorithm()).copied().unwrap_or(uint!(0)))
         } else {
-            one_time_key_counts.get(&OneTimeKeyAlgorithm::SignedCurve25519).copied()
+            one_time_key_counts.get(&one_time_key_algorithm()).copied()
         };
 
         if let Some(count) = count.map(Into::into) {
@@ -688,6 +701,7 @@ impl Account {
         }
     }
 
+    #[cfg(not(feature = "post-quantum"))]
     fn fallback_key(&self) -> HashMap<KeyId, Curve25519PublicKey> {
         self.inner.fallback_key()
     }
@@ -913,6 +927,9 @@ impl Account {
     ///
     /// If no one-time keys need to be uploaded, returns an empty `BTreeMap`.
     pub fn signed_one_time_keys(&self) -> OneTimeKeys {
+        #[cfg(feature = "post-quantum")]
+        let one_time_keys = self.inner.hybrid_one_time_keys();
+        #[cfg(not(feature = "post-quantum"))]
         let one_time_keys = self.one_time_keys();
 
         if one_time_keys.is_empty() {
@@ -926,16 +943,15 @@ impl Account {
     ///
     /// If no fallback keys need to be uploaded returns an empty BTreeMap.
     pub fn signed_fallback_keys(&self) -> FallbackKeys {
+        #[cfg(feature = "post-quantum")]
+        let fallback_key = self.inner.hybrid_fallback_key();
+        #[cfg(not(feature = "post-quantum"))]
         let fallback_key = self.fallback_key();
 
         if fallback_key.is_empty() { BTreeMap::new() } else { self.signed_keys(fallback_key, true) }
     }
 
-    fn signed_keys(
-        &self,
-        keys: HashMap<KeyId, Curve25519PublicKey>,
-        fallback: bool,
-    ) -> OneTimeKeys {
+    fn signed_keys(&self, keys: HashMap<KeyId, PublishedKey>, fallback: bool) -> OneTimeKeys {
         let mut keys_map = BTreeMap::new();
 
         for (key_id, key) in keys {
@@ -943,7 +959,7 @@ impl Account {
 
             keys_map.insert(
                 OneTimeKeyId::from_parts(
-                    OneTimeKeyAlgorithm::SignedCurve25519,
+                    one_time_key_algorithm(),
                     key_id.to_base64().as_str().into(),
                 ),
                 signed_key.into_raw(),
@@ -953,7 +969,10 @@ impl Account {
         keys_map
     }
 
-    fn sign_key(&self, key: Curve25519PublicKey, fallback: bool) -> SignedKey {
+    fn sign_key(&self, key: PublishedKey, fallback: bool) -> SignedKey {
+        #[cfg(feature = "post-quantum")]
+        let mut key = SignedKey::new_hybrid(key, fallback);
+        #[cfg(not(feature = "post-quantum"))]
         let mut key = if fallback {
             SignedKey::new_fallback(key.to_owned())
         } else {
@@ -1000,10 +1019,37 @@ impl Account {
     ) -> Result<Session, vodozemac::olm::SessionCreationError> {
         let session = self.inner.create_outbound_session(config, identity_key, one_time_key)?;
 
+        Ok(Self::wrap_outbound_session(session, identity_key, fallback_used, our_device_keys))
+    }
+
+    /// Create a new Olm version 3 session with another account.
+    ///
+    /// The arguments are those of
+    /// [`Account::create_outbound_session_helper`], but the one-time key has a
+    /// Curve25519 and an ML-KEM part.
+    #[cfg(feature = "post-quantum")]
+    pub fn create_outbound_hybrid_session_helper(
+        &self,
+        identity_key: Curve25519PublicKey,
+        one_time_key: &vodozemac::olm::HybridPreKey,
+        fallback_used: bool,
+        our_device_keys: DeviceKeys,
+    ) -> Result<Session, vodozemac::olm::SessionCreationError> {
+        let session = self.inner.create_outbound_hybrid_session(identity_key, one_time_key)?;
+
+        Ok(Self::wrap_outbound_session(session, identity_key, fallback_used, our_device_keys))
+    }
+
+    fn wrap_outbound_session(
+        session: vodozemac::olm::Session,
+        identity_key: Curve25519PublicKey,
+        fallback_used: bool,
+        our_device_keys: DeviceKeys,
+    ) -> Session {
         let now = SecondsSinceUnixEpoch::now();
         let session_id = session.session_id();
 
-        Ok(Session {
+        Session {
             inner: Arc::new(Mutex::new(session)),
             session_id: session_id.into(),
             sender_key: identity_key,
@@ -1011,7 +1057,7 @@ impl Account {
             created_using_fallback_key: fallback_used,
             creation_time: now,
             last_use_time: now,
-        })
+        }
     }
 
     #[instrument(
@@ -1088,9 +1134,21 @@ impl Account {
                 })?;
 
                 let is_fallback = key.fallback();
+
+                #[cfg(feature = "post-quantum")]
+                return Ok(self.create_outbound_hybrid_session_helper(
+                    identity_key,
+                    &key.hybrid_key().ok_or(vodozemac::olm::SessionCreationError::MissingKemKey)?,
+                    is_fallback,
+                    our_device_keys,
+                )?);
+
+                #[cfg(not(feature = "post-quantum"))]
                 let one_time_key = key.key();
+                #[cfg(not(feature = "post-quantum"))]
                 let config = device.olm_session_config();
 
+                #[cfg(not(feature = "post-quantum"))]
                 Ok(self.create_outbound_session_helper(
                     config,
                     identity_key,
@@ -1124,10 +1182,15 @@ impl Account {
         Span::current().record("session_id", debug(message.session_id()));
         trace!("Creating a new Olm session from a pre-key message");
 
-        #[cfg(not(feature = "experimental-algorithms"))]
+        // This is what makes us refuse sessions of any other version, whoever
+        // asks for them.
+        #[cfg(feature = "post-quantum")]
+        let config = SessionConfig::version_3();
+
+        #[cfg(not(any(feature = "experimental-algorithms", feature = "post-quantum")))]
         let config = SessionConfig::version_1();
 
-        #[cfg(feature = "experimental-algorithms")]
+        #[cfg(all(feature = "experimental-algorithms", not(feature = "post-quantum")))]
         let config = SessionConfig::version_2();
 
         let result = self.inner.create_inbound_session(config, their_identity_key, message)?;
@@ -1176,14 +1239,19 @@ impl Account {
             .deserialize()
             .unwrap();
 
-        #[cfg(feature = "experimental-algorithms")]
+        #[cfg(feature = "post-quantum")]
+        let ToDeviceEncryptedEventContent::OlmV3Curve25519MlKemAesSha2(content) = message else {
+            panic!("Invalid encrypted event algorithm {}", message.algorithm());
+        };
+
+        #[cfg(all(feature = "experimental-algorithms", not(feature = "post-quantum")))]
         let content = if let ToDeviceEncryptedEventContent::OlmV2Curve25519AesSha2(c) = message {
             c
         } else {
             panic!("Invalid encrypted event algorithm {}", message.algorithm());
         };
 
-        #[cfg(not(feature = "experimental-algorithms"))]
+        #[cfg(not(any(feature = "experimental-algorithms", feature = "post-quantum")))]
         let ToDeviceEncryptedEventContent::OlmV1Curve25519AesSha2(content) = message else {
             panic!("Invalid encrypted event algorithm {}", message.algorithm());
         };
@@ -1239,7 +1307,7 @@ impl Account {
         }
     }
 
-    #[cfg(feature = "experimental-algorithms")]
+    #[cfg(all(feature = "experimental-algorithms", not(feature = "post-quantum")))]
     async fn decrypt_olm_v2(
         &mut self,
         store: &Store,
@@ -1257,6 +1325,7 @@ impl Account {
         .await
     }
 
+    #[cfg(not(feature = "post-quantum"))]
     #[instrument(skip_all, fields(sender, sender_key = ?content.sender_key))]
     async fn decrypt_olm_v1(
         &mut self,
@@ -1291,13 +1360,33 @@ impl Account {
         trace!("Decrypting a to-device event");
 
         match &event.content {
+            #[cfg(feature = "post-quantum")]
+            ToDeviceEncryptedEventContent::OlmV3Curve25519MlKemAesSha2(c) => {
+                self.decrypt_olm_helper(
+                    store,
+                    &event.sender,
+                    c.sender_key,
+                    &c.ciphertext,
+                    decryption_settings,
+                )
+                .await
+            }
+            // Other versions of Olm aren't ours to decrypt, whatever they say.
+            #[cfg(feature = "post-quantum")]
+            _ => {
+                warn!("Refusing an Olm message that isn't post-quantum encrypted");
+
+                Err(EventError::UnsupportedAlgorithm.into())
+            }
+            #[cfg(not(feature = "post-quantum"))]
             ToDeviceEncryptedEventContent::OlmV1Curve25519AesSha2(c) => {
                 self.decrypt_olm_v1(store, &event.sender, c, decryption_settings).await
             }
-            #[cfg(feature = "experimental-algorithms")]
+            #[cfg(all(feature = "experimental-algorithms", not(feature = "post-quantum")))]
             ToDeviceEncryptedEventContent::OlmV2Curve25519AesSha2(c) => {
                 self.decrypt_olm_v2(store, &event.sender, c, decryption_settings).await
             }
+            #[cfg(not(feature = "post-quantum"))]
             ToDeviceEncryptedEventContent::Unknown(_) => {
                 warn!(
                     "Error decrypting an to-device event, unsupported \
@@ -1962,6 +2051,8 @@ fn satisfies_sender_trust_requirement(
 }
 
 #[cfg(test)]
+// Some tests are only for builds with classical sessions.
+#[cfg_attr(feature = "post-quantum", allow(unused_imports))]
 mod tests {
     use std::{
         collections::{BTreeMap, BTreeSet},
@@ -1981,7 +2072,7 @@ mod tests {
     use crate::{
         DeviceData, EncryptionSettings,
         olm::{SignedJsonObject, account::shared_history_from_history_visibility},
-        types::{DeviceKeys, SignedKey},
+        types::{DeviceKeys, SignedKey, one_time_key_algorithm},
     };
 
     fn user_id() -> &'static UserId {
@@ -2043,7 +2134,7 @@ mod tests {
             "We should not upload fallback keys until we know if the server supports them."
         );
 
-        let one_time_keys = BTreeMap::from([(OneTimeKeyAlgorithm::SignedCurve25519, 50u8.into())]);
+        let one_time_keys = BTreeMap::from([(one_time_key_algorithm(), 50u8.into())]);
 
         // A `None` here means that the server doesn't support fallback keys, no
         // fallback key gets uploaded.
@@ -2095,6 +2186,48 @@ mod tests {
         Ok(())
     }
 
+    /// One signature covers the Curve25519 key and the ML-KEM key, so a server
+    /// can't swap either.
+    #[cfg(feature = "post-quantum")]
+    #[test]
+    fn test_hybrid_key_signing() {
+        use crate::types::{HYBRID_ONE_TIME_KEY_ALGORITHM, OneTimeKey};
+
+        let mut account = Account::with_device_id(user_id(), device_id());
+        account.generate_fallback_key_if_needed();
+        let device = DeviceData::from_account(&account);
+
+        let (_, one_time_keys, fallback_keys) = account.keys_for_upload();
+        assert_eq!(one_time_keys.len(), account.max_one_time_keys());
+        assert_eq!(fallback_keys.len(), 1);
+
+        let mut decoded = Vec::new();
+        for (key_id, key) in one_time_keys.iter().take(2).chain(&fallback_keys) {
+            assert_eq!(key_id.algorithm().as_str(), HYBRID_ONE_TIME_KEY_ALGORITHM);
+            let OneTimeKey::SignedKey(signed) =
+                OneTimeKey::deserialize(key_id.algorithm(), key).unwrap();
+            device.verify_one_time_key(&signed).unwrap();
+            decoded.push((key_id, key.deserialize_as_unchecked::<serde_json::Value>().unwrap()));
+        }
+
+        // Swap the ML-KEM half for that of another genuine key.
+        let (key_id, mut json) = decoded[0].clone();
+        json["kem_key"] = decoded[1].1["kem_key"].clone();
+        let raw = ruma::serde::Raw::new(&json).unwrap().cast_unchecked();
+        let OneTimeKey::SignedKey(signed) =
+            OneTimeKey::deserialize(key_id.algorithm(), &raw).unwrap();
+        device.verify_one_time_key(&signed).unwrap_err();
+
+        // Leave it out.
+        json.as_object_mut().unwrap().remove("kem_key");
+        let raw = ruma::serde::Raw::new(&json).unwrap().cast_unchecked();
+        OneTimeKey::deserialize(key_id.algorithm(), &raw).unwrap_err();
+
+        // And a classical key isn't accepted under its own name either.
+        OneTimeKey::deserialize(OneTimeKeyAlgorithm::SignedCurve25519, &raw).unwrap_err();
+    }
+
+    #[cfg(not(feature = "post-quantum"))]
     #[test]
     fn test_fallback_key_signing() -> Result<()> {
         let key = vodozemac::Curve25519PublicKey::from_base64(

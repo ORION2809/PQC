@@ -1079,6 +1079,8 @@ fn recipient_list_to_users_and_devices(
 }
 
 #[cfg(test)]
+// Some tests are only for builds with classical sessions.
+#[cfg_attr(feature = "post-quantum", allow(unused_imports, dead_code))]
 mod tests {
     use std::{
         collections::{BTreeMap, BTreeSet},
@@ -1258,6 +1260,44 @@ mod tests {
         machine
     }
 
+    /// The devices in our fixtures are real ones that only know classical Olm.
+    /// They get no key and no key request, just a note that there is none.
+    ///
+    /// The tests below need sessions with those devices, so they're only for
+    /// builds that allow such sessions.
+    #[cfg(feature = "post-quantum")]
+    #[async_test]
+    async fn test_classical_devices_get_no_room_key() {
+        let machine = OlmMachine::new(alice_id(), alice_device_id()).await;
+        let txn_id = TransactionId::new();
+        machine.mark_request_as_sent(&txn_id, &keys_query_response()).await.unwrap();
+
+        let keys_claim = keys_claim_response();
+        let users: Vec<_> = keys_claim.one_time_keys.keys().map(Deref::deref).collect();
+        assert!(machine.get_missing_sessions(users.iter().copied()).await.unwrap().is_none());
+
+        // A server that sends classical keys nobody asked for changes nothing.
+        machine.mark_request_as_sent(&txn_id, &keys_claim).await.unwrap();
+
+        let requests = machine
+            .share_room_key(
+                room_id!("!test:localhost"),
+                users.into_iter(),
+                EncryptionSettings::default(),
+            )
+            .await
+            .unwrap();
+
+        assert!(!requests.iter().any(|r| r.event_type == ToDeviceEventType::RoomEncrypted));
+        let withheld: usize = requests
+            .iter()
+            .filter(|r| r.event_type == ToDeviceEventType::RoomKeyWithheld)
+            .map(|r| r.message_count())
+            .sum();
+        assert_eq!(withheld, 150);
+    }
+
+    #[cfg(not(feature = "post-quantum"))]
     #[async_test]
     async fn test_sharing() {
         let machine = machine().await;
@@ -1312,6 +1352,7 @@ mod tests {
             .sum()
     }
 
+    #[cfg(not(feature = "post-quantum"))]
     #[async_test]
     async fn test_no_olm_sent_once() {
         let machine = machine().await;
@@ -1361,6 +1402,7 @@ mod tests {
         // with no session now?
     }
 
+    #[cfg(not(feature = "post-quantum"))]
     #[async_test]
     async fn test_ratcheted_sharing() {
         let machine = machine_with_shared_room_key_test_helper().await;
@@ -1389,6 +1431,7 @@ mod tests {
         assert!(!outbound.pending_requests().is_empty());
     }
 
+    #[cfg(not(feature = "post-quantum"))]
     #[async_test]
     async fn test_changing_encryption_settings() {
         let machine = machine_with_shared_room_key_test_helper().await;
@@ -1437,6 +1480,7 @@ mod tests {
         assert!(should_rotate);
     }
 
+    #[cfg(not(feature = "post-quantum"))]
     #[async_test]
     async fn test_key_recipient_collecting() {
         // The user id comes from the fact that the keys_query.json file uses
@@ -1533,6 +1577,7 @@ mod tests {
         assert_eq!(149, withheld.len());
     }
 
+    #[cfg(not(feature = "post-quantum"))]
     #[async_test]
     async fn test_sharing_withheld_only_trusted() {
         let machine = machine().await;

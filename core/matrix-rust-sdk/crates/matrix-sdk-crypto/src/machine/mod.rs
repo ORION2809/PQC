@@ -1275,6 +1275,12 @@ impl OlmMachine {
                 )]),
                 session_id: Some(session_id),
             },
+            #[cfg(feature = "post-quantum")]
+            EventEncryptionAlgorithm::OlmV3Curve25519MlKemAesSha2 => {
+                AlgorithmInfo::OlmV1Curve25519AesSha2 {
+                    curve25519_public_key_base64: identity_keys.curve25519.to_base64(),
+                }
+            }
             EventEncryptionAlgorithm::OlmV1Curve25519AesSha2 => {
                 AlgorithmInfo::OlmV1Curve25519AesSha2 {
                     curve25519_public_key_base64: identity_keys.curve25519.to_base64(),

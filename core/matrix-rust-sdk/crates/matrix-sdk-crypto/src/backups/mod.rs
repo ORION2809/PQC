@@ -381,7 +381,16 @@ impl BackupMachine {
     ///
     /// [`m.megolm_backup.v1.curve25519-aes-sha2`]:
     /// https://spec.matrix.org/unstable/client-server-api/#backup-algorithm-mmegolm_backupv1curve25519-aes-sha2
+    ///
+    /// With the `post-quantum` feature this does nothing. The algorithm wraps
+    /// every room key to a Curve25519 key and leaves the result on the server,
+    /// so whoever breaks that one key later could read everything.
     pub async fn enable_backup_v1(&self, key: MegolmV1BackupKey) -> Result<(), CryptoStoreError> {
+        if cfg!(feature = "post-quantum") {
+            warn!("Not activating a backup, as its algorithm isn't post-quantum secure");
+            return Ok(());
+        }
+
         if key.backup_version().is_some() {
             *self.backup_key.write().await = Some(key.clone());
             info!(backup_key = ?key, "Activated a backup");
@@ -632,6 +641,7 @@ impl BackupMachine {
 }
 
 #[cfg(test)]
+#[cfg_attr(feature = "post-quantum", allow(unused_imports, dead_code))]
 mod tests {
     use std::collections::BTreeMap;
 
@@ -734,6 +744,29 @@ mod tests {
         backup_machine.backup_key.read().await.as_ref().and_then(|k| k.backup_version())
     }
 
+    /// No room key may leave the device wrapped to a Curve25519 key.
+    #[cfg(feature = "post-quantum")]
+    #[async_test]
+    async fn test_classical_backups_stay_off() {
+        let machine =
+            OlmMachine::new(ruma::user_id!("@alice:localhost"), ruma::device_id!("ALICE")).await;
+        machine
+            .create_outbound_group_session_with_defaults_test_helper(ruma::room_id!(
+                "!test:localhost"
+            ))
+            .await
+            .unwrap();
+
+        let backup_key = BackupDecryptionKey::new().megolm_v1_public_key();
+        backup_key.set_version("1".to_owned());
+        let backup_machine = machine.backup_machine();
+        backup_machine.enable_backup_v1(backup_key).await.unwrap();
+
+        assert!(!backup_machine.enabled().await);
+        assert!(backup_machine.backup().await.unwrap().is_none());
+    }
+
+    #[cfg(not(feature = "post-quantum"))]
     #[async_test]
     async fn test_memory_store_backups() -> Result<(), OlmError> {
         let machine = OlmMachine::new(User::Alice.into(), TestDevice::Default.into()).await;
@@ -820,6 +853,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(not(feature = "post-quantum"))]
     #[async_test]
     async fn test_import_backed_up_room_keys() {
         let machine = OlmMachine::new(User::Alice.into(), TestDevice::Default.into()).await;

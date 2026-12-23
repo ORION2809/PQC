@@ -20,8 +20,8 @@ use std::{
 
 use matrix_sdk_common::{failures_cache::FailuresCache, locks::RwLock as StdRwLock};
 use ruma::{
-    DeviceId, OneTimeKeyAlgorithm, OwnedDeviceId, OwnedOneTimeKeyId, OwnedServerName,
-    OwnedTransactionId, OwnedUserId, SecondsSinceUnixEpoch, ServerName, TransactionId, UserId,
+    DeviceId, OwnedDeviceId, OwnedOneTimeKeyId, OwnedServerName, OwnedTransactionId, OwnedUserId,
+    SecondsSinceUnixEpoch, ServerName, TransactionId, UserId,
     api::client::keys::claim_keys::v3::{
         Request as KeysClaimRequest, Response as KeysClaimResponse,
     },
@@ -39,6 +39,7 @@ use crate::{
     types::{
         EventEncryptionAlgorithm,
         events::EventType,
+        one_time_key_algorithm,
         requests::{OutgoingRequest, ToDeviceRequest},
     },
 };
@@ -254,7 +255,7 @@ impl SessionManager {
                         missing_session_devices_by_user
                             .entry(user_id.to_owned())
                             .or_default()
-                            .insert(device_id, OneTimeKeyAlgorithm::SignedCurve25519);
+                            .insert(device_id, one_time_key_algorithm());
                     }
                 } else {
                     failed_devices_by_user
@@ -270,9 +271,7 @@ impl SessionManager {
         // create an Olm session.
         for (user, device_ids) in self.users_for_key_claim.read().iter() {
             missing_session_devices_by_user.entry(user.to_owned()).or_default().extend(
-                device_ids
-                    .iter()
-                    .map(|device_id| (device_id.clone(), OneTimeKeyAlgorithm::SignedCurve25519)),
+                device_ids.iter().map(|device_id| (device_id.clone(), one_time_key_algorithm())),
             );
         }
 

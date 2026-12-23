@@ -26,6 +26,8 @@ use vodozemac::{
 
 #[cfg(feature = "experimental-algorithms")]
 use crate::types::events::room::encrypted::OlmV2Curve25519AesSha2Content;
+#[cfg(feature = "post-quantum")]
+use crate::types::events::room::encrypted::OlmV3Curve25519MlKemAesSha2Content;
 use crate::{
     DeviceData,
     error::{EventError, OlmResult, SessionUnpickleError},
@@ -105,6 +107,11 @@ impl Session {
     /// Get the [`EventEncryptionAlgorithm`] of this [`Session`].
     #[allow(clippy::unused_async)] // The experimental-algorithms feature uses async code.
     pub async fn algorithm(&self) -> EventEncryptionAlgorithm {
+        #[cfg(feature = "post-quantum")]
+        if self.session_config().await.version() == 3 {
+            return EventEncryptionAlgorithm::OlmV3Curve25519MlKemAesSha2;
+        }
+
         #[cfg(feature = "experimental-algorithms")]
         if self.session_config().await.version() == 2 {
             EventEncryptionAlgorithm::OlmV2Curve25519AesSha2
@@ -247,6 +254,18 @@ impl Session {
                 message_id,
             }
             .into(),
+            #[cfg(feature = "post-quantum")]
+            EventEncryptionAlgorithm::OlmV3Curve25519MlKemAesSha2 => {
+                OlmV3Curve25519MlKemAesSha2Content {
+                    ciphertext,
+                    sender_key: self
+                        .our_device_keys
+                        .curve25519_key()
+                        .expect("Device doesn't have curve25519 key"),
+                    message_id,
+                }
+                .into()
+            }
             _ => unreachable!(),
         };
 
@@ -338,6 +357,8 @@ pub struct PickledSession {
 }
 
 #[cfg(test)]
+// Some tests are only for builds with classical sessions.
+#[cfg_attr(feature = "post-quantum", allow(unused_imports))]
 mod tests {
     use matrix_sdk_test::async_test;
     use ruma::{device_id, user_id};
@@ -363,16 +384,29 @@ mod tests {
             Account::with_device_id(user_id!("@alice:localhost"), device_id!("ALICEDEVICE"));
         let mut bob = Account::with_device_id(user_id!("@bob:localhost"), device_id!("BOBDEVICE"));
 
-        #[cfg(not(feature = "experimental-algorithms"))]
+        #[cfg(not(any(feature = "experimental-algorithms", feature = "post-quantum")))]
         let config = SessionConfig::version_1();
 
-        #[cfg(feature = "experimental-algorithms")]
+        #[cfg(all(feature = "experimental-algorithms", not(feature = "post-quantum")))]
         let config = SessionConfig::version_2();
 
         // When Alice creates an Olm session with Bob
         bob.generate_one_time_keys(1);
+        #[cfg(not(feature = "post-quantum"))]
         let one_time_key = *bob.one_time_keys().values().next().unwrap();
+        #[cfg(feature = "post-quantum")]
+        let one_time_key = bob.hybrid_one_time_keys().into_values().next().unwrap();
         let sender_key = bob.identity_keys().curve25519;
+        #[cfg(feature = "post-quantum")]
+        let mut alice_session = alice
+            .create_outbound_hybrid_session_helper(
+                sender_key,
+                &one_time_key,
+                false,
+                alice.device_keys(),
+            )
+            .unwrap();
+        #[cfg(not(feature = "post-quantum"))]
         let mut alice_session = alice
             .create_outbound_session_helper(
                 config,
@@ -393,9 +427,11 @@ mod tests {
             .deserialize()
             .unwrap();
 
-        #[cfg(feature = "experimental-algorithms")]
+        #[cfg(feature = "post-quantum")]
+        assert_let!(ToDeviceEncryptedEventContent::OlmV3Curve25519MlKemAesSha2(content) = message);
+        #[cfg(all(feature = "experimental-algorithms", not(feature = "post-quantum")))]
         assert_let!(ToDeviceEncryptedEventContent::OlmV2Curve25519AesSha2(content) = message);
-        #[cfg(not(feature = "experimental-algorithms"))]
+        #[cfg(not(any(feature = "experimental-algorithms", feature = "post-quantum")))]
         assert_let!(ToDeviceEncryptedEventContent::OlmV1Curve25519AesSha2(content) = message);
 
         let OlmMessage::PreKey(prekey) = content.ciphertext else {

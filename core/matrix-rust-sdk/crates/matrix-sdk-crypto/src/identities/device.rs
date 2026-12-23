@@ -764,13 +764,16 @@ impl DeviceData {
 
     /// Does this device support any of our known Olm encryption algorithms.
     pub fn supports_olm(&self) -> bool {
-        #[cfg(feature = "experimental-algorithms")]
+        #[cfg(feature = "post-quantum")]
+        return self.algorithms().contains(&EventEncryptionAlgorithm::OlmV3Curve25519MlKemAesSha2);
+
+        #[cfg(all(feature = "experimental-algorithms", not(feature = "post-quantum")))]
         {
             self.algorithms().contains(&EventEncryptionAlgorithm::OlmV1Curve25519AesSha2)
                 || self.algorithms().contains(&EventEncryptionAlgorithm::OlmV2Curve25519AesSha2)
         }
 
-        #[cfg(not(feature = "experimental-algorithms"))]
+        #[cfg(not(any(feature = "experimental-algorithms", feature = "post-quantum")))]
         {
             self.algorithms().contains(&EventEncryptionAlgorithm::OlmV1Curve25519AesSha2)
         }
@@ -805,14 +808,17 @@ impl DeviceData {
 
     /// Get the optimal `SessionConfig` for this device.
     pub fn olm_session_config(&self) -> SessionConfig {
-        #[cfg(feature = "experimental-algorithms")]
+        #[cfg(feature = "post-quantum")]
+        return SessionConfig::version_3();
+
+        #[cfg(all(feature = "experimental-algorithms", not(feature = "post-quantum")))]
         if self.supports_olm_v2() {
             SessionConfig::version_2()
         } else {
             SessionConfig::version_1()
         }
 
-        #[cfg(not(feature = "experimental-algorithms"))]
+        #[cfg(not(any(feature = "experimental-algorithms", feature = "post-quantum")))]
         SessionConfig::version_1()
     }
 

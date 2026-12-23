@@ -138,17 +138,31 @@ pub(crate) mod tests {
         let bob = Account::with_device_id(bob_id(), bob_device_id());
         let alice_keys = alice.identity_keys();
         alice.generate_one_time_keys(1);
+        #[cfg(feature = "post-quantum")]
+        let one_time_keys = alice.hybrid_one_time_keys();
+        #[cfg(not(feature = "post-quantum"))]
         let one_time_keys = alice.one_time_keys();
         alice.mark_keys_as_published();
 
-        let one_time_key = *one_time_keys.values().next().unwrap();
+        let one_time_key = one_time_keys.values().next().unwrap().clone();
 
-        #[cfg(not(feature = "experimental-algorithms"))]
+        #[cfg(feature = "post-quantum")]
+        let mut bob_session = bob
+            .create_outbound_hybrid_session_helper(
+                alice_keys.curve25519,
+                &one_time_key,
+                false,
+                bob.device_keys(),
+            )
+            .unwrap();
+
+        #[cfg(not(any(feature = "experimental-algorithms", feature = "post-quantum")))]
         let config = SessionConfig::version_1();
 
-        #[cfg(feature = "experimental-algorithms")]
+        #[cfg(all(feature = "experimental-algorithms", not(feature = "post-quantum")))]
         let config = SessionConfig::version_2();
 
+        #[cfg(not(feature = "post-quantum"))]
         let mut bob_session = bob
             .create_outbound_session_helper(
                 config,

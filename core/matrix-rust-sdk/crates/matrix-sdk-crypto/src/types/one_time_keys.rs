@@ -24,15 +24,42 @@ use ruma::{OneTimeKeyAlgorithm, serde::Raw};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, value::to_raw_value};
 use vodozemac::Curve25519PublicKey;
+#[cfg(feature = "post-quantum")]
+use vodozemac::{MlKem1024PublicKey, olm::HybridPreKey};
 
 use super::{Signatures, deserialize_curve_key, serialize_curve_key};
 
-/// A key for the SignedCurve25519 algorithm
+/// The algorithm of the one-time and fallback keys we publish and claim.
+///
+/// With the `post-quantum` feature it's the one for keys that have an ML-KEM
+/// part, and we never ask for any other. That way a server can refuse to give
+/// us a key, but it can't talk us into a classical session.
+pub(crate) fn one_time_key_algorithm() -> OneTimeKeyAlgorithm {
+    #[cfg(feature = "post-quantum")]
+    return HYBRID_ONE_TIME_KEY_ALGORITHM.into();
+
+    #[cfg(not(feature = "post-quantum"))]
+    OneTimeKeyAlgorithm::SignedCurve25519
+}
+
+/// The algorithm name of one-time keys that have a Curve25519 and an
+/// ML-KEM-1024 part under one signature.
+#[cfg(feature = "post-quantum")]
+pub const HYBRID_ONE_TIME_KEY_ALGORITHM: &str = "io.github.orion2809.signed_curve25519_mlkem1024";
+
+/// A key for the SignedCurve25519 algorithm, or for its hybrid post-quantum
+/// counterpart.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SignedKey {
     /// The Curve25519 key that can be used to establish Olm sessions.
     #[serde(deserialize_with = "deserialize_curve_key", serialize_with = "serialize_curve_key")]
     key: Curve25519PublicKey,
+
+    /// The ML-KEM-1024 key that belongs to the Curve25519 key. The signature
+    /// covers the whole object, so also the pairing of the two.
+    #[cfg(feature = "post-quantum")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kem_key: Option<MlKem1024PublicKey>,
 
     /// Signatures for the key object.
     signatures: Signatures,
@@ -56,7 +83,30 @@ where
 impl SignedKey {
     /// Creates a new `SignedKey` with the given key and signatures.
     pub fn new(key: Curve25519PublicKey) -> Self {
-        Self { key, signatures: Signatures::new(), fallback: None, other: BTreeMap::new() }
+        Self {
+            key,
+            #[cfg(feature = "post-quantum")]
+            kem_key: None,
+            signatures: Signatures::new(),
+            fallback: None,
+            other: BTreeMap::new(),
+        }
+    }
+
+    /// Creates a new `SignedKey` from both parts of an Olm version 3 key.
+    #[cfg(feature = "post-quantum")]
+    pub fn new_hybrid(key: HybridPreKey, fallback: bool) -> Self {
+        let mut signed =
+            if fallback { Self::new_fallback(key.curve25519) } else { Self::new(key.curve25519) };
+        signed.kem_key = Some(key.ml_kem);
+
+        signed
+    }
+
+    /// Both parts of the key, or `None` if the ML-KEM part is missing.
+    #[cfg(feature = "post-quantum")]
+    pub fn hybrid_key(&self) -> Option<HybridPreKey> {
+        Some(HybridPreKey { curve25519: self.key, ml_kem: self.kem_key.clone()? })
     }
 
     /// Creates a new `SignedKey`, that represents a fallback key, with the
@@ -64,6 +114,8 @@ impl SignedKey {
     pub fn new_fallback(key: Curve25519PublicKey) -> Self {
         Self {
             key,
+            #[cfg(feature = "post-quantum")]
+            kem_key: None,
             signatures: Signatures::new(),
             fallback: Some(Some(true)),
             other: BTreeMap::new(),
@@ -112,7 +164,19 @@ impl OneTimeKey {
         algorithm: OneTimeKeyAlgorithm,
         key: &Raw<ruma::encryption::OneTimeKey>,
     ) -> Result<Self, serde_json::Error> {
+        #[cfg(feature = "post-quantum")]
+        if algorithm == one_time_key_algorithm() {
+            let key: SignedKey = key.deserialize_as_unchecked()?;
+
+            return if key.kem_key.is_some() {
+                Ok(OneTimeKey::SignedKey(key))
+            } else {
+                Err(serde::de::Error::missing_field("kem_key"))
+            };
+        }
+
         match algorithm {
+            #[cfg(not(feature = "post-quantum"))]
             OneTimeKeyAlgorithm::SignedCurve25519 => {
                 let key: SignedKey = key.deserialize_as_unchecked()?;
                 Ok(OneTimeKey::SignedKey(key))

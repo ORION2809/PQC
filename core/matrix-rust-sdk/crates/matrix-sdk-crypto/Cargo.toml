@@ -37,6 +37,12 @@ experimental-encrypted-state-events = [
 js = ["ruma/js", "vodozemac/wasm_js", "matrix-sdk-common/js"]
 qrcode = ["dep:matrix-sdk-qrcode"]
 experimental-algorithms = []
+
+# Protect every Olm session with ML-KEM next to X25519 (Olm version 3), and
+# refuse all others. There is no fallback: with this feature a device neither
+# starts nor accepts a classical session, so it can't talk to devices without
+# it.
+post-quantum = []
 uniffi = ["dep:uniffi"]
 _disable-minimum-rotation-period-ms = []
 
