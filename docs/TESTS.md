@@ -21,21 +21,21 @@ and not an emulator. The Android emulator and iPhone simulator runs are listed a
 | A2 | Key shown, checked, refused when wrong, used on a second device | Interface test | passed |
 | A3 | Rename and remove a device; the removed one clears itself | Interface test | passed |
 | A4 | Seven emoji match on both sides, then "Verified" | Interface test, `tests/live.rs` | passed |
-| A5 | A changed identity stops sending until accepted | matrix-sdk-crypto tests | in the library only; the screen still needs an end-to-end run |
+| A5 | A changed identity stops sending until accepted | Interface test, matrix-sdk-crypto tests | passed |
 | A6 | Lock hides all, wrong passcode refused, right one opens | Interface test, vault test | passed |
 | C1 | Last message, unread, pin, mute, archive, search | Interface test | passed |
-| C2 | Chat, group, accept, block, unblock | Interface test | passed; declining an invitation and leaving a group still open |
+| C2 | Chat, group, accept, decline, leave, block, unblock | Interface test | passed |
 | C3 | Delivery marks; a message written without a connection goes out later | Interface test | passed |
 | C4 | Reply, edit, delete, react, copy, mention, forward | Interface test | passed |
-| C5 | Typing, read marks | Interface test | passed; loading a long history still open |
+| C5 | Typing, read marks, 70 messages back to the first, in order | Interface test | passed |
 | C6 | Photo with caption, video, file, voice message | Interface test | passed |
-| C7 | Name, roles, invitation, removal | Interface test | passed; group photo still open |
+| C7 | Name, picture, roles, invitation, removal | Interface test | passed |
 | C8 | Search on the device, and jump to the message | Interface test | passed |
 | C9 | A message goes for everyone after its time | Interface test | passed |
 | C10 | A draft survives a reload | Interface test | passed |
 | V1 | Ring, answer, decline, caller gives up | Interface test | passed |
 | V2 | Three people, grid and speaker view | Interface test | passed |
-| V3 | Mute, camera, screen sharing | Interface test | passed; choosing another microphone still open |
+| V3 | Mute, camera, another microphone, screen sharing | Interface test | passed |
 | V4 | The media server freezes and comes back | Interface test | passed |
 | U1 | Pictures in both sizes, light and dark | Interface test | passed |
 | U2 | Keyboard only; every control has a name; reduced motion | Interface test | passed; a screen reader run by a person still open |
@@ -50,3 +50,15 @@ and not an emulator. The Android emulator and iPhone simulator runs are listed a
 |---|---|
 | Android emulator | open |
 | iPhone simulator | open |
+
+## The parts by themselves
+
+`.github/workflows/checks.yml` runs these on every push.
+
+| What | Result, 23 December 2026 |
+|---|---|
+| matrix-sdk-crypto, post-quantum mode | 475 passed, 1 left out by its authors |
+| matrix-sdk-crypto, original mode | 479 passed, 1 left out by its authors |
+| vodozemac fork, all features | 210 and 14 passed |
+| Test vectors, computed again by a second implementation in Python | all equal |
+| Random input to the v3 message decoder (AFL++) | 158.9 million inputs in 30 minutes, no crash, no hang. Short for a fuzz run: repeat for days before release |

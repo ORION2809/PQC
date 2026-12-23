@@ -1,25 +1,25 @@
 [
   {
     "kind": "audio",
-    "bytes": 30433,
+    "bytes": 51141,
     "framesDecoded": null,
     "likeThePicture": null
   },
   {
     "kind": "video",
-    "bytes": 387036,
+    "bytes": 318508,
     "framesDecoded": 0,
     "likeThePicture": 0
   },
   {
     "kind": "audio",
-    "bytes": 42828,
+    "bytes": 38239,
     "framesDecoded": null,
     "likeThePicture": null
   },
   {
     "kind": "video",
-    "bytes": 686899,
+    "bytes": 754919,
     "framesDecoded": 0,
     "likeThePicture": 0
   }
