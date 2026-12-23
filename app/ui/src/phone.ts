@@ -1,10 +1,11 @@
 /** What a phone does around the page: its bars, its keyboard and its back button. */
+import { call } from './call'
 import { openRoom } from './store'
 
 declare global {
   interface Window {
     /** Made by MainActivity.kt. */
-    NacreScreen?: { ready(): void; dark(on: boolean): void }
+    NacreScreen?: { ready(): void; dark(on: boolean): void; calling(on: boolean): void }
     nacreBars?: (top: number, bottom: number) => void
     nacreBack?: () => boolean
   }
@@ -47,6 +48,13 @@ if (window.NacreScreen) {
   const soon = () => void (planned ||= requestAnimationFrame(look))
   new MutationObserver(soon).observe(root, { attributeFilter: ['data-theme'], childList: true, subtree: true })
   soon()
+  // Android asks for each permission when it's needed, so tell it again when something new is used.
+  let using = ''
+  call.subscribe(() => {
+    const now = call.get()
+    const uses = now ? `${now.status === 'connecting'} ${now.mic} ${now.camera}` : ''
+    if (uses !== using) screen.calling(Boolean((using = uses)))
+  })
   screen.ready()
 }
 

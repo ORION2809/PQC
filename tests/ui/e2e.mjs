@@ -144,7 +144,7 @@ await step(['C4'], 'Reply, react, edit, delete, copy', async () => {
 })
 await step(['U2', 'U5'], 'The back button closes what lies on top, then the chat', async () => {
   const gone = (css) => T.locator(css).waitFor({ state: 'detached' })
-  await T.locator('.bubble').last().click({ button: 'right' })
+  await T.locator('.bubble', { hasText: 'trailer' }).first().click({ button: 'right' })
   await T.locator('.menu').waitFor()
   await tomas.back()
   await gone('.menu')
@@ -298,6 +298,25 @@ await step(['V1', 'V3', 'P5'], 'A voice call rings, is answered, becomes a video
   await microphone.selectOption(other)
   await until(async () => (await microphone.inputValue()) === other, 'the other microphone isn’t used')
   await mira.button('Done').click()
+  if (phone === 'android') {
+    // Another app comes to the front, and Android is told at once what it otherwise decides after
+    // a minute: that this one isn't in use. The microphone has to stay on.
+    const adb = (...args) => execFileSync('adb', ['shell', ...args], { maxBuffer: 1 << 26 }).toString()
+    const app = 'io.github.orion2809.nacre'
+    const recording = () => adb('dumpsys', 'audio').split('\n').filter((line) => /pack:io\.github\.orion2809\.nacre/.test(line) && /silenced/.test(line))
+    adb('input', 'keyevent', 'HOME')
+    await wait(2000)
+    adb('am', 'make-uid-idle', app)
+    await wait(5000)
+    const service = adb('dumpsys', 'activity', 'services', app)
+    check(/isForeground=true/.test(service), `nothing keeps the call in the background: ${service.slice(0, 600)}`)
+    const now = recording()
+    check(!now.some((line) => /silenced:true/.test(line)), `Android took the microphone away: ${now.join(' | ')}`)
+    check((await M.locator('[data-testid=call][data-status=on]').count()) === 1 && (await M.locator('.tile').count()) === 2, 'the call broke when the app went to the background')
+    console.log(`     in the background: ${now.at(-1)?.trim() ?? 'no line about the microphone'}`)
+    adb('am', 'start', '-n', `${app}/.MainActivity`)
+    await T.locator('[data-testid=call][data-status=on]').waitFor()
+  }
   await mira.button('Mute').click()
   await T.locator('.tile [aria-label="Muted"]').waitFor()
   await mira.button('Unmute').click()

@@ -44,6 +44,11 @@ class MainActivity : TauriActivity() {
         }
     }
 
+    override fun onDestroy() {
+        CallService.set(this, false)
+        super.onDestroy()
+    }
+
     private fun tell() {
         web?.evaluateJavascript("window.nacreBars && window.nacreBars($top, $bottom)", null)
     }
@@ -63,6 +68,10 @@ class MainActivity : TauriActivity() {
             onBackPressedDispatcher.addCallback(this@MainActivity, back)
             tell()
         }
+
+        /** A call goes on while another app is in front. Called again when the camera is turned on. */
+        @JavascriptInterface
+        fun calling(on: Boolean) = runOnUiThread { CallService.set(this@MainActivity, on) }
 
         /** The clock and the signs in the bars have to stand out from the app's own colors. */
         @JavascriptInterface

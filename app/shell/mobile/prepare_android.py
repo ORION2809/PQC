@@ -9,7 +9,8 @@ main = here.parent / "gen/android/app/src/main"
 manifest = main / "AndroidManifest.xml"
 text = manifest.read_text()
 
-wanted = ["CAMERA", "RECORD_AUDIO", "MODIFY_AUDIO_SETTINGS", "POST_NOTIFICATIONS", "VIBRATE"]
+wanted = ["CAMERA", "RECORD_AUDIO", "MODIFY_AUDIO_SETTINGS", "POST_NOTIFICATIONS", "VIBRATE",
+          "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MICROPHONE", "FOREGROUND_SERVICE_CAMERA", "FOREGROUND_SERVICE_MEDIA_PLAYBACK"]
 lines = [f'    <uses-permission android:name="android.permission.{one}" />' for one in wanted if f".{one}\"" not in text]
 # A tablet without a camera can still chat.
 lines += [f'    <uses-feature android:name="android.hardware.{one}" android:required="false" />' for one in ("camera", "microphone") if f'hardware.{one}"' not in text]
@@ -17,6 +18,9 @@ text = re.sub(r"(<manifest[^>]*>\n)", lambda match: match[1] + "\n".join(lines) 
 # The phone's backup would hold files that nothing can open.
 if "android:allowBackup" not in text:
     text = text.replace("<application", '<application\n        android:allowBackup="false"\n        android:dataExtractionRules="@xml/no_backup"', 1)
+if ".CallService" not in text:
+    service = '<service android:name=".CallService" android:exported="false" android:foregroundServiceType="microphone|camera|mediaPlayback" />'
+    text = text.replace("</application>", f"    {service}\n    </application>", 1)
 manifest.write_text(text)
 rules = main / "res/xml/no_backup.xml"
 rules.parent.mkdir(parents=True, exist_ok=True)
@@ -27,7 +31,7 @@ rules.write_text(
 )
 
 package = main / "java/io/github/orion2809/nacre"
-for one in ("DeviceSecret.kt", "MainActivity.kt"):
+for one in ("DeviceSecret.kt", "MainActivity.kt", "CallService.kt"):
     shutil.copy(here / "android" / one, package / one)
 keep = main.parents[1] / "proguard-rules.pro"
 rule = "-keep class io.github.orion2809.nacre.** { *; }\n"
