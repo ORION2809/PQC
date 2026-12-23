@@ -1,11 +1,11 @@
 /** What a phone does around the page: its bars, its keyboard and its back button. */
 import { call } from './call'
-import { openRoom } from './store'
+import { app, notify, openRoom, stayConnected } from './store'
 
 declare global {
   interface Window {
     /** Made by MainActivity.kt. */
-    NacreScreen?: { ready(): void; dark(on: boolean): void; calling(on: boolean): void }
+    NacreScreen?: { ready(): void; dark(on: boolean): void; keep(call: boolean, connected: boolean): void }
     nacreBars?: (top: number, bottom: number) => void
     nacreBack?: () => boolean
   }
@@ -48,13 +48,18 @@ if (window.NacreScreen) {
   const soon = () => void (planned ||= requestAnimationFrame(look))
   new MutationObserver(soon).observe(root, { attributeFilter: ['data-theme'], childList: true, subtree: true })
   soon()
-  // Android asks for each permission when it's needed, so tell it again when something new is used.
-  let using = ''
-  call.subscribe(() => {
+  let told = ''
+  const keep = () => {
     const now = call.get()
-    const uses = now ? `${now.status === 'connecting'} ${now.mic} ${now.camera}` : ''
-    if (uses !== using) screen.calling(Boolean((using = uses)))
-  })
+    const connected = stayConnected.get() && notify.get().on && ['ready', 'locked'].includes(app.get().phase)
+    // Android asks for each permission when it's needed, so tell it again when something new is used.
+    const news = `${connected} ${now ? `${now.status === 'connecting'} ${now.mic} ${now.camera}` : ''}`
+    if (news === told) return
+    told = news
+    screen.keep(now !== null, connected)
+  }
+  for (const store of [call, app, notify, stayConnected]) store.subscribe(keep)
+  keep()
   screen.ready()
 }
 

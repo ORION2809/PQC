@@ -1,7 +1,8 @@
 import { useEffect } from 'react'
 import { gist } from './format'
+import { inApp } from './engine'
 import { notify, openChat, openRoom, rooms } from './store'
-import { inView } from './system'
+import { inView, PHONE } from './system'
 import type { AppState, RoomSummary } from './types'
 
 export async function allowNotifications(): Promise<boolean> {
@@ -49,10 +50,32 @@ export function showCall(room: RoomSummary, body: string) {
 function post(room: RoomSummary, body: string, tag: string) {
   const { on, show_content } = notify.get()
   if (!on || !('Notification' in window) || Notification.permission !== 'granted') return
-  const note = new Notification(show_content ? room.name : 'Nacre', { body, tag, icon: './icon.svg', silent: false })
+  // A phone needs a number and a drawing of one color. It gives the chat back when someone taps.
+  const phone = { id: number(tag), icon: 'ic_stat_nacre', extra: { room: room.id } }
+  const note = new Notification(show_content ? room.name : 'Nacre', { body, tag, silent: false, ...(PHONE ? phone : { icon: './icon.svg' }) })
   note.onclick = () => {
     window.focus()
     void openChat(room.id)
     note.close()
   }
+}
+
+/** The same number for the same words, so that a newer notification takes the place of an older one. */
+const number = (text: string) => [...text].reduce((sum, letter) => (Math.imul(sum, 31) + letter.codePointAt(0)!) | 0, 7)
+
+if (inApp && PHONE) {
+  void import('@tauri-apps/api/core').then(({ addPluginListener, invoke }) => {
+    void addPluginListener('notification', 'actionPerformed', ({ notification }: { notification?: { extra?: { room?: string } } }) => {
+      if (notification?.extra?.room) void openChat(notification.extra.room)
+    })
+    // What was read needs no notification any more.
+    const seen = () => {
+      const room = openRoom.get()
+      if (!room || !inView()) return
+      const notifications = [room, `call ${room}`].map((tag) => ({ id: number(tag) }))
+      void invoke('plugin:notification|remove_active', { notifications }).catch(() => {})
+    }
+    openRoom.subscribe(seen)
+    document.addEventListener('visibilitychange', seen)
+  })
 }

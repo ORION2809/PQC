@@ -28,6 +28,6 @@ if (inApp) {
   })
 }
 
-const PHONE = /Android|iPhone|iPad/.test(navigator.userAgent)
+export const PHONE = /Android|iPhone|iPad/.test(navigator.userAgent)
 /** Whether someone looks at the app. A web view on a phone can be in front without having the focus. */
 export const inView = () => (PHONE ? document.visibilityState === 'visible' : document.hasFocus())

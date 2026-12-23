@@ -43,3 +43,4 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 37 | On Android a call runs in a foreground service with a notice that says only that there is a call | Android takes the microphone from an app in the background after a minute |
 | 38 | On an iPhone a finger from the left edge goes back, made in the page | The app is one page, so the system's own gesture would animate the wrong thing. The same rules as Android's back button decide what closes |
 | 39 | The app asks for a new person's devices as soon as it learns that they're in a chat | Upstream waits for the next sync of the encryption connection, up to 30 seconds. Until then their messages couldn't be opened |
+| 40 | On Android the app stays connected in the background, with a notice, instead of being woken by a push service | Google's service would learn when each person gets a message. It can be turned off. An iPhone has no such way: it needs Apple's push, see HOSTING.md |

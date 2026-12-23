@@ -287,6 +287,28 @@ if (phone) {
     await mira.sees('Back again')
   })
 }
+if (phone === 'android') {
+  await step(['U4', 'U5'], 'Messages and calls reach an Android phone while another app is open', async () => {
+    const adb = (...args) => execFileSync('adb', ['shell', ...args], { maxBuffer: 1 << 26 }).toString()
+    const app = 'io.github.orion2809.nacre'
+    const notices = () => adb('dumpsys', 'notification', '--noredact').split('NotificationRecord(').slice(1).filter((one) => one.includes(`pkg=${app}`)).map((one) => ['title', 'text'].map((part) => one.match(new RegExp(`android\\.${part}=\\w+ \\((.*)\\)`))?.[1]).join(': '))
+    const notice = (words) => until(async () => notices().some((one) => words.test(one)), `no notice with ${words}`, 30_000).catch((error) => { throw new Error(`${error.message}: ${notices().join(' | ')}`) })
+    await notice(/Connected/)
+    adb('input', 'keyevent', 'HOME')
+    await wait(2000)
+    adb('am', 'make-uid-idle', app)
+    await wait(20_000)
+    await mira.say('Are you still there?')
+    await notice(/New message/)
+    check(!notices().some((one) => /still there|Mira/.test(one)), `a notice says too much: ${notices().join(' | ')}`)
+    await mira.button('Voice call').click()
+    await notice(/Voice call/)
+    await mira.button('Leave the call').click()
+    adb('am', 'start', '-n', `${app}/.MainActivity`)
+    await tomas.sees('Are you still there?')
+    await until(async () => !notices().some((one) => /New message/.test(one)), 'the notice stays after the message was read')
+  })
+}
 await step(['A4'], 'Comparing emoji verifies the contact on both sides', async () => {
   await mira.chat('Tomás').click()
   await mira.button('Chat details').click()

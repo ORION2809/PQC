@@ -45,7 +45,7 @@ class MainActivity : TauriActivity() {
     }
 
     override fun onDestroy() {
-        CallService.set(this, false)
+        CallService.set(this, call = false, stay = false)
         super.onDestroy()
     }
 
@@ -69,9 +69,9 @@ class MainActivity : TauriActivity() {
             tell()
         }
 
-        /** A call goes on while another app is in front. Called again when the camera is turned on. */
+        /** What goes on while another app is in front. Called again when the camera is turned on. */
         @JavascriptInterface
-        fun calling(on: Boolean) = runOnUiThread { CallService.set(this@MainActivity, on) }
+        fun keep(call: Boolean, connected: Boolean) = runOnUiThread { CallService.set(this@MainActivity, call, connected) }
 
         /** The clock and the signs in the bars have to stand out from the app's own colors. */
         @JavascriptInterface

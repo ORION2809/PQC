@@ -6,7 +6,7 @@ import { exactly, shortName } from '../format'
 import { lockNow } from '../lock'
 import { prepare } from '../media'
 import { allowNotifications } from '../notifications'
-import { app, attempt, lockAfter, notify, readReceipts, say, textSize, theme, type Theme, useStore } from '../store'
+import { app, attempt, lockAfter, notify, readReceipts, say, stayConnected, textSize, theme, type Theme, useStore } from '../store'
 import type { Person } from '../types'
 import { PersonRow } from './NewChat'
 import { Recovery, StartOver } from './Start'
@@ -264,6 +264,7 @@ function LockPage() {
 function NotificationsPage() {
   const now = useStore(notify)
   const receipts = useStore(readReceipts)
+  const connected = useStore(stayConnected)
   return (
     <div className="stack">
       <section className="card">
@@ -272,6 +273,7 @@ function NotificationsPage() {
           notify.set({ ...now, on })
         }} />
         <Switch label="Show names and messages in them" hint="Otherwise they only say that there’s something new." on={now.show_content} disabled={!now.on} onChange={(show_content) => notify.set({ ...now, show_content })} />
+        {window.NacreScreen && <Switch label="Stay connected" hint="Messages and calls reach you while another app is open. Android shows a small notice for it." on={now.on && connected} disabled={!now.on} onChange={stayConnected.set} />}
       </section>
       <section className="card">
         <Switch label="Read receipts" hint="Others see when you’ve read their messages. An answer shows it too." on={receipts} onChange={readReceipts.set} />

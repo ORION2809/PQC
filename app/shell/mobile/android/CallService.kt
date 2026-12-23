@@ -12,63 +12,93 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 
 /**
- * Keeps a call going while another app is in front. Without it Android takes the microphone away
- * after a minute. The notice doesn't say who is in the call.
+ * Keeps the app running while another one is in front, for two reasons.
+ *
+ * A call: without this Android takes the microphone away after a minute.
+ *
+ * Messages and calls that come in: other apps are woken by Google's push service, which then knows
+ * when someone writes to whom. This app stays connected to its own server instead.
+ *
+ * The notice that Android asks for never says who is in a call or who writes.
  */
 class CallService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) startForeground(ID, notice(), kinds())
-            else startForeground(ID, notice())
-        } catch (error: Exception) {
-            // The call goes on, but only for as long as the app is in front.
-            android.util.Log.w("Nacre", "The call can't stay in the background: ${error.javaClass.simpleName}")
-            stopSelf()
-        }
+        val call = intent?.getBooleanExtra(CALL, false) ?: false
+        if (!show(call, kinds(call)) && !show(call, waiting())) stopSelf()
         return START_NOT_STICKY
     }
 
-    /** When the app is swiped away its page is gone, and with it the call. */
+    /** When the app is swiped away its page is gone, and with it the call and the connection. */
     override fun onTaskRemoved(rootIntent: Intent?) = stopSelf()
+
+    override fun onDestroy() {
+        running = false
+        super.onDestroy()
+    }
+
+    private fun show(call: Boolean, kinds: Int): Boolean = try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) startForeground(ID, notice(call), kinds)
+        else startForeground(ID, notice(call))
+        running = true
+        true
+    } catch (error: Exception) {
+        Log.w("Nacre", "Android refuses to keep the app in the background: ${error.javaClass.simpleName}")
+        false
+    }
 
     private fun allowed(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
-    private fun kinds(): Int {
+    private fun waiting() =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        else ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+
+    private fun kinds(call: Boolean): Int {
+        if (!call) return waiting()
         var kinds = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
         if (allowed(Manifest.permission.RECORD_AUDIO)) kinds = kinds or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         if (allowed(Manifest.permission.CAMERA)) kinds = kinds or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
         return kinds
     }
 
-    private fun notice(): Notification {
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, "Calls under way", NotificationManager.IMPORTANCE_LOW))
+    private fun notice(call: Boolean): Notification {
+        val channel = if (call) "call" else "connected"
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            if (call) NotificationChannel(channel, "Calls under way", NotificationManager.IMPORTANCE_LOW)
+            else NotificationChannel(channel, "Staying connected", NotificationManager.IMPORTANCE_MIN)
+        )
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_phone_call)
-            .setContentTitle("You’re in a call")
-            .setContentText("Tap to go back to it.")
+        return Notification.Builder(this, channel)
+            .setSmallIcon(R.drawable.ic_stat_nacre)
+            .setContentTitle(if (call) "You’re in a call" else "Connected")
+            .setContentText(if (call) "Tap to go back to it." else "Messages and calls can reach you.")
             .setContentIntent(open)
-            .setCategory(Notification.CATEGORY_CALL)
+            .setCategory(if (call) Notification.CATEGORY_CALL else Notification.CATEGORY_SERVICE)
             .setOngoing(true)
+            .setShowWhen(false)
             .build()
     }
 
     companion object {
         private const val ID = 1
-        private const val CHANNEL = "call"
+        private const val CALL = "call"
+        private var running = false
 
-        fun set(context: Context, on: Boolean) {
-            val service = Intent(context, CallService::class.java)
+        fun set(context: Context, call: Boolean, stay: Boolean) {
+            val service = Intent(context, CallService::class.java).putExtra(CALL, call)
             try {
-                if (on) context.startForegroundService(service) else context.stopService(service)
+                when {
+                    !call && !stay -> context.stopService(service)
+                    running -> context.startService(service)
+                    else -> context.startForegroundService(service)
+                }
             } catch (error: Exception) {
                 // Android refuses this when the app isn't in front.
-                android.util.Log.w("Nacre", "The call can't stay in the background: ${error.javaClass.simpleName}")
+                Log.w("Nacre", "Android refuses to keep the app in the background: ${error.javaClass.simpleName}")
             }
         }
     }

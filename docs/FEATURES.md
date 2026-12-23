@@ -58,7 +58,8 @@ Status: `[ ]` open, `[~]` partly, `[x]` test passed. Working name of the app: Na
 - Outside security review.
 
 ## Known limits
-- On a phone, messages and calls arrive while the app is open. Without push it can't be woken.
+- On Android, messages and calls arrive while the app is open or in the background. Swiped away from the list of recent apps it's closed, and nothing arrives until it's opened again.
+- On an iPhone they arrive only while the app is open. Anything else needs Apple's push service, and an account with Apple.
 - The Linux desktop app has no calls and no voice messages, because the web view there has neither.
 - The biggest group tested has 60 people, all running on one computer: a message reached the last of them after 2 seconds, the very first after 6. The biggest call has eight, everyone with a camera. Bigger groups cost more with every device, see [DESIGN.md](DESIGN.md), section 10.
 
