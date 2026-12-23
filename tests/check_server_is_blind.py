@@ -8,7 +8,10 @@ took over the server would, and fails when it finds
 - an encrypted device-to-device message that isn't Olm version 3,
 - a one-time key or key backup without the post-quantum part.
 
-    check_server_is_blind.py path/to/homeserver.db path/to/media_store
+    check_server_is_blind.py path/to/homeserver.db path/to/media_store [user name]
+
+The user name is one that the tests made. It has to be found, or the search
+itself doesn't work.
 """
 
 import collections, json, pathlib, sqlite3, sys
@@ -17,11 +20,16 @@ database, media = map(pathlib.Path, sys.argv[1:3])
 V3 = "io.github.orion2809.olm.v3.curve25519-mlkem-aes-sha2"
 ONE_TIME = "io.github.orion2809.signed_curve25519_mlkem1024"
 BACKUP = "io.github.orion2809.megolm_backup.v1.xchacha20-poly1305"
+USER = (sys.argv[3] if len(sys.argv) > 3 else "alice").encode()
 SECRETS = [b"MARKER", "MARKER".encode("utf-16-le"), b"TUFSS0VS"]  # the last one is base64
+# What people write in tests/ui/e2e.mjs, and the file they send.
+SECRETS += [
+    b"old pier", b"needs paint", b"Ines for the key", b"Which color", b"From last summer", b"sandpaper",
+    b"list.txt", b"pier.jpg", b"clip.webm", b"blue pot", b"bring gloves", b"A surprise for", b"The code is",
+    b"see the lights", b"secret for", b"without a mouse", "Hej Tom\u00e1s".encode(), "\u2764\ufe0f".encode(),
+]
 problems, seen = [], collections.Counter()
 
-# The user names are there for the server to see. Not finding them would mean
-# that the search itself doesn't work.
 def holds(word):
     return any(word in path.read_bytes() for path in files)
 
@@ -32,7 +40,7 @@ for path in files:
     seen["files searched"] += 1
     problems += [f"{path.name} holds a word from the tests" for word in SECRETS if word in content]
 
-if not holds(b"alice"):
+if not holds(USER):
     problems.append("the search doesn't even find a user name, so it proves nothing")
 db = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
 ALLOWED = {"m.room.encrypted", "m.room.redaction"}

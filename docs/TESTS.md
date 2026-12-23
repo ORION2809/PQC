@@ -1,0 +1,52 @@
+# End-to-end test list
+
+One line for every item in [FEATURES.md](FEATURES.md): what is done, where it runs, and where the
+evidence of the last run is kept. "Interface test" is [`tests/ui/e2e.mjs`](../tests/ui/e2e.mjs): the
+real interface and engine for up to four people and a second device, against a real Synapse and
+LiveKit. Its last run is in [evidence/interface](evidence/interface/README.md).
+
+**Where these ran:** Linux, two app sizes (390×844 and 1280×820) in Chromium. That is not a phone
+and not an emulator. The Android emulator and iPhone simulator runs are listed at the end.
+
+| Item | What the test does | Runs in | State |
+|---|---|---|---|
+| P1 | 210 library tests; an independent Python version agrees byte for byte | vodozemac | passed |
+| P2 | 475 crypto tests in post-quantum mode, 479 in the ordinary one | matrix-sdk-crypto | passed |
+| P3 | A proxy withholds, strips or swaps keys. The app says "Not sent", nothing leaves it, and only version 3 goes to devices | Interface test | passed |
+| P4 | Search of the server's database and files for everything the tests wrote | [result](evidence/interface/server-is-blind.txt) | passed |
+| P5 | Keys change on join and leave; someone removed gets none; a listener on the media server receives data but no picture | Interface test, `tests/live.rs`, [listener](evidence/interface/outsider.json) | passed |
+| P6 | A second device reads old messages with the recovery key | Interface test | passed |
+| P7 | The protection screen follows app lock and connection | Interface test | passed |
+| A1 | Create, sign out, sign in, change password, delete | Interface test | passed |
+| A2 | Key shown, checked, refused when wrong, used on a second device | Interface test | passed |
+| A3 | Rename and remove a device; the removed one clears itself | Interface test | passed |
+| A4 | Seven emoji match on both sides, then "Verified" | Interface test, `tests/live.rs` | passed |
+| A5 | A changed identity stops sending until accepted | matrix-sdk-crypto tests | in the library only; the screen still needs an end-to-end run |
+| A6 | Lock hides all, wrong passcode refused, right one opens | Interface test, vault test | passed |
+| C1 | Last message, unread, pin, mute, archive, search | Interface test | passed |
+| C2 | Chat, group, accept, block, unblock | Interface test | passed; declining an invitation and leaving a group still open |
+| C3 | Delivery marks; a message written without a connection goes out later | Interface test | passed |
+| C4 | Reply, edit, delete, react, copy, mention, forward | Interface test | passed |
+| C5 | Typing, read marks | Interface test | passed; loading a long history still open |
+| C6 | Photo with caption, video, file, voice message | Interface test | passed |
+| C7 | Name, roles, invitation, removal | Interface test | passed; group photo still open |
+| C8 | Search on the device, and jump to the message | Interface test | passed |
+| C9 | A message goes for everyone after its time | Interface test | passed |
+| C10 | A draft survives a reload | Interface test | passed |
+| V1 | Ring, answer, decline, caller gives up | Interface test | passed |
+| V2 | Three people, grid and speaker view | Interface test | passed |
+| V3 | Mute, camera, screen sharing | Interface test | passed; choosing another microphone still open |
+| V4 | The media server freezes and comes back | Interface test | passed |
+| U1 | Pictures in both sizes, light and dark | Interface test | passed |
+| U2 | Keyboard only; every control has a name; reduced motion | Interface test | passed; a screen reader run by a person still open |
+| U3 | Empty, offline and error states | Interface test | passed |
+| U4 | A notification hides the text unless allowed | Interface test | passed |
+| U5 | Android and iPhone builds | – | open |
+| U6 | The licence list is complete and shown | Interface test, `app/licences.py` | passed |
+
+## On emulators
+
+| Where | State |
+|---|---|
+| Android emulator | open |
+| iPhone simulator | open |

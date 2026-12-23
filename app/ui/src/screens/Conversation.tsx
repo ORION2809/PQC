@@ -6,7 +6,7 @@ import { MessageRow, Note } from '../parts/Message'
 import { call, joinCall } from '../call'
 import { run } from '../engine'
 import { day, shortName, shownState } from '../format'
-import { app, attempt, chats, identities, loadOlder, openRoom, readReceipts, typing, useStore } from '../store'
+import { app, attempt, chats, identities, loadOlder, openRoom, readReceipts, typing, useStore, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -200,6 +200,17 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
     target.classList.add('found')
     setTimeout(() => target.classList.remove('found'), 1600)
   }
+  const wanted = useStore(wantedEvent)
+  useEffect(() => {
+    if (!wanted) return
+    if (shown.some((item) => item.event === wanted)) {
+      setAtEnd(false)
+      requestAnimationFrame(() => jump(wanted))
+      wantedEvent.set(null)
+    } else if (atStart) wantedEvent.set(null)
+    else void loadOlder(room.id)
+  }, [wanted, items, atStart])
+
   // The last own message that each person has read.
   const readBy = new Map<string, string[]>()
   shown.forEach((item) => item.read_by?.length && readBy.set(item.id, item.read_by))

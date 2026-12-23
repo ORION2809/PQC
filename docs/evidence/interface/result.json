@@ -1,0 +1,269 @@
+{
+  "at": "2026-12-23T14:10:33.148Z",
+  "passed": 31,
+  "failed": 0,
+  "steps": [
+    {
+      "items": [
+        "A1",
+        "A2",
+        "U1"
+      ],
+      "name": "Two people create accounts and prove they kept their recovery key",
+      "passed": true,
+      "seconds": 3.4
+    },
+    {
+      "items": [
+        "U3"
+      ],
+      "name": "Empty states say what to do",
+      "passed": true,
+      "seconds": 0
+    },
+    {
+      "items": [
+        "C2",
+        "C3",
+        "C5"
+      ],
+      "name": "A chat starts, the invitation is accepted, and the first message is there",
+      "passed": true,
+      "seconds": 3
+    },
+    {
+      "items": [
+        "C4"
+      ],
+      "name": "Reply, react, edit, delete, copy",
+      "passed": true,
+      "seconds": 2.9
+    },
+    {
+      "items": [
+        "C6"
+      ],
+      "name": "Photo with caption, video, file and voice message",
+      "passed": true,
+      "seconds": 5
+    },
+    {
+      "items": [
+        "C1",
+        "C8",
+        "C10"
+      ],
+      "name": "Search on the device, drafts, pin, mute, archive, mark as unread",
+      "passed": true,
+      "seconds": 4.7
+    },
+    {
+      "items": [
+        "A4"
+      ],
+      "name": "Comparing emoji verifies the contact on both sides",
+      "passed": true,
+      "seconds": 1.3
+    },
+    {
+      "items": [
+        "V1",
+        "V3",
+        "P5"
+      ],
+      "name": "A voice call rings, is answered, becomes a video call and ends",
+      "passed": true,
+      "seconds": 7.1
+    },
+    {
+      "items": [
+        "P5"
+      ],
+      "name": "Someone in the media room without a key receives the call but can’t open the picture",
+      "passed": true,
+      "seconds": 13
+    },
+    {
+      "items": [
+        "V1"
+      ],
+      "name": "A call can be declined, and a call nobody answers is over when the caller leaves",
+      "passed": true,
+      "seconds": 7
+    },
+    {
+      "items": [
+        "A1"
+      ],
+      "name": "A third person joins",
+      "passed": true,
+      "seconds": 2.1
+    },
+    {
+      "items": [
+        "U1"
+      ],
+      "name": "Dark theme and text size",
+      "passed": true,
+      "seconds": 0.8
+    },
+    {
+      "items": [
+        "C2",
+        "C7"
+      ],
+      "name": "A group: name, two invitations, roles, a new name",
+      "passed": true,
+      "seconds": 4
+    },
+    {
+      "items": [
+        "C4"
+      ],
+      "name": "Mention and forward",
+      "passed": true,
+      "seconds": 1
+    },
+    {
+      "items": [
+        "V2",
+        "P5"
+      ],
+      "name": "A group call with three people, in grid and speaker view",
+      "passed": true,
+      "seconds": 11.1
+    },
+    {
+      "items": [
+        "V3"
+      ],
+      "name": "Sharing the screen",
+      "passed": true,
+      "seconds": 4.7
+    },
+    {
+      "items": [
+        "V4"
+      ],
+      "name": "A call survives a media server that stops answering for a while",
+      "passed": true,
+      "seconds": 21.7
+    },
+    {
+      "items": [
+        "U4"
+      ],
+      "name": "Notifications hide what was written, unless they’re allowed to show it",
+      "passed": true,
+      "seconds": 1.1
+    },
+    {
+      "items": [
+        "C7",
+        "P5"
+      ],
+      "name": "Someone removed from the group gets nothing that is written later",
+      "passed": true,
+      "seconds": 2.5
+    },
+    {
+      "items": [
+        "C9"
+      ],
+      "name": "Disappearing messages go for everyone",
+      "passed": true,
+      "seconds": 31.1
+    },
+    {
+      "items": [
+        "A6"
+      ],
+      "name": "App lock hides everything and opens with the passcode",
+      "passed": true,
+      "seconds": 1.9
+    },
+    {
+      "items": [
+        "P7",
+        "U6"
+      ],
+      "name": "The protection screen follows the live state, and the licences are there",
+      "passed": true,
+      "seconds": 1
+    },
+    {
+      "items": [
+        "A2",
+        "P6"
+      ],
+      "name": "A second device is approved with the recovery key and reads the history",
+      "passed": true,
+      "seconds": 7.6
+    },
+    {
+      "items": [
+        "A3"
+      ],
+      "name": "The device list renames and removes a device",
+      "passed": true,
+      "seconds": 1.7
+    },
+    {
+      "items": [
+        "C2"
+      ],
+      "name": "Blocking hides someone and can be undone",
+      "passed": true,
+      "seconds": 3
+    },
+    {
+      "items": [
+        "C3",
+        "U3"
+      ],
+      "name": "Without a connection messages wait, and go out when it’s back",
+      "passed": true,
+      "seconds": 7.7
+    },
+    {
+      "items": [
+        "P3"
+      ],
+      "name": "A server that withholds, strips or swaps keys gets no classical message out of the app",
+      "passed": true,
+      "seconds": 14.8
+    },
+    {
+      "items": [
+        "U2"
+      ],
+      "name": "Reduced motion is respected",
+      "passed": true,
+      "seconds": 0
+    },
+    {
+      "items": [
+        "U2"
+      ],
+      "name": "The keyboard alone opens a chat, writes and leaves",
+      "passed": true,
+      "seconds": 0.9
+    },
+    {
+      "items": [
+        "A1"
+      ],
+      "name": "Change the password, sign out, sign in with it, delete the account",
+      "passed": true,
+      "seconds": 5
+    },
+    {
+      "items": [
+        "U3"
+      ],
+      "name": "Nothing went wrong in the background",
+      "passed": true,
+      "seconds": 0
+    }
+  ]
+}

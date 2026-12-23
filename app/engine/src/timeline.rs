@@ -12,7 +12,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use eyeball_im::VectorDiff;
 use futures_util::StreamExt;
 use matrix_sdk::{
-    Room,
+    Room, RoomMemberships,
     attachment::{
         AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo, Thumbnail,
     },
@@ -415,6 +415,32 @@ impl Engine {
                     "Check {} first: their security identity changed.",
                     changed.join(", ")
                 ),
+            ));
+        }
+        self.must_have_keys(room).await
+    }
+
+    /// Don't send what nobody could open. A server that holds back keys, or
+    /// swaps them, would otherwise make messages vanish without a word.
+    async fn must_have_keys(&self, room: &Room) -> Result<()> {
+        let others: Vec<_> = room
+            .members_no_sync(RoomMemberships::ACTIVE)
+            .await?
+            .iter()
+            .map(|member| member.user_id().to_owned())
+            .filter(|user| user != room.own_user_id())
+            .collect();
+        let encryption = room.client().encryption();
+        let unreachable = match encryption.reach_users(&others).await.map_err(Error::from) {
+            Ok(users) => users,
+            // The queue holds the message until there's a connection.
+            Err(error) if error.code == "offline" => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        if !others.is_empty() && unreachable.len() == others.len() {
+            return Err(Error::new(
+                "no_keys",
+                "Not sent: the server didn’t hand over a key that fits. Try again later.",
             ));
         }
         Ok(())

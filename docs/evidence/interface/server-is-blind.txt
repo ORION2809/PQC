@@ -1,0 +1,9 @@
+   224  backed up room keys
+    83  backups, io.github.orion2809.megolm_backup.v1.xchacha20-poly1305
+    79  e2e_fallback_keys_json, io.github.orion2809.signed_curve25519_mlkem1024
+  3950  e2e_one_time_keys_json, io.github.orion2809.signed_curve25519_mlkem1024
+   385  events of type m.room.encrypted
+    21  events of type m.room.redaction
+    76  files searched
+
+The server can't read anything the tests sent.

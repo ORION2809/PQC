@@ -2,16 +2,17 @@ import { ShieldCheck, ShieldX } from 'lucide-react'
 import { useState } from 'react'
 import { Button, Dialog } from '../parts/basics'
 import { run } from '../engine'
-import { app, attempt, useStore, verification } from '../store'
+import { app, attempt, rooms, useStore, verification } from '../store'
 import { shortName } from '../format'
 
 /** Two people, or two devices of one person, compare seven pictures. */
 export function VerificationDialog() {
   const flow = useStore(verification)
   const me = useStore(app).user_id
+  const known = useStore(rooms)
   const [busy, setBusy] = useState(false)
   if (!flow) return null
-  const other = flow.own_device ? 'your other device' : shortName(flow.user)
+  const other = flow.own_device ? 'your other device' : (known?.find((room) => room.direct && room.contact === flow.user)?.name ?? shortName(flow.user))
   const act = async (command: string) => {
     setBusy(true)
     await attempt(run(command, { flow: flow.flow }))

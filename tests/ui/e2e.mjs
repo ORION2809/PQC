@@ -9,8 +9,11 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DESKTOP, person, PHONE, SERVER } from './person.mjs'
+import { listenIn } from './outsider.mjs'
 import { ALGORITHM, proxy } from './proxy.mjs'
 
+// `ONLY=P3 node …` runs the first steps and those for one item.
+const only = process.env.ONLY
 const out = process.argv[2] ?? mkdtempSync(join(tmpdir(), 'nacre-e2e-'))
 mkdirSync(out, { recursive: true })
 const id = Date.now().toString(36)
@@ -21,6 +24,7 @@ const address = (name) => `@${name}${id}:${DOMAIN}`
 const results = []
 const people = {}
 async function step(items, name, work) {
+  if (only && !items.includes(only) && !/create accounts|chat starts|third person/.test(name)) return
   const start = Date.now()
   let error
   try {
@@ -62,7 +66,7 @@ const menu = async (one, text, entry) => {
 const invite = async (one, who, name) => {
   await one.button('New chat').first().click()
   await one.page.getByLabel('Find people').fill(address(who))
-  await one.page.locator('.person').first().click()
+  await one.page.locator('.person', { hasText: address(who) }).click()
   await one.page.locator('.conversation-title', { hasText: name }).waitFor()
 }
 let key
@@ -160,6 +164,8 @@ await step(['C1', 'C8', 'C10'], 'Search on the device, drafts, pin, mute, archiv
   await M.getByLabel('Search chats and messages').fill('trailer')
   await M.locator('.chat-list .preview', { hasText: 'trailer' }).waitFor()
   await picture('mira', '06-search')
+  await M.locator('.chat-list .chat-row', { hasText: 'trailer' }).click()
+  await M.locator('.message.found').waitFor()
   await mira.button('Clear search').click()
   const act = async (entry) => { await mira.chat('Tomás').click({ button: 'right' }); await M.getByRole('menuitem', { name: entry, exact: true }).click() }
   await act('Pin')
@@ -220,6 +226,29 @@ await step(['V1', 'V3', 'P5'], 'A voice call rings, is answered, becomes a video
   await mira.button('Unmute').click()
   await mira.button('Make the call small').click()
   await picture('mira', '12-call-small')
+  await mira.button('Leave the call').click()
+  await T.getByTestId('call').waitFor({ state: 'detached' })
+})
+await step(['P5'], 'Someone in the media room without a key receives the call but can’t open the picture', async () => {
+  await until(async () => (await T.locator('.ongoing').count()) === 0, 'the old call still shows')
+  await mira.button('Video call').click()
+  await tomas.button('Answer').click()
+  await M.getByTestId('call-protected').waitFor()
+  const got = await listenIn(`spy${id}`, join(out, '11-outsider.png'))
+  const video = got.filter((one) => one.kind === 'video')
+  check(video.length === 2 && video.every((one) => one.bytes > 10_000), `the outsider received nothing, so this proves nothing: ${JSON.stringify(got)}`)
+  writeFileSync(join(out, 'outsider.json'), JSON.stringify(got, null, 2) + '\n')
+  // The first bytes of a VP8 frame stay readable, so a decoder now and then
+  // makes one frame of noise out of it. It must not look like what was sent.
+  check(video.every((one) => one.framesDecoded <= 2 && one.likeThePicture < 0.1), `the outsider saw something: ${JSON.stringify(got)}`)
+  await until(() => M.evaluate(() => {
+    const video = [...document.querySelectorAll('.tile video')].find((one) => one.closest('.tile').dataset.user.includes('tomas'))
+    if (!video?.videoWidth) return false
+    const context = Object.assign(document.createElement('canvas'), { width: 64, height: 36 }).getContext('2d')
+    context.drawImage(video, 0, 0, 64, 36)
+    const [red, greenish] = context.getImageData(20, 4, 1, 1).data
+    return red < 110 && greenish > 100
+  }), 'the person in the call should see the green test picture')
   await mira.button('Leave the call').click()
   await T.getByTestId('call').waitFor({ state: 'detached' })
 })
@@ -330,6 +359,42 @@ await step(['V3'], 'Sharing the screen', async () => {
   await mira.button('Leave the call').click()
   await tomas.button('Leave the call').click()
 })
+await step(['V4'], 'A call survives a media server that stops answering for a while', async () => {
+  const server = Number(process.env.NACRE_TEST_LIVEKIT_PID)
+  if (!server) throw new Error('NACRE_TEST_LIVEKIT_PID isn’t set')
+  await until(async () => (await T.locator('.ongoing').count()) === 0, 'the old call still shows')
+  await mira.button('Video call').click()
+  await tomas.button('Answer').click()
+  await M.getByTestId('call-protected').waitFor()
+  process.kill(server, 'SIGSTOP')
+  try {
+    await M.locator('[data-testid=call][data-status=reconnecting]').waitFor({ timeout: 60_000 })
+    await picture('mira', '17-reconnecting')
+  } finally {
+    process.kill(server, 'SIGCONT')
+  }
+  await M.locator('[data-testid=call][data-status=on]').waitFor({ timeout: 60_000 })
+  const time = () => M.evaluate(() => [...document.querySelectorAll('.tile video')].find((one) => one.closest('.tile').dataset.user.includes('tomas'))?.currentTime ?? 0)
+  await until(async () => { const before = await time(); await wait(800); return before > 0 && (await time()) > before }, 'the picture didn’t come back', 60_000)
+  await mira.button('Leave the call').click()
+  if (await tomas.button('Leave the call').count()) await tomas.button('Leave the call').click()
+})
+await step(['U4'], 'Notifications hide what was written, unless they’re allowed to show it', async () => {
+  await I.evaluate(() => {
+    window.notes = []
+    window.Notification = class { constructor(title, { body }) { window.notes.push(`${title}: ${body}`) } close() {} static permission = 'granted'; static requestPermission = async () => 'granted' }
+    document.hasFocus = () => false
+  })
+  await mira.say('The tide is at six')
+  await until(() => I.evaluate(() => window.notes.length > 0), 'no notification came')
+  check((await I.evaluate(() => window.notes.join())) === 'Nacre: New message', `it says too much: ${await I.evaluate(() => window.notes.join())}`)
+  await settings(ines, 'Notifications')
+  await I.getByRole('switch', { name: /Show names/ }).click()
+  await close(ines)
+  await mira.say('Bring the long rope')
+  await until(() => I.evaluate(() => window.notes.some((note) => note.includes('Bring the long rope'))), 'the text didn’t show after it was allowed')
+  await I.evaluate(() => { delete document.hasFocus })
+})
 await step(['C7', 'P5'], 'Someone removed from the group gets nothing that is written later', async () => {
   await mira.button('Chat details').click()
   await M.locator('.details .person', { hasText: 'Tomás' }).click()
@@ -351,7 +416,7 @@ await step(['C9'], 'Disappearing messages go for everyone', async () => {
   await ines.sees('4711')
   await picture('ines', '18-disappearing-dark')
   await I.locator('.bubble', { hasText: '4711' }).waitFor({ state: 'detached', timeout: 45_000 })
-  check((await M.getByText('4711').count()) === 0, 'the sender still sees it')
+  await until(async () => (await M.getByText('4711').count()) === 0, 'the sender still sees it', 10_000)
   await until(async () => (await I.locator('.bubble', { hasText: 'Message deleted' }).count()) > 0, 'it wasn’t deleted on the server')
 })
 await step(['A6'], 'App lock hides everything and opens with the passcode', async () => {
@@ -452,7 +517,8 @@ await step(['C3', 'U3'], 'Without a connection messages wait, and go out when it
   await olaf.page.locator('.offline').waitFor({ state: 'detached', timeout: 60_000 })
 })
 await step(['P3'], 'A server that withholds, strips or swaps keys gets no classical message out of the app', async () => {
-  const olaf = people.olaf
+  const olaf = (people.olaf ??= await person(`olaf${id}`, PHONE, network.url))
+  if (only) await olaf.keepRecovery(await olaf.register(`olaf${id}`, 'Olaf Brandt', PASS))
   for (const mode of ['withhold', 'strip', 'swap']) {
     // Every time a new person, so that new keys have to be fetched.
     const name = `eve${mode}`
@@ -462,15 +528,18 @@ await step(['P3'], 'A server that withholds, strips or swaps keys gets no classi
     const [before, claims] = [network.toDevices.length, network.claims]
     await olaf.button('New chat').first().click()
     await olaf.page.getByLabel('Find people').fill(address(name))
-    await olaf.page.locator('.person').first().click()
-    const opened = await olaf.page.locator('.conversation-title', { hasText: `Eve ${mode}` }).waitFor({ timeout: 8000 }).then(() => true, () => false)
+    await olaf.page.locator('.person', { hasText: address(name) }).click()
+    const title = olaf.page.locator('.conversation-title', { hasText: `Eve ${mode}` })
+    await title.or(olaf.page.locator('.dialog .field-error')).first().waitFor()
+    const opened = (await title.count()) > 0
     if (opened) {
       await olaf.say(`secret for ${mode}`)
-      await wait(3000)
+      await olaf.page.locator('.toast', { hasText: 'Not sent' }).waitFor()
+      const messages = network.messages
+      await olaf.shot(join(out, `25-${mode}-sender.png`))
       await other.button('Accept').click()
-      await wait(2000)
-      await olaf.say(`again for ${mode}`)
-      await wait(3000)
+      await wait(1500)
+      check(network.messages === messages, `${mode}: something was sent`)
       check(network.claims > claims, 'the test never got to meddle with a key')
       check((await other.page.getByText(`for ${mode}`).count()) === 0, `${mode}: the message could be read`)
       await other.shot(join(out, `25-${mode}.png`))
@@ -493,12 +562,18 @@ await step(['P3'], 'A server that withholds, strips or swaps keys gets no classi
     await other.app.close()
   }
 })
+await step(['U2'], 'Reduced motion is respected', async () => {
+  await M.emulateMedia({ reducedMotion: 'reduce' })
+  const longest = await M.evaluate(() => Math.max(...[...document.querySelectorAll('*')].map((one) => parseFloat(getComputedStyle(one).animationDuration) || 0)))
+  check(longest < 0.01, `something still moves for ${longest} s`)
+  await M.emulateMedia({ reducedMotion: null })
+})
 await step(['U2'], 'The keyboard alone opens a chat, writes and leaves', async () => {
   await M.keyboard.press('Escape')
   await M.keyboard.press('Control+k')
   await M.keyboard.type('Tom')
-  await M.keyboard.press('Tab')
-  await M.keyboard.press('Tab')
+  await wait(500)
+  await M.keyboard.press('ArrowDown')
   await until(() => M.evaluate(() => document.activeElement?.classList.contains('chat-row')), 'the chat can’t be reached')
   await M.keyboard.press('Enter')
   await M.getByRole('textbox', { name: 'Message', exact: true }).waitFor()

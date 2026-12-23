@@ -313,6 +313,38 @@ impl SessionManager {
         Ok(result)
     }
 
+    /// Which of these users have devices, but no Olm session with any of them? A message to them couldn't be opened.
+    pub async fn users_without_session(
+        &self,
+        users: impl Iterator<Item = &UserId>,
+    ) -> StoreResult<Vec<OwnedUserId>> {
+        let devices_by_user =
+            Box::pin(self.key_request_machine.identity_manager().get_user_devices_for_encryption(users)).await?;
+        let mut unreachable = Vec::new();
+        for (user_id, devices) in devices_by_user {
+            let mut reached = false;
+            for device in devices.values() {
+                let Some(sender_key) = device.curve25519_key() else { continue };
+                if let Some(sessions) = self.store.get_sessions(&sender_key.to_base64()).await? {
+                    reached |= !sessions.lock().await.is_empty();
+                }
+            }
+            if !reached {
+                unreachable.push(user_id);
+            }
+        }
+        Ok(unreachable)
+    }
+
+    /// Forget that keys couldn't be claimed for these users, so that the next
+    /// call to [`Self::get_missing_sessions`] tries again at once.
+    pub fn retry_claims_for<'a>(&self, users: impl Iterator<Item = &'a UserId>) {
+        let mut failed = self.failed_devices.write();
+        for user in users {
+            failed.remove(user);
+        }
+    }
+
     fn is_user_timed_out(&self, user_id: &UserId, device_id: &DeviceId) -> bool {
         self.failed_devices.read().get(user_id).is_some_and(|d| d.contains(device_id))
     }

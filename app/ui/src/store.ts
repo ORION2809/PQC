@@ -40,6 +40,8 @@ export const app = new Store<AppState>({ phase: 'starting', has_passcode: false 
 export const connection = new Store<'online' | 'connecting' | 'offline'>('connecting')
 export const rooms = new Store<RoomSummary[] | null>(null)
 export const openRoom = new Store<string | null>(null)
+/** A message that the open chat should show, found by a search. */
+export const wantedEvent = new Store<string | null>(null)
 export const typing = new Store<Record<string, string[]>>({})
 export const verification = new Store<Verification | null>(null)
 export const ringing = new Store<Ringing | null>(null)
@@ -82,8 +84,9 @@ export const chats = new Store<Record<string, OpenChat>>({})
 const patch = (room: string, change: Partial<OpenChat>) =>
   chats.set((all) => ({ ...all, [room]: { ...(all[room] ?? EMPTY), ...change } }))
 
-export async function openChat(room: string) {
+export async function openChat(room: string, event: string | null = null) {
   openRoom.set(room)
+  wantedEvent.set(event)
   if (!chats.get()[room]) patch(room, {})
   try {
     // Changes to the new snapshot can arrive before the snapshot itself.

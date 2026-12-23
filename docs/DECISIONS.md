@@ -24,3 +24,9 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 18 | New sender keys at least daily and every 100 messages | Limits what one leaked key opens; the usual week is long |
 | 19 | Interface and calls are tested in Electron, a full Chromium | Playwright's own browsers can't be downloaded on this network |
 | 20 | Emulator tests run on GitHub's Linux and Mac machines | The cloud computer has no KVM, can't reach Google's SDK site, and isn't a Mac |
+| 21 | People see messages from their invitation on | With "from joining", the first message of a new chat would never arrive. Someone invited is someone chosen |
+| 22 | A message isn't sent when the server hands over no fitting key for anyone in the chat | It would look sent, and nobody could open it |
+| 23 | The sender's device deletes a disappearing message for everyone; others may do it an hour later | The server can't read the time, and other devices hide it on time anyway |
+| 24 | A device that was removed elsewhere clears everything it holds | A stolen phone shouldn't keep the chats |
+| 25 | A call between two people ends when one leaves | Nobody expects to stay alone in it |
+| 26 | Call media uses AES-GCM with 256-bit keys, not LiveKit's usual 128 | Leaves a safe margin against a quantum search |

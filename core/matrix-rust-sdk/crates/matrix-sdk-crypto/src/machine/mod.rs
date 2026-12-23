@@ -948,6 +948,21 @@ impl OlmMachine {
         self.inner.session_manager.get_missing_sessions(users).await
     }
 
+    /// Which of these users have devices, but no Olm session with any of them?
+    /// A message to them couldn't be opened.
+    pub async fn users_without_session(
+        &self,
+        users: impl Iterator<Item = &UserId>,
+    ) -> StoreResult<Vec<OwnedUserId>> {
+        self.inner.session_manager.users_without_session(users).await
+    }
+
+    /// Forget that keys couldn't be claimed for these users, so that the next
+    /// call to [`Self::get_missing_sessions`] tries again at once.
+    pub fn retry_claims_for<'a>(&self, users: impl Iterator<Item = &'a UserId>) {
+        self.inner.session_manager.retry_claims_for(users);
+    }
+
     /// Receive a successful `/keys/query` response.
     ///
     /// Returns a list of newly discovered devices and devices that changed.

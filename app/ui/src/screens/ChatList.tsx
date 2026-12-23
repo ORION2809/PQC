@@ -46,7 +46,13 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
       </header>
       <div className="search">
         <Search size={17} aria-hidden />
-        <input type="search" placeholder="Search chats and messages" aria-label="Search chats and messages" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => event.key === 'Escape' && setQuery('')} />
+        <input type="search" placeholder="Search chats and messages" aria-label="Search chats and messages" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
+          if (event.key === 'Escape') setQuery('')
+          if (event.key === 'ArrowDown') {
+            event.preventDefault()
+            event.currentTarget.closest('.chat-list')?.querySelector<HTMLElement>('.chat-row')?.focus()
+          }
+        }} />
         {query && <IconButton icon={X} label="Clear search" size={16} onClick={() => setQuery('')} />}
       </div>
       {!wanted && (
@@ -78,7 +84,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
             <ul>
               {found.map((message) => (
                 <li key={message.event}>
-                  <button type="button" className="chat-row" onClick={() => openChat(message.room)}>
+                  <button type="button" className="chat-row" onClick={() => openChat(message.room, message.event)}>
                     <Avatar name={message.room_name} seed={message.room} />
                     <span className="chat-main">
                       <span className="chat-top"><b>{message.room_name}</b><time>{when(message.at)}</time></span>

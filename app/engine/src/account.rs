@@ -495,7 +495,16 @@ impl Engine {
                         }
                     }
                     SessionChange::UnknownToken(_) => {
-                        engine.emit("account.signed_out_by_server", ())
+                        // This device was removed elsewhere, or its session ended. What it
+                        // holds goes too. Not from this task, which ends with the account.
+                        let engine = engine.clone();
+                        tokio::spawn(async move {
+                            engine.emit("account.signed_out_by_server", ());
+                            if let Err(error) = engine.wipe().await {
+                                tracing::error!("Couldn't clear the account: {error}");
+                            }
+                        });
+                        return;
                     }
                 }
             }

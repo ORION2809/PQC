@@ -1536,6 +1536,28 @@ impl Encryption {
         Ok(identity.map(|i| UserIdentity::new(self.client.clone(), i)))
     }
 
+    /// Make sure that there's an Olm session with every one of these users.
+    ///
+    /// Returns those for whom the server didn't hand over a usable key. A
+    /// message sent now couldn't be opened by them.
+    pub async fn reach_users(&self, users: &[OwnedUserId]) -> Result<Vec<OwnedUserId>> {
+        let users = || users.iter().map(|user| user.as_ref());
+        let unreachable = {
+            let olm = self.client.olm_machine().await;
+            let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+            let unreachable = olm.users_without_session(users()).await?;
+            olm.retry_claims_for(unreachable.iter().map(|user| user.as_ref()));
+            unreachable
+        };
+        if unreachable.is_empty() {
+            return Ok(unreachable);
+        }
+        self.client.claim_one_time_keys(users()).await?;
+        let olm = self.client.olm_machine().await;
+        let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+        Ok(olm.users_without_session(users()).await?)
+    }
+
     /// Returns a stream of device updates, allowing users to listen for
     /// notifications about new or changed devices.
     ///
