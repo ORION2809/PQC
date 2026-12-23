@@ -687,6 +687,16 @@ impl<'a, 'o> TimelineEventHandler<'a, 'o> {
         related_event: OwnedEventId,
         kind: HandleAggregationKind,
     ) {
+        // Without encryption, a reaction or an edit could come from the server
+        // itself. It can remove messages anyway, so redactions still count.
+        #[cfg(feature = "post-quantum")]
+        if matches!(&self.ctx.flow, Flow::Remote { encryption_info: None, .. })
+            && !matches!(&kind, HandleAggregationKind::Redaction { .. })
+        {
+            warn!(?related_event, "Ignoring {} that wasn't encrypted", kind.debug_string());
+            return;
+        }
+
         match kind {
             HandleAggregationKind::Reaction { key } => {
                 self.handle_reaction(related_event, key);

@@ -1,0 +1,499 @@
+//! Creating accounts, signing in and out, and app lock.
+
+use std::{sync::Arc, time::Duration};
+
+use matrix_sdk::{
+    Client, SessionChange,
+    authentication::matrix::MatrixSession,
+    encryption::EncryptionSettings,
+    ruma::{
+        api::client::{
+            account::register,
+            uiaa::{AuthData, Dummy, Password, RegistrationToken, UserIdentifier},
+        },
+        assign,
+    },
+    search_index::SearchIndexStoreKind,
+    SqliteStoreConfig,
+};
+use matrix_sdk_base::crypto::{CollectStrategy, DecryptionSettings, TrustRequirement};
+use matrix_sdk_ui::sync_service::{State as SyncState, SyncService};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{Active, Engine, Error, Result, done, parse, vault::Secret};
+
+#[derive(Serialize, Deserialize)]
+struct SavedSession {
+    server: String,
+    session: MatrixSession,
+}
+
+#[derive(Deserialize)]
+struct Register {
+    server: String,
+    username: String,
+    password: String,
+    name: Option<String>,
+    device: Option<String>,
+    invite_code: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Login {
+    server: String,
+    username: String,
+    password: String,
+    device: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Passcode {
+    passcode: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ChangePassword {
+    old: String,
+    new: String,
+}
+
+#[derive(Deserialize)]
+struct WithPassword {
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct Profile {
+    name: Option<String>,
+    /// Base64 of a picture, or an empty string to remove it.
+    picture: Option<String>,
+    mime: Option<String>,
+}
+
+impl Engine {
+    pub(crate) async fn account_command(&self, command: &str, args: Value) -> Result<Option<Value>> {
+        Ok(match command {
+            "app.start" => Some(self.start().await?),
+            "app.unlock" => {
+                let Passcode { passcode } = parse(args)?;
+                Box::pin(self.unlock(passcode.as_deref())).await?;
+                Some(self.state().await?)
+            }
+            "app.lock" => {
+                let _guard = self.0.switching.lock().await;
+                if self.0.vault.has_passcode()? {
+                    self.close().await;
+                    *self.0.key.write().await = None;
+                    self.emit("app.state", self.state().await?);
+                }
+                done()
+            }
+            "app.set_passcode" => {
+                let Passcode { passcode } = parse(args)?;
+                if passcode.as_deref().is_some_and(|passcode| passcode.chars().count() < 4) {
+                    return Err(Error::new("weak_passcode", "Use at least 4 characters."));
+                }
+                let key = self.key().await?;
+                let vault_engine = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    vault_engine.0.vault.set_passcode(&key, passcode.as_deref())
+                })
+                .await
+                .expect("no panic")?;
+                self.emit("app.state", self.state().await?);
+                done()
+            }
+            "app.state" => Some(self.state().await?),
+            "account.register" => {
+                Box::pin(self.register(parse(args)?)).await?;
+                Some(self.state().await?)
+            }
+            "account.login" => {
+                Box::pin(self.login(parse(args)?)).await?;
+                Some(self.state().await?)
+            }
+            "account.logout" => {
+                let _guard = self.0.switching.lock().await;
+                let active = self.active().await?;
+                active.sync.stop().await;
+                // Signing out goes on when the server can't be reached. The
+                // keys leave this device either way.
+                let reached = active.client.matrix_auth().logout().await.is_ok();
+                drop(active);
+                self.wipe().await?;
+                Some(json!({ "reached_server": reached }))
+            }
+            "account.change_password" => {
+                let ChangePassword { old, new } = parse(args)?;
+                let client = self.active().await?.client.clone();
+                let auth = password_auth(&client, &old, None);
+                client.account().change_password(&new, Some(auth)).await.map_err(wrong_password)?;
+                done()
+            }
+            "account.delete" => {
+                let WithPassword { password } = parse(args)?;
+                let _guard = self.0.switching.lock().await;
+                let active = self.active().await?;
+                let auth = password_auth(&active.client, &password, None);
+                active
+                    .client
+                    .account()
+                    .deactivate(None, Some(auth), true)
+                    .await
+                    .map_err(wrong_password)?;
+                active.sync.stop().await;
+                drop(active);
+                self.wipe().await?;
+                done()
+            }
+            "account.profile" => {
+                let client = self.active().await?.client.clone();
+                let account = client.account();
+                Some(json!({
+                    "user_id": client.user_id(),
+                    "name": account.get_display_name().await?,
+                    "avatar": account.get_avatar_url().await?,
+                }))
+            }
+            "account.set_profile" => {
+                use base64::{Engine as _, engine::general_purpose::STANDARD};
+                let Profile { name, picture, mime } = parse(args)?;
+                let account = self.active().await?.client.account();
+                if let Some(name) = name {
+                    account.set_display_name(Some(name.trim())).await?;
+                }
+                match picture.as_deref() {
+                    Some("") => account.set_avatar_url(None).await?,
+                    Some(picture) => {
+                        let mime = mime.as_deref().unwrap_or("image/jpeg").parse();
+                        let mime = mime.map_err(|_| Error::bad_request("Unknown picture type"))?;
+                        let bytes = STANDARD
+                            .decode(picture)
+                            .map_err(|_| Error::bad_request("The picture is damaged"))?;
+                        account.upload_avatar(&mime, bytes).await?;
+                    }
+                    None => (),
+                }
+                done()
+            }
+            _ => None,
+        })
+    }
+
+    async fn key(&self) -> Result<Secret> {
+        self.0.key.read().await.clone().ok_or_else(|| Error::new("locked", "Unlock the app first."))
+    }
+
+    async fn start(&self) -> Result<Value> {
+        if !self.0.vault.has_passcode()? {
+            Box::pin(self.unlock(None)).await?;
+        }
+        self.state().await
+    }
+
+    async fn unlock(&self, passcode: Option<&str>) -> Result<()> {
+        let _guard = self.0.switching.lock().await;
+        if self.0.key.read().await.is_none() {
+            let engine = self.clone();
+            let passcode = passcode.map(ToOwned::to_owned);
+            let key = tokio::task::spawn_blocking(move || engine.0.vault.open(passcode.as_deref()))
+                .await
+                .expect("no panic")?;
+            *self.0.key.write().await = Some(key);
+        }
+        if self.0.active.read().await.is_none() {
+            let key = self.key().await?;
+            if let Some(saved) = self.0.vault.load::<SavedSession>(&key, "session")? {
+                let client = self.client(&saved.server).await?;
+                Box::pin(client.restore_session(saved.session)).await?;
+                Box::pin(self.open(client)).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What the interface should show.
+    pub(crate) async fn state(&self) -> Result<Value> {
+        let has_passcode = self.0.vault.has_passcode()?;
+        if self.0.key.read().await.is_none() {
+            return Ok(json!({ "phase": "locked", "has_passcode": has_passcode }));
+        }
+        let Ok(active) = self.active().await else {
+            return Ok(json!({ "phase": "signed_out", "has_passcode": has_passcode }));
+        };
+        let client = &active.client;
+        let protection = self.protection(client).await?;
+        Ok(json!({
+            "phase": protection.phase(),
+            "has_passcode": has_passcode,
+            "user_id": client.user_id(),
+            "device_id": client.device_id(),
+            "server": client.homeserver(),
+            "protection": protection,
+        }))
+    }
+
+    fn store_dir(&self) -> std::path::PathBuf {
+        self.0.dir.join("store")
+    }
+
+    async fn client(&self, server: &str) -> Result<Client> {
+        let key = self.key().await?;
+        let server = server.trim();
+        let url = if server.contains("://") { server.to_owned() } else { format!("https://{server}") };
+        let url = url::Url::parse(&url)
+            .map_err(|_| Error::new("bad_server", "That isn't a server address."))?;
+        let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "10.0.2.2"));
+        if url.scheme() != "https" && !local {
+            return Err(Error::new("bad_server", "The server has to use https."));
+        }
+
+        use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
+        let store = SqliteStoreConfig::new(self.store_dir()).key(Some(&*key));
+        let index_key = STANDARD_NO_PAD.encode(*key);
+        let builder = Client::builder();
+        let builder = if local { builder.homeserver_url(&url) } else { builder.server_name_or_homeserver_url(url.as_str()) };
+        let client = builder
+            .sqlite_store_with_config_and_cache_path(store, None::<&std::path::Path>)
+            .search_index_store(SearchIndexStoreKind::EncryptedDirectory(
+                self.0.dir.join("search"),
+                index_key,
+            ))
+            .handle_refresh_tokens()
+            .with_encryption_settings(EncryptionSettings {
+                auto_enable_cross_signing: false,
+                auto_enable_backups: false,
+                ..Default::default()
+            })
+            // Only devices that their owner has approved get keys, and only
+            // messages from such devices are shown.
+            .with_room_key_recipient_strategy(CollectStrategy::IdentityBasedStrategy)
+            .with_decryption_settings(DecryptionSettings {
+                sender_device_trust_requirement: TrustRequirement::CrossSigned,
+            })
+            .build();
+        Box::pin(client).await.map_err(|error| {
+                tracing::warn!("Couldn't reach the server: {error}");
+                Error::new("bad_server", "No chat server answers at that address.")
+            })
+    }
+
+    async fn register(&self, args: Register) -> Result<()> {
+        let _guard = self.0.switching.lock().await;
+        self.must_be_signed_out().await?;
+        let client = self.client(&args.server).await?;
+        let mut request = assign!(register::v3::Request::new(), {
+            username: Some(args.username.trim().to_lowercase()),
+            password: Some(args.password.clone()),
+            initial_device_display_name: Some(args.device.unwrap_or_else(default_device_name)),
+            refresh_token: true,
+        });
+
+        let auth = client.matrix_auth();
+        if let Err(error) = auth.register(request.clone()).await {
+            let Some(info) = error.as_uiaa_response() else {
+                return Err(error.into());
+            };
+            let session = info.session.clone();
+            let stages: Vec<Vec<String>> = info
+                .flows
+                .iter()
+                .map(|flow| flow.stages.iter().map(|stage| stage.to_string()).collect())
+                .collect();
+            let only = |name: &str| stages.iter().any(|flow| flow.len() == 1 && flow[0] == name);
+            request.auth = Some(match args.invite_code {
+                Some(code) if only("m.login.registration_token") => AuthData::RegistrationToken(
+                    assign!(RegistrationToken::new(code.trim().to_owned()), { session }),
+                ),
+                None if only("m.login.registration_token") && !only("m.login.dummy") => {
+                    return Err(Error::new("needs_invite_code", "This server asks for an invite code."));
+                }
+                _ if only("m.login.dummy") => {
+                    AuthData::Dummy(assign!(Dummy::new(), { session }))
+                }
+                _ => {
+                    return Err(Error::new(
+                        "register_elsewhere",
+                        "This server only creates accounts on its own website.",
+                    ));
+                }
+            });
+            auth.register(request).await?;
+        }
+
+        self.save_session(&client, &args.server).await?;
+        Box::pin(self.approve_first_device(&client, &args.password)).await?;
+        if let Some(name) = args.name.filter(|name| !name.trim().is_empty()) {
+            client.account().set_display_name(Some(name.trim())).await?;
+        }
+        Box::pin(self.open(client)).await
+    }
+
+    async fn login(&self, args: Login) -> Result<()> {
+        let _guard = self.0.switching.lock().await;
+        self.must_be_signed_out().await?;
+        let client = self.client(&args.server).await?;
+        let device = args.device.unwrap_or_else(default_device_name);
+        client
+            .matrix_auth()
+            .login_username(args.username.trim(), &args.password)
+            .initial_device_display_name(&device)
+            .request_refresh_token()
+            .send()
+            .await
+            .map_err(wrong_password)?;
+        self.save_session(&client, &args.server).await?;
+
+        // An account without an identity yet (made elsewhere, never used for
+        // encrypted chats) gets one now. Otherwise this device waits for the
+        // recovery key or another device.
+        client.encryption().wait_for_e2ee_initialization_tasks().await;
+        let user = client.user_id().expect("signed in").to_owned();
+        if client.encryption().request_user_identity(&user).await?.is_none() {
+            Box::pin(self.approve_first_device(&client, &args.password)).await?;
+        }
+        Box::pin(self.open(client)).await
+    }
+
+    async fn approve_first_device(&self, client: &Client, password: &str) -> Result<()> {
+        let encryption = client.encryption();
+        encryption.wait_for_e2ee_initialization_tasks().await;
+        if let Err(error) = encryption.bootstrap_cross_signing(None).await {
+            let Some(info) = error.as_uiaa_response() else {
+                return Err(error.into());
+            };
+            let auth = password_auth(client, password, info.session.clone());
+            encryption.bootstrap_cross_signing(Some(auth)).await?;
+        }
+        Ok(())
+    }
+
+    async fn must_be_signed_out(&self) -> Result<()> {
+        if self.0.active.read().await.is_some() {
+            return Err(Error::new("signed_in", "Sign out of the current account first."));
+        }
+        // Left over from a sign-in that didn't finish.
+        self.wipe().await
+    }
+
+    async fn save_session(&self, client: &Client, server: &str) -> Result<()> {
+        let session = client.matrix_auth().session().expect("signed in");
+        let saved = SavedSession { server: server.trim().to_owned(), session };
+        Ok(self.0.vault.save(&self.key().await?, "session", &saved)?)
+    }
+
+    async fn open(&self, client: Client) -> Result<()> {
+        let sync = SyncService::builder(client.clone()).with_offline_mode().build().await?;
+        let active = Arc::new(Active {
+            client: client.clone(),
+            sync,
+            timelines: Default::default(),
+            verifications: Default::default(),
+            tasks: Default::default(),
+        });
+
+        self.watch_session(&active);
+        self.watch_connection(&active);
+        self.watch_rooms(&active);
+        self.watch_trust(&active);
+        client.send_queue().respawn_tasks_for_rooms_with_unsent_requests().await;
+        active.sync.start().await;
+
+        *self.0.active.write().await = Some(active);
+        self.emit("app.state", self.state().await?);
+        Ok(())
+    }
+
+    async fn close(&self) {
+        if let Some(active) = self.0.active.write().await.take() {
+            active.sync.stop().await;
+        }
+    }
+
+    /// Forget everything about the account on this device.
+    async fn wipe(&self) -> Result<()> {
+        self.close().await;
+        self.0.vault.remove("session")?;
+        for dir in [self.store_dir(), self.0.dir.join("search")] {
+            match tokio::fs::remove_dir_all(dir).await {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.into());
+                }
+                _ => (),
+            }
+        }
+        self.emit("app.state", self.state().await?);
+        Ok(())
+    }
+
+    /// Keep the saved session current, and notice when the server ends it.
+    fn watch_session(&self, active: &Arc<Active>) {
+        let engine = self.clone();
+        let client = active.client.clone();
+        let mut changes = client.subscribe_to_session_changes();
+        active.spawn(async move {
+            while let Ok(change) = changes.recv().await {
+                match change {
+                    SessionChange::TokensRefreshed => {
+                        let server = engine.saved_server().await;
+                        if let Err(error) = engine.save_session(&client, &server).await {
+                            tracing::error!("Couldn't save the session: {error}");
+                        }
+                    }
+                    SessionChange::UnknownToken(_) => engine.emit("account.signed_out_by_server", ()),
+                }
+            }
+        });
+    }
+
+    async fn saved_server(&self) -> String {
+        let Ok(key) = self.key().await else { return String::new() };
+        let saved = self.0.vault.load::<SavedSession>(&key, "session");
+        saved.ok().flatten().map(|saved| saved.server).unwrap_or_default()
+    }
+
+    fn watch_connection(&self, active: &Arc<Active>) {
+        let engine = self.clone();
+        let mut state = active.sync.state();
+        let weak = Arc::downgrade(active);
+        active.spawn(async move {
+            loop {
+                let now = state.get();
+                let name = match now {
+                    SyncState::Running => "online",
+                    SyncState::Idle => "connecting",
+                    _ => "offline",
+                };
+                engine.emit("app.connection", name);
+                if matches!(now, SyncState::Error(_) | SyncState::Terminated) {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    let Some(active) = weak.upgrade() else { return };
+                    active.sync.start().await;
+                }
+                if state.next().await.is_none() {
+                    return;
+                }
+            }
+        });
+    }
+}
+
+pub(crate) fn password_auth(client: &Client, password: &str, session: Option<String>) -> AuthData {
+    let user = client.user_id().expect("signed in").to_owned();
+    let identifier = UserIdentifier::Matrix(user.into());
+    AuthData::Password(assign!(Password::new(identifier, password.to_owned()), { session }))
+}
+
+pub(crate) fn wrong_password(error: impl Into<Error>) -> Error {
+    let error = error.into();
+    if error.code == "forbidden" || error.message.contains("401") {
+        return Error::new("wrong_password", "The username or password isn't right.");
+    }
+    error
+}
+
+fn default_device_name() -> String {
+    format!("Nacre on {}", std::env::consts::OS)
+}
+

@@ -9,20 +9,20 @@ Status: `[ ]` open, `[~]` partly, `[x]` test passed. Working name of the app: Na
   the feature on, and with it off nothing changed.
 - [ ] P3 No downgrade by the server. *Done when* a proxy that strips, swaps or withholds keys leads to
   no message sent, never to a classical one.
-- [ ] P4 The server stores only ciphertext. *Done when* a search of Synapse's database and media after
+- [x] P4 The server stores only ciphertext. *Done when* a search of Synapse's database and media after
   the test chat finds no test text, file content or key, and every encrypted to-device message is version 3.
 - [ ] P5 Call media keys travel in version 3 messages and rotate on join and leave. *Done when* a
   client without the key gets no usable media and a leaver's key stops working.
-- [ ] P6 Encrypted history backup with a symmetric key. *Done when* a fresh device with the recovery
+- [x] P6 Encrypted history backup with a symmetric key. *Done when* a fresh device with the recovery
   key reads old messages, and the server copy has no classical key wrap.
 - [ ] P7 A protection screen that says what is and isn't protected, from live state and not fixed text.
 
 ## Account and devices
 - [ ] A1 Create account, sign in, sign out, change password, delete account.
-- [ ] A2 Recovery key shown once, checked, and usable on a new device.
+- [~] A2 Recovery key shown once, checked, and usable on a new device.
 - [ ] A3 Device list, rename, remove, and new-device warning.
-- [ ] A4 Verify own device or a contact by comparing emoji.
-- [ ] A5 A contact's changed identity stops sending until accepted.
+- [~] A4 Verify own device or a contact by comparing emoji.
+- [~] A5 A contact's changed identity stops sending until accepted.
 - [ ] A6 App lock.
 
 ## Chats

@@ -1,0 +1,33 @@
+[package]
+name = "nacre-engine"
+description = "Everything in the app that isn't the interface: accounts, chats, keys and call signalling"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+matrix-sdk.workspace = true
+matrix-sdk-ui.workspace = true
+matrix-sdk-base.workspace = true
+argon2 = "0.5"
+base64 = "0.22"
+chacha20poly1305 = "0.10"
+eyeball-im = "0.9.1"
+futures-util = "0.3"
+hkdf = "0.13"
+mime = "0.3"
+rand = "0.10"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+thiserror = "2"
+tokio.workspace = true
+tracing.workspace = true
+url = "2"
+zeroize = "1"
+
+[dev-dependencies]
+anyhow.workspace = true
+tempfile = "3"
+tracing-subscriber.workspace = true

@@ -1,0 +1,509 @@
+//! Devices, identities, the recovery key and the encrypted backup.
+
+use std::{sync::Arc, time::Duration};
+
+use futures_util::StreamExt;
+use matrix_sdk::{
+    Client, Room, RoomMemberships,
+    encryption::{
+        VerificationState,
+        identities::UserIdentity,
+        verification::{
+            SasState, SasVerification, Verification, VerificationRequest, VerificationRequestState,
+        },
+    },
+    ruma::{
+        OwnedDeviceId, OwnedUserId,
+        api::client::uiaa::AuthData,
+        events::key::verification::{VerificationMethod, request::ToDeviceKeyVerificationRequestEvent},
+        events::room::message::{MessageType, OriginalSyncRoomMessageEvent},
+    },
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{Active, Engine, Error, Result, account, done, parse};
+
+/// What protects the account right now. All of it is read from live state.
+#[derive(Serialize)]
+pub(crate) struct Protection {
+    /// This device was approved with the recovery key or another device.
+    pub device_approved: bool,
+    /// The user has a recovery key.
+    pub recovery: bool,
+    /// Room keys are backed up, encrypted with a symmetric key.
+    pub backup: bool,
+    /// The keys that new conversations start with.
+    pub key_exchange: &'static str,
+}
+
+impl Protection {
+    pub fn phase(&self) -> &'static str {
+        if !self.device_approved {
+            "needs_approval"
+        } else if !self.recovery {
+            "needs_recovery"
+        } else {
+            "ready"
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum Flow {
+    Request(VerificationRequest),
+    Sas(SasVerification),
+}
+
+#[derive(Deserialize)]
+struct Unlock {
+    recovery_key: String,
+}
+
+#[derive(Deserialize)]
+struct UserArg {
+    user: OwnedUserId,
+}
+
+#[derive(Deserialize)]
+struct DeviceArg {
+    device: OwnedDeviceId,
+    name: Option<String>,
+    password: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Start {
+    /// Someone else, or nobody for one of the user's own devices.
+    user: Option<OwnedUserId>,
+}
+
+#[derive(Deserialize)]
+struct FlowArg {
+    flow: String,
+}
+
+impl Engine {
+    pub(crate) async fn trust_command(&self, command: &str, args: Value) -> Result<Option<Value>> {
+        let active = self.active().await?;
+        let client = &active.client;
+        let encryption = client.encryption();
+        Ok(match command {
+            "trust.protection" => Some(json!(self.protection(client).await?)),
+            // Makes a new recovery key. An older one stops working.
+            "trust.create_recovery" => {
+                self.must_be_approved(client).await?;
+                let store = encryption
+                    .secret_storage()
+                    .create_secret_store()
+                    .await
+                    .map_err(secret_storage)?;
+                store.export_secrets().await.map_err(secret_storage)?;
+                let backup = encryption.symmetric_backup();
+                backup.enable().await?;
+                backup.save_key_to(&store).await?;
+                backup.upload().await?;
+                let key = store.secret_storage_key();
+                self.emit("app.state", self.state().await?);
+                Some(json!({ "recovery_key": key }))
+            }
+            // Approves this device and brings the history back.
+            "trust.unlock_recovery" => {
+                let Unlock { recovery_key } = parse(args)?;
+                let store = encryption
+                    .secret_storage()
+                    .open_secret_store(recovery_key.trim())
+                    .await
+                    .map_err(|_| {
+                        Error::new("wrong_recovery_key", "That recovery key doesn't fit this account.")
+                    })?;
+                store.import_secrets().await.map_err(secret_storage)?;
+                self.see_own_approval(client).await?;
+                let backup = encryption.symmetric_backup();
+                let restored = match backup.enable_from(&store).await {
+                    Ok(true) => backup.restore().await?,
+                    Ok(false) => 0,
+                    Err(error) => {
+                        // The device is approved all the same. Say what's missing.
+                        tracing::warn!("The backup can't be used: {error}");
+                        0
+                    }
+                };
+                self.emit("app.state", self.state().await?);
+                Some(json!({ "restored": restored }))
+            }
+            "trust.devices" => {
+                let user = client.user_id().expect("signed in");
+                let known = encryption.get_user_devices(user).await?;
+                let devices: Vec<_> = client
+                    .devices()
+                    .await?
+                    .devices
+                    .into_iter()
+                    .map(|device| {
+                        let keys = known.get(&device.device_id);
+                        json!({
+                            "id": device.device_id,
+                            "name": device.display_name,
+                            "last_seen": device.last_seen_ts,
+                            "this": Some(&*device.device_id) == client.device_id(),
+                            "approved": keys.is_some_and(|keys| keys.is_cross_signed_by_owner()),
+                        })
+                    })
+                    .collect();
+                Some(json!({ "devices": devices }))
+            }
+            "trust.rename_device" => {
+                let DeviceArg { device, name, .. } = parse(args)?;
+                client.rename_device(&device, name.as_deref().unwrap_or_default().trim()).await?;
+                done()
+            }
+            "trust.remove_device" => {
+                let DeviceArg { device, password, .. } = parse(args)?;
+                self.remove_device(client, device, password).await?;
+                done()
+            }
+            "trust.contact" => {
+                let UserArg { user } = parse(args)?;
+                let identity = encryption.request_user_identity(&user).await?;
+                Some(json!({
+                    "user_id": user,
+                    "known": identity.is_some(),
+                    "verified": identity.as_ref().is_some_and(UserIdentity::is_verified),
+                    "changed": match &identity {
+                        Some(identity) => identity.has_verification_violation()
+                            || self.identity_changed(client, &user).await?,
+                        None => false,
+                    },
+                }))
+            }
+            "trust.changed" => {
+                #[derive(Deserialize)]
+                struct RoomArg {
+                    room: matrix_sdk::ruma::OwnedRoomId,
+                }
+                let RoomArg { room } = parse(args)?;
+                let room = self.room(&active, &room)?;
+                Some(json!({ "people": self.changed_identities(&room).await? }))
+            }
+            // The user looked at a changed identity and wants to go on.
+            "trust.accept_identity" => {
+                let UserArg { user } = parse(args)?;
+                let identity = encryption
+                    .get_user_identity(&user)
+                    .await?
+                    .ok_or_else(|| Error::not_found("person"))?;
+                if identity.has_verification_violation() {
+                    identity.withdraw_verification().await?;
+                }
+                identity.pin().await?;
+                self.emit("trust.identities", json!({ "people": [user] }));
+                done()
+            }
+            "trust.verify" => {
+                let Start { user } = parse(args)?;
+                let methods = vec![VerificationMethod::SasV1];
+                let own = client.user_id().expect("signed in").to_owned();
+                let user = user.unwrap_or(own);
+                let identity = encryption
+                    .request_user_identity(&user)
+                    .await?
+                    .ok_or_else(|| Error::not_found("person"))?;
+                let request = identity.request_verification_to_devices(methods).await?;
+                Some(json!({ "flow": self.follow_request(&active, request).await }))
+            }
+            "trust.verify_accept" => {
+                let FlowArg { flow } = parse(args)?;
+                if let Flow::Request(request) = self.flow(&active, &flow).await? {
+                    request.accept_with_methods(vec![VerificationMethod::SasV1]).await?;
+                }
+                done()
+            }
+            "trust.verify_match" => {
+                let FlowArg { flow } = parse(args)?;
+                if let Flow::Sas(sas) = self.flow(&active, &flow).await? {
+                    sas.confirm().await?;
+                }
+                done()
+            }
+            "trust.verify_mismatch" => {
+                let FlowArg { flow } = parse(args)?;
+                if let Flow::Sas(sas) = self.flow(&active, &flow).await? {
+                    sas.mismatch().await?;
+                }
+                done()
+            }
+            "trust.verify_cancel" => {
+                let FlowArg { flow } = parse(args)?;
+                match self.flow(&active, &flow).await? {
+                    Flow::Request(request) => request.cancel().await?,
+                    Flow::Sas(sas) => sas.cancel().await?,
+                }
+                done()
+            }
+            _ => None,
+        })
+    }
+
+    pub(crate) async fn protection(&self, client: &Client) -> Result<Protection> {
+        let encryption = client.encryption();
+        let device = encryption.get_own_device().await?;
+        Ok(Protection {
+            device_approved: device.is_some_and(|device| device.is_cross_signed_by_owner())
+                && encryption.cross_signing_status().await.is_some_and(|keys| keys.has_self_signing),
+            recovery: encryption.secret_storage().is_enabled().await.unwrap_or(false),
+            backup: encryption.symmetric_backup().is_enabled().await?,
+            key_exchange: "X25519 with ML-KEM-1024, then ML-KEM-768 at every turn",
+        })
+    }
+
+    /// The signature that approves this device goes through the server. Wait
+    /// until it's back, so that the interface doesn't show the old state.
+    async fn see_own_approval(&self, client: &Client) -> Result<()> {
+        let user = client.user_id().expect("signed in").to_owned();
+        for _ in 0..20 {
+            client.encryption().request_user_identity(&user).await?;
+            if self.protection(client).await?.device_approved {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        Err(Error::new("device_not_approved", "The server didn't confirm this device yet. Try again."))
+    }
+
+    async fn must_be_approved(&self, client: &Client) -> Result<()> {
+        if self.protection(client).await?.device_approved {
+            return Ok(());
+        }
+        Err(Error::new("device_not_approved", "Approve this device first."))
+    }
+
+    async fn identity_changed(&self, client: &Client, user: &matrix_sdk::ruma::UserId) -> Result<bool> {
+        let identity = client.encryption().get_user_identity(user).await?;
+        Ok(identity.is_some_and(|identity| identity.needs_approval()))
+    }
+
+    /// The people in a chat whose identity changed and wasn't accepted yet.
+    pub(crate) async fn changed_identities(&self, room: &Room) -> Result<Vec<String>> {
+        let mut changed = Vec::new();
+        for member in room.members(RoomMemberships::ACTIVE).await? {
+            if member.user_id() != room.own_user_id()
+                && self.identity_changed(&room.client(), member.user_id()).await?
+            {
+                changed.push(member.user_id().to_string());
+            }
+        }
+        Ok(changed)
+    }
+
+    async fn remove_device(
+        &self,
+        client: &Client,
+        device: OwnedDeviceId,
+        password: Option<String>,
+    ) -> Result<()> {
+        let devices = [device];
+        let Err(error) = client.delete_devices(&devices, None).await else { return Ok(()) };
+        let Some(info) = error.as_uiaa_response() else { return Err(error.into()) };
+        let Some(password) = password else {
+            return Err(Error::new("needs_password", "Enter your password to remove a device."));
+        };
+        let auth: AuthData = account::password_auth(client, &password, info.session.clone());
+        client.delete_devices(&devices, Some(auth)).await.map_err(account::wrong_password)?;
+        Ok(())
+    }
+
+    async fn flow(&self, active: &Active, id: &str) -> Result<Flow> {
+        let flows = active.verifications.lock().await;
+        flows.get(id).cloned().ok_or_else(|| Error::not_found("check"))
+    }
+
+    async fn follow_request(&self, active: &Arc<Active>, request: VerificationRequest) -> String {
+        let id = request.flow_id().to_owned();
+        let mut flows = active.verifications.lock().await;
+        if flows.insert(id.clone(), Flow::Request(request.clone())).is_some() {
+            return id;
+        }
+        drop(flows);
+
+        let engine = self.clone();
+        let weak = Arc::downgrade(active);
+        let flow = id.clone();
+        active.spawn(async move {
+            let base = json!({
+                "flow": flow,
+                "user": request.other_user_id(),
+                "own_device": request.is_self_verification(),
+                "incoming": !request.we_started(),
+            });
+            let tell = |step: &str, extra: Value| {
+                let mut data = base.clone();
+                data["step"] = json!(step);
+                if let (Some(data), Value::Object(extra)) = (data.as_object_mut(), extra) {
+                    data.extend(extra);
+                }
+                engine.emit("trust.verification", data);
+            };
+
+            let mut states = std::pin::pin!(request.changes());
+            let mut state = Some(request.state());
+            while let Some(now) = state {
+                match now {
+                    VerificationRequestState::Created { .. } => tell("waiting", json!({})),
+                    VerificationRequestState::Requested { .. } => tell("asked", json!({})),
+                    VerificationRequestState::Ready { .. } => {
+                        // Both sides may start. The SDK settles who goes first.
+                        if request.we_started()
+                            && let Ok(Some(sas)) = request.start_sas().await
+                        {
+                            return engine.follow_sas(weak, flow.clone(), sas, tell).await;
+                        }
+                        tell("starting", json!({}));
+                    }
+                    VerificationRequestState::Transitioned { verification, .. } => {
+                        if let Verification::SasV1(sas) = verification {
+                            return engine.follow_sas(weak, flow.clone(), sas, tell).await;
+                        }
+                    }
+                    VerificationRequestState::Done => return tell("done", json!({})),
+                    VerificationRequestState::Cancelled(info) => {
+                        return tell("cancelled", json!({ "reason": info.reason() }));
+                    }
+                }
+                state = states.next().await;
+            }
+        });
+        id
+    }
+
+    async fn follow_sas(
+        &self,
+        active: std::sync::Weak<Active>,
+        flow: String,
+        sas: SasVerification,
+        tell: impl Fn(&str, Value),
+    ) {
+        if let Some(active) = active.upgrade() {
+            active.verifications.lock().await.insert(flow, Flow::Sas(sas.clone()));
+        }
+        let mut states = std::pin::pin!(sas.changes());
+        let mut state = Some(sas.state());
+        while let Some(now) = state {
+            match now {
+                SasState::Started { .. } if !sas.we_started() => {
+                    if let Err(error) = sas.accept().await {
+                        tracing::warn!("Couldn't accept the check: {error}");
+                    }
+                }
+                SasState::KeysExchanged { emojis, decimals } => {
+                    let emoji: Option<Vec<_>> = emojis.map(|emojis| {
+                        let all = emojis.emojis.iter();
+                        all.map(|one| json!([one.symbol, one.description])).collect()
+                    });
+                    tell("compare", json!({ "emoji": emoji, "numbers": decimals }));
+                }
+                SasState::Confirmed => tell("confirmed", json!({})),
+                SasState::Done { .. } => {
+                    tell("done", json!({}));
+                    if let Ok(state) = self.state().await {
+                        self.emit("app.state", state);
+                    }
+                    self.emit("trust.identities", json!({ "people": [sas.other_user_id()] }));
+                    return;
+                }
+                SasState::Cancelled(info) => {
+                    return tell("cancelled", json!({ "reason": info.reason() }));
+                }
+                _ => (),
+            }
+            state = states.next().await;
+        }
+    }
+
+    pub(crate) fn watch_trust(&self, active: &Arc<Active>) {
+        let client = active.client.clone();
+        let weak = Arc::downgrade(active);
+
+        // Someone asks to compare emoji: another device of ours, or a contact.
+        let (engine, account) = (self.clone(), weak.clone());
+        client.add_event_handler(move |event: ToDeviceKeyVerificationRequestEvent, client: Client| {
+            let (engine, account) = (engine.clone(), account.clone());
+            async move {
+                engine.incoming(&client, account, &event.sender, event.content.transaction_id.as_str()).await;
+            }
+        });
+        let (engine, account) = (self.clone(), weak.clone());
+        client.add_event_handler(move |event: OriginalSyncRoomMessageEvent, client: Client| {
+            let (engine, account) = (engine.clone(), account.clone());
+            async move {
+                if matches!(event.content.msgtype, MessageType::VerificationRequest(_))
+                    && Some(&*event.sender) != client.user_id()
+                {
+                    engine.incoming(&client, account, &event.sender, event.event_id.as_str()).await;
+                }
+            }
+        });
+
+        // New room keys go to the backup, a little later so that they go together.
+        let (engine, encryption) = (self.clone(), client.encryption());
+        active.spawn(async move {
+            encryption.wait_for_e2ee_initialization_tasks().await;
+            let backup = encryption.symmetric_backup();
+            let Some(keys) = encryption.room_keys_received_stream().await else { return };
+            let mut keys = std::pin::pin!(keys);
+            loop {
+                if backup.is_enabled().await.unwrap_or(false) {
+                    match backup.upload().await {
+                        Ok(0) => (),
+                        Ok(count) => engine.emit("trust.backed_up", json!({ "count": count })),
+                        Err(error) => tracing::warn!("The backup is behind: {error}"),
+                    }
+                }
+                if keys.next().await.is_none() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        });
+
+        // Tell the interface when someone's identity or our own approval changes.
+        let (engine, encryption) = (self.clone(), client.encryption());
+        active.spawn(async move {
+            let Ok(changes) = encryption.user_identities_stream().await else { return };
+            let mut changes = std::pin::pin!(changes);
+            while let Some(change) = changes.next().await {
+                let people: Vec<_> = change.new.keys().chain(change.changed.keys()).collect();
+                engine.emit("trust.identities", json!({ "people": people }));
+            }
+        });
+        let (engine, encryption) = (self.clone(), client.encryption());
+        active.spawn(async move {
+            let mut state = encryption.verification_state();
+            while let Some(now) = state.next().await {
+                if now != VerificationState::Unknown
+                    && let Ok(state) = engine.state().await
+                {
+                    engine.emit("app.state", state);
+                }
+            }
+        });
+    }
+
+    async fn incoming(
+        &self,
+        client: &Client,
+        active: std::sync::Weak<Active>,
+        sender: &matrix_sdk::ruma::UserId,
+        flow: &str,
+    ) {
+        let request = client.encryption().get_verification_request(sender, flow).await;
+        if let (Some(request), Some(active)) = (request, active.upgrade()) {
+            self.follow_request(&active, request).await;
+        }
+    }
+}
+
+fn secret_storage(error: impl std::fmt::Display) -> Error {
+    tracing::warn!("Secret storage: {error}");
+    Error::new("recovery", "The recovery key couldn't be set up. Try again.")
+}

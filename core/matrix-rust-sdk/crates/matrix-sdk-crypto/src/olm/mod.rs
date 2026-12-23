@@ -262,6 +262,45 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(feature = "post-quantum")]
+    #[async_test]
+    async fn test_relations_stay_inside_the_encryption() {
+        let alice = Account::with_device_id(alice_id(), alice_device_id());
+        let room_id = room_id!("!test:localhost");
+        let relation = json!({ "rel_type": "m.annotation", "event_id": "$message", "key": "👍" });
+        let (outbound, inbound) = alice.create_group_session_pair_with_defaults(room_id).await;
+        let event = |content: Value| -> EncryptedEvent {
+            let event = json!({
+                "sender": alice.user_id(),
+                "event_id": "$reaction",
+                "origin_server_ts": 0u64,
+                "room_id": room_id,
+                "type": "m.room.encrypted",
+                "content": content,
+            });
+            json_convert(&event).unwrap()
+        };
+
+        // The server doesn't see the relation, and the recipient does.
+        let content = message_like_event_content!({ "m.relates_to": relation });
+        let result = outbound.encrypt("m.reaction", &content).await;
+        let encrypted: Value = json_convert(&result.content).unwrap();
+        assert!(encrypted.get("m.relates_to").is_none());
+        let (decrypted, _) = inbound.decrypt(&event(encrypted)).await.unwrap();
+        let decrypted: Value = json_convert(&decrypted).unwrap();
+        assert_eq!(decrypted["content"]["m.relates_to"], relation);
+
+        // A relation that the server adds is ignored.
+        let result = outbound.encrypt("m.dummy", &message_like_event_content!({})).await;
+        let mut encrypted: Value = json_convert(&result.content).unwrap();
+        encrypted["m.relates_to"] = relation;
+        let (decrypted, _) = inbound.decrypt(&event(encrypted)).await.unwrap();
+        let decrypted: Value = json_convert(&decrypted).unwrap();
+        assert!(decrypted["content"].get("m.relates_to").is_none());
+    }
+
+    // The post-quantum mode keeps relations encrypted, see the test above.
+    #[cfg(not(feature = "post-quantum"))]
     #[async_test]
     async fn test_relates_to_decryption() {
         let alice = Account::with_device_id(alice_id(), alice_device_id());

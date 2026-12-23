@@ -589,6 +589,12 @@ impl OutboundGroupSession {
 
         let payload = Payload { event_type, content, room_id: &self.room_id };
 
+        // The relation tells which message this one reacts to, replies to or
+        // changes, and for a reaction also the emoji. The post-quantum mode
+        // leaves it inside the encryption.
+        #[cfg(feature = "post-quantum")]
+        let relates_to = None;
+        #[cfg(not(feature = "post-quantum"))]
         let relates_to = content
             .get_field::<serde_json::Value>("m.relates_to")
             .expect("serde_json::Value deserialization with valid JSON input never fails");

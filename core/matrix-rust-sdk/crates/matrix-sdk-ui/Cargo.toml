@@ -17,6 +17,10 @@ uniffi = ["dep:uniffi", "matrix-sdk/uniffi", "matrix-sdk-base/uniffi", "ruma/uns
 
 rustls-aws-lc-rs = ["matrix-sdk/rustls-aws-lc-rs"]
 
+# See the feature of the same name in matrix-sdk-crypto. The timeline then also
+# ignores reactions and edits that arrive without encryption.
+post-quantum = ["matrix-sdk/post-quantum"]
+
 # Add support for encrypted extensible events.
 unstable-msc3956 = ["ruma/unstable-msc3956"]
 

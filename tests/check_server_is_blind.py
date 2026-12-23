@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Checks what the chat server kept after the live tests.
+
+It reads the test server's own database and media folder, the way someone who
+took over the server would, and fails when it finds
+- any of the words, file contents or file names that the tests sent,
+- a message in a chat that isn't encrypted,
+- an encrypted device-to-device message that isn't Olm version 3,
+- a one-time key or key backup without the post-quantum part.
+
+    check_server_is_blind.py path/to/homeserver.db path/to/media_store
+"""
+
+import collections, json, pathlib, sqlite3, sys
+
+database, media = map(pathlib.Path, sys.argv[1:3])
+V3 = "io.github.orion2809.olm.v3.curve25519-mlkem-aes-sha2"
+ONE_TIME = "io.github.orion2809.signed_curve25519_mlkem1024"
+BACKUP = "io.github.orion2809.megolm_backup.v1.xchacha20-poly1305"
+SECRETS = [b"MARKER", "MARKER".encode("utf-16-le"), b"TUFSS0VS"]  # the last one is base64
+problems, seen = [], collections.Counter()
+
+# The user names are there for the server to see. Not finding them would mean
+# that the search itself doesn't work.
+def holds(word):
+    return any(word in path.read_bytes() for path in files)
+
+files = [database, *database.parent.glob(database.name + "-*")]
+files += [path for path in media.rglob("*") if path.is_file()] if media.exists() else []
+for path in files:
+    content = path.read_bytes()
+    seen["files searched"] += 1
+    problems += [f"{path.name} holds a word from the tests" for word in SECRETS if word in content]
+
+if not holds(b"alice"):
+    problems.append("the search doesn't even find a user name, so it proves nothing")
+db = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+ALLOWED = {"m.room.encrypted", "m.room.redaction"}
+for kind, state_key, count in db.execute(
+    "SELECT type, state_key IS NOT NULL, count(*) FROM events GROUP BY 1, 2"
+):
+    if not state_key:
+        seen[f"events of type {kind}"] = count
+        if kind not in ALLOWED:
+            problems.append(f"{count} events of type {kind} aren't encrypted")
+
+for table in ("device_inbox",):
+    for (message,) in db.execute(f"SELECT message_json FROM {table}"):
+        message = json.loads(message)
+        content = message.get("content", {})
+        if message.get("type") == "m.room.encrypted":
+            seen[f"waiting device messages, {content.get('algorithm')}"] += 1
+            if content.get("algorithm") != V3:
+                problems.append("a device message isn't Olm version 3")
+
+for table, column in (("e2e_one_time_keys_json", "algorithm"), ("e2e_fallback_keys_json", "algorithm")):
+    for algorithm, count in db.execute(f"SELECT {column}, count(*) FROM {table} GROUP BY 1"):
+        seen[f"{table}, {algorithm}"] = count
+        if algorithm != ONE_TIME:
+            problems.append(f"{count} keys in {table} are {algorithm}")
+
+for algorithm, count in db.execute("SELECT algorithm, count(*) FROM e2e_room_keys_versions GROUP BY 1"):
+    seen[f"backups, {algorithm}"] = count
+    if algorithm != BACKUP:
+        problems.append(f"{count} backups use {algorithm}")
+for (data,) in db.execute("SELECT session_data FROM e2e_room_keys"):
+    seen["backed up room keys"] += 1
+    if set(json.loads(data)) != {"nonce", "ciphertext"}:
+        problems.append("a backed up room key has fields that it shouldn't have")
+
+for (content,) in db.execute(
+    "SELECT json FROM event_json JOIN events USING (event_id) WHERE type = 'm.room.encrypted'"
+):
+    if "m.relates_to" in json.loads(content)["content"]:
+        problems.append("a message shows the server which other message it belongs to")
+
+for name, count in sorted(seen.items()):
+    print(f"{count:6}  {name}")
+if not seen["backed up room keys"] or not seen["events of type m.room.encrypted"]:
+    problems.append("there's nothing to check: run the live tests first")
+print(*(["", *sorted(set(problems))] if problems else ["", "The server can't read anything the tests sent."]), sep="\n")
+sys.exit(bool(problems))

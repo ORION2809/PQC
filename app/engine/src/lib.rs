@@ -1,0 +1,133 @@
+//! The app's engine. The interface sends it named commands with JSON arguments
+//! and listens to its events; nothing else crosses the line between them.
+
+#![recursion_limit = "512"]
+
+mod account;
+mod error;
+mod rooms;
+mod timeline;
+mod trust;
+pub mod vault;
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use matrix_sdk::Client;
+use matrix_sdk_ui::sync_service::SyncService;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use tokio::{
+    sync::{Mutex, RwLock, broadcast},
+    task::AbortHandle,
+};
+
+pub use error::{Error, Result};
+use vault::{Secret, Vault};
+
+/// Something the interface should know about.
+#[derive(Clone, Debug, Serialize)]
+pub struct Event {
+    pub event: &'static str,
+    pub data: Value,
+}
+
+#[derive(Clone)]
+pub struct Engine(Arc<Inner>);
+
+struct Inner {
+    dir: PathBuf,
+    vault: Vault,
+    events: broadcast::Sender<Event>,
+    /// Commands that change which account is open run one at a time.
+    switching: Mutex<()>,
+    key: RwLock<Option<Secret>>,
+    active: RwLock<Option<Arc<Active>>>,
+}
+
+/// An account that is signed in and open.
+pub(crate) struct Active {
+    pub client: Client,
+    pub sync: SyncService,
+    pub timelines: Mutex<HashMap<String, Arc<timeline::OpenTimeline>>>,
+    pub verifications: Mutex<HashMap<String, trust::Flow>>,
+    /// Kept in memory only, for the few steps that ask for the password again
+    /// right after signing in.
+    tasks: std::sync::Mutex<Vec<AbortHandle>>,
+}
+
+impl Active {
+    /// Run something for as long as the account is open.
+    pub fn spawn(&self, future: impl Future<Output = ()> + Send + 'static) {
+        let mut tasks = self.tasks.lock().expect("not poisoned");
+        tasks.retain(|task| !task.is_finished());
+        tasks.push(tokio::spawn(future).abort_handle());
+    }
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        for task in self.tasks.get_mut().expect("not poisoned") {
+            task.abort();
+        }
+    }
+}
+
+impl Engine {
+    /// Start the engine on a folder of its own. `device_secret` comes from the
+    /// platform's key store.
+    pub fn new(dir: &Path, device_secret: Secret) -> Result<Self> {
+        let vault = Vault::new(dir, device_secret)?;
+        Ok(Self(Arc::new(Inner {
+            dir: dir.to_owned(),
+            vault,
+            events: broadcast::channel(4096).0,
+            switching: Mutex::new(()),
+            key: RwLock::new(None),
+            active: RwLock::new(None),
+        })))
+    }
+
+    pub fn events(&self) -> broadcast::Receiver<Event> {
+        self.0.events.subscribe()
+    }
+
+    pub(crate) fn emit(&self, event: &'static str, data: impl Serialize) {
+        let data = serde_json::to_value(data).expect("events are valid JSON");
+        // Nobody listening is fine: the interface asks for the state on start.
+        let _ = self.0.events.send(Event { event, data });
+    }
+
+    pub(crate) async fn active(&self) -> Result<Arc<Active>> {
+        self.0
+            .active
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| Error::new("signed_out", "Sign in first."))
+    }
+
+    /// Run a command.
+    pub async fn dispatch(&self, command: &str, args: Value) -> Result<Value> {
+        let answer = match command.split_once('.').map_or(command, |(area, _)| area) {
+            // On the heap: these futures are too big for a phone thread's stack.
+            "account" | "app" => Box::pin(self.account_command(command, args)).await?,
+            "rooms" | "people" => Box::pin(self.rooms_command(command, args)).await?,
+            "timeline" | "media" => Box::pin(self.timeline_command(command, args)).await?,
+            "trust" => Box::pin(self.trust_command(command, args)).await?,
+            _ => None,
+        };
+        answer.ok_or_else(|| Error::bad_request(format!("Unknown command {command}")))
+    }
+}
+
+pub(crate) fn parse<T: DeserializeOwned>(args: Value) -> Result<T> {
+    Ok(serde_json::from_value(args)?)
+}
+
+pub(crate) fn done() -> Option<Value> {
+    Some(json!({}))
+}

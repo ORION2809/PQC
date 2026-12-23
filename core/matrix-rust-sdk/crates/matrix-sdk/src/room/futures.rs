@@ -401,8 +401,11 @@ async fn prepare_message_like_event<'a>(
     if room.latest_encryption_state().await?.is_encrypted() {
         Span::current().record("is_room_encrypted", true);
         // Reactions are currently famously not encrypted, skip encrypting
-        // them until they are.
-        if MessageLikeEventType::from(event_type) == MessageLikeEventType::Reaction {
+        // them until they are. The post-quantum mode encrypts them: they say
+        // what someone thinks of a message.
+        if !cfg!(feature = "post-quantum")
+            && MessageLikeEventType::from(event_type) == MessageLikeEventType::Reaction
+        {
             trace!("Sending plaintext event because of the event type.");
         } else {
             trace!(

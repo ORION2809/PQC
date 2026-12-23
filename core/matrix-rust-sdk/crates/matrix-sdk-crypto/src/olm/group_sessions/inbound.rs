@@ -644,8 +644,12 @@ impl InboundGroupSession {
             serde_json::to_value(&event.unsigned).unwrap_or_default(),
         );
 
-        if let Some(decrypted_content) =
-            decrypted_object.get_mut("content").and_then(|c| c.as_object_mut())
+        // A relation outside of the encryption can come from the server, which
+        // could turn a message into a reply to something else with it. In the
+        // post-quantum mode, only what the sender encrypted counts.
+        if cfg!(not(feature = "post-quantum"))
+            && let Some(decrypted_content) =
+                decrypted_object.get_mut("content").and_then(|c| c.as_object_mut())
             && !decrypted_content.contains_key("m.relates_to")
             && let Some(relation) = &event.content.relates_to
         {

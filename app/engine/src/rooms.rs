@@ -1,0 +1,532 @@
+//! The chat list, making and changing chats, and people.
+
+use std::{sync::Arc, time::Duration};
+
+use futures_util::future::join_all;
+use matrix_sdk::{
+    Room, RoomMemberships, RoomState,
+    notification_settings::RoomNotificationMode,
+    ruma::{
+        Int, OwnedRoomId, OwnedUserId, UserId,
+        api::client::room::create_room::v3::{Request as CreateRoom, RoomPreset},
+        assign,
+        events::{
+            StateEventType,
+            room::power_levels::UserPowerLevel,
+            tag::{TagInfo, TagName},
+        },
+        serde::Raw,
+    },
+};
+use matrix_sdk_base::latest_event::LatestEventValue as BaseLatest;
+use matrix_sdk_ui::timeline::{LatestEventValue, LatestEventValueLocalState, RoomExt, TimelineDetails};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::{Active, Engine, Error, Result, done, parse, timeline};
+
+const ARCHIVED: &str = "u.nacre.archived";
+/// How long messages are kept, in seconds. Everyone in the chat sees it.
+pub(crate) const DISAPPEARING: &str = "io.github.orion2809.disappearing";
+pub(crate) const CALL_MEMBER: &str = "org.matrix.msc3401.call.member";
+
+#[derive(Deserialize)]
+struct RoomArg {
+    room: OwnedRoomId,
+}
+
+#[derive(Deserialize)]
+struct UserArg {
+    user: OwnedUserId,
+}
+
+#[derive(Deserialize)]
+struct RoomUser {
+    room: OwnedRoomId,
+    user: OwnedUserId,
+}
+
+#[derive(Deserialize)]
+struct CreateGroup {
+    name: String,
+    #[serde(default)]
+    topic: Option<String>,
+    people: Vec<OwnedUserId>,
+}
+
+#[derive(Deserialize)]
+struct Change {
+    room: OwnedRoomId,
+    name: Option<String>,
+    topic: Option<String>,
+    picture: Option<String>,
+    mime: Option<String>,
+    disappearing: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct Flag {
+    room: OwnedRoomId,
+    on: bool,
+}
+
+#[derive(Deserialize)]
+struct Role {
+    room: OwnedRoomId,
+    user: OwnedUserId,
+    admin: bool,
+}
+
+#[derive(Deserialize)]
+struct Query {
+    query: String,
+}
+
+impl Engine {
+    pub(crate) async fn rooms_command(&self, command: &str, args: Value) -> Result<Option<Value>> {
+        let active = self.active().await?;
+        let client = &active.client;
+        Ok(match command {
+            "rooms.list" => Some(room_list(&active).await?),
+            "rooms.info" => {
+                let RoomArg { room } = parse(args)?;
+                Some(info(&self.room(&active, &room)?).await?)
+            }
+            "rooms.start_chat" => {
+                let UserArg { user } = parse(args)?;
+                if Some(&*user) == client.user_id() {
+                    return Err(Error::new("yourself", "That's your own address."));
+                }
+                let existing = client.get_dm_rooms(&user).find(|room| {
+                    room.state() == RoomState::Joined && room.encryption_state().is_encrypted()
+                });
+                let room = match existing {
+                    Some(room) => room,
+                    None => {
+                        self.must_be_reachable(&active, &user).await?;
+                        client.create_room(new_room(None, None, vec![user], true)).await?
+                    }
+                };
+                Some(json!({ "room": room.room_id() }))
+            }
+            "rooms.start_group" => {
+                let CreateGroup { name, topic, people } = parse(args)?;
+                let name = name.trim().to_owned();
+                if name.is_empty() {
+                    return Err(Error::bad_request("Give the group a name."));
+                }
+                for person in &people {
+                    self.must_be_reachable(&active, person).await?;
+                }
+                let room = client.create_room(new_room(Some(name), topic, people, false)).await?;
+                Some(json!({ "room": room.room_id() }))
+            }
+            "rooms.accept" => {
+                let RoomArg { room } = parse(args)?;
+                let room = self.room(&active, &room)?;
+                let details = room.invite_details().await.ok();
+                room.join().await?;
+                if room.is_direct().await.unwrap_or(false)
+                    && let Some(inviter) = details.and_then(|details| details.inviter)
+                {
+                    let inviter = inviter.user_id().to_owned();
+                    client.account().mark_as_dm(room.room_id(), &[inviter]).await?;
+                }
+                done()
+            }
+            "rooms.leave" => {
+                let RoomArg { room } = parse(args)?;
+                let open = active.timelines.lock().await.remove(room.as_str());
+                drop(open);
+                let room = self.room(&active, &room)?;
+                if room.state() != RoomState::Left {
+                    room.leave().await?;
+                }
+                room.forget().await?;
+                self.emit("rooms.list", room_list(&active).await?);
+                done()
+            }
+            "rooms.change" => {
+                let Change { room, name, topic, picture, mime, disappearing } = parse(args)?;
+                let room = self.room(&active, &room)?;
+                if let Some(name) = name {
+                    room.set_name(name.trim().to_owned()).await?;
+                }
+                if let Some(topic) = topic {
+                    room.set_room_topic(topic.trim()).await?;
+                }
+                if let Some(picture) = picture {
+                    use base64::{Engine as _, engine::general_purpose::STANDARD};
+                    if picture.is_empty() {
+                        room.remove_avatar().await?;
+                    } else {
+                        let mime = mime.as_deref().unwrap_or("image/jpeg").parse();
+                        let mime = mime.map_err(|_| Error::bad_request("Unknown picture type"))?;
+                        let bytes = STANDARD
+                            .decode(picture)
+                            .map_err(|_| Error::bad_request("The picture is damaged"))?;
+                        room.upload_avatar(&mime, bytes, None).await?;
+                    }
+                }
+                if let Some(seconds) = disappearing {
+                    room.send_state_event_raw(DISAPPEARING, "", json!({ "seconds": seconds }))
+                        .await?;
+                }
+                done()
+            }
+            "rooms.invite" => {
+                let RoomUser { room, user } = parse(args)?;
+                self.must_be_reachable(&active, &user).await?;
+                self.room(&active, &room)?.invite_user_by_id(&user).await?;
+                done()
+            }
+            "rooms.remove" => {
+                let RoomUser { room, user } = parse(args)?;
+                self.room(&active, &room)?.kick_user(&user, None).await?;
+                done()
+            }
+            "rooms.set_role" => {
+                let Role { room, user, admin } = parse(args)?;
+                let level: Int = if admin { 100 } else { 0 }.into();
+                self.room(&active, &room)?.update_power_levels(vec![(&user, level)]).await?;
+                done()
+            }
+            "rooms.pin" => {
+                let Flag { room, on } = parse(args)?;
+                self.room(&active, &room)?.set_is_favourite(on, None).await?;
+                done()
+            }
+            "rooms.archive" => {
+                let Flag { room, on } = parse(args)?;
+                let room = self.room(&active, &room)?;
+                if on {
+                    room.set_tag(archived(), TagInfo::new()).await?;
+                } else {
+                    room.remove_tag(archived()).await?;
+                }
+                done()
+            }
+            "rooms.mute" => {
+                let Flag { room, on } = parse(args)?;
+                let settings = client.notification_settings().await;
+                if on {
+                    settings.set_room_notification_mode(&room, RoomNotificationMode::Mute).await?;
+                } else {
+                    settings.delete_user_defined_room_rules(&room).await?;
+                }
+                self.emit("rooms.list", room_list(&active).await?);
+                done()
+            }
+            "rooms.mark_unread" => {
+                let Flag { room, on } = parse(args)?;
+                self.room(&active, &room)?.set_unread_flag(on).await?;
+                done()
+            }
+            "people.search" => {
+                let Query { query } = parse(args)?;
+                let query = query.trim();
+                let mut people: Vec<Value> = Vec::new();
+                if let Ok(user) = UserId::parse(query) {
+                    // A full address also finds people the directory hides.
+                    if let Ok(profile) = client.account().fetch_user_profile_of(&user).await {
+                        let name = profile.get("displayname").cloned();
+                        let avatar = profile.get("avatar_url").cloned();
+                        people.push(json!({ "user_id": user, "name": name, "avatar": avatar }));
+                    }
+                } else if !query.is_empty() {
+                    for user in client.search_users(query, 20).await?.results {
+                        if Some(&*user.user_id) != client.user_id() {
+                            people.push(json!({
+                                "user_id": user.user_id,
+                                "name": user.display_name,
+                                "avatar": user.avatar_url,
+                            }));
+                        }
+                    }
+                }
+                Some(json!({ "people": people }))
+            }
+            "people.block" => {
+                #[derive(Deserialize)]
+                struct Block {
+                    user: OwnedUserId,
+                    on: bool,
+                }
+                let Block { user, on } = parse(args)?;
+                if on {
+                    client.account().ignore_user(&user).await?;
+                } else {
+                    client.account().unignore_user(&user).await?;
+                }
+                done()
+            }
+            "people.blocked" => {
+                Some(json!({ "people": client.subscribe_to_ignore_user_list_changes().get() }))
+            }
+            _ => None,
+        })
+    }
+
+    pub(crate) fn room(&self, active: &Active, room: &OwnedRoomId) -> Result<Room> {
+        active.client.get_room(room).ok_or_else(|| Error::not_found("chat"))
+    }
+
+    /// Someone can only be written to when they have a device that takes part
+    /// in the post-quantum encryption and that they have approved.
+    async fn must_be_reachable(&self, active: &Active, user: &UserId) -> Result<()> {
+        let encryption = active.client.encryption();
+        if encryption.request_user_identity(user).await?.is_none() {
+            return Err(Error::new(
+                "not_protected",
+                format!("{user} doesn't have an account that can receive protected messages."),
+            ));
+        }
+        let devices = encryption.get_user_devices(user).await?;
+        if !devices.devices().any(|device| device.is_cross_signed_by_owner()) {
+            return Err(Error::new(
+                "not_protected",
+                format!("{user} has no approved device yet, so nothing can be encrypted for them."),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn watch_rooms(&self, active: &Arc<Active>) {
+        let engine = self.clone();
+        let mut changes = active.client.room_info_notable_update_receiver();
+        let mut sending = active.client.send_queue().subscribe();
+        let weak = Arc::downgrade(active);
+        active.spawn(async move {
+            use tokio::sync::broadcast::error::RecvError;
+            loop {
+                // Lagging behind is fine: the whole list is sent anyway.
+                tokio::select! {
+                    change = changes.recv() => if matches!(change, Err(RecvError::Closed)) { return },
+                    change = sending.recv() => if matches!(change, Err(RecvError::Closed)) { return },
+                }
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                changes = changes.resubscribe();
+                sending = sending.resubscribe();
+                let Some(active) = weak.upgrade() else { return };
+                match room_list(&active).await {
+                    Ok(list) => engine.emit("rooms.list", list),
+                    Err(error) => tracing::warn!("Couldn't list the chats: {error}"),
+                }
+            }
+        });
+    }
+}
+
+fn archived() -> TagName {
+    TagName::from(ARCHIVED)
+}
+
+/// Every chat is encrypted from its first event, closed to guests, and hides
+/// what was said before someone joined.
+fn new_room(
+    name: Option<String>,
+    topic: Option<String>,
+    invite: Vec<OwnedUserId>,
+    is_direct: bool,
+) -> CreateRoom {
+    let state = |kind: &str, content: Value| {
+        Raw::new(&json!({ "type": kind, "state_key": "", "content": content }))
+            .expect("valid JSON")
+            .cast_unchecked()
+    };
+    assign!(CreateRoom::new(), {
+        name,
+        topic: topic.filter(|topic| !topic.trim().is_empty()),
+        invite,
+        is_direct,
+        preset: Some(if is_direct { RoomPreset::TrustedPrivateChat } else { RoomPreset::PrivateChat }),
+        initial_state: vec![
+            state("m.room.encryption", json!({
+                "algorithm": "m.megolm.v1.aes-sha2",
+                // A new sender key at least once a day and every 100 messages.
+                "rotation_period_ms": 86_400_000,
+                "rotation_period_msgs": 100,
+            })),
+            state("m.room.history_visibility", json!({ "history_visibility": "joined" })),
+            state("m.room.guest_access", json!({ "guest_access": "forbidden" })),
+        ],
+        power_level_content_override: Some(
+            Raw::new(&json!({ "events": {
+                CALL_MEMBER: 0,
+                DISAPPEARING: if is_direct { 0 } else { 50 },
+                "m.room.encryption": 100,
+                "m.room.history_visibility": 100,
+            } })).expect("valid JSON").cast_unchecked(),
+        ),
+    })
+}
+
+async fn room_list(active: &Active) -> Result<Value> {
+    let rooms: Vec<_> = active
+        .client
+        .rooms()
+        .into_iter()
+        .filter(|room| {
+            matches!(room.state(), RoomState::Joined | RoomState::Invited) && !room.is_space()
+        })
+        .collect();
+    let mut rooms = join_all(rooms.iter().map(summary)).await;
+    rooms.retain(|room| !room.is_null());
+    rooms.sort_by_key(|room| std::cmp::Reverse(room["at"].as_u64().unwrap_or(0)));
+    Ok(json!({ "rooms": rooms }))
+}
+
+async fn summary(room: &Room) -> Value {
+    let invited = room.state() == RoomState::Invited;
+    let (preview, at) = preview(room).await;
+    let tags = room.tags().await.ok().flatten().unwrap_or_default();
+    let is_dm = room.is_direct().await.unwrap_or(false);
+    let contact = is_dm.then(|| contact(room)).flatten();
+    let inviter = if invited {
+        room.invite_details().await.ok().map(|details| {
+            json!({
+                "user_id": details.inviter.as_ref().map(|inviter| inviter.user_id()),
+                "name": details.inviter.as_ref().map(|inviter| inviter.name()),
+            })
+        })
+    } else {
+        None
+    };
+    let muted = room.cached_user_defined_notification_mode() == Some(RoomNotificationMode::Mute);
+
+    json!({
+        "id": room.room_id(),
+        "name": name(room).await,
+        "avatar": avatar(room, contact.as_deref()).await,
+        "direct": is_dm,
+        "contact": contact,
+        "invited": invited,
+        "inviter": inviter,
+        "encrypted": room.encryption_state().is_encrypted(),
+        "unread": room.num_unread_messages(),
+        "mentions": room.num_unread_mentions(),
+        "marked_unread": room.is_marked_unread(),
+        "pinned": tags.contains_key(&TagName::Favorite),
+        "archived": tags.contains_key(&archived()),
+        "muted": muted,
+        "in_call": room.has_active_room_call(),
+        "people": room.active_members_count(),
+        "preview": preview,
+        "at": at,
+    })
+}
+
+pub(crate) async fn name(room: &Room) -> String {
+    match room.display_name().await {
+        Ok(name) => name.to_string(),
+        Err(_) => room.room_id().to_string(),
+    }
+}
+
+fn contact(room: &Room) -> Option<OwnedUserId> {
+    room.direct_targets().iter().find_map(|target| target.as_user_id().map(ToOwned::to_owned))
+}
+
+async fn avatar(room: &Room, contact: Option<&UserId>) -> Option<String> {
+    if let Some(avatar) = room.avatar_url() {
+        return Some(avatar.to_string());
+    }
+    let member = room.get_member_no_sync(contact?).await.ok()??;
+    member.avatar_url().map(ToString::to_string)
+}
+
+async fn preview(room: &Room) -> (Value, Option<u64>) {
+    let recency = room.latest_event_timestamp().map(|at| at.get().into());
+    let unprotected = match std::ops::Deref::deref(room).latest_event() {
+        BaseLatest::Remote(event) => event.encryption_info().is_none(),
+        _ => false,
+    };
+    let own = room.own_user_id();
+    match RoomExt::latest_event(room).await {
+        LatestEventValue::Remote { timestamp, sender, is_own, profile, content } => {
+            let content = timeline::content(&content, own);
+            // Words that reached us without encryption are never shown.
+            let content = if unprotected && content["kind"] == "message" {
+                json!({ "kind": "unprotected" })
+            } else {
+                content
+            };
+            let name = match &profile {
+                TimelineDetails::Ready(profile) => profile.display_name.clone(),
+                _ => None,
+            };
+            let value = json!({ "own": is_own, "sender": sender, "name": name, "content": content });
+            (value, Some(timestamp.get().into()))
+        }
+        LatestEventValue::Local { timestamp, content, state, .. } => {
+            let state = match state {
+                LatestEventValueLocalState::IsSending => "sending",
+                LatestEventValueLocalState::HasBeenSent => "sent",
+                LatestEventValueLocalState::CannotBeSent => "failed",
+            };
+            let content = timeline::content(&content, own);
+            (json!({ "own": true, "state": state, "content": content }), Some(timestamp.get().into()))
+        }
+        _ => (Value::Null, recency),
+    }
+}
+
+async fn info(room: &Room) -> Result<Value> {
+    let members = room.members(RoomMemberships::ACTIVE).await?;
+    let own = room.own_user_id();
+    let me = members.iter().find(|member| member.user_id() == own);
+    let can = |check: fn(&matrix_sdk::room::RoomMember) -> bool| me.is_some_and(check);
+    let encryption = room.client().encryption();
+
+    let people = join_all(members.iter().map(|member| {
+        let encryption = encryption.clone();
+        async move {
+            let identity = encryption.get_user_identity(member.user_id()).await.ok().flatten();
+            json!({
+                "user_id": member.user_id(),
+                "name": member.name(),
+                "avatar": member.avatar_url(),
+                "admin": match member.normalized_power_level() {
+                    UserPowerLevel::Infinite => true,
+                    UserPowerLevel::Int(level) => level >= Int::from(50),
+                    _ => false,
+                },
+                "invited": *member.membership() == matrix_sdk::ruma::events::room::member::MembershipState::Invite,
+                "me": member.user_id() == own,
+                "verified": identity.is_some_and(|identity| identity.is_verified()),
+            })
+        }
+    }))
+    .await;
+
+    Ok(json!({
+        "id": room.room_id(),
+        "name": name(room).await,
+        "topic": room.topic(),
+        "direct": room.is_direct().await.unwrap_or(false),
+        "encrypted": room.encryption_state().is_encrypted(),
+        "disappearing": disappearing(room).await,
+        "people": people,
+        "can": {
+            "rename": can(|me| me.can_send_state(StateEventType::RoomName)),
+            "invite": can(|me| me.can_invite()),
+            "remove": can(|me| me.can_kick()),
+            "set_roles": can(|me| me.can_send_state(StateEventType::RoomPowerLevels)),
+            "set_disappearing": can(|me| me.can_send_state(StateEventType::from(DISAPPEARING))),
+        },
+    }))
+}
+
+/// The time after which messages in this chat disappear, in seconds.
+pub(crate) async fn disappearing(room: &Room) -> Option<u64> {
+    let event = room.get_state_event(StateEventType::from(DISAPPEARING), "").await.ok()??;
+    let event: Value = match event {
+        matrix_sdk_base::deserialized_responses::RawAnySyncOrStrippedState::Sync(raw) => {
+            raw.deserialize_as_unchecked().ok()?
+        }
+        matrix_sdk_base::deserialized_responses::RawAnySyncOrStrippedState::Stripped(raw) => {
+            raw.deserialize_as_unchecked().ok()?
+        }
+    };
+    event["content"]["seconds"].as_u64().filter(|seconds| *seconds > 0)
+}

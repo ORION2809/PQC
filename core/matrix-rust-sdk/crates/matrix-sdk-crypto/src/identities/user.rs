@@ -424,6 +424,29 @@ impl OtherUserIdentity {
         )
     }
 
+    /// Send a verification request straight to the devices of this user,
+    /// instead of into a room.
+    ///
+    /// The request doesn't depend on a room key that may arrive later than the
+    /// request itself. Only devices that the user has cross-signed get it.
+    #[cfg(feature = "post-quantum")]
+    pub async fn request_verification_to_devices(
+        &self,
+        methods: Vec<VerificationMethod>,
+    ) -> Result<(VerificationRequest, OutgoingVerificationRequest), CryptoStoreError> {
+        let devices = self.verification_machine.store.get_user_devices(self.user_id()).await?;
+        let devices = devices
+            .into_iter()
+            .filter(|(_, device)| self.inner.is_device_signed(device))
+            .map(|(device_id, _)| device_id)
+            .collect();
+        Ok(self.verification_machine.request_to_device_verification(
+            self.user_id(),
+            devices,
+            Some(methods),
+        ))
+    }
+
     /// Create a verification request to send to the given user.
     ///
     /// The returned content needs to be sent out into a DM room with the user.

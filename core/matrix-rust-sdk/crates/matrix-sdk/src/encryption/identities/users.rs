@@ -249,6 +249,31 @@ impl UserIdentity {
         self.request_verification_impl(Some(methods)).await
     }
 
+    /// Like [`Self::request_verification_with_methods`], but the request goes
+    /// straight to the user's devices, also when this is another user.
+    ///
+    /// # Panics
+    ///
+    /// This method will panic if `methods` is empty.
+    #[cfg(feature = "post-quantum")]
+    pub async fn request_verification_to_devices(
+        &self,
+        methods: Vec<VerificationMethod>,
+    ) -> Result<VerificationRequest, RequestVerificationError> {
+        assert!(!methods.is_empty(), "The list of verification methods can't be non-empty");
+        match &self.inner {
+            CryptoUserIdentity::Own(_) => self.request_verification_impl(Some(methods)).await,
+            CryptoUserIdentity::Other(identity) => {
+                let (verification, request) = identity
+                    .request_verification_to_devices(methods)
+                    .await
+                    .map_err(crate::Error::from)?;
+                self.client.send_verification_request(request).await?;
+                Ok(VerificationRequest { inner: verification, client: self.client.clone() })
+            }
+        }
+    }
+
     async fn request_verification_impl(
         &self,
         methods: Option<Vec<VerificationMethod>>,

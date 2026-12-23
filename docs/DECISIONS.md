@@ -15,3 +15,12 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 9 | One code base: Rust core, web interface in Tauri 2 | Runs on iPhone, Android and desktop, and can be tested here with real servers. Two native apps would double the work and the iPhone one can't be built here |
 | 10 | Working name Nacre; names on the wire use `io.github.orion2809` | A namespace the owner controls. The name needs a trademark check before launch |
 | 11 | Calls always go through LiveKit, two people included | One tested path, and callers don't learn each other's IP address |
+| 12 | Reactions, and which message a reply, edit or reaction belongs to, are encrypted | Ordinary Matrix sends both in the clear. The server no longer groups them, which the app doesn't need |
+| 13 | Reactions and edits that arrive unencrypted are ignored, and unencrypted messages are never shown as messages | The server could have written them |
+| 14 | A contact whose identity changed gets nothing until the user accepts it, also when it was never verified | A warning that can be overlooked doesn't stop a server that swaps keys |
+| 15 | Only devices that their owner approved can send and receive | A server or a thief with the password can't add a silent device |
+| 16 | Backup uses XChaCha20-Poly1305 and keeps what is known of each key's sender | Nothing to break with a quantum computer, and the server can't slip keys in |
+| 17 | A request to compare emoji goes straight to the contact's approved devices | Sent into the chat, it could arrive before its room key and get lost |
+| 18 | New sender keys at least daily and every 100 messages | Limits what one leaked key opens; the usual week is long |
+| 19 | Interface and calls are tested in Electron, a full Chromium | Playwright's own browsers can't be downloaded on this network |
+| 20 | Emulator tests run on GitHub's Linux and Mac machines | The cloud computer has no KVM, can't reach Google's SDK site, and isn't a Mac |

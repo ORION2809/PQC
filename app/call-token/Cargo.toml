@@ -1,0 +1,9 @@
+[package]
+name = "nacre-call-token"
+description = "Gives signed-in people of one Matrix server a ticket for a call on LiveKit"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
