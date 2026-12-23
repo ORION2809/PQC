@@ -1,4 +1,5 @@
 /** What the interface knows, kept current by the engine's events. */
+import { shortName } from './format'
 import { useSyncExternalStore } from 'react'
 import { listen, run, words } from './engine'
 import type { AppState, Item, Ringing, RoomSummary, Verification } from './types'
@@ -158,6 +159,13 @@ listen('app.state', (state: AppState) => {
   else if (state.phase === 'ready' && !rooms.get()) void loadRooms()
 })
 listen('app.connection', connection.set)
+/** Told once for each chat and person, until the app starts again. */
+const told = new Set<string>()
+listen('trust.unreachable', ({ room, people }: { room: string; people: string[] }) => {
+  const news = people.filter((user) => !told.has(`${room} ${user}`))
+  news.forEach((user) => told.add(`${room} ${user}`))
+  if (news.length) say(`${news.map(shortName).join(', ')} can’t read this yet: the server didn’t hand over a key for them.`, 'error')
+})
 listen('app.missed_events', () => void refresh())
 listen('rooms.list', ({ rooms: list }) => rooms.set(list))
 listen('timeline.changes', (changes: Changes) => {

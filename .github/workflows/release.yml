@@ -1,0 +1,55 @@
+# Builds the app the way people would get it: optimised, and without the test driver.
+# Started by hand. It signs nothing and publishes nothing; the files stay with the run.
+name: Release build
+on: workflow_dispatch
+permissions: { contents: read }
+env: { CARGO_INCREMENTAL: 0 }
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare the machine
+        run: |
+          rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+          rustup target add aarch64-linux-android
+          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+      - run: npm ci && python3 ../licences.py && npm run build
+        working-directory: app/ui
+      - name: Android app, unsigned
+        working-directory: app/shell
+        run: |
+          ../ui/node_modules/.bin/tauri android init --ci
+          python3 mobile/prepare_android.py
+          ../ui/node_modules/.bin/tauri android build --ci --apk --aab --target aarch64
+          mkdir -p ../../out && find gen/android \( -name '*.apk' -o -name '*.aab' \) -exec cp {} ../../out/ \;
+          ! strings ../../out/*.apk | grep -q NACRE_TEST
+      - uses: actions/upload-artifact@v4
+        with: { name: nacre-android-unsigned, path: out }
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix: { os: [ubuntu-24.04, windows-2025] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - run: npm ci && python3 ../licences.py && npm run build
+        working-directory: app/ui
+      - run: ../ui/node_modules/.bin/tauri build --ci
+        working-directory: app/shell
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nacre-${{ matrix.os }}-unsigned
+          path: |
+            app/target/release/bundle/**/*.deb
+            app/target/release/bundle/**/*.AppImage
+            app/target/release/bundle/**/*.msi
+            app/target/release/bundle/**/*-setup.exe

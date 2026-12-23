@@ -27,6 +27,7 @@ jobs:
           rustup target add x86_64-linux-android
           echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           df -h / /mnt
       - uses: actions/cache/restore@v4
         with:

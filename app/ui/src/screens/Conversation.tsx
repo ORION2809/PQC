@@ -179,7 +179,7 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
   }, [last?.event, atEnd, room.id])
 
   // Messages that disappear go when their time comes, also without news.
-  const nextEnd = Math.min(...shown.map((item) => item.expires_at ?? Infinity))
+  const nextEnd = Math.min(...shown.flatMap((item) => [item.expires_at, item.reply?.expires_at]).filter((at): at is number => !!at && at > Date.now()))
   useEffect(() => {
     if (nextEnd === Infinity) return
     const wait = setTimeout(() => tick((n) => n + 1), Math.min(Math.max(nextEnd - Date.now(), 250), 60_000))

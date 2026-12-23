@@ -9,28 +9,66 @@ import { person } from './person.mjs'
 const need = createRequire(join(dirname(fileURLToPath(import.meta.url)), '../../app/ui/package.json'))
 const LIVEKIT = process.env.NACRE_TEST_LIVEKIT ?? '127.0.0.1:7880'
 
-function ticket(grant) {
+function ticket(grant, who = 'the-server') {
   const [key, secret] = (process.env.NACRE_TEST_LIVEKIT_KEYS ?? '').split(':').map((part) => part.trim())
   if (!secret) throw new Error('NACRE_TEST_LIVEKIT_KEYS isn’t set')
   const now = Math.floor(Date.now() / 1000)
   const part = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
-  const body = `${part({ alg: 'HS256', typ: 'JWT' })}.${part({ iss: key, sub: 'the-server', nbf: now - 5, exp: now + 300, video: grant })}`
+  const body = `${part({ alg: 'HS256', typ: 'JWT' })}.${part({ iss: key, sub: who, nbf: now - 5, exp: now + 300, video: grant })}`
   return `${body}.${createHmac('sha256', secret).update(body).digest('base64url')}`
 }
 
-/** Returns what an outsider could decode, next to how much they received. */
-export async function listenIn(profile, picture) {
+async function newestRoom() {
   const answer = await fetch(`http://${LIVEKIT}/twirp/livekit.RoomService/ListRooms`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${ticket({ roomList: true })}` },
     body: '{}',
   })
   const { rooms } = await answer.json()
-  const room = rooms.toSorted((a, b) => Number(b.creation_time) - Number(a.creation_time))[0].name
+  return rooms.toSorted((a, b) => Number(b.creation_time) - Number(a.creation_time))[0].name
+}
+
+async function visitor(profile) {
   const spy = await person(profile, '640x480')
+  await spy.page.goto('about:blank')
+  await spy.page.addScriptTag({ path: need.resolve('livekit-client').replace(/[^/]+$/, 'livekit-client.umd.js') })
+  return spy
+}
+
+/**
+ * What a media server could do: send a red picture and a tone, without encryption, under any name.
+ * Runs `watch` while they are being sent.
+ */
+export async function speakAs(profile, who, watch) {
+  const room = await newestRoom()
+  const spy = await visitor(profile)
   try {
-    await spy.page.goto('about:blank')
-    await spy.page.addScriptTag({ path: need.resolve('livekit-client').replace(/[^/]+$/, 'livekit-client.umd.js') })
+    const sent = await spy.page.evaluate(async ([url, token]) => {
+      const { Room } = window.LivekitClient
+      const room = (window.room = new Room())
+      await room.connect(url, token)
+      const canvas = Object.assign(document.createElement('canvas'), { width: 640, height: 360 })
+      const context = canvas.getContext('2d')
+      setInterval(() => { context.fillStyle = Date.now() % 400 < 200 ? '#f00' : '#e00000'; context.fillRect(0, 0, 640, 360) }, 40)
+      const audio = new AudioContext()
+      const [tone, out] = [audio.createOscillator(), audio.createMediaStreamDestination()]
+      tone.connect(out)
+      tone.start()
+      await room.localParticipant.publishTrack(canvas.captureStream(25).getVideoTracks()[0], { source: 'camera', simulcast: false })
+      await room.localParticipant.publishTrack(out.stream.getAudioTracks()[0], { source: 'microphone' })
+      return room.localParticipant.trackPublications.size
+    }, [`ws://${LIVEKIT}`, ticket({ room, roomJoin: true, canSubscribe: true, canPublish: true }, who)])
+    return { sent, seen: await watch() }
+  } finally {
+    await spy.app.close()
+  }
+}
+
+/** Returns what an outsider could decode, next to how much they received. */
+export async function listenIn(profile, picture) {
+  const room = await newestRoom()
+  const spy = await visitor(profile)
+  try {
     const token = ticket({ room, roomJoin: true, canSubscribe: true, canPublish: false })
     const got = await spy.page.evaluate(async ([url, token]) => {
       const { Room } = window.LivekitClient

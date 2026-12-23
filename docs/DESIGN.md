@@ -117,17 +117,22 @@ come from labels that only v3 uses; from there on, message keys are derived as i
 
 Megolm stays. It is symmetric, and its session key reaches each device through a v3 session.
 It rotates every 100 messages or every day, and when someone leaves or a device is removed.
+The room's own setting comes from the server and can only make that shorter.
 Within one Megolm session there is no healing; rotation is what limits a leaked key.
 The Ed25519 key that signs group messages is classical and needed only at receipt.
 
 People see messages from their invitation on, so whoever is invited gets keys before accepting.
 Membership is the server's word, as everywhere in Matrix: the app shows who joined, and only
-devices that a known identity has approved get keys.
+devices that a known identity has approved get keys. A chat for two in which someone else turns up is
+shown with everyone in it, and nothing is sent to it. Keys from before an invitation are never
+passed on. A quoted message is held to the same rules as the message itself.
 
 ## 6a. History backup
 
 One random 32-byte key per account, made on the device and kept in secret storage, which the
-recovery key opens. Each Megolm key is sealed with XChaCha20-Poly1305, a fresh 24-byte nonce, and
+recovery key opens. Making a new recovery key removes what the old one opened. A server that kept an
+old copy could still use a stolen old key on it, so "Someone saw my recovery key" also makes a new
+identity and a new backup key. Each Megolm key is sealed with XChaCha20-Poly1305, a fresh 24-byte nonce, and
 room and session as associated data, after padding to a multiple of 512
 bytes. The server can't add keys, because it can't make a valid box. What the device knew about
 the key's sender is inside, so an imported key doesn't look better checked than it was.
@@ -145,11 +150,14 @@ and files stay on its disk, both without any key. Someone can always take a pict
 Calls, two people included, go through LiveKit with its frame encryption on.
 
 - Each device makes a random 32-byte media key per call and sends it to every device in the
-  call inside a v3 message. The message names room, call, sending device, key index and time;
-  receivers drop any that do not match the authenticated sender.
+  call inside a v3 message. The message names room, call and key index. Whose key it is comes from the
+  authenticated sender of the message, not from its text. Keys and rings from someone whose identity
+  changed are refused until the user accepted it.
 - New key when anyone joins or leaves; the old one is dropped after a short overlap.
 - Per-participant keys with HKDF derivation, not a shared password with PBKDF2.
 - No fallback: if frame encryption is not active for a track, the app does not play or publish.
+  LiveKit's client believes the media server about which tracks are encrypted, so ours tells the
+  decrypting part that all of them are. Only people whom the chat lists as in the call are heard.
 - Frames use AES-GCM with 256-bit keys. LiveKit's default is 128.
 - A few codec bytes of each frame stay readable (1 for audio, 3 to 10 for VP8), and so do
   timing, sizes, and who is speaking.
@@ -180,6 +188,7 @@ The app speaks v3 only. There is no negotiation to attack.
 | Server hides v3 from a device's `algorithms` list | The list is signed; signature fails |
 | Server returns a classical one-time key | Not requested; refused by type |
 | Server returns no key, or a changed one | No session; the user is told; nothing is sent when nobody in the chat could open it |
+| Server lists a made-up device, or none | Only devices that a person's identity approved count as reached |
 | Someone sends an Olm v1 first message | Refused; no session made |
 | Room set to another algorithm | App refuses to send |
 | Server switches key backup on | Ignored |

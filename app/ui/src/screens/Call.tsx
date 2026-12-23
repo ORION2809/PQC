@@ -78,7 +78,7 @@ function Incoming({ ring }: { ring: Ringing }) {
     const end = setTimeout(missed, Math.max(0, ring.until - Date.now()))
     // Another device of ours answered or declined, or the caller gave up.
     const stop = [
-      listen('calls.declined', ({ event, by }) => event === ring.event && by !== ring.from && ringing.set(null)),
+      listen('calls.declined', ({ event, by }) => event === ring.event && by === ring.me && ringing.set(null)),
     ]
     let seen = false
     const check = setInterval(async () => {
@@ -209,7 +209,7 @@ function Tile({ seat, track, large, contain }: { seat: Seat; track: Track | null
   const names = useStore(call)?.names
   const name = seat.me ? 'You' : (names?.[seat.user] ?? shortName(seat.user))
   return (
-    <div className={`tile ${large ? 'large' : ''}`} data-speaking={seat.speaking} data-user={seat.user}>
+    <div className={`tile ${large ? 'large' : ''}`} data-speaking={seat.speaking} data-user={seat.user} data-identity={seat.identity}>
       {track && (seat.open || seat.me) ? <Picture track={track} mirror={seat.me && !contain} contain={contain} /> : <Avatar name={name} seed={seat.user} size={large ? 120 : 64} />}
       {!seat.open && !seat.me && <span className="tile-wait">Waiting for the key…</span>}
       <span className="tile-name">{seat.muted && <MicOff size={13} aria-label="Muted" />}{seat.weak && <WifiOff size={13} aria-label="Weak connection" />}{name}</span>
@@ -229,7 +229,7 @@ function Picture({ track, mirror, contain }: { track: Track; mirror?: boolean; c
 
 function SmallCall({ now }: { now: Call }) {
   const clock = useClock(now.since)
-  const picture = now.seats.find((seat) => !seat.me && (seat.screen || seat.camera))
+  const picture = now.seats.find((seat) => !seat.me && seat.open && (seat.screen || seat.camera))
   return (
     <div className="small-call" data-testid="small-call">
       <button type="button" className="small-call-main" onClick={() => call.set({ ...now, small: false })} aria-label="Open the call">

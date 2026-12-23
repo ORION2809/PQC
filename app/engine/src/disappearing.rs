@@ -70,6 +70,19 @@ pub(crate) fn is_over<T>(event: &Raw<T>) -> bool {
     expires_at(event).is_some_and(|at| at <= now())
 }
 
+/// An edit carries no time of its own. The first version has it.
+pub(crate) async fn edits_what_is_over<T>(room: &Room, event: &Raw<T>) -> bool {
+    let json: Value = event.deserialize_as_unchecked().unwrap_or_default();
+    let relation = &json["content"]["m.relates_to"];
+    let first = relation["event_id"]
+        .as_str()
+        .filter(|_| relation["rel_type"] == "m.replace")
+        .and_then(|id| EventId::parse(id).ok());
+    let Some(first) = first else { return false };
+    let first = room.load_or_fetch_event(&first, None).await;
+    first.is_ok_and(|first| is_over(first.raw()))
+}
+
 fn files(event: &Value) -> Vec<OwnedMxcUri> {
     let content = &event["content"];
     [
@@ -209,9 +222,11 @@ impl Active {
             return;
         }
         let json: Value = event.deserialize_as_unchecked().unwrap_or_default();
+        let seconds = json["content"][EXPIRES_IN].as_u64().unwrap_or(0);
         let ending = Ending {
             room: room.room_id().to_owned(),
-            at,
+            // The server writes the time of sending. It can't put the end off.
+            at: at.min(now().saturating_add(seconds.saturating_mul(1000))),
             own: json["sender"] == json!(room.own_user_id()),
             files: files(&json),
         };

@@ -72,6 +72,11 @@ fn from_http(error: &matrix_sdk::HttpError) -> Error {
         }
         Some(ErrorKind::NotFound) => Error::new("not_found", "The server doesn’t know that."),
         Some(kind) => Error::new("server", format!("The server answered: {}", kind.errcode())),
+        // An answer that isn't Matrix isn't a lost connection: something in
+        // between, or the server itself, refuses to help.
+        None if matches!(error, matrix_sdk::HttpError::Api(_)) => {
+            Error::new("server", "The server gave an answer that makes no sense.")
+        }
         None => Error::new("offline", "The server can’t be reached."),
     }
 }

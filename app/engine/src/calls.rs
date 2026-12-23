@@ -20,7 +20,7 @@ use matrix_sdk::{
     Room,
     encryption::identities::Device,
     ruma::{
-        MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedEventId, OwnedRoomId, OwnedUserId,
+        MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedEventId, OwnedRoomId, OwnedUserId, UserId,
         api::client::delayed_events::update_delayed_event::UpdateAction,
         events::{
             AnyToDeviceEvent, AnyToDeviceEventContent, Mentions, StateEventType,
@@ -471,6 +471,15 @@ impl Engine {
     }
 
     /// Give the current key to these devices, in Olm version 3 messages.
+    /// Whether this person's identity changed and wasn't accepted yet.
+    async fn is_changed(&self, active: &Active, user: &UserId) -> bool {
+        if Some(user) == active.client.user_id() {
+            return false;
+        }
+        let changed = self.identity_changed(&active.client, user).await;
+        changed.unwrap_or(true)
+    }
+
     async fn share_key(&self, active: &Active, open: &OpenCall, with: BTreeSet<Member>) {
         let mut state = open.state.lock().await;
         let message = KeyMessage {
@@ -482,6 +491,11 @@ impl Engine {
         let encryption = active.client.encryption();
         let mut devices: Vec<Device> = Vec::new();
         for member in &with {
+            // One changed identity must not keep the key from everyone else.
+            if self.is_changed(active, &member.user).await {
+                tracing::warn!("{} gets no key: their identity changed", member.identity());
+                continue;
+            }
             let mut device = encryption
                 .get_device(&member.user, &member.device)
                 .await
@@ -563,6 +577,9 @@ impl Engine {
         let encryption = active.client.encryption();
         let mut devices: Vec<Device> = Vec::new();
         for user in room.joined_user_ids().await.unwrap_or_default() {
+            if self.is_changed(active, &user).await {
+                continue;
+            }
             let Ok(all) = encryption.get_user_devices(&user).await else {
                 continue;
             };
@@ -644,6 +661,10 @@ impl Engine {
         let joined = room.get_member_no_sync(&sender.user).await.ok().flatten();
         if joined.is_none_or(|member| *member.membership() != MembershipState::Join) {
             return Err("its sender isn’t in the chat");
+        }
+        // Someone may have taken their place, and the user hasn't looked yet.
+        if self.is_changed(active, &sender.user).await {
+            return Err("its sender’s identity changed");
         }
 
         match kind {

@@ -71,10 +71,27 @@ use crate::{
 };
 
 const ONE_HOUR: Duration = Duration::from_secs(60 * 60);
+#[cfg(not(feature = "post-quantum"))]
 const ONE_WEEK: Duration = Duration::from_secs(60 * 60 * 24 * 7);
 
+#[cfg(not(feature = "post-quantum"))]
 const ROTATION_PERIOD: Duration = ONE_WEEK;
+#[cfg(feature = "post-quantum")]
+const ROTATION_PERIOD: Duration = Duration::from_secs(24 * 60 * 60);
 const ROTATION_MESSAGES: u64 = 100;
+
+/// How long a room key is used. The room's setting comes from the server, so
+/// in the post-quantum mode it can only make the time shorter.
+fn rotation_period(wanted: Option<u64>) -> Duration {
+    let wanted = wanted.map_or(ROTATION_PERIOD, Duration::from_millis);
+    if cfg!(feature = "post-quantum") { wanted.min(ROTATION_PERIOD) } else { wanted }
+}
+
+/// For how many messages a room key is used, with the same limit.
+fn rotation_messages(wanted: Option<u64>) -> u64 {
+    let wanted = wanted.unwrap_or(ROTATION_MESSAGES);
+    if cfg!(feature = "post-quantum") { wanted.min(ROTATION_MESSAGES) } else { wanted }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 /// Information about whether a session was shared with a device.
@@ -138,9 +155,9 @@ impl EncryptionSettings {
         sharing_strategy: CollectStrategy,
     ) -> Self {
         let rotation_period: Duration =
-            content.rotation_period_ms.map_or(ROTATION_PERIOD, |r| Duration::from_millis(r.into()));
+            rotation_period(content.rotation_period_ms.map(Into::into));
         let rotation_period_msgs: u64 =
-            content.rotation_period_msgs.map_or(ROTATION_MESSAGES, Into::into);
+            rotation_messages(content.rotation_period_msgs.map(Into::into));
 
         Self {
             algorithm: EventEncryptionAlgorithm::from(content.algorithm.as_str()),
@@ -164,9 +181,9 @@ impl EncryptionSettings {
         sharing_strategy: CollectStrategy,
     ) -> Option<Self> {
         let rotation_period: Duration =
-            content.rotation_period_ms.map_or(ROTATION_PERIOD, |r| Duration::from_millis(r.into()));
+            rotation_period(content.rotation_period_ms.map(Into::into));
         let rotation_period_msgs: u64 =
-            content.rotation_period_msgs.map_or(ROTATION_MESSAGES, Into::into);
+            rotation_messages(content.rotation_period_msgs.map(Into::into));
 
         Some(Self {
             algorithm: EventEncryptionAlgorithm::from(content.algorithm?.as_str()),
@@ -943,7 +960,23 @@ mod tests {
         );
 
         assert_eq!(settings.rotation_period, Duration::from_millis(3600));
-        assert_eq!(settings.rotation_period_msgs, 500);
+        // The server may only shorten the time in the post-quantum mode.
+        let limit = if cfg!(feature = "post-quantum") { 100 } else { 500 };
+        assert_eq!(settings.rotation_period_msgs, limit);
+    }
+
+    #[cfg(feature = "post-quantum")]
+    #[test]
+    fn test_the_room_cannot_keep_a_key_in_use_for_longer() {
+        let mut content =
+            RoomEncryptionEventContent::new(EventEncryptionAlgorithm::MegolmV1AesSha2);
+        content.rotation_period_ms = Some(ruma::UInt::MAX);
+        content.rotation_period_msgs = Some(ruma::UInt::MAX);
+        let settings =
+            EncryptionSettings::new(content, HistoryVisibility::Invited, CollectStrategy::AllDevices);
+
+        assert_eq!(settings.rotation_period, Duration::from_secs(24 * 60 * 60));
+        assert_eq!(settings.rotation_period_msgs, 100);
     }
 
     /// Ensure that the `ShareState` PartialOrd instance orders according to

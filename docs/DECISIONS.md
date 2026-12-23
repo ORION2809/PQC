@@ -34,3 +34,7 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 28 | On Android the app trusts a built-in list of certificate issuers | The system's list is out of reach for the engine there, and a company or an attacker can add to it |
 | 29 | A call whose connection had to be rebuilt gets a new one, with a new ticket | The media server sometimes kept passing nothing on after it had been frozen |
 | 30 | A test build can be steered from this computer only; a release build has no such code | The same test should run in the real app on each system |
+| 31 | The app reads who is in a call from the chat, not from the media server, and treats every incoming track as encrypted | The media server could otherwise speak under a contact's name |
+| 32 | Nothing is sent to a chat for two that has a third person in it | The server decides who is a member. People expect two there |
+| 33 | An answer that makes no sense counts as a refusal, not as a lost connection | A server could otherwise get a message queued that nobody can open |
+| 34 | On iPhone the device secret is stored for "this device only" | Otherwise it moves to a new phone with a backup |

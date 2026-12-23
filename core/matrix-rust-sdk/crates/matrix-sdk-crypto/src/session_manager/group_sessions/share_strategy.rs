@@ -1286,7 +1286,9 @@ mod tests {
     #[test]
     #[cfg(not(feature = "experimental-encrypted-state-events"))]
     fn test_serialize_device_based_strategy() {
-        let encryption_settings = all_devices_strategy_settings();
+        let mut encryption_settings = all_devices_strategy_settings();
+        // The default differs in the post-quantum mode. The format doesn't.
+        encryption_settings.rotation_period = std::time::Duration::from_secs(604800);
         let serialized = serde_json::to_string(&encryption_settings).unwrap();
         with_settings!({prepend_module_to_snapshot => false}, {
             assert_snapshot!(serialized)

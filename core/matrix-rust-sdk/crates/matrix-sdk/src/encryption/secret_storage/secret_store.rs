@@ -254,7 +254,13 @@ impl SecretStore {
         let secret_name = secret_name.into();
         let event_type = GlobalAccountDataEventType::from(secret_name.to_owned());
 
+        // Someone who made a new recovery key wants the old one to stop working,
+        // so nothing that it opens stays behind.
+        #[cfg(feature = "post-quantum")]
+        let mut secret_content = SecretEventContent::new(Default::default());
+
         // Get the existing account data event or create a new empty one.
+        #[cfg(not(feature = "post-quantum"))]
         let mut secret_content = if let Some(secret_content) =
             self.client.account().fetch_account_data(event_type.to_owned()).await?
         {

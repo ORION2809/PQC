@@ -46,7 +46,7 @@ export type FileInfo = {
 
 export type MediaSource = { url: string } | { file: { url: string } & Record<string, unknown> }
 
-export type Quote = { event: string; sender?: string; name?: string; own?: boolean; content?: Content }
+export type Quote = { event: string; sender?: string; name?: string; own?: boolean; content?: Content; expires_at?: number | null }
 
 export type Item = Content & {
   id: string

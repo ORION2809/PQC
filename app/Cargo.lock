@@ -4077,6 +4077,7 @@ dependencies = [
  "base64 0.22.1",
  "keyring",
  "nacre-engine",
+ "security-framework 3.5.1",
  "serde",
  "serde_json",
  "tauri",

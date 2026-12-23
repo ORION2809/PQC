@@ -35,7 +35,41 @@ fn into_secret(bytes: &[u8]) -> Result<Secret, Problem> {
     Ok(secret)
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(target_os = "ios")]
+mod platform {
+    use super::*;
+    use security_framework::{
+        access_control::{ProtectionMode, SecAccessControl},
+        passwords::{PasswordOptions, generic_password, set_generic_password_options},
+    };
+
+    const NOT_FOUND: i32 = -25300;
+
+    /// Ordinary Keychain items move to a new iPhone with an encrypted backup.
+    /// This one stays: "this device only". It can be read after the first
+    /// unlock, so that a call can still come in on a locked phone.
+    pub fn load(app: &AppHandle) -> Result<Secret, Problem> {
+        let item =
+            || PasswordOptions::new_generic_password(&app.config().identifier, "device secret");
+        match generic_password(item()) {
+            Ok(bytes) => into_secret(&bytes),
+            Err(error) if error.code() == NOT_FOUND => {
+                let secret = random_secret();
+                let mut new = item();
+                new.set_access_control(SecAccessControl::create_with_protection(
+                    Some(ProtectionMode::AccessibleAfterFirstUnlockThisDeviceOnly),
+                    0,
+                )?);
+                set_generic_password_options(&secret[..], new)?;
+                // Storage that forgets would lose every chat at the next start.
+                into_secret(&generic_password(item())?)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod platform {
     use super::*;
 

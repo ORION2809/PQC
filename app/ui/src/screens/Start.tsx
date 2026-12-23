@@ -239,28 +239,33 @@ export function Approve() {
   )
 }
 
-function StartOver({ onClose }: { onClose: () => void }) {
+/** With `seen`, this device keeps its messages: only the keys that someone may have copied go. */
+export function StartOver({ seen, onClose }: { seen?: boolean; onClose: () => void }) {
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   return (
-    <Dialog title="Start over?" onClose={onClose} footer={
+    <Dialog title={seen ? 'Get new keys?' : 'Start over?'} onClose={onClose} footer={
       <>
         <Button look="plain" onClick={onClose}>Cancel</Button>
         <Button look="danger" busy={busy} disabled={!password} onClick={async () => {
           setBusy(true)
-          recoveryKept.set(false)
+          // The next screen shows the new recovery key. In the settings it would take this one away too early.
+          if (!seen) recoveryKept.set(false)
           try {
             await run('trust.start_over', { password })
+            recoveryKept.set(false)
           } catch (error) {
             recoveryKept.set(true)
             setProblem(words(error))
             setBusy(false)
           }
-        }}>Start over</Button>
+        }}>{seen ? 'Get new keys' : 'Start over'}</Button>
       </>
     }>
-      <p>You keep your account and your chats, but nobody can bring back the messages from before. Your backup is deleted, and your other devices have to be approved again.</p>
+      {seen
+        ? <p>Your messages stay on this device, and a new backup is made with a new key. Your other devices have to be approved again with the new recovery key.</p>
+        : <p>You keep your account and your chats, but nobody can bring back the messages from before. Your backup is deleted, and your other devices have to be approved again.</p>}
       <p>Everyone you write with is told that your security identity changed. Tell them yourself too, so that they know it was you.</p>
       <Field label="Your password" error={problem}>
         {(id) => <input id={id} type="password" value={password} onChange={(event) => { setPassword(event.target.value); setProblem(null) }} autoComplete="current-password" autoFocus />}

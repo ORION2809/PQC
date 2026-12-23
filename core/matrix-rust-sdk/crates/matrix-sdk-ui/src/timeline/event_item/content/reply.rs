@@ -16,7 +16,9 @@ use std::sync::Arc;
 
 use imbl::Vector;
 use matrix_sdk::deserialized_responses::TimelineEvent;
-use ruma::{MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedUserId};
+use ruma::{
+    MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedUserId, events::AnySyncTimelineEvent, serde::Raw,
+};
 use tracing::{debug, instrument, warn};
 
 use super::TimelineItemContent;
@@ -76,6 +78,11 @@ pub struct EmbeddedEvent {
     /// This is the transaction ID for a local echo that has not been sent and
     /// the event ID for a local echo that has been sent or a remote event.
     pub identifier: TimelineEventItemId,
+    /// Whether the event reached us encrypted, or is our own and on its way.
+    /// The server could have written any other one itself.
+    pub is_encrypted: bool,
+    /// The event as it was sent, before any edit.
+    pub original_json: Option<Raw<AnySyncTimelineEvent>>,
 }
 
 impl EmbeddedEvent {
@@ -87,6 +94,9 @@ impl EmbeddedEvent {
             sender_profile: timeline_item.sender_profile.clone(),
             timestamp: timeline_item.timestamp,
             identifier: timeline_item.identifier(),
+            is_encrypted: timeline_item.is_local_echo()
+                || timeline_item.encryption_info().is_some(),
+            original_json: timeline_item.original_json().cloned(),
         }
     }
 
@@ -96,6 +106,7 @@ impl EmbeddedEvent {
         room_data_provider: &P,
         meta: &TimelineMetadata,
     ) -> Result<Option<Self>, TimelineError> {
+        let is_encrypted = timeline_event.encryption_info().is_some();
         let (raw_event, unable_to_decrypt_info) = match timeline_event.kind {
             matrix_sdk::deserialized_responses::TimelineEventKind::UnableToDecrypt {
                 utd_info,
@@ -139,7 +150,15 @@ impl EmbeddedEvent {
                 let sender_profile = TimelineDetails::from_initial_value(
                     room_data_provider.profile_from_user_id(&sender).await,
                 );
-                Ok(Some(Self { content, sender, sender_profile, timestamp, identifier }))
+                Ok(Some(Self {
+                    content,
+                    sender,
+                    sender_profile,
+                    timestamp,
+                    identifier,
+                    is_encrypted,
+                    original_json: Some(raw_event),
+                }))
             }
             [TimelineAction::HandleAggregation { kind, .. }] => {
                 // As an exception, edits are allowed to be embedded events.
@@ -186,7 +205,15 @@ impl EmbeddedEvent {
                     let sender_profile = TimelineDetails::from_initial_value(
                         room_data_provider.profile_from_user_id(&sender).await,
                     );
-                    Ok(Some(Self { content, sender, sender_profile, timestamp, identifier }))
+                    Ok(Some(Self {
+                    content,
+                    sender,
+                    sender_profile,
+                    timestamp,
+                    identifier,
+                    is_encrypted,
+                    original_json: Some(raw_event),
+                }))
                 } else {
                     Ok(None)
                 }

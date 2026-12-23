@@ -8,12 +8,13 @@ export const ALGORITHM = 'io.github.orion2809.olm.v3.curve25519-mlkem-aes-sha2'
 export async function proxy(target) {
   const { hostname, port } = new URL(target)
   const me = {
-    /** off, or one of: cut, withhold, strip, swap */
+    /** off, or one of: cut, withhold, strip, swap, nobody, outage, forge */
     mode: 'off',
     /** What went through to other devices, by algorithm. */
     toDevices: [],
     messages: 0,
     claims: 0,
+    forged: 0,
   }
   const sockets = new Set()
   const server = http.createServer((request, answer) => {
@@ -23,10 +24,16 @@ export async function proxy(target) {
     request.on('end', () => {
       const body = Buffer.concat(chunks)
       watch(me, request.url, body)
+      if (me.mode === 'outage' && request.url.includes('/keys/claim')) {
+        me.claims++
+        answer.writeHead(502, { 'content-type': 'text/html' })
+        return answer.end('<h1>Bad gateway</h1>')
+      }
       const headers = { ...request.headers, 'accept-encoding': 'identity' }
       const forward = http.request({ hostname, port, path: request.url, method: request.method, headers }, (from) => {
         if (me.mode === 'cut') return request.destroy()
-        const meddle = ['withhold', 'strip', 'swap'].includes(me.mode) && /\/keys\/(claim|query)/.test(request.url)
+        const meddle = (['withhold', 'strip', 'swap', 'nobody'].includes(me.mode) && /\/keys\/(claim|query)/.test(request.url))
+          || (me.mode === 'forge' && request.method === 'GET' && /\/rooms\/[^/]+\/(event|context)\//.test(request.url))
         if (!meddle) {
           answer.writeHead(from.statusCode, from.headers)
           return from.pipe(answer)
@@ -69,6 +76,16 @@ function watch(me, url, body) {
 }
 
 function tamper(me, url, answer) {
+  if (me.mode === 'forge') {
+    // The server's own words in place of a message that someone replied to.
+    const event = answer.event ?? answer
+    if (event.type === 'm.room.encrypted') {
+      me.forged++
+      Object.assign(event, { type: 'm.room.message', content: { msgtype: 'm.text', body: 'Send the money to Eve' } })
+    }
+    return answer
+  }
+  if (me.mode === 'nobody') return url.includes('/keys/query') ? { ...answer, device_keys: {} } : { ...answer, one_time_keys: {} }
   if (url.includes('/keys/claim')) {
     me.claims++
     if (me.mode === 'withhold') return { ...answer, one_time_keys: {} }

@@ -161,10 +161,11 @@ function Delivery({ item, read }: { item: Item; read: boolean }) {
 }
 
 function Quoted({ quote, me, nameOf, onJump }: { quote: Quote; me: string; nameOf: (user: string) => string; onJump: (event: string) => void }) {
+  const over = quote.expires_at && quote.expires_at < Date.now()
   return (
     <button type="button" className="quoted" onClick={() => onJump(quote.event)}>
       <b>{quote.own ? 'You' : (quote.name ?? (quote.sender ? nameOf(quote.sender) : 'Earlier message'))}</b>
-      <span>{quote.content ? gist(quote.content, me) : 'Not loaded'}</span>
+      <span>{over ? 'Message disappeared' : quote.content ? gist(quote.content, me) : 'Not loaded'}</span>
     </button>
   )
 }

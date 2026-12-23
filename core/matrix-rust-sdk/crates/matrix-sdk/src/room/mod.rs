@@ -2582,6 +2582,23 @@ impl Room {
             self.client.mark_request_as_sent(&request.txn_id, &response).await?;
         }
 
+        #[cfg(feature = "post-quantum")]
+        self.someone_must_have_the_key().await?;
+
+        Ok(())
+    }
+
+    /// Don't send a message that nobody else in the room could open.
+    #[cfg(feature = "post-quantum")]
+    async fn someone_must_have_the_key(&self) -> Result<()> {
+        let mut others = self.client.state_store().get_user_ids(self.room_id(), RoomMemberships::ACTIVE).await?;
+        others.retain(|user| user != self.own_user_id());
+        let olm = self.client.olm_machine().await;
+        let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+        let missing = olm.users_without_session(others.iter().map(|user| user.as_ref())).await?;
+        if !others.is_empty() && missing.len() == others.len() {
+            return Err(Error::UnknownError("nobody in the room could open this message".into()));
+        }
         Ok(())
     }
 

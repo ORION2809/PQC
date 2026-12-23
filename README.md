@@ -28,5 +28,5 @@ and [what was tested where](docs/TESTS.md).
 | Engine, interface and apps, `app/` | Written here |
 | Servers | Synapse and LiveKit, both unmodified: [running them](docs/HOSTING.md) |
 
-[What we claim, and what we don't](docs/CLAIMS.md) · [Choices and reasons](docs/DECISIONS.md) ·
+[Our own security review](docs/REVIEW.md) · [What we claim, and what we don't](docs/CLAIMS.md) · [Choices and reasons](docs/DECISIONS.md) ·
 [Licences](docs/LICENSES.md) · [Working on it](HANDOVER.md)

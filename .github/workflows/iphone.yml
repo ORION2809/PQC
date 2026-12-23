@@ -9,7 +9,14 @@ permissions: { contents: read }
 
 jobs:
   simulator:
-    runs-on: macos-15
+    # GitHub sometimes has no free Mac of one kind for a long time.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { mac: macos-15, rust: aarch64-apple-ios-sim, target: aarch64-sim }
+          - { mac: macos-15-intel, rust: x86_64-apple-ios, target: x86_64 }
+    runs-on: ${{ matrix.mac }}
     timeout-minutes: 150
     env: { CARGO_INCREMENTAL: 0 }
     steps:
@@ -17,7 +24,7 @@ jobs:
       - name: Prepare the machine
         run: |
           rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
-          rustup target add aarch64-apple-ios-sim
+          rustup target add ${{ matrix.rust }}
           HOMEBREW_NO_AUTO_UPDATE=1 brew install -q xcodegen livekit ffmpeg
           xcodebuild -version && df -h /
       - uses: actions/cache/restore@v4
@@ -25,8 +32,8 @@ jobs:
           path: |
             ~/.cargo/registry
             app/target
-          key: iphone-${{ hashFiles('app/Cargo.lock') }}-${{ github.sha }}
-          restore-keys: iphone-${{ hashFiles('app/Cargo.lock') }}-
+          key: ${{ matrix.mac }}-${{ hashFiles('app/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: ${{ matrix.mac }}-${{ hashFiles('app/Cargo.lock') }}-
       - name: Synapse for the test
         run: python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
       - name: Interface
@@ -41,7 +48,7 @@ jobs:
           python3 ../licences.py
           (cd ../ui && npx vite build)
           ../ui/node_modules/.bin/tauri ios init --ci
-          ../ui/node_modules/.bin/tauri ios build --ci --debug --target aarch64-sim --features test-driver
+          ../ui/node_modules/.bin/tauri ios build --ci --debug --target ${{ matrix.target }} --features test-driver
           find gen/apple/build -maxdepth 3 -name '*.app'
       # Kept even when a later step fails, so that the next run starts from here.
       - uses: actions/cache/save@v4
@@ -50,7 +57,7 @@ jobs:
           path: |
             ~/.cargo/registry
             app/target
-          key: iphone-${{ hashFiles('app/Cargo.lock') }}-${{ github.sha }}
+          key: ${{ matrix.mac }}-${{ hashFiles('app/Cargo.lock') }}-${{ github.sha }}
       - name: Simulator
         run: |
           xcrun simctl list devices available | grep iPhone | head
@@ -73,4 +80,4 @@ jobs:
           xcrun simctl spawn booted log show --last 20m --predicate 'process == "Nacre" OR process == "nacre"' --style compact > out/phone.log 2>&1 || true
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: iphone, path: out }
+        with: { name: "${{ matrix.mac }}", path: out }

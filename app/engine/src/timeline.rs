@@ -36,8 +36,8 @@ use matrix_sdk::{
 };
 use matrix_sdk_base::store::{ComposerDraft, ComposerDraftType};
 use matrix_sdk_ui::timeline::{
-    AttachmentConfig, AttachmentSource, EventSendState, EventTimelineItem, MsgLikeKind, RoomExt,
-    Timeline, TimelineDetails, TimelineEventItemId, TimelineEventShieldState,
+    AttachmentConfig, AttachmentSource, EmbeddedEvent, EventSendState, EventTimelineItem,
+    MsgLikeKind, RoomExt, Timeline, TimelineDetails, TimelineEventItemId, TimelineEventShieldState,
     TimelineEventShieldStateCode, TimelineItem, TimelineItemContent, TimelineItemKind,
     TimelineReadReceiptTracking, VirtualTimelineItem,
 };
@@ -417,6 +417,17 @@ impl Engine {
                 ),
             ));
         }
+        let intruders = rooms::intruders(room).await;
+        if !intruders.is_empty() {
+            let names: Vec<_> = intruders.iter().map(ToString::to_string).collect();
+            return Err(Error::new(
+                "someone_else",
+                format!(
+                    "Not sent: this chat is for two, but {} is in it. Remove them, or start a new chat.",
+                    names.join(", ")
+                ),
+            ));
+        }
         self.must_have_keys(room).await
     }
 
@@ -435,13 +446,22 @@ impl Engine {
             Ok(users) => users,
             // The queue holds the message until there's a connection.
             Err(error) if error.code == "offline" => return Ok(()),
-            Err(error) => return Err(error),
+            Err(error) => {
+                tracing::warn!("The server gave no keys: {error}");
+                others.clone()
+            }
         };
         if !others.is_empty() && unreachable.len() == others.len() {
             return Err(Error::new(
                 "no_keys",
                 "Not sent: the server didn’t hand over a key that fits. Try again later.",
             ));
+        }
+        if !unreachable.is_empty() {
+            self.emit(
+                "trust.unreachable",
+                json!({ "room": room.room_id(), "people": unreachable }),
+            );
         }
         Ok(())
     }
@@ -690,7 +710,7 @@ fn event_json(event: &EventTimelineItem, own: &UserId) -> Value {
     let mut value = content(event.content(), own);
     let shield = event.get_shield(true);
     let in_clear = event.is_remote_event() && event.encryption_info().is_none();
-    if in_clear && value["kind"] == "message" {
+    if in_clear && (value["kind"] == "message" || value["kind"] == "call") {
         // The server could have written this itself. Never show it as a message.
         value = json!({ "kind": "unprotected" });
     }
@@ -827,7 +847,8 @@ pub(crate) fn content(content: &TimelineItemContent, own: &UserId) -> Value {
                             _ => None,
                         },
                         "own": event.sender == own,
-                        "content": quoted(&event.content, own),
+                        "content": quoted(event, own),
+                        "expires_at": event.original_json.as_ref().and_then(disappearing::expires_at),
                     }),
                     _ => json!({ "event": reply.event_id }),
                 };
@@ -857,9 +878,22 @@ pub(crate) fn content(content: &TimelineItemContent, own: &UserId) -> Value {
     }
 }
 
-/// A quoted message doesn't quote again.
-fn quoted(content: &TimelineItemContent, own: &UserId) -> Value {
-    let mut value = self::content(content, own);
+/// A quoted message doesn't quote again, and is no way around what holds for
+/// the message itself.
+fn quoted(event: &EmbeddedEvent, own: &UserId) -> Value {
+    let mut value = self::content(&event.content, own);
+    if value["kind"] == "message" {
+        if !event.is_encrypted {
+            return json!({ "kind": "unprotected" });
+        }
+        if event
+            .original_json
+            .as_ref()
+            .is_some_and(disappearing::is_over)
+        {
+            return json!({ "kind": "disappeared" });
+        }
+    }
     if let Some(value) = value.as_object_mut() {
         value.remove("reply");
     }

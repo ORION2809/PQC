@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { device } from './device.mjs'
 import { DESKTOP, person, PHONE, SERVER } from './person.mjs'
-import { listenIn } from './outsider.mjs'
+import { listenIn, speakAs } from './outsider.mjs'
 import { ALGORITHM, proxy } from './proxy.mjs'
 
 // `ONLY=P3 node …` runs the first steps and those for one item.
@@ -38,7 +38,7 @@ async function step(items, name, work) {
     error = problem.message.replace(/\u001b\[\d+m/g, '').split('\n').filter(Boolean).slice(0, 4).join(' | ')
     for (const [who, one] of Object.entries(people)) await one.shot(join(out, `failed-${results.length + 1}-${who}.png`)).catch(() => {})
   }
-  results.push({ items, name, passed: !error, seconds: +((Date.now() - start) / 1000).toFixed(1), error })
+  results.push({ items: items.filter((item) => item !== 'FORGE'), name, passed: !error, seconds: +((Date.now() - start) / 1000).toFixed(1), error })
   console.log(error ? 'FAIL' : 'ok  ', items.join(' '), name, error ? `\n     ${error}` : '')
 }
 const check = (truth, words) => { if (!truth) throw new Error(words) }
@@ -245,7 +245,7 @@ await step(['V1', 'V3', 'P5'], 'A voice call rings, is answered, becomes a video
   await mira.button('Leave the call').click()
   await T.getByTestId('call').waitFor({ state: 'detached' })
 })
-await step(['P5'], 'Someone in the media room without a key receives the call but can’t open the picture', async () => {
+await step(['P5', 'FORGE'], 'Someone in the media room without a key receives the call but can’t open the picture', async () => {
   await until(async () => (await T.locator('.ongoing').count()) === 0, 'the old call still shows')
   await mira.button('Video call').click()
   await tomas.button('Answer').click()
@@ -265,6 +265,43 @@ await step(['P5'], 'Someone in the media room without a key receives the call bu
     const [red, greenish] = context.getImageData(20, 4, 1, 1).data
     return red < 110 && greenish > 100
   }), 'the person in the call should see the green test picture')
+  // Now the media server sends something of its own, first under a name that isn't in the call,
+  // then under the name of the one who is. It must not be shown, and not be heard.
+  const watch = () => M.evaluate(async () => {
+    const seen = { red: 0, tiles: 0, played: 0, looks: 0 }
+    const context = Object.assign(document.createElement('canvas'), { width: 8, height: 8 }).getContext('2d', { willReadFrequently: true })
+    const known = new Set([...document.querySelectorAll('audio')].map((one) => one.srcObject?.getAudioTracks()[0]?.id))
+    for (const end = Date.now() + 5000; Date.now() < end; await new Promise((next) => setTimeout(next, 50))) {
+      seen.looks++
+      seen.tiles = Math.max(seen.tiles, document.querySelectorAll('.tile').length)
+      for (const video of document.querySelectorAll('.tile video')) {
+        if (!video.videoWidth) continue
+        context.drawImage(video, 0, 0, 8, 8)
+        const [red, green] = context.getImageData(4, 4, 1, 1).data
+        if (red > 180 && green < 70) seen.red++
+      }
+      for (const audio of document.querySelectorAll('audio')) if (!known.has(audio.srcObject?.getAudioTracks()[0]?.id)) seen.played++
+    }
+    return seen
+  })
+  const real = await M.evaluate(() => [...document.querySelectorAll('.tile')].map((one) => one.dataset.identity).find((one) => one?.includes('tomas')))
+  const stranger = await speakAs(`stranger${id}`, `${address('ines')}|STRANGER`, watch)
+  check(stranger.sent === 2 && stranger.seen.looks > 20, `the stranger sent nothing, so this proves nothing: ${JSON.stringify(stranger)}`)
+  check(stranger.seen.red === 0 && stranger.seen.played === 0 && stranger.seen.tiles === 2, `a stranger was let in: ${JSON.stringify(stranger)}`)
+  if (!phone) {
+    // His own app would come back at once, so it's kept away for as long as his double speaks.
+    await T.evaluate(() => {
+      window.away = true
+      window.WebSocket = class extends WebSocket { constructor(url, ...rest) { super(window.away && /:7880/.test(url) ? 'ws://127.0.0.1:9' : url, ...rest) } }
+    })
+    const double = await speakAs(`double${id}`, real, watch).finally(() => T.evaluate(() => { window.away = false }))
+    check(double.sent === 2 && double.seen.looks > 20 && double.seen.red === 0, `the media server spoke as Tomás: ${JSON.stringify(double)}`)
+    writeFileSync(join(out, 'forged-media.json'), JSON.stringify({ stranger, double }, null, 2) + '\n')
+    // Tomás was thrown out by his double, and comes back by himself.
+    await M.locator('[data-testid=call][data-status=on]').waitFor({ timeout: 30_000 })
+    await M.getByTestId('call-protected').waitFor({ timeout: 30_000 })
+  }
+  for (const one of [mira, tomas]) one.problems.splice(0, Infinity, ...one.problems.filter((line) => !/7880|:9\/|websocket|signal|negotiat|join/i.test(line)))
   await mira.button('Leave the call').click()
   await T.getByTestId('call').waitFor({ state: 'detached' })
 })
@@ -542,7 +579,7 @@ await step(['C3', 'U3'], 'Without a connection messages wait, and go out when it
 await step(['P3'], 'A server that withholds, strips or swaps keys gets no classical message out of the app', async () => {
   const olaf = (people.olaf ??= await person(`olaf${id}`, PHONE, network.url))
   if (only) await olaf.keepRecovery(await olaf.register(`olaf${id}`, 'Olaf Brandt', PASS))
-  for (const mode of ['withhold', 'strip', 'swap']) {
+  for (const mode of ['withhold', 'strip', 'swap', 'outage', 'nobody']) {
     // Every time a new person, so that new keys have to be fetched.
     const name = `eve${mode}`
     const other = await person(`${name}${id}`, PHONE)
@@ -584,6 +621,59 @@ await step(['P3'], 'A server that withholds, strips or swaps keys gets no classi
     }
     await other.app.close()
   }
+})
+await step(['P5', 'C4'], 'A server can’t put its own words into a quote', async () => {
+  const olaf = (people.olaf ??= await person(`olaf${id}`, PHONE, network.url))
+  if (only) await olaf.keepRecovery(await olaf.register(`olaf${id}`, 'Olaf Brandt', PASS))
+  const vera = await person(`vera${id}`, PHONE)
+  await vera.keepRecovery(await vera.register(`vera${id}`, 'Vera Lund', PASS))
+  await invite(olaf, 'vera', 'Vera')
+  await olaf.say('Hello Vera')
+  await vera.button('Accept').click()
+  await vera.sees('Hello Vera')
+  // Olaf is away for a while, so that the server decides what he gets of it.
+  network.cut()
+  await vera.say('Bring the spare key')
+  await vera.sees('Bring the spare key')
+  for (let line = 1; line <= 45; line++) await vera.say(`Line ${line}`)
+  await vera.sees('Line 45')
+  await vera.page.locator('.timeline').evaluate((view) => { view.scrollTop = 0 })
+  await menu(vera, 'Bring the spare key', 'Reply')
+  await vera.say('Yes, do that')
+  await until(async () => (await vera.page.locator('[data-state=sending], [data-state=waiting]').count()) === 0, 'not everything was sent', 60_000)
+  network.mode = 'forge'
+  const reply = olaf.page.locator('.bubble', { hasText: 'Yes, do that' })
+  await reply.waitFor({ timeout: 90_000 })
+  await until(() => network.forged > 0, 'the test never got to forge a quote')
+  await wait(1500)
+  check(!(await olaf.page.locator('.timeline').textContent()).includes('Send the money'), 'the forged words are shown')
+  await olaf.shot(join(out, '27-forged-quote.png'))
+  network.mode = 'off'
+  await olaf.button('Back to chats').click()
+  await vera.app.close()
+})
+await step(['P5', 'C2'], 'Someone whom the server slips into a chat for two is seen, and gets nothing', async () => {
+  await mira.chat('Tomás').click()
+  // What a server would do by itself. Here someone's password does it, past the app.
+  const api = async (path, body, token) => (await fetch(`${FRONT}/_matrix/client/v3/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) }, body: JSON.stringify(body) })).json()
+  const { access_token: token } = await api('login', { type: 'm.login.password', identifier: { type: 'm.id.user', user: `mira${id}` }, password: PASS })
+  const direct = await (await fetch(`${FRONT}/_matrix/client/v3/user/${encodeURIComponent(address('mira'))}/account_data/m.direct`, { headers: { authorization: `Bearer ${token}` } })).json()
+  const [room] = direct[address('tomas')]
+  await api(`rooms/${encodeURIComponent(room)}/invite`, { user_id: address('ines') }, token)
+  await M.locator('.conversation-title', { hasText: '3 people' }).waitFor()
+  await mira.say('Only for Tomás')
+  await M.locator('.toast', { hasText: 'this chat is for two' }).waitFor()
+  await mira.shot(join(out, '28-third-person.png'))
+  await mira.button('Chat details').click()
+  await M.locator('.details .person', { hasText: 'Ines' }).click()
+  await M.getByRole('menuitem', { name: 'Remove from group' }).click()
+  await until(async () => (await M.locator('.conversation-title', { hasText: '3 people' }).count()) === 0, 'still three people')
+  await mira.button('Close details').click()
+  await M.getByRole('textbox', { name: 'Message', exact: true }).fill('')
+  await mira.say('Only for Tomás, again')
+  await tomas.chat('Mira').click()
+  await tomas.sees('Only for Tomás, again')
+  await api('logout', {}, token)
 })
 await step(['A5', 'A2'], 'Someone starts over without a recovery key: nothing goes to them until they’re accepted', async () => {
   const noor = (people.noor = await person(`noor${id}`, PHONE))

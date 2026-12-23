@@ -289,6 +289,8 @@ impl Engine {
                 index_key,
             ))
             .handle_refresh_tokens()
+            // Whoever is invited doesn't get the keys of what was said before.
+            .with_enable_share_history_on_invite(false)
             .with_encryption_settings(EncryptionSettings {
                 auto_enable_cross_signing: false,
                 auto_enable_backups: false,

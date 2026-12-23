@@ -9,7 +9,7 @@ import { allowNotifications } from '../notifications'
 import { app, attempt, lockAfter, notify, readReceipts, say, textSize, theme, type Theme, useStore } from '../store'
 import type { Person } from '../types'
 import { PersonRow } from './NewChat'
-import { Recovery } from './Start'
+import { Recovery, StartOver } from './Start'
 
 type Page = 'main' | 'profile' | 'protection' | 'devices' | 'lock' | 'notifications' | 'look' | 'blocked' | 'licences' | 'account'
 const TITLES: Record<Page, string> = {
@@ -312,7 +312,7 @@ function BlockedPage() {
 }
 
 function AccountPage() {
-  const [asking, setAsking] = useState<null | 'password' | 'recovery' | 'delete'>(null)
+  const [asking, setAsking] = useState<null | 'password' | 'recovery' | 'seen' | 'delete'>(null)
   const [old, setOld] = useState('')
   const [next, setNext] = useState('')
   const [problem, setProblem] = useState<{ code: string; text: string } | null>(null)
@@ -340,8 +340,10 @@ function AccountPage() {
       </form>
       <section className="card">
         <Row icon={KeyRound} title="Make a new recovery key" hint="The old one stops working." onClick={() => setAsking('recovery')} />
+        <Row icon={KeyRound} title="Someone saw my recovery key" hint="Get a new security identity as well. Your contacts are told." onClick={() => setAsking('seen')} />
         <Row icon={Trash2} title="Delete account" danger onClick={() => setAsking('delete')} />
       </section>
+      {asking === 'seen' && <StartOver seen onClose={() => setAsking(null)} />}
       {asking === 'delete' && (
         <OneField title="Delete your account?" label="Your password" action="Delete for good" secret danger onDone={async (password) => {
           if (password === null || (await attempt(run('account.delete', { password }).then(() => true)))) setAsking(null)

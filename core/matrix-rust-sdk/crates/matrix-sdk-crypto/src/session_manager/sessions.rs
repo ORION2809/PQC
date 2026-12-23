@@ -313,18 +313,34 @@ impl SessionManager {
         Ok(result)
     }
 
-    /// Which of these users have devices, but no Olm session with any of them? A message to them couldn't be opened.
+    /// Which of these users have no device that would get a room key? A
+    /// message to them couldn't be opened.
+    ///
+    /// Only devices that their owner approved count, because no other device
+    /// gets a room key. A user whose devices the server doesn't list at all is
+    /// out of reach too.
     pub async fn users_without_session(
         &self,
         users: impl Iterator<Item = &UserId>,
     ) -> StoreResult<Vec<OwnedUserId>> {
-        let devices_by_user =
-            Box::pin(self.key_request_machine.identity_manager().get_user_devices_for_encryption(users)).await?;
+        let users: BTreeSet<OwnedUserId> = users.map(ToOwned::to_owned).collect();
+        let devices_by_user = Box::pin(
+            self.key_request_machine
+                .identity_manager()
+                .get_user_devices_for_encryption(users.iter().map(|user| user.as_ref())),
+        )
+        .await?;
         let mut unreachable = Vec::new();
-        for (user_id, devices) in devices_by_user {
+        for user_id in users {
+            let identity = self.store.get_user_identity(&user_id).await?;
             let mut reached = false;
-            for device in devices.values() {
-                let Some(sender_key) = device.curve25519_key() else { continue };
+            for device in devices_by_user.get(&user_id).into_iter().flat_map(|all| all.values()) {
+                let approved = identity
+                    .as_ref()
+                    .is_some_and(|identity| device.is_cross_signed_by_owner(identity));
+                let (true, Some(sender_key)) = (approved, device.curve25519_key()) else {
+                    continue;
+                };
                 if let Some(sessions) = self.store.get_sessions(&sender_key.to_base64()).await? {
                     reached |= !sessions.lock().await.is_empty();
                 }

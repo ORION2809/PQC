@@ -6,6 +6,7 @@ import {
   DisconnectReason,
   isE2EESupported,
   type Participant,
+  type RemoteParticipant,
   RemoteVideoTrack,
   Room,
   RoomEvent,
@@ -66,6 +67,34 @@ class Keys extends BaseKeyProvider {
   }
 }
 
+/**
+ * The media server says which tracks are encrypted, and livekit-client plays the others as they
+ * come. It could put its own sound under a contact's name that way. So the part that decrypts is
+ * told that every track is encrypted: what doesn't open with the sender's key is never played.
+ */
+function sealed(worker: Worker): Worker {
+  const post = worker.postMessage.bind(worker) as (message: unknown, transfer?: Transferable[]) => void
+  worker.postMessage = (message: { kind?: string; data?: object }, transfer?: Transferable[] | StructuredSerializeOptions) => {
+    const incoming = message.kind === 'decode' || message.kind === 'setEncrypted'
+    post(incoming ? { ...message, data: { ...message.data, encrypted: true } } : message, Array.isArray(transfer) ? transfer : [])
+  }
+  return worker
+}
+const Transform = (window as { RTCRtpScriptTransform?: new (worker: Worker, options?: object, transfer?: Transferable[]) => object }).RTCRtpScriptTransform
+if (Transform) {
+  Object.assign(window, {
+    RTCRtpScriptTransform: class extends Transform {
+      constructor(worker: Worker, options?: { kind?: string }, transfer?: Transferable[]) {
+        super(worker, options?.kind === 'decode' ? { ...options, encrypted: true } : options, transfer)
+      }
+    },
+  })
+}
+
+/** Who is in the call, as the chat says. The media server's own word isn't enough. */
+let members = new Set<string>()
+const belongs = (participant: RemoteParticipant) => members.has(participant.identity)
+
 type Key = { call: string; identity: string; index: number; key: string }
 let live: { room: Room; keys: Keys; worker: Worker; undecodable: Set<string> } | null = null
 /** The keys of this call. They can arrive before the connection stands, and a new connection needs them again. */
@@ -75,8 +104,13 @@ listen('calls.key', (key: Key) => {
   known = [...known.filter((one) => one.identity !== key.identity || one.index !== key.index).slice(-127), key]
   if (live && call.get()?.call === key.call) void live.keys.set(key.identity, key.index, key.key)
 })
-listen('calls.members', ({ room, call: running }: { room: string; call: string | null }) => {
+type Members = { room: string; call: string | null; members: { identity: string }[] }
+listen('calls.members', ({ room, call: running, members: all }: Members) => {
   const now = call.get()
+  if (now?.room === room) {
+    members = new Set(all.map((one) => one.identity))
+    look()
+  }
   // Two people started at the same moment. Everyone goes to the older call.
   if (now && now.room === room && running && running !== now.call && now.status !== 'connecting') {
     void joinCall({ ...now, id: now.room }, now.camera)
@@ -109,16 +143,30 @@ function seat(participant: Participant): Seat {
     camera: track(Track.Source.Camera),
     screen: track(Track.Source.ScreenShare),
     weak: participant.connectionQuality === ConnectionQuality.Poor || participant.connectionQuality === ConnectionQuality.Lost,
-    open: participant.isLocal || (participant.isEncrypted && !live?.undecodable.has(participant.identity)),
+    open: participant.isLocal || ([...participant.trackPublications.values()].every((one) => one.isEncrypted) && !live?.undecodable.has(participant.identity)),
+  }
+}
+
+/** Play the sound of those who are in the call and encrypt it, and of nobody else. */
+function sound(room: Room) {
+  for (const person of room.remoteParticipants.values()) {
+    for (const { track, isEncrypted } of person.audioTrackPublications.values()) {
+      if (!track) continue
+      const play = isEncrypted && belongs(person)
+      if (play && !track.attachedElements.length) document.body.append(Object.assign(track.attach(), { hidden: true }))
+      if (!play) track.detach().forEach((element) => element.remove())
+    }
   }
 }
 
 function look() {
   const room = live?.room
   if (!room) return
+  sound(room)
   call.set((now) => {
     if (!now) return now
-    const seats = [room.localParticipant, ...room.remoteParticipants.values()].map(seat)
+    const others = [...room.remoteParticipants.values()].filter(belongs)
+    const seats = [room.localParticipant, ...others].map(seat)
     const status = room.state === 'reconnecting' || room.state === 'signalReconnecting' ? 'reconnecting' : room.state !== 'connected' ? now.status : seats.length > 1 ? 'on' : now.direct && now.since ? 'reconnecting' : 'waiting'
     return {
       ...now,
@@ -139,6 +187,7 @@ export async function joinCall(chat: Chat, video: boolean) {
     throw { code: 'no_media_encryption', message: 'This system can’t encrypt calls, so Nacre doesn’t start one. Update it and try again.' }
   }
   if (call.get()) await leaveCall()
+  Object.assign(wanted, { mic: true, camera: false })
   call.set({ room: chat.id, name: chat.name, avatar: chat.avatar, direct: chat.direct, contact: chat.contact, names: {}, call: '', status: 'connecting', since: null, mic: false, camera: false, screen: false, seats: [], small: false })
   try {
     const ticket = await run<Ticket>('calls.join', { room: chat.id, video })
@@ -164,7 +213,7 @@ type Ticket = { call: string; url: string; token: string; identity: string; inde
 
 async function connect(ticket: Ticket) {
   const keys = new Keys()
-  const worker = new E2EEWorker()
+  const worker = sealed(new E2EEWorker())
   const room = new Room({
     encryption: { keyProvider: keys, worker },
     adaptiveStream: true,
@@ -201,9 +250,6 @@ async function connect(ticket: Ticket) {
     if (rebuilt) void wait(1500).then(() => { if (live?.room === room) void recover() })
     else void checkPictures(room, before)
   })
-  room.on(RoomEvent.TrackSubscribed, (track) => {
-    if (track.kind === Track.Kind.Audio) document.body.append(Object.assign(track.attach(), { hidden: true }))
-  })
   room.on(RoomEvent.TrackUnsubscribed, (track) => track.detach().forEach((element) => element.remove()))
   room.on(RoomEvent.EncryptionError, (error, participant) => {
     console.warn('A frame couldn’t be opened', participant?.identity, error.message)
@@ -227,6 +273,8 @@ const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
 
 /** A new connection for the same call, when the old one is beyond repair. */
 let recovering = false
+/** What the person switched on, for a new connection. The old one has let go of it by then. */
+const wanted = { mic: true, camera: false }
 /** Repairs since the last break. A picture that stands still can also be the other side's fault. */
 let repairs = 0
 
@@ -242,7 +290,6 @@ async function recover() {
 }
 
 async function joinAgain(now: Call) {
-  const { mic, camera } = now
   for (const pause of [0, 1000, 3000, 6000, 10_000]) {
     call.set((value) => value && { ...value, status: 'reconnecting', seats: [] })
     await wait(pause)
@@ -252,8 +299,8 @@ async function joinAgain(now: Call) {
       await connect(await run<Ticket>('calls.ticket'))
       if (call.get()?.call !== now.call) return void drop()
       // The devices were allowed before, so a problem here isn't one of the connection.
-      await live!.room.localParticipant.setMicrophoneEnabled(mic).catch(() => {})
-      await live!.room.localParticipant.setCameraEnabled(camera).catch(() => {})
+      await live!.room.localParticipant.setMicrophoneEnabled(wanted.mic).catch(() => {})
+      await live!.room.localParticipant.setCameraEnabled(wanted.camera).catch(() => {})
       void checkPictures(live!.room, [])
       return look()
     } catch (error) {
@@ -268,7 +315,7 @@ async function joinAgain(now: Call) {
 /** Who sends a picture, and how many of its frames were shown so far. */
 async function pictures(room: Room) {
   const shown = new Map<string, number>()
-  for (const person of room.remoteParticipants.values()) {
+  for (const person of [...room.remoteParticipants.values()].filter(belongs)) {
     for (const { track, isMuted, source } of person.videoTrackPublications.values()) {
       if (isMuted || source !== Track.Source.Camera) continue
       const hidden = track instanceof RemoteVideoTrack && !track.attachedElements.length
@@ -305,9 +352,9 @@ async function checkPictures(room: Room, before: string[]) {
 /** A call between two people is over when one leaves, but not when their connection breaks for a moment. */
 async function endWhenAlone(room: Room) {
   const now = call.get()
-  while (now?.direct && live?.room === room && room.remoteParticipants.size === 0) {
-    const { members } = await run<{ members: unknown[] }>('calls.members', { room: now.room }).catch(() => ({ members: [null, null] }))
-    if (members.length < 2) {
+  while (now?.direct && live?.room === room && ![...room.remoteParticipants.values()].some(belongs)) {
+    const { members: there } = await run<{ members: unknown[] }>('calls.members', { room: now.room }).catch(() => ({ members: [null, null] }))
+    if (there.length < 2) {
       if (live?.room !== room) return
       say('The call ended.')
       return leaveCall()
@@ -328,6 +375,7 @@ async function drop() {
 
 async function hangUp() {
   known = []
+  members = new Set()
   call.set(null)
   await drop()
 }
@@ -338,6 +386,7 @@ export async function leaveCall() {
 }
 
 export async function setMic(on: boolean) {
+  wanted.mic = on
   await attempt(live!.room.localParticipant.setMicrophoneEnabled(on).catch(() => {
     throw { message: 'Allow the microphone for Nacre in your system’s settings.' }
   }))
@@ -345,6 +394,7 @@ export async function setMic(on: boolean) {
 }
 
 export async function setCamera(on: boolean) {
+  wanted.camera = on
   await attempt(live!.room.localParticipant.setCameraEnabled(on).catch(() => {
     throw { message: 'Allow the camera for Nacre in your system’s settings.' }
   }))

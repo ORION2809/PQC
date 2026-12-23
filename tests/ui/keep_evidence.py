@@ -29,7 +29,7 @@ lines = [
     "Pictures: " + ", ".join(f"[{p.stem}]({p.name})" for p in sorted(out.glob("*.webp"))),
 ]
 (out / "README.md").write_text("\n".join(lines) + "\n")
-for extra in ("outsider.json", "result.json"):
+for extra in ("outsider.json", "forged-media.json", "result.json"):
     if (run / extra).exists():
         shutil.copy(run / extra, out / extra)
 print(f"{result['passed']} steps, {sum(p.stat().st_size for p in out.iterdir()) // 1024} KB in {out.relative_to(HERE)}")

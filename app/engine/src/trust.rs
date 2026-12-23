@@ -319,7 +319,7 @@ impl Engine {
         ))
     }
 
-    async fn identity_changed(
+    pub(crate) async fn identity_changed(
         &self,
         client: &Client,
         user: &matrix_sdk::ruma::UserId,

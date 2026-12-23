@@ -100,9 +100,18 @@ impl Engine {
                 if Some(&*user) == client.user_id() {
                     return Err(Error::new("yourself", "That’s your own address."));
                 }
-                let existing = client.get_dm_rooms(&user).find(|room| {
-                    room.state() == RoomState::Joined && room.encryption_state().is_encrypted()
-                });
+                let mut existing = None;
+                for room in client.get_dm_rooms(&user) {
+                    // The server keeps the list of who a chat is with, so look
+                    // at who is really in it.
+                    if room.state() == RoomState::Joined
+                        && room.encryption_state().is_encrypted()
+                        && is_for_two(&room).await
+                    {
+                        existing = Some(room);
+                        break;
+                    }
+                }
                 let room = match existing {
                     Some(room) => room,
                     None => {
@@ -424,7 +433,7 @@ async fn summary(room: &Room) -> Value {
     let invited = room.state() == RoomState::Invited;
     let (preview, at) = preview(room).await;
     let tags = room.tags().await.ok().flatten().unwrap_or_default();
-    let is_dm = room.is_direct().await.unwrap_or(false);
+    let is_dm = room.is_direct().await.unwrap_or(false) && is_for_two(room).await;
     let contact = is_dm.then(|| contact(room)).flatten();
     let inviter = if invited {
         room.invite_details().await.ok().map(|details| {
@@ -473,6 +482,28 @@ fn contact(room: &Room) -> Option<OwnedUserId> {
         .find_map(|target| target.as_user_id().map(ToOwned::to_owned))
 }
 
+/// The people in a chat for two who don't belong there.
+///
+/// Which chats are for two, and with whom, comes from the server. It could add
+/// someone, or put another chat under a contact's name. Such a chat is shown
+/// as a group with everyone in it, and nothing is sent to it.
+pub(crate) async fn intruders(room: &Room) -> Vec<OwnedUserId> {
+    let Some(contact) = contact(room) else {
+        return Vec::new();
+    };
+    let members = room.members_no_sync(RoomMemberships::ACTIVE).await;
+    let members = members.unwrap_or_default();
+    let others = members.iter().map(|member| member.user_id());
+    others
+        .filter(|user| *user != contact && *user != room.own_user_id())
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+async fn is_for_two(room: &Room) -> bool {
+    intruders(room).await.is_empty()
+}
+
 async fn avatar(room: &Room, contact: Option<&UserId>) -> Option<String> {
     if let Some(avatar) = room.avatar_url() {
         return Some(avatar.to_string());
@@ -486,7 +517,8 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
     let (unprotected, over) = match std::ops::Deref::deref(room).latest_event() {
         BaseLatest::Remote(event) => (
             event.encryption_info().is_none(),
-            crate::disappearing::is_over(event.raw()),
+            crate::disappearing::is_over(event.raw())
+                || crate::disappearing::edits_what_is_over(room, event.raw()).await,
         ),
         _ => (false, false),
     };
@@ -569,7 +601,7 @@ async fn info(room: &Room) -> Result<Value> {
         "id": room.room_id(),
         "name": name(room).await,
         "topic": room.topic(),
-        "direct": room.is_direct().await.unwrap_or(false),
+        "direct": room.is_direct().await.unwrap_or(false) && is_for_two(room).await,
         "encrypted": room.encryption_state().is_encrypted(),
         "disappearing": disappearing(room).await,
         "people": people,
