@@ -16,6 +16,11 @@ Do not claim "first post-quantum chat" or "first post-quantum calls".
   https://cfp.2026.matrix.org/matrix-conference-2026/talk/TZ8ZYX/
 - **SimpleX** has a post-quantum ratchet for chat; its calls were not checked.
 
-Possible claim, once tests support it: chat and calls with post-quantum key exchange that people
-can host themselves on Matrix. No released Matrix app doing both was found, but the search was
-short; repeat it before launch.
+- **Linphone**, open source and self-hosted with Flexisip, has had post-quantum calls (Kyber in ZRTP)
+  since February 2023. Its pages don't say that its messages are post-quantum.
+  https://www.linphone.org/en/?p=14723
+
+Searched again on the evening of 23 December 2026. So "first that people can host themselves" doesn't
+hold for calls either. What may hold: **the first Matrix app with post-quantum key exchange for both
+chat and calls.** No released Matrix app doing both was found. Say "first Matrix app that we know of",
+and search once more on the day of the launch.
