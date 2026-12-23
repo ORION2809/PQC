@@ -1,0 +1,165 @@
+[package]
+name = "matrix-sdk-ffi"
+version = "0.21.0"
+edition = "2024"
+keywords = ["matrix", "chat", "messaging", "ffi"]
+license = "Apache-2.0"
+rust-version.workspace = true
+repository = "https://github.com/matrix-org/matrix-rust-sdk"
+publish = false
+
+[package.metadata.release]
+release = true
+
+[lib]
+crate-type = [
+  # Needed by uniffi for Android bindings
+  "cdylib",
+  # Needed by uniffi for iOS bindings
+  "staticlib",
+  # Needed by uniffi for JS/Wasm bindings, which use rust as an intermediate language
+  "lib"
+]
+
+[features]
+default = ["bundled-sqlite", "unstable-msc4274", "unstable-msc4354", "unstable-msc4536", "unstable-msc4546", "experimental-element-recent-emojis", "experimental-push-secrets", "experimental-search", "rustls-aws-lc-rs"]
+experimental-search = ["matrix-sdk/experimental-search", "matrix-sdk-ui/experimental-search"]
+# Use SQLite for the session storage.
+sqlite = ["matrix-sdk/sqlite", "dep:matrix-sdk-sqlite"]
+# Use an embedded version of SQLite.
+bundled-sqlite = ["sqlite", "matrix-sdk/bundled-sqlite"]
+# Use IndexedDB for the session storage.
+indexeddb = ["matrix-sdk/indexeddb"]
+unstable-msc4274 = ["matrix-sdk-ui/unstable-msc4274"]
+# Add support for sticky events (MSC4354), delivered over sliding sync via the
+# MSC4480 extension.
+unstable-msc4354 = ["matrix-sdk-ui/unstable-msc4354"]
+# Add support for fetching the global profiles of multiple users (MSC4536).
+unstable-msc4536 = ["matrix-sdk/unstable-msc4536"]
+# Add support for circle videos (MSC4546).
+unstable-msc4546 = ["matrix-sdk-ui/unstable-msc4546"]
+# Required when targeting a Javascript environment, like Wasm in a browser.
+js = ["matrix-sdk-ui/js"]
+# Enable sentry error monitoring, not compatible with Wasm platforms.
+sentry = ["dep:sentry", "dep:sentry-tracing"]
+
+# Enable the experimental prelude mode
+experimental-prelude = []
+
+experimental-element-recent-emojis = ["matrix-sdk/experimental-element-recent-emojis"]
+experimental-push-secrets = ["matrix-sdk/experimental-push-secrets"]
+experimental-x509-identity-verification = ["matrix-sdk-base/experimental-x509-identity-verification", "matrix-sdk/experimental-x509-identity-verification"]
+
+# Disable the minimum rotation period of Megolm sessions (room keys), this is
+# used by complement-crypto, **DO NOT** enable if you're not complement-crypto.
+_only-for-testing-disable-megolm-minimum-rotation-period-ms = ["dep:matrix-sdk-crypto", "matrix-sdk-crypto/_disable-minimum-rotation-period-ms"]
+
+rustls-aws-lc-rs = ["matrix-sdk/rustls-aws-lc-rs", "matrix-sdk-ui/rustls-aws-lc-rs", "matrix-sdk-contentscanner/rustls-aws-lc-rs"]
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+jiff.workspace = true
+extension-trait = "1.0.2"
+eyeball-im.workspace = true
+futures-util.workspace = true
+language-tags = "0.3.2"
+log-panics = { version = "2.1.0", default-features = false, features = ["with-backtrace"] }
+matrix-sdk = { workspace = true, features = [
+    "anyhow",
+    "e2e-encryption",
+    "unstable-msc3814",
+    "experimental-widgets",
+    "markdown",
+    "socks",
+    "uniffi",
+    "federation-api",
+    "experimental-search"
+] }
+matrix-sdk-base.workspace = true
+matrix-sdk-common.workspace = true
+matrix-sdk-ffi-macros.workspace = true
+matrix-sdk-sqlite = { workspace = true, optional = true, features = ["uniffi"] }
+matrix-sdk-contentscanner = { workspace = true, features = ["uniffi", "e2e-encryption"] }
+matrix-sdk-ui = { workspace = true, features = ["uniffi", "unstable-msc4426"] }
+matrix-sdk-crypto = { workspace = true, optional = true }
+mime = { version = "0.3.18", default-features = false }
+ruma = { workspace = true, features = [
+    "html",
+    "unstable-msc3488",
+    "compat-unset-avatar",
+    "unstable-msc3245-v1-compat",
+    "unstable-msc4278",
+    "unstable-msc3230",
+    # Audio event type
+    "unstable-msc3927",
+    # File event type
+    "unstable-msc3551",
+    # Image event type
+    "unstable-msc3552",
+    # Video event type
+    "unstable-msc3553",
+    # Voice event type
+    "unstable-msc3245",
+    # Emote event type
+    "unstable-msc3954",
+    # Room language event type
+    "unstable-msc4334",
+    "unstable-uniffi",
+] }
+serde.workspace = true
+serde_json.workspace = true
+sentry = { workspace = true, optional = true, features = [
+  # Most default features enabled otherwise.
+  "backtrace",
+  "contexts",
+  "debug-images",
+  "panic",
+  "reqwest",
+  "sentry-debug-images",
+] }
+sentry-tracing = { workspace = true, optional = true }
+thiserror.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-appender.workspace = true
+tracing-core.workspace = true
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
+url.workspace = true
+uuid = { version = "1.29.3", default-features = false, features = ["std", "v4"] }
+zeroize.workspace = true
+zxcvbn.workspace = true
+oauth2.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+console_error_panic_hook = { version = "0.1.7", default-features = false }
+tokio = { workspace = true, features = ["sync", "macros"] }
+uniffi = { workspace = true, features = ["wasm-unstable-single-threaded"] }
+futures-executor.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+async-compat.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+uniffi = { workspace = true, features = ["tokio"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+paranoid-android = { version = "0.2.2", default-features = false }
+# Needed for `rustls-platform-verifier` and exposing the JNI init function.
+jni = "0.22.4"
+# Used to access the credential storage on Android
+rustls-platform-verifier = "0.7.1"
+
+[dev-dependencies]
+strass.workspace = true
+matrix-sdk = { workspace = true, features = ["testing", "rustls-aws-lc-rs"] }
+matrix-sdk-test.workspace = true
+similar-asserts.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+
+[build-dependencies]
+uniffi = { workspace = true, features = ["build"] }
+vergen-gitcl = { workspace = true, features = ["build"] }
+
+[lints]
+workspace = true

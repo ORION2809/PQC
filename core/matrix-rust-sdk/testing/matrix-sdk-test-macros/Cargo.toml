@@ -1,0 +1,25 @@
+[package]
+authors = ["stoically <stoically@protonmail.com>"]
+description = "Helper macros to write tests for the Matrix SDK"
+edition = "2024"
+keywords = ["matrix", "chat", "messaging", "ruma"]
+license = "Apache-2.0"
+name = "matrix-sdk-test-macros"
+repository = "https://github.com/matrix-org/matrix-rust-sdk"
+rust-version.workspace = true
+version = "0.21.0"
+
+[package.metadata.release]
+release = true
+
+[lib]
+proc-macro = true
+test = false
+doctest = false
+
+[dependencies]
+quote = "1.0.47"
+syn = { workspace = true, features = ["full", "extra-traits", "proc-macro"] }
+
+[lints]
+workspace = true
