@@ -5,6 +5,8 @@
 #
 #   tests/servers.sh <empty folder> <folder with nacre-bridge and nacre-call-token>
 #
+# An emulator reaches this computer at another address. NACRE_TEST_MEDIA_IP is the one that calls use.
+#
 # Needs python3 with matrix-synapse (or PYTHON), livekit-server, and node.
 # Afterwards `source <folder>/env` gives the tests what they need.
 set -euo pipefail
@@ -41,7 +43,7 @@ start synapse "$python" -m synapse.app.homeserver -c homeserver.yaml -c "$repo/t
 cat > "$dir/livekit.yaml" <<YAML
 port: 7880
 bind_addresses: ["127.0.0.1"]
-rtc: {tcp_port: 7881, udp_port: 7882, node_ip: 127.0.0.1, use_external_ip: false}
+rtc: {tcp_port: 7881, udp_port: 7882, node_ip: ${NACRE_TEST_MEDIA_IP:-127.0.0.1}, use_external_ip: false, enable_loopback_candidate: true}
 keys: {$key: $secret}
 YAML
 start livekit livekit-server --config "$dir/livekit.yaml"

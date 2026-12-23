@@ -4,7 +4,7 @@ import { Avatar, Button, Empty, IconButton } from '../parts/basics'
 import { Composer, type Editing } from '../parts/Composer'
 import { MessageRow, Note } from '../parts/Message'
 import { call, joinCall } from '../call'
-import { run } from '../engine'
+import { run, words } from '../engine'
 import { people, day, shortName, shownState } from '../format'
 import { inView } from '../system'
 import { app, attempt, chats, identities, loadOlder, openRoom, readReceipts, typing, useStore, wantedEvent } from '../store'
@@ -171,7 +171,7 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
 
   useEffect(() => {
     const read = () => {
-      if (atEnd && inView() && readReceipts.get()) run('timeline.read', { room: room.id }).catch(() => {})
+      if (atEnd && inView() && readReceipts.get()) run('timeline.read', { room: room.id }).catch((error) => console.warn('Not marked as read', words(error)))
       else if (atEnd && inView()) run('rooms.mark_unread', { room: room.id, on: false }).catch(() => {})
     }
     read()

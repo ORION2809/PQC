@@ -21,6 +21,8 @@ jobs:
     env: { CARGO_INCREMENTAL: 0 }
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: stable, cache: false }
       - name: Prepare the machine
         run: |
           rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0

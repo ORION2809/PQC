@@ -80,6 +80,10 @@ jobs:
           adb install -g out/nacre-debug.apk
       - name: The whole test, with one person on the emulator
         run: |
+          # The emulator knows this machine as 10.0.2.2. Now the machine itself does too, so that
+          # everyone in a call can send to the same address.
+          sudo ip addr add 10.0.2.2/32 dev lo
+          export NACRE_TEST_MEDIA_IP=10.0.2.2
           PYTHON=~/synapse/bin/python tests/servers.sh ~/servers "$CARGO_TARGET_DIR/debug"
           source ~/servers/env
           adb logcat -c

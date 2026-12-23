@@ -260,7 +260,8 @@ export async function device(kind, server) {
       if (link.connectionState === 'closed') continue
       for (const one of (await link.getStats()).values()) if (/bound-rtp/.test(one.type)) media.push(`${link.connectionState} ${one.type} ${one.kind} packets ${one.packetsReceived ?? one.packetsSent} frames ${one.framesDecoded ?? one.framesEncoded ?? '-'} ${one.decoderImplementation ?? one.encoderImplementation ?? ''}`)
     }
-    return { browser: navigator.userAgent, transform: typeof window.RTCRtpScriptTransform, streams: typeof window.RTCRtpSender?.prototype.createEncodedStreams, devices: (await navigator.mediaDevices?.enumerateDevices().catch(() => []))?.map((one) => one.kind), media, log: window.nacreLog.splice(0).slice(-40) }
+    const view = document.querySelector('.timeline')
+    return { looks: `${document.visibilityState}, focus ${document.hasFocus()}, ${innerWidth}x${innerHeight} at ${devicePixelRatio}, timeline ${view ? `${view.scrollTop}+${view.clientHeight} of ${view.scrollHeight}` : 'closed'}`, browser: navigator.userAgent, transform: typeof window.RTCRtpScriptTransform, streams: typeof window.RTCRtpSender?.prototype.createEncodedStreams, devices: (await navigator.mediaDevices?.enumerateDevices().catch(() => []))?.map((one) => one.kind), media, log: window.nacreLog.splice(0).slice(-40) }
   })
   const problems = []
   const app = { report, async close() { platform.stop(); line?.destroy(); listener.close() } }
