@@ -171,7 +171,8 @@ export class VoiceRecorder {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }).catch(() => {
       throw { code: 'microphone', message: 'Allow the microphone to record a voice message.' }
     })
-    const mimeType = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'].find((type) => MediaRecorder.isTypeSupported(type))
+    // AAC first: iPhones play WebM only since iOS 17.4.
+    const mimeType = ['audio/mp4;codecs=mp4a.40.2', 'audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'].find((type) => MediaRecorder.isTypeSupported(type))
     const context = new AudioContext()
     const voice = new VoiceRecorder(stream, new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 32_000 }), context)
     const meter = context.createAnalyser()
