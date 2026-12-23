@@ -41,7 +41,7 @@ and not an emulator. The Android emulator and iPhone simulator runs are listed a
 | U2 | Keyboard only; every control has a name; reduced motion | Interface test | passed; a screen reader run by a person still open |
 | U3 | Empty, offline and error states | Interface test | passed |
 | U4 | A notification hides the text unless allowed | Interface test | passed |
-| U5 | Android and iPhone builds | – | open |
+| U5 | Android and iPhone builds | GitHub's machines | Android, Windows and Linux build, unsigned; iPhone open |
 | U6 | The licence list is complete and shown | Interface test, `app/licences.py` | passed |
 
 ## In the real app
@@ -49,7 +49,7 @@ and not an emulator. The Android emulator and iPhone simulator runs are listed a
 | Where | State |
 |---|---|
 | Desktop app on Linux | 30 of 30 steps passed, [evidence](evidence/desktop/README.md). Calls and voice messages are left out: the web view there has neither |
-| Android emulator | open |
+| Android emulator | 36 of 36 steps passed, calls and attacks included, [evidence](evidence/android/README.md) |
 | iPhone simulator | open |
 
 ## The parts by themselves

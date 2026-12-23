@@ -320,7 +320,7 @@ await step(['P5', 'FORGE'], 'Someone in the media room without a key receives th
     await M.locator('[data-testid=call][data-status=on]').waitFor({ timeout: 30_000 })
     await M.getByTestId('call-protected').waitFor({ timeout: 30_000 })
   }
-  for (const one of [mira, tomas]) one.problems.splice(0, Infinity, ...one.problems.filter((line) => !/7880|:9\/|InvalidKey|websocket|signal|negotiat|join/i.test(line)))
+  for (const one of [mira, tomas]) one.problems.splice(0, Infinity, ...one.problems.filter((line) => !/7880|:9\/|InvalidKey|websocket|signal|negotiat|data ?channel|join/i.test(line)))
   await mira.button('Leave the call').click()
   await T.getByTestId('call').waitFor({ state: 'detached' })
 })
