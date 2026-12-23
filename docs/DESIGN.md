@@ -259,5 +259,4 @@ RustSec advisory listed against them on 23 December 2026. Track upstream securit
 
 ## 14. Before any public release
 
-Outside review of the protocol and the code; the owner's choices on section 9; licence
-notices; encryption export and app-store forms, which are the owner's to complete.
+See [RELEASE.md](RELEASE.md).

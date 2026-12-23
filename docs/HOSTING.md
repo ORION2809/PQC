@@ -57,6 +57,6 @@ app refuses to send to until that person approves it.
 ## Before the first users
 
 - An outside review of the encryption. Until then it isn't for people who depend on it.
-- A look at how many calls one LiveKit machine carries: it was only measured with two people.
+- A look at how many calls one LiveKit machine carries: it was only tried with eight people in one call.
 - Monitoring for all four services, and a tested restore.
-- Notifications for phones that have the app closed. They need a push gateway and an Apple and a Google account, see the end of [FEATURES.md](FEATURES.md).
+- Notifications for iPhones, and for Android phones that have the app closed. They need a push gateway and an Apple and a Google account, see [RELEASE.md](RELEASE.md).
