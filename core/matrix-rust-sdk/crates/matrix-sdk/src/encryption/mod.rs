@@ -118,6 +118,8 @@ pub mod futures;
 pub mod identities;
 pub mod recovery;
 pub mod secret_storage;
+#[cfg(feature = "post-quantum")]
+pub mod symmetric_backup;
 pub(crate) mod tasks;
 pub mod verification;
 
@@ -1615,6 +1617,13 @@ impl Encryption {
             .store()
             .user_identities_stream()
             .map(move |updates| IdentityUpdates::new(client.to_owned(), updates)))
+    }
+
+    /// Get the encrypted room key backup that is safe against quantum
+    /// computers.
+    #[cfg(feature = "post-quantum")]
+    pub fn symmetric_backup(&self) -> symmetric_backup::SymmetricBackup {
+        symmetric_backup::SymmetricBackup::new(self.client.clone())
     }
 
     /// Create and upload a new cross signing identity.

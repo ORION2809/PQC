@@ -432,6 +432,19 @@ impl UserIdentity {
         self.inner.has_verification_violation()
     }
 
+    /// Did this user's identity change without the current user having
+    /// accepted the new one, or verified it?
+    ///
+    /// With the `post-quantum` feature nothing is shared with such a user.
+    pub fn needs_approval(&self) -> bool {
+        match &self.inner.identity {
+            CryptoUserIdentity::Own(_) => false,
+            CryptoUserIdentity::Other(identity) => {
+                identity.identity_needs_user_approval() || identity.has_verification_violation()
+            }
+        }
+    }
+
     /// Remember this identity, ensuring it does not result in a pin violation.
     ///
     /// When we first see a user, we assume their cryptographic identity has not

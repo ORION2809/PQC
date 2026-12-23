@@ -1116,7 +1116,8 @@ fn is_unsigned_device_of_verified_user(
 ///
 /// This is much the same as [`UserIdentity::has_verification_violation`], but
 /// works with a low-level [`UserIdentityData`] rather than higher-level
-/// [`UserIdentity`].
+/// [`UserIdentity`]. With the `post-quantum` feature, a changed identity that
+/// was never verified counts as well.
 fn has_identity_verification_violation(
     own_identity: Option<&OwnUserIdentityData>,
     device_owner_identity: Option<&UserIdentityData>,
@@ -1124,6 +1125,23 @@ fn has_identity_verification_violation(
         &X509Verifier,
     >,
 ) -> bool {
+    // In the post-quantum mode a contact whose identity changed gets nothing until
+    // the user has accepted the new identity, also when the old one was only
+    // remembered and never verified. A server that swaps an identity would
+    // otherwise need nothing more than for the user to overlook a warning.
+    #[cfg(feature = "post-quantum")]
+    if let Some(UserIdentityData::Other(other)) = device_owner_identity
+        && other.has_pin_violation()
+        && !is_user_verified(
+            own_identity,
+            &UserIdentityData::Other(other.clone()),
+            #[cfg(feature = "experimental-x509-identity-verification")]
+            x509_verifier,
+        )
+    {
+        return true;
+    }
+
     device_owner_identity.is_some_and(|device_owner_identity| {
         device_owner_identity.was_previously_verified()
             && !is_user_verified(
@@ -2539,6 +2557,9 @@ mod tests {
             .await
         }
 
+        // The post-quantum mode refuses this, see
+        // `test_changed_identity_stops_sharing_until_accepted`.
+        #[cfg(not(feature = "post-quantum"))]
         #[async_test]
         async fn test_error_on_verification_problem_strategy_should_share_with_verified_device_of_pin_violation_user()
          {
@@ -2548,6 +2569,9 @@ mod tests {
             .await
         }
 
+        // The post-quantum mode refuses this, see
+        // `test_changed_identity_stops_sharing_until_accepted`.
+        #[cfg(not(feature = "post-quantum"))]
         #[async_test]
         async fn test_identity_based_strategy_should_share_with_verified_device_of_pin_violation_user()
          {
@@ -2555,6 +2579,45 @@ mod tests {
                 &identity_based_strategy_settings(),
             )
             .await
+        }
+
+        #[cfg(feature = "post-quantum")]
+        #[async_test]
+        async fn test_changed_identity_stops_sharing_until_accepted() {
+            let machine = test_machine().await;
+            let bob = user_id!("@bob:localhost");
+            let device = device_id!("DEHYDRATED_DEVICE");
+
+            // Bob was seen once and never verified. Then his identity changes.
+            let first = key_query_response_template_with_cross_signing(bob).build_response();
+            machine.mark_request_as_sent(&TransactionId::new(), &first).await.unwrap();
+            let changed = key_query_response_template_with_changed_cross_signing(bob)
+                .with_dehydrated_device(device, true)
+                .build_response();
+            machine.mark_request_as_sent(&TransactionId::new(), &changed).await.unwrap();
+
+            let settings = identity_based_strategy_settings();
+            let group_session = create_test_outbound_group_session(&machine, &settings);
+            let result = collect_session_recipients(
+                machine.store(),
+                iter::once(bob),
+                &settings,
+                &group_session,
+            )
+            .await;
+            assert_matches::assert_matches!(
+                result,
+                Err(crate::OlmError::SessionRecipientCollectionError(
+                    crate::SessionRecipientCollectionError::VerifiedUserChangedIdentity(users)
+                )) if users == [bob.to_owned()]
+            );
+
+            // Once the user accepts the new identity, sharing goes on.
+            let identity = machine.get_identity(bob, None).await.unwrap().unwrap();
+            identity.other().unwrap().pin_current_master_key().await.unwrap();
+            let recipients =
+                share_test_session_and_collect_recipients(&machine, bob, &settings).await;
+            assert_shared_with(recipients, bob, [device].into());
         }
 
         /// Common helper for

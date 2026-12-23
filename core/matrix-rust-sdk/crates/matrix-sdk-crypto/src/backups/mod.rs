@@ -46,6 +46,8 @@ use crate::{
 };
 
 mod keys;
+#[cfg(feature = "post-quantum")]
+pub mod symmetric;
 
 pub use keys::{DecodeError, DecryptionError, MegolmV1BackupKey};
 

@@ -1614,6 +1614,20 @@ impl Store {
         self.import_room_keys(exported_keys, None, progress_listener).await
     }
 
+    /// Import room keys that were opened from a
+    /// [symmetric backup][crate::backups::symmetric].
+    ///
+    /// Such a backup can only be written by the user's own devices, so what
+    /// the keys say about their sender is kept.
+    #[cfg(feature = "post-quantum")]
+    pub async fn import_from_symmetric_backup(
+        &self,
+        sessions: Vec<InboundGroupSession>,
+        backup_version: &str,
+    ) -> Result<RoomKeyImportResult> {
+        self.import_sessions_impl(sessions.into_iter(), Some(backup_version), |_, _| {}).await
+    }
+
     async fn import_sessions_impl(
         &self,
         sessions: impl Iterator<Item = InboundGroupSession>,
