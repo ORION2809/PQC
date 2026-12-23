@@ -27,7 +27,8 @@ rules.write_text(
 )
 
 package = main / "java/io/github/orion2809/nacre"
-shutil.copy(here / "android/DeviceSecret.kt", package / "DeviceSecret.kt")
+for one in ("DeviceSecret.kt", "MainActivity.kt"):
+    shutil.copy(here / "android" / one, package / one)
 keep = main.parents[1] / "proguard-rules.pro"
 rule = "-keep class io.github.orion2809.nacre.** { *; }\n"
 if rule not in (keep.read_text() if keep.exists() else ""):

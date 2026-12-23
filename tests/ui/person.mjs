@@ -35,7 +35,7 @@ export async function person(profile, size = DESKTOP, server = SERVER) {
 }
 
 /** What a person does, in a window or in the app on an emulator. */
-export function words({ app, page, problems, server }) {
+export function words({ app, page, problems, server, back = () => page.evaluate(() => window.nacreBack()) }) {
   const button = (name, within = page) => within.getByRole('button', { name, exact: true })
   const me = {
     app, page, problems, button,
@@ -68,6 +68,7 @@ export function words({ app, page, problems, server }) {
       await page.getByRole('textbox', { name: 'Message', exact: true }).fill(text)
       await button('Send').click()
     },
+    back,
     sees: (text) => page.locator('.bubble', { hasText: text }).last().waitFor(),
     chat: (name) => page.locator('.chat-list .chat-row', { hasText: name }).first(),
     shot: (path) => page.screenshot({ path }),

@@ -4,6 +4,7 @@
 //
 // Three people and a second device go through every item of docs/FEATURES.md
 // that has something to see. Each step says which items it proves.
+import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -141,6 +142,59 @@ await step(['C4'], 'Reply, react, edit, delete, copy', async () => {
   await menu(mira, 'Which color?', 'Copy text')
   await M.getByText('Copied').waitFor()
 })
+await step(['U2', 'U5'], 'The back button closes what lies on top, then the chat', async () => {
+  const gone = (css) => T.locator(css).waitFor({ state: 'detached' })
+  await T.locator('.bubble').last().click({ button: 'right' })
+  await T.locator('.menu').waitFor()
+  await tomas.back()
+  await gone('.menu')
+  await tomas.button('Emoji').click()
+  await T.locator('.emoji-picker').waitFor()
+  await tomas.back()
+  await gone('.emoji-picker')
+  await T.locator('.conversation-title').click()
+  await T.locator('.details-head').waitFor()
+  await tomas.back()
+  await gone('.details')
+  await tomas.back()
+  await T.locator('.home[data-open=false]').waitFor()
+  await tomas.chat('Mira').click()
+  await T.locator('.home[data-open=true]').waitFor()
+})
+if (phone === 'android') {
+  await step(['U5'], 'On Android the bars and the keyboard cover nothing, and back leaves the app open', async () => {
+    const adb = (...args) => execFileSync('adb', ['shell', ...args]).toString()
+    const size = () => T.evaluate(() => {
+      const box = document.querySelector('.composer textarea').getBoundingClientRect()
+      const style = (css, what) => parseFloat(getComputedStyle(document.querySelector(css))[what])
+      return { height: innerHeight, scale: devicePixelRatio, x: box.x + box.width / 2, y: box.y + box.height / 2, bottom: box.bottom, top: style('.conversation > header', 'paddingTop'), below: style('.composer', 'paddingBottom') }
+    })
+    const before = await size()
+    check(before.top > 24 && before.below > 16, `the page lies under the bars: ${JSON.stringify(before)}`)
+    adb('settings', 'put', 'secure', 'show_ime_with_hard_keyboard', '1')
+    adb('input', 'tap', String(Math.round(before.x * before.scale)), String(Math.round(before.y * before.scale)))
+    let now
+    await until(async () => (now = await size()).height < before.height - 150, 'the keyboard doesn’t make the page smaller').catch((error) => { throw new Error(`${error.message}: ${JSON.stringify({ before, now })}`) })
+    check(now.bottom < now.height, `the keyboard covers the text box: ${JSON.stringify(now)}`)
+    await picture('tomas', '03-keyboard')
+    adb('input', 'text', 'typed')
+    await until(async () => (await T.getByRole('textbox', { name: 'Message', exact: true }).inputValue()) === 'typed', 'typing on the keyboard writes nothing')
+    await tomas.back()
+    await until(async () => (await size()).height === before.height, 'the keyboard stays')
+    check((await T.locator('.home[data-open=true]').count()) === 1, 'closing the keyboard left the chat')
+    await T.getByRole('textbox', { name: 'Message', exact: true }).fill('')
+    await tomas.back()
+    await T.locator('.home[data-open=false]').waitFor()
+    await T.evaluate(() => void (window.sameApp = true))
+    const front = () => /ResumedActivity.*nacre/.test(adb('dumpsys', 'activity', 'activities'))
+    check(front(), 'the app isn’t in front, so this proves nothing')
+    await tomas.back()
+    await until(async () => !front(), 'back does nothing in the list of chats')
+    adb('am', 'start', '-n', 'io.github.orion2809.nacre/.MainActivity')
+    await until(async () => front() && (await T.evaluate(() => window.sameApp === true)), 'the app started over')
+    await tomas.chat('Mira').click()
+  })
+}
 await step(['C6'], 'Photo with caption, video, file and voice message', async () => {
   const send = (one) => one.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click()
   await M.getByTestId('files').setInputFiles(file('pier.jpg'))

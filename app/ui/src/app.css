@@ -32,8 +32,9 @@
   --text-scale: 1;
   --font: 'Schibsted Grotesk Variable', system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', 'Noto Color Emoji', sans-serif;
   --mono: ui-monospace, 'SF Mono', 'Cascadia Mono', 'Roboto Mono', Menlo, monospace;
-  --top: env(safe-area-inset-top, 0px);
-  --bottom: env(safe-area-inset-bottom, 0px);
+  --top: max(env(safe-area-inset-top, 0px), var(--bar-top, 0px));
+  --keyboard: 0px;
+  --bottom: max(0px, max(env(safe-area-inset-bottom, 0px), var(--bar-bottom, 0px)) - var(--keyboard));
   color-scheme: light;
 }
 
@@ -255,7 +256,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 
 .splash { height: 100%; display: grid; place-items: center; }
 .mark { display: block; }
-.start { height: 100dvh; display: grid; grid-template-columns: minmax(0, 1fr) minmax(24rem, 34rem); background: var(--panel); }
+.start { height: calc(100dvh - var(--keyboard)); display: grid; grid-template-columns: minmax(0, 1fr) minmax(24rem, 34rem); background: var(--panel); }
 .start-art { position: relative; overflow: hidden; background: radial-gradient(120% 90% at 70% 100%, #14646a, #0d3b3e 55%, #092b2f); }
 .shell { position: absolute; width: max(118%, 46rem); left: 50%; top: 50%; translate: -56% -46%; }
 .shell ellipse { transform-box: view-box; animation: breathe 9s ease-in-out infinite alternate; }
@@ -275,7 +276,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 
 /* -------------------------------------------------------------- home panes */
 
-.home { height: 100dvh; display: grid; grid-template-columns: minmax(17rem, 22.5rem) minmax(0, 1fr); }
+.home { height: calc(100dvh - var(--keyboard)); display: grid; grid-template-columns: minmax(17rem, 22.5rem) minmax(0, 1fr); }
 .home:has(> .details) { grid-template-columns: minmax(16rem, 21rem) minmax(0, 1fr) minmax(17rem, 21rem); }
 .nothing-open { display: grid; place-items: center; }
 
@@ -614,7 +615,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
   .start-panel { padding: 1.5rem 1.25rem calc(1.5rem + var(--bottom)); }
   .start-inner { margin-top: 0; }
   .wordmark { margin-bottom: 0.25rem; }
-  .dialog, .dialog.wide { width: 100vw; margin: auto 0 0; max-height: calc(100dvh - 2.5rem - var(--top)); }
+  .dialog, .dialog.wide { width: 100vw; margin: auto 0 var(--keyboard); max-height: calc(100dvh - 2.5rem - var(--top) - var(--keyboard)); }
   .dialog-body { border-radius: 1.5rem 1.5rem 0 0; padding-bottom: var(--bottom); }
   .dialog-body > footer .button { flex: 1; }
   .settings { min-height: min(34rem, 72dvh); }

@@ -39,3 +39,4 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 33 | An answer that makes no sense counts as a refusal, not as a lost connection | A server could otherwise get a message queued that nobody can open |
 | 34 | On iPhone the device secret is stored for "this device only" | Otherwise it moves to a new phone with a backup |
 | 35 | An answer counts as having read what came before it, also with read receipts turned off | The read mark stands at one message only, so it would go away as soon as someone answers. Whoever answers shows it anyway |
+| 36 | On Android, back asks the page what lies on top, and in the list of chats it puts the app in the background | The framework only knows the page's history, so back closed the chat under an open dialog, and could end a call |

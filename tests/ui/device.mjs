@@ -20,6 +20,7 @@ const PLATFORMS = {
       for (const one of ['CAMERA', 'RECORD_AUDIO', 'POST_NOTIFICATIONS']) execFileSync('adb', ['shell', 'pm', 'grant', APP, `android.permission.${one}`])
       execFileSync('adb', ['shell', 'am', 'start', '-n', `${APP}/.MainActivity`])
     },
+    back: async () => void execFileSync('adb', ['shell', 'input', 'keyevent', 'BACK']),
     picture: () => execFileSync('adb', ['exec-out', 'screencap', '-p'], { maxBuffer: 1 << 26 }),
     stop: () => execFileSync('adb', ['shell', 'am', 'force-stop', APP]),
   },
@@ -265,5 +266,5 @@ export async function device(kind, server) {
   })
   const problems = []
   const app = { report, async close() { platform.stop(); line?.destroy(); listener.close() } }
-  return words({ app, page, problems, server })
+  return words({ app, page, problems, server, back: platform.back })
 }

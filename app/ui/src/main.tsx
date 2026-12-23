@@ -1,5 +1,6 @@
 import '@fontsource-variable/schibsted-grotesk'
 import './app.css'
+import './phone'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App'
