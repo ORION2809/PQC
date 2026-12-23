@@ -54,8 +54,11 @@ jobs:
           python3 ../licences.py
           (cd ../ui && npx vite build)
           ../ui/node_modules/.bin/tauri ios init --ci
-          ../ui/node_modules/.bin/tauri ios build --ci --debug --target ${{ matrix.target }} --features test-driver
-          find gen/apple/build -maxdepth 3 -name '*.app'
+          # It builds the app and then wants to pack it for the store, which needs a signature. The
+          # simulator takes the app without one, so only the first half has to work.
+          ../ui/node_modules/.bin/tauri ios build --ci --debug --target ${{ matrix.target }} --features test-driver || true
+          app=$(find ~/Library/Developer/Xcode/DerivedData -path '*Build/Products/debug-iphonesimulator/Nacre.app' -maxdepth 7 | head -1)
+          test -x "$app/Nacre" && mkdir -p ../../out && ditto "$app" ../../out/Nacre.app && file "$app/Nacre"
       # Kept even when a later step fails, so that the next run starts from here.
       - uses: actions/cache/save@v4
         if: always()
@@ -69,7 +72,7 @@ jobs:
           xcrun simctl list devices available | grep iPhone | head
           phone=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print(next(d['udid'] for group in json.load(sys.stdin)['devices'].values() for d in group if d['name'].startswith('iPhone')))")
           xcrun simctl boot "$phone" && xcrun simctl bootstatus "$phone"
-          xcrun simctl install booted "$(find app/shell/gen/apple/build -maxdepth 3 -name '*.app' | head -1)"
+          xcrun simctl install booted out/Nacre.app
       - name: The whole test, with one person on the simulator
         run: |
           mkdir -p out
