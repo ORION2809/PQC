@@ -51,7 +51,7 @@ and not an emulator. The Android emulator and iPhone simulator runs are listed a
 | Where | State |
 |---|---|
 | Desktop app on Linux | 33 of 33 steps passed, also closing and reopening the app, [evidence](evidence/desktop/README.md). Calls and voice messages are left out: the web view there has neither |
-| Android emulator | 39 of 39 steps passed: calls, also with another app in front, attacks, back button, keyboard, [evidence](evidence/android/README.md) |
+| Android emulator | 41 of 41 steps passed: calls, also with another app in front, messages in the background, attacks, back button, keyboard, closing and reopening, [evidence](evidence/android/README.md) |
 | iPhone simulator | open |
 
 ## The parts by themselves

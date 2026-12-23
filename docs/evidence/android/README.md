@@ -1,12 +1,15 @@
 # The last full run with the app on an Android emulator
 
-2026-12-23 19:21 UTC, 39 of 39 steps passed, commit a850f1c.
-[The run at GitHub](https://github.com/ORION2809/PQC/actions/runs/51410953586) has the full log, and the pictures as a download.
+2026-12-23 22:50 UTC, 41 of 41 steps passed, commit 09eb79e.
+[The run at GitHub](https://github.com/ORION2809/PQC/actions/runs/51453428856) has the full log, and the pictures as a download.
 
 One person used the Android app (a test build) on an emulator with Android 15 and its web view (Chrome 124).
 The others used the interface in Chromium (Electron) on Linux. In step V1 V3 P5 another app came to the front during
 the call, and Android left the microphone on.
 An emulator is not a real phone: battery, real microphones and mobile networks aren't covered.
+
+In four runs before this one the emulator itself crashed near the end, in SwiftShader, the software that draws its
+screen. This run drew with Mesa instead, which is now the default.
 The server was a local Synapse and LiveKit. Afterwards nothing that the people wrote could be read on it.
 
 | Items | Step |
@@ -19,6 +22,8 @@ The server was a local Synapse and LiveKit. Afterwards nothing that the people w
 | U5 | On Android the bars and the keyboard cover nothing, and back leaves the app open |
 | C6 | Photo with caption, video, file and voice message |
 | C1 C8 C10 | Search on the device, drafts, pin, mute, archive, mark as unread |
+| U5 P7 | Closed and opened again, the app still has the account, the keys and the chats |
+| U4 U5 | Messages and calls reach an Android phone while another app is open |
 | A4 | Comparing emoji verifies the contact on both sides |
 | V1 V3 P5 | A voice call rings, is answered, becomes a video call and ends |
 | P5 FORGE | Someone in the media room without a key receives the call but can’t open the picture |

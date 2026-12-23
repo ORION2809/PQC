@@ -2,11 +2,11 @@ name: Android emulator
 on:
   workflow_dispatch:
     inputs:
-      gpu: { description: What draws the phone's screen, default: swiftshader_indirect }
+      gpu: { description: What draws the phone's screen, default: host }
   push:
     branches: [main]
     paths: [app/**, core/**, tests/**, .github/workflows/android.yml]
-concurrency: { group: "android-${{ github.ref }}-${{ inputs.gpu }}", cancel-in-progress: false }
+concurrency: { group: "android-${{ github.ref }}-${{ inputs.gpu || 'host' }}", cancel-in-progress: false }
 permissions: { contents: read }
 
 jobs:
@@ -38,6 +38,13 @@ jobs:
             /mnt/target
           key: android-${{ hashFiles('app/Cargo.lock') }}-${{ github.sha }}
           restore-keys: android-${{ hashFiles('app/Cargo.lock') }}-
+      # Asking for all of it each time, Maven's server says "too many requests" now and then.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('app/shell/Cargo.toml', 'app/shell/mobile/prepare_android.py') }}
       - name: Servers for the test
         run: |
           python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
@@ -75,9 +82,9 @@ jobs:
           (yes || true) | "$tools/sdkmanager" --install "$image" emulator platform-tools > /dev/null
           export ANDROID_AVD_HOME=/mnt/avd
           echo no | "$tools/avdmanager" create avd -n phone -k "$image" -d pixel_7
-          # Without Vulkan, because the emulator's software version of it brings the emulator down now and then.
-          GPU='${{ inputs.gpu || 'swiftshader_indirect' }}'
-          "$ANDROID_HOME/emulator/emulator" -version | head -1; "$ANDROID_HOME/emulator/emulator" -help-gpu || true
+          # "host" is Mesa's software renderer here. The emulator's own one, SwiftShader, crashed in
+          # four runs, each time after about five minutes.
+          GPU='${{ inputs.gpu || 'host' }}'
           export GPU START=; if [ "$GPU" = host ]; then export START='xvfb-run -a' LIBGL_ALWAYS_SOFTWARE=1; sudo apt-get install -yqq libgl1-mesa-dri libegl1 libglx-mesa0 > /dev/null; fi
           sudo sysctl -w kernel.core_pattern=/mnt/avd/core.%e > /dev/null
           nohup bash -c 'ulimit -c unlimited; $START "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics \
