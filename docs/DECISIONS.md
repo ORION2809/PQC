@@ -38,3 +38,4 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 32 | Nothing is sent to a chat for two that has a third person in it | The server decides who is a member. People expect two there |
 | 33 | An answer that makes no sense counts as a refusal, not as a lost connection | A server could otherwise get a message queued that nobody can open |
 | 34 | On iPhone the device secret is stored for "this device only" | Otherwise it moves to a new phone with a backup |
+| 35 | An answer counts as having read what came before it, also with read receipts turned off | The read mark stands at one message only, so it would go away as soon as someone answers. Whoever answers shows it anyway |

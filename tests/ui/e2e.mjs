@@ -264,17 +264,23 @@ await step(['P5', 'FORGE'], 'Someone in the media room without a key receives th
   // The first bytes of a VP8 frame stay readable, so a decoder now and then
   // makes one frame of noise out of it. It must not look like what was sent.
   check(video.every((one) => one.framesDecoded <= 2 && one.likeThePicture < 0.1), `the outsider saw something: ${JSON.stringify(got)}`)
-  await until(() => M.evaluate(() => {
+  // A phone has a camera of its own, so there it only has to be a picture and not one flat colour.
+  await until(() => M.evaluate((phone) => {
     const video = [...document.querySelectorAll('.tile video')].find((one) => one.closest('.tile').dataset.user.includes('tomas'))
     if (!video?.videoWidth) return false
     const context = Object.assign(document.createElement('canvas'), { width: 64, height: 36 }).getContext('2d')
     context.drawImage(video, 0, 0, 64, 36)
+    if (phone) {
+      const { data } = context.getImageData(0, 0, 64, 36)
+      const light = [...data].filter((_, at) => at % 4 === 1)
+      return Math.max(...light) - Math.min(...light) > 40
+    }
     const [red, greenish] = context.getImageData(20, 4, 1, 1).data
     return red < 110 && greenish > 100
-  }), 'the person in the call should see the green test picture')
+  }, !!phone), 'the person in the call should see what the other camera sends')
   // Now the media server sends something of its own, first under a name that isn't in the call,
   // then under the name of the one who is. It must not be shown, and not be heard.
-  const watch = () => M.evaluate(async () => {
+  const look = (page) => page.evaluate(async () => {
     const seen = { red: 0, tiles: 0, played: 0, looks: 0 }
     const context = Object.assign(document.createElement('canvas'), { width: 8, height: 8 }).getContext('2d', { willReadFrequently: true })
     const known = new Set([...document.querySelectorAll('audio')].map((one) => one.srcObject?.getAudioTracks()[0]?.id))
@@ -291,10 +297,16 @@ await step(['P5', 'FORGE'], 'Someone in the media room without a key receives th
     }
     return seen
   })
+  const watch = () => look(M)
   const real = await M.evaluate(() => [...document.querySelectorAll('.tile')].map((one) => one.dataset.identity).find((one) => one?.includes('tomas')))
-  const stranger = await speakAs(`stranger${id}`, `${address('ines')}|STRANGER`, watch)
-  check(stranger.sent === 2 && stranger.seen.looks > 20, `the stranger sent nothing, so this proves nothing: ${JSON.stringify(stranger)}`)
-  check(stranger.seen.red === 0 && stranger.seen.played === 0 && stranger.seen.tiles === 2, `a stranger was let in: ${JSON.stringify(stranger)}`)
+  // The phone's own web view has to hold too, since it opens the media in another way.
+  const both = async () => {
+    const [one, other] = await Promise.all([look(M), look(T)])
+    return { ...one, other }
+  }
+  const stranger = await speakAs(`stranger${id}`, `${address('ines')}|STRANGER`, both)
+  check(stranger.sent === 2 && stranger.seen.looks > 20 && stranger.seen.other.looks > 5, `the stranger sent nothing, so this proves nothing: ${JSON.stringify(stranger)}`)
+  for (const seen of [stranger.seen, stranger.seen.other]) check(seen.red === 0 && seen.played === 0 && seen.tiles === 2, `a stranger was let in: ${JSON.stringify(stranger)}`)
   if (!phone) {
     // His own app would come back at once, so it's kept away for as long as his double speaks.
     await T.evaluate(() => {

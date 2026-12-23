@@ -274,7 +274,7 @@ function NotificationsPage() {
         <Switch label="Show names and messages in them" hint="Otherwise they only say that there’s something new." on={now.show_content} disabled={!now.on} onChange={(show_content) => notify.set({ ...now, show_content })} />
       </section>
       <section className="card">
-        <Switch label="Read receipts" hint="Others see when you’ve read their messages." on={receipts} onChange={readReceipts.set} />
+        <Switch label="Read receipts" hint="Others see when you’ve read their messages. An answer shows it too." on={receipts} onChange={readReceipts.set} />
       </section>
     </div>
   )

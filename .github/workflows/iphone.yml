@@ -4,7 +4,8 @@ on:
   push:
     branches: [main]
     paths: [app/**, core/**, tests/**, .github/workflows/iphone.yml]
-concurrency: { group: "iphone-${{ github.ref }}", cancel-in-progress: true }
+# A run takes long, and a free Mac longer. So a new push waits instead of stopping the run.
+concurrency: { group: "iphone-${{ github.ref }}", cancel-in-progress: false }
 permissions: { contents: read }
 
 jobs:

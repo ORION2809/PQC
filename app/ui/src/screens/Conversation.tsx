@@ -219,8 +219,9 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
   // The last own message that each person has read.
   const readBy = new Map<string, string[]>()
   shown.forEach((item) => item.read_by?.length && readBy.set(item.id, item.read_by))
-  // Whoever has read a message has read those before it.
-  const readTo = shown.findLastIndex((item) => item.read_by?.length)
+  // Whoever has read a message, or written one, has read those before it. Without the second,
+  // the marks would go away as soon as someone answers: a mark stands at one message only.
+  const readTo = shown.findLastIndex((item) => item.read_by?.length || (item.own === false && !!item.event && !['membership', 'state'].includes(item.kind)))
 
   return (
     <>
