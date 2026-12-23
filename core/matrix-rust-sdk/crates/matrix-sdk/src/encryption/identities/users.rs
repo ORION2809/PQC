@@ -437,7 +437,7 @@ impl UserIdentity {
     ///
     /// With the `post-quantum` feature nothing is shared with such a user.
     pub fn needs_approval(&self) -> bool {
-        match &self.inner.identity {
+        match &self.inner {
             CryptoUserIdentity::Own(_) => false,
             CryptoUserIdentity::Other(identity) => {
                 identity.identity_needs_user_approval() || identity.has_verification_violation()
