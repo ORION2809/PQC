@@ -74,7 +74,8 @@ jobs:
           export ANDROID_AVD_HOME=/mnt/avd
           echo no | "$tools/avdmanager" create avd -n phone -k "$image" -d pixel_7
           # Without Vulkan, because the emulator's software version of it brings the emulator down now and then.
-          nohup bash -c '"$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics \
+          sudo sysctl -w kernel.core_pattern=/mnt/avd/core.%e > /dev/null
+          nohup bash -c 'ulimit -c unlimited; "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics \
             -gpu swiftshader_indirect -feature -Vulkan \
             -camera-front emulated -camera-back emulated -memory 3072 -cores 3
             echo "The emulator ended with code $? at $(date -u +%T)"' > emulator.log 2>&1 &
@@ -93,6 +94,7 @@ jobs:
           PYTHON=~/synapse/bin/python tests/servers.sh ~/servers "$CARGO_TARGET_DIR/debug"
           source ~/servers/env
           adb logcat -c
+          nohup adb logcat -v time > logcat-live.txt 2>&1 &
           NACRE_PHONE=android xvfb-run -a -s "-screen 0 1600x1200x24" node tests/ui/e2e.mjs out/evidence
       - name: Is the server blind?
         if: always()
@@ -102,7 +104,13 @@ jobs:
         run: |
           pgrep -fc qemu-system || { echo 'The emulator is gone'; sudo dmesg | grep -iE 'out of memory|oom-kill|segfault' | tail -5; }
           tail -12 emulator.log; tail -45 machine.log || true
-          timeout 60 adb logcat -d > out/logcat.txt || true
+          cp logcat-live.txt out/logcat.txt || true
+          if ls /mnt/avd/core.* 2> /dev/null; then
+            echo 'The last lines of the phone, before the emulator went:'; tail -120 logcat-live.txt | cut -c1-240
+            command -v gdb > /dev/null || sudo apt-get install -yqq gdb > /dev/null || true
+            timeout 120 sudo gdb -batch -ex 'info threads' -ex 'bt 30' "$ANDROID_HOME"/emulator/qemu/linux-x86_64/qemu-system-x86_64-headless /mnt/avd/core.* 2>&1 | grep -v '^\[New' | cut -c1-200 | tail -110 || true
+            sudo rm -f /mnt/avd/core.*
+          fi
           grep -E 'FATAL|AndroidRuntime|ANR in|CallService|Nacre  ' out/logcat.txt | cut -c1-300 | tail -60 || true
           grep -iE "ice|candidate|transport|disconnect" ~/servers/logs/livekit.log | sed -E 's/eyJ[A-Za-z0-9._-]+/…/g' | cut -c1-700 | head -40 || true
           grep -iE "nacre|chromium" out/logcat.txt | grep -iE "error|warn|exception|denied" | cut -c1-300 | tail -60 || true
