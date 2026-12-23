@@ -72,9 +72,11 @@ const picture = async (who, name) => {
   for (const [rule, nodes] of found) for (const node of nodes) unfair.set(`${rule} ${node}`, name)
 }
 const wait = (ms) => new Promise((done) => setTimeout(done, ms))
+/** GitHub’s Macs are slow with a simulator and four more people on them. */
+const SLOW = phone === 'ios' ? 3 : 1
 /** Try until it holds, for what arrives over the network. */
 async function until(test, words, ms = 20_000) {
-  for (const end = Date.now() + ms; Date.now() < end; await wait(250)) if (await test()) return
+  for (const end = Date.now() + ms * SLOW; Date.now() < end; await wait(250)) if (await test()) return
   throw new Error(words)
 }
 
@@ -572,15 +574,16 @@ await step(['V4'], 'A call survives a media server that stops answering for a wh
   const began = Date.now()
   await tomas.button('Answer').click()
   await M.getByTestId('call-protected').waitFor()
+  const time = () => M.evaluate(() => [...document.querySelectorAll('.tile video')].find((one) => one.closest('.tile').dataset.user.includes('tomas'))?.currentTime ?? 0)
+  await until(async () => (await time()) > 0.5, 'the call never got going', 60_000)
   process.kill(server, 'SIGSTOP')
   try {
-    await M.locator('[data-testid=call][data-status=reconnecting]').waitFor({ timeout: 60_000 })
+    await M.locator('[data-testid=call][data-status=reconnecting]').waitFor({ timeout: 60_000 * SLOW })
     await picture('mira', '17-reconnecting')
   } finally {
     process.kill(server, 'SIGCONT')
   }
-  await M.locator('[data-testid=call][data-status=on]').waitFor({ timeout: 60_000 })
-  const time = () => M.evaluate(() => [...document.querySelectorAll('.tile video')].find((one) => one.closest('.tile').dataset.user.includes('tomas'))?.currentTime ?? 0)
+  await M.locator('[data-testid=call][data-status=on]').waitFor({ timeout: 60_000 * SLOW })
   await until(async () => { const before = await time(); await wait(800); return before > 0 && (await time()) > before }, 'the picture didn’t come back', 60_000)
   // The server's goodbye for the call before this one, 30 seconds after it, must not end this one.
   await wait(Math.max(0, began + 35_000 - Date.now()))
@@ -720,12 +723,12 @@ await step(['C3', 'U3'], 'Without a connection messages wait, and go out when it
   await olaf.say('Never mind, I see the lights')
   await olaf.page.getByLabel('Waiting for a connection').or(olaf.page.getByLabel('Sending')).first().waitFor()
   await olaf.button('Back to chats').click()
-  await olaf.page.locator('.offline').waitFor({ timeout: 60_000 })
+  await olaf.page.locator('.offline').waitFor({ timeout: 60_000 * SLOW })
   await picture('olaf', '24-offline')
   check((await I.getByText('Never mind').count()) === 0, 'it went out without a connection')
   network.mode = 'off'
   await ines.sees('Never mind, I see the lights')
-  await olaf.page.locator('.offline').waitFor({ state: 'detached', timeout: 60_000 })
+  await olaf.page.locator('.offline').waitFor({ state: 'detached', timeout: 60_000 * SLOW })
 })
 await step(['P3'], 'A server that withholds, strips or swaps keys gets no classical message out of the app', async () => {
   const olaf = (people.olaf ??= await person(`olaf${id}`, PHONE, network.url))

@@ -31,7 +31,7 @@ export async function person(profile, size = DESKTOP, server = SERVER) {
     env: { ...process.env, NACRE_WINDOW_DATA: mkdtempSync(join(tmpdir(), 'nacre-window-')), NACRE_WINDOW_SIZE: size, NACRE_WINDOW_URL: `${BRIDGE}/?profile=${profile}` },
   })
   const page = await app.firstWindow()
-  page.setDefaultTimeout(30_000)
+  page.setDefaultTimeout(process.env.NACRE_PHONE === 'ios' ? 90_000 : 30_000)
   // Web views on phones that are some years old encrypt media in another way.
   if (process.env.NACRE_OLD_WEBVIEW) {
     await page.addInitScript(() => { delete window.RTCRtpScriptTransform })

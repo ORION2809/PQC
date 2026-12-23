@@ -145,8 +145,10 @@ impl Engine {
                 let RoomArg { room } = parse(args)?;
                 let room = self.room(&active, &room)?;
                 let details = room.invite_details().await.ok();
+                // Asked before joining: only the invitation says so until the account data is there.
+                let direct = room.is_direct().await.unwrap_or(false);
                 room.join().await?;
-                if room.is_direct().await.unwrap_or(false)
+                if direct
                     && let Some(inviter) = details.and_then(|details| details.inviter)
                 {
                     let inviter = inviter.user_id().to_owned();

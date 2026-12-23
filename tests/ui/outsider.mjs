@@ -75,7 +75,10 @@ export async function listenIn(profile, picture) {
       const room = new Room()
       await room.connect(url, token)
       await new Promise((done) => setTimeout(done, 2500))
-      const tracks = [...room.remoteParticipants.values()].flatMap((one) => [...one.trackPublications.values()]).map((one) => one.track).filter(Boolean)
+      const all = () => [...room.remoteParticipants.values()].flatMap((one) => [...one.trackPublications.values()]).map((one) => one.track).filter(Boolean)
+      // A slow phone takes a while to send its picture.
+      for (const end = Date.now() + 60_000; Date.now() < end && all().filter((one) => one.kind === 'video').length < 2;) await new Promise((done) => setTimeout(done, 500))
+      const tracks = all()
       const shown = new Map(tracks.map((track) => [track, track.attach()]))
       document.body.append(...shown.values())
       // The test camera sends a picture that is nearly all green.
@@ -88,7 +91,9 @@ export async function listenIn(profile, picture) {
         for (let at = 0; at < data.length; at += 4) if (data[at] < 110 && data[at + 1] > 100 && data[at + 2] < 60 && data[at + 3] > 0) count++
         return +(count / (64 * 36)).toFixed(2)
       }
+      const received = async (track) => [...(await track.receiver.getStats()).values()].find((one) => one.type === 'inbound-rtp')?.bytesReceived ?? 0
       await new Promise((done) => setTimeout(done, 5000))
+      for (const end = Date.now() + 40_000; Date.now() < end && (await Promise.all(tracks.filter((one) => one.kind === 'video').map(received))).some((bytes) => bytes <= 20_000);) await new Promise((done) => setTimeout(done, 500))
       const found = []
       for (const track of tracks) {
         const stats = await track.receiver.getStats()

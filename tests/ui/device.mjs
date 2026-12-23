@@ -145,7 +145,7 @@ class Locator {
     await this.until(timeout, state === 'detached' ? 'it’s still there' : 'it isn’t there', async () => (state === 'detached' ? !(await this.ask('count')) : this.ask('shows')))
   }
   async until(timeout, problem, test) {
-    for (const end = Date.now() + timeout; ; await wait(200)) {
+    for (const end = Date.now() + timeout * (process.env.NACRE_PHONE === 'ios' ? 2 : 1); ; await wait(200)) {
       if (await test().catch(() => false)) return
       if (Date.now() > end) throw new Error(`${problem}: ${JSON.stringify(this.steps)}`)
     }

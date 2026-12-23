@@ -195,7 +195,18 @@ export async function joinCall(chat: Chat, video: boolean) {
       const names = Object.fromEntries(people.map((person) => [person.user_id, person.name ?? shortName(person.user_id)]))
       call.set((now) => now && { ...now, names })
     }, () => {})
-    await connect(ticket)
+    for (let tries = 1; ; tries++) {
+      try {
+        await connect(ticket)
+        break
+      } catch (error) {
+        // On the move a connection can break at the moment someone answers.
+        await drop()
+        if (call.get()?.call !== ticket.call) return
+        if (tries === 3) throw error
+        await wait(1500)
+      }
+    }
     look()
     await attempt(live!.room.localParticipant.setMicrophoneEnabled(true).catch(() => {
       throw { message: 'Allow the microphone, so that the others can hear you.' }

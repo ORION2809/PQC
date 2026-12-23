@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths: [app/**, core/**, tests/**, .github/workflows/android.yml]
-concurrency: { group: "android-${{ github.ref }}", cancel-in-progress: true }
+concurrency: { group: "android-${{ github.ref }}", cancel-in-progress: false }
 permissions: { contents: read }
 
 jobs:

@@ -45,9 +45,10 @@ export function Conversation({ room }: { room: RoomSummary }) {
   const nameOf = useCallback((user: string) => names.get(user) ?? shortName(user), [names])
   const contact = info?.direct ? info.people.find((person) => !person.me) : undefined
 
-  // Who joined or left changes what the header and the member list say.
+  // Who joined or left changes what the header and the member list say. So does what others change,
+  // and a chat that was accepted a moment ago isn't known as one for two yet.
   const memberEvents = chat?.items.filter((item) => item.kind === 'membership' || item.kind === 'state').length
-  useEffect(() => void reload(), [memberEvents, reload])
+  useEffect(() => void reload(), [memberEvents, room.direct, room.people, room.name, room.avatar, details, reload])
 
   const status = writing.length
     ? writing.length === 1 ? `${room.direct ? '' : `${nameOf(writing[0])} is `}typing…` : `${writing.length} people are typing…`
