@@ -58,8 +58,36 @@ if (window.NacreScreen) {
   screen.ready()
 }
 
+const iPhone = /iPhone|iPad/.test(navigator.userAgent)
+
+// An iPhone has no back button. There a finger from the left edge goes back, and the chat follows it.
+if (iPhone) {
+  let start: Touch | null = null
+  let page: HTMLElement | null = null
+  const slide = (by: number) => page?.style.setProperty('translate', by ? `${by}px` : '')
+  addEventListener('touchstart', ({ touches }) => {
+    start = touches.length === 1 && touches[0].clientX < 24 ? touches[0] : null
+    page = document.querySelector('dialog[open], .menu, .call, .details') ? null : document.querySelector('.conversation')
+  }, { passive: true })
+  addEventListener('touchmove', (event) => {
+    if (!start) return
+    const [x, y] = [event.touches[0].clientX - start.clientX, event.touches[0].clientY - start.clientY]
+    if (Math.abs(y) > 30 && Math.abs(y) > x) return slide(0), void (start = null)
+    if (x > 8) event.preventDefault()
+    slide(Math.max(0, x))
+  }, { passive: false })
+  addEventListener('touchend', (event) => {
+    if (!start) return
+    const far = event.changedTouches[0].clientX - start.clientX > Math.min(120, innerWidth / 3)
+    start = null
+    slide(0)
+    if (far) window.nacreBack!()
+  })
+  addEventListener('touchcancel', () => slide((start = null, 0)))
+}
+
 // An iPhone lays its keyboard over the page and leaves the page as tall as it was.
-if (/iPhone|iPad/.test(navigator.userAgent) && window.visualViewport) {
+if (iPhone && window.visualViewport) {
   const view = window.visualViewport
   const fit = () => {
     const hidden = innerHeight - view.height

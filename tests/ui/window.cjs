@@ -7,6 +7,7 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
 app.commandLine.appendSwitch('disable-renderer-backgrounding')
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
 app.setPath('userData', process.env.NACRE_WINDOW_DATA)
+if (process.argv.includes('--user-agent=iPhone')) app.userAgentFallback = 'iPhone'
 app.whenReady().then(() => {
   session.defaultSession.setPermissionRequestHandler((_, __, done) => done(true))
   session.defaultSession.setPermissionCheckHandler(() => true)

@@ -8,7 +8,7 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { words } from './person.mjs'
+import { SWIPE, words } from './person.mjs'
 
 const APP = 'io.github.orion2809.nacre'
 const wait = (ms) => new Promise((done) => setTimeout(done, ms))
@@ -25,6 +25,8 @@ const PLATFORMS = {
     stop: () => execFileSync('adb', ['shell', 'am', 'force-stop', APP]),
   },
   ios: {
+    // A finger from the left edge. The simulator can't be touched from outside.
+    back: (page) => page.evaluate(SWIPE),
     start() {
       for (const one of ['microphone', 'camera']) execFileSync('xcrun', ['simctl', 'privacy', 'booted', 'grant', one, APP])
       execFileSync('xcrun', ['simctl', 'launch', 'booted', APP])
@@ -266,5 +268,5 @@ export async function device(kind, server) {
   })
   const problems = []
   const app = { report, async close() { platform.stop(); line?.destroy(); listener.close() } }
-  return words({ app, page, problems, server, back: platform.back })
+  return words({ app, page, problems, server, back: platform.back && (() => platform.back(page)) })
 }

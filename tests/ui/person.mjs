@@ -14,10 +14,20 @@ export const SERVER = process.env.NACRE_TEST_SERVER ?? 'http://127.0.0.1:8008'
 export const PHONE = '390x844'
 export const DESKTOP = '1280x820'
 
+/** A finger from the left edge to the middle. */
+export const SWIPE = () => {
+  const on = document.elementFromPoint(5, innerHeight / 2) ?? document.body
+  const at = (x) => new Touch({ identifier: 1, target: on, clientX: x, clientY: innerHeight / 2 })
+  for (const [type, x] of [['touchstart', 5], ['touchmove', 90], ['touchmove', 180], ['touchend', 180]])
+    on.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, touches: type === 'touchend' ? [] : [at(x)], changedTouches: [at(x)] }))
+}
+
 export async function person(profile, size = DESKTOP, server = SERVER) {
+  // To try the iPhone's way back without an iPhone.
+  const swipes = process.env.NACRE_SWIPE && size === PHONE
   const app = await _electron.launch({
     executablePath: need('electron'),
-    args: ['--no-sandbox', join(here, 'window.cjs')],
+    args: ['--no-sandbox', ...(swipes ? ['--user-agent=iPhone'] : []), join(here, 'window.cjs')],
     env: { ...process.env, NACRE_WINDOW_DATA: mkdtempSync(join(tmpdir(), 'nacre-window-')), NACRE_WINDOW_SIZE: size, NACRE_WINDOW_URL: `${BRIDGE}/?profile=${profile}` },
   })
   const page = await app.firstWindow()
@@ -31,7 +41,7 @@ export async function person(profile, size = DESKTOP, server = SERVER) {
   page.on('pageerror', (error) => problems.push(`error: ${error.message}`))
   page.on('console', (line) => line.type() === 'error' && problems.push(`console: ${line.text().replace(/access_token=[^&\s]+/g, 'access_token=…')}`))
 
-  return words({ app, page, problems, server })
+  return words({ app, page, problems, server, back: swipes ? () => page.evaluate(SWIPE) : undefined })
 }
 
 /** What a person does, in a window or in the app on an emulator. */
