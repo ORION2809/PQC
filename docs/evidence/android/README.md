@@ -1,12 +1,13 @@
 # The last full run with the app on an Android emulator
 
-2026-12-23 17:50 UTC, 36 of 36 steps passed, commit fbe6df4.
-[The run at GitHub](https://github.com/ORION2809/PQC/actions/runs/51395037903) has the full log, and the pictures as a download.
+2026-12-23 19:21 UTC, 39 of 39 steps passed, commit a850f1c.
+[The run at GitHub](https://github.com/ORION2809/PQC/actions/runs/51410953586) has the full log, and the pictures as a download.
 
 One person used the Android app (a test build) on an emulator with Android 15 and its web view (Chrome 124).
-The others used the interface in Chromium (Electron) on Linux. The server was a local Synapse and LiveKit.
-Afterwards nothing that the people wrote could be read on the server.
+The others used the interface in Chromium (Electron) on Linux. In step V1 V3 P5 another app came to the front during
+the call, and Android left the microphone on.
 An emulator is not a real phone: battery, real microphones and mobile networks aren't covered.
+The server was a local Synapse and LiveKit. Afterwards nothing that the people wrote could be read on it.
 
 | Items | Step |
 |---|---|
@@ -14,6 +15,8 @@ An emulator is not a real phone: battery, real microphones and mobile networks a
 | U3 | Empty states say what to do |
 | C2 C3 C5 | A chat starts, the invitation is accepted, and the first message is there |
 | C4 | Reply, react, edit, delete, copy |
+| U2 U5 | The back button closes what lies on top, then the chat |
+| U5 | On Android the bars and the keyboard cover nothing, and back leaves the app open |
 | C6 | Photo with caption, video, file and voice message |
 | C1 C8 C10 | Search on the device, drafts, pin, mute, archive, mark as unread |
 | A4 | Comparing emoji verifies the contact on both sides |
@@ -45,4 +48,5 @@ An emulator is not a real phone: battery, real microphones and mobile networks a
 | U2 | Reduced motion is respected |
 | U2 | The keyboard alone opens a chat, writes and leaves |
 | A1 | Change the password, sign out, sign in with it, delete the account |
+| U2 | Every screen above can be read with weak eyes and with a screen reader (axe) |
 | U3 | Nothing went wrong in the background |
