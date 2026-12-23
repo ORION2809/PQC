@@ -61,5 +61,6 @@ and not an emulator. The Android emulator and iPhone simulator runs are listed a
 | matrix-sdk-crypto, original mode | 479 passed, 1 left out by its authors |
 | vodozemac fork, all features | 210 and 14 passed |
 | matrix-sdk-crypto, -base, matrix-sdk and matrix-sdk-ui together, original mode | 2,619 passed, 3 left out by their authors |
+| matrix-sdk-base, matrix-sdk and matrix-sdk-ui, post-quantum mode | 1,379 passed. 51 don't fit this mode: they expect what it refuses, which is unencrypted reactions, edits, polls and places, Curve25519 backups, and ordinary one-time keys |
 | Test vectors, computed again by a second implementation in Python | all equal |
 | Random input to the v3 message decoder (AFL++) | 158.9 million inputs in 30 minutes, no crash, no hang. Short for a fuzz run: repeat for days before release |

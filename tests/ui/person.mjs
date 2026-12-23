@@ -22,6 +22,11 @@ export async function person(profile, size = DESKTOP, server = SERVER) {
   })
   const page = await app.firstWindow()
   page.setDefaultTimeout(30_000)
+  // Web views on phones that are some years old encrypt media in another way.
+  if (process.env.NACRE_OLD_WEBVIEW) {
+    await page.addInitScript(() => { delete window.RTCRtpScriptTransform })
+    await page.reload()
+  }
   const problems = []
   page.on('pageerror', (error) => problems.push(`error: ${error.message}`))
   page.on('console', (line) => line.type() === 'error' && problems.push(`console: ${line.text().replace(/access_token=[^&\s]+/g, 'access_token=…')}`))
