@@ -1,9 +1,9 @@
-   694  backed up room keys
-   296  backups, io.github.orion2809.megolm_backup.v1.xchacha20-poly1305
-   285  e2e_fallback_keys_json, io.github.orion2809.signed_curve25519_mlkem1024
- 14250  e2e_one_time_keys_json, io.github.orion2809.signed_curve25519_mlkem1024
-  2082  events of type m.room.encrypted
-    49  events of type m.room.redaction
-   215  files searched
+  1248  backed up room keys
+   631  backups, io.github.orion2809.megolm_backup.v1.xchacha20-poly1305
+   622  e2e_fallback_keys_json, io.github.orion2809.signed_curve25519_mlkem1024
+ 31250  e2e_one_time_keys_json, io.github.orion2809.signed_curve25519_mlkem1024
+  2283  events of type m.room.encrypted
+    51  events of type m.room.redaction
+   226  files searched
 
 The server can't read anything the tests sent.

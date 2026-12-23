@@ -5,12 +5,12 @@
       "red": 0,
       "tiles": 2,
       "played": 0,
-      "looks": 70,
+      "looks": 80,
       "other": {
         "red": 0,
         "tiles": 2,
         "played": 0,
-        "looks": 72
+        "looks": 80
       }
     }
   },
@@ -20,7 +20,7 @@
       "red": 0,
       "tiles": 2,
       "played": 0,
-      "looks": 85
+      "looks": 88
     }
   }
 }
