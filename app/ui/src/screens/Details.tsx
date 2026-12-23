@@ -1,0 +1,160 @@
+import { Ban, Camera, Crown, Hourglass, LogOut, Pencil, ShieldCheck, ShieldQuestion, UserPlus, UserMinus, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Avatar, Button, Confirm, Dialog, Field, IconButton, Menu, Row } from '../parts/basics'
+import { run } from '../engine'
+import { disappearChoices, disappearWords, shortName } from '../format'
+import { prepare } from '../media'
+import { attempt, identities, openRoom, say, useStore } from '../store'
+import type { Person, RoomInfo, RoomSummary } from '../types'
+import { PersonRow, usePeople } from './NewChat'
+
+export function useContact(user: string | undefined) {
+  const [contact, setContact] = useState<{ known: boolean; verified: boolean; changed: boolean } | null>(null)
+  const seen = useStore(identities)
+  useEffect(() => {
+    if (user) run('trust.contact', { user }).then(setContact, () => {})
+  }, [user, seen])
+  return contact
+}
+
+export function Details({ room, info, onChange, onClose }: { room: RoomSummary; info: RoomInfo | null; onChange: () => Promise<void>; onClose: () => void }) {
+  const [asking, setAsking] = useState<null | 'leave' | 'block' | 'rename' | 'invite' | 'timer'>(null)
+  const [menu, setMenu] = useState<{ person: Person; x: number; y: number } | null>(null)
+  const picture = useRef<HTMLInputElement>(null)
+  const other = info?.direct ? info.people.find((person) => !person.me) : undefined
+  const contact = useContact(other?.user_id)
+  if (!info) return <aside className="details"><span className="spinner" /></aside>
+
+  const change = async (args: object) => {
+    await attempt(run('rooms.change', { room: room.id, ...args }))
+    await onChange()
+  }
+  const leave = async () => {
+    const left = await attempt(run('rooms.leave', { room: room.id }).then(() => true))
+    if (left) openRoom.set(null)
+    setAsking(null)
+  }
+
+  return (
+    <aside className="details" aria-label="Chat details">
+      <header><h2>{info.direct ? 'Contact' : 'Group'}</h2><IconButton icon={X} label="Close details" onClick={onClose} /></header>
+      <div className="details-scroll">
+        <div className="details-head">
+          <span className="with-camera">
+            <Avatar name={info.name} seed={room.contact ?? room.id} url={room.avatar} size={96} />
+            {!info.direct && info.can.rename && <IconButton icon={Camera} label="Change the picture" look="camera" size={16} onClick={() => picture.current?.click()} />}
+            <input ref={picture} type="file" accept="image/*" hidden onChange={async (event) => {
+              const file = event.target.files?.[0]
+              if (!file) return
+              const ready = await attempt(prepare(file))
+              if (ready) await change({ picture: ready.thumbnail ?? ready.data, mime: ready.mime })
+            }} />
+          </span>
+          <h3>{info.name}{!info.direct && info.can.rename && <IconButton icon={Pencil} label="Rename" size={15} onClick={() => setAsking('rename')} />}</h3>
+          {other && <p className="mono">{other.user_id}</p>}
+          {info.topic && <p>{info.topic}</p>}
+        </div>
+
+        {other && (
+          <section className="card">
+            <Row
+              icon={contact?.verified ? ShieldCheck : ShieldQuestion}
+              title={contact?.verified ? 'Verified' : 'Not verified yet'}
+              hint={contact?.verified ? 'You compared pictures with this person.' : 'Compare seven pictures, in person or on a call, to be sure nobody is in between.'}
+              end={!contact?.verified && <Button onClick={() => attempt(run('trust.verify', { user: other.user_id }))}>Verify</Button>}
+            />
+          </section>
+        )}
+        <section className="card">
+          <Row icon={Hourglass} title="Disappearing messages" hint={disappearWords(info.disappearing)} onClick={info.can.set_disappearing ? () => setAsking('timer') : undefined} />
+        </section>
+
+        {!info.direct && (
+          <section>
+            <h4>{info.people.length} people</h4>
+            {info.can.invite && <Row icon={UserPlus} title="Add people" onClick={() => setAsking('invite')} />}
+            {info.people.toSorted((a, b) => Number(b.admin) - Number(a.admin)).map((person) => (
+              <PersonRow
+                key={person.user_id}
+                person={person}
+                end={<span className="person-tags">{person.verified && <ShieldCheck size={15} aria-label="Verified" />}{person.invited ? <small>Invited</small> : person.admin ? <small>Admin</small> : null}</span>}
+                onClick={person.me ? undefined : () => {
+                  const box = document.activeElement!.getBoundingClientRect()
+                  setMenu({ person, x: box.right - 40, y: box.bottom })
+                }}
+              />
+            ))}
+          </section>
+        )}
+        <section className="card">
+          {other && <Row icon={Ban} title={`Block ${other.name ?? shortName(other.user_id)}`} danger onClick={() => setAsking('block')} />}
+          <Row icon={LogOut} title={info.direct ? 'Delete chat' : 'Leave group'} danger onClick={() => setAsking('leave')} />
+        </section>
+      </div>
+
+      {menu && (
+        <Menu at={menu} onClose={() => setMenu(null)} entries={[
+          { icon: ShieldCheck, label: 'Verify', run: () => void attempt(run('trust.verify', { user: menu.person.user_id })) },
+          info.can.set_roles ? { icon: Crown, label: menu.person.admin ? 'No longer admin' : 'Make admin', run: async () => { await attempt(run('rooms.set_role', { room: room.id, user: menu.person.user_id, admin: !menu.person.admin })); await onChange() } } : null,
+          info.can.remove && !menu.person.admin ? { icon: UserMinus, label: 'Remove from group', danger: true, run: async () => { await attempt(run('rooms.remove', { room: room.id, user: menu.person.user_id })); await onChange() } } : null,
+        ]} />
+      )}
+      {asking === 'leave' && (
+        <Confirm title={info.direct ? 'Delete this chat?' : 'Leave this group?'} action={info.direct ? 'Delete' : 'Leave'} danger onDone={(yes) => (yes ? leave() : setAsking(null))}>
+          <p>{info.direct ? 'It goes from your devices. The other person keeps their copy.' : 'You won’t get new messages from it, and it goes from your devices.'}</p>
+        </Confirm>
+      )}
+      {asking === 'block' && other && (
+        <Confirm title={`Block ${other.name ?? shortName(other.user_id)}?`} action="Block" danger onDone={async (yes) => {
+          if (!yes) return setAsking(null)
+          await attempt(run('people.block', { user: other.user_id, on: true }))
+          await leave()
+        }}>
+          <p>You won’t see messages, invitations or calls from them. They aren’t told. You can undo it in Settings.</p>
+        </Confirm>
+      )}
+      {asking === 'rename' && <Rename now={info.name} onDone={async (name) => { if (name) await change({ name }); setAsking(null) }} />}
+      {asking === 'timer' && (
+        <Dialog title="Disappearing messages" onClose={() => setAsking(null)}>
+          <p>New messages go from everyone’s devices and the server after this time. Someone can still take a screenshot.</p>
+          <div className="choices" role="radiogroup" aria-label="Keep messages for">
+            {disappearChoices.map(([seconds, label]) => (
+              <button key={seconds} type="button" role="radio" aria-checked={(info.disappearing ?? 0) === seconds} onClick={async () => { await change({ disappearing: seconds }); setAsking(null) }}>{label}</button>
+            ))}
+          </div>
+        </Dialog>
+      )}
+      {asking === 'invite' && <Invite room={room.id} already={info.people} onClose={async () => { setAsking(null); await onChange() }} />}
+    </aside>
+  )
+}
+
+function Rename({ now, onDone }: { now: string; onDone: (name: string | null) => void }) {
+  const [name, setName] = useState(now)
+  return (
+    <Dialog title="Rename group" onClose={() => onDone(null)} footer={<Button look="main" disabled={!name.trim()} onClick={() => onDone(name)}>Save</Button>}>
+      <Field label="Group name" hint="The server can see it.">{(id) => <input id={id} value={name} onChange={(event) => setName(event.target.value)} maxLength={80} autoFocus />}</Field>
+    </Dialog>
+  )
+}
+
+function Invite({ room, already, onClose }: { room: string; already: Person[]; onClose: () => void }) {
+  const [query, setQuery] = useState('')
+  const people = usePeople(query)?.filter((person) => !already.some((one) => one.user_id === person.user_id))
+  return (
+    <Dialog title="Add people" onClose={onClose}>
+      <p>They see what is written from now on, not what was said before.</p>
+      <div className="search"><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Name or @name:server" aria-label="Find people" autoFocus autoCapitalize="none" /></div>
+      <div className="people">
+        {people?.map((person) => (
+          <PersonRow key={person.user_id} person={person} onClick={async () => {
+            if (await attempt(run('rooms.invite', { room, user: person.user_id }).then(() => true))) {
+              say(`Invited ${person.name ?? shortName(person.user_id)}`)
+              onClose()
+            }
+          }} />
+        ))}
+      </div>
+    </Dialog>
+  )
+}

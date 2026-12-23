@@ -1,0 +1,255 @@
+import { ChevronDown, LayoutGrid, Maximize2, Mic, MicOff, MonitorUp, MonitorX, PhoneOff, Phone, Settings2, ShieldCheck, SwitchCamera, UserRound, Video, VideoOff, WifiOff } from 'lucide-react'
+import type { Track } from 'livekit-client'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { Avatar, Button, Dialog } from '../parts/basics'
+import { call, type Call, canShareScreen, choose, chosen, devices, flipCamera, joinCall, leaveCall, type Seat, setCamera, setMic, setScreen } from '../call'
+import { listen, run } from '../engine'
+import { length, shortName } from '../format'
+import { attempt, openChat, ringing, rooms, useStore } from '../store'
+import type { Ringing } from '../types'
+
+export function CallLayer() {
+  const now = useStore(call)
+  const ring = useStore(ringing)
+  return (
+    <>
+      {now && (now.small ? <SmallCall now={now} /> : <FullCall now={now} />)}
+      {ring && ring.room !== now?.room && <Incoming ring={ring} />}
+    </>
+  )
+}
+
+function useClock(since: number | null) {
+  const [, tick] = useState(0)
+  useEffect(() => {
+    if (!since) return
+    const timer = setInterval(() => tick((n) => n + 1), 1000)
+    return () => clearInterval(timer)
+  }, [since])
+  return since ? length(Date.now() - since) : null
+}
+
+/** A soft two-note ring, made here so that no file is needed. */
+function useRing(kind: 'in' | 'out' | null) {
+  useEffect(() => {
+    if (!kind) return
+    const context = new AudioContext()
+    const note = (frequency: number, at: number, loud: number) => {
+      const tone = context.createOscillator()
+      const volume = context.createGain()
+      tone.type = 'sine'
+      tone.frequency.value = frequency
+      volume.gain.setValueAtTime(0, at)
+      volume.gain.linearRampToValueAtTime(loud, at + 0.03)
+      volume.gain.exponentialRampToValueAtTime(0.0001, at + 0.9)
+      tone.connect(volume).connect(context.destination)
+      tone.start(at)
+      tone.stop(at + 1)
+    }
+    const play = () => {
+      const start = context.currentTime + 0.05
+      if (kind === 'in') [659.3, 830.6, 987.8].forEach((one, index) => note(one, start + index * 0.18, 0.16))
+      else note(440, start, 0.05)
+    }
+    play()
+    const timer = setInterval(play, kind === 'in' ? 2200 : 3000)
+    if (kind === 'in') navigator.vibrate?.([400, 250, 400])
+    return () => {
+      clearInterval(timer)
+      void context.close()
+    }
+  }, [kind])
+}
+
+function Incoming({ ring }: { ring: Ringing }) {
+  const room = useStore(rooms)?.find((one) => one.id === ring.room)
+  useRing('in')
+  useEffect(() => {
+    const end = setTimeout(() => ringing.set(null), Math.max(0, ring.until - Date.now()))
+    // Another device of ours answered or declined, or the caller gave up.
+    const stop = [
+      listen('calls.declined', ({ event, by }) => event === ring.event && by !== ring.from && ringing.set(null)),
+    ]
+    let seen = false
+    const check = setInterval(async () => {
+      const { members } = await run('calls.members', { room: ring.room }).catch(() => ({ members: null }))
+      if (members?.length) seen = true
+      else if (members && seen) ringing.set(null)
+    }, 2500)
+    return () => {
+      clearTimeout(end)
+      clearInterval(check)
+      stop.forEach((one) => one())
+    }
+  }, [ring])
+
+  const answer = async (video: boolean) => {
+    ringing.set(null)
+    if (!room) return
+    void openChat(ring.room)
+    await attempt(joinCall(room, video))
+  }
+  return (
+    <div className="incoming" role="alertdialog" aria-label={`Call from ${ring.room_name}`} data-testid="incoming">
+      <Avatar name={ring.room_name} seed={room?.contact ?? ring.room} url={room?.avatar} size={52} />
+      <span>
+        <b>{ring.room_name}</b>
+        <small>{room && !room.direct ? `${shortName(ring.from)} calls the group` : ring.video ? 'Video call' : 'Voice call'}</small>
+      </span>
+      <Round icon={<PhoneOff size={22} />} label="Decline" look="end" onClick={() => {
+        ringing.set(null)
+        void run('calls.decline', { room: ring.room, event: ring.event }).catch(() => {})
+      }} />
+      <Round icon={ring.video ? <Video size={22} /> : <Phone size={22} />} label="Answer" look="go" onClick={() => answer(ring.video)} />
+    </div>
+  )
+}
+
+function Round({ icon, label, look = '', on, onClick }: { icon: ReactNode; label: string; look?: string; on?: boolean; onClick: () => void }) {
+  return (
+    <button type="button" className={`round ${look}`} aria-pressed={on} onClick={onClick} aria-label={label} title={label}>{icon}</button>
+  )
+}
+
+function statusWords(now: Call, clock: string | null) {
+  if (now.status === 'connecting') return 'Connecting…'
+  if (now.status === 'reconnecting') return 'Reconnecting…'
+  if (now.status === 'waiting' && !now.since) return now.direct ? 'Ringing…' : 'Waiting for others…'
+  return clock ?? ''
+}
+
+function FullCall({ now }: { now: Call }) {
+  const clock = useClock(now.since)
+  const [speakerView, setSpeakerView] = useState(false)
+  const [settings, setSettings] = useState(false)
+  useRing(now.status === 'waiting' && !now.since ? 'out' : null)
+
+  const others = now.seats.filter((seat) => !seat.me)
+  const me = now.seats.find((seat) => seat.me)
+  const sharing = now.seats.find((seat) => seat.screen)
+  const loudest = useRef<string | null>(null)
+  loudest.current = others.find((seat) => seat.speaking)?.identity ?? loudest.current
+  const main = others.find((seat) => seat.identity === loudest.current) ?? others[0]
+  const anyPicture = now.seats.some((seat) => seat.camera || seat.screen)
+  const focus = sharing ?? (speakerView || others.length === 1 ? main : undefined)
+  const allOpen = others.length > 0 && others.every((seat) => seat.open)
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.target as HTMLElement).matches('input, textarea')) return
+      if (event.key === 'm') void setMic(!now.mic)
+      if (event.key === 'v') void setCamera(!now.camera)
+      if (event.key === 'Escape') call.set((value) => value && { ...value, small: true })
+    }
+    addEventListener('keydown', onKey)
+    return () => removeEventListener('keydown', onKey)
+  }, [now.mic, now.camera])
+
+  return (
+    <section className="call" data-pictures={anyPicture} role="dialog" aria-label={`Call with ${now.name}`} data-testid="call" data-status={now.status}>
+      <header>
+        <button type="button" className="call-small" onClick={() => call.set({ ...now, small: true })} aria-label="Make the call small"><ChevronDown size={22} aria-hidden /></button>
+        <div>
+          <b>{now.name}</b>
+          <small role="status">{now.status === 'reconnecting' && <WifiOff size={13} aria-hidden />}{statusWords(now, clock)}</small>
+        </div>
+        {allOpen && <span className="call-protected" data-testid="call-protected"><ShieldCheck size={14} aria-hidden /> Encrypted end to end</span>}
+        {others.length > 1 && !sharing && (
+          <button type="button" className="call-small" onClick={() => setSpeakerView(!speakerView)} aria-label={speakerView ? 'Show everyone' : 'Show who speaks'}>
+            {speakerView ? <LayoutGrid size={20} aria-hidden /> : <UserRound size={20} aria-hidden />}
+          </button>
+        )}
+      </header>
+
+      <div className="call-stage">
+        {!anyPicture && others.length <= 1 ? (
+          <div className="call-voice" data-speaking={main?.speaking}>
+            <span className="rings" aria-hidden><i /><i /><i /></span>
+            <Avatar name={now.name} seed={now.contact ?? now.room} url={now.avatar} size={132} />
+          </div>
+        ) : focus ? (
+          <>
+            <Tile seat={focus} track={focus.screen ?? focus.camera} contain={Boolean(focus.screen)} large />
+            <div className="call-strip">
+              {now.seats.filter((seat) => seat !== focus || sharing).filter((seat) => !seat.me || seat.camera || now.seats.length > 2).map((seat) => <Tile key={seat.identity} seat={seat} track={seat.camera} />)}
+            </div>
+          </>
+        ) : (
+          <div className="call-grid" style={{ ['--columns' as string]: Math.ceil(Math.sqrt(now.seats.length)) }}>
+            {[...others, ...(me ? [me] : [])].map((seat) => <Tile key={seat.identity} seat={seat} track={seat.camera} />)}
+          </div>
+        )}
+      </div>
+
+      <footer>
+        <Round icon={now.mic ? <Mic size={22} /> : <MicOff size={22} />} label={now.mic ? 'Mute' : 'Unmute'} on={!now.mic} onClick={() => setMic(!now.mic)} />
+        <Round icon={now.camera ? <Video size={22} /> : <VideoOff size={22} />} label={now.camera ? 'Turn the camera off' : 'Turn the camera on'} on={now.camera} onClick={() => setCamera(!now.camera)} />
+        {now.camera && matchMedia('(pointer: coarse)').matches && <Round icon={<SwitchCamera size={22} />} label="Switch camera" onClick={flipCamera} />}
+        {canShareScreen && <Round icon={now.screen ? <MonitorX size={22} /> : <MonitorUp size={22} />} label={now.screen ? 'Stop sharing' : 'Share your screen'} on={now.screen} onClick={() => setScreen(!now.screen)} />}
+        <Round icon={<Settings2 size={22} />} label="Microphone, camera and speaker" onClick={() => setSettings(true)} />
+        <Round icon={<PhoneOff size={22} />} label="Leave the call" look="end" onClick={leaveCall} />
+      </footer>
+      {settings && <DeviceDialog onClose={() => setSettings(false)} />}
+    </section>
+  )
+}
+
+function Tile({ seat, track, large, contain }: { seat: Seat; track: Track | null; large?: boolean; contain?: boolean }) {
+  const names = useStore(call)?.names
+  const name = seat.me ? 'You' : (names?.[seat.user] ?? shortName(seat.user))
+  return (
+    <div className={`tile ${large ? 'large' : ''}`} data-speaking={seat.speaking} data-user={seat.user}>
+      {track && (seat.open || seat.me) ? <Picture track={track} mirror={seat.me && !contain} contain={contain} /> : <Avatar name={name} seed={seat.user} size={large ? 120 : 64} />}
+      {!seat.open && !seat.me && <span className="tile-wait">Waiting for the key…</span>}
+      <span className="tile-name">{seat.muted && <MicOff size={13} aria-label="Muted" />}{seat.weak && <WifiOff size={13} aria-label="Weak connection" />}{name}</span>
+    </div>
+  )
+}
+
+function Picture({ track, mirror, contain }: { track: Track; mirror?: boolean; contain?: boolean }) {
+  const video = useRef<HTMLVideoElement>(null)
+  useEffect(() => {
+    const element = video.current!
+    track.attach(element)
+    return () => void track.detach(element)
+  }, [track])
+  return <video ref={video} className={`${mirror ? 'mirror' : ''} ${contain ? 'contain' : ''}`} autoPlay playsInline muted />
+}
+
+function SmallCall({ now }: { now: Call }) {
+  const clock = useClock(now.since)
+  const picture = now.seats.find((seat) => !seat.me && (seat.screen || seat.camera))
+  return (
+    <div className="small-call" data-testid="small-call">
+      <button type="button" className="small-call-main" onClick={() => call.set({ ...now, small: false })} aria-label="Open the call">
+        {picture ? <Picture track={(picture.screen ?? picture.camera)!} /> : <Avatar name={now.name} seed={now.contact ?? now.room} url={now.avatar} size={38} />}
+        <span><b>{now.name}</b><small>{statusWords(now, clock)}</small></span>
+        <Maximize2 size={16} aria-hidden />
+      </button>
+      <Round icon={now.mic ? <Mic size={18} /> : <MicOff size={18} />} label={now.mic ? 'Mute' : 'Unmute'} on={!now.mic} onClick={() => setMic(!now.mic)} />
+      <Round icon={<PhoneOff size={18} />} label="Leave the call" look="end" onClick={leaveCall} />
+    </div>
+  )
+}
+
+function DeviceDialog({ onClose }: { onClose: () => void }) {
+  const kinds = [['audioinput', 'Microphone'], ['videoinput', 'Camera'], ['audiooutput', 'Speaker']] as const
+  const [all, setAll] = useState<Record<string, MediaDeviceInfo[]>>({})
+  const [, again] = useState(0)
+  useEffect(() => {
+    kinds.forEach(([kind]) => devices(kind).then((list) => setAll((now) => ({ ...now, [kind]: list }))))
+  }, [])
+  return (
+    <Dialog title="Microphone, camera and speaker" onClose={onClose} footer={<Button look="main" onClick={onClose}>Done</Button>}>
+      <div className="stack">
+        {kinds.map(([kind, label]) => all[kind]?.length > 0 && (
+          <label key={kind} className="field"><span>{label}</span>
+            <select value={chosen(kind) ?? 'default'} onChange={async (event) => { await choose(kind, event.target.value); again((n) => n + 1) }}>
+              {all[kind].map((device, index) => <option key={device.deviceId} value={device.deviceId}>{device.label || `${label} ${index + 1}`}</option>)}
+            </select>
+          </label>
+        ))}
+      </div>
+    </Dialog>
+  )
+}

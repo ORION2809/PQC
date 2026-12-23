@@ -1,0 +1,79 @@
+import { MessageCircle } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Empty } from '../parts/basics'
+import { openChat, openRoom, rooms, say, useStore } from '../store'
+import { ChatList } from './ChatList'
+import { Conversation } from './Conversation'
+import { NewChat } from './NewChat'
+import { Settings } from './Settings'
+
+export type Sheet = null | 'new' | 'settings'
+
+export function Home() {
+  const room = useStore(openRoom)
+  const list = useStore(rooms)
+  const [sheet, setSheet] = useState<Sheet>(null)
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const command = event.metaKey || event.ctrlKey
+      if (command && event.key === 'n') {
+        event.preventDefault()
+        setSheet('new')
+      }
+      if (command && event.key === ',') {
+        event.preventDefault()
+        setSheet('settings')
+      }
+      if (command && event.key === 'k') {
+        event.preventDefault()
+        document.querySelector<HTMLInputElement>('.chat-list input[type=search]')?.focus()
+      }
+      if (event.altKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+        const all = (rooms.get() ?? []).filter((one) => !one.archived && !one.invited)
+        const at = all.findIndex((one) => one.id === openRoom.get())
+        const next = all[at + (event.key === 'ArrowDown' ? 1 : -1)]
+        if (next) {
+          event.preventDefault()
+          void openChat(next.id)
+        }
+      }
+    }
+    addEventListener('keydown', onKey)
+    return () => removeEventListener('keydown', onKey)
+  }, [])
+
+  // The system's back gesture leaves a chat before it leaves the app.
+  useEffect(() => {
+    if (!room) return
+    history.pushState({ chat: room }, '')
+    const back = () => openRoom.set(null)
+    addEventListener('popstate', back)
+    return () => removeEventListener('popstate', back)
+  }, [Boolean(room)])
+
+  const open = list?.find((one) => one.id === room)
+  // Someone else took us out of the chat that is open.
+  const had = useRef<{ id: string; name: string } | null>(null)
+  useEffect(() => {
+    if (open) had.current = open
+    else if (list && room && had.current?.id === room) {
+      openRoom.set(null)
+      say(`You’re no longer in ${had.current.name}.`)
+    }
+  }, [open, list, room])
+  return (
+    <div className="home" data-open={Boolean(open)}>
+      <ChatList onSheet={setSheet} />
+      {room && open ? (
+        <Conversation key={room} room={open} />
+      ) : (
+        <main className="nothing-open">
+          <Empty icon={MessageCircle} title="Pick a chat">Or press Ctrl N to start a new one.</Empty>
+        </main>
+      )}
+      {sheet === 'new' && <NewChat onClose={() => setSheet(null)} />}
+      {sheet === 'settings' && <Settings onClose={() => setSheet(null)} />}
+    </div>
+  )
+}

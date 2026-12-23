@@ -1,0 +1,200 @@
+/** What the interface knows, kept current by the engine's events. */
+import { useSyncExternalStore } from 'react'
+import { listen, run, words } from './engine'
+import type { AppState, Item, Ringing, RoomSummary, Verification } from './types'
+
+export class Store<T> {
+  private listeners = new Set<() => void>()
+  constructor(private value: T) {}
+  get = () => this.value
+  set = (next: T | ((value: T) => T)) => {
+    const value = typeof next === 'function' ? (next as (value: T) => T)(this.value) : next
+    if (Object.is(value, this.value)) return
+    this.value = value
+    this.listeners.forEach((listener) => listener())
+  }
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => void this.listeners.delete(listener)
+  }
+}
+
+export function useStore<T>(store: Store<T>): T {
+  return useSyncExternalStore(store.subscribe, store.get)
+}
+
+/** A setting that stays on this device. Never anything from a chat. */
+export function kept<T>(name: string, initial: T): Store<T> {
+  let value = initial
+  try {
+    value = JSON.parse(localStorage.getItem(name) ?? '') as T
+  } catch {
+    // First start.
+  }
+  const store = new Store(value)
+  store.subscribe(() => localStorage.setItem(name, JSON.stringify(store.get())))
+  return store
+}
+
+export const app = new Store<AppState>({ phase: 'starting', has_passcode: false })
+export const connection = new Store<'online' | 'connecting' | 'offline'>('connecting')
+export const rooms = new Store<RoomSummary[] | null>(null)
+export const openRoom = new Store<string | null>(null)
+export const typing = new Store<Record<string, string[]>>({})
+export const verification = new Store<Verification | null>(null)
+export const ringing = new Store<Ringing | null>(null)
+export const toasts = new Store<{ id: number; text: string; tone: 'info' | 'error' }[]>([])
+/** Goes up when someone's identity changed or was accepted, so that views look again. */
+export const identities = new Store(0)
+
+export type Theme = 'system' | 'light' | 'dark'
+export const theme = kept<Theme>('theme', 'system')
+export const textSize = kept<number>('text-size', 1)
+export const notify = kept<{ on: boolean; show_content: boolean }>('notifications', { on: true, show_content: false })
+export const readReceipts = kept<boolean>('read-receipts', true)
+export const lockAfter = kept<number>('lock-after', 5)
+/** False from the moment a recovery key is made until the person showed that they kept it. */
+export const recoveryKept = kept<boolean>('recovery-kept', true)
+
+let nextToast = 1
+export function say(text: string, tone: 'info' | 'error' = 'info') {
+  const id = nextToast++
+  toasts.set((all) => [...all.slice(-2), { id, text, tone }])
+  setTimeout(() => toasts.set((all) => all.filter((toast) => toast.id !== id)), tone === 'error' ? 7000 : 3500)
+}
+
+/** Run something from a button: a failure becomes a message. */
+export async function attempt<T>(work: Promise<T>): Promise<T | undefined> {
+  try {
+    return await work
+  } catch (error) {
+    say(words(error), 'error')
+    return undefined
+  }
+}
+
+// ------------------------------------------------------------- open chats
+
+export type OpenChat = { items: Item[]; loading: boolean; atStart: boolean; draft: string; problem: string | null }
+const EMPTY: OpenChat = { items: [], loading: true, atStart: false, draft: '', problem: null }
+export const chats = new Store<Record<string, OpenChat>>({})
+
+const patch = (room: string, change: Partial<OpenChat>) =>
+  chats.set((all) => ({ ...all, [room]: { ...(all[room] ?? EMPTY), ...change } }))
+
+export async function openChat(room: string) {
+  openRoom.set(room)
+  if (!chats.get()[room]) patch(room, {})
+  try {
+    // Changes to the new snapshot can arrive before the snapshot itself.
+    early.set(room, [])
+    const { items, draft, session } = await run<{ items: Item[]; draft: string | null; session: number }>('timeline.open', { room })
+    sessions.set(room, session)
+    patch(room, { items, loading: false, draft: draft ?? '', problem: null, atStart: items.some((item) => item.kind === 'start') })
+    if (items.filter((item) => item.event).length < 25) void loadOlder(room)
+  } catch (error) {
+    patch(room, { loading: false, problem: words(error) })
+  } finally {
+    const missed = early.get(room) ?? []
+    early.delete(room)
+    missed.forEach(applyChanges)
+  }
+}
+
+type Changes = { room: string; session: number; changes: Change[] }
+const early = new Map<string, Changes[]>()
+const sessions = new Map<string, number>()
+
+export async function loadOlder(room: string) {
+  const chat = chats.get()[room]
+  if (!chat || chat.atStart || loadingOlder.has(room)) return
+  loadingOlder.add(room)
+  const messages = () => chats.get()[room]?.items.filter((item) => item.event).length ?? 0
+  const before = messages()
+  try {
+    // A page can hold nothing that is shown, so go on until something came.
+    for (let page = 0; page < 10; page++) {
+      const { at_start } = await run<{ at_start: boolean }>('timeline.older', { room })
+      patch(room, { atStart: at_start })
+      if (at_start || messages() >= before + 15) break
+    }
+  } catch {
+    // Offline. Scrolling up tries again.
+  } finally {
+    loadingOlder.delete(room)
+  }
+}
+const loadingOlder = new Set<string>()
+
+type Change =
+  | { op: 'append' | 'reset'; items: Item[] }
+  | { op: 'insert' | 'set'; at: number; item: Item }
+  | { op: 'remove'; at: number }
+  | { op: 'truncate'; length: number }
+
+function applyChanges({ room, session, changes }: Changes) {
+  const chat = chats.get()[room]
+  if (!chat || sessions.get(room) !== session) return
+  let items = chat.items.slice()
+  for (const change of changes) {
+    if (change.op === 'reset') items = change.items.slice()
+    else if (change.op === 'append') items.push(...change.items)
+    else if (change.op === 'insert') items.splice(change.at, 0, change.item)
+    else if (change.op === 'set') items[change.at] = change.item
+    else if (change.op === 'remove') items.splice(change.at, 1)
+    else if (change.op === 'truncate') items.length = Math.min(items.length, change.length)
+  }
+  patch(room, { items })
+}
+
+// ----------------------------------------------------------------- events
+
+listen('app.state', (state: AppState) => {
+  app.set(state)
+  if (state.phase === 'locked' || state.phase === 'signed_out') forget()
+  else if (state.phase === 'ready' && !rooms.get()) void loadRooms()
+})
+listen('app.connection', connection.set)
+listen('app.missed_events', () => void refresh())
+listen('rooms.list', ({ rooms: list }) => rooms.set(list))
+listen('timeline.changes', (changes: Changes) => {
+  const waiting = early.get(changes.room)
+  if (waiting) waiting.push(changes)
+  else applyChanges(changes)
+})
+listen('timeline.typing', ({ room, people }) => typing.set((all) => ({ ...all, [room]: people })))
+listen('trust.verification', (next: Verification) => {
+  const now = verification.get()
+  // A second request doesn't push away the one on the screen.
+  if (now && now.flow !== next.flow && !['done', 'cancelled'].includes(now.step)) return
+  verification.set(next)
+})
+listen('trust.identities', () => identities.set((n) => n + 1))
+listen('calls.ringing', (ring: Ringing) => ringing.set(ring))
+listen('account.signed_out_by_server', () => say('The server signed this device out. Sign in again.', 'error'))
+
+/** After locking or signing out, nothing of a chat stays in memory here. */
+function forget() {
+  rooms.set(null)
+  chats.set({})
+  openRoom.set(null)
+  typing.set({})
+  verification.set(null)
+  ringing.set(null)
+}
+
+async function loadRooms() {
+  const list = await attempt(run<{ rooms: RoomSummary[] }>('rooms.list'))
+  if (list) rooms.set(list.rooms)
+}
+
+export async function refresh() {
+  const state = await attempt(run<AppState>('app.start'))
+  if (!state) return
+  app.set(state)
+  if (state.user_id) {
+    await loadRooms()
+    const room = openRoom.get()
+    if (room) void openChat(room)
+  }
+}

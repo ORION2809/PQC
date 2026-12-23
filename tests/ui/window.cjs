@@ -1,0 +1,17 @@
+// A bare window for tests: full Chromium with a fake camera and microphone.
+// One process is one person on one device.
+const { app, BrowserWindow, session } = require('electron')
+app.commandLine.appendSwitch('use-fake-device-for-media-stream')
+app.commandLine.appendSwitch('use-fake-ui-for-media-stream')
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
+app.commandLine.appendSwitch('disable-renderer-backgrounding')
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
+app.setPath('userData', process.env.NACRE_WINDOW_DATA)
+app.whenReady().then(() => {
+  session.defaultSession.setPermissionRequestHandler((_, __, done) => done(true))
+  session.defaultSession.setPermissionCheckHandler(() => true)
+  const [width, height] = process.env.NACRE_WINDOW_SIZE.split('x').map(Number)
+  const window = new BrowserWindow({ width, height, useContentSize: true, frame: false, webPreferences: { backgroundThrottling: false } })
+  window.webContents.session.setSpellCheckerEnabled(false)
+  window.loadURL(process.env.NACRE_WINDOW_URL)
+})

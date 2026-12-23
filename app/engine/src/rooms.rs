@@ -12,6 +12,7 @@ use matrix_sdk::{
         assign,
         events::{
             StateEventType,
+            ignored_user_list::IgnoredUserListEventContent,
             room::power_levels::UserPowerLevel,
             tag::{TagInfo, TagName},
         },
@@ -19,7 +20,9 @@ use matrix_sdk::{
     },
 };
 use matrix_sdk_base::latest_event::LatestEventValue as BaseLatest;
-use matrix_sdk_ui::timeline::{LatestEventValue, LatestEventValueLocalState, RoomExt, TimelineDetails};
+use matrix_sdk_ui::timeline::{
+    LatestEventValue, LatestEventValueLocalState, RoomExt, TimelineDetails,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -95,7 +98,7 @@ impl Engine {
             "rooms.start_chat" => {
                 let UserArg { user } = parse(args)?;
                 if Some(&*user) == client.user_id() {
-                    return Err(Error::new("yourself", "That's your own address."));
+                    return Err(Error::new("yourself", "That’s your own address."));
                 }
                 let existing = client.get_dm_rooms(&user).find(|room| {
                     room.state() == RoomState::Joined && room.encryption_state().is_encrypted()
@@ -104,13 +107,19 @@ impl Engine {
                     Some(room) => room,
                     None => {
                         self.must_be_reachable(&active, &user).await?;
-                        client.create_room(new_room(None, None, vec![user], true)).await?
+                        client
+                            .create_room(new_room(None, None, vec![user], true))
+                            .await?
                     }
                 };
                 Some(json!({ "room": room.room_id() }))
             }
             "rooms.start_group" => {
-                let CreateGroup { name, topic, people } = parse(args)?;
+                let CreateGroup {
+                    name,
+                    topic,
+                    people,
+                } = parse(args)?;
                 let name = name.trim().to_owned();
                 if name.is_empty() {
                     return Err(Error::bad_request("Give the group a name."));
@@ -118,7 +127,9 @@ impl Engine {
                 for person in &people {
                     self.must_be_reachable(&active, person).await?;
                 }
-                let room = client.create_room(new_room(Some(name), topic, people, false)).await?;
+                let room = client
+                    .create_room(new_room(Some(name), topic, people, false))
+                    .await?;
                 Some(json!({ "room": room.room_id() }))
             }
             "rooms.accept" => {
@@ -130,7 +141,10 @@ impl Engine {
                     && let Some(inviter) = details.and_then(|details| details.inviter)
                 {
                     let inviter = inviter.user_id().to_owned();
-                    client.account().mark_as_dm(room.room_id(), &[inviter]).await?;
+                    client
+                        .account()
+                        .mark_as_dm(room.room_id(), &[inviter])
+                        .await?;
                 }
                 done()
             }
@@ -147,7 +161,14 @@ impl Engine {
                 done()
             }
             "rooms.change" => {
-                let Change { room, name, topic, picture, mime, disappearing } = parse(args)?;
+                let Change {
+                    room,
+                    name,
+                    topic,
+                    picture,
+                    mime,
+                    disappearing,
+                } = parse(args)?;
                 let room = self.room(&active, &room)?;
                 if let Some(name) = name {
                     room.set_name(name.trim().to_owned()).await?;
@@ -188,12 +209,16 @@ impl Engine {
             "rooms.set_role" => {
                 let Role { room, user, admin } = parse(args)?;
                 let level: Int = if admin { 100 } else { 0 }.into();
-                self.room(&active, &room)?.update_power_levels(vec![(&user, level)]).await?;
+                self.room(&active, &room)?
+                    .update_power_levels(vec![(&user, level)])
+                    .await?;
                 done()
             }
             "rooms.pin" => {
                 let Flag { room, on } = parse(args)?;
-                self.room(&active, &room)?.set_is_favourite(on, None).await?;
+                self.room(&active, &room)?
+                    .set_is_favourite(on, None)
+                    .await?;
                 done()
             }
             "rooms.archive" => {
@@ -209,10 +234,15 @@ impl Engine {
             "rooms.mute" => {
                 let Flag { room, on } = parse(args)?;
                 let settings = client.notification_settings().await;
+                let known = self.room(&active, &room)?;
                 if on {
-                    settings.set_room_notification_mode(&room, RoomNotificationMode::Mute).await?;
+                    settings
+                        .set_room_notification_mode(&room, RoomNotificationMode::Mute)
+                        .await?;
+                    known.update_cached_user_defined_notification_mode(RoomNotificationMode::Mute);
                 } else {
                     settings.delete_user_defined_room_rules(&room).await?;
+                    known.clear_user_defined_notification_mode();
                 }
                 self.emit("rooms.list", room_list(&active).await?);
                 done()
@@ -261,14 +291,23 @@ impl Engine {
                 done()
             }
             "people.blocked" => {
-                Some(json!({ "people": client.subscribe_to_ignore_user_list_changes().get() }))
+                let list = client
+                    .account()
+                    .account_data::<IgnoredUserListEventContent>()
+                    .await?;
+                let list = list.and_then(|list| list.deserialize().ok());
+                let people = list.map(|list| list.ignored_users.into_keys().collect::<Vec<_>>());
+                Some(json!({ "people": people.unwrap_or_default() }))
             }
             _ => None,
         })
     }
 
     pub(crate) fn room(&self, active: &Active, room: &OwnedRoomId) -> Result<Room> {
-        active.client.get_room(room).ok_or_else(|| Error::not_found("chat"))
+        active
+            .client
+            .get_room(room)
+            .ok_or_else(|| Error::not_found("chat"))
     }
 
     /// Someone can only be written to when they have a device that takes part
@@ -278,11 +317,14 @@ impl Engine {
         if encryption.request_user_identity(user).await?.is_none() {
             return Err(Error::new(
                 "not_protected",
-                format!("{user} doesn't have an account that can receive protected messages."),
+                format!("{user} doesn’t have an account that can receive protected messages."),
             ));
         }
         let devices = encryption.get_user_devices(user).await?;
-        if !devices.devices().any(|device| device.is_cross_signed_by_owner()) {
+        if !devices
+            .devices()
+            .any(|device| device.is_cross_signed_by_owner())
+        {
             return Err(Error::new(
                 "not_protected",
                 format!("{user} has no approved device yet, so nothing can be encrypted for them."),
@@ -347,7 +389,9 @@ fn new_room(
                 "rotation_period_ms": 86_400_000,
                 "rotation_period_msgs": 100,
             })),
-            state("m.room.history_visibility", json!({ "history_visibility": "joined" })),
+            // People see what is written from their invitation on. With "joined",
+            // the first message of a new chat would never reach the other person.
+            state("m.room.history_visibility", json!({ "history_visibility": "invited" })),
             state("m.room.guest_access", json!({ "guest_access": "forbidden" })),
         ],
         power_level_content_override: Some(
@@ -424,7 +468,9 @@ pub(crate) async fn name(room: &Room) -> String {
 }
 
 fn contact(room: &Room) -> Option<OwnedUserId> {
-    room.direct_targets().iter().find_map(|target| target.as_user_id().map(ToOwned::to_owned))
+    room.direct_targets()
+        .iter()
+        .find_map(|target| target.as_user_id().map(ToOwned::to_owned))
 }
 
 async fn avatar(room: &Room, contact: Option<&UserId>) -> Option<String> {
@@ -437,17 +483,28 @@ async fn avatar(room: &Room, contact: Option<&UserId>) -> Option<String> {
 
 async fn preview(room: &Room) -> (Value, Option<u64>) {
     let recency = room.latest_event_timestamp().map(|at| at.get().into());
-    let unprotected = match std::ops::Deref::deref(room).latest_event() {
-        BaseLatest::Remote(event) => event.encryption_info().is_none(),
-        _ => false,
+    let (unprotected, over) = match std::ops::Deref::deref(room).latest_event() {
+        BaseLatest::Remote(event) => (
+            event.encryption_info().is_none(),
+            crate::disappearing::is_over(event.raw()),
+        ),
+        _ => (false, false),
     };
     let own = room.own_user_id();
     match RoomExt::latest_event(room).await {
-        LatestEventValue::Remote { timestamp, sender, is_own, profile, content } => {
+        LatestEventValue::Remote {
+            timestamp,
+            sender,
+            is_own,
+            profile,
+            content,
+        } => {
             let content = timeline::content(&content, own);
             // Words that reached us without encryption are never shown.
             let content = if unprotected && content["kind"] == "message" {
                 json!({ "kind": "unprotected" })
+            } else if over {
+                json!({ "kind": "disappeared" })
             } else {
                 content
             };
@@ -455,17 +512,26 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
                 TimelineDetails::Ready(profile) => profile.display_name.clone(),
                 _ => None,
             };
-            let value = json!({ "own": is_own, "sender": sender, "name": name, "content": content });
+            let value =
+                json!({ "own": is_own, "sender": sender, "name": name, "content": content });
             (value, Some(timestamp.get().into()))
         }
-        LatestEventValue::Local { timestamp, content, state, .. } => {
+        LatestEventValue::Local {
+            timestamp,
+            content,
+            state,
+            ..
+        } => {
             let state = match state {
                 LatestEventValueLocalState::IsSending => "sending",
                 LatestEventValueLocalState::HasBeenSent => "sent",
                 LatestEventValueLocalState::CannotBeSent => "failed",
             };
             let content = timeline::content(&content, own);
-            (json!({ "own": true, "state": state, "content": content }), Some(timestamp.get().into()))
+            (
+                json!({ "own": true, "state": state, "content": content }),
+                Some(timestamp.get().into()),
+            )
         }
         _ => (Value::Null, recency),
     }
@@ -519,7 +585,10 @@ async fn info(room: &Room) -> Result<Value> {
 
 /// The time after which messages in this chat disappear, in seconds.
 pub(crate) async fn disappearing(room: &Room) -> Option<u64> {
-    let event = room.get_state_event(StateEventType::from(DISAPPEARING), "").await.ok()??;
+    let event = room
+        .get_state_event(StateEventType::from(DISAPPEARING), "")
+        .await
+        .ok()??;
     let event: Value = match event {
         matrix_sdk_base::deserialized_responses::RawAnySyncOrStrippedState::Sync(raw) => {
             raw.deserialize_as_unchecked().ok()?
@@ -528,5 +597,7 @@ pub(crate) async fn disappearing(room: &Room) -> Option<u64> {
             raw.deserialize_as_unchecked().ok()?
         }
     };
-    event["content"]["seconds"].as_u64().filter(|seconds| *seconds > 0)
+    event["content"]["seconds"]
+        .as_u64()
+        .filter(|seconds| *seconds > 0)
 }

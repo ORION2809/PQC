@@ -1,0 +1,274 @@
+//! Messages that delete themselves.
+//!
+//! Every message carries its own time inside the encryption. When it's over,
+//! the device that sent the message deletes it for everyone. If that device
+//! stays offline, someone else who may delete it does so an hour later. All
+//! devices stop showing it on time by themselves.
+
+use std::{
+    collections::BTreeMap,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use matrix_sdk::{
+    Room,
+    deserialized_responses::EncryptionInfo,
+    event_handler::RawEvent,
+    ruma::{
+        EventId, MxcUri, OwnedEventId, OwnedMxcUri, OwnedRoomId,
+        events::{relation::RelationType, room::message::OriginalSyncRoomMessageEvent},
+        serde::Raw,
+    },
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{Active, Engine, Error, Result};
+
+/// Inside the encrypted message: seconds until it disappears.
+pub(crate) const EXPIRES_IN: &str = "io.github.orion2809.expires_in";
+const STORE_KEY: &[u8] = b"nacre.disappearing";
+/// How long the sender's own device has before others step in.
+const GRACE: u64 = 60 * 60 * 1000;
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Ending {
+    room: OwnedRoomId,
+    /// Milliseconds since 1970.
+    at: u64,
+    own: bool,
+    files: Vec<OwnedMxcUri>,
+}
+
+/// What is going to disappear, kept in the encrypted store.
+#[derive(Default)]
+pub(crate) struct Endings {
+    list: tokio::sync::Mutex<Option<BTreeMap<OwnedEventId, Ending>>>,
+    changed: tokio::sync::Notify,
+}
+
+pub(crate) fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+/// When this message disappears, in milliseconds since 1970.
+pub(crate) fn expires_at<T>(event: &Raw<T>) -> Option<u64> {
+    let json: Value = event.deserialize_as_unchecked().ok()?;
+    let seconds = json["content"][EXPIRES_IN].as_u64()?;
+    Some(
+        json["origin_server_ts"]
+            .as_u64()?
+            .saturating_add(seconds.saturating_mul(1000)),
+    )
+}
+
+pub(crate) fn is_over<T>(event: &Raw<T>) -> bool {
+    expires_at(event).is_some_and(|at| at <= now())
+}
+
+fn files(event: &Value) -> Vec<OwnedMxcUri> {
+    let content = &event["content"];
+    [
+        &content["file"]["url"],
+        &content["info"]["thumbnail_file"]["url"],
+    ]
+    .into_iter()
+    .filter_map(|url| url.as_str())
+    .map(|url| <&MxcUri>::from(url).to_owned())
+    .collect()
+}
+
+/// Delete a message for everyone, with every earlier version of it. The server
+/// can't tell which events are edits, so this device has to.
+pub(crate) async fn delete_for_everyone(room: &Room, event: &EventId) -> Result<()> {
+    let client = room.client();
+    let cache = client
+        .event_cache()
+        .ok_or_else(|| internal("There’s no event cache"))?;
+    let (cache, _guard) = cache.room(room.room_id()).await.map_err(internal)?;
+    let related = cache
+        .find_event_with_relations(event, Some(vec![RelationType::Replacement]))
+        .await
+        .map_err(internal)?;
+    for edit in related.into_iter().flat_map(|(_, edits)| edits) {
+        if let Some(edit) = edit.event_id() {
+            room.redact(edit, None, None).await?;
+        }
+    }
+    room.redact(event, None, None).await?;
+    Ok(())
+}
+
+fn internal(error: impl ToString) -> Error {
+    Error::new("internal", error.to_string())
+}
+
+impl Engine {
+    pub(crate) fn watch_disappearing(&self, active: &Arc<Active>) {
+        let weak = Arc::downgrade(active);
+        active.client.add_event_handler(
+            move |event: OriginalSyncRoomMessageEvent,
+                  raw: RawEvent,
+                  info: Option<EncryptionInfo>,
+                  room: Room| {
+                let weak = weak.clone();
+                async move {
+                    let (Some(active), Some(_)) = (weak.upgrade(), info) else {
+                        return;
+                    };
+                    let raw: Raw<Value> = Raw::from_json(raw.0);
+                    active.remember_ending(&room, &event.event_id, &raw).await;
+                }
+            },
+        );
+
+        let (engine, weak) = (self.clone(), Arc::downgrade(active));
+        active.spawn(async move {
+            loop {
+                let Some(active) = weak.upgrade() else { return };
+                let wait = engine.end_what_is_over(&active).await;
+                let endings = active.endings.clone();
+                drop(active);
+                tokio::select! {
+                    _ = tokio::time::sleep(wait) => (),
+                    _ = endings.changed.notified() => (),
+                }
+            }
+        });
+    }
+
+    /// Delete what is due. Returns how long to sleep.
+    async fn end_what_is_over(&self, active: &Active) -> Duration {
+        let mut wait = Duration::from_secs(60 * 60);
+        let mut gone = Vec::new();
+        for (id, ending) in active.endings().await {
+            let due = if ending.own {
+                ending.at
+            } else {
+                ending.at + GRACE
+            };
+            if due > now() {
+                wait = wait.min(Duration::from_millis(due - now()));
+                continue;
+            }
+            for file in &ending.files {
+                let _ = active
+                    .client
+                    .media()
+                    .remove_media_content_for_uri(file)
+                    .await;
+            }
+            let Some(room) = active.client.get_room(&ending.room) else {
+                gone.push(id);
+                continue;
+            };
+            if !ending.own && !self.may_step_in(&room, &id).await {
+                gone.push(id);
+                continue;
+            }
+            match delete_for_everyone(&room, &id).await {
+                Ok(()) => gone.push(id),
+                Err(error) if error.code == "forbidden" || error.code == "not_found" => {
+                    gone.push(id)
+                }
+                Err(error) => {
+                    tracing::info!("A message couldn't be deleted yet: {error}");
+                    wait = wait.min(Duration::from_secs(30));
+                }
+            }
+        }
+        if !gone.is_empty() {
+            active
+                .change_endings(|all| gone.iter().for_each(|id| drop(all.remove(id))))
+                .await;
+        }
+        wait
+    }
+
+    /// Someone else's message that its own device hasn't deleted.
+    async fn may_step_in(&self, room: &Room, id: &EventId) -> bool {
+        let Ok(event) = room.load_or_fetch_event(id, None).await else {
+            return false;
+        };
+        let still_there = expires_at(event.raw()).is_some();
+        let Ok(Some(me)) = room.get_member_no_sync(room.own_user_id()).await else {
+            return false;
+        };
+        still_there && me.can_redact_other()
+    }
+}
+
+impl Active {
+    pub(crate) async fn remember_ending<T>(&self, room: &Room, id: &EventId, event: &Raw<T>) {
+        let Some(at) = expires_at(event) else { return };
+        if self.endings().await.contains_key(id) {
+            return;
+        }
+        let json: Value = event.deserialize_as_unchecked().unwrap_or_default();
+        let ending = Ending {
+            room: room.room_id().to_owned(),
+            at,
+            own: json["sender"] == json!(room.own_user_id()),
+            files: files(&json),
+        };
+        self.change_endings(|all| drop(all.insert(id.to_owned(), ending)))
+            .await;
+        self.endings.changed.notify_one();
+    }
+
+    async fn endings(&self) -> BTreeMap<OwnedEventId, Ending> {
+        let mut list = self.endings.list.lock().await;
+        if list.is_none() {
+            let saved = self
+                .client
+                .state_store()
+                .get_custom_value(STORE_KEY)
+                .await
+                .ok()
+                .flatten();
+            *list = Some(
+                saved
+                    .and_then(|saved| serde_json::from_slice(&saved).ok())
+                    .unwrap_or_default(),
+            );
+        }
+        list.clone().unwrap_or_default()
+    }
+
+    async fn change_endings(&self, change: impl FnOnce(&mut BTreeMap<OwnedEventId, Ending>)) {
+        self.endings().await;
+        let mut list = self.endings.list.lock().await;
+        let Some(all) = list.as_mut() else { return };
+        change(all);
+        let saved = serde_json::to_vec(all).unwrap_or_default();
+        if let Err(error) = self
+            .client
+            .state_store()
+            .set_custom_value(STORE_KEY, saved)
+            .await
+        {
+            tracing::error!("What disappears couldn't be saved: {error}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_ends_when_its_time_is_over() {
+        let event = |ts: u64| {
+            Raw::new(&json!({ "origin_server_ts": ts, "content": { EXPIRES_IN: 30 } })).unwrap()
+        };
+        assert_eq!(expires_at(&event(1_000)), Some(31_000));
+        assert!(is_over(&event(1_000)));
+        assert!(!is_over(&event(now())));
+        let plain = Raw::new(&json!({ "origin_server_ts": 1, "content": {} })).unwrap();
+        assert!(!is_over(&plain));
+    }
+}

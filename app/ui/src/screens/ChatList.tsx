@@ -1,0 +1,233 @@
+import { Archive, ArchiveRestore, BellOff, Bell, Check, Mail, MailOpen, Phone, Pin, PinOff, Search, Settings2, SquarePen, WifiOff, X } from 'lucide-react'
+import { type KeyboardEvent, useDeferredValue, useEffect, useMemo, useState } from 'react'
+import { Avatar, Button, Empty, IconButton, Mark, Menu } from '../parts/basics'
+import { run } from '../engine'
+import { gist, shortName, when } from '../format'
+import { app, attempt, connection, openChat, openRoom, rooms, typing, useStore } from '../store'
+import type { Content, RoomSummary } from '../types'
+import type { Sheet } from './Home'
+
+type Filter = 'all' | 'unread' | 'groups' | 'archived'
+type Found = { room: string; room_name: string; event: string; sender: string; at: number; content: Content }
+
+export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
+  const list = useStore(rooms)
+  const online = useStore(connection)
+  const state = useStore(app)
+  const [filter, setFilter] = useState<Filter>('all')
+  const [query, setQuery] = useState('')
+  const [menu, setMenu] = useState<{ room: RoomSummary; x: number; y: number } | null>(null)
+  const wanted = useDeferredValue(query.trim().toLowerCase())
+  const found = useSearch(wanted)
+
+  const invites = list?.filter((room) => room.invited) ?? []
+  const shown = useMemo(() => {
+    const all = (list ?? []).filter((room) => !room.invited)
+    const matching = wanted
+      ? all.filter((room) => room.name.toLowerCase().includes(wanted) || room.contact?.includes(wanted))
+      : all.filter((room) => {
+          if (filter === 'archived') return room.archived
+          if (room.archived) return false
+          if (filter === 'unread') return room.unread > 0 || room.marked_unread
+          return filter === 'groups' ? !room.direct : true
+        })
+    return matching.toSorted((a, b) => Number(b.pinned) - Number(a.pinned))
+  }, [list, filter, wanted])
+
+  return (
+    <aside className="chat-list" aria-label="Chats">
+      <header>
+        <button type="button" className="me" onClick={() => onSheet('settings')} aria-label="Settings">
+          <Mark size={30} />
+          <h1>Chats</h1>
+        </button>
+        <IconButton icon={Settings2} label="Settings" onClick={() => onSheet('settings')} />
+        <IconButton icon={SquarePen} label="New chat" look="accent" onClick={() => onSheet('new')} />
+      </header>
+      <div className="search">
+        <Search size={17} aria-hidden />
+        <input type="search" placeholder="Search chats and messages" aria-label="Search chats and messages" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => event.key === 'Escape' && setQuery('')} />
+        {query && <IconButton icon={X} label="Clear search" size={16} onClick={() => setQuery('')} />}
+      </div>
+      {!wanted && (
+        <div className="chips" role="tablist" aria-label="Which chats">
+          {(['all', 'unread', 'groups', 'archived'] as const).map((one) => (
+            <button key={one} type="button" role="tab" aria-selected={filter === one} className="chip" onClick={() => setFilter(one)}>
+              {{ all: 'All', unread: 'Unread', groups: 'Groups', archived: 'Archived' }[one]}
+            </button>
+          ))}
+        </div>
+      )}
+      {online === 'offline' && (
+        <p className="offline"><WifiOff size={15} aria-hidden /> Offline. Messages are sent when you’re back.</p>
+      )}
+      <div className="list-scroll">
+        {!wanted && invites.map((room) => <Invite key={room.id} room={room} />)}
+        {list === null ? (
+          <Skeleton />
+        ) : (
+          <ul onKeyDown={moveInList}>
+            {shown.map((room) => (
+              <ChatRow key={room.id} room={room} me={state.user_id!} onMenu={(x, y) => setMenu({ room, x, y })} />
+            ))}
+          </ul>
+        )}
+        {wanted && found.length > 0 && (
+          <>
+            <h2 className="list-heading">Messages</h2>
+            <ul>
+              {found.map((message) => (
+                <li key={message.event}>
+                  <button type="button" className="chat-row" onClick={() => openChat(message.room)}>
+                    <Avatar name={message.room_name} seed={message.room} />
+                    <span className="chat-main">
+                      <span className="chat-top"><b>{message.room_name}</b><time>{when(message.at)}</time></span>
+                      <span className="chat-bottom"><span className="preview">{message.sender === state.user_id ? 'You: ' : ''}{gist(message.content, state.user_id)}</span></span>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        {list && !shown.length && !invites.length && !found.length && (
+          <Nothing filter={filter} searching={Boolean(wanted)} onNew={() => onSheet('new')} />
+        )}
+      </div>
+      {menu && <RoomMenu {...menu} onClose={() => setMenu(null)} />}
+    </aside>
+  )
+}
+
+function useSearch(query: string): Found[] {
+  const [found, setFound] = useState<Found[]>([])
+  useEffect(() => {
+    setFound([])
+    if (query.length < 2) return
+    let current = true
+    const wait = setTimeout(async () => {
+      const answer = await attempt(run<{ results: Found[] }>('timeline.search', { query }))
+      if (current && answer) setFound(answer.results)
+    }, 220)
+    return () => {
+      current = false
+      clearTimeout(wait)
+    }
+  }, [query])
+  return found
+}
+
+function moveInList(event: KeyboardEvent<HTMLUListElement>) {
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+  if (event.altKey) return
+  const all = [...event.currentTarget.querySelectorAll<HTMLElement>('.chat-row')]
+  const next = all[all.indexOf(document.activeElement as HTMLElement) + (event.key === 'ArrowDown' ? 1 : -1)]
+  if (next) {
+    event.preventDefault()
+    next.focus()
+  }
+}
+
+function ChatRow({ room, me, onMenu }: { room: RoomSummary; me: string; onMenu: (x: number, y: number) => void }) {
+  const open = useStore(openRoom) === room.id
+  const writing = useStore(typing)[room.id]?.length
+  const { preview } = room
+  const unread = room.unread > 0 || room.marked_unread
+  const who = preview?.own ? 'You: ' : !room.direct && preview?.content.kind === 'message' ? `${preview.name ?? shortName(preview.sender ?? '')}: ` : ''
+  return (
+    <li>
+      <button
+        type="button"
+        className="chat-row"
+        aria-current={open ? 'true' : undefined}
+        data-unread={unread}
+        onClick={() => openChat(room.id)}
+        onContextMenu={(event) => {
+          event.preventDefault()
+          onMenu(event.clientX, event.clientY)
+        }}
+      >
+        <Avatar name={room.name} seed={room.contact ?? room.id} url={room.avatar} />
+        <span className="chat-main">
+          <span className="chat-top">
+            <b>{room.name}</b>
+            {room.at && <time>{when(room.at)}</time>}
+          </span>
+          <span className="chat-bottom">
+            <span className="preview">
+              {writing ? <i className="writing">{room.direct ? 'typing…' : 'someone is typing…'}</i> : preview ? <>{['message', 'deleted'].includes(preview.content.kind) ? who : ''}{gist(preview.content, me, preview.sender, preview.name)}</> : room.at ? '' : 'No messages yet'}
+            </span>
+            {preview?.state === 'failed' && <span className="failed-dot" title="Not sent">!</span>}
+            {room.in_call && <Phone size={14} className="in-call" aria-label="Call going on" />}
+            {room.muted && <BellOff size={14} aria-label="Muted" />}
+            {room.pinned && <Pin size={14} aria-label="Pinned" />}
+            {unread && <span className={`badge ${room.muted ? 'quiet' : ''}`} aria-label={`${room.unread || 1} unread`}>{room.unread > 99 ? '99+' : room.unread || ''}</span>}
+          </span>
+        </span>
+      </button>
+    </li>
+  )
+}
+
+function Invite({ room }: { room: RoomSummary }) {
+  const [busy, setBusy] = useState(false)
+  const from = room.inviter?.name ?? shortName(room.inviter?.user_id ?? '')
+  return (
+    <div className="invite" data-testid="invite">
+      <Avatar name={room.direct ? from : room.name} seed={room.inviter?.user_id ?? room.id} url={room.avatar} />
+      <div>
+        <b>{room.direct ? from : room.name}</b>
+        <small>{room.direct ? `${room.inviter?.user_id} wants to chat` : `${from} invited you`}</small>
+        <div className="pair">
+          <Button onClick={() => attempt(run('rooms.leave', { room: room.id }))}>Decline</Button>
+          <Button look="main" busy={busy} onClick={async () => {
+            setBusy(true)
+            if (await attempt(run('rooms.accept', { room: room.id }))) void openChat(room.id)
+            setBusy(false)
+          }}><Check size={16} aria-hidden /> Accept</Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function RoomMenu({ room, x, y, onClose }: { room: RoomSummary; x: number; y: number; onClose: () => void }) {
+  const flip = (command: string, on: boolean) => () => void attempt(run(command, { room: room.id, on }))
+  const unread = room.unread > 0 || room.marked_unread
+  return (
+    <Menu
+      at={{ x, y }}
+      onClose={onClose}
+      entries={[
+        unread
+          ? { icon: MailOpen, label: 'Mark as read', run: async () => {
+              await attempt(run('rooms.mark_unread', { room: room.id, on: false }))
+              if (room.unread) await openChat(room.id)
+            } }
+          : { icon: Mail, label: 'Mark as unread', run: flip('rooms.mark_unread', true) },
+        room.pinned ? { icon: PinOff, label: 'Unpin', run: flip('rooms.pin', false) } : { icon: Pin, label: 'Pin', run: flip('rooms.pin', true) },
+        room.muted ? { icon: Bell, label: 'Unmute', run: flip('rooms.mute', false) } : { icon: BellOff, label: 'Mute', run: flip('rooms.mute', true) },
+        room.archived ? { icon: ArchiveRestore, label: 'Take out of the archive', run: flip('rooms.archive', false) } : { icon: Archive, label: 'Archive', run: flip('rooms.archive', true) },
+      ]}
+    />
+  )
+}
+
+function Skeleton() {
+  return (
+    <div aria-label="Loading chats" className="skeleton">
+      {Array.from({ length: 7 }, (_, index) => <div key={index}><i /><span><i /><i /></span></div>)}
+    </div>
+  )
+}
+
+function Nothing({ filter, searching, onNew }: { filter: Filter; searching: boolean; onNew: () => void }) {
+  if (searching) return <Empty icon={Search} title="Nothing found">Search looks through the messages on this device.</Empty>
+  if (filter === 'unread') return <Empty title="You’ve read everything" />
+  if (filter === 'archived') return <Empty icon={Archive} title="The archive is empty">Right-click a chat, or hold it, to put it here.</Empty>
+  return (
+    <Empty icon={SquarePen} title="Start your first chat" action={<Button look="main" onClick={onNew}>New chat</Button>}>
+      You need the other person’s address. It looks like @name:server.
+    </Empty>
+  )
+}

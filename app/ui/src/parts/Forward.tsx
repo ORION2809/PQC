@@ -1,0 +1,54 @@
+import { Search } from 'lucide-react'
+import { useState } from 'react'
+import { run } from '../engine'
+import { mediaUrl, toBase64 } from '../media'
+import { attempt, openRoom, rooms, say, useStore } from '../store'
+import type { Item } from '../types'
+import { Avatar, Dialog } from './basics'
+
+/** Forwarding encrypts the message again for the other chat. It doesn't say who wrote it. */
+export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => void }) {
+  const list = useStore(rooms) ?? []
+  const [query, setQuery] = useState('')
+  const [busy, setBusy] = useState<string | null>(null)
+  const shown = list.filter((room) => !room.invited && room.encrypted && room.name.toLowerCase().includes(query.trim().toLowerCase()))
+
+  async function send(room: string, name: string) {
+    setBusy(room)
+    const here = openRoom.get()
+    const sent = await attempt((async () => {
+      if (room !== here) await run('timeline.open', { room })
+      if (item.type === 'text' || !item.file) {
+        await run('timeline.send', { room, text: item.text })
+      } else {
+        const { info, name: file, source, waveform } = item.file
+        const bytes = await fetch(await mediaUrl(source, info?.mimetype)).then((answer) => answer.blob())
+        await run('timeline.send_file', { room, name: file, mime: info?.mimetype ?? 'application/octet-stream', data: await toBase64(bytes), caption: item.text, width: info?.w, height: info?.h, duration: info?.duration, waveform })
+      }
+      if (room !== here) await run('timeline.close', { room })
+      return true
+    })())
+    setBusy(null)
+    if (sent) {
+      say(`Forwarded to ${name}`)
+      onClose()
+    }
+  }
+  return (
+    <Dialog title="Forward to" onClose={onClose}>
+      <div className="search">
+        <Search size={17} aria-hidden />
+        <input type="search" placeholder="Search chats" aria-label="Search chats" value={query} onChange={(event) => setQuery(event.target.value)} autoFocus />
+      </div>
+      <div className="people">
+        {shown.map((room) => (
+          <button key={room.id} type="button" className="person" onClick={() => send(room.id, room.name)} disabled={busy !== null}>
+            <Avatar name={room.name} seed={room.contact ?? room.id} url={room.avatar} size={40} />
+            <span><b>{room.name}</b><small>{room.direct ? room.contact : `${room.people} people`}</small></span>
+            {busy === room.id && <span className="spinner" />}
+          </button>
+        ))}
+      </div>
+    </Dialog>
+  )
+}

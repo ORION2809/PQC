@@ -3,7 +3,7 @@
 use std::{sync::Arc, time::Duration};
 
 use matrix_sdk::{
-    Client, SessionChange,
+    Client, SessionChange, SqliteStoreConfig,
     authentication::matrix::MatrixSession,
     encryption::EncryptionSettings,
     ruma::{
@@ -14,7 +14,6 @@ use matrix_sdk::{
         assign,
     },
     search_index::SearchIndexStoreKind,
-    SqliteStoreConfig,
 };
 use matrix_sdk_base::crypto::{CollectStrategy, DecryptionSettings, TrustRequirement};
 use matrix_sdk_ui::sync_service::{State as SyncState, SyncService};
@@ -72,7 +71,11 @@ struct Profile {
 }
 
 impl Engine {
-    pub(crate) async fn account_command(&self, command: &str, args: Value) -> Result<Option<Value>> {
+    pub(crate) async fn account_command(
+        &self,
+        command: &str,
+        args: Value,
+    ) -> Result<Option<Value>> {
         Ok(match command {
             "app.start" => Some(self.start().await?),
             "app.unlock" => {
@@ -91,7 +94,10 @@ impl Engine {
             }
             "app.set_passcode" => {
                 let Passcode { passcode } = parse(args)?;
-                if passcode.as_deref().is_some_and(|passcode| passcode.chars().count() < 4) {
+                if passcode
+                    .as_deref()
+                    .is_some_and(|passcode| passcode.chars().count() < 4)
+                {
                     return Err(Error::new("weak_passcode", "Use at least 4 characters."));
                 }
                 let key = self.key().await?;
@@ -128,7 +134,11 @@ impl Engine {
                 let ChangePassword { old, new } = parse(args)?;
                 let client = self.active().await?.client.clone();
                 let auth = password_auth(&client, &old, None);
-                client.account().change_password(&new, Some(auth)).await.map_err(wrong_password)?;
+                client
+                    .account()
+                    .change_password(&new, Some(auth))
+                    .await
+                    .map_err(wrong_password)?;
                 done()
             }
             "account.delete" => {
@@ -158,7 +168,11 @@ impl Engine {
             }
             "account.set_profile" => {
                 use base64::{Engine as _, engine::general_purpose::STANDARD};
-                let Profile { name, picture, mime } = parse(args)?;
+                let Profile {
+                    name,
+                    picture,
+                    mime,
+                } = parse(args)?;
                 let account = self.active().await?.client.account();
                 if let Some(name) = name {
                     account.set_display_name(Some(name.trim())).await?;
@@ -182,7 +196,12 @@ impl Engine {
     }
 
     async fn key(&self) -> Result<Secret> {
-        self.0.key.read().await.clone().ok_or_else(|| Error::new("locked", "Unlock the app first."))
+        self.0
+            .key
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| Error::new("locked", "Unlock the app first."))
     }
 
     async fn start(&self) -> Result<Value> {
@@ -241,9 +260,13 @@ impl Engine {
     async fn client(&self, server: &str) -> Result<Client> {
         let key = self.key().await?;
         let server = server.trim();
-        let url = if server.contains("://") { server.to_owned() } else { format!("https://{server}") };
+        let url = if server.contains("://") {
+            server.to_owned()
+        } else {
+            format!("https://{server}")
+        };
         let url = url::Url::parse(&url)
-            .map_err(|_| Error::new("bad_server", "That isn't a server address."))?;
+            .map_err(|_| Error::new("bad_server", "That isn’t a server address."))?;
         let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "10.0.2.2"));
         if url.scheme() != "https" && !local {
             return Err(Error::new("bad_server", "The server has to use https."));
@@ -253,7 +276,11 @@ impl Engine {
         let store = SqliteStoreConfig::new(self.store_dir()).key(Some(&*key));
         let index_key = STANDARD_NO_PAD.encode(*key);
         let builder = Client::builder();
-        let builder = if local { builder.homeserver_url(&url) } else { builder.server_name_or_homeserver_url(url.as_str()) };
+        let builder = if local {
+            builder.homeserver_url(&url)
+        } else {
+            builder.server_name_or_homeserver_url(url.as_str())
+        };
         let client = builder
             .sqlite_store_with_config_and_cache_path(store, None::<&std::path::Path>)
             .search_index_store(SearchIndexStoreKind::EncryptedDirectory(
@@ -274,9 +301,9 @@ impl Engine {
             })
             .build();
         Box::pin(client).await.map_err(|error| {
-                tracing::warn!("Couldn't reach the server: {error}");
-                Error::new("bad_server", "No chat server answers at that address.")
-            })
+            tracing::warn!("Couldn't reach the server: {error}");
+            Error::new("bad_server", "No chat server answers at that address.")
+        })
     }
 
     async fn register(&self, args: Register) -> Result<()> {
@@ -307,11 +334,12 @@ impl Engine {
                     assign!(RegistrationToken::new(code.trim().to_owned()), { session }),
                 ),
                 None if only("m.login.registration_token") && !only("m.login.dummy") => {
-                    return Err(Error::new("needs_invite_code", "This server asks for an invite code."));
+                    return Err(Error::new(
+                        "needs_invite_code",
+                        "This server asks for an invite code.",
+                    ));
                 }
-                _ if only("m.login.dummy") => {
-                    AuthData::Dummy(assign!(Dummy::new(), { session }))
-                }
+                _ if only("m.login.dummy") => AuthData::Dummy(assign!(Dummy::new(), { session })),
                 _ => {
                     return Err(Error::new(
                         "register_elsewhere",
@@ -348,9 +376,17 @@ impl Engine {
         // An account without an identity yet (made elsewhere, never used for
         // encrypted chats) gets one now. Otherwise this device waits for the
         // recovery key or another device.
-        client.encryption().wait_for_e2ee_initialization_tasks().await;
+        client
+            .encryption()
+            .wait_for_e2ee_initialization_tasks()
+            .await;
         let user = client.user_id().expect("signed in").to_owned();
-        if client.encryption().request_user_identity(&user).await?.is_none() {
+        if client
+            .encryption()
+            .request_user_identity(&user)
+            .await?
+            .is_none()
+        {
             Box::pin(self.approve_first_device(&client, &args.password)).await?;
         }
         Box::pin(self.open(client)).await
@@ -371,7 +407,10 @@ impl Engine {
 
     async fn must_be_signed_out(&self) -> Result<()> {
         if self.0.active.read().await.is_some() {
-            return Err(Error::new("signed_in", "Sign out of the current account first."));
+            return Err(Error::new(
+                "signed_in",
+                "Sign out of the current account first.",
+            ));
         }
         // Left over from a sign-in that didn't finish.
         self.wipe().await
@@ -379,17 +418,25 @@ impl Engine {
 
     async fn save_session(&self, client: &Client, server: &str) -> Result<()> {
         let session = client.matrix_auth().session().expect("signed in");
-        let saved = SavedSession { server: server.trim().to_owned(), session };
+        let saved = SavedSession {
+            server: server.trim().to_owned(),
+            session,
+        };
         Ok(self.0.vault.save(&self.key().await?, "session", &saved)?)
     }
 
     async fn open(&self, client: Client) -> Result<()> {
-        let sync = SyncService::builder(client.clone()).with_offline_mode().build().await?;
+        let sync = SyncService::builder(client.clone())
+            .with_offline_mode()
+            .build()
+            .await?;
         let active = Arc::new(Active {
             client: client.clone(),
             sync,
             timelines: Default::default(),
             verifications: Default::default(),
+            call: Default::default(),
+            endings: Default::default(),
             tasks: Default::default(),
         });
 
@@ -397,7 +444,12 @@ impl Engine {
         self.watch_connection(&active);
         self.watch_rooms(&active);
         self.watch_trust(&active);
-        client.send_queue().respawn_tasks_for_rooms_with_unsent_requests().await;
+        self.watch_calls(&active);
+        self.watch_disappearing(&active);
+        client
+            .send_queue()
+            .respawn_tasks_for_rooms_with_unsent_requests()
+            .await;
         active.sync.start().await;
 
         *self.0.active.write().await = Some(active);
@@ -407,6 +459,7 @@ impl Engine {
 
     async fn close(&self) {
         if let Some(active) = self.0.active.write().await.take() {
+            let _ = self.leave_call(&active).await;
             active.sync.stop().await;
         }
     }
@@ -441,25 +494,49 @@ impl Engine {
                             tracing::error!("Couldn't save the session: {error}");
                         }
                     }
-                    SessionChange::UnknownToken(_) => engine.emit("account.signed_out_by_server", ()),
+                    SessionChange::UnknownToken(_) => {
+                        engine.emit("account.signed_out_by_server", ())
+                    }
                 }
             }
         });
     }
 
     async fn saved_server(&self) -> String {
-        let Ok(key) = self.key().await else { return String::new() };
+        let Ok(key) = self.key().await else {
+            return String::new();
+        };
         let saved = self.0.vault.load::<SavedSession>(&key, "session");
-        saved.ok().flatten().map(|saved| saved.server).unwrap_or_default()
+        saved
+            .ok()
+            .flatten()
+            .map(|saved| saved.server)
+            .unwrap_or_default()
     }
 
     fn watch_connection(&self, active: &Arc<Active>) {
         let engine = self.clone();
         let mut state = active.sync.state();
         let weak = Arc::downgrade(active);
+        // Sending pauses after a failure. It goes on by itself a little later,
+        // and at once when the connection is back.
+        let client = active.client.clone();
+        let mut failures = client.send_queue().subscribe_errors();
+        active.spawn(async move {
+            while let Ok(failure) = failures.recv().await {
+                if failure.is_recoverable {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    client.send_queue().set_enabled(true).await;
+                }
+            }
+        });
+        let client = active.client.clone();
         active.spawn(async move {
             loop {
                 let now = state.get();
+                if matches!(now, SyncState::Running) {
+                    client.send_queue().set_enabled(true).await;
+                }
                 let name = match now {
                     SyncState::Running => "online",
                     SyncState::Idle => "connecting",
@@ -482,13 +559,15 @@ impl Engine {
 pub(crate) fn password_auth(client: &Client, password: &str, session: Option<String>) -> AuthData {
     let user = client.user_id().expect("signed in").to_owned();
     let identifier = UserIdentifier::Matrix(user.into());
-    AuthData::Password(assign!(Password::new(identifier, password.to_owned()), { session }))
+    AuthData::Password(assign!(Password::new(identifier, password.to_owned()), {
+        session
+    }))
 }
 
 pub(crate) fn wrong_password(error: impl Into<Error>) -> Error {
     let error = error.into();
     if error.code == "forbidden" || error.message.contains("401") {
-        return Error::new("wrong_password", "The username or password isn't right.");
+        return Error::new("wrong_password", "The username or password isn’t right.");
     }
     error
 }
@@ -496,4 +575,3 @@ pub(crate) fn wrong_password(error: impl Into<Error>) -> Error {
 fn default_device_name() -> String {
     format!("Nacre on {}", std::env::consts::OS)
 }
-

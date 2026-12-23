@@ -1,0 +1,76 @@
+import { ShieldCheck, ShieldX } from 'lucide-react'
+import { useState } from 'react'
+import { Button, Dialog } from '../parts/basics'
+import { run } from '../engine'
+import { app, attempt, useStore, verification } from '../store'
+import { shortName } from '../format'
+
+/** Two people, or two devices of one person, compare seven pictures. */
+export function VerificationDialog() {
+  const flow = useStore(verification)
+  const me = useStore(app).user_id
+  const [busy, setBusy] = useState(false)
+  if (!flow) return null
+  const other = flow.own_device ? 'your other device' : shortName(flow.user)
+  const act = async (command: string) => {
+    setBusy(true)
+    await attempt(run(command, { flow: flow.flow }))
+    setBusy(false)
+  }
+  const over = flow.step === 'done' || flow.step === 'cancelled'
+  const close = () => {
+    if (!over) void run('trust.verify_cancel', { flow: flow.flow }).catch(() => {})
+    verification.set(null)
+  }
+  const title = flow.own_device ? (flow.incoming && me ? 'New device' : 'Approve with another device') : `Check it’s really ${other}`
+
+  return (
+    <Dialog title={title} onClose={close}>
+      <div className="verify">
+        {flow.step === 'asked' && (
+          <>
+            <p>{flow.own_device ? 'A device that just signed in to your account asks to be approved. If that wasn’t you, decline and change your password.' : `${other} wants to compare pictures with you. Do it together, in person or on a call.`}</p>
+            <div className="pair">
+              <Button onClick={close}>Decline</Button>
+              <Button look="main" busy={busy} onClick={() => act('trust.verify_accept')}>Start</Button>
+            </div>
+          </>
+        )}
+        {(flow.step === 'waiting' || flow.step === 'starting') && (
+          <p className="waiting"><span className="spinner" aria-hidden /> {flow.step === 'waiting' ? `Accept the request on ${flow.own_device ? 'your other device' : `${other}’s device`}.` : 'Getting the pictures ready…'}</p>
+        )}
+        {flow.step === 'compare' && (
+          <>
+            <p>Look at both screens. Are these the same pictures, in the same order?</p>
+            <ol className="emoji-row" data-testid="emoji">
+              {flow.emoji?.map(([symbol, label], index) => (
+                <li key={index}><span aria-hidden>{symbol}</span><small>{label}</small></li>
+              )) ?? flow.numbers?.map((number, index) => <li key={index}><span>{number}</span></li>)}
+            </ol>
+            <div className="pair">
+              <Button onClick={() => act('trust.verify_mismatch')}>They’re different</Button>
+              <Button look="main" busy={busy} onClick={() => act('trust.verify_match')}>They match</Button>
+            </div>
+          </>
+        )}
+        {flow.step === 'confirmed' && <p className="waiting"><span className="spinner" aria-hidden /> Waiting for {other} to confirm.</p>}
+        {flow.step === 'done' && (
+          <div className="verdict good">
+            <ShieldCheck size={44} strokeWidth={1.6} aria-hidden />
+            <h3>{flow.own_device ? 'Device approved' : `This is ${other}`}</h3>
+            <p>{flow.own_device ? 'It can read and send messages now.' : 'If their security identity ever changes, sending stops and you’re told.'}</p>
+            <Button look="main" onClick={close}>Done</Button>
+          </div>
+        )}
+        {flow.step === 'cancelled' && (
+          <div className="verdict bad">
+            <ShieldX size={44} strokeWidth={1.6} aria-hidden />
+            <h3>Not confirmed</h3>
+            <p>The check was stopped. If the pictures were different, someone may be in between: don’t share anything private, and try again in person.</p>
+            <Button look="main" onClick={close}>Close</Button>
+          </div>
+        )}
+      </div>
+    </Dialog>
+  )
+}

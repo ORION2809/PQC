@@ -31,7 +31,7 @@ const LABEL: &[u8] = b"nacre vault v1";
 pub enum VaultError {
     #[error("wrong passcode")]
     WrongPasscode,
-    #[error("the app's key on this device can't be opened")]
+    #[error("the app’s key on this device can’t be opened")]
     Damaged,
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -59,7 +59,10 @@ pub struct Vault {
 impl Vault {
     pub fn new(dir: &Path, device_secret: Secret) -> Result<Self, VaultError> {
         fs::create_dir_all(dir)?;
-        Ok(Self { dir: dir.to_owned(), device_secret })
+        Ok(Self {
+            dir: dir.to_owned(),
+            device_secret,
+        })
     }
 
     fn key_file(&self) -> PathBuf {
@@ -68,9 +71,9 @@ impl Vault {
 
     fn read(&self) -> Result<Option<KeyFile>, VaultError> {
         match fs::read(self.key_file()) {
-            Ok(bytes) => {
-                serde_json::from_slice(&bytes).map(Some).map_err(|_| VaultError::Damaged)
-            }
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|_| VaultError::Damaged),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error.into()),
         }
@@ -78,7 +81,9 @@ impl Vault {
 
     /// Is a passcode needed to open the vault?
     pub fn has_passcode(&self) -> Result<bool, VaultError> {
-        Ok(self.read()?.is_some_and(|file| file.passcode_salt.is_some()))
+        Ok(self
+            .read()?
+            .is_some_and(|file| file.passcode_salt.is_some()))
     }
 
     /// Open the vault, or make it on first use.
@@ -93,13 +98,19 @@ impl Vault {
             .as_deref()
             .map(|salt| B64.decode(salt).map_err(|_| VaultError::Damaged))
             .transpose()?;
-        let failure = if salt.is_some() { VaultError::WrongPasscode } else { VaultError::Damaged };
+        let failure = if salt.is_some() {
+            VaultError::WrongPasscode
+        } else {
+            VaultError::Damaged
+        };
         if salt.is_some() && passcode.is_none() {
             return Err(VaultError::WrongPasscode);
         }
         let wrapping = self.wrapping_key(passcode.zip(salt.as_deref()))?;
         let key = open(&wrapping, b"store key", &file.key).ok_or(failure)?;
-        Ok(Zeroizing::new(key.as_slice().try_into().map_err(|_| VaultError::Damaged)?))
+        Ok(Zeroizing::new(
+            key.as_slice().try_into().map_err(|_| VaultError::Damaged)?,
+        ))
     }
 
     /// Turn app lock on, change its passcode, or turn it off with `None`.
@@ -119,7 +130,10 @@ impl Vault {
             passcode_salt: salt.map(|salt| B64.encode(salt)),
             key: seal(&wrapping, b"store key", &**key),
         };
-        write_atomically(&self.key_file(), &serde_json::to_vec(&file).expect("valid JSON"))
+        write_atomically(
+            &self.key_file(),
+            &serde_json::to_vec(&file).expect("valid JSON"),
+        )
     }
 
     fn wrapping_key(&self, passcode: Option<(&str, &[u8])>) -> Result<Secret, VaultError> {
@@ -134,19 +148,30 @@ impl Vault {
             input.extend_from_slice(&*stretched);
         }
         let mut output = Zeroizing::new([0u8; 32]);
-        Hkdf::<Sha256>::new(None, &input).expand(LABEL, &mut *output).expect("short output");
+        Hkdf::<Sha256>::new(None, &input)
+            .expand(LABEL, &mut *output)
+            .expect("short output");
         Ok(output)
     }
 
     /// Store something small, encrypted with the vault's key.
-    pub fn save<T: Serialize>(&self, key: &Secret, name: &str, value: &T) -> Result<(), VaultError> {
+    pub fn save<T: Serialize>(
+        &self,
+        key: &Secret,
+        name: &str,
+        value: &T,
+    ) -> Result<(), VaultError> {
         let plain = Zeroizing::new(serde_json::to_vec(value).expect("valid JSON"));
         let sealed = seal(key, name.as_bytes(), &plain);
         let bytes = serde_json::to_vec(&sealed).expect("valid JSON");
         write_atomically(&self.dir.join(format!("{name}.sealed")), &bytes)
     }
 
-    pub fn load<T: DeserializeOwned>(&self, key: &Secret, name: &str) -> Result<Option<T>, VaultError> {
+    pub fn load<T: DeserializeOwned>(
+        &self,
+        key: &Secret,
+        name: &str,
+    ) -> Result<Option<T>, VaultError> {
         let bytes = match fs::read(self.dir.join(format!("{name}.sealed"))) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -154,7 +179,9 @@ impl Vault {
         };
         let sealed: Sealed = serde_json::from_slice(&bytes).map_err(|_| VaultError::Damaged)?;
         let plain = open(key, name.as_bytes(), &sealed).ok_or(VaultError::Damaged)?;
-        serde_json::from_slice(&plain).map(Some).map_err(|_| VaultError::Damaged)
+        serde_json::from_slice(&plain)
+            .map(Some)
+            .map_err(|_| VaultError::Damaged)
     }
 
     pub fn remove(&self, name: &str) -> Result<(), VaultError> {
@@ -175,16 +202,31 @@ fn seal(key: &Secret, label: &[u8], plain: &[u8]) -> Sealed {
     let mut nonce = [0u8; 24];
     rand::rng().fill_bytes(&mut nonce);
     let data = XChaCha20Poly1305::new((&**key).into())
-        .encrypt((&nonce).into(), Payload { msg: plain, aad: label })
+        .encrypt(
+            (&nonce).into(),
+            Payload {
+                msg: plain,
+                aad: label,
+            },
+        )
         .expect("short enough to encrypt");
-    Sealed { nonce: B64.encode(nonce), data: B64.encode(data) }
+    Sealed {
+        nonce: B64.encode(nonce),
+        data: B64.encode(data),
+    }
 }
 
 fn open(key: &Secret, label: &[u8], sealed: &Sealed) -> Option<Zeroizing<Vec<u8>>> {
     let nonce: [u8; 24] = B64.decode(&sealed.nonce).ok()?.try_into().ok()?;
     let data = B64.decode(&sealed.data).ok()?;
     XChaCha20Poly1305::new((&**key).into())
-        .decrypt((&nonce).into(), Payload { msg: &data, aad: label })
+        .decrypt(
+            (&nonce).into(),
+            Payload {
+                msg: &data,
+                aad: label,
+            },
+        )
         .ok()
         .map(Zeroizing::new)
 }
@@ -214,11 +256,17 @@ mod tests {
         assert!(!vault.has_passcode().unwrap());
 
         vault.save(&key, "session", &"token").unwrap();
-        assert!(!String::from_utf8_lossy(&fs::read(dir.path().join("session.sealed")).unwrap()).contains("token"));
+        assert!(
+            !String::from_utf8_lossy(&fs::read(dir.path().join("session.sealed")).unwrap())
+                .contains("token")
+        );
 
         vault.set_passcode(&key, Some("4821")).unwrap();
         assert!(matches!(vault.open(None), Err(VaultError::WrongPasscode)));
-        assert!(matches!(vault.open(Some("4822")), Err(VaultError::WrongPasscode)));
+        assert!(matches!(
+            vault.open(Some("4822")),
+            Err(VaultError::WrongPasscode)
+        ));
         assert_eq!(*vault.open(Some("4821")).unwrap(), *key);
 
         // The folder on another device, with the right passcode.
@@ -227,6 +275,9 @@ mod tests {
 
         vault.set_passcode(&key, None).unwrap();
         assert_eq!(*vault.open(None).unwrap(), *key);
-        assert_eq!(vault.load::<String>(&key, "session").unwrap().as_deref(), Some("token"));
+        assert_eq!(
+            vault.load::<String>(&key, "session").unwrap().as_deref(),
+            Some("token")
+        );
     }
 }

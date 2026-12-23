@@ -4,6 +4,8 @@
 #![recursion_limit = "512"]
 
 mod account;
+mod calls;
+mod disappearing;
 mod error;
 mod rooms;
 mod timeline;
@@ -16,6 +18,7 @@ use std::{
     sync::Arc,
 };
 
+use futures_util::future::BoxFuture;
 use matrix_sdk::Client;
 use matrix_sdk_ui::sync_service::SyncService;
 use serde::{Serialize, de::DeserializeOwned};
@@ -54,8 +57,8 @@ pub(crate) struct Active {
     pub sync: SyncService,
     pub timelines: Mutex<HashMap<String, Arc<timeline::OpenTimeline>>>,
     pub verifications: Mutex<HashMap<String, trust::Flow>>,
-    /// Kept in memory only, for the few steps that ask for the password again
-    /// right after signing in.
+    pub call: Mutex<Option<Arc<calls::OpenCall>>>,
+    pub endings: Arc<disappearing::Endings>,
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
 }
 
@@ -111,12 +114,20 @@ impl Engine {
     }
 
     /// Run a command.
-    pub async fn dispatch(&self, command: &str, args: Value) -> Result<Value> {
+    ///
+    /// The future is boxed, so that whoever calls this doesn't have to compute
+    /// the layout of everything behind it.
+    pub fn dispatch<'a>(&'a self, command: &'a str, args: Value) -> BoxFuture<'a, Result<Value>> {
+        Box::pin(self.answer(command, args))
+    }
+
+    async fn answer(&self, command: &str, args: Value) -> Result<Value> {
         let answer = match command.split_once('.').map_or(command, |(area, _)| area) {
             // On the heap: these futures are too big for a phone thread's stack.
             "account" | "app" => Box::pin(self.account_command(command, args)).await?,
             "rooms" | "people" => Box::pin(self.rooms_command(command, args)).await?,
             "timeline" | "media" => Box::pin(self.timeline_command(command, args)).await?,
+            "calls" => Box::pin(self.calls_command(command, args)).await?,
             "trust" => Box::pin(self.trust_command(command, args)).await?,
             _ => None,
         };

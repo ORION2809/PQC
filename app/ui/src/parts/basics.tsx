@@ -1,0 +1,222 @@
+import { X, type LucideIcon } from 'lucide-react'
+import { type ButtonHTMLAttributes, type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { initials } from '../format'
+import { useMedia } from '../media'
+import { toasts, useStore } from '../store'
+
+export function Mark({ size = 40 }: { size?: number }) {
+  return <img src="./icon.svg" width={size} height={size} alt="" className="mark" />
+}
+
+/** The hue comes from the name, so that people keep their color everywhere. */
+const hue = (seed: string) => [...seed].reduce((sum, letter) => (sum * 31 + letter.codePointAt(0)!) % 360, 7)
+
+export function Avatar({ name, seed, url, size = 44 }: { name: string; seed: string; url?: string | null; size?: number }) {
+  const picture = useMedia(url ? { url } : null)
+  return (
+    <span className="avatar" style={{ width: size, height: size, fontSize: size * 0.38, ['--hue' as string]: hue(seed) }} aria-hidden>
+      {picture.url ? <img src={picture.url} alt="" draggable={false} /> : initials(name)}
+    </span>
+  )
+}
+
+type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
+  look?: 'main' | 'soft' | 'plain' | 'danger'
+  busy?: boolean
+  wide?: boolean
+}
+export function Button({ look = 'soft', busy, wide, className = '', children, disabled, ...rest }: ButtonProps) {
+  return (
+    <button type="button" className={`button ${look} ${wide ? 'wide' : ''} ${className}`} disabled={disabled || busy} aria-busy={busy} {...rest}>
+      {busy && <span className="spinner" aria-hidden />}
+      {children}
+    </button>
+  )
+}
+
+export function IconButton({ icon: Icon, label, look = '', size = 20, ...rest }: { icon: LucideIcon; label: string; look?: string; size?: number } & ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button type="button" className={`icon-button ${look}`} aria-label={label} title={label} {...rest}>
+      <Icon size={size} strokeWidth={1.9} aria-hidden />
+    </button>
+  )
+}
+
+export function Field({ label, hint, error, children }: { label: string; hint?: ReactNode; error?: string | null; children: (id: string) => ReactNode }) {
+  const id = useId()
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      {children(id)}
+      {error ? <p className="field-error" role="alert">{error}</p> : hint ? <p className="field-hint">{hint}</p> : null}
+    </div>
+  )
+}
+
+export function Switch({ on, onChange, label, hint, disabled }: { on: boolean; onChange: (on: boolean) => void; label: string; hint?: string; disabled?: boolean }) {
+  return (
+    <button type="button" role="switch" aria-checked={on} className="row switch-row" onClick={() => onChange(!on)} disabled={disabled}>
+      <span className="row-text">
+        <span>{label}</span>
+        {hint && <small>{hint}</small>}
+      </span>
+      <span className="switch" aria-hidden><i /></span>
+    </button>
+  )
+}
+
+export function Row({ icon: Icon, title, hint, end, onClick, danger, disabled }: { icon?: LucideIcon; title: ReactNode; hint?: ReactNode; end?: ReactNode; onClick?: () => void; danger?: boolean; disabled?: boolean }) {
+  const inside = (
+    <>
+      {Icon && <span className="row-icon"><Icon size={19} strokeWidth={1.9} aria-hidden /></span>}
+      <span className="row-text">
+        <span>{title}</span>
+        {hint && <small>{hint}</small>}
+      </span>
+      {end && <span className="row-end">{end}</span>}
+    </>
+  )
+  return onClick ? (
+    <button type="button" className={`row ${danger ? 'danger' : ''}`} onClick={onClick} disabled={disabled}>{inside}</button>
+  ) : (
+    <div className="row">{inside}</div>
+  )
+}
+
+/** A dialog that keeps the keyboard inside, closes with Escape and gives the focus back. */
+export function Dialog({ title, onClose, children, wide, footer }: { title: string; onClose?: () => void; children: ReactNode; wide?: boolean; footer?: ReactNode }) {
+  const box = useRef<HTMLDialogElement>(null)
+  const close = useRef(onClose)
+  close.current = onClose
+  useEffect(() => {
+    const dialog = box.current!
+    dialog.showModal()
+    return () => dialog.close()
+  }, [])
+  return (
+    <dialog
+      ref={box}
+      className={`dialog ${wide ? 'wide' : ''}`}
+      aria-label={title}
+      onCancel={(event) => {
+        event.preventDefault()
+        close.current?.()
+      }}
+      onMouseDown={(event) => event.target === box.current && close.current?.()}
+    >
+      <div className="dialog-body">
+        <header>
+          <h2>{title}</h2>
+          {onClose && <IconButton icon={X} label="Close" onClick={onClose} />}
+        </header>
+        <div className="dialog-content">{children}</div>
+        {footer && <footer>{footer}</footer>}
+      </div>
+    </dialog>
+  )
+}
+
+export function Confirm({ title, children, action, danger, onDone }: { title: string; children: ReactNode; action: string; danger?: boolean; onDone: (yes: boolean) => void | Promise<unknown> }) {
+  const [busy, setBusy] = useState(false)
+  return (
+    <Dialog
+      title={title}
+      onClose={() => onDone(false)}
+      footer={
+        <>
+          <Button look="plain" onClick={() => onDone(false)}>Cancel</Button>
+          <Button
+            look={danger ? 'danger' : 'main'}
+            busy={busy}
+            onClick={async () => {
+              setBusy(true)
+              await onDone(true)
+              setBusy(false)
+            }}
+          >
+            {action}
+          </Button>
+        </>
+      }
+    >
+      {children}
+    </Dialog>
+  )
+}
+
+export type MenuEntry = { icon: LucideIcon; label: string; run: () => void; danger?: boolean } | null
+
+/** A menu at a point on the screen, or a sheet from below on a phone. */
+export function Menu({ at, entries, onClose, head }: { at: { x: number; y: number }; entries: MenuEntry[]; onClose: () => void; head?: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null)
+  const [place, setPlace] = useState<{ left: number; top: number } | null>(null)
+  useEffect(() => {
+    const menu = box.current!
+    const { width, height } = menu.getBoundingClientRect()
+    setPlace({
+      left: Math.max(8, Math.min(at.x, innerWidth - width - 8)),
+      top: Math.max(8, Math.min(at.y, innerHeight - height - 8)),
+    })
+    const before = document.activeElement as HTMLElement | null
+    menu.querySelector<HTMLElement>('button')?.focus()
+    return () => before?.focus?.()
+  }, [at.x, at.y])
+  const move = (step: number) => {
+    const all = [...box.current!.querySelectorAll<HTMLElement>('.menu-entry')]
+    all[(all.indexOf(document.activeElement as HTMLElement) + step + all.length) % all.length]?.focus()
+  }
+  return (
+    <div className="menu-back" onMouseDown={(event) => event.target === event.currentTarget && onClose()} onContextMenu={(event) => event.preventDefault()}>
+      <div
+        ref={box}
+        className="menu"
+        role="menu"
+        style={place ?? { visibility: 'hidden' }}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') onClose()
+          if (event.key === 'ArrowDown') move(1)
+          if (event.key === 'ArrowUp') move(-1)
+        }}
+      >
+        {head}
+        {entries.filter((entry) => entry !== null).map(({ icon: Icon, label, run, danger }) => (
+          <button
+            key={label}
+            type="button"
+            role="menuitem"
+            className={`menu-entry ${danger ? 'danger' : ''}`}
+            onClick={() => {
+              onClose()
+              run()
+            }}
+          >
+            <Icon size={18} strokeWidth={1.9} aria-hidden />
+            {label}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+export function Toasts() {
+  const all = useStore(toasts)
+  return (
+    <div className="toasts" role="status" aria-live="polite">
+      {all.map((toast) => (
+        <div key={toast.id} className={`toast ${toast.tone}`}>{toast.text}</div>
+      ))}
+    </div>
+  )
+}
+
+export function Empty({ icon: Icon, title, children, action }: { icon?: LucideIcon; title: string; children?: ReactNode; action?: ReactNode }) {
+  return (
+    <div className="empty">
+      {Icon && <span className="empty-icon"><Icon size={26} strokeWidth={1.7} aria-hidden /></span>}
+      <h3>{title}</h3>
+      {children && <p>{children}</p>}
+      {action}
+    </div>
+  )
+}

@@ -1,6 +1,12 @@
 //! Messages: reading, sending, changing them, and the files that go with them.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use eyeball_im::VectorDiff;
@@ -20,7 +26,8 @@ use matrix_sdk::{
             room::{
                 MediaSource,
                 message::{
-                    AddMentions, MessageType, RoomMessageEventContentWithoutRelation, TextMessageEventContent,
+                    AddMentions, MessageType, RoomMessageEventContentWithoutRelation,
+                    TextMessageEventContent,
                 },
             },
         },
@@ -38,10 +45,13 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::task::AbortHandle;
 
-use crate::{Active, Engine, Error, Result, done, parse, rooms};
+use crate::{
+    Active, Engine, Error, Result,
+    disappearing::{self, EXPIRES_IN, delete_for_everyone},
+    done, parse, rooms,
+};
 
-/// Inside the encrypted message: seconds until it disappears.
-const EXPIRES_IN: &str = "io.github.orion2809.expires_in";
+static SESSION: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) struct OpenTimeline {
     pub timeline: Arc<Timeline>,
@@ -110,7 +120,11 @@ impl MessageArg {
 }
 
 impl Engine {
-    pub(crate) async fn timeline_command(&self, command: &str, args: Value) -> Result<Option<Value>> {
+    pub(crate) async fn timeline_command(
+        &self,
+        command: &str,
+        args: Value,
+    ) -> Result<Option<Value>> {
         let active = self.active().await?;
         Ok(match command {
             "timeline.open" => {
@@ -130,12 +144,17 @@ impl Engine {
                 Some(json!({ "at_start": at_start }))
             }
             "timeline.send" => {
-                let Send { room, text, reply_to, mentions } = parse(args)?;
+                let Send {
+                    room,
+                    text,
+                    reply_to,
+                    mentions,
+                } = parse(args)?;
                 let timeline = self.timeline(&active, &room).await?;
                 self.may_send(timeline.room()).await?;
                 let text = text.trim_end();
                 if text.trim().is_empty() {
-                    return Err(Error::bad_request("There's nothing to send."));
+                    return Err(Error::bad_request("There’s nothing to send."));
                 }
                 let content = RoomMessageEventContentWithoutRelation::text_plain(text)
                     .add_mentions(Mentions::with_user_ids(mentions));
@@ -168,7 +187,7 @@ impl Engine {
                 self.may_send(timeline.room()).await?;
                 let text = args.text.as_deref().unwrap_or_default().trim();
                 if text.is_empty() {
-                    return Err(Error::bad_request("An edited message can't be empty."));
+                    return Err(Error::bad_request("An edited message can’t be empty."));
                 }
                 let content = RoomMessageEventContentWithoutRelation::text_plain(text);
                 let content = matrix_sdk::room::edit::EditedContent::RoomMessage(content);
@@ -189,7 +208,12 @@ impl Engine {
             "timeline.delete" => {
                 let args: MessageArg = parse(args)?;
                 let timeline = self.timeline(&active, &args.room).await?;
-                timeline.redact(&args.id()?, None).await?;
+                match args.id()? {
+                    TimelineEventItemId::EventId(event) => {
+                        delete_for_everyone(timeline.room(), &event).await?;
+                    }
+                    id => timeline.redact(&id, None).await?,
+                }
                 done()
             }
             "timeline.retry" => {
@@ -197,9 +221,11 @@ impl Engine {
                 let timeline = self.timeline(&active, &args.room).await?;
                 self.may_send(timeline.room()).await?;
                 timeline.room().send_queue().set_enabled(true);
-                self.send_handle(&timeline, &args).await?.unwedge().await.map_err(|error| {
-                    Error::new("internal", error.to_string())
-                })?;
+                self.send_handle(&timeline, &args)
+                    .await?
+                    .unwedge()
+                    .await
+                    .map_err(|error| Error::new("internal", error.to_string()))?;
                 done()
             }
             "timeline.cancel" => {
@@ -265,8 +291,15 @@ impl Engine {
                     source: MediaSource,
                 }
                 let Get { source } = parse(args)?;
-                let request = MediaRequestParameters { source, format: MediaFormat::File };
-                let bytes = active.client.media().get_media_content(&request, true).await?;
+                let request = MediaRequestParameters {
+                    source,
+                    format: MediaFormat::File,
+                };
+                let bytes = active
+                    .client
+                    .media()
+                    .get_media_content(&request, true)
+                    .await?;
                 Some(json!({ "data": STANDARD.encode(bytes) }))
             }
             _ => None,
@@ -276,12 +309,17 @@ impl Engine {
     async fn timeline(&self, active: &Active, room: &OwnedRoomId) -> Result<Arc<Timeline>> {
         let timelines = active.timelines.lock().await;
         let open = timelines.get(room.as_str());
-        open.map(|open| open.timeline.clone()).ok_or_else(|| Error::not_found("chat"))
+        open.map(|open| open.timeline.clone())
+            .ok_or_else(|| Error::not_found("chat"))
     }
 
     async fn open_timeline(&self, active: &Arc<Active>, room_id: &OwnedRoomId) -> Result<Value> {
         let room = self.room(active, room_id)?;
-        active.sync.room_list_service().set_room_subscriptions(&[room_id]).await;
+        active
+            .sync
+            .room_list_service()
+            .set_room_subscriptions(&[room_id])
+            .await;
 
         let mut timelines = active.timelines.lock().await;
         let timeline = match timelines.get(room_id.as_str()) {
@@ -297,26 +335,43 @@ impl Engine {
         // Subscribing again replaces the old listener, so that opening a chat
         // twice (a reload of the interface) starts from a clean snapshot.
         let (items, stream) = timeline.subscribe().await;
+        // Tells the interface which snapshot a change belongs to.
+        let session = SESSION.fetch_add(1, Ordering::Relaxed);
         let engine = self.clone();
         let own = room.own_user_id().to_owned();
         let (watched, id, me) = (timeline.clone(), room_id.clone(), own.clone());
+        let endings = Arc::downgrade(active);
         let task = tokio::spawn(async move {
             let mut stream = std::pin::pin!(stream);
             while let Some(diffs) = stream.next().await {
                 fetch_replies(&watched, diffs.iter().flat_map(new_items));
+                if let Some(active) = endings.upgrade() {
+                    let new = diffs.iter().flat_map(new_items);
+                    remember_endings(&active, watched.room(), new).await;
+                }
                 let changes: Vec<_> = diffs.into_iter().map(|diff| change(diff, &me)).collect();
-                engine.emit("timeline.changes", json!({ "room": id, "changes": changes }));
+                engine.emit(
+                    "timeline.changes",
+                    json!({ "room": id, "session": session, "changes": changes }),
+                );
             }
         });
         fetch_replies(&timeline, items.iter());
+        remember_endings(active, &room, items.iter()).await;
         let items: Vec<_> = items.iter().map(|item| item_json(item, &own)).collect();
-        let open = OpenTimeline { timeline: timeline.clone(), task: task.abort_handle() };
+        let open = OpenTimeline {
+            timeline: timeline.clone(),
+            task: task.abort_handle(),
+        };
         timelines.insert(room_id.to_string(), Arc::new(open));
         drop(timelines);
 
         self.watch_typing(active, &room);
-        let draft = room.load_composer_draft(None).await?.map(|draft| draft.plain_text);
-        Ok(json!({ "items": items, "draft": draft }))
+        let draft = room
+            .load_composer_draft(None)
+            .await?
+            .map(|draft| draft.plain_text);
+        Ok(json!({ "items": items, "draft": draft, "session": session }))
     }
 
     fn watch_typing(&self, active: &Arc<Active>, room: &Room) {
@@ -327,28 +382,39 @@ impl Engine {
             let (_guard, mut typing) = room.subscribe_to_typing_notifications();
             while let Ok(people) = typing.recv().await {
                 let Some(active) = weak.upgrade() else { return };
-                if !active.timelines.lock().await.contains_key(room.room_id().as_str()) {
+                if !active
+                    .timelines
+                    .lock()
+                    .await
+                    .contains_key(room.room_id().as_str())
+                {
                     return;
                 }
-                engine.emit("timeline.typing", json!({ "room": room.room_id(), "people": people }));
+                engine.emit(
+                    "timeline.typing",
+                    json!({ "room": room.room_id(), "people": people }),
+                );
             }
         });
     }
 
     /// Nothing is ever queued for a chat without encryption, or for people
     /// whose identity changed and wasn't looked at.
-    async fn may_send(&self, room: &Room) -> Result<()> {
+    pub(crate) async fn may_send(&self, room: &Room) -> Result<()> {
         if !room.latest_encryption_state().await?.is_encrypted() {
             return Err(Error::new(
                 "not_protected",
-                "This chat isn't encrypted, so nothing is sent to it.",
+                "This chat isn’t encrypted, so nothing is sent to it.",
             ));
         }
         let changed = self.changed_identities(room).await?;
         if !changed.is_empty() {
             return Err(Error::new(
                 "identity_changed",
-                format!("Check {} first: their security identity changed.", changed.join(", ")),
+                format!(
+                    "Check {} first: their security identity changed.",
+                    changed.join(", ")
+                ),
             ));
         }
         Ok(())
@@ -369,14 +435,24 @@ impl Engine {
     async fn send_file(&self, timeline: &Timeline, args: SendFile) -> Result<()> {
         let mime: mime::Mime = args.mime.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM);
         let decode = |data: &str| {
-            STANDARD.decode(data).map_err(|_| Error::bad_request("The file is damaged"))
+            STANDARD
+                .decode(data)
+                .map_err(|_| Error::bad_request("The file is damaged"))
         };
         let bytes = decode(&args.data)?;
         let size = u32::try_from(bytes.len()).ok().map(UInt::from);
-        let limit: u64 = timeline.room().client().load_or_fetch_max_upload_size().await?.into();
+        let limit: u64 = timeline
+            .room()
+            .client()
+            .load_or_fetch_max_upload_size()
+            .await?
+            .into();
         if bytes.len() as u64 > limit {
             let megabytes = limit / 1024 / 1024;
-            return Err(Error::new("too_big", format!("Files can be up to {megabytes} MB.")));
+            return Err(Error::new(
+                "too_big",
+                format!("Files can be up to {megabytes} MB."),
+            ));
         }
 
         let (width, height) = (args.width.map(UInt::from), args.height.map(UInt::from));
@@ -396,7 +472,11 @@ impl Engine {
                 ..Default::default()
             }),
             mime::AUDIO => {
-                let info = BaseAudioInfo { duration, size, waveform: args.waveform.clone() };
+                let info = BaseAudioInfo {
+                    duration,
+                    size,
+                    waveform: args.waveform.clone(),
+                };
                 if args.waveform.is_some() {
                     AttachmentInfo::Voice(info)
                 } else {
@@ -427,12 +507,23 @@ impl Engine {
             extra_content: extra_content(timeline.room()).await,
             ..Default::default()
         };
-        let source = AttachmentSource::Data { bytes, filename: args.name };
-        timeline.send_attachment(source, mime, config).use_send_queue().await?;
+        let source = AttachmentSource::Data {
+            bytes,
+            filename: args.name,
+        };
+        timeline
+            .send_attachment(source, mime, config)
+            .use_send_queue()
+            .await?;
         Ok(())
     }
 
-    async fn search(&self, active: &Active, query: &str, only: Option<OwnedRoomId>) -> Result<Value> {
+    async fn search(
+        &self,
+        active: &Active,
+        query: &str,
+        only: Option<OwnedRoomId>,
+    ) -> Result<Value> {
         let query = query.trim();
         if query.is_empty() {
             return Ok(json!({ "results": [] }));
@@ -444,10 +535,14 @@ impl Engine {
         let mut results = Vec::new();
         for room in rooms {
             let mut pages = std::pin::pin!(room.search_messages(query.to_owned()));
-            let Some(Ok(page)) = pages.next().await else { continue };
+            let Some(Ok(page)) = pages.next().await else {
+                continue;
+            };
             for (at, event) in page.events.into_iter().take(20) {
-                let Ok(event) = room.load_or_fetch_event(&event, None).await else { continue };
-                if event.encryption_info().is_none() {
+                let Ok(event) = room.load_or_fetch_event(&event, None).await else {
+                    continue;
+                };
+                if event.encryption_info().is_none() || disappearing::is_over(event.raw()) {
                     continue;
                 }
                 let sender = event.sender();
@@ -473,6 +568,18 @@ impl Engine {
 async fn extra_content(room: &Room) -> Option<Map<String, Value>> {
     let seconds = rooms::disappearing(room).await?;
     Some(Map::from_iter([(EXPIRES_IN.to_owned(), seconds.into())]))
+}
+
+async fn remember_endings(
+    active: &Active,
+    room: &Room,
+    items: impl Iterator<Item = &Arc<TimelineItem>>,
+) {
+    for event in items.filter_map(|item| item.as_event()) {
+        if let (Some(id), Some(raw)) = (event.event_id(), event.original_json()) {
+            active.remember_ending(room, id, raw).await;
+        }
+    }
 }
 
 /// Load the messages that new messages reply to.
@@ -525,7 +632,9 @@ fn change(diff: VectorDiff<Arc<TimelineItem>>, own: &UserId) -> Value {
         VectorDiff::Insert { index, value } => {
             json!({ "op": "insert", "at": index, "item": one(&value) })
         }
-        VectorDiff::Set { index, value } => json!({ "op": "set", "at": index, "item": one(&value) }),
+        VectorDiff::Set { index, value } => {
+            json!({ "op": "set", "at": index, "item": one(&value) })
+        }
         VectorDiff::Remove { index } => json!({ "op": "remove", "at": index }),
         VectorDiff::Truncate { length } => json!({ "op": "truncate", "length": length }),
     }
@@ -561,13 +670,22 @@ fn event_json(event: &EventTimelineItem, own: &UserId) -> Value {
     }
 
     let (name, avatar) = match event.sender_profile() {
-        TimelineDetails::Ready(profile) => (profile.display_name.clone(), profile.avatar_url.clone()),
+        TimelineDetails::Ready(profile) => {
+            (profile.display_name.clone(), profile.avatar_url.clone())
+        }
         _ => (None, None),
     };
     let (state, problem) = match event.send_state() {
         Some(EventSendState::NotSentYet { .. }) => ("sending", None),
-        Some(EventSendState::SendingFailed { error, is_recoverable }) => {
-            if *is_recoverable { ("waiting", None) } else { ("failed", Some(problem(error))) }
+        Some(EventSendState::SendingFailed {
+            error,
+            is_recoverable,
+        }) => {
+            if *is_recoverable {
+                ("waiting", None)
+            } else {
+                ("failed", Some(problem(error)))
+            }
         }
         Some(EventSendState::Sent { .. }) | None => ("sent", None),
     };
@@ -577,7 +695,11 @@ fn event_json(event: &EventTimelineItem, own: &UserId) -> Value {
         .into_iter()
         .map(|(key, people)| json!({ "key": key, "mine": people.iter().any(|p| p == own), "people": people }))
         .collect();
-    let read_by: Vec<_> = event.read_receipts().keys().filter(|user| *user != own).collect();
+    let read_by: Vec<_> = event
+        .read_receipts()
+        .keys()
+        .filter(|user| *user != own && *user != event.sender())
+        .collect();
 
     let extra = [
         ("event", json!(event.event_id())),
@@ -637,9 +759,7 @@ fn warning(shield: TimelineEventShieldState) -> Option<&'static str> {
 }
 
 fn expires_at(event: &EventTimelineItem) -> Option<u64> {
-    let json: Value = event.original_json()?.deserialize_as_unchecked().ok()?;
-    let seconds = json["content"][EXPIRES_IN].as_u64()?;
-    Some(u64::from(event.timestamp().get()) + seconds.saturating_mul(1000))
+    disappearing::expires_at(event.original_json()?)
 }
 
 fn problem(error: &matrix_sdk::Error) -> &'static str {
@@ -697,7 +817,11 @@ pub(crate) fn content(content: &TimelineItemContent, own: &UserId) -> Value {
         TimelineItemContent::OtherState(state) => {
             json!({ "kind": "state", "type": state.content().event_type().to_string() })
         }
-        TimelineItemContent::RtcNotification { call_intent, declined_by, .. } => json!({
+        TimelineItemContent::RtcNotification {
+            call_intent,
+            declined_by,
+            ..
+        } => json!({
             "kind": "call",
             "video": call_intent.as_ref().is_some_and(|intent| intent.as_str() == "video"),
             "declined_by": declined_by,
@@ -717,20 +841,29 @@ fn quoted(content: &TimelineItemContent, own: &UserId) -> Value {
 }
 
 fn message_json(message: &MessageType) -> Value {
-    let file = |kind: &str, source: &MediaSource, name: &str, caption: Option<&str>, info: Value| {
-        json!({
-            "type": kind,
-            "text": caption.unwrap_or_default(),
-            "file": { "source": source, "name": name, "info": info },
-        })
-    };
+    let file =
+        |kind: &str, source: &MediaSource, name: &str, caption: Option<&str>, info: Value| {
+            json!({
+                "type": kind,
+                "text": caption.unwrap_or_default(),
+                "file": { "source": source, "name": name, "info": info },
+            })
+        };
     match message {
-        MessageType::Image(image) => {
-            file("image", &image.source, image.filename(), image.caption(), json!(image.info))
-        }
-        MessageType::Video(video) => {
-            file("video", &video.source, video.filename(), video.caption(), json!(video.info))
-        }
+        MessageType::Image(image) => file(
+            "image",
+            &image.source,
+            image.filename(),
+            image.caption(),
+            json!(image.info),
+        ),
+        MessageType::Video(video) => file(
+            "video",
+            &video.source,
+            video.filename(),
+            video.caption(),
+            json!(video.info),
+        ),
         MessageType::Audio(audio) => {
             let voice = audio.voice.is_some();
             let mut value = file(

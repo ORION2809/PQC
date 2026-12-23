@@ -15,7 +15,9 @@ use matrix_sdk::{
     ruma::{
         OwnedDeviceId, OwnedUserId,
         api::client::uiaa::AuthData,
-        events::key::verification::{VerificationMethod, request::ToDeviceKeyVerificationRequestEvent},
+        events::key::verification::{
+            VerificationMethod, request::ToDeviceKeyVerificationRequestEvent,
+        },
         events::room::message::{MessageType, OriginalSyncRoomMessageEvent},
     },
 };
@@ -115,7 +117,10 @@ impl Engine {
                     .open_secret_store(recovery_key.trim())
                     .await
                     .map_err(|_| {
-                        Error::new("wrong_recovery_key", "That recovery key doesn't fit this account.")
+                        Error::new(
+                            "wrong_recovery_key",
+                            "That recovery key doesn’t fit this account.",
+                        )
                     })?;
                 store.import_secrets().await.map_err(secret_storage)?;
                 self.see_own_approval(client).await?;
@@ -155,11 +160,15 @@ impl Engine {
             }
             "trust.rename_device" => {
                 let DeviceArg { device, name, .. } = parse(args)?;
-                client.rename_device(&device, name.as_deref().unwrap_or_default().trim()).await?;
+                client
+                    .rename_device(&device, name.as_deref().unwrap_or_default().trim())
+                    .await?;
                 done()
             }
             "trust.remove_device" => {
-                let DeviceArg { device, password, .. } = parse(args)?;
+                let DeviceArg {
+                    device, password, ..
+                } = parse(args)?;
                 self.remove_device(client, device, password).await?;
                 done()
             }
@@ -215,7 +224,9 @@ impl Engine {
             "trust.verify_accept" => {
                 let FlowArg { flow } = parse(args)?;
                 if let Flow::Request(request) = self.flow(&active, &flow).await? {
-                    request.accept_with_methods(vec![VerificationMethod::SasV1]).await?;
+                    request
+                        .accept_with_methods(vec![VerificationMethod::SasV1])
+                        .await?;
                 }
                 done()
             }
@@ -250,8 +261,15 @@ impl Engine {
         let device = encryption.get_own_device().await?;
         Ok(Protection {
             device_approved: device.is_some_and(|device| device.is_cross_signed_by_owner())
-                && encryption.cross_signing_status().await.is_some_and(|keys| keys.has_self_signing),
-            recovery: encryption.secret_storage().is_enabled().await.unwrap_or(false),
+                && encryption
+                    .cross_signing_status()
+                    .await
+                    .is_some_and(|keys| keys.has_self_signing),
+            recovery: encryption
+                .secret_storage()
+                .is_enabled()
+                .await
+                .unwrap_or(false),
             backup: encryption.symmetric_backup().is_enabled().await?,
             key_exchange: "X25519 with ML-KEM-1024, then ML-KEM-768 at every turn",
         })
@@ -268,17 +286,27 @@ impl Engine {
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
-        Err(Error::new("device_not_approved", "The server didn't confirm this device yet. Try again."))
+        Err(Error::new(
+            "device_not_approved",
+            "The server didn’t confirm this device yet. Try again.",
+        ))
     }
 
     async fn must_be_approved(&self, client: &Client) -> Result<()> {
         if self.protection(client).await?.device_approved {
             return Ok(());
         }
-        Err(Error::new("device_not_approved", "Approve this device first."))
+        Err(Error::new(
+            "device_not_approved",
+            "Approve this device first.",
+        ))
     }
 
-    async fn identity_changed(&self, client: &Client, user: &matrix_sdk::ruma::UserId) -> Result<bool> {
+    async fn identity_changed(
+        &self,
+        client: &Client,
+        user: &matrix_sdk::ruma::UserId,
+    ) -> Result<bool> {
         let identity = client.encryption().get_user_identity(user).await?;
         Ok(identity.is_some_and(|identity| identity.needs_approval()))
     }
@@ -288,7 +316,9 @@ impl Engine {
         let mut changed = Vec::new();
         for member in room.members(RoomMemberships::ACTIVE).await? {
             if member.user_id() != room.own_user_id()
-                && self.identity_changed(&room.client(), member.user_id()).await?
+                && self
+                    .identity_changed(&room.client(), member.user_id())
+                    .await?
             {
                 changed.push(member.user_id().to_string());
             }
@@ -303,25 +333,41 @@ impl Engine {
         password: Option<String>,
     ) -> Result<()> {
         let devices = [device];
-        let Err(error) = client.delete_devices(&devices, None).await else { return Ok(()) };
-        let Some(info) = error.as_uiaa_response() else { return Err(error.into()) };
+        let Err(error) = client.delete_devices(&devices, None).await else {
+            return Ok(());
+        };
+        let Some(info) = error.as_uiaa_response() else {
+            return Err(error.into());
+        };
         let Some(password) = password else {
-            return Err(Error::new("needs_password", "Enter your password to remove a device."));
+            return Err(Error::new(
+                "needs_password",
+                "Enter your password to remove a device.",
+            ));
         };
         let auth: AuthData = account::password_auth(client, &password, info.session.clone());
-        client.delete_devices(&devices, Some(auth)).await.map_err(account::wrong_password)?;
+        client
+            .delete_devices(&devices, Some(auth))
+            .await
+            .map_err(account::wrong_password)?;
         Ok(())
     }
 
     async fn flow(&self, active: &Active, id: &str) -> Result<Flow> {
         let flows = active.verifications.lock().await;
-        flows.get(id).cloned().ok_or_else(|| Error::not_found("check"))
+        flows
+            .get(id)
+            .cloned()
+            .ok_or_else(|| Error::not_found("check"))
     }
 
     async fn follow_request(&self, active: &Arc<Active>, request: VerificationRequest) -> String {
         let id = request.flow_id().to_owned();
         let mut flows = active.verifications.lock().await;
-        if flows.insert(id.clone(), Flow::Request(request.clone())).is_some() {
+        if flows
+            .insert(id.clone(), Flow::Request(request.clone()))
+            .is_some()
+        {
             return id;
         }
         drop(flows);
@@ -384,7 +430,11 @@ impl Engine {
         tell: impl Fn(&str, Value),
     ) {
         if let Some(active) = active.upgrade() {
-            active.verifications.lock().await.insert(flow, Flow::Sas(sas.clone()));
+            active
+                .verifications
+                .lock()
+                .await
+                .insert(flow, Flow::Sas(sas.clone()));
         }
         let mut states = std::pin::pin!(sas.changes());
         let mut state = Some(sas.state());
@@ -398,7 +448,8 @@ impl Engine {
                 SasState::KeysExchanged { emojis, decimals } => {
                     let emoji: Option<Vec<_>> = emojis.map(|emojis| {
                         let all = emojis.emojis.iter();
-                        all.map(|one| json!([one.symbol, one.description])).collect()
+                        all.map(|one| json!([one.symbol, one.description]))
+                            .collect()
                     });
                     tell("compare", json!({ "emoji": emoji, "numbers": decimals }));
                 }
@@ -408,7 +459,10 @@ impl Engine {
                     if let Ok(state) = self.state().await {
                         self.emit("app.state", state);
                     }
-                    self.emit("trust.identities", json!({ "people": [sas.other_user_id()] }));
+                    self.emit(
+                        "trust.identities",
+                        json!({ "people": [sas.other_user_id()] }),
+                    );
                     return;
                 }
                 SasState::Cancelled(info) => {
@@ -426,12 +480,21 @@ impl Engine {
 
         // Someone asks to compare emoji: another device of ours, or a contact.
         let (engine, account) = (self.clone(), weak.clone());
-        client.add_event_handler(move |event: ToDeviceKeyVerificationRequestEvent, client: Client| {
-            let (engine, account) = (engine.clone(), account.clone());
-            async move {
-                engine.incoming(&client, account, &event.sender, event.content.transaction_id.as_str()).await;
-            }
-        });
+        client.add_event_handler(
+            move |event: ToDeviceKeyVerificationRequestEvent, client: Client| {
+                let (engine, account) = (engine.clone(), account.clone());
+                async move {
+                    engine
+                        .incoming(
+                            &client,
+                            account,
+                            &event.sender,
+                            event.content.transaction_id.as_str(),
+                        )
+                        .await;
+                }
+            },
+        );
         let (engine, account) = (self.clone(), weak.clone());
         client.add_event_handler(move |event: OriginalSyncRoomMessageEvent, client: Client| {
             let (engine, account) = (engine.clone(), account.clone());
@@ -439,7 +502,9 @@ impl Engine {
                 if matches!(event.content.msgtype, MessageType::VerificationRequest(_))
                     && Some(&*event.sender) != client.user_id()
                 {
-                    engine.incoming(&client, account, &event.sender, event.event_id.as_str()).await;
+                    engine
+                        .incoming(&client, account, &event.sender, event.event_id.as_str())
+                        .await;
                 }
             }
         });
@@ -449,7 +514,9 @@ impl Engine {
         active.spawn(async move {
             encryption.wait_for_e2ee_initialization_tasks().await;
             let backup = encryption.symmetric_backup();
-            let Some(keys) = encryption.room_keys_received_stream().await else { return };
+            let Some(keys) = encryption.room_keys_received_stream().await else {
+                return;
+            };
             let mut keys = std::pin::pin!(keys);
             loop {
                 if backup.is_enabled().await.unwrap_or(false) {
@@ -469,7 +536,9 @@ impl Engine {
         // Tell the interface when someone's identity or our own approval changes.
         let (engine, encryption) = (self.clone(), client.encryption());
         active.spawn(async move {
-            let Ok(changes) = encryption.user_identities_stream().await else { return };
+            let Ok(changes) = encryption.user_identities_stream().await else {
+                return;
+            };
             let mut changes = std::pin::pin!(changes);
             while let Some(change) = changes.next().await {
                 let people: Vec<_> = change.new.keys().chain(change.changed.keys()).collect();
@@ -496,7 +565,10 @@ impl Engine {
         sender: &matrix_sdk::ruma::UserId,
         flow: &str,
     ) {
-        let request = client.encryption().get_verification_request(sender, flow).await;
+        let request = client
+            .encryption()
+            .get_verification_request(sender, flow)
+            .await;
         if let (Some(request), Some(active)) = (request, active.upgrade()) {
             self.follow_request(&active, request).await;
         }
@@ -505,5 +577,8 @@ impl Engine {
 
 fn secret_storage(error: impl std::fmt::Display) -> Error {
     tracing::warn!("Secret storage: {error}");
-    Error::new("recovery", "The recovery key couldn't be set up. Try again.")
+    Error::new(
+        "recovery",
+        "The recovery key couldn’t be set up. Try again.",
+    )
 }

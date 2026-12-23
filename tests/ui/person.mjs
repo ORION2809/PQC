@@ -1,0 +1,66 @@
+// Starts the real interface for one person and gives short words for what they do.
+import { createRequire } from 'node:module'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const need = createRequire(join(here, '../../app/ui/package.json'))
+const { _electron } = need('playwright-core')
+
+export const BRIDGE = process.env.NACRE_BRIDGE ?? 'http://127.0.0.1:4173'
+export const SERVER = process.env.NACRE_TEST_SERVER ?? 'http://127.0.0.1:8008'
+export const PHONE = '390x844'
+export const DESKTOP = '1280x820'
+
+export async function person(profile, size = DESKTOP, server = SERVER) {
+  const app = await _electron.launch({
+    executablePath: need('electron'),
+    args: ['--no-sandbox', join(here, 'window.cjs')],
+    env: { ...process.env, NACRE_WINDOW_DATA: mkdtempSync(join(tmpdir(), 'nacre-window-')), NACRE_WINDOW_SIZE: size, NACRE_WINDOW_URL: `${BRIDGE}/?profile=${profile}` },
+  })
+  const page = await app.firstWindow()
+  page.setDefaultTimeout(30_000)
+  const problems = []
+  page.on('pageerror', (error) => problems.push(`error: ${error.message}`))
+  page.on('console', (line) => line.type() === 'error' && problems.push(`console: ${line.text()}`))
+
+  const button = (name, within = page) => within.getByRole('button', { name, exact: true })
+  const me = {
+    app, page, problems, button,
+    async register(username, name, password) {
+      await page.getByLabel('Server').fill(server)
+      await page.getByLabel('Your name').fill(name)
+      await page.getByLabel('Username').fill(username)
+      await page.getByLabel('Password').fill(password)
+      await button('Create account').click()
+      await button('Create recovery key').click()
+      await page.getByTestId('recovery-key').waitFor()
+      const parts = await page.getByTestId('recovery-key').locator('span').allTextContents()
+      return parts.join(' ')
+    },
+    async keepRecovery(key) {
+      await page.getByRole('button', { name: 'I kept it' }).click()
+      await page.getByLabel('Last group').fill(key.split(' ').at(-1))
+      await button('Done').click()
+      await page.getByRole('heading', { name: 'Chats' }).waitFor()
+    },
+    async signIn(username, password) {
+      await button('I already have an account').click()
+      await page.getByLabel('Server').fill(server)
+      await page.getByLabel('Username').fill(username)
+      await page.getByLabel('Password').fill(password)
+      await button('Sign in').click()
+      await page.getByRole('heading', { name: 'Approve this device.' }).waitFor()
+    },
+    async say(text) {
+      await page.getByRole('textbox', { name: 'Message', exact: true }).fill(text)
+      await button('Send').click()
+    },
+    sees: (text) => page.locator('.bubble', { hasText: text }).last().waitFor(),
+    chat: (name) => page.locator('.chat-list .chat-row', { hasText: name }).first(),
+    shot: (path) => page.screenshot({ path }),
+  }
+  return me
+}

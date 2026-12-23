@@ -1,0 +1,138 @@
+import type { Content, FileInfo } from './types'
+
+const time = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
+const weekday = new Intl.DateTimeFormat(undefined, { weekday: 'long' })
+const shortDay = new Intl.DateTimeFormat(undefined, { weekday: 'short' })
+const date = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'long', year: 'numeric' })
+const shortDate = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' })
+const full = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short' })
+
+const daysAgo = (at: number) => {
+  const start = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime()
+  return Math.round((start(new Date()) - start(new Date(at))) / 86_400_000)
+}
+
+export const clock = (at: number) => time.format(at)
+export const exactly = (at: number) => full.format(at)
+
+export function day(at: number): string {
+  const ago = daysAgo(at)
+  if (ago === 0) return 'Today'
+  if (ago === 1) return 'Yesterday'
+  return ago > 1 && ago < 7 ? weekday.format(at) : date.format(at)
+}
+
+/** For the chat list: as short as it can be. */
+export function when(at: number): string {
+  const ago = daysAgo(at)
+  if (ago <= 0) return clock(at)
+  if (ago === 1) return 'Yesterday'
+  return ago < 7 ? shortDay.format(at) : shortDate.format(at)
+}
+
+export function length(ms: number): string {
+  const seconds = Math.round(ms / 1000)
+  const rest = String(seconds % 60).padStart(2, '0')
+  const minutes = Math.floor(seconds / 60)
+  return minutes < 60 ? `${minutes}:${rest}` : `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}:${rest}`
+}
+
+export function size(bytes: number): string {
+  if (bytes < 1000) return `${bytes} B`
+  if (bytes < 1_000_000) return `${Math.round(bytes / 1000)} KB`
+  return `${(bytes / 1_000_000).toFixed(bytes < 10_000_000 ? 1 : 0)} MB`
+}
+
+export const shortName = (user: string) => user.replace(/^@/, '').split(':')[0]
+export const initials = (name: string) =>
+  name
+    .replace(/^[@#!]/, '')
+    .split(/[\s._-]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => [...part][0]?.toUpperCase())
+    .join('') || '?'
+
+export const FILE_WORDS: Record<string, string> = {
+  image: 'Photo',
+  video: 'Video',
+  voice: 'Voice message',
+  audio: 'Audio',
+  file: 'File',
+}
+
+export const disappearChoices: [number, string][] = [
+  [0, 'Off'],
+  [30, '30 seconds'],
+  [300, '5 minutes'],
+  [3600, '1 hour'],
+  [86_400, '1 day'],
+  [604_800, '1 week'],
+  [2_419_200, '4 weeks'],
+]
+export const disappearWords = (seconds: number | null) =>
+  disappearChoices.find(([value]) => value === (seconds ?? 0))?.[1] ?? `${seconds} seconds`
+
+/** One line that says what a message holds. */
+export function gist(content: Content | undefined, me: string | undefined, sender?: string, name?: string | null): string {
+  if (!content) return 'Message'
+  const who = content.person === me ? 'You' : (content.person_name ?? shortName(content.person ?? sender ?? ''))
+  switch (content.kind) {
+    case 'message':
+      if (content.type !== 'text') {
+        const kind = FILE_WORDS[content.type ?? 'file'] ?? 'File'
+        return content.text ? `${kind}: ${content.text}` : content.type === 'file' ? (content.file?.name ?? kind) : kind
+      }
+      return content.text ?? ''
+    case 'deleted':
+      return 'Message deleted'
+    case 'disappeared':
+      return 'Message disappeared'
+    case 'undecryptable':
+      return 'Message that this device can’t read'
+    case 'unprotected':
+      return 'Something unencrypted was held back'
+    case 'call':
+      return content.video ? 'Video call' : 'Voice call'
+    case 'membership':
+      return membership(content.change, who, sender === me ? 'You' : (name ?? shortName(sender ?? '')))
+    case 'state':
+      return state(content.type, sender === me ? 'You' : (name ?? shortName(sender ?? '')))
+    default:
+      return 'Something this version can’t show'
+  }
+}
+
+export function membership(change: string | undefined, who: string, by: string): string {
+  const words: Record<string, string> = {
+    Joined: `${who} joined`,
+    InvitationAccepted: `${who} joined`,
+    Left: `${who} left`,
+    Kicked: `${by} removed ${who === 'You' ? 'you' : who}`,
+    Banned: `${by} removed ${who === 'You' ? 'you' : who} for good`,
+    KickedAndBanned: `${by} removed ${who === 'You' ? 'you' : who} for good`,
+    Invited: `${by} invited ${who === 'You' ? 'you' : who}`,
+    InvitationRejected: `${who} declined the invitation`,
+    InvitationRevoked: `${by} took back the invitation to ${who === 'You' ? 'you' : who}`,
+  }
+  return words[change ?? ''] ?? `${who} was updated`
+}
+
+const STATE_WORDS: Record<string, string> = {
+  'm.room.name': 'changed the name of the chat',
+  'm.room.avatar': 'changed the picture of the chat',
+  'm.room.topic': 'changed the description',
+  'm.room.create': 'started the chat',
+  'm.room.power_levels': 'changed who is an admin',
+  'io.github.orion2809.disappearing': 'changed how long messages are kept',
+}
+/** Events that only say how the chat was set up aren't shown. */
+export const shownState = (type: string | undefined) => Boolean(type && STATE_WORDS[type])
+export const state = (type: string | undefined, by: string) => `${by} ${STATE_WORDS[type ?? ''] ?? 'changed a setting'}`
+
+export const thumbnail = (file: FileInfo) =>
+  file.info?.thumbnail_file
+    ? { file: file.info.thumbnail_file as { url: string } }
+    : file.info?.thumbnail_url
+      ? { url: file.info.thumbnail_url }
+      : null

@@ -1,0 +1,307 @@
+import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, FileText, Forward, Hourglass, LockKeyholeOpen, Pause, Pencil, Phone, Play, RotateCcw, ShieldAlert, SmilePlus, Trash2, TriangleAlert, Video } from 'lucide-react'
+import { type ReactNode, memo, useEffect, useRef, useState } from 'react'
+import { run } from '../engine'
+import { clock, exactly, FILE_WORDS, gist, length, membership, size, state, thumbnail } from '../format'
+import { mediaUrl, useMedia } from '../media'
+import { attempt, say } from '../store'
+import type { FileInfo, Item, Quote, RoomSummary } from '../types'
+import { Avatar, Confirm, IconButton, Menu } from './basics'
+import { ForwardDialog } from './Forward'
+
+export const QUICK = ['👍', '❤️', '😂', '😮', '😢', '🙏']
+
+const WARNINGS: Record<string, string> = {
+  identity_changed: 'The sender’s security identity changed after you verified them.',
+  unapproved_device: 'Sent from a device that its owner hasn’t approved.',
+  unknown_device: 'Sent from a device that isn’t known any more.',
+  wrong_sender: 'The name on this message doesn’t match the device that sent it.',
+  not_protected: 'This wasn’t encrypted.',
+  unknown_source: 'The key for this message came from elsewhere, so its sender can’t be checked.',
+}
+const PROBLEMS: Record<string, string> = {
+  identity_changed: 'Not sent: someone’s security identity changed.',
+  device_not_approved: 'Not sent: approve this device first.',
+  file_missing: 'Not sent: the file isn’t there any more.',
+  other: 'Not sent.',
+}
+
+export function Note({ item, me, nameOf }: { item: Item; me: string; nameOf: (user: string) => string }) {
+  const by = item.sender === me ? 'You' : (item.name ?? nameOf(item.sender))
+  const who = item.person === me ? 'You' : (item.person_name ?? nameOf(item.person ?? ''))
+  return <div className="note">{item.kind === 'state' ? state(item.type, by) : membership(item.change, who, by)}</div>
+}
+
+type Props = {
+  item: Item
+  room: RoomSummary
+  me: string
+  nameOf: (user: string) => string
+  firstOfGroup: boolean
+  lastOfGroup: boolean
+  readBy: string[]
+  read: boolean
+  onReply: () => void
+  onEdit: () => void
+  onJump: (event: string) => void
+}
+
+export const MessageRow = memo(function MessageRow({ item, room, me, nameOf, firstOfGroup, lastOfGroup, readBy, read, onReply, onEdit, onJump }: Props) {
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [forwarding, setForwarding] = useState(false)
+  const hold = useRef(0)
+  const which = { room: room.id, event: item.event ?? undefined, transaction: item.transaction ?? undefined }
+  const react = (key: string) => void attempt(run('timeline.react', { ...which, key }))
+  const name = item.name ?? nameOf(item.sender)
+
+  if (item.kind === 'call') return <CallNote item={item} name={name} />
+
+  const isMessage = item.kind === 'message'
+  const bare = isMessage && item.type === 'text' && /^(\p{Extended_Pictographic}(\p{Emoji_Modifier}|\uFE0F|\u200D\p{Extended_Pictographic})*\s*){1,3}$/u.test(item.text ?? '') && !item.reply
+  const picture = isMessage && (item.type === 'image' || item.type === 'video')
+  const canAct = isMessage && Boolean(item.event)
+
+  return (
+    <div className="message" data-own={item.own} data-first={firstOfGroup} data-last={lastOfGroup} data-event={item.event ?? undefined} data-state={item.state}>
+      {!item.own && !room.direct && <span className="message-avatar">{lastOfGroup && <Avatar name={name} seed={item.sender} url={item.avatar} size={30} />}</span>}
+      <div className="message-column">
+        {firstOfGroup && !item.own && !room.direct && <span className="message-name">{name}</span>}
+        <div className="bubble-line">
+          <div
+            className={`bubble ${bare ? 'bare' : ''} ${picture ? 'picture' : ''} ${isMessage ? '' : 'quiet'}`}
+            onContextMenu={(event) => {
+              if (!isMessage) return
+              event.preventDefault()
+              setMenu({ x: event.clientX, y: event.clientY })
+            }}
+            onTouchStart={(event) => {
+              const { clientX: x, clientY: y } = event.touches[0]
+              hold.current = window.setTimeout(() => isMessage && setMenu({ x, y }), 420)
+            }}
+            onTouchMove={() => clearTimeout(hold.current)}
+            onTouchEnd={() => clearTimeout(hold.current)}
+            onDoubleClick={() => canAct && onReply()}
+          >
+            {item.reply && <Quoted quote={item.reply} me={me} nameOf={nameOf} onJump={onJump} />}
+            <Body item={item} nameOf={nameOf} />
+            <span className="meta" title={exactly(item.at)}>
+              {item.expires_at && <Hourglass size={11} aria-label="Disappears" />}
+              {item.edited && isMessage && <span>edited</span>}
+              <time dateTime={new Date(item.at).toISOString()}>{clock(item.at)}</time>
+              {item.own && isMessage && <Delivery item={item} read={read} />}
+            </span>
+          </div>
+          {canAct && (
+            <span className="message-tools">
+              <IconButton icon={SmilePlus} label="React" size={17} onClick={(event) => setMenu({ x: event.clientX, y: event.clientY })} />
+              <IconButton icon={CornerUpLeft} label="Reply" size={17} onClick={onReply} />
+            </span>
+          )}
+        </div>
+        {item.reactions?.length > 0 && (
+          <div className="reactions">
+            {item.reactions.map(({ key, mine, people }) => (
+              <button key={key} type="button" aria-pressed={mine} onClick={() => react(key)} title={people.map((one) => (one === me ? 'You' : nameOf(one))).join(', ')}>
+                {key}{people.length > 1 && <small>{people.length}</small>}
+              </button>
+            ))}
+          </div>
+        )}
+        {item.warning && isMessage && <p className="warning"><ShieldAlert size={13} aria-hidden /> {WARNINGS[item.warning] ?? 'Something about this message couldn’t be checked.'}</p>}
+        {item.state === 'failed' && (
+          <p className="warning failed" role="alert">
+            <TriangleAlert size={13} aria-hidden /> {PROBLEMS[item.problem ?? 'other']}
+            <button type="button" onClick={() => attempt(run('timeline.retry', which))}><RotateCcw size={12} aria-hidden /> Try again</button>
+            <button type="button" onClick={() => attempt(run('timeline.cancel', which))}>Remove</button>
+          </p>
+        )}
+        {readBy.length > 0 && !room.direct && (
+          <span className="readers" title={`Read by ${readBy.map(nameOf).join(', ')}`}>
+            {readBy.slice(0, 5).map((user) => <Avatar key={user} name={nameOf(user)} seed={user} size={16} />)}
+          </span>
+        )}
+      </div>
+      {menu && (
+        <Menu
+          at={menu}
+          onClose={() => setMenu(null)}
+          head={canAct && (
+            <div className="quick" role="group" aria-label="React">
+              {QUICK.map((key) => <button key={key} type="button" onClick={() => { setMenu(null); react(key) }} aria-label={`React with ${key}`}>{key}</button>)}
+            </div>
+          )}
+          entries={[
+            canAct ? { icon: CornerUpLeft, label: 'Reply', run: onReply } : null,
+            item.text ? { icon: Copy, label: 'Copy text', run: () => navigator.clipboard.writeText(item.text!).then(() => say('Copied')) } : null,
+            canAct ? { icon: Forward, label: 'Forward', run: () => setForwarding(true) } : null,
+            item.editable && item.type === 'text' && canAct ? { icon: Pencil, label: 'Edit', run: onEdit } : null,
+            item.own && item.event ? { icon: Trash2, label: 'Delete for everyone', danger: true, run: () => setDeleting(true) } : null,
+            !item.event ? { icon: Trash2, label: 'Don’t send', danger: true, run: () => void attempt(run('timeline.cancel', which)) } : null,
+          ]}
+        />
+      )}
+      {deleting && (
+        <Confirm title="Delete for everyone?" action="Delete" danger onDone={async (yes) => {
+          if (yes) await attempt(run('timeline.delete', which))
+          setDeleting(false)
+        }}>
+          <p>The message goes from the server and from the devices in this chat. Someone may have read or copied it already.</p>
+        </Confirm>
+      )}
+      {forwarding && <ForwardDialog item={item} onClose={() => setForwarding(false)} />}
+    </div>
+  )
+})
+
+function Delivery({ item, read }: { item: Item; read: boolean }) {
+  if (item.state === 'failed') return <TriangleAlert size={13} aria-label="Not sent" />
+  if (item.state !== 'sent') return <Clock3 size={12} aria-label={item.state === 'waiting' ? 'Waiting for a connection' : 'Sending'} />
+  return read ? <CheckCheck size={14} className="read" aria-label="Read" /> : <Check size={14} aria-label="Sent" />
+}
+
+function Quoted({ quote, me, nameOf, onJump }: { quote: Quote; me: string; nameOf: (user: string) => string; onJump: (event: string) => void }) {
+  return (
+    <button type="button" className="quoted" onClick={() => onJump(quote.event)}>
+      <b>{quote.own ? 'You' : (quote.name ?? (quote.sender ? nameOf(quote.sender) : 'Earlier message'))}</b>
+      <span>{quote.content ? gist(quote.content, me) : 'Not loaded'}</span>
+    </button>
+  )
+}
+
+function Body({ item, nameOf }: { item: Item; nameOf: (user: string) => string }) {
+  switch (item.kind) {
+    case 'deleted':
+      return <span className="body"><Ban size={14} aria-hidden /> Message deleted</span>
+    case 'undecryptable':
+      return <span className="body"><Clock3 size={14} aria-hidden /> This device doesn’t have the key for this message.</span>
+    case 'unprotected':
+      return <span className="body"><LockKeyholeOpen size={14} aria-hidden /> Something arrived here without encryption. Nacre doesn’t show it, because anyone on the way could have written it.</span>
+    case 'message':
+      break
+    default:
+      return <span className="body">This version of Nacre can’t show this.</span>
+  }
+  const text = item.text ? <span className="body">{linked(item.text, item.mentions, nameOf)}</span> : null
+  if (item.type === 'text' || !item.file) return text
+  return (
+    <>
+      <FileView kind={item.type!} file={item.file} sent={Boolean(item.event)} />
+      {text}
+    </>
+  )
+}
+
+/** Links are made here from plain text. Messages never carry markup. */
+function linked(text: string, mentions: string[] | undefined, nameOf: (user: string) => string): ReactNode[] {
+  const names = (mentions ?? []).map((user) => `@${nameOf(user)}`).filter((name) => name.length > 1)
+  const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const pattern = new RegExp(`(https?://[^\\s<>"]+[^\\s<>".,;:!?)\\]}'’]${names.length ? `|${names.map(escape).join('|')}` : ''})`, 'g')
+  return text.split(pattern).map((part, index) => {
+    if (index % 2 === 0) return part
+    if (!part.startsWith('http')) return <span key={index} className="mention">{part}</span>
+    return <a key={index} href={part} target="_blank" rel="noopener noreferrer nofollow">{part}</a>
+  })
+}
+
+function FileView({ kind, file, sent }: { kind: string; file: FileInfo; sent: boolean }) {
+  if (kind === 'image' || kind === 'video') return <Picture kind={kind} file={file} />
+  if (kind === 'voice' || kind === 'audio') return <Sound file={file} voice={kind === 'voice'} />
+  return (
+    <button type="button" className="file" disabled={!sent} onClick={() => save(file)}>
+      <span className="file-icon"><FileText size={20} aria-hidden /></span>
+      <span><b>{file.name}</b><small>{file.info?.size ? size(file.info.size) : 'File'}</small></span>
+    </button>
+  )
+}
+
+export async function save(file: FileInfo) {
+  const url = await attempt(mediaUrl(file.source, 'application/octet-stream'))
+  if (!url) return
+  const link = document.createElement('a')
+  link.href = url
+  link.download = file.name
+  link.click()
+}
+
+function Picture({ kind, file }: { kind: string; file: FileInfo }) {
+  const [open, setOpen] = useState(false)
+  const small = thumbnail(file)
+  const { url, failed } = useMedia(small ?? (kind === 'image' ? file.source : null), small ? 'image/jpeg' : file.info?.mimetype)
+  const { w = 4, h = 3 } = file.info ?? {}
+  const width = Math.min(320, Math.max(150, (w / h) * 340))
+  return (
+    <>
+      <button type="button" className="picture-button" style={{ width, aspectRatio: `${w} / ${h}` }} onClick={() => setOpen(true)} aria-label={`Open ${FILE_WORDS[kind].toLowerCase()} ${file.name}`}>
+        {url ? <img src={url} alt="" /> : failed ? <span className="picture-gone">Not loaded</span> : <span className="picture-wait" />}
+        {kind === 'video' && <span className="play"><Play size={24} fill="currentColor" aria-hidden /></span>}
+        {kind === 'video' && file.info?.duration && <span className="duration">{length(file.info.duration)}</span>}
+      </button>
+      {open && <Viewer kind={kind} file={file} onClose={() => setOpen(false)} />}
+    </>
+  )
+}
+
+function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose: () => void }) {
+  const { url, failed } = useMedia(file.source, file.info?.mimetype)
+  const box = useRef<HTMLDialogElement>(null)
+  useEffect(() => box.current!.showModal(), [])
+  return (
+    <dialog ref={box} className="viewer" onCancel={onClose} onClick={(event) => (event.target as HTMLElement).tagName !== 'VIDEO' && onClose()} aria-label={file.name}>
+      <header onClick={(event) => event.stopPropagation()}>
+        <span>{file.name}</span>
+        <button type="button" onClick={() => save(file)}>Save</button>
+        <button type="button" onClick={onClose}>Close</button>
+      </header>
+      {url ? kind === 'image' ? <img src={url} alt={file.name} /> : <video src={url} controls autoPlay playsInline /> : failed ? <p>This file couldn’t be opened.</p> : <span className="spinner" />}
+    </dialog>
+  )
+}
+
+function Sound({ file, voice }: { file: FileInfo; voice: boolean }) {
+  const audio = useRef<HTMLAudioElement | null>(null)
+  const [playing, setPlaying] = useState(false)
+  const [at, setAt] = useState(0)
+  const total = file.info?.duration ?? 0
+  const bars = file.waveform?.length ? file.waveform.map((level) => (level > 1 ? level / 1024 : level)) : Array.from({ length: 40 }, (_, index) => 0.25 + 0.2 * Math.sin(index))
+  const loudest = Math.max(0.15, ...bars)
+  useEffect(() => () => audio.current?.pause(), [])
+  async function toggle() {
+    if (!audio.current) {
+      const url = await attempt(mediaUrl(file.source, file.info?.mimetype ?? 'audio/webm'))
+      if (!url) return
+      const player = (audio.current = new Audio(url))
+      player.ontimeupdate = () => setAt(player.currentTime * 1000)
+      player.onplay = () => setPlaying(true)
+      player.onpause = () => setPlaying(false)
+      player.onended = () => setAt(0)
+    }
+    if (playing) audio.current.pause()
+    else await audio.current.play()
+  }
+  return (
+    <span className="sound">
+      <button type="button" className="sound-play" onClick={toggle} aria-label={playing ? 'Pause' : `Play ${voice ? 'voice message' : file.name}`}>
+        {playing ? <Pause size={18} fill="currentColor" aria-hidden /> : <Play size={18} fill="currentColor" aria-hidden />}
+      </button>
+      <span className="wave" aria-hidden onClick={(event) => {
+        const player = audio.current
+        const { left, width } = event.currentTarget.getBoundingClientRect()
+        if (player && total) player.currentTime = ((event.clientX - left) / width) * (total / 1000)
+      }}>
+        {bars.map((level, index) => <i key={index} data-past={total > 0 && index / bars.length < at / total} style={{ height: `${Math.max(12, (level / loudest) * 100)}%` }} />)}
+      </span>
+      <small>{length(playing || at ? at : total)}</small>
+    </span>
+  )
+}
+
+function CallNote({ item, name }: { item: Item; name: string }) {
+  const Icon = item.video ? Video : Phone
+  const kind = item.video ? 'video call' : 'voice call'
+  const declined = item.declined_by?.length
+  return (
+    <div className="note call-note">
+      <Icon size={14} aria-hidden /> {item.own ? `You started a ${kind}` : `${name} started a ${kind}`}{declined ? ', declined' : ''} <time>{clock(item.at)}</time>
+    </div>
+  )
+}

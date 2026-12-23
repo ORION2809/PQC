@@ -1,0 +1,130 @@
+export type Protection = {
+  device_approved: boolean
+  recovery: boolean
+  backup: boolean
+  key_exchange: string
+}
+
+export type AppState = {
+  phase: 'starting' | 'locked' | 'signed_out' | 'needs_approval' | 'needs_recovery' | 'ready'
+  has_passcode: boolean
+  user_id?: string
+  device_id?: string
+  server?: string
+  protection?: Protection
+}
+
+export type Content = {
+  kind: string
+  type?: string
+  text?: string
+  edited?: boolean
+  mentions?: string[]
+  file?: FileInfo
+  reply?: Quote
+  change?: string
+  person?: string
+  person_name?: string
+  video?: boolean
+  declined_by?: string[]
+}
+
+export type FileInfo = {
+  source: MediaSource
+  name: string
+  waveform?: number[]
+  info?: {
+    mimetype?: string
+    size?: number
+    w?: number
+    h?: number
+    duration?: number
+    thumbnail_file?: object
+    thumbnail_url?: string
+  }
+}
+
+export type MediaSource = { url: string } | { file: { url: string } & Record<string, unknown> }
+
+export type Quote = { event: string; sender?: string; name?: string; own?: boolean; content?: Content }
+
+export type Item = Content & {
+  id: string
+  event: string | null
+  transaction: string | null
+  sender: string
+  name: string | null
+  avatar: string | null
+  own: boolean
+  at: number
+  state: 'sending' | 'waiting' | 'failed' | 'sent'
+  problem: string | null
+  reactions: { key: string; mine: boolean; people: string[] }[]
+  read_by: string[]
+  mentions_me: boolean
+  editable: boolean
+  warning: string | null
+  expires_at: number | null
+}
+
+export type RoomSummary = {
+  id: string
+  name: string
+  avatar: string | null
+  direct: boolean
+  contact: string | null
+  invited: boolean
+  inviter: { user_id?: string; name?: string } | null
+  encrypted: boolean
+  unread: number
+  mentions: number
+  marked_unread: boolean
+  pinned: boolean
+  archived: boolean
+  muted: boolean
+  in_call: boolean
+  people: number
+  preview: { own: boolean; state?: string; sender?: string; name?: string; content: Content } | null
+  at: number | null
+}
+
+export type Person = {
+  user_id: string
+  name: string | null
+  avatar: string | null
+  admin?: boolean
+  invited?: boolean
+  me?: boolean
+  verified?: boolean
+}
+
+export type RoomInfo = {
+  id: string
+  name: string
+  topic: string | null
+  direct: boolean
+  encrypted: boolean
+  disappearing: number | null
+  people: Person[]
+  can: Record<'rename' | 'invite' | 'remove' | 'set_roles' | 'set_disappearing', boolean>
+}
+
+export type Verification = {
+  flow: string
+  user: string
+  own_device: boolean
+  incoming: boolean
+  step: 'waiting' | 'asked' | 'starting' | 'compare' | 'confirmed' | 'done' | 'cancelled'
+  emoji?: [string, string][]
+  numbers?: [number, number, number]
+  reason?: string
+}
+
+export type Ringing = {
+  room: string
+  room_name: string
+  event: string
+  from: string
+  video: boolean
+  until: number
+}

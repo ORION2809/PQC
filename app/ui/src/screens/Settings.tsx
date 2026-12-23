@@ -1,0 +1,367 @@
+import { ArrowLeft, Bell, Camera, ChevronRight, FileText, KeyRound, Laptop, LockKeyhole, LogOut, Palette, Shield, ShieldAlert, ShieldCheck, ShieldX, Trash2, UserRound, UserX } from 'lucide-react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { Avatar, Button, Confirm, Dialog, Field, IconButton, Row, Switch } from '../parts/basics'
+import { code, run, words } from '../engine'
+import { exactly, shortName } from '../format'
+import { lockNow } from '../lock'
+import { prepare } from '../media'
+import { allowNotifications } from '../notifications'
+import { app, attempt, lockAfter, notify, readReceipts, say, textSize, theme, type Theme, useStore } from '../store'
+import type { Person } from '../types'
+import { PersonRow } from './NewChat'
+import { Recovery } from './Start'
+
+type Page = 'main' | 'profile' | 'protection' | 'devices' | 'lock' | 'notifications' | 'look' | 'blocked' | 'licences' | 'account'
+const TITLES: Record<Page, string> = {
+  main: 'Settings', profile: 'Your profile', protection: 'Protection', devices: 'Devices', lock: 'App lock', notifications: 'Notifications',
+  look: 'Appearance', blocked: 'Blocked people', licences: 'Licences', account: 'Account',
+}
+
+export function Settings({ onClose }: { onClose: () => void }) {
+  const [page, setPage] = useState<Page>('main')
+  const state = useStore(app)
+  const profile = useProfile()
+  const [leaving, setLeaving] = useState(false)
+  const pages: Record<Page, () => ReactNode> = {
+    main: () => (
+      <>
+        <button type="button" className="profile-row" onClick={() => setPage('profile')}>
+          <Avatar name={profile?.name ?? shortName(state.user_id!)} seed={state.user_id!} url={profile?.avatar} size={58} />
+          <span><b>{profile?.name ?? shortName(state.user_id!)}</b><small>{state.user_id}</small></span>
+          <ChevronRight size={18} aria-hidden />
+        </button>
+        {([
+          ['protection', ShieldCheck, 'Protection', 'What is encrypted, and what isn’t'],
+          ['devices', Laptop, 'Devices', 'Where you’re signed in'],
+          ['lock', LockKeyhole, 'App lock', state.has_passcode ? 'On' : 'Off'],
+          ['notifications', Bell, 'Notifications', null],
+          ['look', Palette, 'Appearance', null],
+          ['blocked', UserX, 'Blocked people', null],
+          ['account', UserRound, 'Account', 'Password, recovery key, delete account'],
+          ['licences', FileText, 'Licences', null],
+        ] as const).map(([target, icon, title, hint]) => (
+          <Row key={target} icon={icon} title={title} hint={hint ?? undefined} onClick={() => setPage(target)} end={<ChevronRight size={16} aria-hidden />} />
+        ))}
+        <Row icon={LogOut} title="Sign out" danger onClick={() => setLeaving(true)} />
+      </>
+    ),
+    profile: () => <ProfilePage />,
+    protection: () => <ProtectionPage />,
+    devices: () => <DevicesPage />,
+    lock: () => <LockPage />,
+    notifications: () => <NotificationsPage />,
+    look: () => <LookPage />,
+    blocked: () => <BlockedPage />,
+    licences: () => <LicencesPage />,
+    account: () => <AccountPage />,
+  }
+  return (
+    <Dialog title={TITLES[page]} onClose={onClose} wide>
+      {page !== 'main' && <IconButton icon={ArrowLeft} label="Back to settings" look="dialog-back" onClick={() => setPage('main')} />}
+      <div className="settings" key={page}>{pages[page]()}</div>
+      {leaving && (
+        <Confirm title="Sign out?" action="Sign out" danger onDone={async (yes) => {
+          if (yes) await attempt(run('account.logout'))
+          setLeaving(false)
+        }}>
+          <p>Your chats go from this device. You need your recovery key or another device to read them again.</p>
+        </Confirm>
+      )}
+    </Dialog>
+  )
+}
+
+function useProfile() {
+  const [profile, setProfile] = useState<Person | null>(null)
+  useEffect(() => void run('account.profile').then(setProfile, () => {}), [])
+  return profile
+}
+
+function ProfilePage() {
+  const user = useStore(app).user_id!
+  const [profile, setProfile] = useState<Person | null>(null)
+  const [name, setName] = useState('')
+  const [busy, setBusy] = useState(false)
+  const picker = useRef<HTMLInputElement>(null)
+  const load = useCallback(() => run<Person>('account.profile').then((now) => { setProfile(now); setName(now.name ?? '') }, () => {}), [])
+  useEffect(() => void load(), [load])
+  const save = async (args: object) => {
+    setBusy(true)
+    if (await attempt(run('account.set_profile', args).then(() => true))) say('Saved')
+    await load()
+    setBusy(false)
+  }
+  return (
+    <div className="stack">
+      <div className="details-head">
+        <span className="with-camera">
+          <Avatar name={name || user} seed={user} url={profile?.avatar} size={96} />
+          <IconButton icon={Camera} label="Change your picture" look="camera" size={16} onClick={() => picker.current?.click()} />
+          <input ref={picker} type="file" accept="image/*" hidden onChange={async (event) => {
+            const file = event.target.files?.[0]
+            const ready = file && (await attempt(prepare(file)))
+            if (ready) await save({ picture: ready.thumbnail ?? ready.data, mime: ready.mime })
+          }} />
+        </span>
+        <p className="mono selectable">{user}</p>
+        {profile?.avatar && <button type="button" className="link" onClick={() => save({ picture: '' })}>Remove the picture</button>}
+      </div>
+      <Field label="Name" hint="Your name and picture aren’t encrypted. The server and the people you write to can see them.">
+        {(id) => <input id={id} value={name} onChange={(event) => setName(event.target.value)} maxLength={60} />}
+      </Field>
+      <Button look="main" busy={busy} disabled={!name.trim() || name === profile?.name} onClick={() => save({ name })}>Save</Button>
+    </div>
+  )
+}
+
+function ProtectionPage() {
+  const state = useStore(app)
+  const protection = state.protection!
+  const https = !/^http:/.test(state.server ?? '')
+  const checks: [boolean, string, string][] = [
+    [protection.device_approved, 'This device is approved', 'Only approved devices get keys.'],
+    [protection.recovery, 'You have a recovery key', 'It brings your messages to a new device.'],
+    [protection.backup, 'Your message keys are backed up', 'The backup is locked with a key that only your devices and your recovery key hold.'],
+    [state.has_passcode, 'App lock is on', 'Without the passcode, nobody can open Nacre on this device.'],
+    [https, 'The way to the server is encrypted', 'This hides from the network who you talk to. Messages are encrypted on top of it.'],
+  ]
+  return (
+    <div className="stack">
+      <section className="card">
+        {checks.map(([on, title, hint]) => <Row key={title} icon={on ? ShieldCheck : ShieldAlert} title={title} hint={hint} end={<small className={on ? 'good' : 'bad'}>{on ? 'Yes' : 'No'}</small>} />)}
+      </section>
+      <section>
+        <h4>Safe against a future quantum computer</h4>
+        <ul className="bullets">
+          <li>Messages, replies, reactions, edits, photos, files and voice messages.</li>
+          <li>Voice, video and screen sharing in calls, with 256-bit keys that change when someone joins or leaves.</li>
+          <li>The backup of your message keys.</li>
+        </ul>
+        <p className="fine">Keys start from {protection.key_exchange}. Both kinds would have to be broken together.</p>
+      </section>
+      <section>
+        <h4>What the server can still see</h4>
+        <ul className="bullets">
+          <li>Your address, name and picture, and when you’re online.</li>
+          <li>Who is in which chat, the names of groups, and when messages are sent and how big they are.</li>
+          <li>When there’s a call and who is in it.</li>
+        </ul>
+      </section>
+      <section>
+        <h4>Not safe against a quantum computer yet</h4>
+        <ul className="bullets">
+          <li>The signatures that say who someone is. Forging one would need such a computer during the chat itself. Recording today doesn’t help with that.</li>
+        </ul>
+      </section>
+      <p className="notice"><ShieldX size={18} aria-hidden /> This encryption is new, and no outside expert has reviewed it yet. Don’t rely on it if someone’s safety depends on it.</p>
+    </div>
+  )
+}
+
+type Device = { id: string; name: string | null; last_seen: number | null; this: boolean; approved: boolean }
+
+function DevicesPage() {
+  const [list, setList] = useState<Device[] | null>(null)
+  const [removing, setRemoving] = useState<Device | null>(null)
+  const [renaming, setRenaming] = useState<Device | null>(null)
+  const load = useCallback(() => attempt(run<{ devices: Device[] }>('trust.devices')).then((answer) => answer && setList(answer.devices)), [])
+  useEffect(() => void load(), [load])
+  if (!list) return <span className="spinner" />
+  return (
+    <div className="stack">
+      <p>Remove any device you don’t know. If one isn’t approved, it can’t read your messages, but someone has your password.</p>
+      {list.toSorted((a, b) => Number(b.this) - Number(a.this)).map((device) => (
+        <section className="card" key={device.id}>
+          <Row
+            icon={device.approved ? Laptop : ShieldAlert}
+            title={device.name || 'Unnamed device'}
+            hint={`${device.this ? 'This device' : device.last_seen ? `Last seen ${exactly(device.last_seen)}` : 'Not seen yet'}${device.approved ? '' : ' · Not approved'}`}
+          />
+          <div className="card-actions">
+            <Button look="plain" onClick={() => setRenaming(device)}>Rename</Button>
+            {!device.this && !device.approved && <Button look="plain" onClick={() => attempt(run('trust.verify', {}))}>Approve</Button>}
+            {!device.this && <Button look="plain" className="danger-text" onClick={() => setRemoving(device)}>Remove</Button>}
+          </div>
+        </section>
+      ))}
+      {renaming && <OneField title="Rename device" label="Name" now={renaming.name ?? ''} action="Save" onDone={async (name) => {
+        if (name !== null) await attempt(run('trust.rename_device', { device: renaming.id, name }))
+        setRenaming(null)
+        await load()
+      }} />}
+      {removing && <OneField title={`Remove ${removing.name || 'this device'}?`} label="Your password" action="Remove" secret danger onDone={async (password) => {
+        if (password !== null) {
+          if (!(await attempt(run('trust.remove_device', { device: removing.id, password }).then(() => true)))) return
+          say('Removed')
+        }
+        setRemoving(null)
+        await load()
+      }} />}
+    </div>
+  )
+}
+
+function OneField({ title, label, now = '', action, secret, danger, onDone, children }: { title: string; label: string; now?: string; action: string; secret?: boolean; danger?: boolean; onDone: (value: string | null) => Promise<void>; children?: ReactNode }) {
+  const [value, setValue] = useState(now)
+  const [busy, setBusy] = useState(false)
+  return (
+    <Dialog title={title} onClose={() => onDone(null)} footer={
+      <>
+        <Button look="plain" onClick={() => onDone(null)}>Cancel</Button>
+        <Button look={danger ? 'danger' : 'main'} busy={busy} disabled={!value} onClick={async () => { setBusy(true); await onDone(value); setBusy(false) }}>{action}</Button>
+      </>
+    }>
+      {children}
+      <Field label={label}>{(id) => <input id={id} type={secret ? 'password' : 'text'} value={value} onChange={(event) => setValue(event.target.value)} autoComplete="off" autoFocus />}</Field>
+    </Dialog>
+  )
+}
+
+function LockPage() {
+  const on = useStore(app).has_passcode
+  const after = useStore(lockAfter)
+  const [first, setFirst] = useState('')
+  const [second, setSecond] = useState('')
+  const [problem, setProblem] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  if (on) {
+    return (
+      <div className="stack">
+        <p>Everything on this device is encrypted with your passcode. If you forget it, sign in again with your recovery key.</p>
+        <Field label="Lock after">{(id) => (
+          <select id={id} value={after} onChange={(event) => lockAfter.set(Number(event.target.value))}>
+            {[[1, '1 minute'], [5, '5 minutes'], [15, '15 minutes'], [60, '1 hour']].map(([minutes, label]) => <option key={minutes} value={minutes}>{label}</option>)}
+          </select>
+        )}</Field>
+        <Button onClick={() => attempt(lockNow())}><LockKeyhole size={17} aria-hidden /> Lock now</Button>
+        <Button look="plain" className="danger-text" onClick={() => attempt(run('app.set_passcode', { passcode: null }).then(() => say('App lock is off')))}>Turn app lock off</Button>
+      </div>
+    )
+  }
+  return (
+    <form className="stack" onSubmit={async (event) => {
+      event.preventDefault()
+      if (first !== second) return setProblem('The two passcodes aren’t the same.')
+      setBusy(true)
+      try {
+        await run('app.set_passcode', { passcode: first })
+        say('App lock is on')
+        setFirst('')
+        setSecond('')
+      } catch (error) {
+        setProblem(words(error))
+      }
+      setBusy(false)
+    }}>
+      <p>Nacre then asks for a passcode after a while without use, and encrypts what’s on this device with it.</p>
+      <Field label="Passcode" hint="Digits or words. Longer is safer.">{(id) => <input id={id} type="password" value={first} onChange={(event) => { setFirst(event.target.value); setProblem(null) }} autoComplete="new-password" minLength={4} required />}</Field>
+      <Field label="Again" error={problem}>{(id) => <input id={id} type="password" value={second} onChange={(event) => { setSecond(event.target.value); setProblem(null) }} autoComplete="new-password" required />}</Field>
+      <Button type="submit" look="main" busy={busy}>Turn on</Button>
+    </form>
+  )
+}
+
+function NotificationsPage() {
+  const now = useStore(notify)
+  const receipts = useStore(readReceipts)
+  return (
+    <div className="stack">
+      <section className="card">
+        <Switch label="Show notifications" on={now.on} onChange={async (on) => {
+          if (on && !(await allowNotifications())) return say('Allow notifications for Nacre in your system’s settings.', 'error')
+          notify.set({ ...now, on })
+        }} />
+        <Switch label="Show names and messages in them" hint="Otherwise they only say that there’s something new." on={now.show_content} disabled={!now.on} onChange={(show_content) => notify.set({ ...now, show_content })} />
+      </section>
+      <section className="card">
+        <Switch label="Read receipts" hint="Others see when you’ve read their messages." on={receipts} onChange={readReceipts.set} />
+      </section>
+    </div>
+  )
+}
+
+function LookPage() {
+  const now = useStore(theme)
+  const scale = useStore(textSize)
+  return (
+    <div className="stack">
+      <div className="choices three" role="radiogroup" aria-label="Theme">
+        {([['system', 'Like the system'], ['light', 'Light'], ['dark', 'Dark']] as [Theme, string][]).map(([value, label]) => (
+          <button key={value} type="button" role="radio" aria-checked={now === value} onClick={() => theme.set(value)}>{label}</button>
+        ))}
+      </div>
+      <Field label="Text size">{(id) => <input id={id} type="range" min={0.85} max={1.4} step={0.05} value={scale} onChange={(event) => textSize.set(Number(event.target.value))} />}</Field>
+      <div className="sample"><span className="bubble">See you at the harbour?</span><span className="bubble own">On my way.</span></div>
+    </div>
+  )
+}
+
+function BlockedPage() {
+  const [people, setPeople] = useState<string[] | null>(null)
+  useEffect(() => void attempt(run<{ people: string[] }>('people.blocked')).then((answer) => answer && setPeople(answer.people)), [])
+  if (people?.length === 0) return <p>You haven’t blocked anyone.</p>
+  return (
+    <div className="people">
+      {people?.map((user) => (
+        <PersonRow key={user} person={{ user_id: user, name: null, avatar: null }} end={<span className="link">Unblock</span>} onClick={async () => {
+          if (await attempt(run('people.block', { user, on: false }).then(() => true))) setPeople((all) => all!.filter((one) => one !== user))
+        }} />
+      ))}
+    </div>
+  )
+}
+
+function AccountPage() {
+  const [asking, setAsking] = useState<null | 'password' | 'recovery' | 'delete'>(null)
+  const [old, setOld] = useState('')
+  const [next, setNext] = useState('')
+  const [problem, setProblem] = useState<{ code: string; text: string } | null>(null)
+  const [busy, setBusy] = useState(false)
+  if (asking === 'recovery') return <div className="embedded"><Recovery onDone={() => { say('Your new recovery key is ready'); setAsking(null) }} /></div>
+  return (
+    <div className="stack">
+      <form className="stack" onSubmit={async (event) => {
+        event.preventDefault()
+        setBusy(true)
+        try {
+          await run('account.change_password', { old, new: next })
+          say('Your password is changed')
+          setOld('')
+          setNext('')
+          setProblem(null)
+        } catch (error) {
+          setProblem({ code: code(error), text: words(error) })
+        }
+        setBusy(false)
+      }}>
+        <Field label="Password now" error={problem?.code === 'wrong_password' ? 'That isn’t your password.' : null}>{(id) => <input id={id} type="password" value={old} onChange={(event) => setOld(event.target.value)} autoComplete="current-password" required />}</Field>
+        <Field label="New password" hint="At least 10 characters." error={problem && problem.code !== 'wrong_password' ? problem.text : null}>{(id) => <input id={id} type="password" value={next} onChange={(event) => setNext(event.target.value)} autoComplete="new-password" minLength={10} required />}</Field>
+        <Button type="submit" busy={busy}>Change password</Button>
+      </form>
+      <section className="card">
+        <Row icon={KeyRound} title="Make a new recovery key" hint="The old one stops working." onClick={() => setAsking('recovery')} />
+        <Row icon={Trash2} title="Delete account" danger onClick={() => setAsking('delete')} />
+      </section>
+      {asking === 'delete' && (
+        <OneField title="Delete your account?" label="Your password" action="Delete for good" secret danger onDone={async (password) => {
+          if (password === null || (await attempt(run('account.delete', { password }).then(() => true)))) setAsking(null)
+        }}>
+          <p>Your account, your backup and your chats on this device go. Others keep what you sent them. This can’t be undone, and nobody can use the address again.</p>
+        </OneField>
+      )}
+    </div>
+  )
+}
+
+function LicencesPage() {
+  const [text, setText] = useState('')
+  useEffect(() => {
+    fetch('./licences.txt').then((answer) => (answer.ok ? answer.text() : 'The list is missing from this build.')).then(setText, () => {})
+  }, [])
+  return (
+    <>
+      <p><Shield size={15} aria-hidden /> Nacre is built on open source software, among it Matrix, vodozemac, libcrux and LiveKit.</p>
+      <pre className="licences">{text}</pre>
+    </>
+  )
+}

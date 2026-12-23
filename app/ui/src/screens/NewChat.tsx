@@ -1,0 +1,114 @@
+import { ArrowRight, Check, Search, Users, X } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Avatar, Button, Dialog, Empty, Field, Row } from '../parts/basics'
+import { code, run, words } from '../engine'
+import { shortName } from '../format'
+import { app, attempt, openChat, rooms, useStore } from '../store'
+import type { Person } from '../types'
+
+export function usePeople(query: string) {
+  const [people, setPeople] = useState<Person[] | null>(null)
+  const known = useStore(rooms)
+  const wanted = query.trim()
+  useEffect(() => {
+    if (!wanted) {
+      // Without a search: people there's a chat with already.
+      setPeople((known ?? []).filter((room) => room.contact && !room.invited).slice(0, 12).map((room) => ({ user_id: room.contact!, name: room.name, avatar: room.avatar })))
+      return
+    }
+    let current = true
+    const wait = setTimeout(async () => {
+      const answer = await attempt(run<{ people: Person[] }>('people.search', { query: wanted }))
+      if (current) setPeople(answer?.people ?? [])
+    }, 250)
+    return () => {
+      current = false
+      clearTimeout(wait)
+    }
+  }, [wanted, known])
+  return people
+}
+
+export function PersonRow({ person, end, onClick }: { person: Person; end?: React.ReactNode; onClick?: () => void }) {
+  const name = person.name ?? shortName(person.user_id)
+  return (
+    <button type="button" className="person" onClick={onClick}>
+      <Avatar name={name} seed={person.user_id} url={person.avatar} size={40} />
+      <span><b>{name}</b><small>{person.user_id}</small></span>
+      {end}
+    </button>
+  )
+}
+
+export function NewChat({ onClose }: { onClose: () => void }) {
+  const [query, setQuery] = useState('')
+  const [group, setGroup] = useState<Person[] | null>(null)
+  const [naming, setNaming] = useState(false)
+  const [name, setName] = useState('')
+  const [busy, setBusy] = useState<string | null>(null)
+  const [problem, setProblem] = useState<string | null>(null)
+  const people = usePeople(query)
+  const server = useStore(app).user_id?.split(':').slice(1).join(':')
+
+  async function go(id: string, command: string, args: object) {
+    setBusy(id)
+    setProblem(null)
+    try {
+      const { room } = await run<{ room: string }>(command, args)
+      onClose()
+      void openChat(room)
+    } catch (error) {
+      setProblem(code(error) === 'not_found' ? 'Nobody has that address.' : words(error))
+      setBusy(null)
+    }
+  }
+  const toggle = (person: Person) =>
+    setGroup((all) => (all!.some((one) => one.user_id === person.user_id) ? all!.filter((one) => one.user_id !== person.user_id) : [...all!, person]))
+
+  if (group && naming) {
+    return (
+      <Dialog title="Name the group" onClose={onClose} footer={
+        <>
+          <Button look="plain" onClick={() => setNaming(false)}>Back</Button>
+          <Button look="main" disabled={!name.trim()} busy={busy === 'group'} onClick={() => go('group', 'rooms.start_group', { name, people: group.map((one) => one.user_id) })}>Create group</Button>
+        </>
+      }>
+        <Field label="Group name" hint="The server can see the name and who is in the group, but no message." error={problem}>
+          {(id) => <input id={id} value={name} onChange={(event) => setName(event.target.value)} maxLength={80} autoFocus />}
+        </Field>
+      </Dialog>
+    )
+  }
+  return (
+    <Dialog title={group ? 'New group' : 'New chat'} onClose={onClose} footer={group && (
+      <Button look="main" wide disabled={!group.length} onClick={() => setNaming(true)}>Next <ArrowRight size={17} aria-hidden /></Button>
+    )}>
+      <div className="search">
+        <Search size={17} aria-hidden />
+        <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={`Name or @name:${server ?? 'server'}`} aria-label="Find people" autoFocus autoCapitalize="none" spellCheck={false} />
+      </div>
+      {group && group.length > 0 && (
+        <div className="picked">
+          {group.map((person) => (
+            <button key={person.user_id} type="button" onClick={() => toggle(person)} aria-label={`Remove ${person.name ?? person.user_id}`}>
+              {person.name ?? shortName(person.user_id)} <X size={14} aria-hidden />
+            </button>
+          ))}
+        </div>
+      )}
+      {problem && <p className="field-error" role="alert">{problem}</p>}
+      {!group && <Row icon={Users} title="New group" onClick={() => setGroup([])} />}
+      <div className="people">
+        {people?.map((person) => (
+          <PersonRow
+            key={person.user_id}
+            person={person}
+            onClick={() => (group ? toggle(person) : go(person.user_id, 'rooms.start_chat', { user: person.user_id }))}
+            end={busy === person.user_id ? <span className="spinner" /> : group?.some((one) => one.user_id === person.user_id) ? <Check size={18} className="accent-text" /> : null}
+          />
+        ))}
+        {people?.length === 0 && (query.trim() ? <Empty title="Nobody found">Check the spelling, or paste the full address.</Empty> : <Empty title="Who do you want to write to?">Search for a name, or paste an address like @name:{server}.</Empty>)}
+      </div>
+    </Dialog>
+  )
+}

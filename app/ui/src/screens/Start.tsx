@@ -1,0 +1,269 @@
+import { ArrowRight, Check, Copy, Download, KeyRound, LockKeyhole, Smartphone } from 'lucide-react'
+import { type FormEvent, type ReactNode, useState } from 'react'
+import { Button, Field, Mark } from '../parts/basics'
+import { code, run, words } from '../engine'
+import { app, attempt, kept, recoveryKept, say, useStore } from '../store'
+import { shortName } from '../format'
+
+const server = kept('server', '')
+
+function Frame({ title, lead, children }: { title: string; lead?: ReactNode; children: ReactNode }) {
+  return (
+    <main className="start">
+      <div className="start-art" aria-hidden>
+        <Shell />
+      </div>
+      <section className="start-panel">
+        <div className="start-inner">
+          <div className="wordmark"><Mark size={34} /><span>Nacre</span></div>
+          <h1>{title}</h1>
+          {lead && <p className="lead">{lead}</p>}
+          {children}
+        </div>
+      </section>
+    </main>
+  )
+}
+
+/** Layers of a shell. Each stands for a key that is thrown away after use. */
+function Shell() {
+  return (
+    <svg viewBox="0 0 600 600" className="shell">
+      <defs>
+        <linearGradient id="sheen" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#fff4e6" />
+          <stop offset=".3" stopColor="#a9dcd3" />
+          <stop offset=".55" stopColor="#f3c3b8" />
+          <stop offset=".8" stopColor="#b9cbf0" />
+          <stop offset="1" stopColor="#f6ead9" />
+        </linearGradient>
+      </defs>
+      {Array.from({ length: 22 }, (_, ring) => (
+        <ellipse
+          key={ring}
+          cx={300 + ring * 3.2}
+          cy={330 - ring * 6.5}
+          rx={286 - ring * 12.4}
+          ry={262 - ring * 11.6}
+          transform={`rotate(${-24 + ring * 2.1} 300 300)`}
+          fill="none"
+          stroke="url(#sheen)"
+          strokeWidth={ring % 4 === 0 ? 2.6 : 1.1}
+          opacity={0.25 + ring * 0.03}
+        />
+      ))}
+    </svg>
+  )
+}
+
+export function Welcome() {
+  const [mode, setMode] = useState<'register' | 'login'>('register')
+  const [address, setAddress] = useState(server.get())
+  const [username, setUsername] = useState('')
+  const [name, setName] = useState('')
+  const [password, setPassword] = useState('')
+  const [invite, setInvite] = useState('')
+  const [needsInvite, setNeedsInvite] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<{ code: string; text: string } | null>(null)
+  const creating = mode === 'register'
+  const wrong = (codes: string[]) => (problem && codes.includes(problem.code) ? problem.text : null)
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    setBusy(true)
+    setProblem(null)
+    server.set(address.trim())
+    try {
+      await run(creating ? 'account.register' : 'account.login', {
+        server: address,
+        username,
+        password,
+        ...(creating && { name: name || username, invite_code: invite || undefined }),
+      })
+      setPassword('')
+    } catch (error) {
+      if (code(error) === 'needs_invite_code') setNeedsInvite(true)
+      setProblem({ code: code(error), text: words(error) })
+      setBusy(false)
+    }
+  }
+
+  const known = ['bad_server', 'name_taken', 'bad_name', 'weak_password', 'wrong_password', 'needs_invite_code']
+  return (
+    <Frame
+      title={creating ? 'Private today, and built to stay private.' : 'Welcome back.'}
+      lead={creating ? 'Messages and calls are encrypted against the computers of today and the quantum computers of tomorrow.' : 'Sign in, then approve this device with your recovery key or another device.'}
+    >
+      <form onSubmit={submit} className="stack">
+        <Field label="Server" hint="Where your account lives. Ask whoever runs it for the address." error={wrong(['bad_server'])}>
+          {(id) => <input id={id} value={address} onChange={(e) => setAddress(e.target.value)} placeholder="chat.example.org" autoCapitalize="none" spellCheck={false} required />}
+        </Field>
+        {creating && (
+          <Field label="Your name" hint="People you write to see it, and so does the server.">
+            {(id) => <input id={id} value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" maxLength={60} />}
+          </Field>
+        )}
+        <Field label="Username" error={wrong(['name_taken', 'bad_name'])}>
+          {(id) => <input id={id} value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoCapitalize="none" spellCheck={false} required />}
+        </Field>
+        <Field label="Password" hint={creating ? 'At least 10 characters. It never opens your messages by itself.' : undefined} error={wrong(['weak_password', 'wrong_password'])}>
+          {(id) => <input id={id} type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={creating ? 'new-password' : 'current-password'} minLength={creating ? 10 : 1} required />}
+        </Field>
+        {creating && needsInvite && (
+          <Field label="Invite code" error={wrong(['needs_invite_code'])}>
+            {(id) => <input id={id} value={invite} onChange={(e) => setInvite(e.target.value)} autoCapitalize="none" spellCheck={false} required />}
+          </Field>
+        )}
+        {problem && !known.includes(problem.code) && <p className="field-error" role="alert">{problem.text}</p>}
+        <Button type="submit" look="main" wide busy={busy}>{creating ? 'Create account' : 'Sign in'}</Button>
+      </form>
+      <button type="button" className="link" onClick={() => { setMode(creating ? 'login' : 'register'); setProblem(null) }}>
+        {creating ? 'I already have an account' : 'Create a new account'}
+      </button>
+    </Frame>
+  )
+}
+
+/** Shows the recovery key once, and goes on only when it was really kept. */
+export function Recovery({ onDone }: { onDone?: () => void }) {
+  const [key, setKey] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [checking, setChecking] = useState(false)
+  const [typed, setTyped] = useState('')
+  const [wrong, setWrong] = useState(false)
+  const parts = key?.split(' ') ?? []
+  const last = parts.slice(-1)[0] ?? ''
+
+  async function create() {
+    setBusy(true)
+    recoveryKept.set(false)
+    const answer = await attempt(run<{ recovery_key: string }>('trust.create_recovery'))
+    if (answer) setKey(answer.recovery_key)
+    else recoveryKept.set(true)
+    setBusy(false)
+  }
+
+  if (!key) {
+    return (
+      <Frame title="Make a recovery key." lead="It brings your messages back on a new phone. Nobody else has it, not even your server, so nobody can reset it for you.">
+        <ul className="points">
+          <li><KeyRound size={18} aria-hidden /> It approves your next device.</li>
+          <li><LockKeyhole size={18} aria-hidden /> It opens the encrypted backup of your messages.</li>
+        </ul>
+        <Button look="main" wide busy={busy} onClick={create}>Create recovery key</Button>
+      </Frame>
+    )
+  }
+  if (!checking) {
+    return (
+      <Frame title="Keep this somewhere safe." lead="A password manager or paper is good. This is the only time it’s shown.">
+        <div className="recovery-key" data-testid="recovery-key">{parts.map((part, index) => <span key={index}>{part}</span>)}</div>
+        <div className="pair">
+          <Button onClick={async () => {
+            await navigator.clipboard.writeText(key)
+            say('Copied. The copy is cleared in a minute.')
+            setTimeout(() => void navigator.clipboard.writeText('').catch(() => {}), 60_000)
+          }}><Copy size={17} aria-hidden /> Copy</Button>
+          <Button onClick={() => {
+            const link = document.createElement('a')
+            link.href = URL.createObjectURL(new Blob([`Nacre recovery key\n\n${key}\n`], { type: 'text/plain' }))
+            link.download = 'nacre-recovery-key.txt'
+            link.click()
+            URL.revokeObjectURL(link.href)
+          }}><Download size={17} aria-hidden /> Save file</Button>
+        </div>
+        <Button look="main" wide onClick={() => setChecking(true)}>I kept it <ArrowRight size={17} aria-hidden /></Button>
+      </Frame>
+    )
+  }
+  return (
+    <Frame title="Check your copy." lead="Type the last group of letters from where you kept the key.">
+      <form className="stack" onSubmit={async (event) => {
+        event.preventDefault()
+        if (typed.trim() !== last) return setWrong(true)
+        setKey(null)
+        recoveryKept.set(true)
+        onDone?.()
+        const state = await attempt(run('app.state'))
+        if (state) app.set(state)
+      }}>
+        <Field label="Last group" hint={`It has ${last.length} characters.`} error={wrong ? 'That’s not the last group. Look at your copy again.' : null}>
+          {(id) => <input id={id} value={typed} onChange={(e) => { setTyped(e.target.value); setWrong(false) }} className="mono" autoCapitalize="none" autoComplete="off" spellCheck={false} autoFocus />}
+        </Field>
+        <div className="pair">
+          <Button onClick={() => setChecking(false)}>Show the key again</Button>
+          <Button type="submit" look="main"><Check size={17} aria-hidden /> Done</Button>
+        </div>
+      </form>
+    </Frame>
+  )
+}
+
+export function Approve() {
+  const state = useStore(app)
+  const [key, setKey] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  const [waiting, setWaiting] = useState(false)
+  return (
+    <Frame
+      title="Approve this device."
+      lead={<>You’re signed in as {shortName(state.user_id ?? '')}. Until this device is approved, it can’t read or send anything, and the same goes for anyone who only has your password.</>}
+    >
+      <form className="stack" onSubmit={async (event) => {
+        event.preventDefault()
+        setBusy(true)
+        setProblem(null)
+        try {
+          const { restored } = await run<{ restored: number }>('trust.unlock_recovery', { recovery_key: key })
+          say(restored ? 'Approved. Your messages are back.' : 'Approved.')
+        } catch (error) {
+          setProblem(words(error))
+        }
+        setBusy(false)
+      }}>
+        <Field label="Recovery key" error={problem}>
+          {(id) => <textarea id={id} value={key} onChange={(e) => setKey(e.target.value)} rows={2} className="mono" autoCapitalize="none" autoComplete="off" spellCheck={false} required />}
+        </Field>
+        <Button type="submit" look="main" wide busy={busy}>Approve with the key</Button>
+      </form>
+      <div className="or"><span>or</span></div>
+      <Button wide busy={waiting} onClick={async () => {
+        setWaiting(true)
+        await attempt(run('trust.verify', {}))
+        setTimeout(() => setWaiting(false), 4000)
+      }}><Smartphone size={18} aria-hidden /> Use another device</Button>
+      <button type="button" className="link" onClick={() => attempt(run('account.logout'))}>Sign out</button>
+    </Frame>
+  )
+}
+
+export function Lock() {
+  const [passcode, setPasscode] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  return (
+    <Frame title="Locked.">
+      <form className="stack" onSubmit={async (event) => {
+        event.preventDefault()
+        setBusy(true)
+        setProblem(null)
+        try {
+          await run('app.unlock', { passcode })
+          const { refresh } = await import('../store')
+          await refresh()
+        } catch (error) {
+          setProblem(words(error))
+          setPasscode('')
+        }
+        setBusy(false)
+      }}>
+        <Field label="Passcode" error={problem}>
+          {(id) => <input id={id} type="password" value={passcode} onChange={(e) => setPasscode(e.target.value)} autoComplete="off" autoFocus required />}
+        </Field>
+        <Button type="submit" look="main" wide busy={busy}>Unlock</Button>
+      </form>
+    </Frame>
+  )
+}

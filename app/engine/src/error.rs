@@ -15,20 +15,23 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 impl Error {
     pub fn new(code: &'static str, message: impl Into<String>) -> Self {
-        Self { code, message: message.into() }
+        Self {
+            code,
+            message: message.into(),
+        }
     }
     pub fn bad_request(message: impl Into<String>) -> Self {
         Self::new("bad_request", message)
     }
     pub fn not_found(what: &str) -> Self {
-        Self::new("not_found", format!("That {what} isn't here any more."))
+        Self::new("not_found", format!("That {what} isn’t here any more."))
     }
 }
 
 impl From<VaultError> for Error {
     fn from(error: VaultError) -> Self {
         match error {
-            VaultError::WrongPasscode => Self::new("wrong_passcode", "That passcode isn't right."),
+            VaultError::WrongPasscode => Self::new("wrong_passcode", "That passcode isn’t right."),
             other => Self::new("storage", other.to_string()),
         }
     }
@@ -51,23 +54,25 @@ impl From<matrix_sdk::HttpError> for Error {
 
 fn from_http(error: &matrix_sdk::HttpError) -> Error {
     use matrix_sdk::ruma::api::error::ErrorKind;
+    if error.as_uiaa_response().is_some() {
+        return Error::new("wrong_password", "That password isn’t right.");
+    }
     match error.client_api_error_kind() {
-        Some(ErrorKind::Forbidden { .. }) => {
-            Error::new("forbidden", "The server didn't allow that.")
-        }
+        Some(ErrorKind::Forbidden) => Error::new("forbidden", "The server didn’t allow that."),
         Some(ErrorKind::UserInUse) => Error::new("name_taken", "That username is taken."),
-        Some(ErrorKind::InvalidUsername) => {
-            Error::new("bad_name", "Use lowercase letters, digits, dots, dashes and underscores.")
-        }
+        Some(ErrorKind::InvalidUsername) => Error::new(
+            "bad_name",
+            "Use lowercase letters, digits, dots, dashes and underscores.",
+        ),
         Some(ErrorKind::WeakPassword) => {
             Error::new("weak_password", "The server wants a stronger password.")
         }
         Some(ErrorKind::LimitExceeded { .. }) => {
             Error::new("slow_down", "Too many tries. Wait a little and try again.")
         }
-        Some(ErrorKind::NotFound) => Error::new("not_found", "The server doesn't know that."),
+        Some(ErrorKind::NotFound) => Error::new("not_found", "The server doesn’t know that."),
         Some(kind) => Error::new("server", format!("The server answered: {}", kind.errcode())),
-        None => Error::new("offline", "The server can't be reached."),
+        None => Error::new("offline", "The server can’t be reached."),
     }
 }
 
@@ -97,6 +102,9 @@ impl From<serde_json::Error> for Error {
 
 impl From<matrix_sdk::IdParseError> for Error {
     fn from(_: matrix_sdk::IdParseError) -> Self {
-        Self::new("bad_id", "That isn't a full address. It looks like @name:server.")
+        Self::new(
+            "bad_id",
+            "That isn’t a full address. It looks like @name:server.",
+        )
     }
 }

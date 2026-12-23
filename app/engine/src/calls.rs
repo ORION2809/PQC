@@ -1,0 +1,758 @@
+//! Calls: who is in one, ringing, and the keys that encrypt sound and picture.
+//!
+//! Media goes through LiveKit, which can't decrypt it. Every device in a call
+//! has a random 32-byte key of its own for what it sends, and gives it to the
+//! other devices in the call in Olm version 3 messages. When someone joins or
+//! leaves, every device makes a new key: a newcomer can't open what was
+//! recorded before, and someone who left can't open what comes after.
+//!
+//! The server sees who is in a call and when, but no key.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use futures_util::StreamExt;
+use matrix_sdk::{
+    Room,
+    encryption::identities::Device,
+    ruma::{
+        MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedEventId, OwnedRoomId, OwnedUserId,
+        api::client::delayed_events::update_delayed_event::UpdateAction,
+        events::{
+            AnyToDeviceEvent, AnyToDeviceEventContent, Mentions, StateEventType,
+            room::member::MembershipState,
+            rtc::notification::{CallIntent, NotificationType, RtcNotificationEventContent},
+        },
+        serde::Raw,
+    },
+};
+use matrix_sdk_base::{
+    crypto::CollectStrategy,
+    deserialized_responses::{
+        EncryptionInfo, RawAnySyncOrStrippedState, VerificationLevel, VerificationState,
+    },
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::{sync::Mutex, task::AbortHandle};
+
+use crate::{
+    Active, Engine, Error, Result, done, parse,
+    rooms::CALL_MEMBER,
+    vault::{Secret, random_secret},
+};
+
+const KEY_EVENT: &str = "io.github.orion2809.call.key";
+const RING_EVENT: &str = "io.github.orion2809.call.ring";
+const DECLINE_EVENT: &str = "io.github.orion2809.call.decline";
+/// LiveKit keeps this many keys per person, so that a switch isn't audible.
+const KEY_SLOTS: u8 = 16;
+/// How long the others get to receive a new key before it's used.
+const SWITCH_AFTER: Duration = Duration::from_millis(1500);
+/// The server takes a device out of the call when it wasn't heard for this long.
+const GONE_AFTER: Duration = Duration::from_secs(30);
+const RING_FOR: Duration = Duration::from_secs(45);
+/// For servers without delayed events: ignore memberships older than this.
+const STALE_AFTER: u64 = 4 * 60 * 60 * 1000;
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+pub(crate) struct Member {
+    pub user: OwnedUserId,
+    pub device: OwnedDeviceId,
+}
+
+impl Member {
+    /// The name of this device in the LiveKit room.
+    fn identity(&self) -> String {
+        format!("{}|{}", self.user, self.device)
+    }
+}
+
+/// The call this device is in.
+pub(crate) struct OpenCall {
+    room: Room,
+    call: String,
+    me: Member,
+    state: Mutex<Keys>,
+    tasks: std::sync::Mutex<Vec<AbortHandle>>,
+}
+
+struct Keys {
+    index: u8,
+    key: Secret,
+    /// The devices that have the current key.
+    shared_with: BTreeSet<Member>,
+}
+
+impl Drop for OpenCall {
+    fn drop(&mut self) {
+        for task in self.tasks.get_mut().expect("not poisoned") {
+            task.abort();
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct KeyMessage {
+    room: OwnedRoomId,
+    call: String,
+    index: u8,
+    key: String,
+}
+
+/// Sent to every device of everyone in the chat. The chat itself also gets a
+/// note about the call, but that can arrive before its room key.
+#[derive(Serialize, Deserialize)]
+struct Ring {
+    room: OwnedRoomId,
+    event: OwnedEventId,
+    video: bool,
+    until: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Declined {
+    room: OwnedRoomId,
+    event: OwnedEventId,
+}
+
+#[derive(Deserialize)]
+struct Ticket {
+    url: String,
+    token: String,
+}
+
+#[derive(Deserialize)]
+struct RoomArg {
+    room: OwnedRoomId,
+}
+
+impl Engine {
+    pub(crate) async fn calls_command(&self, command: &str, args: Value) -> Result<Option<Value>> {
+        let active = self.active().await?;
+        Ok(match command {
+            // Starts a call, or joins the one that is on.
+            "calls.join" => {
+                #[derive(Deserialize)]
+                struct Join {
+                    room: OwnedRoomId,
+                    #[serde(default)]
+                    video: bool,
+                }
+                let Join { room, video } = parse(args)?;
+                Some(self.join_call(&active, &room, video).await?)
+            }
+            "calls.leave" => {
+                self.leave_call(&active).await?;
+                done()
+            }
+            "calls.members" => {
+                let RoomArg { room } = parse(args)?;
+                let (call, members) = members(&self.room(&active, &room)?).await?;
+                Some(json!({ "call": call, "members": members }))
+            }
+            "calls.decline" => {
+                #[derive(Deserialize)]
+                struct Decline {
+                    room: OwnedRoomId,
+                    event: OwnedEventId,
+                }
+                let Decline { room, event } = parse(args)?;
+                let room = self.room(&active, &room)?;
+                let content = room
+                    .make_decline_call_event(&event)
+                    .await
+                    .map_err(|_| Error::not_found("call"))?;
+                room.send(content).await?;
+                // The user's other devices stop ringing as well.
+                let message = Declined {
+                    room: room.room_id().to_owned(),
+                    event,
+                };
+                self.tell_devices(&active, &room, DECLINE_EVENT, &message)
+                    .await;
+                done()
+            }
+            _ => None,
+        })
+    }
+
+    async fn join_call(
+        &self,
+        active: &Arc<Active>,
+        room_id: &OwnedRoomId,
+        video: bool,
+    ) -> Result<Value> {
+        let room = self.room(active, room_id)?;
+        self.may_send(&room).await?;
+        self.leave_call(active).await?;
+
+        let me = Member {
+            user: active.client.user_id().expect("signed in").to_owned(),
+            device: active.client.device_id().expect("signed in").to_owned(),
+        };
+        let (running, others) = members(&room).await?;
+        let starts = running.is_none();
+        let call = running.unwrap_or_else(random_name);
+        let ticket = self.ticket(active, &room, &call, &me).await?;
+
+        let open = Arc::new(OpenCall {
+            room: room.clone(),
+            call: call.clone(),
+            me: me.clone(),
+            state: Mutex::new(Keys {
+                index: 0,
+                key: random_secret(),
+                shared_with: BTreeSet::new(),
+            }),
+            tasks: Default::default(),
+        });
+        self.stay_in_call(active, &open).await?;
+        *active.call.lock().await = Some(open.clone());
+
+        // Everyone who is in already gets this device's key right away.
+        let others = others.into_iter().filter(|member| *member != me).collect();
+        self.share_key(active, &open, others).await;
+        self.watch_call(active, &open);
+
+        if starts {
+            self.ring(active, &room, video).await?;
+        }
+        let state = open.state.lock().await;
+        Ok(json!({
+            "call": call,
+            "url": ticket.url,
+            "token": ticket.token,
+            "identity": me.identity(),
+            "index": state.index,
+            "key": STANDARD.encode(*state.key),
+            "started": starts,
+        }))
+    }
+
+    pub(crate) async fn leave_call(&self, active: &Active) -> Result<()> {
+        let Some(open) = active.call.lock().await.take() else {
+            return Ok(());
+        };
+        for task in open.tasks.lock().expect("not poisoned").drain(..) {
+            task.abort();
+        }
+        let key = state_key(&open.me);
+        open.room
+            .send_state_event_raw(CALL_MEMBER, &key, json!({}))
+            .await?;
+        self.emit("calls.left", json!({ "room": open.room.room_id() }));
+        Ok(())
+    }
+
+    /// Say in the chat that this device is in the call, and make the server
+    /// take that back when it doesn't hear from the device any more.
+    async fn stay_in_call(&self, active: &Arc<Active>, open: &Arc<OpenCall>) -> Result<()> {
+        let key = state_key(&open.me);
+        let content = membership(&open.me, &open.call);
+        let goodbye = open
+            .room
+            .send_state_event_raw(CALL_MEMBER, &key, json!({}))
+            .into_delayed(GONE_AFTER)
+            .await;
+        open.room
+            .send_state_event_raw(CALL_MEMBER, &key, content)
+            .await?;
+
+        let Ok(goodbye) = goodbye else {
+            tracing::warn!("This server has no delayed events, so a lost device stays in the call");
+            return Ok(());
+        };
+        let client = active.client.clone();
+        let mut delay_id = goodbye.delay_id;
+        let (room, me) = (open.room.clone(), open.me.clone());
+        let call = Arc::downgrade(open);
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(GONE_AFTER / 3).await;
+                let refreshed =
+                    client.update_delayed_event(delay_id.clone(), UpdateAction::Restart, None);
+                if refreshed.await.is_ok() {
+                    continue;
+                }
+                // Out of reach for too long: the server took us out. Go back in.
+                let Some(open) = call.upgrade() else { return };
+                let key = state_key(&me);
+                let again = room
+                    .send_state_event_raw(CALL_MEMBER, &key, json!({}))
+                    .into_delayed(GONE_AFTER);
+                if let Ok(again) = again.await {
+                    delay_id = again.delay_id;
+                    let content = membership(&me, &open.call);
+                    let _ = room.send_state_event_raw(CALL_MEMBER, &key, content).await;
+                }
+            }
+        });
+        open.tasks
+            .lock()
+            .expect("not poisoned")
+            .push(task.abort_handle());
+        Ok(())
+    }
+
+    /// Get a ticket for the call from the ticket service. It asks the chat
+    /// server who we are, and learns nothing about the chat.
+    async fn ticket(
+        &self,
+        active: &Active,
+        room: &Room,
+        call: &str,
+        me: &Member,
+    ) -> Result<Ticket> {
+        let unavailable = || Error::new("calls_unavailable", "Calls aren’t set up on this server.");
+        let service = match std::env::var("NACRE_CALL_SERVICE") {
+            Ok(service) => service,
+            Err(_) => active
+                .client
+                .homeserver()
+                .join("/_nacre/call/ticket")
+                .map_err(|_| unavailable())?
+                .to_string(),
+        };
+        let proof = active.client.account().request_openid_token().await?;
+        let ask = json!({
+            "proof": { "access_token": proof.access_token, "server": proof.matrix_server_name },
+            "device": me.device,
+            "call": call_name(room, call),
+        });
+        let answer = matrix_sdk::reqwest::Client::new()
+            .post(service)
+            .header("content-type", "application/json")
+            .body(ask.to_string())
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        if !answer.status().is_success() {
+            tracing::warn!("The call service answered {}", answer.status());
+            return Err(unavailable());
+        }
+        let answer = answer.bytes().await.map_err(|_| unavailable())?;
+        serde_json::from_slice(&answer).map_err(|_| unavailable())
+    }
+
+    /// Follow who is in the call, and change keys when that changes.
+    fn watch_call(&self, active: &Arc<Active>, open: &Arc<OpenCall>) {
+        let engine = self.clone();
+        let (active, call) = (Arc::downgrade(active), Arc::downgrade(open));
+        let room = open.room.clone();
+        let task = tokio::spawn(async move {
+            let changes = room.subscribe_to_state_events(StateEventType::from(CALL_MEMBER));
+            let mut changes = std::pin::pin!(changes);
+            loop {
+                {
+                    let (Some(active), Some(open)) = (active.upgrade(), call.upgrade()) else {
+                        return;
+                    };
+                    engine.follow_members(&active, &open).await;
+                }
+                // The timeout catches memberships that ran out by themselves.
+                match tokio::time::timeout(Duration::from_secs(20), changes.next()).await {
+                    Ok(None) => return,
+                    _ => continue,
+                }
+            }
+        });
+        open.tasks
+            .lock()
+            .expect("not poisoned")
+            .push(task.abort_handle());
+    }
+
+    async fn follow_members(&self, active: &Active, open: &Arc<OpenCall>) {
+        let Ok((call, members)) = members(&open.room).await else {
+            return;
+        };
+        let others: BTreeSet<_> = members
+            .iter()
+            .filter(|member| **member != open.me)
+            .cloned()
+            .collect();
+        self.emit(
+            "calls.members",
+            json!({
+                "room": open.room.room_id(),
+                "call": call,
+                "members": members.iter().map(|member| json!({
+                    "user": member.user, "device": member.device, "identity": member.identity(),
+                })).collect::<Vec<_>>(),
+            }),
+        );
+
+        let had = open.state.lock().await.shared_with.clone();
+        if others == had {
+            return;
+        }
+        // Someone came or went: a new key for all that are there now.
+        let (index, key) = {
+            let mut state = open.state.lock().await;
+            state.index = (state.index + 1) % KEY_SLOTS;
+            state.key = random_secret();
+            state.shared_with.clear();
+            (state.index, state.key.clone())
+        };
+        self.share_key(active, open, others).await;
+
+        let (engine, open_again) = (self.clone(), Arc::downgrade(open));
+        let task = tokio::spawn(async move {
+            tokio::time::sleep(SWITCH_AFTER).await;
+            let Some(open) = open_again.upgrade() else {
+                return;
+            };
+            engine.emit_key(
+                &open.room,
+                &open.call,
+                &open.me,
+                index,
+                &STANDARD.encode(*key),
+            );
+        });
+        open.tasks
+            .lock()
+            .expect("not poisoned")
+            .push(task.abort_handle());
+    }
+
+    fn emit_key(&self, room: &Room, call: &str, member: &Member, index: u8, key: &str) {
+        self.emit(
+            "calls.key",
+            json!({
+                "room": room.room_id(),
+                "call": call,
+                "identity": member.identity(),
+                "index": index,
+                "key": key,
+            }),
+        );
+    }
+
+    /// Give the current key to these devices, in Olm version 3 messages.
+    async fn share_key(&self, active: &Active, open: &OpenCall, with: BTreeSet<Member>) {
+        let mut state = open.state.lock().await;
+        let message = KeyMessage {
+            room: open.room.room_id().to_owned(),
+            call: open.call.clone(),
+            index: state.index,
+            key: STANDARD.encode(*state.key),
+        };
+        let encryption = active.client.encryption();
+        let mut devices: Vec<Device> = Vec::new();
+        for member in &with {
+            let mut device = encryption
+                .get_device(&member.user, &member.device)
+                .await
+                .ok()
+                .flatten();
+            if device.is_none() {
+                // A device that is newer than our last look.
+                let _ = encryption.request_user_identity(&member.user).await;
+                device = encryption
+                    .get_device(&member.user, &member.device)
+                    .await
+                    .ok()
+                    .flatten();
+            }
+            match device {
+                Some(device) if device.is_cross_signed_by_owner() => devices.push(device),
+                _ => tracing::warn!(
+                    "{} isn't an approved device, so it gets no key",
+                    member.identity()
+                ),
+            }
+        }
+        // Devices without a key count as served: nothing changes for them.
+        state.shared_with = with;
+        if devices.is_empty() {
+            return;
+        }
+        let content: Raw<AnyToDeviceEventContent> =
+            Raw::new(&message).expect("valid JSON").cast_unchecked();
+        let result = encryption
+            .encrypt_and_send_raw_to_device(
+                devices.iter().collect(),
+                KEY_EVENT,
+                content,
+                CollectStrategy::IdentityBasedStrategy,
+            )
+            .await;
+        match result {
+            Ok(failed) if failed.is_empty() => (),
+            Ok(failed) => tracing::warn!("{} devices didn't get the call key", failed.len()),
+            Err(error) => {
+                tracing::warn!("The call key wasn't sent: {error}");
+                // Try again on the next look.
+                state.shared_with.clear();
+            }
+        }
+    }
+
+    async fn ring(&self, active: &Active, room: &Room, video: bool) -> Result<()> {
+        let now = MilliSecondsSinceUnixEpoch::now();
+        let mut content = RtcNotificationEventContent::new(now, RING_FOR, NotificationType::Ring);
+        content.call_intent = Some(if video {
+            CallIntent::Video
+        } else {
+            CallIntent::Audio
+        });
+        content.mentions = Some(Mentions::with_room_mention());
+        let event = room.send(content).await?.response.event_id;
+        let until = u64::from(now.get()) + RING_FOR.as_millis() as u64;
+        let ring = Ring {
+            room: room.room_id().to_owned(),
+            event,
+            video,
+            until,
+        };
+        self.tell_devices(active, room, RING_EVENT, &ring).await;
+        Ok(())
+    }
+
+    /// Send something to all other approved devices of the people in a chat,
+    /// the user's own included.
+    async fn tell_devices(
+        &self,
+        active: &Active,
+        room: &Room,
+        kind: &str,
+        message: &impl Serialize,
+    ) {
+        let encryption = active.client.encryption();
+        let mut devices: Vec<Device> = Vec::new();
+        for user in room.joined_user_ids().await.unwrap_or_default() {
+            let Ok(all) = encryption.get_user_devices(&user).await else {
+                continue;
+            };
+            devices.extend(all.devices().filter(|device| {
+                device.is_cross_signed_by_owner()
+                    && Some(device.device_id()) != active.client.device_id()
+            }));
+        }
+        if devices.is_empty() {
+            return;
+        }
+        let content: Raw<AnyToDeviceEventContent> =
+            Raw::new(message).expect("valid JSON").cast_unchecked();
+        let strategy = CollectStrategy::IdentityBasedStrategy;
+        let sent = encryption
+            .encrypt_and_send_raw_to_device(devices.iter().collect(), kind, content, strategy)
+            .await;
+        if let Err(error) = sent {
+            tracing::warn!("{kind} wasn't sent: {error}");
+        }
+    }
+
+    pub(crate) fn watch_calls(&self, active: &Arc<Active>) {
+        // Keys from the other devices in a call.
+        let (engine, weak) = (self.clone(), Arc::downgrade(active));
+        let mut messages = Box::pin(active.client.subscribe_to_custom_to_device_messages(vec![
+            KEY_EVENT.into(),
+            RING_EVENT.into(),
+            DECLINE_EVENT.into(),
+        ]));
+        active.spawn(async move {
+            while let Some(message) = messages.next().await {
+                let Some(active) = weak.upgrade() else { return };
+                let Some(info) = message.encryption_info else {
+                    tracing::warn!("Ignored a call message that wasn't encrypted");
+                    continue;
+                };
+                let kind = message.raw.get_field::<String>("type").ok().flatten();
+                if let Err(reason) = engine
+                    .receive(&active, kind.as_deref(), &message.raw, &info)
+                    .await
+                {
+                    tracing::warn!("Ignored a call message: {reason}");
+                }
+            }
+        });
+    }
+
+    /// A message about a call, from a device that its owner approved.
+    async fn receive(
+        &self,
+        active: &Active,
+        kind: Option<&str>,
+        raw: &Raw<AnyToDeviceEvent>,
+        info: &EncryptionInfo,
+    ) -> Result<(), &'static str> {
+        if !matches!(
+            info.verification_state,
+            VerificationState::Verified
+                | VerificationState::Unverified(VerificationLevel::UnverifiedIdentity)
+        ) {
+            return Err("its device isn’t approved");
+        }
+        let sender = Member {
+            user: info.sender.clone(),
+            device: info.sender_device.clone().ok_or("its device isn’t known")?,
+        };
+        let malformed = "it has the wrong form";
+        let room = raw
+            .get_field::<Value>("content")
+            .ok()
+            .flatten()
+            .and_then(|content| serde_json::from_value::<OwnedRoomId>(content["room"].clone()).ok())
+            .ok_or(malformed)?;
+        let room = active
+            .client
+            .get_room(&room)
+            .ok_or("the chat isn’t known")?;
+        let joined = room.get_member_no_sync(&sender.user).await.ok().flatten();
+        if joined.is_none_or(|member| *member.membership() != MembershipState::Join) {
+            return Err("its sender isn’t in the chat");
+        }
+
+        match kind {
+            Some(KEY_EVENT) => {
+                let message = raw.get_field("content").ok().flatten().ok_or(malformed)?;
+                self.receive_key(&room, message, &sender)
+            }
+            Some(RING_EVENT) => {
+                let ring: Ring = raw.get_field("content").ok().flatten().ok_or(malformed)?;
+                // Don't trust a far-off end, or ring for something that's over.
+                let latest = now() + RING_FOR.as_millis() as u64;
+                if ring.until <= now() || sender.user == room.own_user_id() {
+                    return Ok(());
+                }
+                self.emit(
+                    "calls.ringing",
+                    json!({
+                        "room": room.room_id(),
+                        "room_name": crate::rooms::name(&room).await,
+                        "event": ring.event,
+                        "from": sender.user,
+                        "video": ring.video,
+                        "until": ring.until.min(latest),
+                    }),
+                );
+                Ok(())
+            }
+            Some(DECLINE_EVENT) => {
+                let declined: Declined =
+                    raw.get_field("content").ok().flatten().ok_or(malformed)?;
+                self.emit(
+                    "calls.declined",
+                    json!({
+                        "room": room.room_id(), "event": declined.event, "by": sender.user,
+                    }),
+                );
+                Ok(())
+            }
+            _ => Err(malformed),
+        }
+    }
+
+    fn receive_key(
+        &self,
+        room: &Room,
+        message: KeyMessage,
+        sender: &Member,
+    ) -> Result<(), &'static str> {
+        if message.index >= KEY_SLOTS
+            || STANDARD.decode(&message.key).map(|key| key.len()) != Ok(32)
+        {
+            return Err("it has the wrong form");
+        }
+        // The interface keeps it for the call it names, which may still be
+        // connecting on this device.
+        self.emit_key(room, &message.call, sender, message.index, &message.key);
+        Ok(())
+    }
+}
+
+/// Who is in the call in this chat, oldest first, and which call it is.
+async fn members(room: &Room) -> Result<(Option<String>, Vec<Member>)> {
+    let mut found: BTreeMap<(u64, Member), String> = BTreeMap::new();
+    let joined: HashSet<_> = room.joined_user_ids().await?.into_iter().collect();
+    for event in room
+        .get_state_events(StateEventType::from(CALL_MEMBER))
+        .await?
+    {
+        let RawAnySyncOrStrippedState::Sync(event) = event else {
+            continue;
+        };
+        let Ok(event) = event.deserialize_as_unchecked::<Value>() else {
+            continue;
+        };
+        let content = &event["content"];
+        let (Some(call), Some(device), Some(created), Ok(user)) = (
+            content["io.github.orion2809.call"].as_str(),
+            content["device_id"].as_str(),
+            content["created_ts"].as_u64(),
+            serde_json::from_value::<OwnedUserId>(event["sender"].clone()),
+        ) else {
+            continue;
+        };
+        let member = Member {
+            user,
+            device: device.into(),
+        };
+        // Nobody can put someone else into a call.
+        if event["state_key"].as_str() != Some(&*state_key(&member))
+            || !joined.contains(&member.user)
+            || created + STALE_AFTER < now()
+        {
+            continue;
+        }
+        found.insert((created, member), call.to_owned());
+    }
+    // If two calls start at the same moment, everyone picks the older one.
+    let call = found.values().next().cloned();
+    let members = found
+        .into_iter()
+        .filter(|(_, one)| Some(one) == call.as_ref())
+        .map(|((_, member), _)| member)
+        .collect();
+    Ok((call, members))
+}
+
+fn membership(me: &Member, call: &str) -> Value {
+    json!({
+        "application": "m.call",
+        "call_id": "",
+        "scope": "m.room",
+        "device_id": me.device,
+        "expires": STALE_AFTER,
+        "created_ts": now(),
+        "focus_active": { "type": "livekit", "focus_selection": "oldest_membership" },
+        "foci_preferred": [],
+        "io.github.orion2809.call": call,
+    })
+}
+
+fn state_key(member: &Member) -> String {
+    format!("_{}_{}_m.call", member.user, member.device)
+}
+
+/// The LiveKit room. It can't be guessed from outside of the chat, and
+/// doesn't tell LiveKit which chat it is.
+fn call_name(room: &Room, call: &str) -> String {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"nacre call\0");
+    hash.update(room.room_id().as_bytes());
+    hash.update(b"\0");
+    hash.update(call.as_bytes());
+    URL_SAFE_NO_PAD.encode(hash.finalize())
+}
+
+fn random_name() -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&random_secret()[..16])
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
