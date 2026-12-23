@@ -196,7 +196,11 @@ if (phone === 'android') {
     adb('input', 'text', 'typed')
     await until(async () => (await T.getByRole('textbox', { name: 'Message', exact: true }).inputValue()) === 'typed', 'typing on the keyboard writes nothing')
     await tomas.back()
-    await until(async () => (await size()).height === before.height, 'the keyboard stays')
+    // The first keyboard on a slow emulator takes its time.
+    await until(async () => (now = await size()).height === before.height, 'the keyboard stays', 60_000).catch(async (error) => {
+      await T.getByRole('textbox', { name: 'Message', exact: true }).fill('').catch(() => {})
+      throw new Error(`${error.message}: ${JSON.stringify({ before, now })} ${adb('dumpsys', 'input_method').split('\n').filter((line) => /mInputShown|mShowRequested|mWindowVisible/.test(line)).join(' ')}`)
+    })
     check((await T.locator('.home[data-open=true]').count()) === 1, 'closing the keyboard left the chat')
     await T.getByRole('textbox', { name: 'Message', exact: true }).fill('')
     await tomas.back()
