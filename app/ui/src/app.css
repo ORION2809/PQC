@@ -156,6 +156,10 @@ input:not([type]), input[type='text'], input[type='password'], input[type='searc
   border: 1px solid var(--line); border-radius: 0.75rem; background: var(--raised); outline-offset: -1px;
 }
 .field textarea { resize: vertical; line-height: 1.5; }
+/* An iPhone zooms the whole page into any text box with smaller letters, and stays there. */
+@supports (-webkit-touch-callout: none) {
+  input:not([type='range'], [type='checkbox']), textarea, select { font-size: max(16px, 1rem) !important; }
+}
 input::placeholder, textarea::placeholder { color: var(--faint); opacity: 1; }
 input[type='range'], input[type='checkbox'] { accent-color: var(--accent); }
 input[type='range'] { width: 100%; }
