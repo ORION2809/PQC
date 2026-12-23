@@ -5,7 +5,7 @@
 // Three people and a second device go through every item of docs/FEATURES.md
 // that has something to see. Each step says which items it proves.
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { device } from './device.mjs'
@@ -51,7 +51,20 @@ async function step(items, name, work) {
   console.log(error ? 'FAIL' : 'ok  ', items.join(' '), name, error ? `\n     ${error}` : '')
 }
 const check = (truth, words) => { if (!truth) throw new Error(words) }
-const picture = (who, name) => people[who].shot(join(out, `${name}.png`))
+const unfair = new Map()
+/** Takes the picture, and looks for what people with a screen reader or weak eyes would miss. */
+const picture = async (who, name) => {
+  await people[who].shot(join(out, `${name}.png`))
+  if (phone && who === 'tomas') return
+  // Not what is still fading in: its colors aren't there yet.
+  await people[who].page.evaluate(() => Promise.race([Promise.allSettled(document.getAnimations().filter((one) => Number.isFinite(one.effect?.getComputedTiming().endTime)).map((one) => one.finished)), new Promise((done) => setTimeout(done, 1500))]))
+  const found = await people[who].page.evaluate(async (code) => {
+    window.axe ?? (0, eval)(code)
+    const { violations } = await window.axe.run(document, { resultTypes: ['violations'] })
+    return violations.map((one) => [one.id, one.nodes.map((node) => `${node.target.join(' ')}: ${[...node.any, ...node.all, ...node.none][0]?.message}`)])
+  }, AXE)
+  for (const [rule, nodes] of found) for (const node of nodes) unfair.set(`${rule} ${node}`, name)
+}
 const wait = (ms) => new Promise((done) => setTimeout(done, ms))
 /** Try until it holds, for what arrives over the network. */
 async function until(test, words, ms = 20_000) {
@@ -59,6 +72,7 @@ async function until(test, words, ms = 20_000) {
   throw new Error(words)
 }
 
+const AXE = readFileSync(new URL('../../app/ui/node_modules/axe-core/axe.min.js', import.meta.url), 'utf8')
 const scratch = mkdtempSync(join(tmpdir(), 'nacre-files-'))
 const file = (name) => join(scratch, name)
 // Two gradients, made for this test.
@@ -126,7 +140,7 @@ await step(['C4'], 'Reply, react, edit, delete, copy', async () => {
   await T.locator('.quoted', { hasText: 'needs paint' }).waitFor()
   await M.locator('.bubble', { hasText: 'needs paint' }).first().click({ button: 'right' })
   await picture('mira', '03-menu')
-  await M.getByRole('button', { name: 'React with ❤️' }).click()
+  await M.getByRole('menuitem', { name: 'React with ❤️' }).click()
   await T.locator('.reactions button', { hasText: '❤️' }).waitFor()
   await menu(mira, 'What color?', 'Edit')
   await M.getByRole('textbox', { name: 'Message', exact: true }).fill('Which color?')
@@ -911,6 +925,9 @@ await step(['A1'], 'Change the password, sign out, sign in with it, delete the a
   await T.getByLabel('Your password').fill(PASS)
   await tomas.button('Delete for good').click()
   await tomas.button('Create account').waitFor()
+})
+await step(['U2'], 'Every screen above can be read with weak eyes and with a screen reader (axe)', async () => {
+  check(unfair.size === 0, [...unfair].map(([what, where]) => `${where}: ${what}`).join(' | '))
 })
 await step(['U3'], 'Nothing went wrong in the background', async () => {
   // A frame can arrive a moment before its key. That is expected.

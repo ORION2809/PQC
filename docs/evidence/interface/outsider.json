@@ -1,26 +1,26 @@
 [
   {
-    "kind": "audio",
-    "bytes": 40971,
-    "framesDecoded": null,
-    "likeThePicture": null
-  },
-  {
     "kind": "video",
-    "bytes": 298841,
-    "framesDecoded": 1,
+    "bytes": 276197,
+    "framesDecoded": 0,
     "likeThePicture": 0
   },
   {
     "kind": "audio",
-    "bytes": 34324,
+    "bytes": 34791,
+    "framesDecoded": null,
+    "likeThePicture": null
+  },
+  {
+    "kind": "audio",
+    "bytes": 37983,
     "framesDecoded": null,
     "likeThePicture": null
   },
   {
     "kind": "video",
-    "bytes": 680811,
-    "framesDecoded": 0,
+    "bytes": 257860,
+    "framesDecoded": 2,
     "likeThePicture": 0
   }
 ]

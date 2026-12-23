@@ -68,9 +68,9 @@ export function Home() {
       {room && open ? (
         <Conversation key={room} room={open} />
       ) : (
-        <main className="nothing-open">
+        <div className="nothing-open">
           <Empty icon={MessageCircle} title="Pick a chat">Or press Ctrl N to start a new one.</Empty>
-        </main>
+        </div>
       )}
       {sheet === 'new' && <NewChat onClose={() => setSheet(null)} />}
       {sheet === 'settings' && <Settings onClose={() => setSheet(null)} />}

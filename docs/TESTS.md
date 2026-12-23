@@ -38,7 +38,7 @@ and not an emulator. The Android emulator and iPhone simulator runs are listed a
 | V3 | Mute, camera, another microphone, screen sharing | Interface test | passed |
 | V4 | The media server freezes and comes back | Interface test | passed |
 | U1 | Pictures in both sizes, light and dark | Interface test | passed |
-| U2 | Keyboard only; every control has a name; reduced motion; the back button closes what lies on top | Interface test | passed; a screen reader run by a person still open |
+| U2 | Keyboard only; reduced motion; the back button closes what lies on top; axe finds nothing on any screen of the run (contrast, names, order) | Interface test | passed; a screen reader run by a person still open |
 | U3 | Empty, offline and error states | Interface test | passed |
 | U4 | A notification hides the text unless allowed | Interface test | passed |
 | U5 | Android and iPhone builds | GitHub's machines | Android, Windows and Linux build, unsigned; iPhone open |

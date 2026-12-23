@@ -128,7 +128,7 @@ export const MessageRow = memo(function MessageRow({ item, room, me, nameOf, fir
           onClose={() => setMenu(null)}
           head={canAct && (
             <div className="quick" role="group" aria-label="React">
-              {QUICK.map((key) => <button key={key} type="button" onClick={() => { setMenu(null); react(key) }} aria-label={`React with ${key}`}>{key}</button>)}
+              {QUICK.map((key) => <button key={key} type="button" role="menuitem" onClick={() => { setMenu(null); react(key) }} aria-label={`React with ${key}`}>{key}</button>)}
             </div>
           )}
           entries={[
@@ -230,7 +230,7 @@ function Picture({ kind, file }: { kind: string; file: FileInfo }) {
   const width = Math.min(320, Math.max(150, (w / h) * 340))
   return (
     <>
-      <button type="button" className="picture-button" style={{ width, aspectRatio: `${w} / ${h}` }} onClick={() => setOpen(true)} aria-label={`Open ${FILE_WORDS[kind].toLowerCase()} ${file.name}`}>
+      <button type="button" className="picture-button" style={{ width, aspectRatio: `${w} / ${h}` }} onClick={() => setOpen(true)} aria-label={`Open ${FILE_WORDS[kind].toLowerCase()} ${file.name}${kind === 'video' && file.info?.duration ? `, ${length(file.info.duration)}` : ''}`}>
         {url ? <img src={url} alt="" /> : failed ? <span className="picture-gone">Not loaded</span> : <span className="picture-wait" />}
         {kind === 'video' && <span className="play"><Play size={24} fill="currentColor" aria-hidden /></span>}
         {kind === 'video' && file.info?.duration && <span className="duration">{length(file.info.duration)}</span>}

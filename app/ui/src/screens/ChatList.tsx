@@ -17,6 +17,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const [filter, setFilter] = useState<Filter>('all')
   const [query, setQuery] = useState('')
   const [menu, setMenu] = useState<{ room: RoomSummary; x: number; y: number } | null>(null)
+  const open = useStore(openRoom)
   const wanted = useDeferredValue(query.trim().toLowerCase())
   const found = useSearch(wanted)
 
@@ -35,9 +36,9 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   }, [list, filter, wanted])
 
   return (
-    <aside className="chat-list" aria-label="Chats">
+    <section className="chat-list" aria-label="Chats" role={open ? 'complementary' : 'main'}>
       <header>
-        <button type="button" className="me" onClick={() => onSheet('settings')} aria-label="Settings">
+        <button type="button" className="me" onClick={() => onSheet('settings')} aria-label="Chats, open settings">
           <Mark size={30} />
           <h1>Chats</h1>
         </button>
@@ -101,7 +102,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
         )}
       </div>
       {menu && <RoomMenu {...menu} onClose={() => setMenu(null)} />}
-    </aside>
+    </section>
   )
 }
 

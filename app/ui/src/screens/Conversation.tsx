@@ -58,7 +58,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
       <main className="conversation" aria-label={`Chat with ${room.name}`}>
         <header>
           <IconButton icon={ArrowLeft} label="Back to chats" look="back" onClick={() => (history.state?.chat ? history.back() : openRoom.set(null))} />
-          <button type="button" className="conversation-title" onClick={() => setDetails(!details)}>
+          <h1><button type="button" className="conversation-title" onClick={() => setDetails(!details)}>
             <Avatar name={room.name} seed={room.contact ?? room.id} url={room.avatar} size={40} />
             <span>
               <b>{room.name}</b>
@@ -67,7 +67,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
                 {status}
               </small>
             </span>
-          </button>
+          </button></h1>
           <IconButton icon={Phone} label="Voice call" onClick={() => attempt(joinCall(room, false))} />
           <IconButton icon={Video} label="Video call" onClick={() => attempt(joinCall(room, true))} />
           <IconButton icon={Info} label="Chat details" aria-pressed={details} onClick={() => setDetails(!details)} />

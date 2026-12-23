@@ -232,7 +232,7 @@ function SmallCall({ now }: { now: Call }) {
   const picture = now.seats.find((seat) => !seat.me && seat.open && (seat.screen || seat.camera))
   return (
     <div className="small-call" data-testid="small-call">
-      <button type="button" className="small-call-main" onClick={() => call.set({ ...now, small: false })} aria-label="Open the call">
+      <button type="button" className="small-call-main" onClick={() => call.set({ ...now, small: false })}><span className="unseen">Open the call</span>
         {picture ? <Picture track={(picture.screen ?? picture.camera)!} /> : <Avatar name={now.name} seed={now.contact ?? now.room} url={now.avatar} size={38} />}
         <span><b>{now.name}</b><small>{statusWords(now, clock)}</small></span>
         <Maximize2 size={16} aria-hidden />

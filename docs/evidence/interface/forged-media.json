@@ -5,7 +5,13 @@
       "red": 0,
       "tiles": 2,
       "played": 0,
-      "looks": 91
+      "looks": 70,
+      "other": {
+        "red": 0,
+        "tiles": 2,
+        "played": 0,
+        "looks": 72
+      }
     }
   },
   "double": {
@@ -14,7 +20,7 @@
       "red": 0,
       "tiles": 2,
       "played": 0,
-      "looks": 93
+      "looks": 85
     }
   }
 }

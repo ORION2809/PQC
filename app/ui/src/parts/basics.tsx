@@ -162,7 +162,7 @@ export function Menu({ at, entries, onClose, head }: { at: { x: number; y: numbe
     return () => before?.focus?.()
   }, [at.x, at.y])
   const move = (step: number) => {
-    const all = [...box.current!.querySelectorAll<HTMLElement>('.menu-entry')]
+    const all = [...box.current!.querySelectorAll<HTMLElement>('[role=menuitem]')]
     all[(all.indexOf(document.activeElement as HTMLElement) + step + all.length) % all.length]?.focus()
   }
   return (

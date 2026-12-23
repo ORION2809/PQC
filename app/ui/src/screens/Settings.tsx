@@ -131,7 +131,7 @@ function ProtectionPage() {
         {checks.map(([on, title, hint]) => <Row key={title} icon={on ? ShieldCheck : ShieldAlert} title={title} hint={hint} end={<small className={on ? 'good' : 'bad'}>{on ? 'Yes' : 'No'}</small>} />)}
       </section>
       <section>
-        <h4>Safe against a future quantum computer</h4>
+        <h3>Safe against a future quantum computer</h3>
         <ul className="bullets">
           <li>Messages, replies, reactions, edits, photos, files and voice messages.</li>
           <li>Voice, video and screen sharing in calls, with 256-bit keys that change when someone joins or leaves.</li>
@@ -140,7 +140,7 @@ function ProtectionPage() {
         <p className="fine">Keys start from {protection.key_exchange}. Both kinds would have to be broken together.</p>
       </section>
       <section>
-        <h4>What the server can still see</h4>
+        <h3>What the server can still see</h3>
         <ul className="bullets">
           <li>Your address, name and picture, and when you’re online.</li>
           <li>Who is in which chat, the names of groups, and when messages are sent and how big they are.</li>
@@ -148,7 +148,7 @@ function ProtectionPage() {
         </ul>
       </section>
       <section>
-        <h4>Not safe against a quantum computer yet</h4>
+        <h3>Not safe against a quantum computer yet</h3>
         <ul className="bullets">
           <li>The signatures that say who someone is. Forging one would need such a computer during the chat itself. Recording today doesn’t help with that.</li>
         </ul>

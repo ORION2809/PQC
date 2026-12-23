@@ -1,6 +1,7 @@
 # Where this project stands
 
 Read `docs/DESIGN.md` first, then `docs/DECISIONS.md` and `docs/FEATURES.md`.
+`docs/PRIVACY.md` says what servers can see, `SECURITY.md` how to report a weakness.
 
 - `core/vodozemac` and `core/matrix-rust-sdk` are forks. `UPSTREAM.md` names the commits they start from.
 - `app/engine` is the app without its interface: accounts, chats, keys, backup, call signalling.
