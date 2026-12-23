@@ -531,3 +531,125 @@ async fn call_keys_go_to_the_people_in_the_call_and_change() {
         )
         .await;
 }
+
+/// How long a bigger group takes. `NACRE_TEST_GROUP=40 cargo test --release --test live many -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "takes a minute or more"]
+async fn a_group_of_many() {
+    let Some(server) = server() else { return };
+    let size: usize = std::env::var("NACRE_TEST_GROUP").map_or(20, |size| {
+        size.parse().expect("NACRE_TEST_GROUP is a number")
+    });
+    let mut people = Vec::new();
+    while people.len() < size {
+        let some = (size - people.len()).min(8);
+        people.extend(
+            futures_util::future::join_all((0..some).map(|_| register(&server, "many"))).await,
+        );
+    }
+    let others: Vec<_> = people[1..].iter().map(|(_, id, _)| id).collect();
+    let alice = &people[0].0;
+    let start = std::time::Instant::now();
+    let took = |what: &str| {
+        println!(
+            "{what}: {:.1} s after the start",
+            start.elapsed().as_secs_f32()
+        )
+    };
+    let room = alice
+        .run(
+            "rooms.start_group",
+            json!({ "name": "Many", "people": others }),
+        )
+        .await["room"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    took("the group is made");
+    for (one, _, _) in &people[1..] {
+        one.until("the invite", "rooms.list", json!({}), |list| {
+            list["rooms"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["id"] == *room)
+        })
+        .await;
+        one.run("rooms.accept", json!({ "room": room })).await;
+    }
+    alice
+        .until("everyone", "rooms.info", json!({ "room": room }), |info| {
+            info["people"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|p| p["invited"] == false)
+                .count()
+                == size
+        })
+        .await;
+    took("everyone is in");
+    futures_util::future::join_all(
+        people
+            .iter()
+            .map(|(one, _, _)| one.run("timeline.open", json!({ "room": room }))),
+    )
+    .await;
+
+    // The first message starts a session with every device, the second only uses them.
+    for text in ["first", "second", "third"] {
+        let sent = std::time::Instant::now();
+        alice
+            .run("timeline.send", json!({ "room": room, "text": text }))
+            .await;
+        let mut waits =
+            futures_util::future::join_all(people[1..].iter().map(async |(one, id, _)| {
+                for _ in 0..360 {
+                    let answer = one.run("timeline.open", json!({ "room": room })).await;
+                    if find(answer["items"].as_array().unwrap(), text).is_some() {
+                        return sent.elapsed().as_secs_f32();
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                println!("{id} can't read it");
+                f32::INFINITY
+            }))
+            .await;
+        waits.sort_by(f32::total_cmp);
+        println!(
+            "the {text} message reached half of {size} people after {:.2} s and the last one after {:.2} s",
+            waits[waits.len() / 2],
+            waits.last().unwrap()
+        );
+        let never = waits.iter().filter(|wait| wait.is_infinite()).count();
+        assert_eq!(never, 0, "{never} people never read the {text} message");
+    }
+    // Someone leaves, so everyone gets a new key.
+    people[1]
+        .0
+        .run("rooms.leave", json!({ "room": room }))
+        .await;
+    alice
+        .until("one fewer", "rooms.info", json!({ "room": room }), |info| {
+            info["people"].as_array().unwrap().len() == size - 1
+        })
+        .await;
+    let sent = std::time::Instant::now();
+    people[2]
+        .0
+        .run(
+            "timeline.send",
+            json!({ "room": room, "text": "from another" }),
+        )
+        .await;
+    futures_util::future::join_all(
+        people[3..]
+            .iter()
+            .map(|(one, _, _)| one.sees(&room, "from another")),
+    )
+    .await;
+    println!(
+        "another person's first message, with a new key: {:.2} s",
+        sent.elapsed().as_secs_f32()
+    );
+}

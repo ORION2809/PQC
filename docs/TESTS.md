@@ -30,6 +30,7 @@ and not an emulator. The Android emulator and iPhone simulator runs are listed a
 | C5 | Typing, read marks, 70 messages back to the first, in order | Interface test | passed |
 | C6 | Photo with caption, video, file, voice message | Interface test | passed |
 | C7 | Name, picture, roles, invitation, removal | Interface test | passed |
+| C7 | 60 people in one group: everyone reads every message, also after someone leaves | `tests/live.rs`, `a_group_of_many` | passed |
 | C8 | Search on the device, and jump to the message | Interface test | passed |
 | C9 | A message goes for everyone after its time | Interface test | passed |
 | C10 | A draft survives a reload | Interface test | passed |

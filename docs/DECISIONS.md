@@ -42,3 +42,4 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 36 | On Android, back asks the page what lies on top, and in the list of chats it puts the app in the background | The framework only knows the page's history, so back closed the chat under an open dialog, and could end a call |
 | 37 | On Android a call runs in a foreground service with a notice that says only that there is a call | Android takes the microphone from an app in the background after a minute |
 | 38 | On an iPhone a finger from the left edge goes back, made in the page | The app is one page, so the system's own gesture would animate the wrong thing. The same rules as Android's back button decide what closes |
+| 39 | The app asks for a new person's devices as soon as it learns that they're in a chat | Upstream waits for the next sync of the encryption connection, up to 30 seconds. Until then their messages couldn't be opened |

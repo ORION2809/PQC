@@ -61,7 +61,7 @@ Status: `[ ]` open, `[~]` partly, `[x]` test passed. Working name of the app: Na
 - On a phone, messages and calls arrive while the app is open. Without push it can't be woken.
 - The Linux desktop app has no calls and no voice messages, because the web view there has neither.
 - A call may stop on Android when the app is in the background for long.
-- The longest group tested has four people. Bigger groups cost more with every device, see [DESIGN.md](DESIGN.md), section 10.
+- The biggest group tested has 60 people, all running on one computer: a message reached the last of them after 2 seconds, the very first after 6. The biggest call has three people. Bigger groups cost more with every device, see [DESIGN.md](DESIGN.md), section 10.
 
 Left out on purpose: link previews and stickers from servers (they tell a server what is in the
 chat), phone-number lookup (needs a contact server), chatting with ordinary Matrix apps.

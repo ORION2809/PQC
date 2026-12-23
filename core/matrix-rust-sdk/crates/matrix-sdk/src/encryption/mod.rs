@@ -991,6 +991,24 @@ impl Client {
         Ok(())
     }
 
+    /// Only ask for the devices of people whose list we don't have or know to be
+    /// old. Everything else waits for [`Client::send_outgoing_requests`].
+    pub(crate) async fn send_outgoing_key_queries(&self) -> Result<()> {
+        use matrix_sdk_base::crypto::types::requests::AnyOutgoingRequest;
+
+        let requests = {
+            let olm = self.olm_machine().await;
+            let Some(olm) = olm.as_ref() else { return Ok(()) };
+            olm.outgoing_requests().await?
+        };
+        for request in requests {
+            if matches!(request.request(), AnyOutgoingRequest::KeysQuery(_)) {
+                self.send_outgoing_request(request).await?;
+            }
+        }
+        Ok(())
+    }
+
     #[instrument(skip_all)]
     pub(crate) async fn send_outgoing_requests(&self) -> Result<()> {
         const MAX_CONCURRENT_REQUESTS: usize = 20;

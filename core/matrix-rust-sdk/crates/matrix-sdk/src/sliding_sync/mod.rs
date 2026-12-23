@@ -715,10 +715,21 @@ impl SlidingSync {
             //
             // Fixes https://github.com/element-hq/element-x-ios/issues/2428
             #[cfg(feature = "e2e-encryption")]
-            if this.is_e2ee_enabled()
-                && let Err(error) = this.inner.client.send_outgoing_requests().await
-            {
-                error!(?error, "Error while sending outgoing E2EE requests");
+            if this.is_e2ee_enabled() {
+                if let Err(error) = this.inner.client.send_outgoing_requests().await {
+                    error!(?error, "Error while sending outgoing E2EE requests");
+                }
+            } else {
+                // This connection may be the one that learns who is in a room. The
+                // connection for encryption would only ask for their devices after
+                // its own request, which may wait for half a minute. Messages from
+                // someone whose identity isn't known yet can't be read until then.
+                let client = this.inner.client.clone();
+                spawn(async move {
+                    if let Err(error) = client.send_outgoing_key_queries().await {
+                        warn!(?error, "Error while asking for the devices of new people");
+                    }
+                });
             }
 
             debug!("Done handling response");
