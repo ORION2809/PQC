@@ -12,13 +12,13 @@ and not an emulator. The Android emulator and iPhone simulator runs are listed a
 |---|---|---|---|
 | P1 | 210 library tests; an independent Python version agrees byte for byte | vodozemac | passed |
 | P2 | 475 crypto tests in post-quantum mode, 479 in the ordinary one | matrix-sdk-crypto | passed |
-| P3 | A proxy withholds, strips or swaps keys. The app says "Not sent", nothing leaves it, and only version 3 goes to devices | Interface test | passed |
+| P3 | A proxy withholds, strips or swaps keys, lists no devices, or answers with errors. The app says "Not sent", nothing leaves it, and only version 3 goes to devices | Interface test | passed |
 | P4 | Search of the server's database and files for everything the tests wrote | [result](evidence/interface/server-is-blind.txt) | passed |
-| P5 | Keys change on join and leave; someone removed gets none; a listener on the media server receives data but no picture | Interface test, `tests/live.rs`, [listener](evidence/interface/outsider.json) | passed |
+| P5 | Keys change on join and leave; someone removed gets none; a listener on the media server receives data but no picture; the media server can't speak under anyone's name; no forged quote; nothing goes to a third person in a chat for two | Interface test, `tests/live.rs`, [listener](evidence/interface/outsider.json), [forged media](evidence/interface/forged-media.json) | passed |
 | P6 | A second device reads old messages with the recovery key | Interface test | passed |
 | P7 | The protection screen follows app lock and connection | Interface test | passed |
 | A1 | Create, sign out, sign in, change password, delete | Interface test | passed |
-| A2 | Key shown, checked, refused when wrong, used on a second device | Interface test | passed |
+| A2 | Key shown, checked, refused when wrong, used on a second device; new keys after someone saw it | Interface test | passed |
 | A3 | Rename and remove a device; the removed one clears itself | Interface test | passed |
 | A4 | Seven emoji match on both sides, then "Verified" | Interface test, `tests/live.rs` | passed |
 | A5 | A changed identity stops sending until accepted | Interface test, matrix-sdk-crypto tests | passed |
@@ -57,8 +57,9 @@ and not an emulator. The Android emulator and iPhone simulator runs are listed a
 
 | What | Result, 23 December 2026 |
 |---|---|
-| matrix-sdk-crypto, post-quantum mode | 475 passed, 1 left out by its authors |
+| matrix-sdk-crypto, post-quantum mode | 476 passed, 1 left out by its authors |
 | matrix-sdk-crypto, original mode | 479 passed, 1 left out by its authors |
 | vodozemac fork, all features | 210 and 14 passed |
+| matrix-sdk-base, matrix-sdk and matrix-sdk-ui, original mode | 2,132 passed, 2 left out by their authors |
 | Test vectors, computed again by a second implementation in Python | all equal |
 | Random input to the v3 message decoder (AFL++) | 158.9 million inputs in 30 minutes, no crash, no hang. Short for a fuzz run: repeat for days before release |

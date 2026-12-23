@@ -1552,6 +1552,15 @@ impl Encryption {
         if unreachable.is_empty() {
             return Ok(unreachable);
         }
+        // A new device of ours may not have looked at their devices yet, and
+        // they may have a new one since we did.
+        {
+            let olm = self.client.olm_machine().await;
+            let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+            let missing = unreachable.iter().map(|user| user.as_ref());
+            let (request_id, request) = olm.query_keys_for_users(missing);
+            self.client.keys_query(&request_id, request.device_keys).await?;
+        }
         self.client.claim_one_time_keys(users()).await?;
         let olm = self.client.olm_machine().await;
         let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;

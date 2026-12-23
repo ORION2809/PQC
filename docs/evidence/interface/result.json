@@ -1,6 +1,6 @@
 {
-  "at": "2026-12-23T15:20:52.532Z",
-  "passed": 33,
+  "at": "2026-12-23T16:20:06.176Z",
+  "passed": 36,
   "failed": 0,
   "steps": [
     {
@@ -11,7 +11,7 @@
       ],
       "name": "Two people create accounts and prove they kept their recovery key",
       "passed": true,
-      "seconds": 3
+      "seconds": 2.7
     },
     {
       "items": [
@@ -29,7 +29,7 @@
       ],
       "name": "A chat starts, the invitation is accepted, and the first message is there",
       "passed": true,
-      "seconds": 3
+      "seconds": 2.8
     },
     {
       "items": [
@@ -37,7 +37,7 @@
       ],
       "name": "Reply, react, edit, delete, copy",
       "passed": true,
-      "seconds": 2.8
+      "seconds": 2.6
     },
     {
       "items": [
@@ -45,7 +45,7 @@
       ],
       "name": "Photo with caption, video, file and voice message",
       "passed": true,
-      "seconds": 5
+      "seconds": 4.8
     },
     {
       "items": [
@@ -55,7 +55,7 @@
       ],
       "name": "Search on the device, drafts, pin, mute, archive, mark as unread",
       "passed": true,
-      "seconds": 4.6
+      "seconds": 4.5
     },
     {
       "items": [
@@ -63,7 +63,7 @@
       ],
       "name": "Comparing emoji verifies the contact on both sides",
       "passed": true,
-      "seconds": 1.3
+      "seconds": 1.1
     },
     {
       "items": [
@@ -73,7 +73,7 @@
       ],
       "name": "A voice call rings, is answered, becomes a video call and ends",
       "passed": true,
-      "seconds": 9.6
+      "seconds": 8.1
     },
     {
       "items": [
@@ -81,7 +81,7 @@
       ],
       "name": "Someone in the media room without a key receives the call but can’t open the picture",
       "passed": true,
-      "seconds": 12.7
+      "seconds": 28.3
     },
     {
       "items": [
@@ -89,7 +89,7 @@
       ],
       "name": "A call can be declined, and a call nobody answers is over when the caller leaves",
       "passed": true,
-      "seconds": 7.1
+      "seconds": 6.8
     },
     {
       "items": [
@@ -97,7 +97,7 @@
       ],
       "name": "A third person joins",
       "passed": true,
-      "seconds": 2.1
+      "seconds": 1.4
     },
     {
       "items": [
@@ -105,7 +105,7 @@
       ],
       "name": "Dark theme and text size",
       "passed": true,
-      "seconds": 0.8
+      "seconds": 0.7
     },
     {
       "items": [
@@ -114,7 +114,7 @@
       ],
       "name": "A group: name, two invitations, roles, a new name",
       "passed": true,
-      "seconds": 3.9
+      "seconds": 3.2
     },
     {
       "items": [
@@ -122,7 +122,7 @@
       ],
       "name": "Mention and forward",
       "passed": true,
-      "seconds": 0.9
+      "seconds": 0.8
     },
     {
       "items": [
@@ -139,7 +139,7 @@
       ],
       "name": "Sharing the screen",
       "passed": true,
-      "seconds": 4.9
+      "seconds": 4.6
     },
     {
       "items": [
@@ -147,7 +147,7 @@
       ],
       "name": "A call survives a media server that stops answering for a while",
       "passed": true,
-      "seconds": 36.4
+      "seconds": 36.3
     },
     {
       "items": [
@@ -155,7 +155,7 @@
       ],
       "name": "Notifications hide what was written, unless they’re allowed to show it",
       "passed": true,
-      "seconds": 1.2
+      "seconds": 1.1
     },
     {
       "items": [
@@ -172,7 +172,7 @@
       ],
       "name": "Disappearing messages go for everyone",
       "passed": true,
-      "seconds": 31
+      "seconds": 30.8
     },
     {
       "items": [
@@ -180,7 +180,7 @@
       ],
       "name": "App lock hides everything and opens with the passcode",
       "passed": true,
-      "seconds": 1.8
+      "seconds": 1.6
     },
     {
       "items": [
@@ -198,7 +198,7 @@
       ],
       "name": "A second device is approved with the recovery key and reads the history",
       "passed": true,
-      "seconds": 7.6
+      "seconds": 7.5
     },
     {
       "items": [
@@ -206,7 +206,7 @@
       ],
       "name": "The device list renames and removes a device",
       "passed": true,
-      "seconds": 1.7
+      "seconds": 1.9
     },
     {
       "items": [
@@ -214,7 +214,7 @@
       ],
       "name": "Blocking hides someone and can be undone",
       "passed": true,
-      "seconds": 3.1
+      "seconds": 2.9
     },
     {
       "items": [
@@ -223,7 +223,7 @@
       ],
       "name": "Without a connection messages wait, and go out when it’s back",
       "passed": true,
-      "seconds": 7.7
+      "seconds": 6.5
     },
     {
       "items": [
@@ -231,7 +231,25 @@
       ],
       "name": "A server that withholds, strips or swaps keys gets no classical message out of the app",
       "passed": true,
-      "seconds": 14.8
+      "seconds": 23.8
+    },
+    {
+      "items": [
+        "P5",
+        "C4"
+      ],
+      "name": "A server can’t put its own words into a quote",
+      "passed": true,
+      "seconds": 10.6
+    },
+    {
+      "items": [
+        "P5",
+        "C2"
+      ],
+      "name": "Someone whom the server slips into a chat for two is seen, and gets nothing",
+      "passed": true,
+      "seconds": 1.8
     },
     {
       "items": [
@@ -240,7 +258,16 @@
       ],
       "name": "Someone starts over without a recovery key: nothing goes to them until they’re accepted",
       "passed": true,
-      "seconds": 9
+      "seconds": 6.7
+    },
+    {
+      "items": [
+        "A2",
+        "A5"
+      ],
+      "name": "Someone saw the recovery key: new keys, the old one opens nothing, the history stays",
+      "passed": true,
+      "seconds": 6.3
     },
     {
       "items": [
@@ -250,7 +277,7 @@
       ],
       "name": "Decline an invitation, load a long history, a group picture, leave a group",
       "passed": true,
-      "seconds": 11.5
+      "seconds": 8.5
     },
     {
       "items": [
@@ -266,7 +293,7 @@
       ],
       "name": "The keyboard alone opens a chat, writes and leaves",
       "passed": true,
-      "seconds": 0.9
+      "seconds": 0.7
     },
     {
       "items": [
@@ -274,7 +301,7 @@
       ],
       "name": "Change the password, sign out, sign in with it, delete the account",
       "passed": true,
-      "seconds": 5.2
+      "seconds": 4.8
     },
     {
       "items": [

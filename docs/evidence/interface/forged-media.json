@@ -1,0 +1,20 @@
+{
+  "stranger": {
+    "sent": 2,
+    "seen": {
+      "red": 0,
+      "tiles": 2,
+      "played": 0,
+      "looks": 91
+    }
+  },
+  "double": {
+    "sent": 2,
+    "seen": {
+      "red": 0,
+      "tiles": 2,
+      "played": 0,
+      "looks": 93
+    }
+  }
+}

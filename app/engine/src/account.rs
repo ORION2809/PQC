@@ -5,6 +5,7 @@ use std::{sync::Arc, time::Duration};
 use matrix_sdk::{
     Client, SessionChange, SqliteStoreConfig,
     authentication::matrix::MatrixSession,
+    encryption::CrossSigningResetAuthType,
     encryption::EncryptionSettings,
     ruma::{
         api::client::{
@@ -396,7 +397,7 @@ impl Engine {
     }
 
     /// Give the account a new identity that approves this device.
-    pub(crate) async fn approve_first_device(&self, client: &Client, password: &str) -> Result<()> {
+    async fn approve_first_device(&self, client: &Client, password: &str) -> Result<()> {
         let encryption = client.encryption();
         encryption.wait_for_e2ee_initialization_tasks().await;
         if let Err(error) = encryption.bootstrap_cross_signing(None).await {
@@ -406,6 +407,24 @@ impl Engine {
             let auth = password_auth(client, password, info.session.clone());
             encryption.bootstrap_cross_signing(Some(auth)).await?;
         }
+        Ok(())
+    }
+
+    /// Give the account a new identity, whatever it had before.
+    pub(crate) async fn new_identity(&self, client: &Client, password: &str) -> Result<()> {
+        let encryption = client.encryption();
+        encryption.wait_for_e2ee_initialization_tasks().await;
+        let Some(reset) = encryption.reset_cross_signing().await? else {
+            return Ok(());
+        };
+        let CrossSigningResetAuthType::Uiaa(info) = reset.auth_type() else {
+            return Err(Error::new(
+                "server",
+                "This server only lets its own website do that.",
+            ));
+        };
+        let auth = password_auth(client, password, Some(info.session().to_owned()));
+        reset.auth(auth).await?;
         Ok(())
     }
 

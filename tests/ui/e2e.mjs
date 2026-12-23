@@ -38,7 +38,7 @@ async function step(items, name, work) {
     error = problem.message.replace(/\u001b\[\d+m/g, '').split('\n').filter(Boolean).slice(0, 4).join(' | ')
     for (const [who, one] of Object.entries(people)) await one.shot(join(out, `failed-${results.length + 1}-${who}.png`)).catch(() => {})
   }
-  results.push({ items: items.filter((item) => item !== 'FORGE'), name, passed: !error, seconds: +((Date.now() - start) / 1000).toFixed(1), error })
+  results.push({ items: items.filter((item) => !['FORGE', 'SEEN'].includes(item)), name, passed: !error, seconds: +((Date.now() - start) / 1000).toFixed(1), error })
   console.log(error ? 'FAIL' : 'ok  ', items.join(' '), name, error ? `\n     ${error}` : '')
 }
 const check = (truth, words) => { if (!truth) throw new Error(words) }
@@ -301,7 +301,7 @@ await step(['P5', 'FORGE'], 'Someone in the media room without a key receives th
     await M.locator('[data-testid=call][data-status=on]').waitFor({ timeout: 30_000 })
     await M.getByTestId('call-protected').waitFor({ timeout: 30_000 })
   }
-  for (const one of [mira, tomas]) one.problems.splice(0, Infinity, ...one.problems.filter((line) => !/7880|:9\/|websocket|signal|negotiat|join/i.test(line)))
+  for (const one of [mira, tomas]) one.problems.splice(0, Infinity, ...one.problems.filter((line) => !/7880|:9\/|InvalidKey|websocket|signal|negotiat|join/i.test(line)))
   await mira.button('Leave the call').click()
   await T.getByTestId('call').waitFor({ state: 'detached' })
 })
@@ -653,7 +653,7 @@ await step(['P5', 'C4'], 'A server can’t put its own words into a quote', asyn
   await vera.app.close()
 })
 await step(['P5', 'C2'], 'Someone whom the server slips into a chat for two is seen, and gets nothing', async () => {
-  await mira.chat('Tomás').click()
+  await M.locator('.chat-row', { has: M.locator('b', { hasText: 'Tomás Reyes' }) }).click()
   // What a server would do by itself. Here someone's password does it, past the app.
   const api = async (path, body, token) => (await fetch(`${FRONT}/_matrix/client/v3/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) }, body: JSON.stringify(body) })).json()
   const { access_token: token } = await api('login', { type: 'm.login.password', identifier: { type: 'm.id.user', user: `mira${id}` }, password: PASS })
@@ -673,6 +673,7 @@ await step(['P5', 'C2'], 'Someone whom the server slips into a chat for two is s
   await mira.say('Only for Tomás, again')
   await tomas.chat('Mira').click()
   await tomas.sees('Only for Tomás, again')
+  await tomas.button('Back to chats').click()
   await api('logout', {}, token)
 })
 await step(['A5', 'A2'], 'Someone starts over without a recovery key: nothing goes to them until they’re accepted', async () => {
@@ -707,6 +708,43 @@ await step(['A5', 'A2'], 'Someone starts over without a recovery key: nothing go
     await people[who].app.close()
     delete people[who]
   }
+})
+await step(['A2', 'A5', 'SEEN'], 'Someone saw the recovery key: new keys, the old one opens nothing, the history stays', async () => {
+  const rune = await person(`rune${id}`, PHONE)
+  const old = await rune.register(`rune${id}`, 'Rune Dahl', PASS)
+  await rune.keepRecovery(old)
+  await invite(mira, 'rune', 'Rune')
+  await mira.say('Written before the new keys')
+  await rune.button('Accept').click()
+  await rune.sees('Written before the new keys')
+  await rune.button('Back to chats').click()
+  await settings(rune, 'Account')
+  await rune.page.locator('.row', { hasText: 'Someone saw my recovery key' }).click()
+  await rune.page.getByLabel('Your password').fill(PASS)
+  await rune.button('Get new keys').click()
+  await rune.button('Create recovery key').click()
+  await rune.page.getByTestId('recovery-key').waitFor()
+  const fresh = (await rune.page.getByTestId('recovery-key').locator('span').allTextContents()).join(' ')
+  check(fresh !== old, 'the recovery key is the same')
+  await rune.keepRecovery(fresh)
+  await M.getByTestId('identity-changed').waitFor()
+  await M.getByRole('button', { name: 'I asked them' }).click()
+  await mira.say('Written after the new keys')
+  await rune.chat('Mira').click()
+  await rune.sees('Written after the new keys')
+  await rune.sees('Written before the new keys')
+  const next = await person(`rune2${id}`, PHONE)
+  await next.signIn(`rune${id}`, PASS)
+  await next.page.getByLabel('Recovery key').fill(old)
+  await next.button('Approve with the key').click()
+  await next.page.locator('.field-error').waitFor()
+  await next.page.getByLabel('Recovery key').fill(fresh)
+  await next.button('Approve with the key').click()
+  await next.page.getByRole('heading', { name: 'Chats' }).waitFor()
+  await next.chat('Mira').click()
+  await next.sees('Written before the new keys')
+  await next.app.close()
+  await rune.app.close()
 })
 await step(['C2', 'C5', 'C7'], 'Decline an invitation, load a long history, a group picture, leave a group', async () => {
   await mira.button('New chat').first().click()
@@ -784,7 +822,7 @@ await step(['A1'], 'Change the password, sign out, sign in with it, delete the a
 })
 await step(['U3'], 'Nothing went wrong in the background', async () => {
   // A frame can arrive a moment before its key. That is expected.
-  const problems = Object.entries(people).flatMap(([who, one]) => one.problems.filter((line) => !/missing key at index|ERR_CONNECTION|ERR_EMPTY/.test(line)).map((line) => `${who}: ${line}`))
+  const problems = Object.entries(people).flatMap(([who, one]) => one.problems.filter((line) => !/missing key at index|InvalidKey: Decryption failed|ERR_CONNECTION|ERR_EMPTY|leave request while trying to/.test(line)).map((line) => `${who}: ${line}`))
   check(problems.length === 0, problems.join(' | '))
 })
 

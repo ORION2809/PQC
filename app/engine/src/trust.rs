@@ -146,7 +146,7 @@ impl Engine {
                     password: String,
                 }
                 let StartOver { password } = parse(args)?;
-                self.approve_first_device(client, &password)
+                self.new_identity(client, &password)
                     .await
                     .map_err(account::wrong_password)?;
                 encryption.symmetric_backup().delete().await?;

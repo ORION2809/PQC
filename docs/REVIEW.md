@@ -10,7 +10,7 @@ them. All are fixed; the last column says how that is checked.
 |---|---|---|
 | The media server could play its own sound under a contact's name | Every track must open with the sender's key, and its sender must be in the call | Interface test, [result](evidence/interface/forged-media.json) |
 | A third person slipped into a chat for two wasn't shown | Shown as a chat with three, and nothing is sent | Interface test |
-| A new recovery key left the old one working on the server's copy | The old entries go; "Someone saw my recovery key" makes new keys | Reading only |
+| A new recovery key left the old one working on the server's copy | The old entries go; "Someone saw my recovery key" makes new keys | Interface test, except the removal of the old entries: reading |
 | A quote could show unencrypted words that the server wrote | Marked as not encrypted | Interface test |
 | A made-up device or a fake outage got messages sent that nobody could open | Only approved devices count, and the queue checks again | Interface test for the outage and the empty list, reading for the device |
 | Call keys and rings were taken from someone whose identity changed | Refused until accepted | Reading only |
