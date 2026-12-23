@@ -14,12 +14,17 @@
 
 use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use super::{
     chain_key::{ChainKey, RemoteChainKey},
-    ratchet::{RatchetKey, RemoteRatchetKey},
+    ratchet::{KemRatchetKey, RatchetKey, RatchetPublicKey, RemoteRatchetKey},
+};
+use crate::{
+    MlKem768PublicKey,
+    olm::{messages::KemRatchetHeader, shared_secret::V3_PROTOCOL},
+    types::{KemSharedSecret, MlKem768Ciphertext},
 };
 
 const ADVANCEMENT_SEED: &[u8; 11] = b"OLM_RATCHET";
@@ -68,7 +73,99 @@ fn kdf(
     Some(output)
 }
 
+type Key = Box<[u8; 32]>;
+
+/// The public values that identify one step of the version 3 ratchet.
+struct RatchetTranscript<'a> {
+    previous_ratchet_key: &'a [u8; 32],
+    ratchet_key: &'a [u8; 32],
+    previous_kem_key: &'a MlKem768PublicKey,
+    kem_ciphertext: &'a MlKem768Ciphertext,
+    kem_key: &'a MlKem768PublicKey,
+}
+
+impl RatchetTranscript<'_> {
+    fn digest(&self) -> [u8; 32] {
+        Sha256::new()
+            .chain_update(V3_PROTOCOL)
+            .chain_update(b"_STEP")
+            .chain_update(self.previous_ratchet_key)
+            .chain_update(self.ratchet_key)
+            .chain_update(self.previous_kem_key.as_bytes())
+            .chain_update(self.kem_ciphertext.as_bytes())
+            .chain_update(self.kem_key.as_bytes())
+            .finalize()
+            .into()
+    }
+}
+
+/// The version 3 ratchet step.
+///
+/// ```text
+///     H = SHA-256(PROTOCOL || "_STEP" || T[i-1] || T[i] || K[i-1] || CT[i] || K[i])
+///
+///     R[i], C[i,0] = HKDF(R[i-1], ECDH(T[i-1], T[i]) || SS[i], PROTOCOL || "_RATCHET" || H, 64)
+/// ```
+fn hybrid_kdf(
+    root_key: &[u8; 32],
+    ratchet_key: &RatchetKey,
+    remote_ratchet_key: &RemoteRatchetKey,
+    kem_secret: &KemSharedSecret,
+    transcript: &RatchetTranscript<'_>,
+) -> Option<(Key, Key)> {
+    let dh_secret = ratchet_key.diffie_hellman(remote_ratchet_key)?;
+
+    let mut input = Zeroizing::new([0u8; 64]);
+    input[..32].copy_from_slice(dh_secret.as_bytes());
+    input[32..].copy_from_slice(kem_secret.as_bytes());
+
+    let hkdf: Hkdf<Sha256> = Hkdf::new(Some(root_key.as_ref()), input.as_slice());
+    let mut output = Zeroizing::new([0u8; 64]);
+
+    #[expect(
+        clippy::expect_used,
+        reason = "HKDF-SHA256 can expand up to 8160 bytes and we request 64"
+    )]
+    hkdf.expand_multi_info(
+        &[V3_PROTOCOL, b"_RATCHET", transcript.digest().as_slice()],
+        output.as_mut_slice(),
+    )
+    .expect("We should be able to expand the hybrid shared secret.");
+
+    let mut new_root_key = Box::new([0u8; 32]);
+    let mut chain_key = Box::new([0u8; 32]);
+    new_root_key.copy_from_slice(&output[..32]);
+    chain_key.copy_from_slice(&output[32..]);
+
+    Some((new_root_key, chain_key))
+}
+
 impl RemoteRootKey {
+    /// Start a sending chain of a version 3 session.
+    pub(super) fn advance_hybrid(
+        &self,
+        remote_ratchet_key: &RemoteRatchetKey,
+        remote_kem_key: &MlKem768PublicKey,
+    ) -> Option<(RootKey, ChainKey, RatchetKey, KemRatchetKey)> {
+        let ratchet_key = RatchetKey::new();
+        let (kem_ciphertext, kem_secret) = remote_kem_key.encapsulate();
+        let kem_key = KemRatchetKey::new(Some(kem_ciphertext.clone()));
+
+        let public_ratchet_key = RatchetPublicKey::from(&ratchet_key);
+        let transcript = RatchetTranscript {
+            previous_ratchet_key: remote_ratchet_key.0.as_bytes(),
+            ratchet_key: public_ratchet_key.as_ref().as_bytes(),
+            previous_kem_key: remote_kem_key,
+            kem_ciphertext: &kem_ciphertext,
+            kem_key: kem_key.public_key(),
+        };
+
+        let (root_key, chain_key) =
+            hybrid_kdf(&self.key, &ratchet_key, remote_ratchet_key, &kem_secret, &transcript)?;
+
+        Some((RootKey::new(root_key), ChainKey::new(chain_key), ratchet_key, kem_key))
+    }
+
     pub(super) const fn new(bytes: Box<[u8; 32]>) -> Self {
         Self { key: bytes }
     }
@@ -94,6 +191,35 @@ impl RemoteRootKey {
 }
 
 impl RootKey {
+    /// Start a receiving chain of a version 3 session.
+    ///
+    /// Returns `None` if the header has no ciphertext or if the Diffie-Hellman
+    /// operation is non-contributory.
+    pub(super) fn advance_hybrid(
+        &self,
+        old_ratchet_key: &RatchetKey,
+        old_kem_key: &KemRatchetKey,
+        remote_ratchet_key: &RemoteRatchetKey,
+        header: &KemRatchetHeader,
+    ) -> Option<(RemoteRootKey, RemoteChainKey)> {
+        let kem_ciphertext = header.ciphertext.as_ref()?;
+        let kem_secret = old_kem_key.decapsulate(kem_ciphertext);
+
+        let old_public_key = RatchetPublicKey::from(old_ratchet_key);
+        let transcript = RatchetTranscript {
+            previous_ratchet_key: old_public_key.as_ref().as_bytes(),
+            ratchet_key: remote_ratchet_key.0.as_bytes(),
+            previous_kem_key: old_kem_key.public_key(),
+            kem_ciphertext,
+            kem_key: &header.ratchet_key,
+        };
+
+        let (root_key, chain_key) =
+            hybrid_kdf(&self.key, old_ratchet_key, remote_ratchet_key, &kem_secret, &transcript)?;
+
+        Some((RemoteRootKey::new(root_key), RemoteChainKey::new(chain_key)))
+    }
+
     pub(super) const fn new(bytes: Box<[u8; 32]>) -> Self {
         Self { key: bytes }
     }

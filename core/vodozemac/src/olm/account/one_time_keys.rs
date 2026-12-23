@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use super::PUBLIC_MAX_ONE_TIME_KEYS;
 use crate::{
     Curve25519PublicKey,
-    types::{Curve25519SecretKey, KeyId},
+    types::{Curve25519SecretKey, KeyId, MlKem1024SecretKey},
 };
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -30,6 +30,9 @@ pub(super) struct OneTimeKeys {
     pub unpublished_public_keys: BTreeMap<KeyId, Curve25519PublicKey>,
     pub private_keys: BTreeMap<KeyId, Curve25519SecretKey>,
     pub key_ids_by_key: HashMap<Curve25519PublicKey, KeyId>,
+    /// The ML-KEM keys that are published together with a Curve25519 key, for
+    /// Olm version 3. Keys that come from a libolm pickle don't have one.
+    pub kem_keys: BTreeMap<KeyId, MlKem1024SecretKey>,
 }
 
 /// The result type for the one-time key generation operation.
@@ -50,6 +53,7 @@ impl OneTimeKeys {
             unpublished_public_keys: Default::default(),
             private_keys: Default::default(),
             key_ids_by_key: Default::default(),
+            kem_keys: Default::default(),
         }
     }
 
@@ -64,12 +68,20 @@ impl OneTimeKeys {
         self.key_ids_by_key.get(public_key).and_then(|key_id| self.private_keys.get(key_id))
     }
 
+    pub(super) fn get_kem_key(
+        &self,
+        public_key: &Curve25519PublicKey,
+    ) -> Option<&MlKem1024SecretKey> {
+        self.key_ids_by_key.get(public_key).and_then(|key_id| self.kem_keys.get(key_id))
+    }
+
     pub(super) fn remove_secret_key(
         &mut self,
         public_key: &Curve25519PublicKey,
     ) -> Option<Curve25519SecretKey> {
         self.key_ids_by_key.remove(public_key).and_then(|key_id| {
             self.unpublished_public_keys.remove(&key_id);
+            self.kem_keys.remove(&key_id);
             self.private_keys.remove(&key_id)
         })
     }
@@ -94,6 +106,7 @@ impl OneTimeKeys {
                 };
 
                 self.unpublished_public_keys.remove(&key_id);
+                self.kem_keys.remove(&key_id);
 
                 public_key
             } else {
@@ -118,6 +131,7 @@ impl OneTimeKeys {
     fn generate_one_time_key(&mut self) -> (Curve25519PublicKey, Option<Curve25519PublicKey>) {
         let key_id = KeyId(self.next_key_id);
         let key = Curve25519SecretKey::new();
+        self.kem_keys.insert(key_id, MlKem1024SecretKey::new());
         self.insert_secret_key(key_id, key, false)
     }
 
@@ -155,6 +169,8 @@ pub(super) struct OneTimeKeysPickle {
     next_key_id: u64,
     public_keys: BTreeMap<KeyId, Curve25519PublicKey>,
     private_keys: BTreeMap<KeyId, Curve25519SecretKey>,
+    #[serde(default)]
+    kem_keys: BTreeMap<KeyId, MlKem1024SecretKey>,
 }
 
 impl From<OneTimeKeysPickle> for OneTimeKeys {
@@ -170,6 +186,7 @@ impl From<OneTimeKeysPickle> for OneTimeKeys {
             unpublished_public_keys: pickle.public_keys.iter().map(|(&k, &v)| (k, v)).collect(),
             private_keys: pickle.private_keys,
             key_ids_by_key,
+            kem_keys: pickle.kem_keys,
         }
     }
 }
@@ -180,6 +197,7 @@ impl From<OneTimeKeys> for OneTimeKeysPickle {
             next_key_id: keys.next_key_id,
             public_keys: keys.unpublished_public_keys.iter().map(|(&k, &v)| (k, v)).collect(),
             private_keys: keys.private_keys,
+            kem_keys: keys.kem_keys,
         }
     }
 }
@@ -199,6 +217,7 @@ mod test {
         assert_eq!(store.unpublished_public_keys.len(), OneTimeKeys::MAX_ONE_TIME_KEYS);
         assert_eq!(store.private_keys.len(), OneTimeKeys::MAX_ONE_TIME_KEYS);
         assert_eq!(store.key_ids_by_key.len(), OneTimeKeys::MAX_ONE_TIME_KEYS);
+        assert_eq!(store.kem_keys.len(), OneTimeKeys::MAX_ONE_TIME_KEYS);
 
         store
             .private_keys
@@ -209,6 +228,7 @@ mod test {
         assert!(store.unpublished_public_keys.is_empty());
         assert_eq!(store.private_keys.len(), OneTimeKeys::MAX_ONE_TIME_KEYS);
         assert_eq!(store.key_ids_by_key.len(), OneTimeKeys::MAX_ONE_TIME_KEYS);
+        assert_eq!(store.kem_keys.len(), OneTimeKeys::MAX_ONE_TIME_KEYS);
 
         store.private_keys.keys().for_each(|key_id| assert!(store.is_secret_key_published(key_id)));
 
@@ -220,6 +240,7 @@ mod test {
         assert_eq!(store.unpublished_public_keys.len(), 10);
         assert_eq!(store.private_keys.len(), OneTimeKeys::MAX_ONE_TIME_KEYS);
         assert_eq!(store.key_ids_by_key.len(), OneTimeKeys::MAX_ONE_TIME_KEYS);
+        assert_eq!(store.kem_keys.len(), OneTimeKeys::MAX_ONE_TIME_KEYS);
 
         store
             .private_keys

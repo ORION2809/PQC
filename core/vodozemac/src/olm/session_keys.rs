@@ -13,14 +13,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use matrix_pickle::Decode;
+use matrix_pickle::{Decode, DecodeError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{Curve25519PublicKey, utilities::base64_encode};
 
 /// The set of keys that were used to establish the Olm Session.
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Decode)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 pub struct SessionKeys {
     /// The long-term [`Curve25519PublicKey`] of the session initiator.
     pub identity_key: Curve25519PublicKey,
@@ -31,6 +31,23 @@ pub struct SessionKeys {
     /// a key server, which was previously created and published by the
     /// recipient.
     pub one_time_key: Curve25519PublicKey,
+    /// The SHA-256 digest of the ML-KEM-1024 ciphertext the initiator sent.
+    ///
+    /// Only Olm version 3 sessions have one, it's `None` for the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kem_ciphertext_digest: Option<[u8; 32]>,
+}
+
+impl Decode for SessionKeys {
+    fn decode(reader: &mut impl std::io::Read) -> Result<Self, DecodeError> {
+        // The libolm format only knows the first versions of Olm.
+        Ok(Self {
+            identity_key: Decode::decode(reader)?,
+            base_key: Decode::decode(reader)?,
+            one_time_key: Decode::decode(reader)?,
+            kem_ciphertext_digest: None,
+        })
+    }
 }
 
 impl SessionKeys {
@@ -39,7 +56,8 @@ impl SessionKeys {
     ///
     /// A session ID is the SHA256 of the concatenation of three `SessionKeys`,
     /// the account's identity key, the ephemeral base key and the one-time
-    /// key which is used to establish the session.
+    /// key which is used to establish the session. For Olm version 3 the digest
+    /// of the ML-KEM ciphertext is appended to those.
     ///
     /// Due to the construction, every session ID is (probabilistically)
     /// globally unique.
@@ -50,6 +68,7 @@ impl SessionKeys {
             .chain_update(self.identity_key.as_bytes())
             .chain_update(self.base_key.as_bytes())
             .chain_update(self.one_time_key.as_bytes())
+            .chain_update(self.kem_ciphertext_digest.as_ref().map_or(&[][..], |d| d.as_slice()))
             .finalize();
 
         base64_encode(digest)
@@ -77,7 +96,12 @@ mod test {
     fn snapshot_session_keys_debug() {
         let key = Curve25519PublicKey::from_bytes([0; 32]);
 
-        let session_keys = SessionKeys { identity_key: key, base_key: key, one_time_key: key };
+        let session_keys = SessionKeys {
+            identity_key: key,
+            base_key: key,
+            one_time_key: key,
+            kem_ciphertext_digest: None,
+        };
 
         assert_debug_snapshot!(session_keys);
     }

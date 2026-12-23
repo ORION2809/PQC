@@ -98,6 +98,8 @@
 //! other side.
 
 mod account;
+#[cfg(test)]
+mod hybrid_tests;
 mod messages;
 pub(crate) mod session;
 mod session_config;
@@ -105,8 +107,8 @@ mod session_keys;
 mod shared_secret;
 
 pub use account::{
-    Account, AccountPickle, IdentityKeys, InboundCreationResult, OneTimeKeyGenerationResult,
-    SessionCreationError,
+    Account, AccountPickle, HybridPreKey, IdentityKeys, InboundCreationResult,
+    OneTimeKeyGenerationResult, SessionCreationError,
 };
 pub use messages::{Message, MessageType, OlmMessage, PreKeyMessage};
 pub use session::{

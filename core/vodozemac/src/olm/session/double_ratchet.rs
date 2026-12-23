@@ -21,11 +21,18 @@ use super::ratchet::RatchetKey;
 use super::{
     chain_key::ChainKey,
     message_key::MessageKey,
-    ratchet::{Ratchet, RatchetPublicKey, RemoteRatchetKey},
+    ratchet::{KemRatchetKey, Ratchet, RatchetPublicKey, RemoteRatchetKey},
     receiver_chain::ReceiverChain,
     root_key::{RemoteRootKey, RootKey},
 };
-use crate::olm::{EncryptionError, messages::Message, shared_secret::Shared3DHSecret};
+use crate::{
+    MlKem768PublicKey,
+    olm::{
+        DecryptionError, EncryptionError,
+        messages::{KemRatchetHeader, Message},
+        shared_secret::Shared3DHSecret,
+    },
+};
 
 /// The sender side of a double-ratchet implementation.
 ///
@@ -78,9 +85,39 @@ impl DoubleRatchet {
             .encrypt_truncated_mac(plaintext))
     }
 
+    /// Encrypt a message for an Olm version 3 session.
+    ///
+    /// Fails if this ratchet has no KEM keys, as it then isn't a version 3
+    /// ratchet and must not be used like one.
+    pub(super) fn encrypt_hybrid(&mut self, plaintext: &[u8]) -> Result<Message, EncryptionError> {
+        if !self.is_hybrid() {
+            return Err(EncryptionError::MissingKemKey);
+        }
+
+        let message_key = self.next_message_key().ok_or(EncryptionError::NonContributoryKey)?;
+
+        let header = match &self.inner {
+            DoubleRatchetState::Active(r) => r.kem_key.as_ref().map(|k| k.header().clone()),
+            DoubleRatchetState::Inactive(_) => None,
+        };
+
+        Ok(message_key.encrypt_hybrid(plaintext, header.ok_or(EncryptionError::MissingKemKey)?))
+    }
+
+    /// Does this ratchet use ML-KEM next to Curve25519?
+    pub(super) const fn is_hybrid(&self) -> bool {
+        match &self.inner {
+            DoubleRatchetState::Active(r) => r.kem_key.is_some(),
+            DoubleRatchetState::Inactive(r) => r.kem_ratchet_key.is_some(),
+        }
+    }
+
     /// Create a new `DoubleRatchet` instance, based on a newly-calculated
     /// shared secret.
     pub(super) fn active(shared_secret: Shared3DHSecret) -> Self {
+        // The first chain comes from the session setup, so there's nothing to
+        // encapsulate to yet. We only offer a key for the reply.
+        let kem_key = shared_secret.is_hybrid().then(|| KemRatchetKey::new(None).into());
         let (root_key, chain_key) = shared_secret.expand();
 
         let root_key = RootKey::new(root_key);
@@ -91,6 +128,7 @@ impl DoubleRatchet {
             ratchet_count: RatchetCount::new(),
             active_ratchet: Ratchet::new(root_key),
             symmetric_key_ratchet: chain_key,
+            kem_key,
         };
 
         Self { inner: ratchet.into() }
@@ -104,6 +142,7 @@ impl DoubleRatchet {
                 ratchet_count: RatchetCount::unknown(), // nor the ratchet count
                 active_ratchet: ratchet,
                 symmetric_key_ratchet: chain_key,
+                kem_key: None,
             }
             .into(),
         }
@@ -112,9 +151,11 @@ impl DoubleRatchet {
     pub(super) fn inactive_from_prekey_data(
         root_key: RemoteRootKey,
         ratchet_key: RemoteRatchetKey,
+        kem_ratchet_key: Option<MlKem768PublicKey>,
     ) -> Self {
         let ratchet_count = RatchetCount::new();
-        let ratchet = InactiveDoubleRatchet { root_key, ratchet_key, ratchet_count };
+        let ratchet =
+            InactiveDoubleRatchet { root_key, ratchet_key, ratchet_count, kem_ratchet_key };
 
         Self { inner: ratchet.into() }
     }
@@ -125,7 +166,8 @@ impl DoubleRatchet {
         ratchet_key: RemoteRatchetKey,
     ) -> Self {
         let ratchet_count = RatchetCount::unknown();
-        let ratchet = InactiveDoubleRatchet { root_key, ratchet_key, ratchet_count };
+        let ratchet =
+            InactiveDoubleRatchet { root_key, ratchet_key, ratchet_count, kem_ratchet_key: None };
 
         Self { inner: ratchet.into() }
     }
@@ -146,6 +188,7 @@ impl DoubleRatchet {
                 ratchet_count: RatchetCount::new(),
                 active_ratchet: Ratchet::new_with_ratchet_key(root_key, ratchet_key),
                 symmetric_key_ratchet: chain_key,
+                kem_key: None,
             }
             .into(),
         }
@@ -189,6 +232,30 @@ impl DoubleRatchet {
 
         Some((Self { inner: DoubleRatchetState::Inactive(ratchet) }, receiver_chain))
     }
+
+    /// The Olm version 3 variant of [`DoubleRatchet::advance`].
+    ///
+    /// This never changes `self`, not even if we're inactive: the other side
+    /// can't answer a key we haven't sent, so there's no chain to advance to.
+    pub(super) fn advance_hybrid(
+        &self,
+        ratchet_key: RemoteRatchetKey,
+        header: &KemRatchetHeader,
+    ) -> Result<(DoubleRatchet, ReceiverChain), DecryptionError> {
+        let DoubleRatchetState::Active(ratchet) = &self.inner else {
+            return Err(DecryptionError::UnexpectedRatchetKey);
+        };
+
+        if header.ciphertext.is_none() {
+            return Err(DecryptionError::MissingKemCiphertext);
+        }
+
+        let (ratchet, receiver_chain) = ratchet
+            .advance_hybrid(ratchet_key, header)
+            .ok_or(DecryptionError::NonContributoryKey)?;
+
+        Ok((Self { inner: DoubleRatchetState::Inactive(ratchet) }, receiver_chain))
+    }
 }
 
 impl Debug for DoubleRatchet {
@@ -231,6 +298,11 @@ struct InactiveDoubleRatchet {
     root_key: RemoteRootKey,
     ratchet_key: RemoteRatchetKey,
 
+    /// The other side's most recent ML-KEM ratchet key, if this is an Olm
+    /// version 3 session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kem_ratchet_key: Option<MlKem768PublicKey>,
+
     /// The number of times the ratchet has been advanced.
     ///
     /// If `root_key` contains root key `R`<sub>`i`</sub>, this is `i`.
@@ -243,7 +315,18 @@ struct InactiveDoubleRatchet {
 
 impl InactiveDoubleRatchet {
     fn activate(&self) -> Option<ActiveDoubleRatchet> {
-        let (root_key, chain_key, ratchet_key) = self.root_key.advance(&self.ratchet_key)?;
+        let (root_key, chain_key, ratchet_key, kem_key) = match &self.kem_ratchet_key {
+            Some(remote_key) => {
+                let (root_key, chain_key, ratchet_key, kem_key) =
+                    self.root_key.advance_hybrid(&self.ratchet_key, remote_key)?;
+                (root_key, chain_key, ratchet_key, Some(kem_key.into()))
+            }
+            None => {
+                let (root_key, chain_key, ratchet_key) =
+                    self.root_key.advance(&self.ratchet_key)?;
+                (root_key, chain_key, ratchet_key, None)
+            }
+        };
         let active_ratchet = Ratchet::new_with_ratchet_key(root_key, ratchet_key);
 
         Some(ActiveDoubleRatchet {
@@ -251,6 +334,7 @@ impl InactiveDoubleRatchet {
             ratchet_count: self.ratchet_count.advance(),
             active_ratchet,
             symmetric_key_ratchet: chain_key,
+            kem_key,
         })
     }
 }
@@ -295,6 +379,10 @@ struct ActiveDoubleRatchet {
 
     active_ratchet: Ratchet,
     symmetric_key_ratchet: ChainKey,
+
+    /// Our ML-KEM ratchet key, if this is an Olm version 3 session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kem_key: Option<Box<KemRatchetKey>>,
 }
 
 impl ActiveDoubleRatchet {
@@ -309,6 +397,31 @@ impl ActiveDoubleRatchet {
             root_key,
             ratchet_key,
             ratchet_count: new_ratchet_count.clone(),
+            kem_ratchet_key: None,
+        };
+        let receiver_chain = ReceiverChain::new(ratchet_key, remote_chain, new_ratchet_count);
+
+        Some((ratchet, receiver_chain))
+    }
+
+    fn advance_hybrid(
+        &self,
+        ratchet_key: RemoteRatchetKey,
+        header: &KemRatchetHeader,
+    ) -> Option<(InactiveDoubleRatchet, ReceiverChain)> {
+        let (root_key, remote_chain) = self.active_ratchet.root_key.advance_hybrid(
+            &self.active_ratchet.ratchet_key,
+            self.kem_key.as_ref()?,
+            &ratchet_key,
+            header,
+        )?;
+
+        let new_ratchet_count = self.ratchet_count.advance();
+        let ratchet = InactiveDoubleRatchet {
+            root_key,
+            ratchet_key,
+            ratchet_count: new_ratchet_count.clone(),
+            kem_ratchet_key: Some(header.ratchet_key.clone()),
         };
         let receiver_chain = ReceiverChain::new(ratchet_key, remote_chain, new_ratchet_count);
 

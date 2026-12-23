@@ -67,6 +67,7 @@ getrandom = "0.4.4"
 hkdf = "0.13.0"
 hmac = { version = "0.13.0", features = ["zeroize"] }
 hpke = { version = "0.15.2", default-features = false, features = ["alloc", "chacha", "getrandom", "x25519"] }
+libcrux-ml-kem = { version = "=0.0.13", default-features = false, features = ["mlkem768", "mlkem1024"] }
 matrix-pickle = { version = "0.2.3" }
 prost = "0.14.6"
 rand = "0.10.4"
@@ -86,6 +87,8 @@ criterion = { version = "6.1.0", package = "codspeed-criterion-compat" }
 olm-rs = "2.2.0"
 proptest = "1.12.0"
 insta = "1.49.0"
+# A second, unrelated ML-KEM implementation to compare results with.
+ml-kem = { version = "0.3.8", features = ["hazmat"] }
 
 [patch.crates-io]
 olm-rs = { git = "https://github.com/poljar/olm-rs", rev = "9f7108c3b852c39bf1d0f09ccaafb9a1cf7bb83e" }

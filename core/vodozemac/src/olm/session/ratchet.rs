@@ -22,7 +22,11 @@ use super::{
     chain_key::RemoteChainKey,
     root_key::{RemoteRootKey, RootKey},
 };
-use crate::{Curve25519PublicKey, types::Curve25519SecretKey};
+use crate::{
+    Curve25519PublicKey, MlKem768PublicKey,
+    olm::messages::KemRatchetHeader,
+    types::{Curve25519SecretKey, KemSharedSecret, MlKem768Ciphertext, MlKem768SecretKey},
+};
 
 /// A ratchet key which we created ourselves.
 ///
@@ -39,6 +43,38 @@ use crate::{Curve25519PublicKey, types::Curve25519SecretKey};
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(transparent)]
 pub(super) struct RatchetKey(pub(super) Curve25519SecretKey);
+
+/// The ML-KEM key that goes with a [`RatchetKey`] in a version 3 session.
+///
+/// It's replaced whenever the [`RatchetKey`] is, and dropped with it.
+#[derive(Serialize, Deserialize, Clone)]
+pub(super) struct KemRatchetKey {
+    secret_key: MlKem768SecretKey,
+    /// The header each message of our current chain carries: the public part of
+    /// `secret_key`, and our encapsulation to the other side's previous key.
+    header: KemRatchetHeader,
+}
+
+impl KemRatchetKey {
+    pub(super) fn new(ciphertext: Option<MlKem768Ciphertext>) -> Self {
+        let secret_key = MlKem768SecretKey::new();
+        let ratchet_key = secret_key.public_key();
+
+        Self { secret_key, header: KemRatchetHeader { ratchet_key, ciphertext } }
+    }
+
+    pub(super) const fn public_key(&self) -> &MlKem768PublicKey {
+        &self.header.ratchet_key
+    }
+
+    pub(super) const fn header(&self) -> &KemRatchetHeader {
+        &self.header
+    }
+
+    pub(super) fn decapsulate(&self, ciphertext: &MlKem768Ciphertext) -> KemSharedSecret {
+        self.secret_key.decapsulate(ciphertext)
+    }
+}
 
 /// The public part of a [`RatchetKey`].
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]

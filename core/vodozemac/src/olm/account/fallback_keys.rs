@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Curve25519PublicKey,
-    types::{Curve25519SecretKey, KeyId},
+    types::{Curve25519SecretKey, KeyId, MlKem1024SecretKey},
 };
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -24,13 +24,16 @@ pub(super) struct FallbackKey {
     pub key_id: KeyId,
     pub key: Curve25519SecretKey,
     pub published: bool,
+    /// The ML-KEM key that's published together with `key`, for Olm version 3.
+    #[serde(default)]
+    pub kem_key: Option<MlKem1024SecretKey>,
 }
 
 impl FallbackKey {
     fn new(key_id: KeyId) -> Self {
         let key = Curve25519SecretKey::new();
 
-        Self { key_id, key, published: false }
+        Self { key_id, key, published: false, kem_key: Some(MlKem1024SecretKey::new()) }
     }
 
     pub(super) fn public_key(&self) -> Curve25519PublicKey {
@@ -84,17 +87,24 @@ impl FallbackKeys {
         ret
     }
 
+    fn find(&self, public_key: &Curve25519PublicKey) -> Option<&FallbackKey> {
+        self.fallback_key.as_ref().filter(|f| f.public_key() == *public_key).or_else(|| {
+            self.previous_fallback_key.as_ref().filter(|f| f.public_key() == *public_key)
+        })
+    }
+
     pub(super) fn get_secret_key(
         &self,
         public_key: &Curve25519PublicKey,
     ) -> Option<&Curve25519SecretKey> {
-        self.fallback_key
-            .as_ref()
-            .filter(|f| f.public_key() == *public_key)
-            .or_else(|| {
-                self.previous_fallback_key.as_ref().filter(|f| f.public_key() == *public_key)
-            })
-            .map(|f| f.secret_key())
+        self.find(public_key).map(|f| f.secret_key())
+    }
+
+    pub(super) fn get_kem_key(
+        &self,
+        public_key: &Curve25519PublicKey,
+    ) -> Option<&MlKem1024SecretKey> {
+        self.find(public_key).and_then(|f| f.kem_key.as_ref())
     }
 
     pub(super) fn forget_previous_fallback_key(&mut self) -> Option<FallbackKey> {

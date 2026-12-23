@@ -228,7 +228,7 @@ impl Cipher {
     ///
     /// **Warning**: This is a low-level function and must be called before
     /// invoking the [`Cipher::decrypt()`] method.
-    #[cfg(all(not(fuzzing), feature = "experimental-session-config"))]
+    #[cfg(not(fuzzing))]
     pub fn verify_mac(&self, message: &[u8], tag: &Mac) -> Result<(), MacError> {
         let mut hmac = self.get_hmac();
 
@@ -257,7 +257,7 @@ impl Cipher {
     ///
     /// This mode is intended only for fuzzing vodozemac, as MAC verification
     /// typically filters out many inputs early in the process.
-    #[cfg(all(fuzzing, feature = "experimental-session-config"))]
+    #[cfg(fuzzing)]
     pub fn verify_mac(&self, _: &[u8], _: &Mac) -> Result<(), MacError> {
         Ok(())
     }

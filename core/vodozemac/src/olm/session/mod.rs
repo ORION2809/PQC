@@ -44,11 +44,12 @@ use super::{
 #[cfg(feature = "low-level-api")]
 use crate::hazmat::olm::MessageKey;
 use crate::{
-    Curve25519PublicKey, PickleError,
+    Curve25519PublicKey, MlKem768PublicKey, PickleError,
     olm::{
         messages::{Message, OlmMessage, PreKeyMessage},
         session::double_ratchet::RatchetCount,
     },
+    types::MlKem1024Ciphertext,
     utilities::{pickle, unpickle},
 };
 
@@ -85,6 +86,16 @@ pub enum DecryptionError {
     /// Too many messages have been skipped to attempt decrypting this message.
     #[error("The message gap was too big, got {0}, max allowed {1}")]
     TooBigMessageGap(u64, u64),
+    /// The message belongs to another version of Olm than the session.
+    #[error("The message version {0} doesn't match the version of the session")]
+    MismatchedVersion(u8),
+    /// The message starts a new ratchet step, but the other side has nothing
+    /// from us it could answer to. Only happens in Olm version 3 sessions.
+    #[error("The message has a ratchet key that can't belong to this session")]
+    UnexpectedRatchetKey,
+    /// The message starts a new ratchet step but has no ML-KEM ciphertext.
+    #[error("The message advances the ratchet without an ML-KEM ciphertext")]
+    MissingKemCiphertext,
 }
 
 /// Error type for Olm-based encryption failures.
@@ -100,6 +111,10 @@ pub enum EncryptionError {
          resulting in an insecure shared secret"
     )]
     NonContributoryKey,
+    /// The session is configured for Olm version 3 but has no ML-KEM keys. We
+    /// refuse to encrypt rather than fall back to a classical message.
+    #[error("The session has no ML-KEM keys, but its configuration requires them")]
+    MissingKemKey,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -177,11 +192,15 @@ pub struct Session {
     sending_ratchet: DoubleRatchet,
     receiving_chains: ChainStore,
     config: SessionConfig,
+    /// The ML-KEM-1024 ciphertext of an Olm version 3 session we've started.
+    /// It's part of every pre-key message, and dropped once we have a reply.
+    kem_ciphertext: Option<MlKem1024Ciphertext>,
 }
 
 impl Debug for Session {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self { session_keys: _, sending_ratchet, receiving_chains, config } = self;
+        let Self { session_keys: _, sending_ratchet, receiving_chains, config, kem_ciphertext: _ } =
+            self;
 
         f.debug_struct("Session")
             .field("session_id", &self.session_id())
@@ -274,6 +293,7 @@ impl Session {
     ///     identity_key: Curve25519PublicKey::from_bytes([1u8; 32]),
     ///     base_key: Curve25519PublicKey::from_bytes([2u8; 32]),
     ///     one_time_key: Curve25519PublicKey::from_bytes([3u8; 32]),
+    ///     kem_ciphertext_digest: None,
     /// };
     ///
     /// let mut session = Session::from_root_key_material(
@@ -308,7 +328,13 @@ impl Session {
             ratchet::RatchetKey::from(crate::Curve25519SecretKey::from_slice(ratchet_key_secret)),
         );
 
-        Self { session_keys, sending_ratchet, receiving_chains: ChainStore::new(), config }
+        Self {
+            session_keys,
+            sending_ratchet,
+            receiving_chains: ChainStore::new(),
+            config,
+            kem_ciphertext: None,
+        }
     }
 
     /// hazmat: build the *receiving* side of a [`Session`] from raw key
@@ -346,6 +372,7 @@ impl Session {
             root_key_box,
             remote_chain_key_box,
             remote_ratchet_key,
+            None,
         )
     }
 
@@ -361,6 +388,7 @@ impl Session {
         config: SessionConfig,
         shared_secret: Shared3DHSecret,
         session_keys: SessionKeys,
+        kem_ciphertext: Option<MlKem1024Ciphertext>,
     ) -> Self {
         let local_ratchet = DoubleRatchet::active(shared_secret);
 
@@ -369,6 +397,7 @@ impl Session {
             sending_ratchet: local_ratchet,
             receiving_chains: Default::default(),
             config,
+            kem_ciphertext,
         }
     }
 
@@ -376,11 +405,19 @@ impl Session {
         config: SessionConfig,
         shared_secret: RemoteShared3DHSecret,
         remote_ratchet_key: Curve25519PublicKey,
+        remote_kem_ratchet_key: Option<MlKem768PublicKey>,
         session_keys: SessionKeys,
     ) -> Self {
         let (root_key, remote_chain_key) = shared_secret.expand();
 
-        Self::new_receiving(config, session_keys, root_key, remote_chain_key, remote_ratchet_key)
+        Self::new_receiving(
+            config,
+            session_keys,
+            root_key,
+            remote_chain_key,
+            remote_ratchet_key,
+            remote_kem_ratchet_key,
+        )
     }
 
     /// Build a session whose only chain so far is the other side's sender
@@ -392,12 +429,17 @@ impl Session {
         root_key: Box<[u8; 32]>,
         remote_chain_key: Box<[u8; 32]>,
         remote_ratchet_key: Curve25519PublicKey,
+        remote_kem_ratchet_key: Option<MlKem768PublicKey>,
     ) -> Self {
         let remote_ratchet_key = RemoteRatchetKey::from(remote_ratchet_key);
         let root_key = RemoteRootKey::new(root_key);
         let remote_chain_key = RemoteChainKey::new(remote_chain_key);
 
-        let local_ratchet = DoubleRatchet::inactive_from_prekey_data(root_key, remote_ratchet_key);
+        let local_ratchet = DoubleRatchet::inactive_from_prekey_data(
+            root_key,
+            remote_ratchet_key,
+            remote_kem_ratchet_key,
+        );
         let remote_ratchet =
             ReceiverChain::new(remote_ratchet_key, remote_chain_key, RatchetCount::new());
 
@@ -409,6 +451,7 @@ impl Session {
             sending_ratchet: local_ratchet,
             receiving_chains: ratchet_store,
             config,
+            kem_ciphertext: None,
         }
     }
 
@@ -438,10 +481,16 @@ impl Session {
             Version::V1 => self.sending_ratchet.encrypt_truncated_mac(plaintext.as_ref()),
             #[cfg(feature = "experimental-session-config")]
             Version::V2 => self.sending_ratchet.encrypt(plaintext.as_ref()),
+            Version::V3 => self.sending_ratchet.encrypt_hybrid(plaintext.as_ref()),
         }?;
 
         if self.has_received_message() {
             Ok(OlmMessage::Normal(message))
+        } else if self.is_post_quantum() {
+            let ciphertext = self.kem_ciphertext.clone().ok_or(EncryptionError::MissingKemKey)?;
+            let message = PreKeyMessage::new_hybrid(self.session_keys, message, ciphertext);
+
+            Ok(OlmMessage::PreKey(message))
         } else {
             let message = PreKeyMessage::new(self.session_keys, message);
 
@@ -457,6 +506,12 @@ impl Session {
     /// Get the [`SessionConfig`] that this [`Session`] is configured to use.
     pub const fn session_config(&self) -> SessionConfig {
         self.config
+    }
+
+    /// Is this an Olm version 3 session, whose keys come from Curve25519 and
+    /// ML-KEM together?
+    pub const fn is_post_quantum(&self) -> bool {
+        matches!(self.config.version, Version::V3)
     }
 
     /// Get the [`MessageKey`] to encrypt the next message.
@@ -490,8 +545,25 @@ impl Session {
     ) -> Result<Vec<u8>, DecryptionError> {
         let ratchet_key = RemoteRatchetKey::from(message.ratchet_key);
 
+        // A version 3 session only takes version 3 messages, and nobody else
+        // takes those.
+        if self.is_post_quantum() != message.kem.is_some() {
+            return Err(DecryptionError::MismatchedVersion(message.version));
+        }
+
         if let Some(ratchet) = self.receiving_chains.find_ratchet(&ratchet_key) {
             ratchet.decrypt(message, &self.config)
+        } else if let Some(header) = &message.kem {
+            let (sending_ratchet, mut remote_ratchet) =
+                self.sending_ratchet.advance_hybrid(ratchet_key, header)?;
+
+            let plaintext = remote_ratchet.decrypt(message, &self.config)?;
+
+            self.sending_ratchet = sending_ratchet;
+            self.receiving_chains.push(remote_ratchet);
+            self.kem_ciphertext = None;
+
+            Ok(plaintext)
         } else {
             let (sending_ratchet, mut remote_ratchet) =
                 self.sending_ratchet
@@ -515,6 +587,7 @@ impl Session {
             sending_ratchet: self.sending_ratchet.clone(),
             receiving_chains: self.receiving_chains.clone(),
             config: self.config,
+            kem_ciphertext: self.kem_ciphertext.clone(),
         }
     }
 
@@ -669,6 +742,7 @@ mod libolm_compat {
                     sending_ratchet,
                     receiving_chains,
                     config: SessionConfig::version_1(),
+                    kem_ciphertext: None,
                 })
             } else if let Some(chain) = receiving_chains.get(0) {
                 let sending_ratchet = DoubleRatchet::inactive_from_libolm_pickle(
@@ -681,6 +755,7 @@ mod libolm_compat {
                     sending_ratchet,
                     receiving_chains,
                     config: SessionConfig::version_1(),
+                    kem_ciphertext: None,
                 })
             } else {
                 Err(crate::LibolmPickleError::InvalidSession)
@@ -698,6 +773,8 @@ pub struct SessionPickle {
     receiving_chains: ChainStore,
     #[serde(default = "default_config")]
     config: SessionConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kem_ciphertext: Option<MlKem1024Ciphertext>,
 }
 
 const fn default_config() -> SessionConfig {
@@ -728,6 +805,7 @@ impl From<SessionPickle> for Session {
             sending_ratchet: pickle.sending_ratchet,
             receiving_chains: pickle.receiving_chains,
             config: pickle.config,
+            kem_ciphertext: pickle.kem_ciphertext,
         }
     }
 }
@@ -1036,6 +1114,7 @@ mod test {
             identity_key: Curve25519PublicKey::from_bytes([0xAA; 32]),
             base_key: Curve25519PublicKey::from_bytes([0xBB; 32]),
             one_time_key: Curve25519PublicKey::from_bytes([0xCC; 32]),
+            kem_ciphertext_digest: None,
         };
 
         let root_key = [0x11u8; 32];
@@ -1079,6 +1158,7 @@ mod test {
             identity_key: alice.curve25519_key(),
             base_key: Curve25519PublicKey::from(&base_key),
             one_time_key: bob.curve25519_key(),
+            kem_ciphertext_digest: None,
         };
         // Stand-ins for what a caller-run handshake derives on both sides.
         let (root_key, chain_key, ratchet_key_secret) = ([7u8; 32], [8u8; 32], [9u8; 32]);

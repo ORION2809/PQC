@@ -228,7 +228,8 @@ pub use base64::DecodeError as Base64DecodeError;
 pub use prost::DecodeError as ProtoBufDecodeError;
 pub use types::{
     Curve25519PublicKey, Curve25519SecretKey, Ed25519Keypair, Ed25519PublicKey, Ed25519SecretKey,
-    Ed25519Signature, KeyError, KeyId, SharedSecret, SignatureError,
+    Ed25519Signature, KeyError, KeyId, MlKem768PublicKey, MlKem1024PublicKey, SharedSecret,
+    SignatureError,
 };
 pub use utilities::{base64_decode, base64_encode};
 
@@ -336,6 +337,13 @@ pub enum DecodeError {
     /// The message wasn't valid base64.
     #[error("The message wasn't valid base64: {0}")]
     Base64(#[from] Base64DecodeError),
+    /// A field that this version of the message requires is missing.
+    #[error("The message is missing the {0} field")]
+    MissingField(&'static str),
+    /// The message has more than one possible encoding and this isn't the one
+    /// we would have produced. Olm version 3 only accepts a single encoding.
+    #[error("The message isn't canonically encoded")]
+    NonCanonicalEncoding,
 }
 
 /// The version of vodozemac that is being used.

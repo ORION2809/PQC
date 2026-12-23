@@ -17,10 +17,11 @@ use std::{fmt::Debug, str::FromStr};
 use prost::Message as ProstMessage;
 use serde::{Deserialize, Serialize};
 
-use super::Message;
+use super::{Message, message::HYBRID_VERSION};
 use crate::{
     Curve25519PublicKey, DecodeError,
     olm::SessionKeys,
+    types::MlKem1024Ciphertext,
     utilities::{base64_decode, base64_encode, encode_protobuf_message},
 };
 
@@ -34,10 +35,18 @@ use crate::{
 pub struct PreKeyMessage {
     pub(crate) session_keys: SessionKeys,
     pub(crate) message: Message,
+    /// The ML-KEM-1024 encapsulation of an Olm version 3 session setup.
+    pub(crate) kem_ciphertext: Option<MlKem1024Ciphertext>,
 }
 
 impl PreKeyMessage {
     const VERSION: u8 = 3;
+
+    /// The version byte, which is the same as the embedded message's for Olm
+    /// version 3.
+    const fn version(&self) -> u8 {
+        if self.kem_ciphertext.is_some() { HYBRID_VERSION } else { Self::VERSION }
+    }
 
     /// The single-use key that was uploaded to a public key directory by the
     /// receiver of the message. Should be used to establish a [`Session`].
@@ -117,15 +126,19 @@ impl PreKeyMessage {
     ///
     /// The last key/value pair in a [`PreKeyMessage`] is a normal Olm
     /// [`Message`].
+    ///
+    /// For Olm version 3 the version byte is 5 and one more pair follows, with
+    /// the tag 0x2A: the ML-KEM-1024 encapsulation to the receiver's key.
     pub fn to_bytes(&self) -> Vec<u8> {
         let message = ProtoBufPreKeyMessage {
             one_time_key: self.session_keys.one_time_key.as_bytes().to_vec(),
             base_key: self.session_keys.base_key.as_bytes().to_vec(),
             identity_key: self.session_keys.identity_key.as_bytes().to_vec(),
             message: self.message.to_bytes(),
+            kem_ciphertext: self.kem_ciphertext.as_ref().map(|c| c.as_bytes().to_vec()),
         };
 
-        encode_protobuf_message(message, Self::VERSION)
+        encode_protobuf_message(message, self.version())
     }
 
     /// Try to decode the given string as an Olm [`PreKeyMessage`].
@@ -151,7 +164,15 @@ impl PreKeyMessage {
     }
 
     pub(crate) const fn new(session_keys: SessionKeys, message: Message) -> Self {
-        Self { session_keys, message }
+        Self { session_keys, message, kem_ciphertext: None }
+    }
+
+    pub(crate) const fn new_hybrid(
+        session_keys: SessionKeys,
+        message: Message,
+        kem_ciphertext: MlKem1024Ciphertext,
+    ) -> Self {
+        Self { session_keys, message, kem_ciphertext: Some(kem_ciphertext) }
     }
 }
 
@@ -196,7 +217,7 @@ impl TryFrom<&[u8]> for PreKeyMessage {
     fn try_from(value: &[u8]) -> Result<Self, Self::Error> {
         let version = *value.first().ok_or(DecodeError::MissingVersion)?;
 
-        if version != Self::VERSION {
+        if version != Self::VERSION && version != HYBRID_VERSION {
             Err(DecodeError::InvalidVersion(Self::VERSION, version))
         } else {
             let decoded = ProtoBufPreKeyMessage::decode(&value[1..value.len()])?;
@@ -204,11 +225,38 @@ impl TryFrom<&[u8]> for PreKeyMessage {
             let base_key = Curve25519PublicKey::from_slice(&decoded.base_key)?;
             let identity_key = Curve25519PublicKey::from_slice(&decoded.identity_key)?;
 
-            let message = decoded.message.try_into()?;
+            let message: Message = decoded.message.try_into()?;
 
-            let session_keys = SessionKeys { one_time_key, identity_key, base_key };
+            let kem_ciphertext = if version == HYBRID_VERSION {
+                let ciphertext = decoded
+                    .kem_ciphertext
+                    .as_deref()
+                    .ok_or(DecodeError::MissingField("KEM ciphertext"))?;
 
-            Ok(Self { session_keys, message })
+                Some(MlKem1024Ciphertext::from_slice(ciphertext)?)
+            } else {
+                None
+            };
+
+            // The two layers have to agree on the version.
+            if (message.version() == HYBRID_VERSION) != (version == HYBRID_VERSION) {
+                return Err(DecodeError::InvalidVersion(version, message.version()));
+            }
+
+            let session_keys = SessionKeys {
+                one_time_key,
+                identity_key,
+                base_key,
+                kem_ciphertext_digest: kem_ciphertext.as_ref().map(MlKem1024Ciphertext::digest),
+            };
+
+            let decoded = Self { session_keys, message, kem_ciphertext };
+
+            if version == HYBRID_VERSION && decoded.to_bytes() != value {
+                return Err(DecodeError::NonCanonicalEncoding);
+            }
+
+            Ok(decoded)
         }
     }
 }
@@ -223,4 +271,6 @@ struct ProtoBufPreKeyMessage {
     identity_key: Vec<u8>,
     #[prost(bytes, tag = "4")]
     message: Vec<u8>,
+    #[prost(bytes = "vec", optional, tag = "5")]
+    kem_ciphertext: Option<Vec<u8>>,
 }

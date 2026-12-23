@@ -20,7 +20,7 @@ use zeroize::Zeroize;
 use super::{DecryptionError, ratchet::RatchetPublicKey};
 use crate::{
     cipher::{Cipher, Mac},
-    olm::messages::Message,
+    olm::messages::{KemRatchetHeader, Message},
 };
 
 /// A single-use encryption key for per-message encryption.
@@ -102,6 +102,22 @@ impl MessageKey {
         message
     }
 
+    /// Encrypt the given plaintext for an Olm version 3 session.
+    ///
+    /// The MAC isn't truncated and covers the KEM header too.
+    pub(super) fn encrypt_hybrid(self, plaintext: &[u8], header: KemRatchetHeader) -> Message {
+        let cipher = Cipher::new(&self.key);
+        let ciphertext = cipher.encrypt(plaintext);
+
+        let mut message =
+            Message::new_hybrid(*self.ratchet_key.as_ref(), self.index, ciphertext, header);
+
+        let mac = cipher.mac(&message.to_mac_bytes());
+        message.set_mac(mac);
+
+        message
+    }
+
     /// Encrypts the provided plaintext using this [`MessageKey`].
     ///
     /// This method authenticates the ciphertext with an 8-byte message
@@ -163,7 +179,6 @@ impl RemoteMessageKey {
         }
     }
 
-    #[cfg(feature = "experimental-session-config")]
     pub(super) fn decrypt(&self, message: &Message) -> Result<Vec<u8>, DecryptionError> {
         let cipher = Cipher::new(&self.key);
 

@@ -14,6 +14,7 @@
 
 mod curve25519;
 mod ed25519;
+mod mlkem;
 
 pub(crate) use curve25519::{Curve25519Keypair, Curve25519KeypairPickle};
 pub use curve25519::{Curve25519PublicKey, Curve25519SecretKey};
@@ -21,6 +22,10 @@ pub(crate) use ed25519::Ed25519KeypairPickle;
 pub use ed25519::{
     Ed25519Keypair, Ed25519PublicKey, Ed25519SecretKey, Ed25519Signature, SignatureError,
 };
+pub(crate) use mlkem::{
+    KemSharedSecret, MlKem768Ciphertext, MlKem768SecretKey, MlKem1024Ciphertext, MlKem1024SecretKey,
+};
+pub use mlkem::{MlKem768PublicKey, MlKem1024PublicKey};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 pub use x25519_dalek::SharedSecret;
@@ -89,6 +94,11 @@ pub enum KeyError {
          resulting in an insecure shared secret"
     )]
     NonContributoryKey,
+
+    /// The bytes have the right length but aren't a valid ML-KEM public key,
+    /// as they fail the modulus check FIPS 203 requires.
+    #[error("The {0} public key failed the FIPS 203 modulus check")]
+    InvalidKemKey(&'static str),
 }
 
 #[cfg(test)]

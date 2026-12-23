@@ -18,13 +18,30 @@ use prost::Message as ProstMessage;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Curve25519PublicKey, DecodeError,
+    Curve25519PublicKey, DecodeError, MlKem768PublicKey,
     cipher::{Mac, MessageMac},
+    types::MlKem768Ciphertext,
     utilities::{base64_decode, base64_encode, encode_protobuf_message, extract_mac},
 };
 
 pub(crate) const MAC_TRUNCATED_VERSION: u8 = 3;
 pub(crate) const VERSION: u8 = 4;
+/// The version of messages that belong to an Olm version 3 session.
+pub(crate) const HYBRID_VERSION: u8 = 5;
+
+/// The post-quantum half of the ratchet information in a message.
+///
+/// Like the Curve25519 ratchet key, it's the same for all messages of a chain
+/// and repeated in each, so any one of them is enough to advance the ratchet.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct KemRatchetHeader {
+    /// The sender's ML-KEM key for this chain, the reply encapsulates to it.
+    pub(crate) ratchet_key: MlKem768PublicKey,
+    /// The encapsulation to the receiver's previous ML-KEM key. The first chain
+    /// of a session has none, as its keys come from the session setup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ciphertext: Option<MlKem768Ciphertext>,
+}
 
 /// An encrypted Olm message.
 ///
@@ -39,6 +56,7 @@ pub struct Message {
     pub(crate) chain_index: u64,
     pub(crate) ciphertext: Vec<u8>,
     pub(crate) mac: MessageMac,
+    pub(crate) kem: Option<KemRatchetHeader>,
 }
 
 impl Message {
@@ -90,6 +108,14 @@ impl Message {
     /// Ratchet-Key|  0x0A | String |The public part of the ratchet key
     /// Chain-Index|  0x10 | Integer|The chain index, of the message
     /// Cipher-Text|  0x22 | String |The cipher-text of the message
+    ///
+    /// Messages with the version byte 5 belong to Olm version 3 and have two
+    /// more:
+    ///
+    /// **Name**      |**Tag**|**Type**|               **Meaning**
+    /// :------------:|:-----:|:------:|:-----------------------------------------:
+    /// KEM-Ratchet-Key| 0x2A | String |The sender's ML-KEM-768 ratchet key
+    /// KEM-Cipher-Text| 0x32 | String |The ML-KEM-768 encapsulation, not in the first chain
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut message = self.encode();
         message.extend(self.mac.as_bytes());
@@ -113,6 +139,22 @@ impl Message {
         base64_encode(self.to_bytes())
     }
 
+    pub(crate) fn new_hybrid(
+        ratchet_key: Curve25519PublicKey,
+        chain_index: u64,
+        ciphertext: Vec<u8>,
+        kem: KemRatchetHeader,
+    ) -> Self {
+        Self {
+            version: HYBRID_VERSION,
+            ratchet_key,
+            chain_index,
+            ciphertext,
+            mac: Mac([0u8; Mac::LENGTH]).into(),
+            kem: Some(kem),
+        }
+    }
+
     #[cfg(feature = "experimental-session-config")]
     pub(crate) fn new(
         ratchet_key: Curve25519PublicKey,
@@ -125,6 +167,7 @@ impl Message {
             chain_index,
             ciphertext,
             mac: Mac([0u8; Mac::LENGTH]).into(),
+            kem: None,
         }
     }
 
@@ -139,6 +182,7 @@ impl Message {
             chain_index,
             ciphertext,
             mac: [0u8; Mac::TRUNCATED_LEN].into(),
+            kem: None,
         }
     }
 
@@ -147,6 +191,12 @@ impl Message {
             ratchet_key: self.ratchet_key.to_bytes().to_vec(),
             chain_index: self.chain_index,
             ciphertext: self.ciphertext.clone(),
+            kem_ratchet_key: self.kem.as_ref().map(|k| k.ratchet_key.as_bytes().to_vec()),
+            kem_ciphertext: self
+                .kem
+                .as_ref()
+                .and_then(|k| k.ciphertext.as_ref())
+                .map(|c| c.as_bytes().to_vec()),
         };
 
         encode_protobuf_message(message, self.version())
@@ -206,7 +256,7 @@ impl TryFrom<&[u8]> for Message {
         let version = *value.first().ok_or(DecodeError::MissingVersion)?;
 
         let mac_length = match version {
-            VERSION => Mac::LENGTH,
+            VERSION | HYBRID_VERSION => Mac::LENGTH,
             MAC_TRUNCATED_VERSION => Mac::TRUNCATED_LEN,
             _ => return Err(DecodeError::InvalidVersion(VERSION, version)),
         };
@@ -231,7 +281,27 @@ impl TryFrom<&[u8]> for Message {
                 let ciphertext = inner.ciphertext;
                 let ratchet_key = Curve25519PublicKey::from_slice(&inner.ratchet_key)?;
 
-                let message = Message { version, ratchet_key, chain_index, ciphertext, mac };
+                let kem = if version == HYBRID_VERSION {
+                    let ratchet_key = inner
+                        .kem_ratchet_key
+                        .as_deref()
+                        .ok_or(DecodeError::MissingField("KEM ratchet key"))
+                        .and_then(|k| Ok(MlKem768PublicKey::from_slice(k)?))?;
+                    let ciphertext =
+                        inner.kem_ciphertext.as_deref().map(MlKem768Ciphertext::from_slice);
+
+                    Some(KemRatchetHeader { ratchet_key, ciphertext: ciphertext.transpose()? })
+                } else {
+                    None
+                };
+
+                let message = Message { version, ratchet_key, chain_index, ciphertext, mac, kem };
+
+                // Protobuf allows many encodings of one message and drops
+                // fields it doesn't know. Only take the one we'd have sent.
+                if version == HYBRID_VERSION && message.to_bytes() != value {
+                    return Err(DecodeError::NonCanonicalEncoding);
+                }
 
                 Ok(message)
             }
@@ -241,7 +311,7 @@ impl TryFrom<&[u8]> for Message {
 
 impl Debug for Message {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self { version, ratchet_key, chain_index, ciphertext: _, mac: _ } = self;
+        let Self { version, ratchet_key, chain_index, ciphertext: _, mac: _, kem: _ } = self;
 
         f.debug_struct("Message")
             .field("version", version)
@@ -259,6 +329,10 @@ struct ProtoBufMessage {
     chain_index: u64,
     #[prost(bytes, tag = "4")]
     ciphertext: Vec<u8>,
+    #[prost(bytes = "vec", optional, tag = "5")]
+    kem_ratchet_key: Option<Vec<u8>>,
+    #[prost(bytes = "vec", optional, tag = "6")]
+    kem_ciphertext: Option<Vec<u8>>,
 }
 
 #[cfg(test)]
@@ -299,7 +373,7 @@ mod test {
         let result = Message::try_from(bytes.as_slice());
         assert_let!(Ok(message) = result);
 
-        let Message { version, ratchet_key, chain_index, ciphertext, mac } = message;
+        let Message { version, ratchet_key, chain_index, ciphertext, mac, kem: _ } = message;
 
         assert_eq!(version, VERSION);
         assert_eq!(ratchet_key.as_bytes(), b"ratchetkeyhereprettyplease123456");

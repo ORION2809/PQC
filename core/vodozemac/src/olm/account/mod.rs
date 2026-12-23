@@ -36,13 +36,13 @@ use super::{
     messages::PreKeyMessage,
     session::{DecryptionError, Session},
     session_keys::SessionKeys,
-    shared_secret::{RemoteShared3DHSecret, Shared3DHSecret},
+    shared_secret::{KemSetup, RemoteShared3DHSecret, SetupTranscript, Shared3DHSecret},
 };
 use crate::{
-    Ed25519Signature, PickleError, olm,
+    Ed25519Signature, MlKem1024PublicKey, PickleError, olm,
     types::{
         Curve25519Keypair, Curve25519KeypairPickle, Curve25519PublicKey, Curve25519SecretKey,
-        Ed25519Keypair, Ed25519KeypairPickle, Ed25519PublicKey, KeyId,
+        Ed25519Keypair, Ed25519KeypairPickle, Ed25519PublicKey, KeyId, MlKem1024SecretKey,
     },
     utilities::{pickle, unpickle},
 };
@@ -93,6 +93,22 @@ pub enum SessionCreationError {
         "The shared secret was derived from an insecure key exchange (non-contributory behaviour)"
     )]
     NonContributoryKey,
+    /// An Olm version 3 session was asked for, but a part of the ML-KEM
+    /// exchange it needs isn't there.
+    #[error("Olm version 3 sessions need an ML-KEM key exchange, which is missing or malformed")]
+    MissingKemKey,
+}
+
+/// A one-time or fallback key for Olm version 3.
+///
+/// The two parts must be published under a single signature, so that nobody can
+/// replace or remove just one of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HybridPreKey {
+    /// The Curve25519 part.
+    pub curve25519: Curve25519PublicKey,
+    /// The ML-KEM-1024 part.
+    pub ml_kem: MlKem1024PublicKey,
 }
 
 /// Struct holding the two public identity keys of an [`Account`].
@@ -190,12 +206,20 @@ impl Account {
     }
 
     /// Create a [`Session`] with the given identity key and one-time key.
+    ///
+    /// This is for the classical versions of Olm, see
+    /// [`Account::create_outbound_hybrid_session`] for version 3.
     pub fn create_outbound_session(
         &self,
         session_config: SessionConfig,
         identity_key: Curve25519PublicKey,
         one_time_key: Curve25519PublicKey,
     ) -> Result<Session, SessionCreationError> {
+        // Version 3 can't be had from a Curve25519 key alone.
+        if session_config == SessionConfig::version_3() {
+            return Err(SessionCreationError::MissingKemKey);
+        }
+
         let base_key = Curve25519SecretKey::new();
         let public_base_key = Curve25519PublicKey::from(&base_key);
 
@@ -211,9 +235,59 @@ impl Account {
             identity_key: self.curve25519_key(),
             base_key: public_base_key,
             one_time_key,
+            kem_ciphertext_digest: None,
         };
 
-        Ok(Session::new(session_config, shared_secret, session_keys))
+        Ok(Session::new(session_config, shared_secret, session_keys, None))
+    }
+
+    /// Create an Olm version 3 [`Session`], which is protected by Curve25519
+    /// and ML-KEM together.
+    ///
+    /// The caller must have checked that `pre_key` is signed by the device the
+    /// identity key belongs to, with one signature over both of its parts.
+    pub fn create_outbound_hybrid_session(
+        &self,
+        identity_key: Curve25519PublicKey,
+        pre_key: &HybridPreKey,
+    ) -> Result<Session, SessionCreationError> {
+        let base_key = Curve25519SecretKey::new();
+        let public_base_key = Curve25519PublicKey::from(&base_key);
+
+        let shared_secret = Shared3DHSecret::new(
+            self.diffie_hellman_key.secret_key(),
+            &base_key,
+            &identity_key,
+            &pre_key.curve25519,
+        )
+        .ok_or(SessionCreationError::NonContributoryKey)?;
+
+        let (kem_ciphertext, kem_secret) = pre_key.ml_kem.encapsulate();
+        let kem_setup = KemSetup::new(
+            kem_secret,
+            &SetupTranscript {
+                initiator_identity_key: &self.curve25519_key(),
+                responder_identity_key: &identity_key,
+                base_key: &public_base_key,
+                one_time_key: &pre_key.curve25519,
+                kem_key: &pre_key.ml_kem,
+                kem_ciphertext: &kem_ciphertext,
+            },
+        );
+
+        let session_keys = SessionKeys {
+            identity_key: self.curve25519_key(),
+            base_key: public_base_key,
+            one_time_key: pre_key.curve25519,
+            kem_ciphertext_digest: Some(kem_ciphertext.digest()),
+        };
+
+        Ok(Session::new(
+            SessionConfig::version_3(),
+            shared_secret.with_kem(kem_setup),
+            session_keys,
+            Some(kem_ciphertext),
+        ))
     }
 
     /// Try to find a [`Curve25519SecretKey`] that forms a pair with the given
@@ -225,6 +299,12 @@ impl Account {
         self.one_time_keys
             .get_secret_key(public_key)
             .or_else(|| self.fallback_keys.get_secret_key(public_key))
+    }
+
+    fn find_kem_key(&self, public_key: &Curve25519PublicKey) -> Option<&MlKem1024SecretKey> {
+        self.one_time_keys
+            .get_kem_key(public_key)
+            .or_else(|| self.fallback_keys.get_kem_key(public_key))
     }
 
     /// hazmat: the secret half of the account's long-term Curve25519 identity
@@ -298,6 +378,7 @@ impl Account {
                 olm::messages::message::MAC_TRUNCATED_VERSION => SessionConfig::version_1(),
                 #[cfg(feature = "experimental-session-config")]
                 olm::messages::message::VERSION => SessionConfig::version_2(),
+                olm::messages::message::HYBRID_VERSION => SessionConfig::version_3(),
                 _ => {
                     return Err(SessionCreationError::MismatchedSessionConfig {
                         expected: expected_config,
@@ -329,12 +410,41 @@ impl Account {
             )
             .ok_or(SessionCreationError::NonContributoryKey)?;
 
-            // These will be used to uniquely identify the Session.
-            let session_keys = SessionKeys {
-                identity_key: pre_key_message.identity_key(),
-                base_key: pre_key_message.base_key(),
-                one_time_key: pre_key_message.one_time_key(),
+            let (shared_secret, kem_ratchet_key) = if config == SessionConfig::version_3() {
+                let kem_ciphertext = pre_key_message
+                    .kem_ciphertext
+                    .as_ref()
+                    .ok_or(SessionCreationError::MissingKemKey)?;
+                let kem_key = self
+                    .find_kem_key(&public_otk)
+                    .ok_or(SessionCreationError::MissingOneTimeKey(public_otk))?;
+
+                // The first chain has nothing to encapsulate to, so a
+                // ciphertext here means the message isn't from the first chain.
+                let kem_ratchet_key = match &pre_key_message.message.kem {
+                    Some(header) if header.ciphertext.is_none() => header.ratchet_key.clone(),
+                    _ => return Err(SessionCreationError::MissingKemKey),
+                };
+
+                let kem_setup = KemSetup::new(
+                    kem_key.decapsulate(kem_ciphertext),
+                    &SetupTranscript {
+                        initiator_identity_key: &pre_key_message.identity_key(),
+                        responder_identity_key: &self.curve25519_key(),
+                        base_key: &pre_key_message.base_key(),
+                        one_time_key: &public_otk,
+                        kem_key: &kem_key.public_key(),
+                        kem_ciphertext,
+                    },
+                );
+
+                (shared_secret.with_kem(kem_setup), Some(kem_ratchet_key))
+            } else {
+                (shared_secret, None)
             };
+
+            // These will be used to uniquely identify the Session.
+            let session_keys = pre_key_message.session_keys();
 
             // Create a Session, AKA a double ratchet, this one will have an
             // inactive sending chain until we decide to encrypt a message.
@@ -342,6 +452,7 @@ impl Account {
                 config,
                 shared_secret,
                 pre_key_message.message.ratchet_key,
+                kem_ratchet_key,
                 session_keys,
             );
 
@@ -392,6 +503,36 @@ impl Account {
             .unpublished_public_keys
             .iter()
             .map(|(key_id, key)| (*key_id, *key))
+            .collect()
+    }
+
+    /// Get the currently unpublished one-time keys for Olm version 3.
+    ///
+    /// These are the keys [`Account::one_time_keys`] returns, each with the
+    /// ML-KEM key that belongs to it. Publish either these or those: using the
+    /// Curve25519 part up uses up both.
+    pub fn hybrid_one_time_keys(&self) -> HashMap<KeyId, HybridPreKey> {
+        self.one_time_keys
+            .unpublished_public_keys
+            .iter()
+            .filter_map(|(key_id, key)| {
+                let ml_kem = self.one_time_keys.kem_keys.get(key_id)?.public_key();
+                Some((*key_id, HybridPreKey { curve25519: *key, ml_kem }))
+            })
+            .collect()
+    }
+
+    /// Get the currently unpublished fallback key for Olm version 3.
+    ///
+    /// See [`Account::hybrid_one_time_keys`].
+    pub fn hybrid_fallback_key(&self) -> HashMap<KeyId, HybridPreKey> {
+        self.fallback_keys
+            .unpublished_fallback_key()
+            .and_then(|key| {
+                let ml_kem = key.kem_key.as_ref()?.public_key();
+                Some((key.key_id(), HybridPreKey { curve25519: key.public_key(), ml_kem }))
+            })
+            .into_iter()
             .collect()
     }
 
@@ -702,6 +843,7 @@ mod libolm {
                 key_id: KeyId(key.key_id.into()),
                 key: Curve25519SecretKey::from_slice(&key.private_key),
                 published: key.published,
+                kem_key: None,
             }
         }
     }
@@ -893,6 +1035,7 @@ mod dehydrated_device {
                 key_id: KeyId(0),
                 key: Curve25519SecretKey::from_slice(&key.private_key),
                 published: true,
+                kem_key: None,
             }
         }
     }

@@ -15,6 +15,7 @@
 pub(crate) mod message;
 mod pre_key;
 
+pub(crate) use message::KemRatchetHeader;
 pub use message::Message;
 pub use pre_key::PreKeyMessage;
 use serde::{Deserialize, Serialize};

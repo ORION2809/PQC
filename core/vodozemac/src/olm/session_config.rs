@@ -26,6 +26,7 @@ pub(super) enum Version {
     V1 = 1,
     #[cfg(feature = "experimental-session-config")]
     V2 = 2,
+    V3 = 3,
 }
 
 impl SessionConfig {
@@ -51,6 +52,21 @@ impl SessionConfig {
     }
 }
 
+impl SessionConfig {
+    /// Creates a [`SessionConfig`] for Olm version 3, the hybrid post-quantum
+    /// version.
+    ///
+    /// Sessions are set up with X25519 and ML-KEM-1024 together, and every step
+    /// of the public ratchet uses X25519 and ML-KEM-768 together. Messages use
+    /// AES-256 and HMAC-SHA-256 with a MAC that isn't truncated.
+    ///
+    /// A session like this can only be created from a
+    /// [`HybridPreKey`](crate::olm::HybridPreKey).
+    pub const fn version_3() -> Self {
+        SessionConfig { version: Version::V3 }
+    }
+}
+
 impl Default for SessionConfig {
     fn default() -> Self {
         Self::version_1()
@@ -67,5 +83,6 @@ mod test {
         assert_eq!(SessionConfig::version_1().version(), Version::V1 as u8);
         #[cfg(feature = "experimental-session-config")]
         assert_eq!(SessionConfig::version_2().version(), Version::V2 as u8);
+        assert_eq!(SessionConfig::version_3().version(), Version::V3 as u8);
     }
 }
