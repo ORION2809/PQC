@@ -1,15 +1,15 @@
 # The last full run with the app on an Android emulator
 
-2026-12-23 22:50 UTC, 41 of 41 steps passed, commit 09eb79e.
-[The run at GitHub](https://github.com/ORION2809/PQC/actions/runs/51453428856) has the full log, and the pictures as a download.
+2026-12-23 23:11 UTC, 41 of 41 steps passed, commit d9c6611.
+[The run at GitHub](https://github.com/ORION2809/PQC/actions/runs/51457279187) has the full log, and the pictures as a download.
 
 One person used the Android app (a test build) on an emulator with Android 15 and its web view (Chrome 124).
 The others used the interface in Chromium (Electron) on Linux. In step V1 V3 P5 another app came to the front during
 the call, and Android left the microphone on.
 An emulator is not a real phone: battery, real microphones and mobile networks aren't covered.
 
-In four runs before this one the emulator itself crashed near the end, in SwiftShader, the software that draws its
-screen. This run drew with Mesa instead, which is now the default.
+This was the second full pass in a row. In five of the six runs before the first one the emulator itself crashed near
+the end, in SwiftShader, the software that draws its screen. These two runs drew with Mesa instead, now the default.
 The server was a local Synapse and LiveKit. Afterwards nothing that the people wrote could be read on it.
 
 | Items | Step |
