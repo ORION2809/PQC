@@ -1,10 +1,12 @@
 /** The media side of a call. The engine makes and exchanges the keys; LiveKit carries what they encrypt. */
 import {
   BaseKeyProvider,
+  ConnectionState,
   ConnectionQuality,
   DisconnectReason,
   isE2EESupported,
   type Participant,
+  RemoteVideoTrack,
   Room,
   RoomEvent,
   Track,
@@ -66,12 +68,12 @@ class Keys extends BaseKeyProvider {
 
 type Key = { call: string; identity: string; index: number; key: string }
 let live: { room: Room; keys: Keys; worker: Worker; undecodable: Set<string> } | null = null
-/** Keys can arrive before the connection stands. */
-let early: Key[] = []
+/** The keys of this call. They can arrive before the connection stands, and a new connection needs them again. */
+let known: Key[] = []
 
 listen('calls.key', (key: Key) => {
+  known = [...known.filter((one) => one.identity !== key.identity || one.index !== key.index).slice(-127), key]
   if (live && call.get()?.call === key.call) void live.keys.set(key.identity, key.index, key.key)
-  else early = [...early.slice(-63), key]
 })
 listen('calls.members', ({ room, call: running }: { room: string; call: string | null }) => {
   const now = call.get()
@@ -117,7 +119,7 @@ function look() {
   call.set((now) => {
     if (!now) return now
     const seats = [room.localParticipant, ...room.remoteParticipants.values()].map(seat)
-    const status = room.state === 'reconnecting' || room.state === 'signalReconnecting' ? 'reconnecting' : room.state !== 'connected' ? now.status : seats.length > 1 ? 'on' : 'waiting'
+    const status = room.state === 'reconnecting' || room.state === 'signalReconnecting' ? 'reconnecting' : room.state !== 'connected' ? now.status : seats.length > 1 ? 'on' : now.direct && now.since ? 'reconnecting' : 'waiting'
     return {
       ...now,
       seats,
@@ -137,69 +139,16 @@ export async function joinCall(chat: Chat, video: boolean) {
     throw { code: 'no_media_encryption', message: 'This system can’t encrypt calls, so Nacre doesn’t start one. Update it and try again.' }
   }
   if (call.get()) await leaveCall()
-  early = []
   call.set({ room: chat.id, name: chat.name, avatar: chat.avatar, direct: chat.direct, contact: chat.contact, names: {}, call: '', status: 'connecting', since: null, mic: false, camera: false, screen: false, seats: [], small: false })
   try {
-    const ticket = await run<{ call: string; url: string; token: string; identity: string; index: number; key: string }>('calls.join', { room: chat.id, video })
-    const keys = new Keys()
-    const worker = new E2EEWorker()
-    const room = new Room({
-      encryption: { keyProvider: keys, worker },
-      adaptiveStream: true,
-      dynacast: true,
-      videoCaptureDefaults: { resolution: VideoPresets.h720.resolution },
-      audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      publishDefaults: { simulcast: true, red: true, dtx: true },
-      disconnectOnPageLeave: true,
-    })
-    live = { room, keys, worker, undecodable: new Set() }
-    call.set((now) => now && { ...now, call: ticket.call })
+    const ticket = await run<Ticket>('calls.join', { room: chat.id, video })
     void run<RoomInfo>('rooms.info', { room: chat.id }).then(({ people }) => {
       const names = Object.fromEntries(people.map((person) => [person.user_id, person.name ?? shortName(person.user_id)]))
       call.set((now) => now && { ...now, names })
     }, () => {})
-    await keys.set(ticket.identity, ticket.index, ticket.key)
-    for (const key of early.filter((one) => one.call === ticket.call)) await keys.set(key.identity, key.index, key.key)
-    early = []
-
-    const changes = [
-      RoomEvent.Connected, RoomEvent.Reconnected, RoomEvent.Reconnecting, RoomEvent.SignalReconnecting,
-      RoomEvent.ParticipantConnected, RoomEvent.ParticipantDisconnected, RoomEvent.TrackSubscribed, RoomEvent.TrackUnsubscribed,
-      RoomEvent.TrackMuted, RoomEvent.TrackUnmuted, RoomEvent.LocalTrackPublished, RoomEvent.LocalTrackUnpublished,
-      RoomEvent.ActiveSpeakersChanged, RoomEvent.ConnectionQualityChanged, RoomEvent.ParticipantEncryptionStatusChanged,
-    ] as const
-    changes.forEach((event) => room.on(event, look))
-    // A call between two people is over when one of them leaves.
-    room.on(RoomEvent.ParticipantDisconnected, () => {
-      if (chat.direct && room.remoteParticipants.size === 0) {
-        say('The call ended.')
-        void leaveCall()
-      }
-    })
-    room.on(RoomEvent.TrackSubscribed, (track) => {
-      if (track.kind === Track.Kind.Audio) document.body.append(Object.assign(track.attach(), { hidden: true }))
-    })
-    room.on(RoomEvent.TrackUnsubscribed, (track) => track.detach().forEach((element) => element.remove()))
-    room.on(RoomEvent.EncryptionError, (error, participant) => {
-      console.warn('A frame couldn’t be opened', participant?.identity, error.message)
-      if (participant && !participant.isLocal) {
-        live?.undecodable.add(participant.identity)
-        // A new key may still be on its way. Look again a little later.
-        setTimeout(() => { live?.undecodable.delete(participant.identity); look() }, 3000)
-        look()
-      }
-    })
-    room.on(RoomEvent.Disconnected, (reason) => {
-      if (live?.room !== room) return
-      if (reason !== DisconnectReason.CLIENT_INITIATED) say('The call was cut off.', 'error')
-      void leaveCall()
-    })
-
-    // Nothing is sent before encryption is on.
-    await room.setE2EEEnabled(true)
-    await room.connect(ticket.url, ticket.token)
+    await connect(ticket)
     look()
-    await attempt(room.localParticipant.setMicrophoneEnabled(true).catch(() => {
+    await attempt(live!.room.localParticipant.setMicrophoneEnabled(true).catch(() => {
       throw { message: 'Allow the microphone, so that the others can hear you.' }
     }))
     if (video) await setCamera(true)
@@ -211,14 +160,176 @@ export async function joinCall(chat: Chat, video: boolean) {
   }
 }
 
-async function hangUp() {
+type Ticket = { call: string; url: string; token: string; identity: string; index: number; key: string }
+
+async function connect(ticket: Ticket) {
+  const keys = new Keys()
+  const worker = new E2EEWorker()
+  const room = new Room({
+    encryption: { keyProvider: keys, worker },
+    adaptiveStream: true,
+    dynacast: true,
+    videoCaptureDefaults: { resolution: VideoPresets.h720.resolution },
+    audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    publishDefaults: { simulcast: true, red: true, dtx: true },
+    disconnectOnPageLeave: true,
+  })
+  live = { room, keys, worker, undecodable: new Set() }
+  call.set((now) => now && { ...now, call: ticket.call })
+  await keys.set(ticket.identity, ticket.index, ticket.key)
+  known = known.filter((one) => one.call === ticket.call)
+  for (const key of known) await keys.set(key.identity, key.index, key.key)
+
+  const changes = [
+    RoomEvent.Connected, RoomEvent.Reconnected, RoomEvent.Reconnecting, RoomEvent.SignalReconnecting,
+    RoomEvent.ParticipantConnected, RoomEvent.ParticipantDisconnected, RoomEvent.TrackSubscribed, RoomEvent.TrackUnsubscribed,
+    RoomEvent.TrackMuted, RoomEvent.TrackUnmuted, RoomEvent.LocalTrackPublished, RoomEvent.LocalTrackUnpublished,
+    RoomEvent.ActiveSpeakersChanged, RoomEvent.ConnectionQualityChanged, RoomEvent.ParticipantEncryptionStatusChanged,
+  ] as const
+  changes.forEach((event) => room.on(event, look))
+  room.on(RoomEvent.ParticipantDisconnected, () => void endWhenAlone(room))
+  // A lost server connection that comes back whole needs a look at the pictures. One that was
+  // rebuilt gets a new start: the media server can mix up the old and the new connection.
+  let rebuilt = false
+  room.on(RoomEvent.Reconnecting, () => { rebuilt = true })
+  let before: string[] = []
+  room.on(RoomEvent.SignalReconnecting, () => {
+    repairs = 0
+    void pictures(room).then((shown) => { before = [...shown.keys()] })
+  })
+  room.on(RoomEvent.Reconnected, () => {
+    if (rebuilt) void wait(1500).then(() => { if (live?.room === room) void recover() })
+    else void checkPictures(room, before)
+  })
+  room.on(RoomEvent.TrackSubscribed, (track) => {
+    if (track.kind === Track.Kind.Audio) document.body.append(Object.assign(track.attach(), { hidden: true }))
+  })
+  room.on(RoomEvent.TrackUnsubscribed, (track) => track.detach().forEach((element) => element.remove()))
+  room.on(RoomEvent.EncryptionError, (error, participant) => {
+    console.warn('A frame couldn’t be opened', participant?.identity, error.message)
+    if (participant && !participant.isLocal) {
+      live?.undecodable.add(participant.identity)
+      // A new key may still be on its way. Look again a little later.
+      setTimeout(() => { live?.undecodable.delete(participant.identity); look() }, 3000)
+      look()
+    }
+  })
+  room.on(RoomEvent.Disconnected, (reason) => {
+    if (live?.room === room && reason !== DisconnectReason.CLIENT_INITIATED) void recover()
+  })
+
+  // Nothing is sent before encryption is on.
+  await room.setE2EEEnabled(true)
+  await room.connect(ticket.url, ticket.token)
+}
+
+const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
+
+/** A new connection for the same call, when the old one is beyond repair. */
+let recovering = false
+/** Repairs since the last break. A picture that stands still can also be the other side's fault. */
+let repairs = 0
+
+async function recover() {
+  const now = call.get()
+  if (recovering || !now || !live || now.status === 'connecting') return
+  recovering = true
+  try {
+    await joinAgain(now)
+  } finally {
+    recovering = false
+  }
+}
+
+async function joinAgain(now: Call) {
+  const { mic, camera } = now
+  for (const pause of [0, 1000, 3000, 6000, 10_000]) {
+    call.set((value) => value && { ...value, status: 'reconnecting', seats: [] })
+    await wait(pause)
+    if (call.get()?.call !== now.call) return
+    await drop()
+    try {
+      await connect(await run<Ticket>('calls.ticket'))
+      if (call.get()?.call !== now.call) return void drop()
+      // The devices were allowed before, so a problem here isn't one of the connection.
+      await live!.room.localParticipant.setMicrophoneEnabled(mic).catch(() => {})
+      await live!.room.localParticipant.setCameraEnabled(camera).catch(() => {})
+      void checkPictures(live!.room, [])
+      return look()
+    } catch (error) {
+      console.warn('Joining the call again failed', error)
+    }
+  }
+  if (call.get()?.call !== now.call) return
+  say('The call was cut off.', 'error')
+  await leaveCall()
+}
+
+/** Who sends a picture, and how many of its frames were shown so far. */
+async function pictures(room: Room) {
+  const shown = new Map<string, number>()
+  for (const person of room.remoteParticipants.values()) {
+    for (const { track, isMuted, source } of person.videoTrackPublications.values()) {
+      if (isMuted || source !== Track.Source.Camera) continue
+      const hidden = track instanceof RemoteVideoTrack && !track.attachedElements.length
+      const frames = track instanceof RemoteVideoTrack ? (await track.getReceiverStats())?.framesDecoded ?? 0 : 0
+      shown.set(person.identity, hidden ? -1 : frames)
+    }
+  }
+  return shown
+}
+
+/** After a break the media server sometimes stays silent. Then only a new connection helps. */
+async function checkPictures(room: Room, before: string[]) {
+  let last = await pictures(room)
+  const still = new Map<string, number>()
+  for (let look = 0; look < 10; look++) {
+    await wait(2000)
+    if (live?.room !== room) return
+    if (room.state !== ConnectionState.Connected) continue
+    const now = await pictures(room)
+    for (const person of new Set([...before, ...now.keys()])) {
+      const stands = now.has(person)
+        ? now.get(person) !== -1 && now.get(person) === last.get(person)
+        : room.remoteParticipants.has(person)
+      still.set(person, stands ? (still.get(person) ?? 0) + 1 : 0)
+    }
+    if ([...still.values()].some((times) => times >= 3)) {
+      if (repairs++ < 3) await recover()
+      return
+    }
+    last = now
+  }
+}
+
+/** A call between two people is over when one leaves, but not when their connection breaks for a moment. */
+async function endWhenAlone(room: Room) {
+  const now = call.get()
+  while (now?.direct && live?.room === room && room.remoteParticipants.size === 0) {
+    const { members } = await run<{ members: unknown[] }>('calls.members', { room: now.room }).catch(() => ({ members: [null, null] }))
+    if (members.length < 2) {
+      if (live?.room !== room) return
+      say('The call ended.')
+      return leaveCall()
+    }
+    await wait(800)
+  }
+}
+
+async function drop() {
   const old = live
   live = null
+  if (!old) return
+  // Leaving the page's room object also removes what plays sound.
+  old.room.remoteParticipants.forEach((person) => person.trackPublications.forEach(({ track }) => track?.detach().forEach((element) => element.remove())))
+  await old.room.disconnect().catch(() => {})
+  old.worker.terminate()
+}
+
+async function hangUp() {
+  known = []
   call.set(null)
-  if (old) {
-    await old.room.disconnect().catch(() => {})
-    old.worker.terminate()
-  }
+  await drop()
 }
 
 export async function leaveCall() {

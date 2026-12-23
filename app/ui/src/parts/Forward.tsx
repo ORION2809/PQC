@@ -1,5 +1,6 @@
 import { Search } from 'lucide-react'
 import { useState } from 'react'
+import { people } from '../format'
 import { run } from '../engine'
 import { mediaUrl, toBase64 } from '../media'
 import { attempt, openRoom, rooms, say, useStore } from '../store'
@@ -44,7 +45,7 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
         {shown.map((room) => (
           <button key={room.id} type="button" className="person" onClick={() => send(room.id, room.name)} disabled={busy !== null}>
             <Avatar name={room.name} seed={room.contact ?? room.id} url={room.avatar} size={40} />
-            <span><b>{room.name}</b><small>{room.direct ? room.contact : `${room.people} people`}</small></span>
+            <span><b>{room.name}</b><small>{room.direct ? room.contact : people(room.people)}</small></span>
             {busy === room.id && <span className="spinner" />}
           </button>
         ))}

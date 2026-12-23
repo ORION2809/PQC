@@ -393,7 +393,8 @@ impl Engine {
         Box::pin(self.open(client)).await
     }
 
-    async fn approve_first_device(&self, client: &Client, password: &str) -> Result<()> {
+    /// Give the account a new identity that approves this device.
+    pub(crate) async fn approve_first_device(&self, client: &Client, password: &str) -> Result<()> {
         let encryption = client.encryption();
         encryption.wait_for_e2ee_initialization_tasks().await;
         if let Err(error) = encryption.bootstrap_cross_signing(None).await {

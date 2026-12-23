@@ -125,6 +125,7 @@ export type Ringing = {
   room_name: string
   event: string
   from: string
+  me: string
   video: boolean
   until: number
 }

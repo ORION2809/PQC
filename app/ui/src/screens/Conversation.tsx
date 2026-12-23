@@ -5,7 +5,7 @@ import { Composer, type Editing } from '../parts/Composer'
 import { MessageRow, Note } from '../parts/Message'
 import { call, joinCall } from '../call'
 import { run } from '../engine'
-import { day, shortName, shownState } from '../format'
+import { people, day, shortName, shownState } from '../format'
 import { app, attempt, chats, identities, loadOlder, openRoom, readReceipts, typing, useStore, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
@@ -50,7 +50,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
 
   const status = writing.length
     ? writing.length === 1 ? `${room.direct ? '' : `${nameOf(writing[0])} is `}typing…` : `${writing.length} people are typing…`
-    : room.direct ? (contact?.verified ? 'Verified' : (contact?.user_id ?? '')) : `${info?.people.length ?? room.people} people`
+    : room.direct ? (contact?.verified ? 'Verified' : (contact?.user_id ?? '')) : people(info?.people.length ?? room.people)
 
   return (
     <>

@@ -31,14 +31,24 @@ export function useNotifications(state: AppState) {
 }
 
 function show(room: RoomSummary, me: string) {
-  const { on, show_content } = notify.get()
-  if (!on || !('Notification' in window) || Notification.permission !== 'granted') return
+  const { show_content } = notify.get()
   const body = room.invited
     ? 'New invitation'
     : show_content
       ? gist(room.preview?.content, me, room.preview?.sender, room.preview?.name)
       : 'New message'
-  const note = new Notification(show_content ? room.name : 'Nacre', { body, tag: room.id, icon: './icon.svg', silent: false })
+  post(room, body, room.id)
+}
+
+/** Someone calls, or called and nobody answered. */
+export function showCall(room: RoomSummary, body: string) {
+  if (!room.muted && !document.hasFocus()) post(room, body, `call ${room.id}`)
+}
+
+function post(room: RoomSummary, body: string, tag: string) {
+  const { on, show_content } = notify.get()
+  if (!on || !('Notification' in window) || Notification.permission !== 'granted') return
+  const note = new Notification(show_content ? room.name : 'Nacre', { body, tag, icon: './icon.svg', silent: false })
   note.onclick = () => {
     window.focus()
     void openChat(room.id)

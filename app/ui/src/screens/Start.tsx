@@ -1,6 +1,6 @@
 import { ArrowRight, Check, Copy, Download, KeyRound, LockKeyhole, Smartphone } from 'lucide-react'
 import { type FormEvent, type ReactNode, useState } from 'react'
-import { Button, Field, Mark } from '../parts/basics'
+import { Button, Dialog, Field, Mark } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { app, attempt, kept, recoveryKept, say, useStore } from '../store'
 import { shortName } from '../format'
@@ -201,6 +201,7 @@ export function Approve() {
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [waiting, setWaiting] = useState(false)
+  const [lost, setLost] = useState(false)
   return (
     <Frame
       title="Approve this device."
@@ -229,8 +230,42 @@ export function Approve() {
         await attempt(run('trust.verify', {}))
         setTimeout(() => setWaiting(false), 4000)
       }}><Smartphone size={18} aria-hidden /> Use another device</Button>
-      <button type="button" className="link" onClick={() => attempt(run('account.logout'))}>Sign out</button>
+      <div className="pair links">
+        <button type="button" className="link" onClick={() => setLost(true)}>I have neither</button>
+        <button type="button" className="link" onClick={() => attempt(run('account.logout'))}>Sign out</button>
+      </div>
+      {lost && <StartOver onClose={() => setLost(false)} />}
     </Frame>
+  )
+}
+
+function StartOver({ onClose }: { onClose: () => void }) {
+  const [password, setPassword] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  return (
+    <Dialog title="Start over?" onClose={onClose} footer={
+      <>
+        <Button look="plain" onClick={onClose}>Cancel</Button>
+        <Button look="danger" busy={busy} disabled={!password} onClick={async () => {
+          setBusy(true)
+          recoveryKept.set(false)
+          try {
+            await run('trust.start_over', { password })
+          } catch (error) {
+            recoveryKept.set(true)
+            setProblem(words(error))
+            setBusy(false)
+          }
+        }}>Start over</Button>
+      </>
+    }>
+      <p>You keep your account and your chats, but nobody can bring back the messages from before. Your backup is deleted, and your other devices have to be approved again.</p>
+      <p>Everyone you write with is told that your security identity changed. Tell them yourself too, so that they know it was you.</p>
+      <Field label="Your password" error={problem}>
+        {(id) => <input id={id} type="password" value={password} onChange={(event) => { setPassword(event.target.value); setProblem(null) }} autoComplete="current-password" autoFocus />}
+      </Field>
+    </Dialog>
   )
 }
 

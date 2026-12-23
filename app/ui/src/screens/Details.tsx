@@ -2,7 +2,7 @@ import { Ban, Camera, Crown, Hourglass, LogOut, Pencil, ShieldCheck, ShieldQuest
 import { useEffect, useRef, useState } from 'react'
 import { Avatar, Button, Confirm, Dialog, Field, IconButton, Menu, Row } from '../parts/basics'
 import { run } from '../engine'
-import { disappearChoices, disappearWords, shortName } from '../format'
+import { people, disappearChoices, disappearWords, shortName } from '../format'
 import { prepare } from '../media'
 import { attempt, identities, openRoom, say, useStore } from '../store'
 import type { Person, RoomInfo, RoomSummary } from '../types'
@@ -71,7 +71,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
 
         {!info.direct && (
           <section>
-            <h4>{info.people.length} people</h4>
+            <h4>{people(info.people.length)}</h4>
             {info.can.invite && <Row icon={UserPlus} title="Add people" onClick={() => setAsking('invite')} />}
             {info.people.toSorted((a, b) => Number(b.admin) - Number(a.admin)).map((person) => (
               <PersonRow

@@ -30,3 +30,7 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 24 | A device that was removed elsewhere clears everything it holds | A stolen phone shouldn't keep the chats |
 | 25 | A call between two people ends when one leaves | Nobody expects to stay alone in it |
 | 26 | Call media uses AES-GCM with 256-bit keys, not LiveKit's usual 128 | Leaves a safe margin against a quantum search |
+| 27 | "Start over" for people who lost their password's devices and their recovery key: a new identity, and every contact sees a warning | The alternative is a locked account. Old messages stay closed, and nobody can do it unseen |
+| 28 | On Android the app trusts a built-in list of certificate issuers | The system's list is out of reach for the engine there, and a company or an attacker can add to it |
+| 29 | A call whose connection had to be rebuilt gets a new one, with a new ticket | The media server sometimes kept passing nothing on after it had been frozen |
+| 30 | A test build can be steered from this computer only; a release build has no such code | The same test should run in the real app on each system |

@@ -126,6 +126,7 @@ button, .chat-list, header, nav { user-select: none; -webkit-user-select: none; 
   .button.soft:hover:not(:disabled), .button.plain:hover:not(:disabled) { background: var(--pressed); }
 }
 .link { color: var(--accent-text); font-weight: 600; padding: 0.375rem 0; text-align: center; }
+.links { justify-content: space-between; } .links > * { flex: 0 1 auto; }
 .link:hover { text-decoration: underline; text-underline-offset: 3px; }
 
 .icon-button {

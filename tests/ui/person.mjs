@@ -24,7 +24,7 @@ export async function person(profile, size = DESKTOP, server = SERVER) {
   page.setDefaultTimeout(30_000)
   const problems = []
   page.on('pageerror', (error) => problems.push(`error: ${error.message}`))
-  page.on('console', (line) => line.type() === 'error' && problems.push(`console: ${line.text()}`))
+  page.on('console', (line) => line.type() === 'error' && problems.push(`console: ${line.text().replace(/access_token=[^&\s]+/g, 'access_token=…')}`))
 
   return words({ app, page, problems, server })
 }

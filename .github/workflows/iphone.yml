@@ -20,7 +20,7 @@ jobs:
           rustup target add aarch64-apple-ios-sim
           HOMEBREW_NO_AUTO_UPDATE=1 brew install -q xcodegen livekit ffmpeg
           xcodebuild -version && df -h /
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
@@ -43,6 +43,14 @@ jobs:
           ../ui/node_modules/.bin/tauri ios init --ci
           ../ui/node_modules/.bin/tauri ios build --ci --debug --target aarch64-sim --features test-driver
           find gen/apple/build -maxdepth 3 -name '*.app'
+      # Kept even when a later step fails, so that the next run starts from here.
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: |
+            ~/.cargo/registry
+            app/target
+          key: iphone-${{ hashFiles('app/Cargo.lock') }}-${{ github.sha }}
       - name: Simulator
         run: |
           xcrun simctl list devices available | grep iPhone | head

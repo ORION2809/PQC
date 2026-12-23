@@ -111,5 +111,64 @@ pub fn inbound_session_creation(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, outbound_session_creation, encryption, inbound_session_creation);
+/// The same operations with version 3, the hybrid post-quantum one.
+pub fn version_3(c: &mut Criterion) {
+    let accounts = || {
+        let mut bob = Account::new();
+        bob.generate_one_time_keys(1);
+        let key = bob.hybrid_one_time_keys().into_values().next().unwrap();
+        bob.mark_keys_as_published();
+        (Account::new(), bob, key)
+    };
+
+    c.bench_function("v3: creating an outbound session", |b| {
+        b.iter_batched(
+            accounts,
+            |(alice, bob, key)| {
+                alice.create_outbound_hybrid_session(bob.curve25519_key(), &key).unwrap()
+            },
+            BatchSize::SmallInput,
+        );
+    });
+
+    c.bench_function("v3: creating an inbound session and decrypting its message", |b| {
+        b.iter_batched(
+            || {
+                let (alice, bob, key) = accounts();
+                let mut session =
+                    alice.create_outbound_hybrid_session(bob.curve25519_key(), &key).unwrap();
+                (alice.curve25519_key(), bob, session.encrypt("It's a secret to everybody").unwrap())
+            },
+            |(alice, mut bob, message)| {
+                assert_let!(OlmMessage::PreKey(message) = message);
+                bob.create_inbound_session(SessionConfig::version_3(), alice, &message).unwrap()
+            },
+            BatchSize::SmallInput,
+        );
+    });
+
+    c.bench_function("v3: a message and its answer, with a new exchange each way", |b| {
+        let (alice, mut bob, key) = accounts();
+        let mut ours = alice.create_outbound_hybrid_session(bob.curve25519_key(), &key).unwrap();
+        assert_let!(OlmMessage::PreKey(first) = ours.encrypt("first").unwrap());
+        let mut theirs = bob
+            .create_inbound_session(SessionConfig::version_3(), alice.curve25519_key(), &first)
+            .unwrap()
+            .session;
+        b.iter(|| {
+            let answer = theirs.encrypt("answer").unwrap();
+            ours.decrypt(&answer).unwrap();
+            let message = ours.encrypt("message").unwrap();
+            theirs.decrypt(&message).unwrap();
+        });
+    });
+}
+
+criterion_group!(
+    benches,
+    outbound_session_creation,
+    encryption,
+    inbound_session_creation,
+    version_3
+);
 criterion_main!(benches);

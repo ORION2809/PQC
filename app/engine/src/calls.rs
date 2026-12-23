@@ -79,6 +79,8 @@ pub(crate) struct OpenCall {
     me: Member,
     state: Mutex<Keys>,
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
+    /// The goodbye that the server says for this device when it goes silent.
+    goodbye: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 struct Keys {
@@ -146,6 +148,24 @@ impl Engine {
                 let Join { room, video } = parse(args)?;
                 Some(self.join_call(&active, &room, video).await?)
             }
+            // A new ticket for the call that this device is in, for when the
+            // media connection broke. For everyone else nothing changes.
+            "calls.ticket" => {
+                let open = active.call.lock().await.clone();
+                let open = open.ok_or_else(|| Error::not_found("call"))?;
+                let ticket = self
+                    .ticket(&active, &open.room, &open.call, &open.me)
+                    .await?;
+                let state = open.state.lock().await;
+                Some(json!({
+                    "call": open.call,
+                    "url": ticket.url,
+                    "token": ticket.token,
+                    "identity": open.me.identity(),
+                    "index": state.index,
+                    "key": STANDARD.encode(*state.key),
+                }))
+            }
             "calls.leave" => {
                 self.leave_call(&active).await?;
                 done()
@@ -210,6 +230,7 @@ impl Engine {
                 shared_with: BTreeSet::new(),
             }),
             tasks: Default::default(),
+            goodbye: Default::default(),
         });
         self.stay_in_call(active, &open).await?;
         *active.call.lock().await = Some(open.clone());
@@ -245,6 +266,16 @@ impl Engine {
         open.room
             .send_state_event_raw(CALL_MEMBER, &key, json!({}))
             .await?;
+        // Otherwise it would take this device out of the next call as well.
+        let goodbye = open.goodbye.lock().expect("not poisoned").take();
+        if let Some(goodbye) = goodbye {
+            let cancelled = active
+                .client
+                .update_delayed_event(goodbye, UpdateAction::Cancel, None);
+            if let Err(error) = cancelled.await {
+                tracing::warn!("The server's own goodbye wasn't taken back: {error}");
+            }
+        }
         self.emit("calls.left", json!({ "room": open.room.room_id() }));
         Ok(())
     }
@@ -268,7 +299,10 @@ impl Engine {
             return Ok(());
         };
         let client = active.client.clone();
+        let kept = open.goodbye.clone();
+        let keep = move |id: &str| *kept.lock().expect("not poisoned") = Some(id.to_owned());
         let mut delay_id = goodbye.delay_id;
+        keep(&delay_id);
         let (room, me) = (open.room.clone(), open.me.clone());
         let call = Arc::downgrade(open);
         let task = tokio::spawn(async move {
@@ -287,6 +321,7 @@ impl Engine {
                     .into_delayed(GONE_AFTER);
                 if let Ok(again) = again.await {
                     delay_id = again.delay_id;
+                    keep(&delay_id);
                     let content = membership(&me, &open.call);
                     let _ = room.send_state_event_raw(CALL_MEMBER, &key, content).await;
                 }
@@ -630,6 +665,7 @@ impl Engine {
                         "room_name": crate::rooms::name(&room).await,
                         "event": ring.event,
                         "from": sender.user,
+                        "me": active.client.user_id(),
                         "video": ring.video,
                         "until": ring.until.min(latest),
                     }),

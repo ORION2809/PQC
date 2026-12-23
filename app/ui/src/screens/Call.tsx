@@ -5,7 +5,8 @@ import { Avatar, Button, Dialog } from '../parts/basics'
 import { call, type Call, canShareScreen, choose, chosen, devices, flipCamera, joinCall, leaveCall, type Seat, setCamera, setMic, setScreen } from '../call'
 import { listen, run } from '../engine'
 import { length, shortName } from '../format'
-import { attempt, openChat, ringing, rooms, useStore } from '../store'
+import { attempt, openChat, ringing, rooms, say, useStore } from '../store'
+import { showCall } from '../notifications'
 import type { Ringing } from '../types'
 
 export function CallLayer() {
@@ -65,7 +66,16 @@ function Incoming({ ring }: { ring: Ringing }) {
   const room = useStore(rooms)?.find((one) => one.id === ring.room)
   useRing('in')
   useEffect(() => {
-    const end = setTimeout(() => ringing.set(null), Math.max(0, ring.until - Date.now()))
+    const chat = () => rooms.get()?.find((one) => one.id === ring.room)
+    const about = chat()
+    if (about) showCall(about, ring.video ? 'Video call' : 'Voice call')
+    const missed = () => {
+      ringing.set(null)
+      say(`Missed call from ${ring.room_name}`)
+      const about = chat()
+      if (about) showCall(about, 'Missed call')
+    }
+    const end = setTimeout(missed, Math.max(0, ring.until - Date.now()))
     // Another device of ours answered or declined, or the caller gave up.
     const stop = [
       listen('calls.declined', ({ event, by }) => event === ring.event && by !== ring.from && ringing.set(null)),
@@ -73,8 +83,9 @@ function Incoming({ ring }: { ring: Ringing }) {
     let seen = false
     const check = setInterval(async () => {
       const { members } = await run('calls.members', { room: ring.room }).catch(() => ({ members: null }))
-      if (members?.length) seen = true
-      else if (members && seen) ringing.set(null)
+      if (members?.some(({ user }: { user: string }) => user === ring.me)) ringing.set(null)
+      else if (members?.length) seen = true
+      else if (members && seen) missed()
     }, 2500)
     return () => {
       clearTimeout(end)

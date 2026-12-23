@@ -28,7 +28,7 @@ jobs:
           echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
           df -h / /mnt
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
@@ -55,6 +55,14 @@ jobs:
           ../ui/node_modules/.bin/tauri android build --ci --debug --apk --target x86_64 --features test-driver
           mkdir -p ../../out && find gen/android -name '*.apk' -exec cp {} ../../out/nacre-debug.apk \;
           ls -la ../../out
+      # Kept even when a later step fails, so that the next run starts from here.
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: |
+            ~/.cargo/registry
+            /mnt/target
+          key: android-${{ hashFiles('app/Cargo.lock') }}-${{ github.sha }}
       - name: Emulator
         run: |
           image="system-images;android-$API;google_apis;x86_64"

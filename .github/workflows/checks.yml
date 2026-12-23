@@ -1,0 +1,36 @@
+name: Checks
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [app/**, core/**, tests/**, .github/workflows/checks.yml]
+  pull_request:
+concurrency: { group: "checks-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+env: { CARGO_INCREMENTAL: 0, CARGO_PROFILE_TEST_DEBUG: 0, CARGO_PROFILE_DEV_DEBUG: 0 }
+
+jobs:
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Encryption library, folder: core/vodozemac, run: "cargo test --all-features && python3 -m venv /tmp/v && /tmp/v/bin/pip install -q cryptography==50.0.1 && /tmp/v/bin/python contrib/check_olm_v3_vectors.py" }
+          - { name: Matrix encryption, folder: core/matrix-rust-sdk, run: "cargo test -p matrix-sdk-crypto --lib --features post-quantum" }
+          - { name: "Matrix encryption, original mode", folder: core/matrix-rust-sdk, run: "cargo test -p matrix-sdk-crypto --lib" }
+          - { name: Engine, folder: app, run: "cargo test --locked -p nacre-engine --lib && cargo build --locked -p nacre-call-token -p nacre-bridge" }
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+      - working-directory: ${{ matrix.folder }}
+        run: ${{ matrix.run }}
+  interface:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - working-directory: app/ui
+        run: npm ci && npm run build

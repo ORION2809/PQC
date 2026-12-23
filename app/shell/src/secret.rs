@@ -84,7 +84,10 @@ mod platform {
         secret: Option<String>,
     }
 
-    pub fn register<R: Runtime>(app: &AppHandle<R>, api: &PluginApi<R, ()>) -> Result<(), Problem> {
+    pub fn register<R: Runtime>(
+        app: &AppHandle<R>,
+        api: &PluginApi<R, ()>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let handle = api.register_android_plugin("io.github.orion2809.nacre", "DeviceSecret")?;
         app.manage(Keystore(handle));
         Ok(())

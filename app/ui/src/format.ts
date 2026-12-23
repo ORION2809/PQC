@@ -136,3 +136,5 @@ export const thumbnail = (file: FileInfo) =>
     : file.info?.thumbnail_url
       ? { url: file.info.thumbnail_url }
       : null
+
+export const people = (count: number) => (count === 1 ? 'Only you' : `${count} people`)

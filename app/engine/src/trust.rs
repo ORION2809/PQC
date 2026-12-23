@@ -137,6 +137,23 @@ impl Engine {
                 self.emit("app.state", self.state().await?);
                 Some(json!({ "restored": restored }))
             }
+            // Someone lost their recovery key and every approved device. They get
+            // a new identity, and can't read what was written before. Everyone
+            // they write with is told, because it could be someone else.
+            "trust.start_over" => {
+                #[derive(Deserialize)]
+                struct StartOver {
+                    password: String,
+                }
+                let StartOver { password } = parse(args)?;
+                self.approve_first_device(client, &password)
+                    .await
+                    .map_err(account::wrong_password)?;
+                encryption.symmetric_backup().delete().await?;
+                self.see_own_approval(client).await?;
+                self.emit("app.state", self.state().await?);
+                done()
+            }
             "trust.devices" => {
                 let user = client.user_id().expect("signed in");
                 let known = encryption.get_user_devices(user).await?;

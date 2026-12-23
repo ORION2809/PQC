@@ -1,7 +1,7 @@
 # Post-quantum chat and calls on Matrix: encryption design
 
-Status: draft 1, 23 December 2026. Nothing here is implemented or tested yet. No outside
-cryptographer has reviewed it. It must not protect real people until that review is done.
+Status: 23 December 2026. Implemented as described and tested, see [TESTS.md](TESTS.md). **No outside
+cryptographer has reviewed it. It must not protect real people until that review is done.**
 
 ## 1. Goal and limits
 
@@ -36,11 +36,12 @@ keys that leak later open everything they protected.
 | Olm double ratchet (X25519) | No | Replace: section 5 |
 | Megolm message encryption (AES-256, HMAC-SHA-256) | Yes, symmetric | Keep |
 | Megolm key sharing, key requests, forwarded keys, secret sharing | Travels in Olm | Safe once Olm is v3 |
-| **Server key backup** (`m.megolm_backup.v1.curve25519-aes-sha2`) | **No.** The server holds every message key wrapped to an X25519 key | **Off in v1.** A symmetric or hybrid backup later |
+| **Server key backup** (`m.megolm_backup.v1.curve25519-aes-sha2`) | **No.** The server holds every message key wrapped to an X25519 key | **Refused.** Replaced by a symmetric backup: section 6a |
 | Secret storage (recovery key) | Symmetric | Keep, for cross-signing keys only |
 | **Sign-in by QR code** (X25519 channel that carries account secrets) | **No** | **Off in v1** |
 | Emoji verification (X25519) | Authenticates, carries no content key | Keep |
 | Encrypted files | AES-256 key inside the message | Keep |
+| Reactions, and which message something answers | Ordinary Matrix sends both in the clear | Encrypted like messages; unencrypted ones are ignored |
 | Shared room history bundles | Key travels in Olm | Safe once Olm is v3 |
 | Dehydrated devices | Symmetric at rest, but its published keys are classical | Off in v1 |
 | Call media keys | Travel in Olm | Section 7 |
@@ -107,17 +108,37 @@ simple form and pay in size.
 **What is not proven.** The hybrid combination and transcript binding above are standard moves,
 but this exact protocol has no published proof. That is the first question for the reviewer.
 
-**Messages.** AES-256-CBC with HMAC-SHA-256, all 32 MAC bytes (Olm v1 keeps only 8). v3 uses its
-own key-derivation labels, so no v3 key can equal a v1 key.
+**Messages.** AES-256-CBC with HMAC-SHA-256, all 32 MAC bytes (Olm v1 keeps only 8). Chain keys
+come from labels that only v3 uses; from there on, message keys are derived as in Olm.
 
 **One-way sessions** never heal, as in Olm. Open item: open a new session after a set age.
 
 ## 6. Groups
 
 Megolm stays. It is symmetric, and its session key reaches each device through a v3 session.
-It rotates every 100 messages or 7 days, and when someone leaves or a device is removed.
+It rotates every 100 messages or every day, and when someone leaves or a device is removed.
 Within one Megolm session there is no healing; rotation is what limits a leaked key.
 The Ed25519 key that signs group messages is classical and needed only at receipt.
+
+People see messages from their invitation on, so whoever is invited gets keys before accepting.
+Membership is the server's word, as everywhere in Matrix: the app shows who joined, and only
+devices that a known identity has approved get keys.
+
+## 6a. History backup
+
+One random 32-byte key per account, made on the device and kept in secret storage, which the
+recovery key opens. Each Megolm key is sealed with XChaCha20-Poly1305, a fresh 24-byte nonce, and
+room and session as associated data, after padding to a multiple of 512
+bytes. The server can't add keys, because it can't make a valid box. What the device knew about
+the key's sender is inside, so an imported key doesn't look better checked than it was.
+
+## 6b. Messages that disappear
+
+The time is inside each encrypted message. The sender's device deletes the message and its edits
+for everyone when it's over. All devices hide it on time by themselves, and in a two-person chat
+the other device deletes it an hour later if the sender's hasn't. The setting itself is a room
+setting that the server can read. Synapse keeps the ciphertext of deleted events for some days,
+and files stay on its disk, both without any key. Someone can always take a picture of a screen.
 
 ## 7. Calls
 
@@ -129,14 +150,17 @@ Calls, two people included, go through LiveKit with its frame encryption on.
 - New key when anyone joins or leaves; the old one is dropped after a short overlap.
 - Per-participant keys with HKDF derivation, not a shared password with PBKDF2.
 - No fallback: if frame encryption is not active for a track, the app does not play or publish.
-- LiveKit's default frame key is 128-bit. The current webrtc fork has a 256-bit option; check
-  that the SDK release we pin exposes it. 128-bit AES still meets NIST category 1.
+- Frames use AES-GCM with 256-bit keys. LiveKit's default is 128.
 - A few codec bytes of each frame stay readable (1 for audio, 3 to 10 for VP8), and so do
   timing, sizes, and who is speaking.
 - The media link itself (DTLS-SRTP) stays classical. It only wraps frames that are already
   encrypted, so breaking it later reveals call metadata, not content.
-- LiveKit needs a token per user. We write a small token service of our own instead of taking
-  Element's, whose licence must be checked.
+- LiveKit needs a ticket per user. `app/call-token` is a small service of our own: it checks a proof
+  from the chat server and never sees a key. A ticket opens the door for two minutes, and LiveKit
+  learns a hash instead of the room's name.
+- Rings and declines go straight to people's approved devices in v3 messages.
+- Tested: someone let into the media room by the server itself receives the data, and decodes no
+  picture ([result](evidence/interface/outsider.json)). Their decoder may make a frame of noise.
 
 ## 8. Identity and signatures
 
@@ -155,7 +179,7 @@ The app speaks v3 only. There is no negotiation to attack.
 |---|---|
 | Server hides v3 from a device's `algorithms` list | The list is signed; signature fails |
 | Server returns a classical one-time key | Not requested; refused by type |
-| Server returns no key | No session; the user is told; nothing is sent |
+| Server returns no key, or a changed one | No session; the user is told; nothing is sent when nobody in the chat could open it |
 | Someone sends an Olm v1 first message | Refused; no session made |
 | Room set to another algorithm | App refuses to send |
 | Server switches key backup on | Ignored |
@@ -166,7 +190,7 @@ per-chat "not post-quantum" mode. This is the owner's product choice.
 
 There are no old sessions to migrate: a new app starts with new devices.
 
-## 10. Sizes (calculated, to be measured)
+## 10. Sizes
 
 | Item | Olm v1 | v3 |
 |---|---|---|
@@ -175,14 +199,25 @@ There are no old sessions to migrate: a new app starts with new devices.
 | Fixed cost of a normal key message, base64 | under 0.1 KB | about 3.1 KB |
 | Fixed cost of a first message, base64 | about 0.2 KB | about 3.9 KB |
 
-Payload is about 1.5 KB more. All fit below Matrix's 65,536-byte figure. Synapse accepts
-unknown one-time-key algorithms by name, which is how it can stay unmodified; that must be
-shown against a running server. Sharing one group key with 300 devices is about 1.8 MB.
+Measured before base64: an empty first message is 2,951 bytes and an empty later one 2,365. A
+group key adds about 1.5 KB. All fit below Matrix's 65,536-byte figure. Synapse accepts
+unknown one-time-key algorithms by name, which is how it stays unmodified; the tests run against
+an ordinary Synapse 1.167.1. Sharing one group key with 300 devices is about 1.8 MB.
+
+Speed, on one core of the test computer, with the portable ML-KEM code:
+
+| Step | Time |
+|---|---|
+| Start a session with someone | 0.30 ms |
+| Accept one and open its first message | 0.42 ms |
+| A message and its answer, each with a new ML-KEM exchange | 0.77 ms |
+
+A phone is slower, but a chat of 300 devices still costs well under a second when its key changes.
 
 ## 11. What servers still see
 
 Accounts, devices, IP addresses, room membership, room names and avatars unless encrypted
-state is used, who sends when, message sizes, reactions and read receipts in part, who calls
+state is used, who sends when, message sizes, read receipts, that someone is typing, who calls
 whom, when and for how long. The app must not claim otherwise.
 
 ## 12. Building blocks
@@ -194,7 +229,7 @@ whom, when and for how long. The app must not claim otherwise.
 | X25519, Ed25519, AES, HMAC, HKDF | those vodozemac uses | vodozemac had one audit, by Least Authority, of an earlier version; our changes have had none |
 
 Phones are ARM and would by default run the unverified NEON code. Building phones with the
-portable code instead is slower but better checked; decide after measuring. Two implementations
+portable code instead is slower but better checked, so the app always uses that. Two implementations
 must agree on NIST's vectors, on ARM as well as x86.
 
 Upstream floor: vodozemac 0.12.0 and matrix-sdk-crypto 0.21.0 carry the fixes for every
