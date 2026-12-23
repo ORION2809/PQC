@@ -324,7 +324,7 @@ impl Engine {
             "device": me.device,
             "call": call_name(room, call),
         });
-        let answer = matrix_sdk::reqwest::Client::new()
+        let answer = crate::http::client()
             .post(service)
             .header("content-type", "application/json")
             .body(ask.to_string())

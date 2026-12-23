@@ -1,0 +1,68 @@
+name: iPhone simulator
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [app/**, core/**, tests/**, .github/workflows/iphone.yml]
+concurrency: { group: "iphone-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+
+jobs:
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 150
+    env: { CARGO_INCREMENTAL: 0 }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare the machine
+        run: |
+          rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+          rustup target add aarch64-apple-ios-sim
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install -q xcodegen livekit ffmpeg
+          xcodebuild -version && df -h /
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            app/target
+          key: iphone-${{ hashFiles('app/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: iphone-${{ hashFiles('app/Cargo.lock') }}-
+      - name: Synapse for the test
+        run: python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
+      - name: Interface
+        working-directory: app/ui
+        run: npm ci && npm run build
+      - name: Engine and services for this machine
+        working-directory: app
+        run: cargo build --locked -p nacre-bridge -p nacre-call-token
+      - name: iPhone app
+        working-directory: app/shell
+        run: |
+          python3 ../licences.py
+          (cd ../ui && npx vite build)
+          ../ui/node_modules/.bin/tauri ios init --ci
+          ../ui/node_modules/.bin/tauri ios build --ci --debug --target aarch64-sim --features test-driver
+          find gen/apple/build -maxdepth 3 -name '*.app'
+      - name: Simulator
+        run: |
+          xcrun simctl list devices available | grep iPhone | head
+          phone=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print(next(d['udid'] for group in json.load(sys.stdin)['devices'].values() for d in group if d['name'].startswith('iPhone 16')))")
+          xcrun simctl boot "$phone" && xcrun simctl bootstatus "$phone"
+          xcrun simctl install booted "$(find app/shell/gen/apple/build -maxdepth 3 -name '*.app' | head -1)"
+      - name: The whole test, with one person on the simulator
+        run: |
+          mkdir -p out
+          PYTHON=~/synapse/bin/python tests/servers.sh ~/servers "$PWD/app/target/debug"
+          source ~/servers/env
+          NACRE_PHONE=ios node tests/ui/e2e.mjs out/evidence
+      - name: Is the server blind?
+        if: always()
+        run: python3 tests/check_server_is_blind.py ~/servers/synapse/homeserver.db ~/servers/synapse/media_store mira | tee out/server-is-blind.txt
+      - name: Keep what happened
+        if: always()
+        run: |
+          mkdir -p out && cp ~/servers/logs/{tickets,livekit,bridge}.log out/ || true
+          xcrun simctl spawn booted log show --last 20m --predicate 'process == "Nacre" OR process == "nacre"' --style compact > out/phone.log 2>&1 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: iphone, path: out }

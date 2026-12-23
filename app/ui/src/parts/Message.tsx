@@ -4,6 +4,7 @@ import { run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, length, membership, size, state, thumbnail } from '../format'
 import { mediaUrl, useMedia } from '../media'
 import { attempt, say } from '../store'
+import { saveFile } from '../system'
 import type { FileInfo, Item, Quote, RoomSummary } from '../types'
 import { Avatar, Confirm, IconButton, Menu } from './basics'
 import { ForwardDialog } from './Forward'
@@ -217,10 +218,7 @@ function FileView({ kind, file, sent }: { kind: string; file: FileInfo; sent: bo
 export async function save(file: FileInfo) {
   const url = await attempt(mediaUrl(file.source, 'application/octet-stream'))
   if (!url) return
-  const link = document.createElement('a')
-  link.href = url
-  link.download = file.name
-  link.click()
+  await attempt(fetch(url).then((answer) => answer.blob()).then((bytes) => saveFile(file.name, bytes)))
 }
 
 function Picture({ kind, file }: { kind: string; file: FileInfo }) {

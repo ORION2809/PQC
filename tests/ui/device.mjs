@@ -1,0 +1,242 @@
+// The real app on an emulator, a simulator or this computer, with the same
+// words that Playwright gives us for a browser, so that one test fits both.
+//
+// The app was built with the feature `test-driver` and connects to us.
+import { execFileSync, spawn } from 'node:child_process'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+import { words } from './person.mjs'
+
+const APP = 'io.github.orion2809.nacre'
+const wait = (ms) => new Promise((done) => setTimeout(done, ms))
+
+const PLATFORMS = {
+  android: {
+    start() {
+      for (const port of [8018, 7880, 7881, 4999]) execFileSync('adb', ['reverse', `tcp:${port}`, `tcp:${port}`])
+      for (const one of ['CAMERA', 'RECORD_AUDIO', 'POST_NOTIFICATIONS']) execFileSync('adb', ['shell', 'pm', 'grant', APP, `android.permission.${one}`])
+      execFileSync('adb', ['shell', 'am', 'start', '-n', `${APP}/.MainActivity`])
+    },
+    picture: () => execFileSync('adb', ['exec-out', 'screencap', '-p'], { maxBuffer: 1 << 26 }),
+    stop: () => execFileSync('adb', ['shell', 'am', 'force-stop', APP]),
+  },
+  ios: {
+    start() {
+      for (const one of ['microphone', 'camera']) execFileSync('xcrun', ['simctl', 'privacy', 'booted', 'grant', one, APP])
+      execFileSync('xcrun', ['simctl', 'launch', 'booted', APP])
+    },
+    picture() {
+      const file = join(mkdtempSync(join(tmpdir(), 'nacre-shot-')), 'shot.png')
+      execFileSync('xcrun', ['simctl', 'io', 'booted', 'screenshot', file], { stdio: 'ignore' })
+      return readFileSync(file)
+    },
+    stop: () => execFileSync('xcrun', ['simctl', 'terminate', 'booted', APP]),
+  },
+  // The desktop app, to try all this without an emulator.
+  desktop: {
+    start() {
+      const home = mkdtempSync(join(tmpdir(), 'nacre-home-'))
+      this.app = spawn(process.env.NACRE_APP, [], { env: { ...process.env, HOME: home, XDG_DATA_HOME: join(home, 'data'), NACRE_TEST_SECRET_FILE: join(home, 'secret'), NACRE_TEST_SIZE: '390x844' }, stdio: ['ignore', 'inherit', 'inherit'] })
+    },
+    picture: () => execFileSync('import', ['-window', 'root', 'png:-'], { maxBuffer: 1 << 26 }),
+    stop() { this.app.kill() },
+  },
+}
+
+/** Runs in the page. Finds elements the way a person names them. */
+function toolbox() {
+  const clean = (text) => (text ?? '').replace(/\s+/g, ' ').trim()
+  const fits = (text, wanted, exact) => (exact ? clean(text) === clean(wanted) : clean(text).toLowerCase().includes(clean(wanted).toLowerCase()))
+  const name = (one) => one.getAttribute('aria-label') ?? ([...(one.labels ?? [])].map((label) => label.textContent).join(' ') || one.textContent)
+  const ROLES = {
+    button: 'button:not([role]), [role=button]',
+    textbox: 'textarea, input:not([type]), input[type=text], input[type=password]',
+    dialog: 'dialog[open], [role=dialog], [role=alertdialog]',
+    heading: 'h1, h2, h3, h4',
+  }
+  const visible = (one) => {
+    const box = one.getBoundingClientRect()
+    return box.width > 0 && box.height > 0 && getComputedStyle(one).visibility !== 'hidden'
+  }
+  function find(steps) {
+    let found = [document.documentElement]
+    for (const step of steps) {
+      const inside = (css) => [...new Set(found.flatMap((one) => [...one.querySelectorAll(css)]))]
+      if (step.css) found = inside(step.css)
+      else if (step.role) found = inside(ROLES[step.role] ?? `[role=${step.role}]`).filter((one) => step.name === undefined || fits(name(one), step.name, step.exact))
+      else if (step.label) found = inside('[aria-label], input, textarea, select').filter((one) => fits(one.getAttribute('aria-label') ?? [...(one.labels ?? [])].map((label) => label.textContent).join(' '), step.label, step.exact))
+      else if (step.text) found = inside('*').filter((one) => fits(one.textContent, step.text, step.exact) && ![...one.children].some((child) => fits(child.textContent, step.text, step.exact)))
+      else if (step.either) found = [...new Set(step.either.flatMap(find))]
+      if (step.hasText) found = found.filter((one) => fits(one.textContent, step.hasText))
+      if (step.at !== undefined) found = found.slice(step.at, step.at === -1 ? undefined : step.at + 1)
+    }
+    return found
+  }
+  const set = (field, value) => {
+    const kind = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement : HTMLInputElement
+    Object.getOwnPropertyDescriptor(kind.prototype, 'value').set.call(field, value)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+  return {
+    count: (steps) => find(steps).length,
+    shows: (steps) => find(steps).some(visible),
+    texts: (steps) => find(steps).map((one) => one.textContent),
+    value: (steps) => find(steps)[0].value,
+    /** Says what's in the way, or null when it was done. */
+    act(steps, what, arg) {
+      const all = find(steps).filter((one) => what === 'files' || visible(one))
+      if (all.length !== 1) return `${all.length} elements`
+      const [one] = all
+      if (one.disabled) return 'it’s disabled'
+      if (what === 'files') {
+        const list = new DataTransfer()
+        for (const { name, type, data } of arg) list.items.add(new File([Uint8Array.from(atob(data), (letter) => letter.charCodeAt(0))], name, { type }))
+        one.files = list.files
+        one.dispatchEvent(new Event('change', { bubbles: true }))
+        return null
+      }
+      one.scrollIntoView({ block: 'nearest' })
+      const box = one.getBoundingClientRect()
+      const at = { clientX: box.x + box.width / 2, clientY: box.y + box.height / 2, bubbles: true, cancelable: true }
+      const top = document.elementFromPoint(at.clientX, at.clientY)
+      if (!top || !(one.contains(top) || top.contains(one))) return `it’s covered by ${top?.className}`
+      if (what === 'menu') top.dispatchEvent(new MouseEvent('contextmenu', { ...at, button: 2 }))
+      if (what === 'click') {
+        for (const kind of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) top.dispatchEvent(new (kind.startsWith('p') ? PointerEvent : MouseEvent)(kind, at))
+        one.focus?.()
+        one.click()
+      }
+      if (what === 'fill') {
+        one.focus()
+        set(one, arg)
+      }
+      if (what === 'key') one.dispatchEvent(new KeyboardEvent('keydown', { key: arg, bubbles: true, cancelable: true }))
+      return null
+    },
+  }
+}
+
+const TYPES = { jpg: 'image/jpeg', webm: 'video/webm', txt: 'text/plain' }
+
+class Locator {
+  constructor(page, steps) { Object.assign(this, { page, steps }) }
+  with(step) { return new Locator(this.page, [...this.steps, step]) }
+  locator(css, { hasText } = {}) { return this.with({ css, hasText }) }
+  getByRole(role, { name, exact } = {}) { return this.with({ role, name, exact }) }
+  getByLabel(label, { exact } = {}) { return this.with({ label, exact }) }
+  getByText(text, { exact } = {}) { return this.with({ text, exact }) }
+  getByTestId(id) { return this.with({ css: `[data-testid="${id}"]` }) }
+  first() { return this.with({ at: 0 }) }
+  last() { return this.with({ at: -1 }) }
+  nth(at) { return this.with({ at }) }
+  or(other) { return new Locator(this.page, [{ either: [this.steps, other.steps] }]) }
+  ask(what, ...args) { return this.page.tool(what, this.steps, ...args) }
+  count() { return this.ask('count') }
+  allTextContents() { return this.ask('texts') }
+  async textContent() { await this.waitFor(); return (await this.ask('texts'))[0] }
+  inputValue() { return this.ask('value') }
+  async waitFor({ state = 'visible', timeout = 45_000 } = {}) {
+    await this.until(timeout, state === 'detached' ? 'it’s still there' : 'it isn’t there', async () => (state === 'detached' ? !(await this.ask('count')) : this.ask('shows')))
+  }
+  async until(timeout, problem, test) {
+    for (const end = Date.now() + timeout; ; await wait(200)) {
+      if (await test().catch(() => false)) return
+      if (Date.now() > end) throw new Error(`${problem}: ${JSON.stringify(this.steps)}`)
+    }
+  }
+  async act(what, arg) {
+    let problem
+    await this.until(45_000, `couldn’t ${what}`, async () => !(problem = await this.ask('act', what, arg))).catch((error) => { throw new Error(`${error.message} (${problem})`) })
+  }
+  click({ button } = {}) { return this.act(button === 'right' ? 'menu' : 'click') }
+  fill(text) { return this.act('fill', text) }
+  press(key) { return this.act('key', key) }
+  async pressSequentially(text, { delay = 30 } = {}) {
+    const before = await this.inputValue()
+    for (let end = 1; end <= text.length; end++) {
+      await this.fill(before + text.slice(0, end))
+      await wait(delay)
+    }
+  }
+  setInputFiles(path) {
+    const name = path.split('/').at(-1)
+    return this.act('files', [{ name, type: TYPES[name.split('.').at(-1)], data: readFileSync(path).toString('base64') }])
+  }
+}
+
+export async function device(kind, server) {
+  const platform = PLATFORMS[kind]
+  let line
+  const waiting = new Map()
+  const listener = createServer((socket) => {
+    line = socket
+    socket.on('error', () => {})
+    createInterface({ input: socket }).on('line', (text) => {
+      const { id, ok, error } = JSON.parse(text)
+      const answer = waiting.get(id)
+      waiting.delete(id)
+      if (error) answer?.reject(new Error(error))
+      else answer?.resolve(ok)
+    })
+  })
+  await new Promise((done) => listener.listen(4999, '127.0.0.1', done))
+  let next = 1
+  const script = (text) => new Promise((resolve, reject) => {
+    const id = next++
+    waiting.set(id, { resolve, reject })
+    setTimeout(() => waiting.delete(id) && reject(new Error('the app didn’t answer')), 15_000)
+    if (!line) return reject(new Error('the app hasn’t connected'))
+    line.write(`${JSON.stringify({ id, script: text })}\n`)
+  })
+  const page = {
+    evaluate: (work, arg) => script(`(${work})(${JSON.stringify(arg) ?? ''})`),
+    tool: (what, ...args) => script(`(window.nacreTools ??= (${toolbox})()).${what}(...${JSON.stringify(args)})`),
+    async screenshot({ path }) { writeFileSync(path, platform.picture()) },
+    setDefaultTimeout() {},
+  }
+  const root = new Locator(page, [])
+  for (const word of ['locator', 'getByRole', 'getByLabel', 'getByText', 'getByTestId']) page[word] = (...args) => root[word](...args)
+
+  platform.start()
+  for (let tries = 0; ; tries++) {
+    if (await page.tool('shows', [{ css: 'body' }]).catch(() => false)) break
+    if (tries > 240) throw new Error('the app never connected')
+    await wait(500)
+  }
+  // Without a window manager no window has the focus. A phone's app has it.
+  if (kind === 'desktop') await page.evaluate(() => { document.hasFocus = () => true })
+  // Neither has a microphone or a camera, so the test brings some.
+  if (kind !== 'android') await page.evaluate(() => {
+    const media = navigator.mediaDevices
+    if (!media) throw new Error('this page can’t reach any microphone or camera')
+    MediaDevices.prototype.getUserMedia = async ({ audio, video }) => {
+      const tracks = []
+      if (audio) {
+        const context = new AudioContext()
+        const tone = context.createOscillator()
+        const end = context.createMediaStreamDestination()
+        tone.connect(end)
+        tone.start()
+        tracks.push(...end.stream.getAudioTracks())
+      }
+      if (video) {
+        const canvas = Object.assign(document.createElement('canvas'), { width: 640, height: 360 })
+        const paint = canvas.getContext('2d')
+        setInterval(() => {
+          paint.fillStyle = 'rgb(0 135 0)'
+          paint.fillRect(0, 0, 640, 360)
+          paint.fillStyle = 'white'
+          paint.fillRect((Date.now() / 10) % 640, 160, 40, 40)
+        }, 60)
+        tracks.push(...canvas.captureStream(15).getVideoTracks())
+      }
+      return new MediaStream(tracks)
+    }
+  })
+  const problems = []
+  const app = { async close() { platform.stop(); line?.destroy(); listener.close() } }
+  return words({ app, page, problems, server })
+}

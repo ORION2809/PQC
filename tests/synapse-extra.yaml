@@ -1,0 +1,21 @@
+enable_registration: true
+enable_registration_without_verification: true
+suppress_key_server_warning: true
+trusted_key_servers: []
+federation_domain_whitelist: []
+max_event_delay_duration: 24h
+allow_public_rooms_without_auth: false
+encryption_enabled_by_default_for_room_type: all
+rc_message: {per_second: 1000, burst_count: 1000}
+rc_registration: {per_second: 1000, burst_count: 1000}
+rc_login:
+  address: {per_second: 1000, burst_count: 1000}
+  account: {per_second: 1000, burst_count: 1000}
+rc_joins:
+  local: {per_second: 1000, burst_count: 1000}
+rc_invites:
+  per_room: {per_second: 1000, burst_count: 1000}
+  per_user: {per_second: 1000, burst_count: 1000}
+experimental_features:
+  msc3266_enabled: true
+  msc4222_enabled: true

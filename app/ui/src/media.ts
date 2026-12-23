@@ -167,6 +167,7 @@ export class VoiceRecorder {
   private constructor(private stream: MediaStream, private recorder: MediaRecorder, private context: AudioContext) {}
 
   static async start(onLevel: (level: number) => void): Promise<VoiceRecorder> {
+    if (!window.MediaRecorder || !navigator.mediaDevices) throw { code: 'no_recorder', message: 'This system can’t record sound.' }
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }).catch(() => {
       throw { code: 'microphone', message: 'Allow the microphone to record a voice message.' }
     })

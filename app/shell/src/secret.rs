@@ -1,0 +1,104 @@
+//! The device secret: 32 random bytes in the system's own key storage.
+//!
+//! Without it the engine's files are useless, so a copied folder or a backup
+//! of the phone can't be opened elsewhere. The storage is the Keychain on
+//! Apple systems, the Credential Manager on Windows, the Secret Service on
+//! Linux, and on Android a file that a hardware-backed Keystore key encrypts.
+
+use nacre_engine::vault::{Secret, random_secret};
+use tauri::{AppHandle, Runtime, plugin::TauriPlugin};
+
+type Problem = Box<dyn std::error::Error + Send + Sync>;
+
+pub async fn device_secret(app: &AppHandle) -> Result<Secret, Problem> {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || platform::load(&app)).await?
+}
+
+pub fn plugin<R: Runtime>() -> TauriPlugin<R> {
+    tauri::plugin::Builder::new("device-secret")
+        .setup(|app, api| {
+            #[cfg(target_os = "android")]
+            platform::register(app, &api)?;
+            let _ = (app, api);
+            Ok(())
+        })
+        .build()
+}
+
+fn into_secret(bytes: &[u8]) -> Result<Secret, Problem> {
+    let mut secret = random_secret();
+    if bytes.len() != secret.len() {
+        return Err("the stored secret has the wrong length".into());
+    }
+    secret.copy_from_slice(bytes);
+    Ok(secret)
+}
+
+#[cfg(not(target_os = "android"))]
+mod platform {
+    use super::*;
+
+    pub fn load(app: &AppHandle) -> Result<Secret, Problem> {
+        // Test machines have no key storage. A release never looks at this.
+        #[cfg(debug_assertions)]
+        if let Some(file) = std::env::var_os("NACRE_TEST_SECRET_FILE") {
+            let _ = app;
+            return match std::fs::read(&file) {
+                Ok(bytes) => into_secret(&bytes),
+                Err(_) => {
+                    let secret = random_secret();
+                    std::fs::write(file, &secret[..])?;
+                    Ok(secret)
+                }
+            };
+        }
+        let entry = keyring::Entry::new(&app.config().identifier, "device secret")?;
+        match entry.get_secret() {
+            Ok(bytes) => into_secret(&bytes),
+            Err(keyring::Error::NoEntry) => {
+                let secret = random_secret();
+                entry.set_secret(&secret[..])?;
+                // Storage that forgets would lose every chat at the next start.
+                into_secret(&entry.get_secret()?)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+mod platform {
+    use super::*;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use serde::Deserialize;
+    use tauri::{
+        Manager,
+        plugin::{PluginApi, PluginHandle},
+    };
+
+    struct Keystore<R: Runtime>(PluginHandle<R>);
+
+    #[derive(Deserialize)]
+    struct Stored {
+        secret: Option<String>,
+    }
+
+    pub fn register<R: Runtime>(app: &AppHandle<R>, api: &PluginApi<R, ()>) -> Result<(), Problem> {
+        let handle = api.register_android_plugin("io.github.orion2809.nacre", "DeviceSecret")?;
+        app.manage(Keystore(handle));
+        Ok(())
+    }
+
+    pub fn load(app: &AppHandle) -> Result<Secret, Problem> {
+        let keystore = &app.state::<Keystore<tauri::Wry>>().0;
+        let stored: Stored = keystore.run_mobile_plugin("load", ())?;
+        if let Some(secret) = stored.secret {
+            return into_secret(&STANDARD.decode(secret)?);
+        }
+        let secret = random_secret();
+        let args = serde_json::json!({ "secret": STANDARD.encode(&secret[..]) });
+        let _: serde_json::Value = keystore.run_mobile_plugin("store", args)?;
+        Ok(secret)
+    }
+}

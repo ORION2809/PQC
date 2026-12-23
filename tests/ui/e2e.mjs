@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { device } from './device.mjs'
 import { DESKTOP, person, PHONE, SERVER } from './person.mjs'
 import { listenIn } from './outsider.mjs'
 import { ALGORITHM, proxy } from './proxy.mjs'
@@ -18,12 +19,16 @@ const out = process.argv[2] ?? mkdtempSync(join(tmpdir(), 'nacre-e2e-'))
 mkdirSync(out, { recursive: true })
 const id = Date.now().toString(36)
 const DOMAIN = process.env.NACRE_TEST_DOMAIN ?? 'pqc.localhost'
+/** Synapse and the ticket service behind one address, as on a real server. */
+const FRONT = process.env.NACRE_TEST_FRONT ?? 'http://127.0.0.1:8018'
 const PASS = 'a long pass phrase'
 const address = (name) => `@${name}${id}:${DOMAIN}`
 
 const results = []
 const people = {}
 async function step(items, name, work) {
+  // WebKit on Linux comes without calls.
+  if (process.env.NACRE_PHONE === 'desktop' && /call|screen'|media room|Sharing/i.test(name) && items.some((item) => /^[VP]/.test(item)) && !/removed/.test(name)) return
   if (only && !items.includes(only) && !/create accounts|chat starts|third person/.test(name)) return
   const start = Date.now()
   let error
@@ -52,7 +57,9 @@ execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'gradients=s=
 writeFileSync(file('list.txt'), 'rope\npaint\nsandpaper\n')
 
 const mira = (people.mira = await person(`mira${id}`, DESKTOP))
-const tomas = (people.tomas = await person(`tomas${id}`, PHONE))
+// Tomás has the phone: a window of that size, or the app on an emulator.
+const phone = process.env.NACRE_PHONE
+const tomas = (people.tomas = await (phone ? device(phone, FRONT) : person(`tomas${id}`, PHONE)))
 const [M, T] = [mira.page, tomas.page]
 const settings = async (one, page) => {
   await one.button('Settings').last().click()
@@ -142,11 +149,14 @@ await step(['C6'], 'Photo with caption, video, file and voice message', async ()
   await M.getByTestId('files').setInputFiles(file('clip.webm'))
   await send(mira)
   await T.locator('.play').waitFor()
-  await tomas.button('Record a voice message').click()
-  await wait(2000)
-  await tomas.button('Send voice message').click()
-  await M.locator('.sound-play').click()
-  await M.getByRole('button', { name: 'Pause' }).waitFor()
+  // WebKit on Linux has no recorder.
+  if (phone !== 'desktop') {
+    await tomas.button('Record a voice message').click()
+    await wait(2000)
+    await tomas.button('Send voice message').click()
+    await M.locator('.sound-play').click()
+    await M.getByRole('button', { name: 'Pause' }).waitFor()
+  }
   await T.locator('.picture-button').first().click()
   await T.locator('.viewer img').waitFor()
   await T.locator('.viewer').getByRole('button', { name: 'Close' }).click()
@@ -614,6 +624,6 @@ await step(['U3'], 'Nothing went wrong in the background', async () => {
 for (const one of Object.values(people)) await one.app.close()
 network.close()
 const failed = results.filter((one) => !one.passed)
-writeFileSync(join(out, 'result.json'), JSON.stringify({ at: new Date().toISOString(), passed: results.length - failed.length, failed: failed.length, steps: results }, null, 2) + '\n')
+writeFileSync(join(out, 'result.json'), JSON.stringify({ at: new Date().toISOString(), where: { android: 'One person used the app on an Android emulator, the others Chromium (Electron) on Linux.', ios: 'One person used the app on an iPhone simulator, the others Chromium (Electron) on a Mac.', desktop: 'One person used the desktop app on Linux, which has no calls there.' }[phone], passed: results.length - failed.length, failed: failed.length, steps: results }, null, 2) + '\n')
 console.log(`\n${results.length - failed.length} passed, ${failed.length} failed. Evidence: ${out}`)
 process.exit(failed.length ? 1 : 0)

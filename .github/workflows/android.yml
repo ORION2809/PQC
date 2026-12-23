@@ -1,0 +1,88 @@
+name: Android emulator
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [app/**, core/**, tests/**, .github/workflows/android.yml]
+concurrency: { group: "android-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+
+jobs:
+  emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CARGO_TARGET_DIR: /mnt/target
+      CARGO_INCREMENTAL: 0
+      API: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare the machine
+        run: |
+          sudo mkdir -p /mnt/target /mnt/avd && sudo chown "$USER" /mnt/target /mnt/avd
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo apt-get update -q && sudo apt-get install -qy xvfb ffmpeg imagemagick
+          rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+          rustup target add x86_64-linux-android
+          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          df -h / /mnt
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            /mnt/target
+          key: android-${{ hashFiles('app/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: android-${{ hashFiles('app/Cargo.lock') }}-
+      - name: Servers for the test
+        run: |
+          python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
+          curl -fsSL https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz | sudo tar xz -C /usr/local/bin livekit-server
+      - name: Interface
+        working-directory: app/ui
+        run: npm ci && npm run build
+      - name: Engine and services for this machine
+        working-directory: app
+        run: cargo build --locked -p nacre-bridge -p nacre-call-token
+      - name: Android app
+        working-directory: app/shell
+        run: |
+          python3 ../licences.py
+          (cd ../ui && npx vite build)
+          ../ui/node_modules/.bin/tauri android init --ci
+          python3 mobile/prepare_android.py
+          ../ui/node_modules/.bin/tauri android build --ci --debug --apk --target x86_64 --features test-driver
+          mkdir -p ../../out && find gen/android -name '*.apk' -exec cp {} ../../out/nacre-debug.apk \;
+          ls -la ../../out
+      - name: Emulator
+        run: |
+          image="system-images;android-$API;google_apis;x86_64"
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          (yes || true) | "$tools/sdkmanager" --install "$image" emulator platform-tools > /dev/null
+          export ANDROID_AVD_HOME=/mnt/avd
+          echo no | "$tools/avdmanager" create avd -n phone -k "$image" -d pixel_7
+          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect \
+            -camera-front emulated -camera-back emulated -memory 4096 -cores 3 > emulator.log 2>&1 &
+          adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 2; done'
+          adb shell settings put global window_animation_scale 0
+          adb shell getprop ro.build.fingerprint
+          adb shell dumpsys webviewupdate | grep -i "current webview" || true
+          adb install -g out/nacre-debug.apk
+      - name: The whole test, with one person on the emulator
+        run: |
+          PYTHON=~/synapse/bin/python tests/servers.sh ~/servers "$CARGO_TARGET_DIR/debug"
+          source ~/servers/env
+          adb logcat -c
+          NACRE_PHONE=android xvfb-run -a -s "-screen 0 1600x1200x24" node tests/ui/e2e.mjs out/evidence
+      - name: Is the server blind?
+        if: always()
+        run: python3 tests/check_server_is_blind.py ~/servers/synapse/homeserver.db ~/servers/synapse/media_store mira | tee out/server-is-blind.txt
+      - name: Keep what happened
+        if: always()
+        run: |
+          adb logcat -d > out/logcat.txt || true
+          cp ~/servers/logs/{tickets,livekit,bridge}.log emulator.log out/ || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: android, path: out }

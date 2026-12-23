@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSCameraUsageDescription</key>
+  <string>For video calls. What the camera sees is encrypted before it leaves this device.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>For calls and voice messages. What you say is encrypted before it leaves this device.</string>
+  <key>NSPhotoLibraryUsageDescription</key>
+  <string>To send the photos and videos that you pick.</string>
+  <key>UIBackgroundModes</key>
+  <array><string>audio</string></array>
+  <key>NSAppTransportSecurity</key>
+  <dict><key>NSAllowsLocalNetworking</key><true/></dict>
+</dict>
+</plist>

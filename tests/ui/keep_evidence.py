@@ -20,7 +20,7 @@ lines = [
     "",
     f"{result['at'][:16].replace('T', ' ')} UTC, {result['passed']} of {result['passed']} steps passed. "
     + result.get("where", "Two app sizes in Chromium (Electron) on Linux, with a local Synapse and LiveKit."),
-    "It is **not** a run on a phone or in an emulator.",
+    "A simulator or emulator is not a real phone." if result.get("where") else "It is **not** a run on a phone or in an emulator.",
     "",
     "| Items | Step | Seconds |",
     "|---|---|---|",

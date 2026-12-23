@@ -4,6 +4,7 @@ import { Button, Field, Mark } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { app, attempt, kept, recoveryKept, say, useStore } from '../store'
 import { shortName } from '../format'
+import { saveFile } from '../system'
 
 const server = kept('server', '')
 
@@ -165,13 +166,7 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
             say('Copied. The copy is cleared in a minute.')
             setTimeout(() => void navigator.clipboard.writeText('').catch(() => {}), 60_000)
           }}><Copy size={17} aria-hidden /> Copy</Button>
-          <Button onClick={() => {
-            const link = document.createElement('a')
-            link.href = URL.createObjectURL(new Blob([`Nacre recovery key\n\n${key}\n`], { type: 'text/plain' }))
-            link.download = 'nacre-recovery-key.txt'
-            link.click()
-            URL.revokeObjectURL(link.href)
-          }}><Download size={17} aria-hidden /> Save file</Button>
+          <Button onClick={() => attempt(saveFile('nacre-recovery-key.txt', new Blob([`Nacre recovery key\n\n${key}\n`], { type: 'text/plain' })))}><Download size={17} aria-hidden /> Save file</Button>
         </div>
         <Button look="main" wide onClick={() => setChecking(true)}>I kept it <ArrowRight size={17} aria-hidden /></Button>
       </Frame>

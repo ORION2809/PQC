@@ -282,6 +282,7 @@ impl Engine {
             builder.server_name_or_homeserver_url(url.as_str())
         };
         let client = builder
+            .http_client(crate::http::client())
             .sqlite_store_with_config_and_cache_path(store, None::<&std::path::Path>)
             .search_index_store(SearchIndexStoreKind::EncryptedDirectory(
                 self.0.dir.join("search"),

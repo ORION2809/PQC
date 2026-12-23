@@ -1,0 +1,45 @@
+[package]
+name = "nacre-app"
+description = "The app for phones and computers: the engine and the interface in one window"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "nacre_app"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "nacre"
+path = "src/main.rs"
+
+[features]
+# For tests only: lets a program on this computer use the interface.
+test-driver = []
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+nacre-engine = { path = "../engine" }
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+base64 = "0.22"
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+keyring = { version = "3", default-features = false, features = ["apple-native"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", default-features = false, features = ["windows-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", default-features = false, features = ["async-secret-service", "tokio", "crypto-rust"] }

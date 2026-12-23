@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["engine", "bridge", "call-token"]
+members = ["engine", "bridge", "call-token", "shell"]
 
 [workspace.package]
 edition = "2024"

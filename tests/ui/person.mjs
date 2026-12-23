@@ -26,6 +26,11 @@ export async function person(profile, size = DESKTOP, server = SERVER) {
   page.on('pageerror', (error) => problems.push(`error: ${error.message}`))
   page.on('console', (line) => line.type() === 'error' && problems.push(`console: ${line.text()}`))
 
+  return words({ app, page, problems, server })
+}
+
+/** What a person does, in a window or in the app on an emulator. */
+export function words({ app, page, problems, server }) {
   const button = (name, within = page) => within.getByRole('button', { name, exact: true })
   const me = {
     app, page, problems, button,
