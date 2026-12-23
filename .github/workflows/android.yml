@@ -73,8 +73,12 @@ jobs:
           (yes || true) | "$tools/sdkmanager" --install "$image" emulator platform-tools > /dev/null
           export ANDROID_AVD_HOME=/mnt/avd
           echo no | "$tools/avdmanager" create avd -n phone -k "$image" -d pixel_7
-          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect \
-            -camera-front emulated -camera-back emulated -memory 3072 -cores 3 > emulator.log 2>&1 &
+          # Without Vulkan, because the emulator's software version of it brings the emulator down now and then.
+          nohup bash -c '"$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics \
+            -gpu swiftshader_indirect -feature -Vulkan \
+            -camera-front emulated -camera-back emulated -memory 3072 -cores 3
+            echo "The emulator ended with code $? at $(date -u +%T)"' > emulator.log 2>&1 &
+          nohup bash -c 'while sleep 10; do echo "$(date -u +%T) $(free -m | sed -n 2p) load $(cut -d" " -f1 /proc/loadavg) emulator $(ps -C qemu-system-x86_64-headless -o rss=,pcpu= | head -1)"; done' > machine.log 2>&1 &
           adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 2; done'
           adb shell settings put global window_animation_scale 0
           adb shell getprop ro.build.fingerprint
@@ -97,12 +101,12 @@ jobs:
         if: always()
         run: |
           pgrep -fc qemu-system || { echo 'The emulator is gone'; sudo dmesg | grep -iE 'out of memory|oom-kill|segfault' | tail -5; }
-          free -m; tail -5 emulator.log || true
+          tail -12 emulator.log; tail -45 machine.log || true
           timeout 60 adb logcat -d > out/logcat.txt || true
           grep -E 'FATAL|AndroidRuntime|ANR in|CallService|Nacre  ' out/logcat.txt | cut -c1-300 | tail -60 || true
           grep -iE "ice|candidate|transport|disconnect" ~/servers/logs/livekit.log | sed -E 's/eyJ[A-Za-z0-9._-]+/…/g' | cut -c1-700 | head -40 || true
           grep -iE "nacre|chromium" out/logcat.txt | grep -iE "error|warn|exception|denied" | cut -c1-300 | tail -60 || true
-          cp ~/servers/logs/{tickets,livekit,bridge}.log emulator.log out/ || true
+          cp ~/servers/logs/{tickets,livekit,bridge}.log emulator.log machine.log out/ || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: android, path: out }
