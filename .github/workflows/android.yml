@@ -1,10 +1,12 @@
 name: Android emulator
 on:
   workflow_dispatch:
+    inputs:
+      gpu: { description: What draws the phone's screen, default: swiftshader_indirect }
   push:
     branches: [main]
     paths: [app/**, core/**, tests/**, .github/workflows/android.yml]
-concurrency: { group: "android-${{ github.ref }}", cancel-in-progress: false }
+concurrency: { group: "android-${{ github.ref }}-${{ inputs.gpu }}", cancel-in-progress: false }
 permissions: { contents: read }
 
 jobs:
@@ -74,9 +76,12 @@ jobs:
           export ANDROID_AVD_HOME=/mnt/avd
           echo no | "$tools/avdmanager" create avd -n phone -k "$image" -d pixel_7
           # Without Vulkan, because the emulator's software version of it brings the emulator down now and then.
+          GPU='${{ inputs.gpu || 'swiftshader_indirect' }}'
+          "$ANDROID_HOME/emulator/emulator" -version | head -1; "$ANDROID_HOME/emulator/emulator" -help-gpu || true
+          export GPU START=; if [ "$GPU" = host ]; then export START='xvfb-run -a' LIBGL_ALWAYS_SOFTWARE=1; sudo apt-get install -yqq libgl1-mesa-dri libegl1 libglx-mesa0 > /dev/null; fi
           sudo sysctl -w kernel.core_pattern=/mnt/avd/core.%e > /dev/null
-          nohup bash -c 'ulimit -c unlimited; "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics \
-            -gpu swiftshader_indirect -feature -Vulkan \
+          nohup bash -c 'ulimit -c unlimited; $START "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics \
+            -gpu "$GPU" -feature -Vulkan \
             -camera-front emulated -camera-back emulated -memory 3072 -cores 3
             echo "The emulator ended with code $? at $(date -u +%T)"' > emulator.log 2>&1 &
           nohup bash -c 'while sleep 10; do echo "$(date -u +%T) $(free -m | sed -n 2p) load $(cut -d" " -f1 /proc/loadavg) emulator $(ps -C qemu-system-x86_64-headless -o rss=,pcpu= | head -1)"; done' > machine.log 2>&1 &
