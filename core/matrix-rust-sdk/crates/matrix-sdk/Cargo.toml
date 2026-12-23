@@ -55,6 +55,9 @@ indexeddb = [
 rustls-aws-lc-rs = ["reqwest/rustls"]
 
 qrcode = ["e2e-encryption", "matrix-sdk-base/qrcode"]
+# See the feature of the same name in matrix-sdk-crypto. Don't combine it with
+# `qrcode`, which moves account secrets through a classical channel.
+post-quantum = ["e2e-encryption", "matrix-sdk-base/post-quantum"]
 automatic-room-key-forwarding = ["e2e-encryption", "matrix-sdk-base/automatic-room-key-forwarding"]
 experimental-send-custom-to-device = ["e2e-encryption", "matrix-sdk-base/experimental-send-custom-to-device"]
 

@@ -37,6 +37,11 @@ pub use matrix_sdk_common::*;
 pub use reqwest;
 
 mod account;
+#[cfg(all(feature = "post-quantum", feature = "qrcode"))]
+compile_error!(
+    "`qrcode` moves account secrets through a classical channel, don't combine it with `post-quantum`"
+);
+
 pub mod attachment;
 pub mod authentication;
 mod client;

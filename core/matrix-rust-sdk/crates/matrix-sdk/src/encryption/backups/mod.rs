@@ -95,6 +95,8 @@ impl Backups {
     /// # anyhow::Ok(()) };
     /// ```
     pub async fn create(&self) -> Result<(), Error> {
+        Self::refuse_if_post_quantum()?;
+
         self.client.inner.e2ee.backup_state.clear_backup_exists_on_server();
         let _guard = self.client.locks().backup_modify_lock.lock().await;
 
@@ -537,12 +539,27 @@ impl Backups {
 
     /// Set the backup state to the `Enabled` variant and insert the backup key
     /// and version into the [`OlmMachine`].
+    /// The only backup algorithm we know wraps every room key to a Curve25519
+    /// key. A build that promises post-quantum security must not use it.
+    fn refuse_if_post_quantum() -> Result<(), Error> {
+        if cfg!(feature = "post-quantum") {
+            Err(Error::UnknownError(
+                "This build doesn't use Curve25519 key backups, as they aren't post-quantum secure"
+                    .into(),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
     async fn enable(
         &self,
         olm_machine: &OlmMachine,
         backup_key: MegolmV1BackupKey,
         version: String,
     ) -> Result<(), Error> {
+        Self::refuse_if_post_quantum()?;
+
         backup_key.set_version(version);
         olm_machine.backup_machine().enable_backup_v1(backup_key).await?;
 

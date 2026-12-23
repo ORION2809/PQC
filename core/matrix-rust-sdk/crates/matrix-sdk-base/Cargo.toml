@@ -20,6 +20,8 @@ ignored = ["serde_bytes"]
 [features]
 default = []
 e2e-encryption = ["dep:matrix-sdk-crypto"]
+# See the feature of the same name in matrix-sdk-crypto.
+post-quantum = ["e2e-encryption", "matrix-sdk-crypto/post-quantum"]
 js = [
     "matrix-sdk-common/js",
     "matrix-sdk-crypto?/js",
