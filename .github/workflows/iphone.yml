@@ -25,7 +25,10 @@ jobs:
         run: |
           rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
           rustup target add ${{ matrix.rust }}
-          HOMEBREW_NO_AUTO_UPDATE=1 brew install -q xcodegen livekit ffmpeg
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install -q xcodegen
+          # LiveKit has no ready-made build for Macs.
+          git clone -q --depth 1 --branch v1.14.1 https://github.com/livekit/livekit /tmp/livekit
+          (cd /tmp/livekit && go build -o livekit-server ./cmd/server && sudo cp livekit-server /usr/local/bin/)
           xcodebuild -version && df -h /
       - uses: actions/cache/restore@v4
         with:
@@ -61,7 +64,7 @@ jobs:
       - name: Simulator
         run: |
           xcrun simctl list devices available | grep iPhone | head
-          phone=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print(next(d['udid'] for group in json.load(sys.stdin)['devices'].values() for d in group if d['name'].startswith('iPhone 16')))")
+          phone=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print(next(d['udid'] for group in json.load(sys.stdin)['devices'].values() for d in group if d['name'].startswith('iPhone')))")
           xcrun simctl boot "$phone" && xcrun simctl bootstatus "$phone"
           xcrun simctl install booted "$(find app/shell/gen/apple/build -maxdepth 3 -name '*.app' | head -1)"
       - name: The whole test, with one person on the simulator

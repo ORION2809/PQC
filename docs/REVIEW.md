@@ -8,7 +8,7 @@ them. All are fixed; the last column says how that is checked.
 
 | Was | Now | Checked by |
 |---|---|---|
-| The media server could play its own sound under a contact's name | Every track must open with the sender's key, and its sender must be in the call | Interface test, [result](evidence/interface/forged-media.json) |
+| The media server could play its own sound under a contact's name | Every track must open with the sender's key, and its sender must be in the call | Interface test, [result](evidence/interface/forged-media.json). With the protection taken out, the same test shows and plays the stranger |
 | A third person slipped into a chat for two wasn't shown | Shown as a chat with three, and nothing is sent | Interface test |
 | A new recovery key left the old one working on the server's copy | The old entries go; "Someone saw my recovery key" makes new keys | Interface test, except the removal of the old entries: reading |
 | A quote could show unencrypted words that the server wrote | Marked as not encrypted | Interface test |

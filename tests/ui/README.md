@@ -1,7 +1,7 @@
 # The interface test
 
 Needs a local Synapse and LiveKit, the ticket service, Electron (`npm install` in `app/ui` downloads
-it), `ffmpeg`, and a display (`Xvfb` is enough).
+it), and a display (`Xvfb` is enough).
 
 ```sh
 tests/fresh_synapse.sh <server folder> <python with synapse>   # wipes that test server

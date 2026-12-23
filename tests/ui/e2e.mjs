@@ -4,8 +4,7 @@
 //
 // Three people and a second device go through every item of docs/FEATURES.md
 // that has something to see. Each step says which items it proves.
-import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { device } from './device.mjs'
@@ -24,6 +23,7 @@ const FRONT = process.env.NACRE_TEST_FRONT ?? 'http://127.0.0.1:8018'
 const PASS = 'a long pass phrase'
 const address = (name) => `@${name}${id}:${DOMAIN}`
 
+const phone = process.env.NACRE_PHONE
 const results = []
 const people = {}
 async function step(items, name, work) {
@@ -37,6 +37,14 @@ async function step(items, name, work) {
   } catch (problem) {
     error = problem.message.replace(/\u001b\[\d+m/g, '').split('\n').filter(Boolean).slice(0, 4).join(' | ')
     for (const [who, one] of Object.entries(people)) await one.shot(join(out, `failed-${results.length + 1}-${who}.png`)).catch(() => {})
+    if (phone) {
+      const said = await people.tomas.app.report().catch((problem) => ({ problem: String(problem) }))
+      console.log(JSON.stringify(said, null, 1).replace(/^/gm, '     | '))
+    }
+    // A call or a dialog that is still open would make every later step fail as well.
+    for (const one of Object.values(people)) {
+      for (const name of ['Leave the call', 'Close']) await one.button(name).count().then((open) => open && Promise.race([one.button(name).last().click(), wait(3000)])).catch(() => {})
+    }
   }
   results.push({ items: items.filter((item) => !['FORGE', 'SEEN'].includes(item)), name, passed: !error, seconds: +((Date.now() - start) / 1000).toFixed(1), error })
   console.log(error ? 'FAIL' : 'ok  ', items.join(' '), name, error ? `\n     ${error}` : '')
@@ -52,13 +60,12 @@ async function until(test, words, ms = 20_000) {
 
 const scratch = mkdtempSync(join(tmpdir(), 'nacre-files-'))
 const file = (name) => join(scratch, name)
-execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'gradients=s=1200x800:c0=0x0d3b3e:c1=0xf3c3b8:c2=0xb9cbf0:nb_colors=3:seed=4', '-frames:v', '1', file('pier.jpg')])
-execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'gradients=s=640x360:d=3:r=15:c0=0x14646a:c1=0xf6ead9:seed=9', '-pix_fmt', 'yuv420p', '-c:v', 'libvpx', file('clip.webm')])
+// Two gradients, made for this test.
+for (const name of ['pier.jpg', 'clip.webm']) copyFileSync(new URL(`media/${name}`, import.meta.url), file(name))
 writeFileSync(file('list.txt'), 'rope\npaint\nsandpaper\n')
 
 const mira = (people.mira = await person(`mira${id}`, DESKTOP))
 // Tomás has the phone: a window of that size, or the app on an emulator.
-const phone = process.env.NACRE_PHONE
 const tomas = (people.tomas = await (phone ? device(phone, FRONT) : person(`tomas${id}`, PHONE)))
 const [M, T] = [mira.page, tomas.page]
 const settings = async (one, page) => {

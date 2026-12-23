@@ -236,7 +236,33 @@ export async function device(kind, server) {
       return new MediaStream(tracks)
     }
   })
+  // What the app says about itself, for the moment when a step fails.
+  await page.evaluate(() => {
+    const kept = (window.nacreLog = [])
+    const keep = (level, parts) => {
+      kept.push(`${new Date().toISOString().slice(11, 23)} ${level} ${parts.map((part) => (part instanceof Error ? `${part.name}: ${part.message}` : typeof part === 'object' ? JSON.stringify(part)?.slice(0, 200) : String(part))).join(' ')}`.replace(/access_token=[^&\s"]+/g, 'access_token=…').slice(0, 400))
+      if (kept.length > 300) kept.shift()
+    }
+    for (const level of ['info', 'log', 'warn', 'error']) {
+      const say = console[level].bind(console)
+      console[level] = (...parts) => { keep(level, parts); say(...parts) }
+    }
+    addEventListener('error', (event) => keep('error', [event.message]))
+    addEventListener('unhandledrejection', (event) => keep('rejected', [event.reason]))
+    // Counts what a call sends and gets.
+    window.nacreLinks = []
+    const Link = window.RTCPeerConnection
+    if (Link) window.RTCPeerConnection = class extends Link { constructor(...rest) { super(...rest); window.nacreLinks.push(this) } }
+  })
+  const report = () => page.evaluate(async () => {
+    const media = []
+    for (const link of window.nacreLinks) {
+      if (link.connectionState === 'closed') continue
+      for (const one of (await link.getStats()).values()) if (/bound-rtp/.test(one.type)) media.push(`${link.connectionState} ${one.type} ${one.kind} packets ${one.packetsReceived ?? one.packetsSent} frames ${one.framesDecoded ?? one.framesEncoded ?? '-'} ${one.decoderImplementation ?? one.encoderImplementation ?? ''}`)
+    }
+    return { browser: navigator.userAgent, transform: typeof window.RTCRtpScriptTransform, streams: typeof window.RTCRtpSender?.prototype.createEncodedStreams, devices: (await navigator.mediaDevices?.enumerateDevices().catch(() => []))?.map((one) => one.kind), media, log: window.nacreLog.splice(0).slice(-40) }
+  })
   const problems = []
-  const app = { async close() { platform.stop(); line?.destroy(); listener.close() } }
+  const app = { report, async close() { platform.stop(); line?.destroy(); listener.close() } }
   return words({ app, page, problems, server })
 }

@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { gist } from './format'
 import { notify, openChat, openRoom, rooms } from './store'
+import { inView } from './system'
 import type { AppState, RoomSummary } from './types'
 
 export async function allowNotifications(): Promise<boolean> {
@@ -22,7 +23,7 @@ export function useNotifications(state: AppState) {
       for (const room of before ? list : []) {
         const old = before!.get(room.id)
         const isNew = room.invited ? !old : room.unread > (old?.unread ?? 0)
-        const looking = document.hasFocus() && openRoom.get() === room.id
+        const looking = inView() && openRoom.get() === room.id
         if (isNew && !room.muted && !looking && !room.preview?.own) show(room, me)
       }
       before = new Map(list.map((room) => [room.id, room]))
@@ -42,7 +43,7 @@ function show(room: RoomSummary, me: string) {
 
 /** Someone calls, or called and nobody answered. */
 export function showCall(room: RoomSummary, body: string) {
-  if (!room.muted && !document.hasFocus()) post(room, body, `call ${room.id}`)
+  if (!room.muted && !inView()) post(room, body, `call ${room.id}`)
 }
 
 function post(room: RoomSummary, body: string, tag: string) {

@@ -6,6 +6,7 @@ import { MessageRow, Note } from '../parts/Message'
 import { call, joinCall } from '../call'
 import { run } from '../engine'
 import { people, day, shortName, shownState } from '../format'
+import { inView } from '../system'
 import { app, attempt, chats, identities, loadOlder, openRoom, readReceipts, typing, useStore, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
@@ -170,12 +171,16 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
 
   useEffect(() => {
     const read = () => {
-      if (atEnd && document.hasFocus() && readReceipts.get()) run('timeline.read', { room: room.id }).catch(() => {})
-      else if (atEnd && document.hasFocus()) run('rooms.mark_unread', { room: room.id, on: false }).catch(() => {})
+      if (atEnd && inView() && readReceipts.get()) run('timeline.read', { room: room.id }).catch(() => {})
+      else if (atEnd && inView()) run('rooms.mark_unread', { room: room.id, on: false }).catch(() => {})
     }
     read()
     addEventListener('focus', read)
-    return () => removeEventListener('focus', read)
+    document.addEventListener('visibilitychange', read)
+    return () => {
+      removeEventListener('focus', read)
+      document.removeEventListener('visibilitychange', read)
+    }
   }, [last?.event, atEnd, room.id])
 
   // Messages that disappear go when their time comes, also without news.

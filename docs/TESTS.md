@@ -60,6 +60,6 @@ and not an emulator. The Android emulator and iPhone simulator runs are listed a
 | matrix-sdk-crypto, post-quantum mode | 476 passed, 1 left out by its authors |
 | matrix-sdk-crypto, original mode | 479 passed, 1 left out by its authors |
 | vodozemac fork, all features | 210 and 14 passed |
-| matrix-sdk-base, matrix-sdk and matrix-sdk-ui, original mode | 2,132 passed, 2 left out by their authors |
+| matrix-sdk-crypto, -base, matrix-sdk and matrix-sdk-ui together, original mode | 2,619 passed, 3 left out by their authors |
 | Test vectors, computed again by a second implementation in Python | all equal |
 | Random input to the v3 message decoder (AFL++) | 158.9 million inputs in 30 minutes, no crash, no hang. Short for a fuzz run: repeat for days before release |
