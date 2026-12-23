@@ -148,7 +148,11 @@ function ChatRow({ room, me, onMenu }: { room: RoomSummary; me: string; onMenu: 
         className="chat-row"
         aria-current={open ? 'true' : undefined}
         data-unread={unread}
-        onClick={() => openChat(room.id)}
+        onClick={() => {
+          // The chat that's already open: back to writing.
+          if (openRoom.get() === room.id && !matchMedia('(pointer: coarse)').matches) document.querySelector<HTMLElement>('.composer textarea')?.focus()
+          void openChat(room.id)
+        }}
         onContextMenu={(event) => {
           event.preventDefault()
           onMenu(event.clientX, event.clientY)

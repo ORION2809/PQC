@@ -180,8 +180,18 @@ await step(['U2', 'U5'], 'The back button closes what lies on top, then the chat
   await gone('.details')
   await tomas.back()
   await T.locator('.home[data-open=false]').waitFor()
+  // While the chat slides in, the page must not get another size.
+  await T.evaluate(() => {
+    const sizes = (window.sizes = new Set())
+    const end = Date.now() + 8000
+    const look = () => { sizes.add(`${innerWidth}×${innerHeight}`); if (Date.now() < end) requestAnimationFrame(look) }
+    look()
+  })
   await tomas.chat('Mira').click()
   await T.locator('.home[data-open=true]').waitFor()
+  await wait(500)
+  const sizes = await T.evaluate(() => [...window.sizes])
+  check(sizes.length === 1, `the page changes its size while a chat opens: ${sizes.join(', ')}`)
 })
 if (phone === 'android') {
   await step(['U5'], 'On Android the bars and the keyboard cover nothing, and back leaves the app open', async () => {
