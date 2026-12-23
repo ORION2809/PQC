@@ -41,7 +41,7 @@ const PLATFORMS = {
   // The desktop app, to try all this without an emulator.
   desktop: {
     start() {
-      const home = mkdtempSync(join(tmpdir(), 'nacre-home-'))
+      const home = (this.home ??= mkdtempSync(join(tmpdir(), 'nacre-home-')))
       this.app = spawn(process.env.NACRE_APP, [], { env: { ...process.env, HOME: home, XDG_DATA_HOME: join(home, 'data'), NACRE_TEST_SECRET_FILE: join(home, 'secret'), NACRE_TEST_SIZE: '390x844' }, stdio: ['ignore', 'inherit', 'inherit'] })
     },
     picture: () => execFileSync('import', ['-window', 'root', 'png:-'], { maxBuffer: 1 << 26 }),
@@ -203,60 +203,63 @@ export async function device(kind, server) {
   const root = new Locator(page, [])
   for (const word of ['locator', 'getByRole', 'getByLabel', 'getByText', 'getByTestId']) page[word] = (...args) => root[word](...args)
 
-  platform.start()
-  for (let tries = 0; ; tries++) {
-    if (await page.tool('shows', [{ css: 'body' }]).catch(() => false)) break
-    if (tries > 240) throw new Error('the app never connected')
-    await wait(500)
+  const open = async () => {
+    platform.start()
+    for (let tries = 0; ; tries++) {
+      if (await page.tool('shows', [{ css: 'body' }]).catch(() => false)) break
+      if (tries > 240) throw new Error('the app never connected')
+      await wait(500)
+    }
+    // Without a window manager no window has the focus. A phone's app has it.
+    if (kind === 'desktop') await page.evaluate(() => { document.hasFocus = () => true })
+    // Neither has a microphone or a camera, so the test brings some.
+    if (kind !== 'android') await page.evaluate(() => {
+      const media = navigator.mediaDevices
+      if (!media) throw new Error('this page can’t reach any microphone or camera')
+      MediaDevices.prototype.getUserMedia = async ({ audio, video }) => {
+        const tracks = []
+        if (audio) {
+          const context = new AudioContext()
+          const tone = context.createOscillator()
+          const end = context.createMediaStreamDestination()
+          tone.connect(end)
+          tone.start()
+          tracks.push(...end.stream.getAudioTracks())
+        }
+        if (video) {
+          const canvas = Object.assign(document.createElement('canvas'), { width: 640, height: 360 })
+          const paint = canvas.getContext('2d')
+          setInterval(() => {
+            paint.fillStyle = 'rgb(0 135 0)'
+            paint.fillRect(0, 0, 640, 360)
+            paint.fillStyle = 'white'
+            paint.fillRect((Date.now() / 10) % 640, 160, 40, 40)
+          }, 60)
+          tracks.push(...canvas.captureStream(15).getVideoTracks())
+        }
+        return new MediaStream(tracks)
+      }
+    })
+    // What the app says about itself, for the moment when a step fails.
+    await page.evaluate(() => {
+      const kept = (window.nacreLog = [])
+      const keep = (level, parts) => {
+        kept.push(`${new Date().toISOString().slice(11, 23)} ${level} ${parts.map((part) => (part instanceof Error ? `${part.name}: ${part.message}` : typeof part === 'object' ? JSON.stringify(part)?.slice(0, 200) : String(part))).join(' ')}`.replace(/access_token=[^&\s"]+/g, 'access_token=…').slice(0, 400))
+        if (kept.length > 300) kept.shift()
+      }
+      for (const level of ['info', 'log', 'warn', 'error']) {
+        const say = console[level].bind(console)
+        console[level] = (...parts) => { keep(level, parts); say(...parts) }
+      }
+      addEventListener('error', (event) => keep('error', [event.message]))
+      addEventListener('unhandledrejection', (event) => keep('rejected', [event.reason]))
+      // Counts what a call sends and gets.
+      window.nacreLinks = []
+      const Link = window.RTCPeerConnection
+      if (Link) window.RTCPeerConnection = class extends Link { constructor(...rest) { super(...rest); window.nacreLinks.push(this) } }
+    })
   }
-  // Without a window manager no window has the focus. A phone's app has it.
-  if (kind === 'desktop') await page.evaluate(() => { document.hasFocus = () => true })
-  // Neither has a microphone or a camera, so the test brings some.
-  if (kind !== 'android') await page.evaluate(() => {
-    const media = navigator.mediaDevices
-    if (!media) throw new Error('this page can’t reach any microphone or camera')
-    MediaDevices.prototype.getUserMedia = async ({ audio, video }) => {
-      const tracks = []
-      if (audio) {
-        const context = new AudioContext()
-        const tone = context.createOscillator()
-        const end = context.createMediaStreamDestination()
-        tone.connect(end)
-        tone.start()
-        tracks.push(...end.stream.getAudioTracks())
-      }
-      if (video) {
-        const canvas = Object.assign(document.createElement('canvas'), { width: 640, height: 360 })
-        const paint = canvas.getContext('2d')
-        setInterval(() => {
-          paint.fillStyle = 'rgb(0 135 0)'
-          paint.fillRect(0, 0, 640, 360)
-          paint.fillStyle = 'white'
-          paint.fillRect((Date.now() / 10) % 640, 160, 40, 40)
-        }, 60)
-        tracks.push(...canvas.captureStream(15).getVideoTracks())
-      }
-      return new MediaStream(tracks)
-    }
-  })
-  // What the app says about itself, for the moment when a step fails.
-  await page.evaluate(() => {
-    const kept = (window.nacreLog = [])
-    const keep = (level, parts) => {
-      kept.push(`${new Date().toISOString().slice(11, 23)} ${level} ${parts.map((part) => (part instanceof Error ? `${part.name}: ${part.message}` : typeof part === 'object' ? JSON.stringify(part)?.slice(0, 200) : String(part))).join(' ')}`.replace(/access_token=[^&\s"]+/g, 'access_token=…').slice(0, 400))
-      if (kept.length > 300) kept.shift()
-    }
-    for (const level of ['info', 'log', 'warn', 'error']) {
-      const say = console[level].bind(console)
-      console[level] = (...parts) => { keep(level, parts); say(...parts) }
-    }
-    addEventListener('error', (event) => keep('error', [event.message]))
-    addEventListener('unhandledrejection', (event) => keep('rejected', [event.reason]))
-    // Counts what a call sends and gets.
-    window.nacreLinks = []
-    const Link = window.RTCPeerConnection
-    if (Link) window.RTCPeerConnection = class extends Link { constructor(...rest) { super(...rest); window.nacreLinks.push(this) } }
-  })
+  await open()
   const report = () => page.evaluate(async () => {
     const media = []
     for (const link of window.nacreLinks) {
@@ -267,6 +270,15 @@ export async function device(kind, server) {
     return { looks: `${document.visibilityState}, focus ${document.hasFocus()}, ${innerWidth}x${innerHeight} at ${devicePixelRatio}, timeline ${view ? `${view.scrollTop}+${view.clientHeight} of ${view.scrollHeight}` : 'closed'}`, browser: navigator.userAgent, transform: typeof window.RTCRtpScriptTransform, streams: typeof window.RTCRtpSender?.prototype.createEncodedStreams, devices: (await navigator.mediaDevices?.enumerateDevices().catch(() => []))?.map((one) => one.kind), media, log: window.nacreLog.splice(0).slice(-40) }
   })
   const problems = []
-  const app = { report, async close() { platform.stop(); line?.destroy(); listener.close() } }
+  /** Closes the whole app, runs `meanwhile`, and opens it again. */
+  const reopen = async (meanwhile) => {
+    platform.stop()
+    line?.destroy()
+    line = undefined
+    await wait(1500)
+    await meanwhile?.()
+    await open()
+  }
+  const app = { report, reopen, async close() { platform.stop(); line?.destroy(); listener.close() } }
   return words({ app, page, problems, server, back: platform.back && (() => platform.back(page)) })
 }

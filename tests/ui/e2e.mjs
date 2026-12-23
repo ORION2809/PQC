@@ -270,6 +270,19 @@ await step(['C1', 'C8', 'C10'], 'Search on the device, drafts, pin, mute, archiv
   await act('Mark as unread')
   await M.locator('.chat-row .badge').waitFor()
 })
+if (phone) {
+  await step(['U5', 'P7'], 'Closed and opened again, the app still has the account, the keys and the chats', async () => {
+    await tomas.app.reopen(async () => {
+      await mira.chat('Tomás').click()
+      await mira.say('Sent while your app was closed')
+    })
+    await tomas.chat('Mira').click()
+    await tomas.sees('old pier')
+    await tomas.sees('Sent while your app was closed')
+    await tomas.say('Back again')
+    await mira.sees('Back again')
+  })
+}
 await step(['A4'], 'Comparing emoji verifies the contact on both sides', async () => {
   await mira.chat('Tomás').click()
   await mira.button('Chat details').click()
