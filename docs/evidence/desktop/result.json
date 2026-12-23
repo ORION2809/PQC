@@ -1,0 +1,265 @@
+{
+  "at": "2026-12-23T16:50:43.192Z",
+  "where": "One person used the desktop app on Linux, which has no calls there.",
+  "passed": 30,
+  "failed": 0,
+  "steps": [
+    {
+      "items": [
+        "A1",
+        "A2",
+        "U1"
+      ],
+      "name": "Two people create accounts and prove they kept their recovery key",
+      "passed": true,
+      "seconds": 3.1
+    },
+    {
+      "items": [
+        "U3"
+      ],
+      "name": "Empty states say what to do",
+      "passed": true,
+      "seconds": 0
+    },
+    {
+      "items": [
+        "C2",
+        "C3",
+        "C5"
+      ],
+      "name": "A chat starts, the invitation is accepted, and the first message is there",
+      "passed": true,
+      "seconds": 2.8
+    },
+    {
+      "items": [
+        "C4"
+      ],
+      "name": "Reply, react, edit, delete, copy",
+      "passed": true,
+      "seconds": 3
+    },
+    {
+      "items": [
+        "C6"
+      ],
+      "name": "Photo with caption, video, file and voice message",
+      "passed": true,
+      "seconds": 2.5
+    },
+    {
+      "items": [
+        "C1",
+        "C8",
+        "C10"
+      ],
+      "name": "Search on the device, drafts, pin, mute, archive, mark as unread",
+      "passed": true,
+      "seconds": 5
+    },
+    {
+      "items": [
+        "A4"
+      ],
+      "name": "Comparing emoji verifies the contact on both sides",
+      "passed": true,
+      "seconds": 1.3
+    },
+    {
+      "items": [
+        "A1"
+      ],
+      "name": "A third person joins",
+      "passed": true,
+      "seconds": 2
+    },
+    {
+      "items": [
+        "U1"
+      ],
+      "name": "Dark theme and text size",
+      "passed": true,
+      "seconds": 0.7
+    },
+    {
+      "items": [
+        "C2",
+        "C7"
+      ],
+      "name": "A group: name, two invitations, roles, a new name",
+      "passed": true,
+      "seconds": 3.8
+    },
+    {
+      "items": [
+        "C4"
+      ],
+      "name": "Mention and forward",
+      "passed": true,
+      "seconds": 1
+    },
+    {
+      "items": [
+        "U4"
+      ],
+      "name": "Notifications hide what was written, unless they’re allowed to show it",
+      "passed": true,
+      "seconds": 1.1
+    },
+    {
+      "items": [
+        "C7",
+        "P5"
+      ],
+      "name": "Someone removed from the group gets nothing that is written later",
+      "passed": true,
+      "seconds": 2.4
+    },
+    {
+      "items": [
+        "C9"
+      ],
+      "name": "Disappearing messages go for everyone",
+      "passed": true,
+      "seconds": 31
+    },
+    {
+      "items": [
+        "A6"
+      ],
+      "name": "App lock hides everything and opens with the passcode",
+      "passed": true,
+      "seconds": 1.7
+    },
+    {
+      "items": [
+        "P7",
+        "U6"
+      ],
+      "name": "The protection screen follows the live state, and the licences are there",
+      "passed": true,
+      "seconds": 0.9
+    },
+    {
+      "items": [
+        "A2",
+        "P6"
+      ],
+      "name": "A second device is approved with the recovery key and reads the history",
+      "passed": true,
+      "seconds": 7.3
+    },
+    {
+      "items": [
+        "A3"
+      ],
+      "name": "The device list renames and removes a device",
+      "passed": true,
+      "seconds": 1.7
+    },
+    {
+      "items": [
+        "C2"
+      ],
+      "name": "Blocking hides someone and can be undone",
+      "passed": true,
+      "seconds": 2.3
+    },
+    {
+      "items": [
+        "C3",
+        "U3"
+      ],
+      "name": "Without a connection messages wait, and go out when it’s back",
+      "passed": true,
+      "seconds": 6.1
+    },
+    {
+      "items": [
+        "P3"
+      ],
+      "name": "A server that withholds, strips or swaps keys gets no classical message out of the app",
+      "passed": true,
+      "seconds": 23.3
+    },
+    {
+      "items": [
+        "P5",
+        "C4"
+      ],
+      "name": "A server can’t put its own words into a quote",
+      "passed": true,
+      "seconds": 10.6
+    },
+    {
+      "items": [
+        "P5",
+        "C2"
+      ],
+      "name": "Someone whom the server slips into a chat for two is seen, and gets nothing",
+      "passed": true,
+      "seconds": 1.9
+    },
+    {
+      "items": [
+        "A5",
+        "A2"
+      ],
+      "name": "Someone starts over without a recovery key: nothing goes to them until they’re accepted",
+      "passed": true,
+      "seconds": 6.8
+    },
+    {
+      "items": [
+        "A2",
+        "A5"
+      ],
+      "name": "Someone saw the recovery key: new keys, the old one opens nothing, the history stays",
+      "passed": true,
+      "seconds": 6.2
+    },
+    {
+      "items": [
+        "C2",
+        "C5",
+        "C7"
+      ],
+      "name": "Decline an invitation, load a long history, a group picture, leave a group",
+      "passed": true,
+      "seconds": 8.3
+    },
+    {
+      "items": [
+        "U2"
+      ],
+      "name": "Reduced motion is respected",
+      "passed": true,
+      "seconds": 0
+    },
+    {
+      "items": [
+        "U2"
+      ],
+      "name": "The keyboard alone opens a chat, writes and leaves",
+      "passed": true,
+      "seconds": 0.8
+    },
+    {
+      "items": [
+        "A1"
+      ],
+      "name": "Change the password, sign out, sign in with it, delete the account",
+      "passed": true,
+      "seconds": 4.2
+    },
+    {
+      "items": [
+        "U3"
+      ],
+      "name": "Nothing went wrong in the background",
+      "passed": true,
+      "seconds": 0
+    }
+  ]
+}

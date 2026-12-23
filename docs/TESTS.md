@@ -44,10 +44,11 @@ and not an emulator. The Android emulator and iPhone simulator runs are listed a
 | U5 | Android and iPhone builds | – | open |
 | U6 | The licence list is complete and shown | Interface test, `app/licences.py` | passed |
 
-## On emulators
+## In the real app
 
 | Where | State |
 |---|---|
+| Desktop app on Linux | 30 of 30 steps passed, [evidence](evidence/desktop/README.md). Calls and voice messages are left out: the web view there has neither |
 | Android emulator | open |
 | iPhone simulator | open |
 
