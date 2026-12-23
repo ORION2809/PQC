@@ -31,6 +31,8 @@ async function step(items, name, work) {
   // WebKit on Linux comes without calls.
   if (process.env.NACRE_PHONE === 'desktop' && /call|screen'|media room|Sharing/i.test(name) && items.some((item) => /^[VP]/.test(item)) && !/removed/.test(name)) return
   if (only && !items.includes(only) && !/create accounts|chat starts|third person/.test(name)) return
+  // On a phone each failure takes a minute. After this many the rest would say nothing new.
+  if (phone && results.filter((one) => !one.passed).length >= 8) return console.log('not tried', name)
   const start = Date.now()
   let error
   try {
