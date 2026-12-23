@@ -16,6 +16,7 @@ jobs:
       matrix:
         include:
           - { mac: macos-15, rust: aarch64-apple-ios-sim, target: aarch64-sim }
+          - { mac: macos-26, rust: aarch64-apple-ios-sim, target: aarch64-sim }
           - { mac: macos-15-intel, rust: x86_64-apple-ios, target: x86_64 }
     runs-on: ${{ matrix.mac }}
     timeout-minutes: 150
@@ -86,6 +87,7 @@ jobs:
         if: always()
         run: |
           mkdir -p out && cp ~/servers/logs/{tickets,livekit,bridge}.log out/ || true
+          grep -ivE 'token|eyJ' ~/servers/logs/bridge.log | tail -40 | cut -c1-300 || true
           xcrun simctl spawn booted log show --last 20m --predicate 'process == "Nacre" OR process == "nacre"' --style compact > out/phone.log 2>&1 || true
       - uses: actions/upload-artifact@v4
         if: always()

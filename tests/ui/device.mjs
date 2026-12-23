@@ -227,15 +227,15 @@ export async function device(kind, server) {
           tracks.push(...end.stream.getAudioTracks())
         }
         if (video) {
-          const canvas = Object.assign(document.createElement('canvas'), { width: 640, height: 360 })
+          const canvas = Object.assign(document.createElement('canvas'), { width: 320, height: 180 })
           const paint = canvas.getContext('2d')
           setInterval(() => {
             paint.fillStyle = 'rgb(0 135 0)'
-            paint.fillRect(0, 0, 640, 360)
+            paint.fillRect(0, 0, 320, 180)
             paint.fillStyle = 'white'
-            paint.fillRect((Date.now() / 10) % 640, 160, 40, 40)
-          }, 60)
-          tracks.push(...canvas.captureStream(15).getVideoTracks())
+            paint.fillRect((Date.now() / 20) % 320, 80, 20, 20)
+          }, 100)
+          tracks.push(...canvas.captureStream(10).getVideoTracks())
         }
         return new MediaStream(tracks)
       }

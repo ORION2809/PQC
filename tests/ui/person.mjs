@@ -37,6 +37,16 @@ export async function person(profile, size = DESKTOP, server = SERVER) {
     await page.addInitScript(() => { delete window.RTCRtpScriptTransform })
     await page.reload()
   }
+  // GitHub's Macs can't keep up with several people who send large pictures.
+  if (process.env.NACRE_PHONE === 'ios' || process.env.NACRE_SMALL_VIDEO) {
+    await page.addInitScript(() => {
+      const ask = MediaDevices.prototype.getUserMedia
+      MediaDevices.prototype.getUserMedia = function (want) {
+        return ask.call(this, want?.video ? { ...want, video: { width: 320, height: 180, frameRate: 8 } } : want)
+      }
+    })
+    await page.reload()
+  }
   const problems = []
   page.on('pageerror', (error) => problems.push(`error: ${error.message}`))
   page.on('console', (line) => line.type() === 'error' && problems.push(`console: ${line.text().replace(/access_token=[^&\s]+/g, 'access_token=…')}`))

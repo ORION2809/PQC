@@ -274,7 +274,11 @@ impl Engine {
         }
 
         use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
-        let store = SqliteStoreConfig::new(self.store_dir()).key(Some(&*key));
+        // Four connections for each of the four databases. The usual number grows with the
+        // processor, and an iPhone allows an app only 256 open files.
+        let store = SqliteStoreConfig::new(self.store_dir())
+            .key(Some(&*key))
+            .pool_max_size(4);
         let index_key = STANDARD_NO_PAD.encode(*key);
         let builder = Client::builder();
         let builder = if local {

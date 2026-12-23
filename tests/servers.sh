@@ -50,6 +50,8 @@ start livekit livekit-server --config "$dir/livekit.yaml"
 MATRIX_SERVER_NAME=$name MATRIX_URL=http://127.0.0.1:8008 LIVEKIT_URL=ws://127.0.0.1:7880 \
     LIVEKIT_KEY=$key LIVEKIT_SECRET=$secret start tickets "$bin/nacre-call-token"
 start front node "$repo/tests/ui/front.mjs"
+# One process for everyone in the test. A Mac allows it only 256 open files otherwise.
+ulimit -n 8192
 NACRE_CALL_SERVICE=http://127.0.0.1:8090/_nacre/call/ticket \
     start bridge "$bin/nacre-bridge" "$dir/profiles" "$repo/app/ui/dist"
 

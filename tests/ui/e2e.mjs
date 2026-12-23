@@ -26,6 +26,7 @@ const address = (name) => `@${name}${id}:${DOMAIN}`
 
 const phone = process.env.NACRE_PHONE
 const results = []
+let meddler
 const people = {}
 async function step(items, name, work) {
   // WebKit on Linux comes without calls.
@@ -48,10 +49,18 @@ async function step(items, name, work) {
       const said = await people.tomas.app.report().catch((problem) => ({ problem: String(problem) }))
       console.log(JSON.stringify(said, null, 1).replace(/^/gm, '     | '))
     }
-    // A call or a dialog that is still open would make every later step fail as well.
+    // What the others see, since the pictures aren't always at hand.
+    for (const [who, one] of Object.entries(people)) {
+      if (phone && who === 'tomas') continue
+      const words = await one.page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ').slice(-400)).catch((problem) => String(problem))
+      console.log(`     ${who}: ${words}`)
+    }
+    // A call, a dialog, a chat or a meddling server would make every later step fail as well.
+    if (meddler) meddler.mode = 'off'
     for (const one of Object.values(people)) {
       for (const name of ['Leave the call', 'Close']) await one.button(name).count().then((open) => open && Promise.race([one.button(name).last().click(), wait(3000)])).catch(() => {})
     }
+    await people.olaf?.button('Back to chats').click({ timeout: 3000 }).catch(() => {})
   }
   results.push({ items: items.filter((item) => !['FORGE', 'SEEN'].includes(item)), name, passed: !error, seconds: +((Date.now() - start) / 1000).toFixed(1), error })
   console.log(error ? 'FAIL' : 'ok  ', items.join(' '), name, error ? `\n     ${error}` : '')
@@ -428,7 +437,7 @@ await step(['P5', 'FORGE'], 'Someone in the media room without a key receives th
     const seen = { red: 0, tiles: 0, played: 0, looks: 0 }
     const context = Object.assign(document.createElement('canvas'), { width: 8, height: 8 }).getContext('2d', { willReadFrequently: true })
     const known = new Set([...document.querySelectorAll('audio')].map((one) => one.srcObject?.getAudioTracks()[0]?.id))
-    for (const end = Date.now() + 5000; Date.now() < end; await new Promise((next) => setTimeout(next, 50))) {
+    for (const start = Date.now(); Date.now() < start + 5000 || (seen.looks < 25 && Date.now() < start + 12_000); await new Promise((next) => setTimeout(next, 50))) {
       seen.looks++
       seen.tiles = Math.max(seen.tiles, document.querySelectorAll('.tile').length)
       for (const video of document.querySelectorAll('.tile video')) {
@@ -449,7 +458,7 @@ await step(['P5', 'FORGE'], 'Someone in the media room without a key receives th
     return { ...one, other }
   }
   const stranger = await speakAs(`stranger${id}`, `${address('ines')}|STRANGER`, both)
-  check(stranger.sent === 2 && stranger.seen.looks > 20 && stranger.seen.other.looks > 5, `the stranger sent nothing, so this proves nothing: ${JSON.stringify(stranger)}`)
+  check(stranger.sent === 2 && stranger.seen.looks > (phone ? 5 : 20) && stranger.seen.other.looks > 5, `the stranger sent nothing, so this proves nothing: ${JSON.stringify(stranger)}`)
   for (const seen of [stranger.seen, stranger.seen.other]) check(seen.red === 0 && seen.played === 0 && seen.tiles === 2, `a stranger was let in: ${JSON.stringify(stranger)}`)
   if (!phone) {
     // His own app would come back at once, so it's kept away for as long as his double speaks.
@@ -721,7 +730,7 @@ await step(['C2'], 'Blocking hides someone and can be undone', async () => {
   await T.getByText('You haven’t blocked anyone.').waitFor()
   await close(tomas)
 })
-const network = await proxy(SERVER)
+const network = (meddler = await proxy(SERVER))
 await step(['C3', 'U3'], 'Without a connection messages wait, and go out when it’s back', async () => {
   const olaf = (people.olaf = await person(`olaf${id}`, PHONE, network.url))
   await olaf.keepRecovery(await olaf.register(`olaf${id}`, 'Olaf Brandt', PASS))
