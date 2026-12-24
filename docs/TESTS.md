@@ -44,7 +44,7 @@ and not an emulator. The Android emulator and iPhone simulator runs are listed a
 | U2 | Keyboard only; reduced motion; the back button closes what lies on top; axe finds nothing on any screen of the run (contrast, names, order) | Interface test | passed; a screen reader run by a person still open |
 | U3 | Empty, offline and error states | Interface test | passed |
 | U4 | A notification hides the text unless allowed | Interface test | passed |
-| U5 | Android and iPhone builds | GitHub's machines | Android, Windows and Linux build, unsigned; iPhone open |
+| U5 | Android and iPhone builds | GitHub's machines | Android, Windows and Linux build, unsigned; the iPhone app builds for the simulator, a version for real phones needs the Apple account |
 | U6 | The licence list is complete and shown | Interface test, `app/licences.py` | passed |
 
 ## In the real app
@@ -53,7 +53,8 @@ and not an emulator. The Android emulator and iPhone simulator runs are listed a
 |---|---|
 | Desktop app on Linux | 33 of 33 steps passed, also closing and reopening the app, [evidence](evidence/desktop/README.md). Calls and voice messages are left out: the web view there has neither |
 | Android emulator | 42 of 42 steps passed: calls, also with another app in front, messages in the background, attacks, back button, keyboard, closing and reopening, [evidence](evidence/android/README.md) |
-| iPhone simulator | open |
+| iPhone simulator, iOS 26 | 40 of 40 steps passed, calls and attacks included, [evidence](evidence/iphone-26/README.md) |
+| iPhone simulator, iOS 18 | 38 of 39 steps in its best run, open |
 
 ## The parts by themselves
 

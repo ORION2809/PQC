@@ -13,3 +13,11 @@ print(phone)" "$1")
 xcrun simctl boot "$phone"
 xcrun simctl bootstatus "$phone" | tail -1
 xcrun simctl install booted "$2"
+# A phone that has just started keeps the whole Mac busy for minutes, and then every tap takes too long.
+sudo -n mdutil -a -i off > /dev/null 2>&1 || true
+for _ in $(seq 48); do
+  load=$(sysctl -n vm.loadavg | awk '{print int($2)}')
+  [ "$load" -lt 20 ] && break
+  sleep 10
+done
+echo "Ready at $(date -u +%T), load $(sysctl -n vm.loadavg)"

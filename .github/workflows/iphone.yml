@@ -34,7 +34,14 @@ jobs:
           git clone -q --depth 1 --branch v1.14.1 https://github.com/livekit/livekit /tmp/livekit
           (cd /tmp/livekit && go build -o livekit-server ./cmd/server && sudo cp livekit-server /usr/local/bin/)
           xcodebuild -version && df -h /
+      # When only the test changed, the app of an earlier run is still the same one.
       - uses: actions/cache/restore@v4
+        id: built
+        with:
+          path: built
+          key: built-${{ matrix.mac }}-${{ hashFiles('app/**', 'core/**') }}
+      - uses: actions/cache/restore@v4
+        if: steps.built.outputs.cache-hit != 'true'
         with:
           path: |
             ~/.cargo/registry
@@ -47,9 +54,11 @@ jobs:
         working-directory: app/ui
         run: npm ci && npm run build
       - name: Engine and services for this machine
+        if: steps.built.outputs.cache-hit != 'true'
         working-directory: app
         run: cargo build --locked -p nacre-bridge -p nacre-call-token
       - name: iPhone app
+        if: steps.built.outputs.cache-hit != 'true'
         working-directory: app/shell
         run: |
           python3 ../licences.py
@@ -59,28 +68,34 @@ jobs:
           # simulator takes the app without one, so only the first half has to work.
           ../ui/node_modules/.bin/tauri ios build --ci --debug --target ${{ matrix.target }} --features test-driver || true
           app=$(find ~/Library/Developer/Xcode/DerivedData -path '*Build/Products/debug-iphonesimulator/Nacre.app' -maxdepth 7 | head -1)
-          test -x "$app/Nacre" && mkdir -p ../../out && ditto "$app" ../../out/Nacre.app && file "$app/Nacre"
+          test -x "$app/Nacre" && mkdir -p ../../built && ditto "$app" ../../built/Nacre.app && file "$app/Nacre"
+          cp ../target/debug/nacre-{bridge,call-token} ../../built/
+      - uses: actions/cache/save@v4
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          path: built
+          key: ${{ steps.built.outputs.cache-primary-key }}
       # Kept even when a later step fails, so that the next run starts from here.
       - uses: actions/cache/save@v4
-        if: always()
+        if: always() && steps.built.outputs.cache-hit != 'true'
         with:
           path: |
             ~/.cargo/registry
             app/target
           key: ${{ matrix.mac }}-${{ hashFiles('app/Cargo.lock') }}-${{ github.sha }}
       - name: Simulator
-        run: tests/ui/simulator.sh ${{ matrix.ios }} out/Nacre.app
+        run: tests/ui/simulator.sh ${{ matrix.ios }} built/Nacre.app
       - name: The whole test, with one person on the simulator
         run: |
           mkdir -p out
-          PYTHON=~/synapse/bin/python tests/servers.sh ~/servers "$PWD/app/target/debug"
+          PYTHON=~/synapse/bin/python tests/servers.sh ~/servers "$PWD/built"
           source ~/servers/env
           NACRE_PHONE=ios node tests/ui/e2e.mjs out/evidence
       # On the same Mac, since the wait for another one can be long.
       - name: The whole test again, on iOS 26
-        if: ${{ !cancelled() && matrix.ios != 26 && hashFiles('out/Nacre.app/Nacre') != '' }}
+        if: ${{ !cancelled() && matrix.ios != 26 && hashFiles('built/Nacre.app/Nacre') != '' }}
         run: |
-          tests/ui/simulator.sh 26 out/Nacre.app
+          tests/ui/simulator.sh 26 built/Nacre.app
           source ~/servers/env
           NACRE_PHONE=ios node tests/ui/e2e.mjs out/evidence-26
       - name: Is the server blind?
