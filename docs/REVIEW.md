@@ -1,5 +1,7 @@
 # Our own security review, 23 December 2026
 
+A second pass on 24 December 2026 found what is still open: [REVIEW-2.md](REVIEW-2.md).
+
 A second, separate pass over the code, made by an AI model like the code itself. **It doesn't replace the
 outside review by a cryptographer that this project still needs.**
 
