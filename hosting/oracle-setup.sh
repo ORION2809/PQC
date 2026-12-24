@@ -16,12 +16,14 @@ for _ in $(seq 10); do
   apt-get -o DPkg::Lock::Timeout=600 update -q && apt-get -o DPkg::Lock::Timeout=600 install -yq git curl python3 ca-certificates && break
   sleep 20
 done
-# Again every ten minutes until it's through, for example when the ports get opened later.
-for _ in $(seq "${NACRE_TRIES:-50}"); do
+# Looks every minute until the branch has passed its tests. After a try that failed it waits ten
+# minutes, for example until the ports are open.
+for _ in $(seq "${NACRE_TRIES:-300}"); do
+  pause=60
   rm -rf /root/nacre-first
   git clone -q --depth 1 -b deployment "${NACRE_SOURCE:-https://github.com/ORION2809/PQC}" /root/nacre-first &&
-    /root/nacre-first/hosting/server/nacre-update
+    { /root/nacre-first/hosting/server/nacre-update || pause=600; }
   [ -s /var/lib/nacre/version ] && break
-  sleep "${NACRE_PAUSE:-600}"
+  sleep "${NACRE_PAUSE:-$pause}"
 done
 rm -rf /root/nacre-first

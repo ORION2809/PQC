@@ -103,8 +103,10 @@ jobs:
           done
           curl -s -XPOST https://$NAME/_matrix/client/v3/register -d '{"username":"someone","password":"a long pass phrase"}' | tee answer; echo
           grep -q m.login.registration_token answer
-          docker exec machine bash -c "echo | openssl s_client -connect 127.0.0.1:443 -servername $NAME -groups X25519MLKEM768 2> /dev/null | grep -i 'TLSv1.3\|group'" | tee answer
-          grep -qi mlkem answer
+          # A visitor who takes nothing but X25519 and ML-KEM together gets in.
+          docker run --rm --network host -v $PWD/root.pem:/root.pem:ro node:24-slim node -e "
+          const { connect } = require('tls')
+          const at = connect({ host: '$OUTSIDE', port: 443, servername: '$NAME', ca: require('fs').readFileSync('/root.pem'), ecdhCurve: 'X25519MLKEM768' }, () => { console.log('ML-KEM for https:', at.getProtocol(), at.authorized); at.end() })"
       - name: How it does
         run: docker exec machine bash -c 'free -m; systemctl is-active synapse livekit nacre-ticket caddy nginx postgresql nacre-backup.timer; ls -l /etc/nacre; ss -tulnp | cut -c1-150; systemd-analyze security --no-pager synapse livekit nacre-ticket | grep Overall || true'
       - name: Updates, good and bad ones
