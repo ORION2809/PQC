@@ -136,7 +136,6 @@ pub use matrix_sdk_base::crypto::{
 };
 use matrix_sdk_common::cross_process_lock::CrossProcessLockConfig;
 
-#[cfg(feature = "experimental-send-custom-to-device")]
 use crate::config::RequestConfig;
 pub use crate::error::RoomKeyImportError;
 
@@ -676,7 +675,7 @@ impl Client {
     ) -> Result<get_keys::v3::Response> {
         let request = assign!(get_keys::v3::Request::new(), { device_keys });
 
-        let response = self.send(request).await?;
+        let response = self.send(request).with_request_config(self.key_request_config()).await?;
         self.mark_request_as_sent(request_id, &response).await?;
         self.encryption().update_state_after_keys_query(&response).await;
 
@@ -767,6 +766,14 @@ impl Client {
         Ok(Some((MediaSource::Encrypted(Box::new(file)), thumbnail_info)))
     }
 
+    /// Three tries of ten seconds each, for requests that a message waits for.
+    ///
+    /// A client that was set up with a limit of its own keeps it.
+    fn key_request_config(&self) -> RequestConfig {
+        let config = self.request_config().timeout(Duration::from_secs(10));
+        if config.retry_limit.is_none() { config.retry_limit(3) } else { config }
+    }
+
     /// Claim one-time keys creating new Olm sessions.
     ///
     /// # Arguments
@@ -786,7 +793,9 @@ impl Client {
             .get_missing_sessions(users)
             .await?
         {
-            let response = self.send(request).await?;
+            // Whoever sends a message waits for this, and everyone after them for the lock.
+            // With the usual settings a failing server would be asked for 15 minutes.
+            let response = self.send(request).with_request_config(self.key_request_config()).await?;
             self.mark_request_as_sent(&request_id, &response).await?;
         }
 

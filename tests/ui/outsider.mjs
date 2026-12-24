@@ -92,13 +92,18 @@ export async function listenIn(profile, picture) {
         return +(count / (64 * 36)).toFixed(2)
       }
       const received = async (track) => [...(await track.receiver.getStats()).values()].find((one) => one.type === 'inbound-rtp')?.bytesReceived ?? 0
+      // The most that any moment looked like it, not only the last one.
+      const most = new Map()
+      const glance = () => { for (const [track, one] of shown) if (track.kind === 'video' && one.videoWidth) most.set(track, Math.max(most.get(track) ?? 0, green(one))) }
+      const glances = setInterval(glance, 40)
       await new Promise((done) => setTimeout(done, 5000))
       for (const end = Date.now() + 40_000; Date.now() < end && (await Promise.all(tracks.filter((one) => one.kind === 'video').map(received))).some((bytes) => bytes <= 20_000);) await new Promise((done) => setTimeout(done, 500))
       const found = []
       for (const track of tracks) {
         const stats = await track.receiver.getStats()
-        for (const one of stats.values()) if (one.type === 'inbound-rtp') found.push({ kind: one.kind, bytes: one.bytesReceived, framesDecoded: one.framesDecoded ?? null, likeThePicture: one.kind === 'video' ? green(shown.get(track)) : null })
+        for (const one of stats.values()) if (one.type === 'inbound-rtp') found.push({ kind: one.kind, bytes: one.bytesReceived, framesDecoded: one.framesDecoded ?? null, likeThePicture: one.kind === 'video' ? (most.get(track) ?? 0) : null })
       }
+      clearInterval(glances)
       window.room = room
       return found
     }, [`ws://${LIVEKIT}`, token])

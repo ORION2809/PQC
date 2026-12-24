@@ -23,7 +23,9 @@ export function useNotifications(state: AppState) {
       document.title = unread ? `(${unread}) Nacre` : 'Nacre'
       for (const room of before ? list : []) {
         const old = before!.get(room.id)
-        const isNew = room.invited ? !old : room.unread > (old?.unread ?? 0)
+        // The number alone isn't enough: reading one message and getting the next can arrive as one change.
+        const newer = room.unread > 0 && (room.at ?? 0) > (old?.at ?? 0) && room.preview?.content.kind === 'message' && !room.preview.content.edited
+        const isNew = room.invited ? !old : room.unread > (old?.unread ?? 0) || newer
         const looking = inView() && openRoom.get() === room.id
         if (isNew && !room.muted && !looking && !room.preview?.own) show(room, me)
       }

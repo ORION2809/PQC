@@ -88,7 +88,24 @@ jobs:
         run: |
           mkdir -p out && cp ~/servers/logs/{tickets,livekit,bridge}.log out/ || true
           grep -ivE 'token|eyJ' ~/servers/logs/bridge.log | tail -40 | cut -c1-300 || true
-          xcrun simctl spawn booted log show --last 20m --predicate 'process == "Nacre" OR process == "nacre"' --style compact > out/phone.log 2>&1 || true
+          xcrun simctl spawn booted launchctl list | grep -i nacre || echo 'The app is not running'
+          for report in $(ls -t ~/Library/Logs/DiagnosticReports/Nacre*.ips 2> /dev/null | head -2); do
+            echo "$report"; cp "$report" out/
+            python3 - "$report" <<'PY'
+          import json, sys
+          text = open(sys.argv[1]).read().split('\n', 1)[1]
+          crash = json.loads(text)
+          print(crash.get('exception'), crash.get('termination'), crash.get('asi'))
+          images = crash['usedImages']
+          for thread in crash['threads']:
+              if thread.get('triggered'):
+                  for frame in thread['frames'][:40]:
+                      print(' ', images[frame['imageIndex']].get('name'), frame.get('symbol'), frame.get('sourceLine', ''))
+          PY
+          done
+          xcrun simctl spawn booted log show --last 60m --predicate 'process == "Nacre" OR process == "nacre"' --style compact > out/phone.log 2>&1 || true
+          xcrun simctl spawn booted log show --last 60m --style compact --predicate '(process == "SpringBoard" OR process == "runningboardd" OR process == "ReportCrash") AND eventMessage CONTAINS "orion2809"' 2>&1 | grep -iE 'terminat|exit|crash|watchdog|jetsam|kill' | cut -c1-300 | tail -20 || true
+          grep -E ' (E|F) |panicked|fatal|terminat|exceed' out/phone.log | grep -vi token | cut -c1-260 | tail -50 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "${{ matrix.mac }}", path: out }
