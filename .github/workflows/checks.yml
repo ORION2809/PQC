@@ -50,6 +50,6 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with: { python-version: "3.12", cache: pip, cache-dependency-path: hosting/oracle-requirements.txt }
       - run: "pip install -q --require-hashes --only-binary :all: -r hosting/oracle-requirements.txt && python3 tests/oracle_machine.py"
