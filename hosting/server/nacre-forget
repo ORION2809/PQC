@@ -1,0 +1,51 @@
+#!/opt/synapse/bin/python
+"""Makes sure that nothing people sent stays longer than it should. Runs every night, as synapse.
+
+Synapse deletes old messages and files by itself, see `retention` in settings.py. This looks after
+what it leaves:
+- It counts a file's age from the last time someone opened it. Here the day it was sent counts.
+- It keeps the newest message of every chat, so that the chat can go on. Here only an empty shell of
+  it stays once it's too old.
+- Messages from device to device wait for a device that may never come back.
+- PostgreSQL leaves what was deleted in its files until it needs the space.
+"""
+
+import json
+import os
+import time
+
+import psycopg2
+
+days = float(os.environ.get("NACRE_KEEP_DAYS", "30"))
+now = int(time.time() * 1000)
+old = now - int(days * 86_400_000)
+
+link = psycopg2.connect(dbname="synapse", host="/var/run/postgresql")
+with link, link.cursor() as at:
+    at.execute("UPDATE local_media_repository SET last_access_ts = created_ts WHERE last_access_ts > created_ts")
+
+    # These messages have no date, but they are numbered. So each night notes how far the numbers got.
+    at.execute("CREATE TABLE IF NOT EXISTS nacre_nights (ts BIGINT PRIMARY KEY, stream_id BIGINT NOT NULL)")
+    at.execute("INSERT INTO nacre_nights SELECT %s, max(stream_id) FROM device_inbox HAVING count(*) > 0", (now,))
+    at.execute("DELETE FROM device_inbox WHERE stream_id <= (SELECT max(stream_id) FROM nacre_nights WHERE ts < %s)", (old,))
+    waiting = at.rowcount
+    at.execute("DELETE FROM nacre_nights WHERE ts < (SELECT max(ts) FROM nacre_nights WHERE ts < %s)", (old,))
+
+    at.execute(
+        "SELECT event_id, json FROM event_json JOIN events USING (event_id)"
+        " WHERE type = 'm.room.encrypted' AND state_key IS NULL AND received_ts < %s AND json NOT LIKE '%%\"content\":{}%%'",
+        (old,),
+    )
+    shells = 0
+    for event, text in at.fetchall():
+        full = json.loads(text)
+        if full.get("content"):
+            full["content"] = {}
+            at.execute("UPDATE event_json SET json = %s WHERE event_id = %s", (json.dumps(full, separators=(",", ":")), event))
+            shells += 1
+
+link.autocommit = True
+with link.cursor() as at:
+    for table in ("event_json", "events", "device_inbox", "local_media_repository"):
+        at.execute(f"VACUUM (FULL) {table}")
+print(f"nacre-forget: emptied {shells} last messages, dropped {waiting} that waited too long")

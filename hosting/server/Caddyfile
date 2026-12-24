@@ -54,10 +54,9 @@ https://@NAME@:8443 {
 		header Content-Type application/json
 		respond `{"m.homeserver":{"base_url":"https://@NAME@"}}`
 	}
-	# Which version of this repository runs here.
-	handle /.well-known/nacre/version {
-		rewrite * /version
-		root * /var/www/nacre
+	# Which version of this repository runs here, and for how many days messages stay.
+	handle_path /.well-known/nacre/* {
+		root * /var/www/nacre/about
 		file_server
 	}
 	handle /_matrix/client/* {

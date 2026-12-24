@@ -1,5 +1,5 @@
-import { ArrowRight, Check, Copy, Download, KeyRound, LockKeyhole, Smartphone } from 'lucide-react'
-import { type FormEvent, type ReactNode, useState } from 'react'
+import { ArrowRight, Check, Copy, Download, Hourglass, KeyRound, LockKeyhole, Smartphone } from 'lucide-react'
+import { type FormEvent, type ReactNode, useEffect, useState } from 'react'
 import { Button, Dialog, Field, Mark } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { app, attempt, kept, recoveryKept, say, useStore } from '../store'
@@ -118,12 +118,22 @@ export function Welcome() {
         )}
         {problem && !known.includes(problem.code) && <p className="field-error" role="alert">{problem.text}</p>}
         <Button type="submit" look="main" wide busy={busy}>{creating ? 'Create account' : 'Sign in'}</Button>
+        {creating && <p className="small-print">Your messages live on your phone. The server keeps an encrypted copy for a while, then deletes it.</p>}
       </form>
       <button type="button" className="link" onClick={() => { setMode(creating ? 'login' : 'register'); setProblem(null) }}>
         {creating ? 'I already have an account' : 'Create a new account'}
       </button>
     </Frame>
   )
+}
+
+/** What a new phone gets, in one sentence. A server that says nothing may still delete. */
+function useKeeps() {
+  const [days, setDays] = useState<number | null>(null)
+  useEffect(() => { void run<{ days: number | null }>('account.server_keeps').then((answer) => setDays(answer.days), () => {}) }, [])
+  return days
+    ? `The server deletes messages and files after ${days} days. Your devices keep them, but a new phone gets only the last ${days} days.`
+    : 'A new phone gets only the messages and files that the server still has. Older ones stay on your other devices.'
 }
 
 /** Shows the recovery key once, and goes on only when it was really kept. */
@@ -133,6 +143,7 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
   const [checking, setChecking] = useState(false)
   const [typed, setTyped] = useState('')
   const [wrong, setWrong] = useState(false)
+  const keeps = useKeeps()
   const parts = key?.split(' ') ?? []
   const last = parts.slice(-1)[0] ?? ''
 
@@ -147,10 +158,11 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
 
   if (!key) {
     return (
-      <Frame title="Make a recovery key." lead="It brings your messages back on a new phone. Nobody else has it, not even your server, so nobody can reset it for you.">
+      <Frame title="Make a recovery key." lead="It opens your messages on a new phone. Nobody else has it, not even your server, so nobody can reset it for you.">
         <ul className="points">
           <li><KeyRound size={18} aria-hidden /> It approves your next device.</li>
-          <li><LockKeyhole size={18} aria-hidden /> It opens the encrypted backup of your messages.</li>
+          <li><LockKeyhole size={18} aria-hidden /> It opens the messages that the server still has.</li>
+          <li data-testid="server-keeps"><Hourglass size={18} aria-hidden /> {keeps}</li>
         </ul>
         <Button look="main" wide busy={busy} onClick={create}>Create recovery key</Button>
       </Frame>
@@ -169,6 +181,7 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
           <Button onClick={() => attempt(saveFile('nacre-recovery-key.txt', new Blob([`Nacre recovery key\n\n${key}\n`], { type: 'text/plain' })))}><Download size={17} aria-hidden /> Save file</Button>
         </div>
         <Button look="main" wide onClick={() => setChecking(true)}>I kept it <ArrowRight size={17} aria-hidden /></Button>
+        <p className="small-print">{keeps}</p>
       </Frame>
     )
   }
@@ -213,7 +226,7 @@ export function Approve() {
         setProblem(null)
         try {
           const { restored } = await run<{ restored: number }>('trust.unlock_recovery', { recovery_key: key })
-          say(restored ? 'Approved. Your messages are back.' : 'Approved.')
+          say(restored ? 'Approved. The messages that the server still has are back.' : 'Approved.')
         } catch (error) {
           setProblem(words(error))
         }

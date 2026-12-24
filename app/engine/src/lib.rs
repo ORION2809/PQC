@@ -7,6 +7,7 @@ mod account;
 mod calls;
 mod disappearing;
 mod error;
+mod files;
 mod http;
 mod rooms;
 mod timeline;

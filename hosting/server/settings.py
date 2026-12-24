@@ -8,6 +8,7 @@ from pathlib import Path
 import yaml
 
 name, turn, ip, memory = sys.argv[1:]
+keep = os.environ.get("NACRE_KEEP_DAYS", "30") + "d"
 here = Path(__file__).parent
 kept = Path("/etc/nacre")
 secret = {one: (kept / one).read_text().strip() for one in ("macaroon-secret", "form-secret", "livekit-secret")}
@@ -92,7 +93,16 @@ write(
             },
             # A phone that loses its connection leaves the call by itself.
             "max_event_delay_duration": "24h",
+            # Messages and files are here only until everyone has them. The history lives on the phones.
             "redaction_retention_period": "1d",
+            "retention": {
+                "enabled": True,
+                "default_policy": {"min_lifetime": "1d", "max_lifetime": keep},
+                "allowed_lifetime_min": "1d",
+                "allowed_lifetime_max": keep,
+                "purge_jobs": [{"interval": os.environ.get("NACRE_PURGE_EVERY", "6h")}],
+            },
+            "media_retention": {"local_media_lifetime": keep, "remote_media_lifetime": keep},
             # Addresses and devices of people are forgotten after a week.
             "user_ips_max_age": "7d",
             # A preview would tell the server which links people send.

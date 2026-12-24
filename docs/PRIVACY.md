@@ -5,7 +5,7 @@ with their name, place and contact, and have it checked. The app stores ask for 
 
 ## On the device
 
-Chats, files that were opened, keys and settings. Everything but the theme and similar settings is
+All chats with their pictures and files, keys and settings. This is where the history lives. Everything but the theme and similar settings is
 encrypted with a secret from the system's own key storage. Signing out deletes it.
 
 ## On the chat server
@@ -15,6 +15,20 @@ Encrypted: messages, files, reactions, who answers what, the history backup and 
 Readable: account names, display names and profile pictures, a hash of the password, device names, who is in which
 chat, chat names and pictures, read marks, when and how much someone sends, who calls whom and when,
 and IP addresses for as long as the server's settings say.
+
+### How long it stays there
+
+A server set up with [hosting/](../hosting) deletes messages and files 30 days after they were sent,
+whether everyone has them or not. The devices keep theirs. The nightly copies of the database are two
+days old at most, so after 32 days nothing that anyone sent is left, in any copy.
+
+What stays until the account or the chat goes: accounts and their public keys, who is in which chat,
+chat names and pictures, how far each person has read, when the newest message of a chat was sent and
+by whom (without what it said), and the sealed keys of old messages, which open nothing any more.
+IP addresses go after 7 days.
+
+So the honest promise is "we can't read your messages or hear your calls, and we don't keep them",
+not "we store nothing about you".
 
 ## On the media server
 

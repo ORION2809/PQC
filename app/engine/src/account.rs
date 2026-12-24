@@ -120,6 +120,21 @@ impl Engine {
                 Box::pin(self.login(parse(args)?)).await?;
                 Some(self.state().await?)
             }
+            // For how many days the server keeps messages, if it says so.
+            "account.server_keeps" => {
+                let address = self.active().await?.client.homeserver();
+                let days = match address.join("/.well-known/nacre/keep") {
+                    Ok(address) => match crate::http::client().get(address).send().await {
+                        Ok(answer) if answer.status().is_success() => {
+                            let text = answer.text().await.unwrap_or_default();
+                            text.trim().parse::<u32>().ok().filter(|days| *days > 0)
+                        }
+                        _ => None,
+                    },
+                    Err(_) => None,
+                };
+                Some(json!({ "days": days }))
+            }
             "account.logout" => {
                 let _guard = self.0.switching.lock().await;
                 let active = self.active().await?;
@@ -481,6 +496,7 @@ impl Engine {
         self.watch_trust(&active);
         self.watch_calls(&active);
         self.watch_disappearing(&active);
+        self.watch_files(&active).await;
         client
             .send_queue()
             .respawn_tasks_for_rooms_with_unsent_requests()

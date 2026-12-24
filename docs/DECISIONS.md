@@ -53,3 +53,6 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 47 | Caddy answers https on that server, in a pinned version of its own | Ubuntu 24.04, the newest that Oracle had listed, has no ML-KEM for TLS in its nginx. Chats don't need it, but names and passwords on the way to the server do |
 | 48 | Calls also get through on port 443 alone | Many offices and hotels let nothing else out. nginx tells the two kinds of traffic apart by the name that is asked for |
 | 49 | The server fetches its updates from the branch `deployment`; GitHub doesn't push them | A key to the server in a public repository's workflows would be the weakest spot of all. This way there is none, and no port has to be open for it |
+| 50 | The server deletes messages and files after 30 days, and there is no other backup | The owner chose it: a break-in finds little, and the free disk doesn't fill up. A lost phone takes the older history with it, and the app says so |
+| 51 | Files are fetched when their message arrives | Otherwise one that nobody opened within 30 days would be gone |
+| 52 | No copies of the whole disk at the host | They would bring deleted messages back. If the disk is lost, accounts have to be made again, and people still have their history |

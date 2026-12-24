@@ -123,7 +123,7 @@ for _ in $(seq 30); do sql -c 'select 1' > /dev/null 2>&1 && break; sleep 1; don
 say "Settings"
 python3 "$here/settings.py" "$name" "$turn" "$ip" "$memory"
 install -m 755 "$here/nacre-invite" "$here/nacre-network" "$here/nacre-backup" \
-  "$here/nacre-check" "$here/nacre-update" /usr/local/bin/
+  "$here/nacre-check" "$here/nacre-update" "$here/nacre-forget" /usr/local/bin/
 install -m 644 "$here"/units/* /etc/systemd/system/
 systemctl daemon-reload
 systemctl restart nacre-network
@@ -148,10 +148,12 @@ fi
 /etc/letsencrypt/renewal-hooks/deploy/nacre-certificate
 
 say "Start"
-echo "${NACRE_VERSION:-by hand}" > /var/www/nacre/version
+install -d /var/www/nacre/about
+echo "${NACRE_VERSION:-by hand}" > /var/www/nacre/about/version
+echo "${NACRE_KEEP_DAYS:-30}" > /var/www/nacre/about/keep
 nginx -t -q
 runuser -u caddy -- /usr/local/bin/caddy validate --config /etc/nacre/Caddyfile --adapter caddyfile > /dev/null 2>&1
-systemctl enable -q nginx caddy synapse livekit nacre-ticket nacre-network nacre-backup.timer nacre-update.timer
+systemctl enable -q nginx caddy synapse livekit nacre-ticket nacre-network nacre-backup.timer nacre-forget.timer nacre-update.timer
 install -d -m 700 /var/lib/nacre/runs
 # turn HOW SERVICE FILES...: restarts or reloads it if one of these files isn't the one it runs with.
 turn() {
@@ -170,6 +172,6 @@ turn restart livekit /usr/local/bin/livekit-server /etc/nacre/livekit.yaml
 turn restart nacre-ticket /usr/local/bin/nacre-call-token /etc/nacre/ticket.env
 turn restart caddy /usr/local/bin/caddy /etc/nacre/Caddyfile
 turn reload-or-restart nginx /etc/nginx/nginx.conf
-systemctl start nacre-backup.timer nacre-update.timer
+systemctl start nacre-backup.timer nacre-forget.timer nacre-update.timer
 nacre-check
 say "Ready. In the app, enter $name as the server. 'sudo nacre-invite' makes an invite code."

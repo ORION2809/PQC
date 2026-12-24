@@ -1,0 +1,9 @@
+[Unit]
+Description=Nothing that people sent stays longer than it should
+After=synapse.service
+
+[Service]
+Type=oneshot
+User=synapse
+EnvironmentFile=-/etc/nacre/answers
+ExecStart=/usr/local/bin/nacre-forget

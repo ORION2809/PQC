@@ -5,7 +5,10 @@
 
 use std::time::Duration;
 
-use nacre_engine::{Engine, Event, vault::random_secret};
+use nacre_engine::{
+    Engine, Event,
+    vault::{Secret, random_secret},
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::{sync::broadcast, time::timeout};
@@ -30,13 +33,15 @@ fn server() -> Option<String> {
 struct Device {
     engine: Engine,
     events: broadcast::Receiver<Event>,
+    secret: Secret,
     _dir: TempDir,
 }
 
 impl Device {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let engine = Engine::new(dir.path(), random_secret()).unwrap();
+        let secret = random_secret();
+        let engine = Engine::new(dir.path(), secret.clone()).unwrap();
         let events = engine.events();
         assert_eq!(
             engine.dispatch("app.start", json!({})).await.unwrap()["phase"],
@@ -45,6 +50,7 @@ impl Device {
         Self {
             engine,
             events,
+            secret,
             _dir: dir,
         }
     }
@@ -651,5 +657,115 @@ async fn a_group_of_many() {
     println!(
         "another person's first message, with a new key: {:.2} s",
         sent.elapsed().as_secs_f32()
+    );
+}
+
+/// The server deletes messages after a while. The phone's own copy has to stay, also for someone who
+/// was away in between and never got some of them.
+///
+/// `NACRE_TEST_FORGET` is a command that makes the server forget a room's history and all files up to now.
+#[tokio::test(flavor = "multi_thread")]
+async fn history_stays_on_the_phone_when_the_server_forgets_it() {
+    let Some(server) = server() else { return };
+    let Ok(forget) = std::env::var("NACRE_TEST_FORGET") else {
+        eprintln!("NACRE_TEST_FORGET isn't set, so this test is skipped");
+        return;
+    };
+    let ((alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let room = chat(&alice, &bob, &bob_id).await;
+    let send = async |from: u32, to: u32| {
+        for number in from..=to {
+            alice
+                .run(
+                    "timeline.send",
+                    json!({ "room": room, "text": format!("Message {number}") }),
+                )
+                .await;
+        }
+    };
+    send(1, 30).await;
+    bob.sees(&room, "Message 30").await;
+    bob.sees(&room, "Message 1").await;
+
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let picture = b"A picture".repeat(500);
+    alice
+        .run(
+            "timeline.send_file",
+            json!({
+                "room": room, "name": "pier.png", "mime": "image/png", "width": 40, "height": 30,
+                "data": STANDARD.encode(&picture), "caption": "The pier",
+            }),
+        )
+        .await;
+    let file = bob.sees(&room, "The pier").await;
+    // Bob never opens it. It has to come by itself.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    // Bob's phone is off for weeks. The lock closes everything the way turning it off does.
+    bob.run("app.set_passcode", json!({ "passcode": "2718281" }))
+        .await;
+    bob.run("app.lock", json!({})).await;
+    let Device {
+        engine,
+        secret,
+        _dir: dir,
+        ..
+    } = bob;
+    drop(engine);
+    send(31, 100).await;
+    alice.sees(&room, "Message 100").await;
+    let status = std::process::Command::new("sh")
+        .args(["-c", &format!("{forget} \"$1\""), "forget", &room])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    send(101, 103).await;
+
+    let engine = Engine::new(dir.path(), secret.clone()).unwrap();
+    let bob = Device {
+        events: engine.events(),
+        engine,
+        secret,
+        _dir: dir,
+    };
+    bob.run("app.start", json!({})).await;
+    bob.run("app.unlock", json!({ "passcode": "2718281" }))
+        .await;
+    for (who, name) in [(&bob, "Bob"), (&alice, "Alice")] {
+        who.run("timeline.open", json!({ "room": room })).await;
+        who.sees(&room, "Message 103").await;
+        for _ in 0..12 {
+            let answer = who.run("timeline.older", json!({ "room": room })).await;
+            if answer["at_start"] == true {
+                break;
+            }
+        }
+        let items = who.run("timeline.open", json!({ "room": room })).await["items"].clone();
+        let items = items.as_array().unwrap();
+        let texts: Vec<_> = items
+            .iter()
+            .filter_map(|item| item["text"].as_str())
+            .collect();
+        println!("{name} sees {} items: {texts:?}", items.len());
+        for number in [1, 15, 30, 101, 103] {
+            assert!(
+                texts.contains(&format!("Message {number}").as_str()),
+                "{name} lost message {number}"
+            );
+        }
+        let broken: Vec<_> = items
+            .iter()
+            .filter(|item| item["kind"] == "undecryptable")
+            .collect();
+        assert!(broken.is_empty(), "{name} sees errors: {broken:?}");
+    }
+    let got = bob
+        .run("media.get", json!({ "source": file["file"]["source"] }))
+        .await;
+    assert_eq!(
+        STANDARD.decode(got["data"].as_str().unwrap()).unwrap(),
+        picture
     );
 }

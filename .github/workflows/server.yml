@@ -173,6 +173,9 @@ jobs:
         run: |
           docker cp tests/check_server_is_blind.py machine:/tmp/check.py && docker exec machine chmod 644 /tmp/check.py
           docker exec machine runuser -u synapse -- env PATH=/usr/bin:/bin TMPDIR=/tmp /opt/synapse/bin/python /tmp/check.py postgres /var/lib/synapse/media mira
+      - name: After 31 days
+        if: ${{ !cancelled() && hashFiles('run.sh') != '' }}
+        run: docker cp tests/server_forgets.sh machine:/root/forgets.sh && docker exec machine bash /root/forgets.sh
       - name: How it did
         if: always()
         run: docker exec machine bash -c 'free -m; journalctl -b --no-pager -u synapse -u livekit -u nacre-ticket -u nginx -u caddy -p warning -n 60 | cut -c1-300; cat /var/log/nginx/error.log | tail -20'

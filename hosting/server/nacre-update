@@ -48,7 +48,7 @@ apply() {
   NACRE_VERSION=$1 "$state/releases/$1/hosting/server/install.sh" || return 1
 }
 
-# The database as it was before the update. The one that went wrong is kept beside it.
+# The database as it was before the update. The one that went wrong is kept beside it until the next night.
 turn_back_database() {
   systemctl stop synapse
   cd /

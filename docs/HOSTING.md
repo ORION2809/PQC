@@ -26,8 +26,11 @@ starts `nacre-update`, which does the first setup the same way as every later up
 - **Secrets:** made on the machine at the first run, in `/etc/nacre`. None is in this repository.
 - **Accounts:** only with an invite code. `sudo nacre-invite` makes one for one person and one day,
   `sudo nacre-invite 10 48` one for ten people and two days.
-- **Backups:** a copy of the database every night in `/var/backups/nacre`, kept for a week. Copies of
-  the whole disk are up to the host.
+- **Messages and files go after 30 days**, see [PRIVACY.md](PRIVACY.md). Synapse deletes them, and
+  `nacre-forget` looks every night after what it leaves behind. `NACRE_KEEP_DAYS` in
+  `/etc/nacre/answers` changes the time.
+- **Backups:** a copy of the database every night in `/var/backups/nacre`, kept for two days. Older ones
+  would keep old messages alive.
 - **Tried:** the workflow [Server](../.github/workflows/server.yml) runs the file on a clean Arm
   machine that has only an inner address, as in a cloud, and then the whole test from the outside.
 
@@ -60,8 +63,8 @@ They stay free after the 30-day trial, as long as nothing goes past them.
 |---|---|
 | One Arm server with both processors and all 12 GB | The two small AMD servers: a second machine to look after, with too little memory to help |
 | 150 GB of its disk, 50 GB kept free for a rescue machine | Oracle's own databases: Synapse needs PostgreSQL |
-| Four weekly copies of the disk, one below the limit | Object storage: the server would need a key to the account to write there |
-| One public address and network | Load balancer: there is one server |
+| 10 TB of traffic a month | Copies of the whole disk: they would keep messages alive that were deleted |
+| One public address and network | Load balancer: there is one server. Object storage: the server would need a key to the account |
 
 Oracle may stop a server when its processor, memory and network all stay under a fifth for a week.
 PostgreSQL gets a quarter of the memory, as its manual suggests, which also keeps the server above that.
@@ -104,7 +107,7 @@ In LiveKit, leave recording (egress) out. It would only record noise.
 
 ## Backups and what a break-in means
 
-Back up PostgreSQL and Synapse's `media_store`, and keep `homeserver.signing.key` safe. Someone who
+Back up PostgreSQL for as long as messages may live, and keep `/etc/nacre` safe. Someone who
 takes all of it gets who, when and how much. They get no message, file, call or key that opens one.
 Whoever controls the server can also refuse service, or add a device to someone's account, which the
 app refuses to send to until that person approves it.
