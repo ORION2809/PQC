@@ -452,6 +452,9 @@ def own_names():
     code, said, told = run(a, {"NACRE_NAME": "chat.example.org", "NACRE_TURN_NAME": "turn.example.org"})
     script = base64.b64decode(a.launches[0].metadata["user_data"]).decode()
     is_((code, told["address"], "\nname=chat.example.org\n" in script, "\nturn=turn.example.org\n" in script), (0, "chat.example.org", True, True), "own names go to the machine")
+    b = Account()
+    code, said, told = run(b, {"NACRE_NAME": "chat.example.org; rm -rf /", "NACRE_TURN_NAME": "turn.example.org"})
+    is_((code, b.launches, b.count()), (1, [], {}), "a name that isn't a host name stops everything")
 
 
 if __name__ == "__main__":

@@ -103,8 +103,8 @@ class Settings:
     def __init__(self, env):
         self.letsencrypt = env.get("NACRE_LETSENCRYPT_TERMS", "") == "yes"
         self.ssh_key = env.get("NACRE_SSH_KEY", "").strip()
-        self.name = env.get("NACRE_NAME", "").strip()
-        self.turn_name = env.get("NACRE_TURN_NAME", "").strip()
+        self.name = env.get("NACRE_NAME", "").strip().lower()
+        self.turn_name = env.get("NACRE_TURN_NAME", "").strip().lower()
         self.disk_gb = int(env.get("NACRE_DISK_GB") or 150)
         self.disk_vpus = int(env.get("NACRE_DISK_VPUS") or 10)
         self.wait_minutes = int(env.get("NACRE_WAIT") or 25)
@@ -115,6 +115,10 @@ class Settings:
             raise Stop("NACRE_DISK_VPUS is 10 or 0: anything faster costs money")
         if bool(self.name) != bool(self.turn_name):
             raise Stop("NACRE_NAME and NACRE_TURN_NAME go together")
+        # They go into a shell script that runs as root on the machine, so only what a host name is made of.
+        for label in (self.name, self.turn_name):
+            if label and not re.fullmatch(r"[a-z0-9.-]{1,253}", label):
+                raise Stop("NACRE_NAME and NACRE_TURN_NAME are host names: letters, digits, dots and dashes")
 
 
 def account(env=os.environ):
