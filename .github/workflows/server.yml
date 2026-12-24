@@ -128,7 +128,7 @@ jobs:
       - name: The app
         run: |
           rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
-          (cd app/ui && npm ci && npm run build && node node_modules/electron/install.js)
+          (cd app/ui && npm ci && python3 ../licences.py && npm run build && node node_modules/electron/install.js)
           (cd app && cargo build --locked -p nacre-bridge)
       - name: The whole test, from the outside
         run: |
@@ -171,8 +171,8 @@ jobs:
       - name: Is the server blind?
         if: ${{ !cancelled() && hashFiles('run.sh') != '' }}
         run: |
-          docker cp tests/check_server_is_blind.py machine:/tmp/check.py && docker exec machine chmod 644 /tmp/check.py
-          docker exec machine runuser -u synapse -- env PATH=/usr/bin:/bin TMPDIR=/tmp /opt/synapse/bin/python /tmp/check.py postgres /var/lib/synapse/media mira
+          docker cp tests/check_server_is_blind.py machine:/srv/check.py && docker exec machine chmod 644 /srv/check.py
+          docker exec machine runuser -u synapse -- env PATH=/usr/bin:/bin TMPDIR=/tmp /opt/synapse/bin/python /srv/check.py postgres /var/lib/synapse/media mira
       - name: After 31 days
         if: ${{ !cancelled() && hashFiles('run.sh') != '' }}
         run: docker cp tests/server_forgets.sh machine:/root/forgets.sh && docker exec machine bash /root/forgets.sh
