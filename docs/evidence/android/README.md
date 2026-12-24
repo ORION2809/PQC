@@ -1,15 +1,16 @@
 # The last full run with the app on an Android emulator
 
-2026-12-24 01:37 UTC, 41 of 41 steps passed, commit c5df568.
-[The run at GitHub](https://github.com/ORION2809/PQC/actions/runs/51481096027) has the full log, and the pictures as a download.
+2026-12-24 04:06 UTC, 42 of 42 steps passed, commit 5e163c1.
+[The run at GitHub](https://github.com/ORION2809/PQC/actions/runs/51502205596) has the full log, and the pictures as a download.
 
 One person used the Android app (a test build) on an emulator with Android 15 and its web view (Chrome 124).
 The others used the interface in Chromium (Electron) on Linux. In step V1 V3 P5 another app came to the front during
 the call, and Android left the microphone on.
 An emulator is not a real phone: battery, real microphones and mobile networks aren't covered.
 
-This was the fourth full pass in a row. In five of the six runs before the first one the emulator itself crashed near
-the end, in SwiftShader, the software that draws its screen. These four runs drew with Mesa instead, now the default.
+Five of the six runs before this one passed in full. In the other one a call key got lost in the group call, and the
+app didn't ask for it again. Now it does, and a step of its own loses a key on purpose. Earlier runs were cut short by
+the emulator itself: it crashed in SwiftShader, the software that draws its screen, until Mesa took its place.
 The server was a local Synapse and LiveKit. Afterwards nothing that the people wrote could be read on it.
 
 | Items | Step |
@@ -46,6 +47,7 @@ The server was a local Synapse and LiveKit. Afterwards nothing that the people w
 | C3 U3 | Without a connection messages wait, and go out when it’s back |
 | P3 | A server that withholds, strips or swaps keys gets no classical message out of the app |
 | P5 C4 | A server can’t put its own words into a quote |
+| V4 P5 | A call key that got lost on the way is asked for again |
 | P5 C2 | Someone whom the server slips into a chat for two is seen, and gets nothing |
 | A5 A2 | Someone starts over without a recovery key: nothing goes to them until they’re accepted |
 | A2 A5 SEEN | Someone saw the recovery key: new keys, the old one opens nothing, the history stays |
