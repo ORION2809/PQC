@@ -3,9 +3,9 @@
 
     pip install -r hosting/oracle-requirements.txt && python3 tests/oracle_machine.py
 
-A fresh account gets exactly the free things, a second run changes nothing, anything that would cost
-money stops it, a machine that Oracle stopped is started, a disk that was left behind is used again,
-no room in one availability domain means the next one, and --plan makes nothing.
+A fresh account gets exactly the free things and no copies of the disk, a second run changes nothing,
+anything that would cost money stops it, a machine that Oracle stopped is started, a disk that was left
+behind is used again, no room in one availability domain means the next one, and --plan makes nothing.
 """
 
 import base64
@@ -327,9 +327,7 @@ def a_fresh_account():
     ip = a.things["publicip"][0]
     is_((ip.lifetime, ip.lifecycle_state, ip.private_ip_id), ("RESERVED", "ASSIGNED", a.things["privateip"][0].id), "the reserved address is on the machine")
     is_(told, {"address": "203-0-113-7.sslip.io", "ip": "203.0.113.7", "machine": "running"}, "GitHub learns the address")
-    schedule = a.things["policy"][0].schedules[0]
-    is_((schedule.period, schedule.retention_seconds // 86400, schedule.backup_type), ("ONE_WEEK", 27, "INCREMENTAL"), "a copy of the disk every week, four at a time")
-    is_(a.things["assignment"][0].asset_id, a.things["bootvolume"][0].id, "for the machine's disk")
+    is_((a.things["policy"], a.things["assignment"]), ([], []), "no copies of the whole disk: they would bring deleted messages back")
     is_(a.things["compartment"][0].name, "nacre", "all in a compartment of its own")
     assert "Ready. In the app, enter 203-0-113-7.sslip.io" in said, said
     return a
@@ -438,15 +436,6 @@ def no_letsencrypt():
     assert "NACRE_LETSENCRYPT_TERMS" in said
 
 
-def backups_of_others():
-    a = Account()
-    for _ in range(2):
-        a.new("backup", core.VolumeBackup, compartment_id=a.tenancy, lifecycle_state="AVAILABLE")
-    code, said, told = run(a)
-    is_((code, a.things["policy"], a.things["assignment"]), (0, [], []), "two copies of others' disks: ours are left out, four more would pass five")
-    assert "left out" in said, said
-
-
 def own_names():
     a = Account()
     code, said, told = run(a, {"NACRE_NAME": "chat.example.org", "NACRE_TURN_NAME": "turn.example.org"})
@@ -471,6 +460,5 @@ if __name__ == "__main__":
     only_keep_asks_for_nothing()
     a_disk_left_behind()
     no_letsencrypt()
-    backups_of_others()
     own_names()
     print("All good")

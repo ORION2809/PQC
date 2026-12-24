@@ -8,8 +8,9 @@ it is the same:
     OCI_CLI_KEY_CONTENT="$(cat key.pem)" OCI_CLI_REGION=eu-frankfurt-1 python3 hosting/oracle-machine.py [--plan]
 
 Every run leaves the account the same way: a compartment `nacre` with one network, one reserved public
-address, one Arm machine with 2 processors and 12 GB of memory, its 150 GB disk with a copy every week,
-and hosting/oracle-setup.sh as the machine's start script. What is there is kept, what is missing is
+address, one Arm machine with 2 processors and 12 GB of memory and a 150 GB disk, and
+hosting/oracle-setup.sh as the machine's start script. No copies of the whole disk: they would bring
+back messages that the server deleted (DECISIONS.md #52). What is there is kept, what is missing is
 made, and a machine that Oracle stopped is started again. Before it makes anything it adds up what the
 whole account uses already, and stops if the always-free amounts would be passed: that is where a bill
 would begin. --plan only says what it would do.
@@ -42,16 +43,11 @@ from oci.identity import models as identity
 FREE_OCPUS = 2
 FREE_MEMORY_GB = 12
 FREE_DISK_GB = 200
-FREE_BACKUPS = 5
 FREE_VCNS = 2
 SHAPE = "VM.Standard.A1.Flex"
 
 NAME = "nacre"
 TAG = {"nacre": "server"}
-# One copy of the disk a week, kept for 27 days: four at a time, one below Oracle's five, so that one
-# by hand before a risky change still fits.
-BACKUPS_AT_ONCE = 4
-BACKUP_KEEP_DAYS = 27
 GONE = ("TERMINATED", "TERMINATING")
 
 here = Path(__file__).resolve().parent
@@ -244,7 +240,7 @@ class Usage:
     """What the account uses apart from our own things, against the always-free amounts."""
 
     def __init__(self):
-        self.ocpus = self.memory = self.disk = self.backups = self.vcns = 0
+        self.ocpus = self.memory = self.disk = self.vcns = 0
         self.lines = []
 
 
@@ -270,12 +266,6 @@ def usage(cloud, all_compartments, machine, disk, domains):
                 if v.lifecycle_state not in GONE:
                     use.disk += v.size_in_gbs
                     use.lines.append(f"volume {v.display_name}: {v.size_in_gbs} GB")
-            for b in everything(cloud.storage.list_boot_volume_backups, c):
-                if b.boot_volume_id != own_disk_id and b.lifecycle_state not in GONE:
-                    use.backups += 1
-            for b in everything(cloud.storage.list_volume_backups, c):
-                if b.lifecycle_state not in GONE:
-                    use.backups += 1
             for v in everything(cloud.network.list_vcns, c):
                 if v.lifecycle_state not in GONE and v.display_name != NAME:
                     use.vcns += 1
@@ -288,7 +278,7 @@ def usage(cloud, all_compartments, machine, disk, domains):
         raise
     say(
         f"The rest of the account uses {use.ocpus:g} of {FREE_OCPUS} processors, {use.memory:g} of {FREE_MEMORY_GB} GB, "
-        f"{use.disk} of {FREE_DISK_GB} GB of disk, {use.backups} of {FREE_BACKUPS} disk copies, {use.vcns} of {FREE_VCNS} networks"
+        f"{use.disk} of {FREE_DISK_GB} GB of disk, {use.vcns} of {FREE_VCNS} networks"
     )
     for line in use.lines:
         say(f"  {line}")
@@ -628,57 +618,6 @@ def running(cloud, machine):
     return machine
 
 
-def weekly_copy(cloud, compartment, disk, use):
-    """A copy of the disk every week, within Oracle's five."""
-    if disk is None or not disk.id:
-        say("Weekly copy of the disk: would be set up" if cloud.plan else "Weekly copy of the disk: no disk yet")
-        return
-    if use.backups + BACKUPS_AT_ONCE > FREE_BACKUPS:
-        say(
-            f"Weekly copy of the disk: left out. The account has {use.backups} other disk copies, and {BACKUPS_AT_ONCE} more "
-            f"would pass the free {FREE_BACKUPS}"
-        )
-        return
-    policy = first(
-        p for p in everything(cloud.storage.list_volume_backup_policies, compartment_id=compartment.id) if p.display_name == NAME
-    )
-    if policy:
-        say("Weekly copy of the disk: the plan is there")
-    else:
-        policy = cloud.make(
-            "Weekly copy of the disk, the plan",
-            cloud.storage.create_volume_backup_policy,
-            core.CreateVolumeBackupPolicyDetails(
-                compartment_id=compartment.id,
-                display_name=NAME,
-                freeform_tags=TAG,
-                schedules=[
-                    core.VolumeBackupSchedule(
-                        backup_type="INCREMENTAL",
-                        period="ONE_WEEK",
-                        day_of_week="SUNDAY",
-                        hour_of_day=4,
-                        offset_type="STRUCTURED",
-                        retention_seconds=BACKUP_KEEP_DAYS * 86400,
-                        time_zone="UTC",
-                    )
-                ],
-            ),
-        )
-        if not policy.id:
-            return
-    assigned = cloud.storage.get_volume_backup_policy_asset_assignment(disk.id).data
-    if any(a.policy_id == policy.id for a in assigned):
-        say("Weekly copy of the disk: set up")
-    elif cloud.plan:
-        say("Weekly copy of the disk: would be set up")
-    else:
-        cloud.storage.create_volume_backup_policy_assignment(
-            core.CreateVolumeBackupPolicyAssignmentDetails(asset_id=disk.id, policy_id=policy.id)
-        )
-        say("Weekly copy of the disk: set up")
-
-
 def tell_github(address, name, machine_state, env=os.environ):
     """The address for the workflow, and a summary on the run's page."""
     if path := env.get("GITHUB_OUTPUT"):
@@ -720,7 +659,6 @@ def run(cloud, settings, env=os.environ):
         return 0
     give_address(cloud, ours, machine, address)
     machine = running(cloud, machine)
-    weekly_copy(cloud, ours, disk or disk_of(cloud, ours, machine), use)
     state = "planned" if cloud.plan else ("running" if machine.lifecycle_state == "RUNNING" else machine.lifecycle_state.lower())
     tell_github(address, name, state, env)
     if cloud.plan:

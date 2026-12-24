@@ -16,9 +16,9 @@ What the app needs when it goes live. The tests run exactly these parts on one c
 [.github/workflows/oracle.yml](../.github/workflows/oracle.yml) runs
 [hosting/oracle-machine.py](../hosting/oracle-machine.py) with an API key for your Oracle account. In a
 compartment `nacre` of its own it makes a network with the ports below open, a reserved public address,
-one Arm machine (`VM.Standard.A1.Flex`, 2 processors, 12 GB, a 150 GB disk) with
-[hosting/oracle-setup.sh](../hosting/oracle-setup.sh) as its start script, and a copy of the disk every
-week. All of it is within what Oracle gives away for good, see below. Before it makes anything it adds
+and one Arm machine (`VM.Standard.A1.Flex`, 2 processors, 12 GB, a 150 GB disk) with
+[hosting/oracle-setup.sh](../hosting/oracle-setup.sh) as its start script. All of it is within what
+Oracle gives away for good, see below. Before it makes anything it adds
 up what the rest of the account uses: another Arm machine, disks past 200 GB or a region other than the
 home region stop it, since that is where a bill would start. Every run leaves the account the same way,
 so running it again is safe; it only starts the machine again when Oracle stopped it. When Oracle has
@@ -105,8 +105,8 @@ that is, and `sudo nacre-update status` which ones were refused.
 
 As [Oracle's own page](https://docs.oracle.com/en-us/iaas/Content/FreeTier/resourceref.htm) has it in
 December 2026: 1,500 processor-hours and 9,000 GB-hours a month on `VM.Standard.A1.Flex`, which is
-2 processors and 12 GB of memory for a whole month; 200 GB of disks in all, five disk copies and
-10 TB of traffic a month, in the home region only. They stay free after the 30-day trial, as long as
+2 processors and 12 GB of memory for a whole month; 200 GB of disks in all and 10 TB of traffic a
+month, in the home region only. They stay free after the 30-day trial, as long as
 nothing goes past them. An account that was never upgraded to *Pay As You Go* can't be billed at all;
 one that was is billed for whatever goes past these amounts. `oracle-machine.py` keeps to them in
 either case, and adds up the whole account first.
@@ -115,8 +115,8 @@ either case, and adds up the whole account first.
 |---|---|
 | One Arm server with both processors and all 12 GB | The two small AMD servers: a second machine to look after, with too little memory to help |
 | 150 GB of its disk, 50 GB kept free for a rescue machine | Oracle's own databases: Synapse needs PostgreSQL |
-| Four weekly copies of the disk, kept 27 days: one below the limit, for one by hand before a risky change | Object storage: the server would need a key to the account to write there |
-| One reserved public address, which stays when the machine goes. Oracle asks nothing for addresses | Load balancer: there is one server |
+| 10 TB of traffic a month | Copies of the whole disk: they would keep messages alive that were deleted. If the machine goes but its disk stays, the next run starts a new machine from that disk |
+| One reserved public address, which stays when the machine goes. Oracle asks nothing for addresses | Load balancer: there is one server. Object storage: the server would need a key to the account |
 | One network and one compartment | Oracle's agent for running commands on the machine: with it, the key in GitHub would be a key to the server |
 
 - The disk runs at Oracle's default speed, *Balanced* (10 units per GB). Oracle's page on what is free
