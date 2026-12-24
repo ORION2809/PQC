@@ -508,6 +508,12 @@ def no_room(error):
     return error.status == 500 and "capacity" in text
 
 
+# Between two tries for a machine, and after Oracle said "too many requests": asking more often than
+# this gets the whole account rate-limited for a while.
+TRY_EVERY = 180
+AFTER_TOO_MANY = 600
+
+
 def launch(cloud, compartment, subnet, address, use, settings, domains, disk):
     """A new machine, in whichever availability domain has room. With a disk that was left behind, it
     starts from that one."""
@@ -531,6 +537,7 @@ def launch(cloud, compartment, subnet, address, use, settings, domains, disk):
         say(f"Machine {NAME}: would be made, {SHAPE} with {FREE_OCPUS} processors, {FREE_MEMORY_GB} GB, a {settings.disk_gb} GB disk")
         return Planned()
     end = time.monotonic() + settings.wait_minutes * 60
+    pause = TRY_EVERY
     while True:
         for domain in domains:
             details = core.LaunchInstanceDetails(
@@ -557,6 +564,10 @@ def launch(cloud, compartment, subnet, address, use, settings, domains, disk):
                 if no_room(error):
                     say(f"No room in {domain} right now")
                     continue
+                if error.status == 429:
+                    say(f"Oracle asks for a pause: {error.message}")
+                    pause = AFTER_TOO_MANY
+                    break
                 if error.code == "LimitExceeded":
                     raise Stop(
                         f"Oracle refuses: {error.message} Another machine or disk may be using the free amount, "
@@ -568,7 +579,8 @@ def launch(cloud, compartment, subnet, address, use, settings, domains, disk):
             return machine
         if time.monotonic() > end:
             return None
-        time.sleep(60)
+        time.sleep(pause)
+        pause = TRY_EVERY
 
 
 def give_address(cloud, compartment, machine, address):

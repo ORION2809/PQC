@@ -42,6 +42,7 @@ class Account:
         self.domains, self.room, self.home = domains, set(room), home
         self.things = defaultdict(list)
         self.counter = 0
+        self.throttle = 0
         self.launches = []
         self.updates = []
         self.identity, self.network, self.compute, self.storage = Identity(self), Network(self), Compute(self), Storage(self)
@@ -217,6 +218,9 @@ class Compute:
         return answer(self.a.one("instance", id))
 
     def launch_instance(self, d, **kw):
+        if self.a.throttle > 0:
+            self.a.throttle -= 1
+            raise oci.exceptions.ServiceError(429, "TooManyRequests", {}, "Too many requests for the tenant")
         if d.availability_domain not in self.a.room:
             raise oci.exceptions.ServiceError(500, "InternalError", {}, "Out of host capacity.")
         self.a.launches.append(d)
@@ -409,6 +413,20 @@ def no_room_anywhere():
     is_(len(a.things["publicip"]), 1, "with the address from before")
 
 
+def too_many_requests():
+    paused = []
+    om.time.sleep = lambda seconds: paused.append(seconds)
+    a = Account()
+    a.throttle = 1
+    code, said, told = run(a)
+    is_((code, len(a.launches), told["machine"], paused), (0, 1, "running", [om.AFTER_TOO_MANY]), "Oracle's 'too many requests' means a long pause, then another try")
+    a = Account()
+    a.throttle = 5
+    code, said, told = run(a, {"NACRE_WAIT": "0"})
+    is_((code, a.launches, told["machine"]), (0, [], "waiting"), "and when the time is up, the machine waits for the next run, no red run")
+    om.time.sleep = lambda seconds: None
+
+
 def only_keep_asks_for_nothing():
     a = Account()
     code, said, told = run(a, {"NACRE_ONLY_KEEP": "yes"})
@@ -457,6 +475,7 @@ if __name__ == "__main__":
     the_wrong_region()
     no_room_in_one_domain()
     no_room_anywhere()
+    too_many_requests()
     only_keep_asks_for_nothing()
     a_disk_left_behind()
     no_letsencrypt()
