@@ -15,11 +15,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { mac: macos-15, rust: aarch64-apple-ios-sim, target: aarch64-sim }
-          - { mac: macos-26, rust: aarch64-apple-ios-sim, target: aarch64-sim }
-          - { mac: macos-15-intel, rust: x86_64-apple-ios, target: x86_64 }
+          - { mac: macos-15, ios: 18, rust: aarch64-apple-ios-sim, target: aarch64-sim }
+          - { mac: macos-26, ios: 26, rust: aarch64-apple-ios-sim, target: aarch64-sim }
+          - { mac: macos-15-intel, ios: 18, rust: x86_64-apple-ios, target: x86_64 }
     runs-on: ${{ matrix.mac }}
-    timeout-minutes: 150
+    timeout-minutes: 200
     env: { CARGO_INCREMENTAL: 0 }
     steps:
       - uses: actions/checkout@v4
@@ -69,17 +69,20 @@ jobs:
             app/target
           key: ${{ matrix.mac }}-${{ hashFiles('app/Cargo.lock') }}-${{ github.sha }}
       - name: Simulator
-        run: |
-          xcrun simctl list devices available | grep iPhone | head
-          phone=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print(next(d['udid'] for group in json.load(sys.stdin)['devices'].values() for d in group if d['name'].startswith('iPhone')))")
-          xcrun simctl boot "$phone" && xcrun simctl bootstatus "$phone"
-          xcrun simctl install booted out/Nacre.app
+        run: tests/ui/simulator.sh ${{ matrix.ios }} out/Nacre.app
       - name: The whole test, with one person on the simulator
         run: |
           mkdir -p out
           PYTHON=~/synapse/bin/python tests/servers.sh ~/servers "$PWD/app/target/debug"
           source ~/servers/env
           NACRE_PHONE=ios node tests/ui/e2e.mjs out/evidence
+      # On the same Mac, since the wait for another one can be long.
+      - name: The whole test again, on iOS 26
+        if: ${{ !cancelled() && matrix.ios != 26 && hashFiles('out/Nacre.app/Nacre') != '' }}
+        run: |
+          tests/ui/simulator.sh 26 out/Nacre.app
+          source ~/servers/env
+          NACRE_PHONE=ios node tests/ui/e2e.mjs out/evidence-26
       - name: Is the server blind?
         if: always()
         run: python3 tests/check_server_is_blind.py ~/servers/synapse/homeserver.db ~/servers/synapse/media_store mira | tee out/server-is-blind.txt

@@ -1,0 +1,15 @@
+#!/bin/bash
+# Starts an iPhone simulator with this version of iOS and the app on it. No other stays on.
+#   tests/ui/simulator.sh 26 out/Nacre.app
+set -euo pipefail
+xcrun simctl shutdown all
+phone=$(xcrun simctl list devices available -j | python3 -c "
+import json, sys
+found = [(kind, one['udid'], one['name']) for kind, group in json.load(sys.stdin)['devices'].items()
+         if f'iOS-{sys.argv[1]}-' in kind for one in group if one['name'].startswith('iPhone')]
+kind, phone, name = max(found, key=lambda one: ([int(part) for part in one[0].split('iOS-')[1].split('-')], one[2] in ('iPhone 16', 'iPhone 17')))
+print(kind, name, file=sys.stderr)
+print(phone)" "$1")
+xcrun simctl boot "$phone"
+xcrun simctl bootstatus "$phone" | tail -1
+xcrun simctl install booted "$2"
