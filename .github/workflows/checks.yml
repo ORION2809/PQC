@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [app/**, core/**, tests/**, .github/workflows/checks.yml]
+    paths: [app/**, core/**, hosting/**, tests/**, .github/workflows/checks.yml]
   pull_request:
 concurrency: { group: "checks-${{ github.ref }}", cancel-in-progress: true }
 permissions: { contents: read }
@@ -44,3 +44,12 @@ jobs:
       - run: for folder in app core/matrix-rust-sdk core/vodozemac; do (cd $folder && cargo audit) || failed=1; done; exit ${failed:-0}
       - working-directory: app/ui
         run: npm audit
+  oracle:
+    name: The machine at Oracle, against a stand-in
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: hosting/oracle-requirements.txt }
+      - run: "pip install -q --require-hashes --only-binary :all: -r hosting/oracle-requirements.txt && python3 tests/oracle_machine.py"

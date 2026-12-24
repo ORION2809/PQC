@@ -1,0 +1,58 @@
+# Makes the server on Oracle's cloud and looks after it: hosting/oracle-machine.py, with an API key for
+# the account from this repository's secrets. All it makes is within what Oracle gives away for good,
+# and it stops before anything that would cost money. docs/HOSTING.md says what to put in the secrets.
+#
+# Run it by hand once, with "plan" ticked first if you like. From then on it runs every half hour: it
+# starts the machine again when Oracle stopped it as idle, and asks again for a machine when Oracle had
+# no room for one. The server's address goes to hosting/address, which the workflow Live reads.
+name: Oracle
+on:
+  workflow_dispatch:
+    inputs:
+      plan:
+        description: Only say what would be done
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17,47 * * * *"
+concurrency: { group: oracle, cancel-in-progress: false }
+permissions: { contents: write }
+
+jobs:
+  machine:
+    name: The machine at Oracle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: hosting/oracle-requirements.txt }
+      - run: "pip install -q --require-hashes --only-binary :all: -r hosting/oracle-requirements.txt"
+      - id: machine
+        run: python3 hosting/oracle-machine.py ${{ inputs.plan && '--plan' || '' }}
+        env:
+          OCI_CLI_USER: ${{ secrets.OCI_CLI_USER }}
+          OCI_CLI_TENANCY: ${{ secrets.OCI_CLI_TENANCY }}
+          OCI_CLI_FINGERPRINT: ${{ secrets.OCI_CLI_FINGERPRINT }}
+          OCI_CLI_KEY_CONTENT: ${{ secrets.OCI_CLI_KEY_CONTENT }}
+          OCI_CLI_REGION: ${{ secrets.OCI_CLI_REGION }}
+          NACRE_LETSENCRYPT_TERMS: ${{ vars.NACRE_LETSENCRYPT_TERMS }}
+          NACRE_SSH_KEY: ${{ vars.NACRE_SSH_KEY }}
+          NACRE_NAME: ${{ vars.NACRE_NAME }}
+          NACRE_TURN_NAME: ${{ vars.NACRE_TURN_NAME }}
+          NACRE_DISK_GB: ${{ vars.NACRE_DISK_GB }}
+          NACRE_DISK_VPUS: ${{ vars.NACRE_DISK_VPUS }}
+          # The timer's runs look after what a run by hand asked for, and ask for nothing new.
+          NACRE_ONLY_KEEP: ${{ github.event_name == 'schedule' && 'yes' || '' }}
+      # The address, for the workflow Live. A push with this token starts no other workflow.
+      - if: steps.machine.outputs.address != '' && !inputs.plan
+        run: |
+          if [ "$(cat hosting/address 2> /dev/null)" != "$ADDRESS" ]; then
+            echo "$ADDRESS" > hosting/address
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add hosting/address
+            git commit -qm "The server's address: $ADDRESS"
+            git push || echo "::warning title=hosting/address::Couldn't push. Put $ADDRESS into hosting/address by hand"
+          fi
+        env: { ADDRESS: "${{ steps.machine.outputs.address }}" }

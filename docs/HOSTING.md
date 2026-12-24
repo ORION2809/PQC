@@ -11,9 +11,54 @@ What the app needs when it goes live. The tests run exactly these parts on one c
 | `nacre-call-token` (this repository) | Hands out call tickets to signed-in people | User name, device and a random call name |
 | A web server with TLS, such as nginx or Caddy | The only part that faces the internet for chats | Addresses and timing |
 
-## One file that sets it all up
+## The workflow Oracle makes the server
 
-[hosting/oracle-setup.sh](../hosting/oracle-setup.sh) goes into the box for a start script when a
+[.github/workflows/oracle.yml](../.github/workflows/oracle.yml) runs
+[hosting/oracle-machine.py](../hosting/oracle-machine.py) with an API key for your Oracle account. In a
+compartment `nacre` of its own it makes a network with the ports below open, a reserved public address,
+one Arm machine (`VM.Standard.A1.Flex`, 2 processors, 12 GB, a 150 GB disk) with
+[hosting/oracle-setup.sh](../hosting/oracle-setup.sh) as its start script, and a copy of the disk every
+week. All of it is within what Oracle gives away for good, see below. Before it makes anything it adds
+up what the rest of the account uses: another Arm machine, disks past 200 GB or a region other than the
+home region stop it, since that is where a bill would start. Every run leaves the account the same way,
+so running it again is safe; it only starts the machine again when Oracle stopped it. When Oracle has
+no room for an Arm machine, which happens, the address is kept and the next run asks again.
+
+What goes into the repository's settings, under *Secrets and variables → Actions*:
+
+| Secret | From |
+|---|---|
+| `OCI_CLI_USER`, `OCI_CLI_TENANCY`, `OCI_CLI_FINGERPRINT`, `OCI_CLI_REGION` | On Oracle's site: your profile → *API keys* → *Add API key* → *Generate API key pair*. The box *Configuration file preview* shows `user`, `tenancy`, `fingerprint` and `region` |
+| `OCI_CLI_KEY_CONTENT` | The private key from the same dialog, the whole `.pem` file |
+
+| Variable | |
+|---|---|
+| `NACRE_LETSENCRYPT_TERMS` | `yes`, once you accept [the terms of Let's Encrypt](https://letsencrypt.org/repository/). Without it no machine is made |
+| `NACRE_SSH_KEY` | Your public SSH key, to log in as `ubuntu` for `sudo nacre-invite`. Without it port 22 stays shut |
+| `NACRE_NAME`, `NACRE_TURN_NAME` | Names of your own, once their DNS points at the address. Without them names from sslip.io, which can never change |
+| `NACRE_DISK_GB`, `NACRE_DISK_VPUS` | 150 and 10 unless set. `NACRE_DISK_VPUS=0` is the slower disk tier, see below |
+
+Then *Actions → Oracle → Run workflow*: with *plan* ticked it only says what it would do with your
+account; without, it does it. From then on it runs every half hour by itself. The address goes into
+`hosting/address`, which the workflow [Live](../.github/workflows/live.yml) reads; push `main` to
+`deployment` as usual to carry it there. The machine itself takes the branch `deployment` only once
+the workflow Server passed for it, like every later update.
+
+An API key of your own user does it. A user of its own is safer, since the key then can't touch the
+rest of the account: put it in a group `nacre-deploy` with this policy. The first two lines are for
+the inventory and the Ubuntu image, the third for the compartment. Not tried yet.
+
+    Allow group nacre-deploy to inspect all-resources in tenancy
+    Allow group nacre-deploy to read instance-images in tenancy
+    Allow group nacre-deploy to manage compartments in tenancy
+    Allow group nacre-deploy to manage all-resources in compartment nacre
+
+Whoever may push to this repository can change the workflow and so use the key. That is the same
+circle of people who decide what runs on the server.
+
+### By hand instead
+
+[hosting/oracle-setup.sh](../hosting/oracle-setup.sh) also goes into the box for a start script when a
 server is created on Oracle's site, or runs as root on any fresh Ubuntu 24.04 machine. Before that, put
 `yes` after `terms=` once you accept the terms of Let's Encrypt. It gets the branch `deployment` and
 starts `nacre-update`, which does the first setup the same way as every later update.
@@ -33,6 +78,9 @@ starts `nacre-update`, which does the first setup the same way as every later up
   would keep old messages alive.
 - **Tried:** the workflow [Server](../.github/workflows/server.yml) runs the file on a clean Arm
   machine that has only an inner address, as in a cloud, and then the whole test from the outside.
+  [tests/oracle_machine.py](../tests/oracle_machine.py) runs `oracle-machine.py` against a stand-in
+  for Oracle's cloud: a fresh account gets exactly the free things, a second run changes nothing,
+  anything that would cost money stops it.
 
 ### Updates: push to `deployment`
 
@@ -55,19 +103,29 @@ that is, and `sudo nacre-update status` which ones were refused.
 
 ### Oracle's always-free services
 
-As Oracle's own page has it in December 2026: 2 processors and 12 GB of memory on `VM.Standard.A1.Flex`,
-200 GB of disks in all, five disk backups and 10 TB of traffic a month, in the home region only.
-They stay free after the 30-day trial, as long as nothing goes past them.
+As [Oracle's own page](https://docs.oracle.com/en-us/iaas/Content/FreeTier/resourceref.htm) has it in
+December 2026: 1,500 processor-hours and 9,000 GB-hours a month on `VM.Standard.A1.Flex`, which is
+2 processors and 12 GB of memory for a whole month; 200 GB of disks in all, five disk copies and
+10 TB of traffic a month, in the home region only. They stay free after the 30-day trial, as long as
+nothing goes past them. An account that was never upgraded to *Pay As You Go* can't be billed at all;
+one that was is billed for whatever goes past these amounts. `oracle-machine.py` keeps to them in
+either case, and adds up the whole account first.
 
 | Used | Left out, and why |
 |---|---|
 | One Arm server with both processors and all 12 GB | The two small AMD servers: a second machine to look after, with too little memory to help |
 | 150 GB of its disk, 50 GB kept free for a rescue machine | Oracle's own databases: Synapse needs PostgreSQL |
-| 10 TB of traffic a month | Copies of the whole disk: they would keep messages alive that were deleted |
-| One public address and network | Load balancer: there is one server. Object storage: the server would need a key to the account |
+| Four weekly copies of the disk, kept 27 days: one below the limit, for one by hand before a risky change | Object storage: the server would need a key to the account to write there |
+| One reserved public address, which stays when the machine goes. Oracle asks nothing for addresses | Load balancer: there is one server |
+| One network and one compartment | Oracle's agent for running commands on the machine: with it, the key in GitHub would be a key to the server |
 
-Oracle may stop a server when its processor, memory and network all stay under a fifth for a week.
-PostgreSQL gets a quarter of the memory, as its manual suggests, which also keeps the server above that.
+- The disk runs at Oracle's default speed, *Balanced* (10 units per GB). Oracle's page on what is free
+  says nothing about speed, and that is what Oracle's own site makes for a free machine. On an account
+  upgraded to *Pay As You Go*, set `NACRE_DISK_VPUS` to `0` before the first run if you want to be
+  certain: the slower tier has no speed units that could be billed.
+- Oracle may stop a server when its processor, memory and network all stay under a fifth for a week.
+  PostgreSQL gets a quarter of the memory, as its manual suggests, which also keeps the server above
+  that. Should Oracle stop it anyway, the workflow Oracle starts it again within half an hour.
 
 ## Addresses
 
