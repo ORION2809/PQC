@@ -1,0 +1,11 @@
+#!/bin/bash
+# Makes an invite code: sudo nacre-invite [how many people, 1] [for how many hours, 24]
+set -euo pipefail
+people=${1:-1} hours=${2:-24}
+[[ $people =~ ^[0-9]+$ && $hours =~ ^[0-9]+$ ]]
+code=$(openssl rand -hex 12)
+cd /
+echo "insert into registration_tokens (token, uses_allowed, pending, completed, expiry_time)
+  values ('$code', $people, 0, 0, (extract(epoch from now()) + $hours * 3600) * 1000)" |
+  runuser -u synapse -- psql -qX -v ON_ERROR_STOP=1 -d synapse
+echo "$code"

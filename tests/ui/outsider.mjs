@@ -7,7 +7,9 @@ import { fileURLToPath } from 'node:url'
 import { person } from './person.mjs'
 
 const need = createRequire(join(dirname(fileURLToPath(import.meta.url)), '../../app/ui/package.json'))
-const LIVEKIT = process.env.NACRE_TEST_LIVEKIT ?? '127.0.0.1:7880'
+/** Where the media server listens, and where the test may look after rooms. */
+const LIVEKIT = process.env.NACRE_TEST_LIVEKIT ?? 'ws://127.0.0.1:7880'
+const ROOMS = process.env.NACRE_TEST_LIVEKIT_ROOMS ?? 'http://127.0.0.1:7880'
 
 function ticket(grant, who = 'the-server') {
   const [key, secret] = (process.env.NACRE_TEST_LIVEKIT_KEYS ?? '').split(':').map((part) => part.trim())
@@ -19,7 +21,7 @@ function ticket(grant, who = 'the-server') {
 }
 
 async function newestRoom() {
-  const answer = await fetch(`http://${LIVEKIT}/twirp/livekit.RoomService/ListRooms`, {
+  const answer = await fetch(`${ROOMS}/twirp/livekit.RoomService/ListRooms`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${ticket({ roomList: true })}` },
     body: '{}',
@@ -57,7 +59,7 @@ export async function speakAs(profile, who, watch) {
       await room.localParticipant.publishTrack(canvas.captureStream(25).getVideoTracks()[0], { source: 'camera', simulcast: false })
       await room.localParticipant.publishTrack(out.stream.getAudioTracks()[0], { source: 'microphone' })
       return room.localParticipant.trackPublications.size
-    }, [`ws://${LIVEKIT}`, ticket({ room, roomJoin: true, canSubscribe: true, canPublish: true }, who)])
+    }, [LIVEKIT, ticket({ room, roomJoin: true, canSubscribe: true, canPublish: true }, who)])
     return { sent, seen: await watch() }
   } finally {
     await spy.app.close()
@@ -106,7 +108,7 @@ export async function listenIn(profile, picture) {
       clearInterval(glances)
       window.room = room
       return found
-    }, [`ws://${LIVEKIT}`, token])
+    }, [LIVEKIT, token])
     await spy.page.screenshot({ path: picture, fullPage: true })
     return got
   } finally {

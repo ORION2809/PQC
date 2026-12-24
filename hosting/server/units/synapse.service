@@ -1,0 +1,28 @@
+[Unit]
+Description=Synapse, accounts and chats
+After=network-online.target postgresql.service
+Wants=network-online.target
+Requires=postgresql.service
+
+[Service]
+Type=notify
+User=synapse
+RuntimeDirectory=synapse
+StateDirectory=synapse
+WorkingDirectory=/var/lib/synapse
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/synapse/bin/python -m synapse.app.homeserver -c /etc/nacre/synapse/homeserver.yaml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/synapse
+
+[Install]
+WantedBy=multi-user.target

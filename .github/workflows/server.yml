@@ -1,0 +1,148 @@
+# Sets up a whole server with hosting/ on a clean Arm machine, the way Oracle's cloud runs one, and
+# then runs the test of every feature against it from the outside.
+name: Server
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [hosting/**, app/call-token/**, .github/workflows/server.yml]
+concurrency: { group: "server-${{ github.ref }}", cancel-in-progress: false }
+permissions: { contents: read }
+env: { CARGO_INCREMENTAL: 0, OUTSIDE: 203.0.113.7, INSIDE: 172.30.0.10, NAME: 203-0-113-7.sslip.io }
+
+jobs:
+  arm:
+    name: A clean Arm machine
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      # A machine with an inner address only, as in the cloud. Its public address belongs to nobody
+      # (RFC 5737) and works from here alone: from the inside it leads nowhere.
+      - name: The machine
+        run: |
+          docker build -q -t machine - <<'IMAGE'
+          FROM ubuntu:26.04
+          RUN apt-get update -q && apt-get install -yq --no-install-recommends systemd systemd-sysv dbus iproute2 iptables sudo ca-certificates > /dev/null
+          CMD ["/sbin/init"]
+          IMAGE
+          docker network create --subnet 172.30.0.0/24 cloud
+          docker run -d --name machine --privileged --cgroupns private --tmpfs /run --tmpfs /tmp --network cloud --ip $INSIDE --memory 12g --cpus 2 machine
+          for port in 80 443 7881; do sudo iptables -t nat -A OUTPUT -d $OUTSIDE -p tcp --dport $port -j DNAT --to-destination $INSIDE; done
+          for port in 3478 7882; do sudo iptables -t nat -A OUTPUT -d $OUTSIDE -p udp --dport $port -j DNAT --to-destination $INSIDE; done
+          sleep 5
+          # Oracle's Ubuntu starts with these rules.
+          docker exec machine bash -c 'iptables -A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT && iptables -A INPUT -p icmp -j ACCEPT && iptables -A INPUT -i lo -j ACCEPT && iptables -A INPUT -p tcp --dport 22 -j ACCEPT && iptables -A INPUT -j REJECT --reject-with icmp-host-prohibited'
+      # Signs certificates like Let's Encrypt, for tests.
+      - name: A place that signs certificates
+        run: |
+          docker create --name pebble --network host -e PEBBLE_VA_NOSLEEP=1 ghcr.io/letsencrypt/pebble:latest -config /own.json
+          docker cp pebble:/test/certs/pebble.minica.pem pebble.pem
+          docker cp pebble:/test/config/pebble-config.json own.json
+          python3 -c "
+          import json
+          c = json.load(open('own.json')); c['pebble']['httpPort'] = 80; json.dump(c, open('own.json', 'w'))"
+          docker cp own.json pebble:/own.json
+          docker start pebble && sleep 3 && curl -sf --cacert pebble.pem https://localhost:14000/dir
+          docker cp pebble.pem machine:/etc/nacre-test-ca.pem
+      - name: The setup file
+        run: |
+          sed -e "s/^version=.*/version=$GITHUB_SHA/" -e "s/^export NACRE_LETSENCRYPT_TERMS=.*/export NACRE_LETSENCRYPT_TERMS=yes/" hosting/oracle-setup.sh > setup.sh
+          docker cp setup.sh machine:/root/setup.sh
+          # Pebble's address has to be localhost for its certificate, so a small pipe leads there.
+          gateway=172.30.0.1
+          docker exec machine bash -c "sysctl -qw net.ipv4.conf.all.route_localnet=1; iptables -t nat -A OUTPUT -p tcp -d 127.0.0.1 --dport 14000 -j DNAT --to-destination $gateway:14000; iptables -t nat -A POSTROUTING -p tcp -d $gateway --dport 14000 -j MASQUERADE"
+          time docker exec -e NACRE_IP=$OUTSIDE -e NACRE_ACME_SERVER=https://localhost:14000/dir -e REQUESTS_CA_BUNDLE=/etc/nacre-test-ca.pem machine bash /root/setup.sh
+      - name: What went wrong
+        if: failure()
+        run: docker exec machine bash -c 'cat /var/log/nacre-setup.log | tail -100; systemctl --failed; journalctl -b --no-pager -n 150 | cut -c1-300' || true
+      - name: From the outside
+        run: |
+          curl -sk https://localhost:15000/roots/0 > root.pem
+          curl -sk https://localhost:15000/intermediates/0 > middle.pem
+          sudo cp root.pem /usr/local/share/ca-certificates/nacre-test.crt && sudo update-ca-certificates > /dev/null
+          curl -sS https://$NAME/; curl -sS https://$NAME/.well-known/matrix/client; echo
+          curl -sS https://$NAME/_matrix/client/versions | head -c 100; echo
+          # What nobody outside should reach.
+          for path in _synapse/admin/v1/server_version _matrix/federation/v1/openid/userinfo livekit/twirp/livekit.RoomService/ListRooms health; do
+            test "$(curl -s -o /dev/null -w '%{http_code}' https://$NAME/$path)" = 404
+          done
+          curl -s -XPOST https://$NAME/_matrix/client/v3/register -d '{"username":"someone","password":"a long pass phrase"}' | tee answer; echo
+          grep -q m.login.registration_token answer
+          docker exec machine bash -c "echo | openssl s_client -connect 127.0.0.1:443 -servername $NAME -groups X25519MLKEM768 2> /dev/null | grep -i 'TLSv1.3\|group'" | tee answer
+          grep -qi mlkem answer
+      - name: How it does
+        run: docker exec machine bash -c 'free -m; systemctl is-active synapse livekit nacre-ticket nginx postgresql nacre-backup.timer; ls -l /etc/nacre; ss -tulnp | cut -c1-150; systemd-analyze security --no-pager synapse livekit nacre-ticket | grep Overall || true'
+      - name: Again, and after a restart
+        run: |
+          before=$(docker exec machine sha256sum /etc/nacre/signing-key /etc/nacre/livekit-secret /etc/nacre/name)
+          docker exec -e NACRE_ACME_SERVER=https://localhost:14000/dir machine /opt/nacre/hosting/server/install.sh 2>&1 | tail -3
+          docker exec -e REQUESTS_CA_BUNDLE=/etc/nacre-test-ca.pem machine certbot renew --dry-run --no-random-sleep-on-renew --server https://localhost:14000/dir 2>&1 | tail -5
+          docker exec machine systemctl start nacre-backup && docker exec machine ls -l /var/backups/nacre
+          docker restart machine
+          for _ in $(seq 60); do curl -sf -o /dev/null https://$NAME/_matrix/client/versions && break; sleep 2; done
+          docker exec machine systemctl is-active synapse livekit nacre-ticket nginx nacre-network
+          test "$before" = "$(docker exec machine sha256sum /etc/nacre/signing-key /etc/nacre/livekit-secret /etc/nacre/name)"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            app/target
+          key: arm-${{ hashFiles('app/Cargo.lock') }}-${{ hashFiles('app/engine/**', 'app/bridge/**', 'core/**') }}
+          restore-keys: arm-${{ hashFiles('app/Cargo.lock') }}-
+      - name: The app
+        run: |
+          rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+          (cd app/ui && npm ci && npm run build && node node_modules/electron/install.js)
+          (cd app && cargo build --locked -p nacre-bridge)
+      - name: The whole test, from the outside
+        run: |
+          sudo apt-get install -yqq xvfb > /dev/null
+          (Xvfb :99 -screen 0 1600x1200x24 > /dev/null 2>&1 &)
+          mkdir -p out ~/profiles
+          (nohup app/target/debug/nacre-bridge ~/profiles app/ui/dist > out/bridge.log 2>&1 &)
+          cat > run.sh <<'RUN'
+          export DISPLAY=:99 NODE_EXTRA_CA_CERTS=$PWD/root.pem NACRE_TEST_ANY_CERTIFICATE=1
+          export NACRE_TEST_SERVER=https://$NAME NACRE_TEST_FRONT=https://$NAME NACRE_TEST_DOMAIN=$NAME NACRE_TEST_SERVER_NAME=$NAME
+          export NACRE_TEST_INVITE=$(docker exec machine nacre-invite 100 3)
+          export NACRE_TEST_LIVEKIT=wss://$NAME/livekit NACRE_TEST_LIVEKIT_ROOMS=http://127.0.0.1:17880
+          export NACRE_TEST_LIVEKIT_KEYS=nacre:$(docker exec machine cat /etc/nacre/livekit-secret)
+          export NACRE_TEST_LIVEKIT_SIGNAL="docker exec machine systemctl kill livekit -s"
+          timeout 1500 node tests/ui/e2e.mjs "$1"
+          RUN
+          # Looking after rooms works only on the machine itself.
+          docker exec -d machine python3 -c "
+          import socket, threading
+          def pipe(a, b):
+              while data := a.recv(65536): b.sendall(data)
+              b.shutdown(socket.SHUT_WR)
+          s = socket.create_server(('0.0.0.0', 17880))
+          while True:
+              a = s.accept()[0]; b = socket.create_connection(('127.0.0.1', 7880))
+              for x, y in ((a, b), (b, a)): threading.Thread(target=pipe, args=(x, y), daemon=True).start()"
+          docker exec machine iptables -I INPUT 1 -p tcp --dport 17880 -j ACCEPT
+          sudo iptables -t nat -A OUTPUT -d 127.0.0.1 -p tcp --dport 17880 -j DNAT --to-destination $INSIDE
+          sudo iptables -t nat -A POSTROUTING -d $INSIDE -p tcp --dport 17880 -j MASQUERADE
+          sudo sysctl -qw net.ipv4.conf.all.route_localnet=1
+          bash run.sh out/evidence
+      # Offices and hotels often let nothing through but web pages.
+      - name: Calls when only port 443 is open
+        if: ${{ !cancelled() }}
+        run: |
+          sudo iptables -I OUTPUT -d $INSIDE -p udp -j REJECT
+          sudo iptables -I OUTPUT -d $INSIDE -p tcp --dport 7881 -j REJECT
+          ONLY=V1 bash run.sh out/evidence-443
+          docker exec machine journalctl -u livekit --no-pager -n 30 | cut -c1-300
+      - name: Is the server blind?
+        if: ${{ !cancelled() }}
+        run: |
+          docker cp tests/check_server_is_blind.py machine:/tmp/check.py && docker exec machine chmod 644 /tmp/check.py
+          docker exec machine runuser -u synapse -- env PATH=/usr/bin:/bin TMPDIR=/tmp /opt/synapse/bin/python /tmp/check.py postgres /var/lib/synapse/media mira
+      - name: How it did
+        if: always()
+        run: docker exec machine bash -c 'free -m; journalctl -b --no-pager -u synapse -u livekit -u nacre-ticket -u nginx -p warning -n 60 | cut -c1-300; cat /var/log/nginx/error.log | tail -20'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: server, path: out }

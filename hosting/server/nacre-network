@@ -1,0 +1,15 @@
+#!/bin/bash
+# Opens the ports on the machine itself, and lets it reach its own public address.
+# Oracle's Ubuntu refuses everything but SSH at first. Runs at each start.
+set -euo pipefail
+outside=$(< /etc/nacre/ip)
+inside=$(ip -4 route get 1.1.1.1 | grep -oP 'src \K[0-9.]+')
+open() { iptables -C INPUT "$@" -j ACCEPT 2> /dev/null || iptables -I INPUT 1 "$@" -j ACCEPT; }
+open -p tcp -m multiport --dports 80,443,7881
+open -p udp -m multiport --dports 3478,7882
+if [ "$outside" != "$inside" ]; then
+  # A call that comes in over port 443 goes on to the machine's own public address, which many
+  # clouds don't bring back.
+  rule=(OUTPUT -d "$outside" -j DNAT --to-destination "$inside")
+  iptables -t nat -C "${rule[@]}" 2> /dev/null || iptables -t nat -A "${rule[@]}"
+fi

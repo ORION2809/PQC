@@ -39,7 +39,7 @@ const PLATFORMS = {
     stop: () => execFileSync('xcrun', ['simctl', 'terminate', 'booted', APP]),
     /** What the Mac and the app are doing. The simulator's apps are processes of the Mac. */
     busy: `uptime; top -l 2 -n 12 -o cpu -stats pid,command,cpu,mem | tail -13
-      for one in $(pgrep -x Nacre) $(pgrep -f WebKit.WebContent | tail -2); do
+      for one in $(pgrep -x Nacre) $(ps -axo pid,comm | grep WebKit.WebContent | awk '{print $1}' | tail -2); do
         ps -o pid,etime,comm -p $one | cut -c1-200; sample $one 2 -mayDie 2> /dev/null | sed -n '/Call graph/,/Total number/p' | cut -c1-170 | head -60
       done`,
   },
@@ -183,7 +183,8 @@ export async function device(kind, server) {
     line = socket
     socket.on('error', () => {})
     createInterface({ input: socket }).on('line', (text) => {
-      const { id, ok, error } = JSON.parse(text)
+      const { id, ok, error, page: seen } = JSON.parse(text)
+      if (seen !== undefined) return console.log(`     ? the page itself says: ${seen}`)
       const answer = waiting.get(id)
       waiting.delete(id)
       if (error) answer?.reject(new Error(error))
@@ -199,7 +200,11 @@ export async function device(kind, server) {
     setTimeout(() => {
       if (!waiting.delete(id)) return
       reject(new Error('the app didn’t answer'))
-      if (platform.busy && looked++ < 2) execFile('bash', ['-c', platform.busy], { maxBuffer: 1 << 26 }, (_, said) => console.log(`${text.slice(-160)}\n${said}`.replace(/^/gm, '     ? ')))
+      if (!platform.busy || looked++ > 2) return
+      const probe = next++
+      waiting.set(probe, { resolve: (loads) => console.log(`     ? loads: ${loads.join(', ')}`), reject() {} })
+      line?.write(`${JSON.stringify({ id: probe, probe: true })}\n`)
+      execFile('bash', ['-c', platform.busy], { maxBuffer: 1 << 26 }, (_, said) => console.log(`${text.slice(-160)}\n${said}`.replace(/^/gm, '     ? ')))
     }, 15_000)
     if (!line) return reject(new Error('the app hasn’t connected'))
     line.write(`${JSON.stringify({ id, script: text })}\n`)

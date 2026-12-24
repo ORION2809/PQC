@@ -1,0 +1,10 @@
+#!/bin/bash
+# Keeps a week of copies of the database on the machine. Copies of the whole disk are the host's part.
+set -euo pipefail
+umask 077
+to=/var/backups/nacre
+mkdir -p "$to"
+cd /
+runuser -u postgres -- pg_dump -Fc synapse > "$to/part"
+mv "$to/part" "$to/synapse-$(date -u +%F).dump"
+find "$to" -name 'synapse-*.dump' -mtime +7 -delete

@@ -10,13 +10,23 @@ took over the server would, and fails when it finds
 
     check_server_is_blind.py path/to/homeserver.db path/to/media_store [user name]
 
+With `postgres` in place of the database file it asks the PostgreSQL database `synapse` on this
+computer, as hosting/server/install.sh sets it up.
+
 The user name is one that the tests made. It has to be found, or the search
 itself doesn't work.
 """
 
-import collections, json, pathlib, sqlite3, sys
+import collections, json, pathlib, sqlite3, subprocess, sys, tempfile
 
-database, media = map(pathlib.Path, sys.argv[1:3])
+postgres = sys.argv[1] == "postgres"
+media = pathlib.Path(sys.argv[2])
+if postgres:
+    folder = tempfile.TemporaryDirectory()
+    database = pathlib.Path(folder.name, "everything.sql")
+    subprocess.run(["pg_dump", "-f", database, "synapse"], check=True)
+else:
+    database = pathlib.Path(sys.argv[1])
 V3 = "io.github.orion2809.olm.v3.curve25519-mlkem-aes-sha2"
 ONE_TIME = "io.github.orion2809.signed_curve25519_mlkem1024"
 BACKUP = "io.github.orion2809.megolm_backup.v1.xchacha20-poly1305"
@@ -28,6 +38,9 @@ SECRETS += [
     b"list.txt", b"pier.jpg", b"clip.webm", b"blue pot", b"bring gloves", b"A surprise for", b"The code is",
     b"see the lights", b"secret for", b"without a mouse", "Hej Tom\u00e1s".encode(), "\u2764\ufe0f".encode(),
 ]
+if postgres:
+    # A dump writes binary columns as hexadecimal digits.
+    SECRETS += [word.hex().encode() for word in SECRETS if len(word) > 5]
 problems, seen = [], collections.Counter()
 
 def holds(word):
@@ -42,9 +55,19 @@ for path in files:
 
 if not holds(USER):
     problems.append("the search doesn't even find a user name, so it proves nothing")
-db = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+if postgres:
+    import psycopg2
+
+    link = psycopg2.connect(dbname="synapse", host="/var/run/postgresql")
+
+    def ask(query):
+        with link.cursor() as at:
+            at.execute(query)
+            return at.fetchall()
+else:
+    ask = sqlite3.connect(f"file:{database}?mode=ro", uri=True).execute
 ALLOWED = {"m.room.encrypted", "m.room.redaction"}
-for kind, state_key, count in db.execute(
+for kind, state_key, count in ask(
     "SELECT type, state_key IS NOT NULL, count(*) FROM events GROUP BY 1, 2"
 ):
     if not state_key:
@@ -53,7 +76,7 @@ for kind, state_key, count in db.execute(
             problems.append(f"{count} events of type {kind} aren't encrypted")
 
 for table in ("device_inbox",):
-    for (message,) in db.execute(f"SELECT message_json FROM {table}"):
+    for (message,) in ask(f"SELECT message_json FROM {table}"):
         message = json.loads(message)
         content = message.get("content", {})
         if message.get("type") == "m.room.encrypted":
@@ -62,21 +85,21 @@ for table in ("device_inbox",):
                 problems.append("a device message isn't Olm version 3")
 
 for table, column in (("e2e_one_time_keys_json", "algorithm"), ("e2e_fallback_keys_json", "algorithm")):
-    for algorithm, count in db.execute(f"SELECT {column}, count(*) FROM {table} GROUP BY 1"):
+    for algorithm, count in ask(f"SELECT {column}, count(*) FROM {table} GROUP BY 1"):
         seen[f"{table}, {algorithm}"] = count
         if algorithm != ONE_TIME:
             problems.append(f"{count} keys in {table} are {algorithm}")
 
-for algorithm, count in db.execute("SELECT algorithm, count(*) FROM e2e_room_keys_versions GROUP BY 1"):
+for algorithm, count in ask("SELECT algorithm, count(*) FROM e2e_room_keys_versions GROUP BY 1"):
     seen[f"backups, {algorithm}"] = count
     if algorithm != BACKUP:
         problems.append(f"{count} backups use {algorithm}")
-for (data,) in db.execute("SELECT session_data FROM e2e_room_keys"):
+for (data,) in ask("SELECT session_data FROM e2e_room_keys"):
     seen["backed up room keys"] += 1
     if set(json.loads(data)) != {"nonce", "ciphertext"}:
         problems.append("a backed up room key has fields that it shouldn't have")
 
-for (content,) in db.execute(
+for (content,) in ask(
     "SELECT json FROM event_json JOIN events USING (event_id) WHERE type = 'm.room.encrypted'"
 ):
     if "m.relates_to" in json.loads(content)["content"]:

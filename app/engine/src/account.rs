@@ -326,36 +326,44 @@ impl Engine {
         });
 
         let auth = client.matrix_auth();
-        if let Err(error) = auth.register(request.clone()).await {
-            let Some(info) = error.as_uiaa_response() else {
-                return Err(error.into());
+        let code = args
+            .invite_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|code| !code.is_empty());
+        let mut code_given = false;
+        // A server may ask for several steps one after another. More than these two kinds it can't.
+        for last in [false, false, false, true] {
+            let error = match auth.register(request.clone()).await {
+                Ok(_) => break,
+                Err(error) => error,
             };
-            let session = info.session.clone();
-            let stages: Vec<Vec<String>> = info
+            let info = match error.as_uiaa_response() {
+                Some(info) if !last => info,
+                _ => return Err(error.into()),
+            };
+            if code_given && info.auth_error.is_some() {
+                return Err(Error::new(
+                    "needs_invite_code",
+                    "That invite code doesn’t work.",
+                ));
+            }
+            let flows: Vec<Vec<&str>> = info
                 .flows
                 .iter()
-                .map(|flow| flow.stages.iter().map(|stage| stage.to_string()).collect())
+                .map(|flow| flow.stages.iter().map(|stage| stage.as_ref()).collect())
                 .collect();
-            let only = |name: &str| stages.iter().any(|flow| flow.len() == 1 && flow[0] == name);
-            request.auth = Some(match args.invite_code {
-                Some(code) if only("m.login.registration_token") => AuthData::RegistrationToken(
-                    assign!(RegistrationToken::new(code.trim().to_owned()), { session }),
-                ),
-                None if only("m.login.registration_token") && !only("m.login.dummy") => {
-                    return Err(Error::new(
-                        "needs_invite_code",
-                        "This server asks for an invite code.",
-                    ));
+            let done: Vec<&str> = info.completed.iter().map(|stage| stage.as_ref()).collect();
+            let session = info.session.clone();
+            request.auth = Some(match next_step(&flows, &done, code)? {
+                Step::Code(code) => {
+                    code_given = true;
+                    AuthData::RegistrationToken(assign!(RegistrationToken::new(code.to_owned()), {
+                        session
+                    }))
                 }
-                _ if only("m.login.dummy") => AuthData::Dummy(assign!(Dummy::new(), { session })),
-                _ => {
-                    return Err(Error::new(
-                        "register_elsewhere",
-                        "This server only creates accounts on its own website.",
-                    ));
-                }
+                Step::Nothing => AuthData::Dummy(assign!(Dummy::new(), { session })),
             });
-            auth.register(request).await?;
         }
 
         self.save_session(&client, &args.server).await?;
@@ -610,4 +618,79 @@ pub(crate) fn wrong_password(error: impl Into<Error>) -> Error {
 
 fn default_device_name() -> String {
     format!("Nacre on {}", std::env::consts::OS)
+}
+
+const CODE: &str = "m.login.registration_token";
+const NOTHING: &str = "m.login.dummy";
+
+#[derive(Debug, PartialEq)]
+enum Step<'a> {
+    Code(&'a str),
+    Nothing,
+}
+
+/// What a server wants next for a new account: `flows` are its ways to one, `done` what it already has.
+fn next_step<'a>(flows: &[Vec<&str>], done: &[&str], code: Option<&'a str>) -> Result<Step<'a>> {
+    let known = |flow: &&Vec<&str>| flow.iter().all(|stage| [CODE, NOTHING].contains(stage));
+    let (coded, open): (Vec<_>, Vec<_>) = flows
+        .iter()
+        .filter(known)
+        .partition(|flow| flow.contains(&CODE));
+    let flow = match code {
+        Some(_) => coded.first().or(open.first()),
+        None => open.first(),
+    };
+    let Some(flow) = flow else {
+        return Err(if coded.is_empty() {
+            Error::new(
+                "register_elsewhere",
+                "This server only creates accounts on its own website.",
+            )
+        } else {
+            Error::new("needs_invite_code", "This server asks for an invite code.")
+        });
+    };
+    match (flow.iter().find(|stage| !done.contains(stage)), code) {
+        (Some(&CODE), Some(code)) => Ok(Step::Code(code)),
+        _ => Ok(Step::Nothing),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_account_goes_through_the_steps_of_a_server() {
+        // Synapse with invitations asks for both, one after the other.
+        let synapse = [vec![CODE, NOTHING]];
+        assert_eq!(
+            next_step(&synapse, &[], Some("abc")).unwrap(),
+            Step::Code("abc")
+        );
+        assert_eq!(
+            next_step(&synapse, &[CODE], Some("abc")).unwrap(),
+            Step::Nothing
+        );
+        assert_eq!(
+            next_step(&synapse, &[], None).unwrap_err().code,
+            "needs_invite_code"
+        );
+        assert_eq!(
+            next_step(&[vec![CODE]], &[], Some("abc")).unwrap(),
+            Step::Code("abc")
+        );
+        // An open server, with or without a code that it doesn't ask for.
+        for code in [None, Some("abc")] {
+            assert_eq!(
+                next_step(&[vec![NOTHING]], &[], code).unwrap(),
+                Step::Nothing
+            );
+        }
+        let mail = [vec!["m.login.email.identity", NOTHING]];
+        assert_eq!(
+            next_step(&mail, &[], Some("abc")).unwrap_err().code,
+            "register_elsewhere"
+        );
+    }
 }

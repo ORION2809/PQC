@@ -76,6 +76,7 @@ pub fn run() {
     let builder = builder
         .manage(driver::Line::default())
         .setup(|app| Ok(driver::start(app.handle().clone())?))
+        .on_page_load(|_, load| driver::loaded(load.event()))
         .invoke_handler(tauri::generate_handler![engine, driver::test_answer]);
     #[cfg(not(feature = "test-driver"))]
     let builder = builder.invoke_handler(tauri::generate_handler![engine]);

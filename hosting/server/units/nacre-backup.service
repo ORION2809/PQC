@@ -1,0 +1,6 @@
+[Unit]
+Description=A copy of the database
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/nacre-backup

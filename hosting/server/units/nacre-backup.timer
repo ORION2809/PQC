@@ -1,0 +1,10 @@
+[Unit]
+Description=A copy of the database every night
+
+[Timer]
+OnCalendar=*-*-* 03:10:00
+RandomizedDelaySec=20m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

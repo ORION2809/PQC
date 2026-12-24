@@ -1,0 +1,141 @@
+#!/bin/bash
+# Turns a fresh Ubuntu machine into a Nacre server: accounts, chats, files and calls.
+# Safe to run again: it keeps the name, the secrets and the data, and puts everything else in place.
+#
+# Needs a public address with these ports open: TCP 80, 443, 7881 and UDP 3478, 7882.
+# NACRE_LETSENCRYPT_TERMS=yes says that you accept the terms of Let's Encrypt, who sign the
+# certificate for https: https://letsencrypt.org/repository/
+# Every secret is made here and stays here, in /etc/nacre and in Synapse's own folder.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+export DEBIAN_FRONTEND=noninteractive
+umask 022
+say() { echo "nacre: $*"; }
+trap 'say "Stopped at line $LINENO. Everything so far is in what it said above"' ERR
+
+livekit=1.14.1
+declare -A livekit_sum=(
+  [amd64]=29343c0fec9fd0ef87e68fd339eb7aae4b8c9c22217db7b5695bb0290f91eb54
+  [arm64]=b1c0e69aee187f43b31bf819abd269458a1d592cea10a6b2e7b839739740d21b
+)
+
+say "Programs from Ubuntu"
+apt-get -o DPkg::Lock::Timeout=600 update -q
+apt-get -o DPkg::Lock::Timeout=600 install -yq --no-install-recommends \
+  ca-certificates curl openssl iptables python3-venv python3-yaml postgresql nginx-light libnginx-mod-stream \
+  certbot unattended-upgrades gcc libc6-dev cmake "$(apt-cache pkgnames cargo-1. | sort -V | tail -1 | grep . || echo cargo)"
+openssl version | grep -qE '^OpenSSL (3\.[5-9]|[4-9])' ||
+  say "This Ubuntu has no ML-KEM for TLS. Chats and calls are safe without it, but take 26.04 if you can."
+
+say "Its name"
+install -d -m 755 /etc/nacre
+if [ ! -s /etc/nacre/name ]; then
+  # From the outside, since the machine itself often only knows its inner address.
+  ip=${NACRE_IP:-$(curl -fsS4 --retry 5 https://checkip.amazonaws.com)}
+  [[ $ip =~ ^[0-9]+(\.[0-9]+){3}$ ]]
+  echo "$ip" > /etc/nacre/ip
+  # sslip.io answers with the address that stands in the name, so nobody has to buy a name for a test.
+  # People's addresses end with it, so it can never change.
+  echo "${NACRE_NAME:-${ip//./-}.sslip.io}" > /etc/nacre/name
+  echo "${NACRE_TURN_NAME:-turn-${ip//./-}.sslip.io}" > /etc/nacre/turn-name
+fi
+name=$(< /etc/nacre/name) turn=$(< /etc/nacre/turn-name) ip=$(< /etc/nacre/ip)
+say "$name"
+
+say "Users and secrets"
+for who in synapse livekit nacre-ticket nacre-build; do
+  id "$who" > /dev/null 2>&1 || useradd --system --user-group --create-home --home-dir "/var/lib/$who" --shell /usr/sbin/nologin "$who"
+done
+chmod 750 /var/lib/{synapse,livekit,nacre-ticket,nacre-build}
+secret() { [ -s "/etc/nacre/$1" ] || (umask 077; openssl rand -hex 32 > "/etc/nacre/$1"); }
+for one in macaroon-secret form-secret livekit-secret; do secret "$one"; done
+[ -s /etc/nacre/signing-key ] ||
+  (umask 077; echo "ed25519 a_$(openssl rand -hex 2) $(openssl rand -base64 32 | tr -d =)" > /etc/nacre/signing-key)
+
+say "Synapse"
+[ -x /opt/synapse/bin/python ] || python3 -m venv /opt/synapse
+/opt/synapse/bin/pip install -q --disable-pip-version-check --require-hashes --only-binary :all: -r "$here/requirements.txt"
+
+say "LiveKit"
+arch=$(dpkg --print-architecture)
+if ! /usr/local/bin/livekit-server --version 2> /dev/null | grep -qF "$livekit"; then
+  part=$(mktemp -d)
+  curl -fsSL --retry 5 -o "$part/livekit.tar.gz" \
+    "https://github.com/livekit/livekit/releases/download/v$livekit/livekit_${livekit}_linux_$arch.tar.gz"
+  echo "${livekit_sum[$arch]}  $part/livekit.tar.gz" | sha256sum -c --quiet
+  tar xzf "$part/livekit.tar.gz" -C "$part" livekit-server
+  install -m 755 "$part/livekit-server" /usr/local/bin/
+  rm -r "$part"
+fi
+
+say "The ticket service, built from this repository"
+build=/var/lib/nacre-build/src
+install -d -o nacre-build -g nacre-build "$build"
+cp -r "$repo/app/call-token" "$repo/app/Cargo.toml" "$repo/app/Cargo.lock" "$build/"
+# Only this one member, so that the build doesn't need the rest of the app.
+sed -i -E 's/^members = .*/members = ["call-token"]/' "$build/Cargo.toml"
+chown -R nacre-build: "$build"
+cargo=$(ls /usr/bin/cargo-1.* 2> /dev/null | sort -V | tail -1 || true)
+(cd "$build" && runuser -u nacre-build -- env HOME=/var/lib/nacre-build \
+  ${cargo:+RUSTC=${cargo/cargo/rustc}} ${CARGO_HTTP_CAINFO:+CARGO_HTTP_CAINFO=$CARGO_HTTP_CAINFO} ${HTTPS_PROXY:+HTTPS_PROXY=$HTTPS_PROXY} \
+  "${cargo:-cargo}" build -q --release -p nacre-call-token)
+install -m 755 "$build/target/release/nacre-call-token" /usr/local/bin/
+
+say "Database"
+memory=$(awk '/^MemTotal/ {print int($2 / 1024)}' /proc/meminfo)
+version=$(ls /etc/postgresql | sort -V | tail -1)
+# A quarter of the memory, as PostgreSQL's manual suggests for a machine that is mostly a database.
+cat > "/etc/postgresql/$version/main/conf.d/nacre.conf" <<CONF
+listen_addresses = ''
+shared_buffers = $((memory / 4))MB
+effective_cache_size = $((memory / 2))MB
+CONF
+systemctl enable -q postgresql
+systemctl restart postgresql
+sql() { runuser -u postgres -- psql -qAt -v ON_ERROR_STOP=1 "$@"; }
+for _ in $(seq 30); do sql -c 'select 1' > /dev/null 2>&1 && break; sleep 1; done
+# No password: PostgreSQL knows the system user at the other end of its socket.
+[ "$(sql -c "select 1 from pg_roles where rolname = 'synapse'")" ] || sql -c 'create role synapse login'
+[ "$(sql -c "select 1 from pg_database where datname = 'synapse'")" ] ||
+  sql -c "create database synapse owner synapse encoding 'UTF8' locale 'C' template template0"
+
+say "Settings"
+python3 "$here/settings.py" "$name" "$turn" "$ip" "$memory"
+install -m 755 "$here/nacre-invite" "$here/nacre-network" "$here/nacre-backup" /usr/local/bin/
+install -m 644 "$here"/units/* /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable -q --now nacre-network.service
+
+say "Certificate"
+install -d /var/www/nacre /etc/letsencrypt/renewal-hooks/deploy
+rm -f /etc/nginx/sites-enabled/default
+printf '#!/bin/sh\nsystemctl reload nginx\n' > /etc/letsencrypt/renewal-hooks/deploy/nginx
+chmod 755 /etc/letsencrypt/renewal-hooks/deploy/nginx
+if [ ! -s /etc/nacre/tls/fullchain.pem ]; then
+  systemctl stop nginx
+  if [ "${NACRE_LETSENCRYPT_TERMS:-}" != yes ]; then
+    say "Let's Encrypt needs your yes to its terms first, see the top of this file"
+    false
+  fi
+  # No mail address goes to them.
+  certbot certonly -n --standalone --agree-tos --register-unsafely-without-email --key-type ecdsa \
+    ${NACRE_ACME_SERVER:+--server "$NACRE_ACME_SERVER"} \
+    --cert-name nacre -d "$name" -d "$turn"
+  # Later ones go through nginx, so that nothing has to stop.
+  sed -i 's/^authenticator = .*/authenticator = webroot/' /etc/letsencrypt/renewal/nacre.conf
+  printf 'webroot_path = /var/www/nacre,\n[[webroot_map]]\n%s = /var/www/nacre\n%s = /var/www/nacre\n' "$name" "$turn" >> /etc/letsencrypt/renewal/nacre.conf
+  ln -sfn /etc/letsencrypt/live/nacre /etc/nacre/tls
+fi
+
+say "Start"
+nginx -t -q
+systemctl enable -q nginx synapse livekit nacre-ticket nacre-backup.timer
+systemctl restart synapse livekit nacre-ticket nginx nacre-backup.timer
+for _ in $(seq 90); do
+  curl -fsS -o /dev/null http://127.0.0.1:8008/health 2> /dev/null && break
+  sleep 1
+done
+for what in synapse livekit nacre-ticket nginx; do systemctl is-active -q "$what" || { say "$what doesn't run"; false; }; done
+curl -fsS http://127.0.0.1:8090/healthz > /dev/null
+say "Ready. In the app, enter $name as the server. 'sudo nacre-invite' makes an invite code."

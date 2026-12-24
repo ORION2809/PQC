@@ -27,7 +27,7 @@ export async function person(profile, size = DESKTOP, server = SERVER) {
   const swipes = process.env.NACRE_SWIPE && size === PHONE
   const app = await _electron.launch({
     executablePath: need('electron'),
-    args: ['--no-sandbox', ...(swipes ? ['--user-agent=iPhone'] : []), join(here, 'window.cjs')],
+    args: ['--no-sandbox', ...(process.env.NACRE_TEST_ANY_CERTIFICATE ? ['--ignore-certificate-errors'] : []), ...(swipes ? ['--user-agent=iPhone'] : []), join(here, 'window.cjs')],
     env: { ...process.env, NACRE_WINDOW_DATA: mkdtempSync(join(tmpdir(), 'nacre-window-')), NACRE_WINDOW_SIZE: size, NACRE_WINDOW_URL: `${BRIDGE}/?profile=${profile}` },
   })
   const page = await app.firstWindow()
@@ -65,6 +65,10 @@ export function words({ app, page, problems, server, back = () => page.evaluate(
       await page.getByLabel('Username').fill(username)
       await page.getByLabel('Password').fill(password)
       await button('Create account').click()
+      if (process.env.NACRE_TEST_INVITE) {
+        await page.getByLabel('Invite code').fill(process.env.NACRE_TEST_INVITE)
+        await button('Create account').click()
+      }
       await button('Create recovery key').click()
       await page.getByTestId('recovery-key').waitFor()
       const parts = await page.getByTestId('recovery-key').locator('span').allTextContents()

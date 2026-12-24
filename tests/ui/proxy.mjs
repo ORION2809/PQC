@@ -1,12 +1,13 @@
 // Stands between one person and the server, and can misbehave like a bad
 // network or a bad server.
 import http from 'node:http'
+import https from 'node:https'
 import { randomBytes } from 'node:crypto'
 
 export const ALGORITHM = 'io.github.orion2809.olm.v3.curve25519-mlkem-aes-sha2'
 
 export async function proxy(target) {
-  const { hostname, port } = new URL(target)
+  const { hostname, port, protocol, host } = new URL(target)
   const me = {
     /** off, or one of: cut, withhold, strip, swap, nobody, outage, forge, lose */
     mode: 'off',
@@ -35,8 +36,8 @@ export async function proxy(target) {
         answer.writeHead(200, { 'content-type': 'application/json' })
         return answer.end('{}')
       }
-      const headers = { ...request.headers, 'accept-encoding': 'identity' }
-      const forward = http.request({ hostname, port, path: request.url, method: request.method, headers }, (from) => {
+      const headers = { ...request.headers, host, 'accept-encoding': 'identity' }
+      const forward = (protocol === 'https:' ? https : http).request({ hostname, port, path: request.url, method: request.method, headers }, (from) => {
         if (me.mode === 'cut') return request.destroy()
         const meddle = (['withhold', 'strip', 'swap', 'nobody'].includes(me.mode) && /\/keys\/(claim|query)/.test(request.url))
           || (me.mode === 'forge' && request.method === 'GET' && /\/rooms\/[^/]+\/(event|context)\//.test(request.url))

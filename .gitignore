@@ -11,3 +11,4 @@ node_modules/
 target/
 /app/ui/public/licences.txt
 /app/shell/gen/
+__pycache__/

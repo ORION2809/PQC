@@ -24,13 +24,23 @@ const FRONT = process.env.NACRE_TEST_FRONT ?? 'http://127.0.0.1:8018'
 const PASS = 'a long pass phrase'
 const address = (name) => `@${name}${id}:${DOMAIN}`
 
+/** Freezes the media server, and wakes it. NACRE_TEST_LIVEKIT_SIGNAL is a command that does it elsewhere. */
+const signal = (name) => {
+  const [command, ...rest] = (process.env.NACRE_TEST_LIVEKIT_SIGNAL ?? '').split(' ').filter(Boolean)
+  if (command) return execFileSync(command, [...rest, name])
+  process.kill(Number(process.env.NACRE_TEST_LIVEKIT_PID), `SIG${name}`)
+}
+
 const phone = process.env.NACRE_PHONE
+/** On a server that we only know from the outside, nobody can freeze or spy on the media server. */
+const outside = process.env.NACRE_TEST_OUTSIDE
 const results = []
 let meddler
 const people = {}
 async function step(items, name, work) {
   // WebKit on Linux comes without calls.
   if (process.env.NACRE_PHONE === 'desktop' && /call|screen'|media room|Sharing/i.test(name) && items.some((item) => /^[VP]/.test(item)) && !/removed/.test(name)) return
+  if (outside && /without a key|stops answering/.test(name)) return console.log('not here', name)
   if (only && !items.includes(only) && !/create accounts|chat starts|third person/.test(name)) return
   // On a phone each failure takes a minute. After this many the rest would say nothing new.
   // Without accounts nothing else can work.
@@ -587,8 +597,6 @@ await step(['V3'], 'Sharing the screen', async () => {
   await tomas.button('Leave the call').click()
 })
 await step(['V4'], 'A call survives a media server that stops answering for a while', async () => {
-  const server = Number(process.env.NACRE_TEST_LIVEKIT_PID)
-  if (!server) throw new Error('NACRE_TEST_LIVEKIT_PID isn’t set')
   await until(async () => (await T.locator('.ongoing').count()) === 0, 'the old call still shows')
   await mira.button('Video call').click()
   const began = Date.now()
@@ -596,12 +604,12 @@ await step(['V4'], 'A call survives a media server that stops answering for a wh
   await M.getByTestId('call-protected').waitFor()
   const time = () => M.evaluate(() => [...document.querySelectorAll('.tile video')].find((one) => one.closest('.tile').dataset.user.includes('tomas'))?.currentTime ?? 0)
   await until(async () => (await time()) > 0.5, 'the call never got going', 60_000)
-  process.kill(server, 'SIGSTOP')
+  signal('STOP')
   try {
     await M.locator('[data-testid=call][data-status=reconnecting]').waitFor({ timeout: 60_000 * SLOW })
     await picture('mira', '17-reconnecting')
   } finally {
-    process.kill(server, 'SIGCONT')
+    signal('CONT')
   }
   await M.locator('[data-testid=call][data-status=on]').waitFor({ timeout: 60_000 * SLOW })
   await until(async () => { const before = await time(); await wait(800); return before > 0 && (await time()) > before }, 'the picture didn’t come back', 60_000)
@@ -676,12 +684,17 @@ await step(['P7', 'U6'], 'The protection screen follows the live state, and the 
   const row = (text) => M.locator('.settings .row', { hasText: text })
   await row('App lock is on').getByText('Yes').waitFor()
   await row('This device is approved').getByText('Yes').waitFor()
-  await row('The way to the server is encrypted').getByText('No', { exact: true }).waitFor()
+  await row('The way to the server is encrypted').getByText(SERVER.startsWith('https:') ? 'Yes' : 'No', { exact: true }).waitFor()
   await picture('mira', '20-protection')
   await mira.button('Back to settings').click()
   await picture('mira', '21-settings')
   await M.locator('.settings .row', { hasText: 'Licences' }).click()
   await until(async () => (await M.locator('.licences').textContent()).includes('vodozemac'), 'the licence list is empty')
+  await mira.button('Back to settings').click()
+  // A window that a busy computer leaves in the background for a while would lock itself.
+  await M.locator('.settings .row', { hasText: 'App lock' }).click()
+  await mira.button('Turn app lock off').click()
+  await M.locator('.toast', { hasText: 'App lock is off' }).waitFor()
   await close(mira)
 })
 await step(['A2', 'P6'], 'A second device is approved with the recovery key and reads the history', async () => {

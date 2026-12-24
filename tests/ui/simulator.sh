@@ -14,10 +14,18 @@ xcrun simctl boot "$phone"
 xcrun simctl bootstatus "$phone" | tail -1
 xcrun simctl install booted "$2"
 # A phone that has just started keeps the whole Mac busy for minutes, and then every tap takes too long.
+# So does the first start of a web view. Both happen here, before the test counts.
 sudo -n mdutil -a -i off > /dev/null 2>&1 || true
-for _ in $(seq 48); do
-  load=$(sysctl -n vm.loadavg | awk '{print int($2)}')
-  [ "$load" -lt 20 ] && break
-  sleep 10
-done
+calm() {
+  for _ in $(seq "$1"); do
+    load=$(sysctl -n vm.loadavg | awk '{print int($2)}')
+    [ "$load" -lt 20 ] && break
+    sleep 10
+  done
+}
+calm 36
+xcrun simctl launch booted io.github.orion2809.nacre || true
+sleep 30
+calm 24
+xcrun simctl terminate booted io.github.orion2809.nacre || true
 echo "Ready at $(date -u +%T), load $(sysctl -n vm.loadavg)"
