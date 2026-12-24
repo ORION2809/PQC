@@ -620,8 +620,9 @@ await step(['U4'], 'Notifications hide what was written, unless they’re allowe
     document.hasFocus = () => false
   })
   await mira.say('The tide is at six')
-  await until(() => I.evaluate(() => window.notes.length > 0), 'no notification came')
-  check((await I.evaluate(() => window.notes.join())) === 'Nacre: New message', `it says too much: ${await I.evaluate(() => window.notes.join())}`)
+  await until(() => I.evaluate(() => window.notes.includes('Nacre: New message')), 'no notification came')
+  // The call before this was in the same group, so on a slow machine its notice can come now.
+  check(await I.evaluate(() => window.notes.every((note) => ['Nacre: New message', 'Nacre: Missed call'].includes(note))), `it says too much: ${await I.evaluate(() => window.notes.join())}`)
   await settings(ines, 'Notifications')
   await I.getByRole('switch', { name: /Show names/ }).click()
   await close(ines)
@@ -938,6 +939,8 @@ await step(['C2', 'C5', 'C7'], 'Decline an invitation, load a long history, a gr
   await mira.button('Chat details').click()
   await M.locator('.details input[type=file]').setInputFiles(file('pier.jpg'))
   await M.locator('.details .avatar img').first().waitFor()
+  // In a narrow window the details lie over the chat.
+  await mira.button('Close details').click()
   for (let day = 1; day <= 70; day++) await mira.say(`Entry ${day}`)
   await until(async () => (await M.locator('[data-state=sending], [data-state=waiting]').count()) === 0, 'not everything was sent', 60_000)
   await M.reload()
