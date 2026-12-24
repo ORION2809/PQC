@@ -78,7 +78,7 @@ jobs:
                   self.wfile.write(json.dumps({"workflow_runs": [copy, asked, run]}).encode())
           HTTPServer(("127.0.0.1", 9000), Answers).serve_forever()
           PY
-          docker exec machine bash -c "echo $GITHUB_SHA > /srv/passed; mkdir -p /etc/nacre; printf 'NACRE_IP=$OUTSIDE\nNACRE_ACME_SERVER=https://localhost:14000/dir\nNACRE_SOURCE=/srv/PQC\nNACRE_API=http://127.0.0.1:9000\nNACRE_PAUSE=5\n' > /etc/nacre/answers"
+          docker exec machine bash -c "echo $GITHUB_SHA > /srv/passed; mkdir -p /etc/nacre; printf 'NACRE_IP=$OUTSIDE\nNACRE_ACME_SERVER=https://localhost:14000/dir\nNACRE_SOURCE=/srv/PQC\nNACRE_API=http://127.0.0.1:9000\nNACRE_PAUSE=5\nNACRE_TRIES=2\n' > /etc/nacre/answers"
           docker exec machine bash -c 'git config --system --add safe.directory "*" 2> /dev/null || printf "[safe]\n\tdirectory = *\n" > /etc/gitconfig'
           docker exec machine apt-get install -yqq python3 curl > /dev/null
           docker exec -d machine python3 /srv/answers.py
@@ -86,7 +86,7 @@ jobs:
         run: |
           sed "s/^terms=.*/terms=yes/" hosting/oracle-setup.sh > setup.sh
           docker cp setup.sh machine:/root/setup.sh
-          time timeout 1200 docker exec machine bash /root/setup.sh
+          time timeout 900 docker exec machine bash /root/setup.sh || true
           docker exec machine cat /var/log/nacre-setup.log | grep -E "^nacre"
           docker exec machine test -s /var/lib/nacre/version
       - name: What went wrong

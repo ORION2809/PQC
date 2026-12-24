@@ -17,7 +17,7 @@ for _ in $(seq 10); do
   sleep 20
 done
 # Again every ten minutes until it's through, for example when the ports get opened later.
-for _ in $(seq 50); do
+for _ in $(seq "${NACRE_TRIES:-50}"); do
   rm -rf /root/nacre-first
   git clone -q --depth 1 -b deployment "${NACRE_SOURCE:-https://github.com/ORION2809/PQC}" /root/nacre-first &&
     /root/nacre-first/hosting/server/nacre-update
