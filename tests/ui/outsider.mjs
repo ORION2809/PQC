@@ -56,8 +56,21 @@ export async function speakAs(profile, who, watch) {
       const [tone, out] = [audio.createOscillator(), audio.createMediaStreamDestination()]
       tone.connect(out)
       tone.start()
-      await room.localParticipant.publishTrack(canvas.captureStream(25).getVideoTracks()[0], { source: 'camera', simulcast: false })
-      await room.localParticipant.publishTrack(out.stream.getAudioTracks()[0], { source: 'microphone' })
+      // On a busy machine the connection is sometimes rebuilt while a track goes out, and livekit-client
+      // cancels the publication. The server's double would then prove nothing, so it tries again.
+      const publish = async (track, options) => {
+        for (let tries = 1; ; tries++) {
+          try {
+            if (room.state === 'disconnected') await room.connect(url, token)
+            return await room.localParticipant.publishTrack(track, options)
+          } catch (error) {
+            if (tries >= 4) throw error
+            await new Promise((done) => setTimeout(done, 1000 * tries))
+          }
+        }
+      }
+      await publish(canvas.captureStream(25).getVideoTracks()[0], { source: 'camera', simulcast: false })
+      await publish(out.stream.getAudioTracks()[0], { source: 'microphone' })
       return room.localParticipant.trackPublications.size
     }, [LIVEKIT, ticket({ room, roomJoin: true, canSubscribe: true, canPublish: true }, who)])
     return { sent, seen: await watch() }
