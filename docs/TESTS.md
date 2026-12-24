@@ -65,5 +65,6 @@ and not an emulator. The Android emulator and iPhone simulator runs are listed a
 | vodozemac fork, all features | 210 and 14 passed |
 | matrix-sdk-crypto, -base, matrix-sdk and matrix-sdk-ui together, original mode | 2,619 passed, 3 left out by their authors |
 | matrix-sdk-base, matrix-sdk and matrix-sdk-ui, post-quantum mode | 1,379 passed. 51 don't fit this mode: they expect what it refuses, which is unencrypted reactions, edits, polls and places, Curve25519 backups, and ordinary one-time keys |
+| Known weaknesses in the libraries (RustSec list and npm), 24 December | none. Nine of the app's libraries are listed as no longer maintained, without a known weakness: they come with Tauri, the key store library and the SDK. `checks.yml` looks again on every push |
 | Test vectors, computed again by a second implementation in Python | all equal |
 | Random input to the v3 message decoder (AFL++) | More than 1.5 billion inputs in two hours on two cores, no crash, no hang. Repeat for days before release |
