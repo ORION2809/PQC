@@ -24,8 +24,8 @@ jobs:
       - name: The machine
         run: |
           docker build -q -t machine - <<'IMAGE'
-          FROM ubuntu:26.04
-          RUN apt-get update -q && apt-get install -yq --no-install-recommends systemd systemd-sysv dbus iproute2 iptables sudo ca-certificates > /dev/null
+          FROM ubuntu:24.04
+          RUN apt-get update -q && apt-get install -yq --no-install-recommends systemd systemd-sysv dbus iproute2 iptables sudo ca-certificates > /dev/null && rm -f /usr/sbin/policy-rc.d
           CMD ["/sbin/init"]
           IMAGE
           docker network create --subnet 172.30.0.0/24 cloud
@@ -57,12 +57,12 @@ jobs:
           time docker exec -e NACRE_IP=$OUTSIDE -e NACRE_ACME_SERVER=https://localhost:14000/dir -e REQUESTS_CA_BUNDLE=/etc/nacre-test-ca.pem machine bash /root/setup.sh
       - name: What went wrong
         if: failure()
-        run: docker exec machine bash -c 'cat /var/log/nacre-setup.log | tail -100; systemctl --failed; journalctl -b --no-pager -n 150 | cut -c1-300' || true
+        run: docker exec machine bash -c 'cat /var/log/nacre-setup.log | tail -40; systemctl --failed; journalctl -b --no-pager -n 60 -p warning | cut -c1-300' || true
       - name: From the outside
         run: |
           curl -sk https://localhost:15000/roots/0 > root.pem
           curl -sk https://localhost:15000/intermediates/0 > middle.pem
-          sudo cp root.pem /usr/local/share/ca-certificates/nacre-test.crt && sudo update-ca-certificates > /dev/null
+          sudo cp root.pem /usr/local/share/ca-certificates/nacre-test.crt && sudo update-ca-certificates > /dev/null && rm -f /usr/sbin/policy-rc.d
           curl -sS https://$NAME/; curl -sS https://$NAME/.well-known/matrix/client; echo
           curl -sS https://$NAME/_matrix/client/versions | head -c 100; echo
           # What nobody outside should reach.
@@ -74,7 +74,7 @@ jobs:
           docker exec machine bash -c "echo | openssl s_client -connect 127.0.0.1:443 -servername $NAME -groups X25519MLKEM768 2> /dev/null | grep -i 'TLSv1.3\|group'" | tee answer
           grep -qi mlkem answer
       - name: How it does
-        run: docker exec machine bash -c 'free -m; systemctl is-active synapse livekit nacre-ticket nginx postgresql nacre-backup.timer; ls -l /etc/nacre; ss -tulnp | cut -c1-150; systemd-analyze security --no-pager synapse livekit nacre-ticket | grep Overall || true'
+        run: docker exec machine bash -c 'free -m; systemctl is-active synapse livekit nacre-ticket caddy nginx postgresql nacre-backup.timer; ls -l /etc/nacre; ss -tulnp | cut -c1-150; systemd-analyze security --no-pager synapse livekit nacre-ticket | grep Overall || true'
       - name: Again, and after a restart
         run: |
           before=$(docker exec machine sha256sum /etc/nacre/signing-key /etc/nacre/livekit-secret /etc/nacre/name)
@@ -83,7 +83,7 @@ jobs:
           docker exec machine systemctl start nacre-backup && docker exec machine ls -l /var/backups/nacre
           docker restart machine
           for _ in $(seq 60); do curl -sf -o /dev/null https://$NAME/_matrix/client/versions && break; sleep 2; done
-          docker exec machine systemctl is-active synapse livekit nacre-ticket nginx nacre-network
+          docker exec machine systemctl is-active synapse livekit nacre-ticket caddy nginx nacre-network
           test "$before" = "$(docker exec machine sha256sum /etc/nacre/signing-key /etc/nacre/livekit-secret /etc/nacre/name)"
       - uses: actions/cache@v4
         with:
@@ -129,20 +129,20 @@ jobs:
           bash run.sh out/evidence
       # Offices and hotels often let nothing through but web pages.
       - name: Calls when only port 443 is open
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && hashFiles('run.sh') != '' }}
         run: |
           sudo iptables -I OUTPUT -d $INSIDE -p udp -j REJECT
           sudo iptables -I OUTPUT -d $INSIDE -p tcp --dport 7881 -j REJECT
           ONLY=V1 bash run.sh out/evidence-443
           docker exec machine journalctl -u livekit --no-pager -n 30 | cut -c1-300
       - name: Is the server blind?
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && hashFiles('run.sh') != '' }}
         run: |
           docker cp tests/check_server_is_blind.py machine:/tmp/check.py && docker exec machine chmod 644 /tmp/check.py
           docker exec machine runuser -u synapse -- env PATH=/usr/bin:/bin TMPDIR=/tmp /opt/synapse/bin/python /tmp/check.py postgres /var/lib/synapse/media mira
       - name: How it did
         if: always()
-        run: docker exec machine bash -c 'free -m; journalctl -b --no-pager -u synapse -u livekit -u nacre-ticket -u nginx -p warning -n 60 | cut -c1-300; cat /var/log/nginx/error.log | tail -20'
+        run: docker exec machine bash -c 'free -m; journalctl -b --no-pager -u synapse -u livekit -u nacre-ticket -u nginx -u caddy -p warning -n 60 | cut -c1-300; cat /var/log/nginx/error.log | tail -20'
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: server, path: out }

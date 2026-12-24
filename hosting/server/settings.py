@@ -2,7 +2,6 @@
 
 import grp
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -59,7 +58,7 @@ write(
                     "bind_addresses": ["127.0.0.1"],
                     "type": "http",
                     "x_forwarded": True,
-                    # openid is for the ticket service. nginx doesn't pass it on.
+                    # openid is for the ticket service. Caddy doesn't pass it on.
                     "resources": [{"names": ["client", "openid"], "compress": False}],
                 }
             ],
@@ -139,9 +138,5 @@ write(
     "nacre-ticket",
 )
 
-openssl = subprocess.run(["openssl", "list", "-kem-algorithms"], capture_output=True, text=True).stdout
-groups = "ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;" if "X25519MLKEM768" in openssl else ""
-nginx = (here / "nginx.conf").read_text()
-for word, meaning in {"@NAME@": name, "@TURN@": turn, "@GROUPS@": groups}.items():
-    nginx = nginx.replace(word, meaning)
-write("/etc/nginx/nginx.conf", nginx)
+for file, target in {"nginx.conf": "/etc/nginx/nginx.conf", "Caddyfile": "/etc/nacre/Caddyfile"}.items():
+    write(target, (here / file).read_text().replace("@NAME@", name).replace("@TURN@", turn))

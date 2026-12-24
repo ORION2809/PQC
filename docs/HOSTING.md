@@ -11,6 +11,43 @@ What the app needs when it goes live. The tests run exactly these parts on one c
 | `nacre-call-token` (this repository) | Hands out call tickets to signed-in people | User name, device and a random call name |
 | A web server with TLS, such as nginx or Caddy | The only part that faces the internet for chats | Addresses and timing |
 
+## One file that sets it all up
+
+[hosting/oracle-setup.sh](../hosting/oracle-setup.sh) goes into the box for a start script when a
+server is created on Oracle's site, or runs as root on any fresh Ubuntu 24.04 machine. Before that, put
+the commit to install after `version=`, and `yes` after `NACRE_LETSENCRYPT_TERMS=` once you accept
+those terms. It fetches this repository and runs [hosting/server/install.sh](../hosting/server/install.sh),
+which can run again at any time, for example after an update.
+
+- **Ports to open:** TCP 80, 443 and 7881, UDP 3478 and 7882. Calls from networks that only let web
+  pages through come in on 443 too: nginx looks at the name that a visitor asks for and passes them on to LiveKit's TURN.
+- **Name:** without a domain it takes one from [sslip.io](https://sslip.io), made of the public
+  address. Everyone's address on the server ends with it, so it can't change later. For a real
+  launch, set `NACRE_NAME` and `NACRE_TURN_NAME` to names of your own first.
+- **Secrets:** made on the machine at the first run, in `/etc/nacre`. None is in this repository.
+- **Accounts:** only with an invite code. `sudo nacre-invite` makes one for one person and one day,
+  `sudo nacre-invite 10 48` one for ten people and two days.
+- **Backups:** a copy of the database every night in `/var/backups/nacre`, kept for a week. Copies of
+  the whole disk are up to the host.
+- **Tried:** the workflow [Server](../.github/workflows/server.yml) runs the file on a clean Arm
+  machine that has only an inner address, as in a cloud, and then the whole test from the outside.
+
+### Oracle's always-free services
+
+As Oracle's own page has it in December 2026: 2 processors and 12 GB of memory on `VM.Standard.A1.Flex`,
+200 GB of disks in all, five disk backups and 10 TB of traffic a month, in the home region only.
+They stay free after the 30-day trial, as long as nothing goes past them.
+
+| Used | Left out, and why |
+|---|---|
+| One Arm server with both processors and all 12 GB | The two small AMD servers: a second machine to look after, with too little memory to help |
+| 150 GB of its disk, 50 GB kept free for a rescue machine | Oracle's own databases: Synapse needs PostgreSQL |
+| Four weekly copies of the disk, one below the limit | Object storage: the server would need a key to the account to write there |
+| One public address and network | Load balancer: there is one server |
+
+Oracle may stop a server when its processor, memory and network all stay under a fifth for a week.
+PostgreSQL gets a quarter of the memory, as its manual suggests, which also keeps the server above that.
+
 ## Addresses
 
 For a server name `example.org`:

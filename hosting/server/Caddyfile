@@ -1,0 +1,77 @@
+# Written by hosting/server/settings.py. The next run of install.sh replaces it.
+{
+	admin unix//run/caddy/admin.sock
+	# certbot looks after the certificate, since the way in over port 443 for calls uses it too.
+	auto_https off
+	log default {
+		# Below an error Caddy writes down who asked for what. Nobody needs that.
+		level ERROR
+	}
+	servers 127.0.0.1:8443 {
+		protocols h1 h2
+		listener_wrappers {
+			proxy_protocol {
+				allow 127.0.0.0/8
+				fallback_policy reject
+			}
+			tls
+		}
+	}
+}
+
+http://@NAME@, http://@TURN@ {
+	handle /.well-known/acme-challenge/* {
+		root * /var/www/nacre
+		file_server
+	}
+	handle {
+		redir https://@NAME@{uri} permanent
+	}
+}
+
+https://@NAME@:8443 {
+	bind 127.0.0.1
+	tls /etc/nacre/tls/fullchain.pem /etc/nacre/tls/privkey.pem {
+		protocols tls1.3
+		# X25519 and ML-KEM together first, so that names and passwords can't be read later either.
+		curves x25519mlkem768 x25519 secp256r1
+	}
+	header {
+		Strict-Transport-Security max-age=31536000
+		-Server
+		-Via
+	}
+	encode gzip
+	request_body {
+		max_size 101MB
+	}
+
+	handle / {
+		respond "A Nacre server. Open the app and enter @NAME@ as the server."
+	}
+	handle /.well-known/matrix/client {
+		header Access-Control-Allow-Origin *
+		header Content-Type application/json
+		respond `{"m.homeserver":{"base_url":"https://@NAME@"}}`
+	}
+	handle /_matrix/client/* {
+		reverse_proxy 127.0.0.1:8008
+	}
+	handle /_matrix/media/* {
+		reverse_proxy 127.0.0.1:8008
+	}
+	handle /_nacre/call/ticket {
+		reverse_proxy 127.0.0.1:8090
+	}
+	# Only what a person in a call needs. LiveKit's way to look after rooms stays inside.
+	@call path /livekit/rtc /livekit/rtc/*
+	handle @call {
+		uri strip_prefix /livekit
+		reverse_proxy 127.0.0.1:7880 {
+			stream_close_delay 5m
+		}
+	}
+	handle {
+		respond 404
+	}
+}

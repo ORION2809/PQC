@@ -1,5 +1,5 @@
 #!/bin/bash
-# For the box "cloud-init script" when a server is created on Oracle's site (Ubuntu 26.04, Arm).
+# For the box "cloud-init script" when a server is created on Oracle's site (Ubuntu 24.04, Arm).
 # It fetches one exact version of this repository and sets the server up. It holds no secrets.
 #
 # With this line you accept the terms of Let's Encrypt: https://letsencrypt.org/repository/

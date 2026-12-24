@@ -20,13 +20,17 @@ declare -A livekit_sum=(
   [arm64]=b1c0e69aee187f43b31bf819abd269458a1d592cea10a6b2e7b839739740d21b
 )
 
+caddy=2.11.9
+declare -A caddy_sum=(
+  [amd64]=0e85544340290a16ce4bfb76fe7d65e9de1bf3a6e67f5ccfff30b30d27ea4c73e078077b7bf3e58ae60b6b12e44327705287059c775bca5782e8ee85ea7edd75
+  [arm64]=9e5e76d7888542924de2c25353ae87c5f77e2a22c5b1198633cae13688922282e05383d142599205c88d8d80eee5e967d291214d7abce4835329a191b20dd6e0
+)
+
 say "Programs from Ubuntu"
 apt-get -o DPkg::Lock::Timeout=600 update -q
 apt-get -o DPkg::Lock::Timeout=600 install -yq --no-install-recommends \
   ca-certificates curl openssl iptables python3-venv python3-yaml postgresql nginx-light libnginx-mod-stream \
-  certbot unattended-upgrades gcc libc6-dev cmake "$(apt-cache pkgnames cargo-1. | sort -V | tail -1 | grep . || echo cargo)"
-openssl version | grep -qE '^OpenSSL (3\.[5-9]|[4-9])' ||
-  say "This Ubuntu has no ML-KEM for TLS. Chats and calls are safe without it, but take 26.04 if you can."
+  certbot unattended-upgrades gcc libc6-dev cmake "$(apt-cache pkgnames cargo-1. | grep -xE 'cargo-1\.[0-9]+' | sort -V | tail -1 | grep . || echo cargo)"
 
 say "Its name"
 install -d -m 755 /etc/nacre
@@ -44,10 +48,10 @@ name=$(< /etc/nacre/name) turn=$(< /etc/nacre/turn-name) ip=$(< /etc/nacre/ip)
 say "$name"
 
 say "Users and secrets"
-for who in synapse livekit nacre-ticket nacre-build; do
+for who in synapse livekit caddy nacre-ticket nacre-build; do
   id "$who" > /dev/null 2>&1 || useradd --system --user-group --create-home --home-dir "/var/lib/$who" --shell /usr/sbin/nologin "$who"
 done
-chmod 750 /var/lib/{synapse,livekit,nacre-ticket,nacre-build}
+chmod 750 /var/lib/{synapse,livekit,caddy,nacre-ticket,nacre-build}
 secret() { [ -s "/etc/nacre/$1" ] || (umask 077; openssl rand -hex 32 > "/etc/nacre/$1"); }
 for one in macaroon-secret form-secret livekit-secret; do secret "$one"; done
 [ -s /etc/nacre/signing-key ] ||
@@ -57,17 +61,26 @@ say "Synapse"
 [ -x /opt/synapse/bin/python ] || python3 -m venv /opt/synapse
 /opt/synapse/bin/pip install -q --disable-pip-version-check --require-hashes --only-binary :all: -r "$here/requirements.txt"
 
-say "LiveKit"
 arch=$(dpkg --print-architecture)
-if ! /usr/local/bin/livekit-server --version 2> /dev/null | grep -qF "$livekit"; then
+# fetch ADDRESS PROGRAM CHECK SUM: takes one program out of an archive, once the sum is right.
+fetch() {
+  local part
   part=$(mktemp -d)
-  curl -fsSL --retry 5 -o "$part/livekit.tar.gz" \
-    "https://github.com/livekit/livekit/releases/download/v$livekit/livekit_${livekit}_linux_$arch.tar.gz"
-  echo "${livekit_sum[$arch]}  $part/livekit.tar.gz" | sha256sum -c --quiet
-  tar xzf "$part/livekit.tar.gz" -C "$part" livekit-server
-  install -m 755 "$part/livekit-server" /usr/local/bin/
+  curl -fsSL --retry 5 -o "$part/archive" "$1"
+  echo "$4  $part/archive" | "$3" -c --quiet
+  tar xzf "$part/archive" -C "$part" "$2"
+  install -m 755 "$part/$2" /usr/local/bin/
   rm -r "$part"
-fi
+}
+say "LiveKit"
+/usr/local/bin/livekit-server --version 2> /dev/null | grep -qF "$livekit" ||
+  fetch "https://github.com/livekit/livekit/releases/download/v$livekit/livekit_${livekit}_linux_$arch.tar.gz" \
+    livekit-server sha256sum "${livekit_sum[$arch]}"
+say "Caddy"
+# Not the one from Ubuntu: https needs ML-KEM, which older ones don't have.
+/usr/local/bin/caddy version 2> /dev/null | grep -qF "v$caddy " ||
+  fetch "https://github.com/caddyserver/caddy/releases/download/v$caddy/caddy_${caddy}_linux_$arch.tar.gz" \
+    caddy sha512sum "${caddy_sum[$arch]}"
 
 say "The ticket service, built from this repository"
 build=/var/lib/nacre-build/src
@@ -76,7 +89,7 @@ cp -r "$repo/app/call-token" "$repo/app/Cargo.toml" "$repo/app/Cargo.lock" "$bui
 # Only this one member, so that the build doesn't need the rest of the app.
 sed -i -E 's/^members = .*/members = ["call-token"]/' "$build/Cargo.toml"
 chown -R nacre-build: "$build"
-cargo=$(ls /usr/bin/cargo-1.* 2> /dev/null | sort -V | tail -1 || true)
+cargo=$(ls /usr/bin/cargo-1.[0-9]* 2> /dev/null | sort -V | tail -1 || true)
 (cd "$build" && runuser -u nacre-build -- env HOME=/var/lib/nacre-build \
   ${cargo:+RUSTC=${cargo/cargo/rustc}} ${CARGO_HTTP_CAINFO:+CARGO_HTTP_CAINFO=$CARGO_HTTP_CAINFO} ${HTTPS_PROXY:+HTTPS_PROXY=$HTTPS_PROXY} \
   "${cargo:-cargo}" build -q --release -p nacre-call-token)
@@ -109,33 +122,31 @@ systemctl enable -q --now nacre-network.service
 
 say "Certificate"
 install -d /var/www/nacre /etc/letsencrypt/renewal-hooks/deploy
-rm -f /etc/nginx/sites-enabled/default
-printf '#!/bin/sh\nsystemctl reload nginx\n' > /etc/letsencrypt/renewal-hooks/deploy/nginx
-chmod 755 /etc/letsencrypt/renewal-hooks/deploy/nginx
-if [ ! -s /etc/nacre/tls/fullchain.pem ]; then
-  systemctl stop nginx
+install -m 755 "$here/nacre-certificate" /etc/letsencrypt/renewal-hooks/deploy/
+if [ ! -s /etc/letsencrypt/live/nacre/fullchain.pem ]; then
   if [ "${NACRE_LETSENCRYPT_TERMS:-}" != yes ]; then
     say "Let's Encrypt needs your yes to its terms first, see the top of this file"
     false
   fi
+  systemctl stop caddy nginx
   # No mail address goes to them.
   certbot certonly -n --standalone --agree-tos --register-unsafely-without-email --key-type ecdsa \
     ${NACRE_ACME_SERVER:+--server "$NACRE_ACME_SERVER"} \
     --cert-name nacre -d "$name" -d "$turn"
-  # Later ones go through nginx, so that nothing has to stop.
+  # Later ones go through Caddy, so that nothing has to stop.
   sed -i 's/^authenticator = .*/authenticator = webroot/' /etc/letsencrypt/renewal/nacre.conf
   printf 'webroot_path = /var/www/nacre,\n[[webroot_map]]\n%s = /var/www/nacre\n%s = /var/www/nacre\n' "$name" "$turn" >> /etc/letsencrypt/renewal/nacre.conf
-  ln -sfn /etc/letsencrypt/live/nacre /etc/nacre/tls
 fi
+/etc/letsencrypt/renewal-hooks/deploy/nacre-certificate
 
 say "Start"
 nginx -t -q
-systemctl enable -q nginx synapse livekit nacre-ticket nacre-backup.timer
-systemctl restart synapse livekit nacre-ticket nginx nacre-backup.timer
+systemctl enable -q nginx caddy synapse livekit nacre-ticket nacre-backup.timer
+systemctl restart synapse livekit nacre-ticket caddy nginx nacre-backup.timer
 for _ in $(seq 90); do
   curl -fsS -o /dev/null http://127.0.0.1:8008/health 2> /dev/null && break
   sleep 1
 done
-for what in synapse livekit nacre-ticket nginx; do systemctl is-active -q "$what" || { say "$what doesn't run"; false; }; done
+for what in synapse livekit nacre-ticket caddy nginx; do systemctl is-active -q "$what" || { say "$what doesn't run"; false; }; done
 curl -fsS http://127.0.0.1:8090/healthz > /dev/null
 say "Ready. In the app, enter $name as the server. 'sudo nacre-invite' makes an invite code."

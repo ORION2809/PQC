@@ -1,0 +1,10 @@
+#!/bin/sh
+# Hands a new certificate to Caddy and nginx. certbot runs this after each renewal.
+set -eu
+install -d -m 750 -g caddy /etc/nacre/tls
+for one in fullchain privkey; do
+  install -m 640 -g caddy "/etc/letsencrypt/live/nacre/$one.pem" "/etc/nacre/tls/$one.pem"
+done
+for one in caddy nginx; do
+  if systemctl is-active -q "$one"; then systemctl reload "$one"; fi
+done
