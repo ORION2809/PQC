@@ -2,7 +2,7 @@
 // words that Playwright gives us for a browser, so that one test fits both.
 //
 // The app was built with the feature `test-driver` and connects to us.
-import { execFileSync, spawn } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -37,6 +37,11 @@ const PLATFORMS = {
       return readFileSync(file)
     },
     stop: () => execFileSync('xcrun', ['simctl', 'terminate', 'booted', APP]),
+    /** What the Mac and the app are doing. The simulator's apps are processes of the Mac. */
+    busy: `uptime; top -l 2 -n 12 -o cpu -stats pid,command,cpu,mem | tail -13
+      for one in $(pgrep -x Nacre) $(pgrep -f WebKit.WebContent | tail -2); do
+        ps -o pid,etime,comm -p $one | cut -c1-200; sample $one 2 -mayDie 2> /dev/null | sed -n '/Call graph/,/Total number/p' | cut -c1-170 | head -60
+      done`,
   },
   // The desktop app, to try all this without an emulator.
   desktop: {
@@ -187,10 +192,15 @@ export async function device(kind, server) {
   })
   await new Promise((done) => listener.listen(4999, '127.0.0.1', done))
   let next = 1
+  let looked = 0
   const script = (text) => new Promise((resolve, reject) => {
     const id = next++
     waiting.set(id, { resolve, reject })
-    setTimeout(() => waiting.delete(id) && reject(new Error('the app didn’t answer')), 15_000)
+    setTimeout(() => {
+      if (!waiting.delete(id)) return
+      reject(new Error('the app didn’t answer'))
+      if (platform.busy && looked++ < 2) execFile('bash', ['-c', platform.busy], { maxBuffer: 1 << 26 }, (_, said) => console.log(`${text.slice(-160)}\n${said}`.replace(/^/gm, '     ? ')))
+    }, 15_000)
     if (!line) return reject(new Error('the app hasn’t connected'))
     line.write(`${JSON.stringify({ id, script: text })}\n`)
   })

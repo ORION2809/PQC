@@ -4,8 +4,6 @@ on:
   push:
     branches: [main]
     paths: [app/**, core/**, tests/**, .github/workflows/iphone.yml]
-# A run takes long, and a free Mac longer. So a new push waits instead of stopping the run.
-concurrency: { group: "iphone-${{ github.ref }}", cancel-in-progress: false }
 permissions: { contents: read }
 
 jobs:
@@ -18,6 +16,8 @@ jobs:
           - { mac: macos-15, ios: 18, rust: aarch64-apple-ios-sim, target: aarch64-sim }
           - { mac: macos-26, ios: 26, rust: aarch64-apple-ios-sim, target: aarch64-sim }
           - { mac: macos-15-intel, ios: 18, rust: x86_64-apple-ios, target: x86_64 }
+    # A run takes long, and a free Mac longer. So a new push waits instead of stopping the run.
+    concurrency: { group: "iphone-${{ matrix.mac }}-${{ github.ref }}", cancel-in-progress: false }
     runs-on: ${{ matrix.mac }}
     timeout-minutes: 200
     env: { CARGO_INCREMENTAL: 0 }

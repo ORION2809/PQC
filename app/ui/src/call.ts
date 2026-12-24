@@ -102,8 +102,24 @@ let known: Key[] = []
 
 listen('calls.key', (key: Key) => {
   known = [...known.filter((one) => one.identity !== key.identity || one.index !== key.index).slice(-127), key]
+  if (missing.delete(key.identity)) look()
   if (live && call.get()?.call === key.call) void live.keys.set(key.identity, key.index, key.key)
 })
+/** Whose key didn't arrive. Messages can get lost, and then we ask for the key again. */
+const missing = new Map<string, object>()
+async function askFor(identity: string) {
+  const now = call.get()?.call
+  if (missing.has(identity) || !now) return
+  const search = {}
+  missing.set(identity, search)
+  for (let pause = 1000; ; pause = Math.min(pause * 2, 30_000)) {
+    await wait(pause)
+    if (missing.get(identity) !== search) return
+    if (call.get()?.call !== now || !members.has(identity)) return void missing.delete(identity)
+    await run('calls.ask_key', { identity }).catch(() => {})
+  }
+}
+
 type Members = { room: string; call: string | null; members: { identity: string }[] }
 listen('calls.members', ({ room, call: running, members: all }: Members) => {
   const now = call.get()
@@ -143,7 +159,7 @@ function seat(participant: Participant): Seat {
     camera: track(Track.Source.Camera),
     screen: track(Track.Source.ScreenShare),
     weak: participant.connectionQuality === ConnectionQuality.Poor || participant.connectionQuality === ConnectionQuality.Lost,
-    open: participant.isLocal || ([...participant.trackPublications.values()].every((one) => one.isEncrypted) && !live?.undecodable.has(participant.identity)),
+    open: participant.isLocal || ([...participant.trackPublications.values()].every((one) => one.isEncrypted) && !live?.undecodable.has(participant.identity) && !missing.has(participant.identity)),
   }
 }
 
@@ -266,6 +282,10 @@ async function connect(ticket: Ticket) {
     console.warn('A frame couldn’t be opened', participant?.identity, error.message)
     if (participant && !participant.isLocal) {
       live?.undecodable.add(participant.identity)
+      const index = /missing key at index (\d+)/.exec(error.message)?.[1]
+      // With a newer key at hand this is over in a moment, when its sender starts to use it.
+      const newer = known.some((one) => one.identity === participant.identity && (one.index - Number(index) + 16) % 16 < 8)
+      if (index && !newer) void askFor(participant.identity)
       // A new key may still be on its way. Look again a little later.
       setTimeout(() => { live?.undecodable.delete(participant.identity); look() }, 3000)
       look()
@@ -386,6 +406,7 @@ async function drop() {
 
 async function hangUp() {
   known = []
+  missing.clear()
   members = new Set()
   call.set(null)
   await drop()

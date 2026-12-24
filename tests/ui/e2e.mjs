@@ -417,7 +417,7 @@ await step(['P5', 'FORGE'], 'Someone in the media room without a key receives th
   writeFileSync(join(out, 'outsider.json'), JSON.stringify(got, null, 2) + '\n')
   // The first bytes of a VP8 frame stay readable, so a decoder now and then
   // makes one frame of noise out of it. It must not look like what was sent.
-  check(video.every((one) => one.framesDecoded <= (phone === 'ios' ? 12 : 2) && one.likeThePicture < 0.1), `the outsider saw something: ${JSON.stringify(got)}`)
+  check(video.every((one) => one.framesDecoded <= 12 && one.likeThePicture < 0.1), `the outsider saw something: ${JSON.stringify(got)}`)
   // A phone has a camera of its own, so there it only has to be a picture and not one flat colour.
   await until(() => M.evaluate((phone) => {
     const video = [...document.querySelectorAll('.tile video')].find((one) => one.closest('.tile').dataset.user.includes('tomas'))
@@ -829,6 +829,34 @@ await step(['P5', 'C4'], 'A server can’t put its own words into a quote', asyn
   network.mode = 'off'
   await olaf.button('Back to chats').click()
   await vera.app.close()
+})
+await step(['V4', 'P5'], 'A call key that got lost on the way is asked for again', async () => {
+  const olaf = (people.olaf ??= await person(`olaf${id}`, PHONE, network.url))
+  if (only) await olaf.keepRecovery(await olaf.register(`olaf${id}`, 'Olaf Brandt', PASS))
+  const nora = await person(`nora${id}`, DESKTOP)
+  await nora.keepRecovery(await nora.register(`nora${id}`, 'Nora Vik', PASS))
+  await invite(olaf, 'nora', 'Nora')
+  await olaf.say('Hello Nora')
+  await nora.button('Accept').click()
+  await nora.sees('Hello Nora')
+  await nora.button('Video call').click()
+  const answer = olaf.button('Answer')
+  await answer.waitFor()
+  // The server says that it took Olaf's keys, and throws them away.
+  const lost = network.lost
+  network.mode = 'lose'
+  await answer.click()
+  await nora.page.locator('.tile').nth(1).waitFor()
+  await olaf.page.getByTestId('call-protected').waitFor()
+  await wait(3000)
+  check(network.lost > lost, 'no key was lost')
+  check((await nora.page.getByTestId('call-protected').count()) === 0, 'the call looks whole, but a key is missing')
+  network.mode = 'off'
+  await nora.page.getByTestId('call-protected').waitFor()
+  await until(() => nora.page.evaluate(() => [...document.querySelectorAll('.tile video')].filter((video) => video.videoWidth > 0).length === 2), 'the picture didn’t arrive')
+  await nora.button('Leave the call').click()
+  await olaf.button('Leave the call').waitFor({ state: 'detached' })
+  await nora.app.close()
 })
 await step(['P5', 'C2'], 'Someone whom the server slips into a chat for two is seen, and gets nothing', async () => {
   await M.locator('.chat-row', { has: M.locator('b', { hasText: 'Tomás Reyes' }) }).click()

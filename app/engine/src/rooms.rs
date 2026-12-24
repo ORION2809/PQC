@@ -148,9 +148,7 @@ impl Engine {
                 // Asked before joining: only the invitation says so until the account data is there.
                 let direct = room.is_direct().await.unwrap_or(false);
                 room.join().await?;
-                if direct
-                    && let Some(inviter) = details.and_then(|details| details.inviter)
-                {
+                if direct && let Some(inviter) = details.and_then(|details| details.inviter) {
                     let inviter = inviter.user_id().to_owned();
                     client
                         .account()

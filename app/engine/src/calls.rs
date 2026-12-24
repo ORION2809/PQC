@@ -11,7 +11,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -47,12 +47,15 @@ use crate::{
 };
 
 const KEY_EVENT: &str = "io.github.orion2809.call.key";
+const ASK_EVENT: &str = "io.github.orion2809.call.key.ask";
 const RING_EVENT: &str = "io.github.orion2809.call.ring";
 const DECLINE_EVENT: &str = "io.github.orion2809.call.decline";
 /// LiveKit keeps this many keys per person, so that a switch isn't audible.
 const KEY_SLOTS: u8 = 16;
 /// How long the others get to receive a new key before it's used.
 const SWITCH_AFTER: Duration = Duration::from_millis(1500);
+/// A device that asks for a key again and again gets it this often at most.
+const ANSWER_EVERY: Duration = Duration::from_secs(1);
 /// The server takes a device out of the call when it wasn't heard for this long.
 const GONE_AFTER: Duration = Duration::from_secs(30);
 const RING_FOR: Duration = Duration::from_secs(45);
@@ -88,6 +91,8 @@ struct Keys {
     key: Secret,
     /// The devices that have the current key.
     shared_with: BTreeSet<Member>,
+    /// Who asked for the key again, and when.
+    asked: BTreeMap<Member, Instant>,
 }
 
 impl Drop for OpenCall {
@@ -104,6 +109,14 @@ struct KeyMessage {
     call: String,
     index: u8,
     key: String,
+}
+
+/// "Your key didn't reach me." Messages can get lost, and without the key
+/// nobody would hear the sender until someone joins or leaves.
+#[derive(Serialize, Deserialize)]
+struct KeyAsk {
+    room: OwnedRoomId,
+    call: String,
 }
 
 /// Sent to every device of everyone in the chat. The chat itself also gets a
@@ -165,6 +178,21 @@ impl Engine {
                     "index": state.index,
                     "key": STANDARD.encode(*state.key),
                 }))
+            }
+            // Something arrives from this device that no key here opens.
+            "calls.ask_key" => {
+                #[derive(Deserialize)]
+                struct Ask {
+                    identity: String,
+                }
+                let Ask { identity } = parse(args)?;
+                let open = active.call.lock().await.clone();
+                let open = open.ok_or_else(|| Error::not_found("call"))?;
+                let (_, members) = members(&open.room).await?;
+                let member = members.into_iter().find(|one| one.identity() == identity);
+                let member = member.ok_or_else(|| Error::not_found("device"))?;
+                self.ask_key(&active, &open, member).await;
+                done()
             }
             "calls.leave" => {
                 self.leave_call(&active).await?;
@@ -228,6 +256,7 @@ impl Engine {
                 index: 0,
                 key: random_secret(),
                 shared_with: BTreeSet::new(),
+                asked: BTreeMap::new(),
             }),
             tasks: Default::default(),
             goodbye: Default::default(),
@@ -470,7 +499,6 @@ impl Engine {
         );
     }
 
-    /// Give the current key to these devices, in Olm version 3 messages.
     /// Whether this person's identity changed and wasn't accepted yet.
     async fn is_changed(&self, active: &Active, user: &UserId) -> bool {
         if Some(user) == active.client.user_id() {
@@ -480,17 +508,12 @@ impl Engine {
         changed.unwrap_or(true)
     }
 
-    async fn share_key(&self, active: &Active, open: &OpenCall, with: BTreeSet<Member>) {
-        let mut state = open.state.lock().await;
-        let message = KeyMessage {
-            room: open.room.room_id().to_owned(),
-            call: open.call.clone(),
-            index: state.index,
-            key: STANDARD.encode(*state.key),
-        };
+    /// Those of these devices that may have a call key: their owner approved
+    /// them, and the owner is still who they were.
+    async fn approved(&self, active: &Active, members: &BTreeSet<Member>) -> Vec<Device> {
         let encryption = active.client.encryption();
         let mut devices: Vec<Device> = Vec::new();
-        for member in &with {
+        for member in members {
             // One changed identity must not keep the key from everyone else.
             if self.is_changed(active, &member.user).await {
                 tracing::warn!("{} gets no key: their identity changed", member.identity());
@@ -518,29 +541,101 @@ impl Engine {
                 ),
             }
         }
-        // Devices without a key count as served: nothing changes for them.
-        state.shared_with = with;
+        devices
+    }
+
+    /// Give the current key to these devices, in Olm version 3 messages.
+    async fn send_key(
+        &self,
+        active: &Active,
+        open: &OpenCall,
+        keys: &Keys,
+        to: &BTreeSet<Member>,
+    ) -> Result<()> {
+        let devices = self.approved(active, to).await;
         if devices.is_empty() {
-            return;
+            return Ok(());
         }
+        let message = KeyMessage {
+            room: open.room.room_id().to_owned(),
+            call: open.call.clone(),
+            index: keys.index,
+            key: STANDARD.encode(*keys.key),
+        };
         let content: Raw<AnyToDeviceEventContent> =
             Raw::new(&message).expect("valid JSON").cast_unchecked();
-        let result = encryption
+        let failed = active
+            .client
+            .encryption()
             .encrypt_and_send_raw_to_device(
                 devices.iter().collect(),
                 KEY_EVENT,
                 content,
                 CollectStrategy::IdentityBasedStrategy,
             )
+            .await?;
+        if !failed.is_empty() {
+            // They ask for it when they need it.
+            tracing::warn!("{} devices didn't get the call key", failed.len());
+        }
+        Ok(())
+    }
+
+    async fn share_key(&self, active: &Active, open: &OpenCall, with: BTreeSet<Member>) {
+        let mut state = open.state.lock().await;
+        let sent = self.send_key(active, open, &state, &with).await;
+        // Devices without a key count as served: nothing changes for them.
+        state.shared_with = with;
+        if let Err(error) = sent {
+            tracing::warn!("The call key wasn't sent: {error:?}");
+            // Try again on the next look.
+            state.shared_with.clear();
+        }
+    }
+
+    /// Ask a device in the call for the key that it uses now.
+    async fn ask_key(&self, active: &Active, open: &OpenCall, member: Member) {
+        let devices = self.approved(active, &BTreeSet::from([member])).await;
+        if devices.is_empty() {
+            return;
+        }
+        let ask = KeyAsk {
+            room: open.room.room_id().to_owned(),
+            call: open.call.clone(),
+        };
+        let content: Raw<AnyToDeviceEventContent> =
+            Raw::new(&ask).expect("valid JSON").cast_unchecked();
+        let strategy = CollectStrategy::IdentityBasedStrategy;
+        let sent = active
+            .client
+            .encryption()
+            .encrypt_and_send_raw_to_device(devices.iter().collect(), ASK_EVENT, content, strategy)
             .await;
-        match result {
-            Ok(failed) if failed.is_empty() => (),
-            Ok(failed) => tracing::warn!("{} devices didn't get the call key", failed.len()),
-            Err(error) => {
-                tracing::warn!("The call key wasn't sent: {error}");
-                // Try again on the next look.
-                state.shared_with.clear();
-            }
+        tracing::warn!(
+            "A call key didn't arrive, asked for it again: {}",
+            sent.is_ok()
+        );
+    }
+
+    /// Only a device that the current key was meant for gets it again.
+    async fn answer_ask(&self, active: &Active, ask: KeyAsk, sender: Member) {
+        let Some(open) = active.call.lock().await.clone() else {
+            return;
+        };
+        if open.call != ask.call || open.room.room_id() != ask.room {
+            return;
+        }
+        let mut state = open.state.lock().await;
+        let recent = |at: &Instant| at.elapsed() < ANSWER_EVERY;
+        if !state.shared_with.contains(&sender) || state.asked.get(&sender).is_some_and(recent) {
+            return;
+        }
+        state.asked.insert(sender.clone(), Instant::now());
+        let sent = self
+            .send_key(active, &open, &state, &BTreeSet::from([sender]))
+            .await;
+        if let Err(error) = sent {
+            tracing::warn!("The call key wasn't sent again: {error:?}");
         }
     }
 
@@ -607,6 +702,7 @@ impl Engine {
         let (engine, weak) = (self.clone(), Arc::downgrade(active));
         let mut messages = Box::pin(active.client.subscribe_to_custom_to_device_messages(vec![
             KEY_EVENT.into(),
+            ASK_EVENT.into(),
             RING_EVENT.into(),
             DECLINE_EVENT.into(),
         ]));
@@ -631,7 +727,7 @@ impl Engine {
     /// A message about a call, from a device that its owner approved.
     async fn receive(
         &self,
-        active: &Active,
+        active: &Arc<Active>,
         kind: Option<&str>,
         raw: &Raw<AnyToDeviceEvent>,
         info: &EncryptionInfo,
@@ -671,6 +767,13 @@ impl Engine {
             Some(KEY_EVENT) => {
                 let message = raw.get_field("content").ok().flatten().ok_or(malformed)?;
                 self.receive_key(&room, message, &sender)
+            }
+            Some(ASK_EVENT) => {
+                let ask: KeyAsk = raw.get_field("content").ok().flatten().ok_or(malformed)?;
+                // Without waiting: the next message may be a key or a call.
+                let (engine, active) = (self.clone(), active.clone());
+                tokio::spawn(async move { engine.answer_ask(&active, ask, sender).await });
+                Ok(())
             }
             Some(RING_EVENT) => {
                 let ring: Ring = raw.get_field("content").ok().flatten().ok_or(malformed)?;

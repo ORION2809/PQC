@@ -39,6 +39,7 @@ and not an emulator. The Android emulator and iPhone simulator runs are listed a
 | V2 | Eight people in one video call: everyone sees and hears everyone, also after someone leaves | `tests/ui/bigcall.mjs`, [picture](evidence/big-call.webp) | passed |
 | V3 | Mute, camera, another microphone, screen sharing | Interface test | passed |
 | V4 | The media server freezes and comes back | Interface test | passed |
+| V4 | A call key gets lost on the way: the call says that it's missing, asks again and goes on | Interface test | passed |
 | U1 | Pictures in both sizes, light and dark | Interface test | passed |
 | U2 | Keyboard only; reduced motion; the back button closes what lies on top; axe finds nothing on any screen of the run (contrast, names, order) | Interface test | passed; a screen reader run by a person still open |
 | U3 | Empty, offline and error states | Interface test | passed |

@@ -8,13 +8,14 @@ export const ALGORITHM = 'io.github.orion2809.olm.v3.curve25519-mlkem-aes-sha2'
 export async function proxy(target) {
   const { hostname, port } = new URL(target)
   const me = {
-    /** off, or one of: cut, withhold, strip, swap, nobody, outage, forge */
+    /** off, or one of: cut, withhold, strip, swap, nobody, outage, forge, lose */
     mode: 'off',
     /** What went through to other devices, by algorithm. */
     toDevices: [],
     messages: 0,
     claims: 0,
     forged: 0,
+    lost: 0,
   }
   const sockets = new Set()
   const server = http.createServer((request, answer) => {
@@ -28,6 +29,11 @@ export async function proxy(target) {
         me.claims++
         answer.writeHead(502, { 'content-type': 'text/html' })
         return answer.end('<h1>Bad gateway</h1>')
+      }
+      if (me.mode === 'lose' && request.url.includes('/sendToDevice/')) {
+        me.lost++
+        answer.writeHead(200, { 'content-type': 'application/json' })
+        return answer.end('{}')
       }
       const headers = { ...request.headers, 'accept-encoding': 'identity' }
       const forward = http.request({ hostname, port, path: request.url, method: request.method, headers }, (from) => {

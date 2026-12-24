@@ -154,6 +154,8 @@ Calls, two people included, go through LiveKit with its frame encryption on.
   authenticated sender of the message, not from its text. Keys and rings from someone whose identity
   changed are refused until the user accepted it.
 - New key when anyone joins or leaves; the old one is dropped after a short overlap.
+- A device that gets frames it has no key for asks their sender again, in a v3 message. The sender
+  gives its current key only to a device that this key was made for, so nobody gets an older one.
 - Per-participant keys with HKDF derivation, not a shared password with PBKDF2.
 - No fallback: if frame encryption is not active for a track, the app does not play or publish.
   LiveKit's client believes the media server about which tracks are encrypted, so ours tells the
