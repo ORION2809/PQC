@@ -7,7 +7,7 @@
 # NACRE_LETSENCRYPT_TERMS=yes says that you accept the terms of Let's Encrypt, who sign the
 # certificate for https: https://letsencrypt.org/repository/
 # Every secret is made here and stays here, in /etc/nacre and in Synapse's own folder.
-set -euo pipefail
+set -Eeuo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 export DEBIAN_FRONTEND=noninteractive
@@ -157,7 +157,7 @@ install -d -m 700 /var/lib/nacre/runs
 turn() {
   local how=$1 what=$2 now
   shift 2
-  now=$(cat "$@" "/etc/systemd/system/$what.service" | sha256sum)
+  now=$({ cat "$@"; systemctl cat "$what"; } | sha256sum)
   if [ "$now" != "$(cat "/var/lib/nacre/runs/$what" 2> /dev/null)" ] || ! systemctl is-active -q "$what"; then
     rm -f "/var/lib/nacre/runs/$what"
     systemctl reset-failed -q "$what" || true
