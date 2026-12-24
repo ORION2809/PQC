@@ -1,0 +1,26 @@
+#!/bin/bash
+# Does everything run, seen from where the app comes in? Says what doesn't.
+set -uo pipefail
+name=$(< /etc/nacre/name)
+if [ -f /etc/nacre/answers ]; then set -a; . /etc/nacre/answers; set +a; fi
+bad=0
+wrong() { echo "nacre-check: $*"; bad=1; }
+ask() { curl -s -o /dev/null -w '%{http_code}' --max-time 20 --resolve "$name:443:127.0.0.1" "$@"; }
+
+for _ in $(seq 60); do
+  [ "$(ask "https://$name/_matrix/client/versions")" = 200 ] && break
+  sleep 2
+done
+before=$(systemctl show -p NRestarts synapse livekit nacre-ticket caddy)
+[ "$(ask "https://$name/_matrix/client/versions")" = 200 ] || wrong "no chats"
+[ "$(ask "https://$name/_matrix/client/v3/login")" = 200 ] || wrong "no sign-in"
+[ "$(ask "https://$name/livekit/rtc/validate")" = 401 ] || wrong "no calls"
+answer=$(ask -X POST -H 'content-type: application/json' -d '{}' "https://$name/_nacre/call/ticket")
+[[ $answer =~ ^4 ]] || wrong "no call tickets ($answer)"
+runuser -u synapse -- psql -qAtX -d synapse -c 'select count(*) from users' > /dev/null || wrong "no database"
+sleep 5
+for one in postgresql synapse livekit nacre-ticket caddy nginx nacre-network; do
+  systemctl is-active -q "$one" || wrong "$one doesn't run"
+done
+[ "$before" = "$(systemctl show -p NRestarts synapse livekit nacre-ticket caddy)" ] || wrong "something keeps starting again"
+exit $bad

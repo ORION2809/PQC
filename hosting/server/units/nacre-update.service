@@ -1,0 +1,11 @@
+[Unit]
+Description=Brings the server to the branch deployment
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/nacre-update
+TimeoutStartSec=40min
+# An update puts this file in place too, and must not end itself with that.
+KillMode=process

@@ -1,11 +1,15 @@
-# Sets up a whole server with hosting/ on a clean Arm machine, the way Oracle's cloud runs one, and
-# then runs the test of every feature against it from the outside.
+# Sets up a whole server with hosting/ on a clean Arm machine, the way Oracle's cloud runs one, tries
+# updates on it, and then runs the test of every feature against it from the outside.
+#
+# On the branch `deployment` this decides what goes live: the real server takes a version only after
+# this passed for it, see hosting/server/nacre-update.
 name: Server
 on:
   workflow_dispatch:
   push:
-    branches: [main]
-    paths: [hosting/**, app/call-token/**, .github/workflows/server.yml]
+    branches: [main, deployment]
+    # Everything counts on `deployment`, since the server waits for this to pass.
+    paths: ["**"]
 concurrency: { group: "server-${{ github.ref }}", cancel-in-progress: false }
 permissions: { contents: read }
 env: { CARGO_INCREMENTAL: 0, OUTSIDE: 203.0.113.7, INSIDE: 172.30.0.10, NAME: 203-0-113-7.sslip.io }
@@ -46,23 +50,51 @@ jobs:
           c = json.load(open('own.json')); c['pebble']['httpPort'] = 80; json.dump(c, open('own.json', 'w'))"
           docker cp own.json pebble:/own.json
           docker start pebble && sleep 3 && curl -sf --cacert pebble.pem https://localhost:14000/dir
-          docker cp pebble.pem machine:/etc/nacre-test-ca.pem
+          curl -sk https://localhost:15000/roots/0 > root.pem
+          docker cp pebble.pem machine:/usr/local/share/ca-certificates/pebble.crt
+          docker cp root.pem machine:/usr/local/share/ca-certificates/pebble-root.crt
+          docker exec machine update-ca-certificates > /dev/null
+          # Its address has to be localhost for its own certificate, so on the machine that leads here.
+          docker exec machine bash -c 'sysctl -qw net.ipv4.conf.all.route_localnet=1; iptables -t nat -A OUTPUT -p tcp -d 127.0.0.1 --dport 14000 -j DNAT --to-destination 172.30.0.1:14000; iptables -t nat -A POSTROUTING -p tcp -d 172.30.0.1 --dport 14000 -j MASQUERADE'
+      # A copy of this repository, and answers like GitHub's about what passed.
+      - name: A stand-in for GitHub
+        run: |
+          git init -q --bare PQC && git -C PQC config receive.shallowUpdate true && git -C PQC config uploadpack.allowAnySHA1InWant true
+          git push -q ./PQC HEAD:refs/heads/deployment
+          docker cp PQC machine:/srv/PQC
+          docker exec -i machine bash -c 'cat > /srv/answers.py' <<'PY'
+          import json, urllib.parse
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+          class Answers(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  sha = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)["head_sha"][0]
+                  mine = {"full_name": "ORION2809/PQC"}
+                  done = sha in open("/srv/passed").read().split()
+                  run = {"head_sha": sha, "head_branch": "deployment", "event": "push", "path": ".github/workflows/server.yml", "repository": mine, "head_repository": mine, "status": "completed", "conclusion": "success" if done else "failure"}
+                  # A copy of the repository says that it passed. That must not count.
+                  copy = run | {"head_repository": {"full_name": "someone/PQC"}, "conclusion": "success"}
+                  asked = run | {"event": "pull_request", "conclusion": "success"}
+                  self.send_response(200); self.end_headers()
+                  self.wfile.write(json.dumps({"workflow_runs": [copy, asked, run]}).encode())
+          HTTPServer(("127.0.0.1", 9000), Answers).serve_forever()
+          PY
+          docker exec machine bash -c "echo $GITHUB_SHA > /srv/passed; mkdir -p /etc/nacre; printf 'NACRE_IP=$OUTSIDE\nNACRE_ACME_SERVER=https://localhost:14000/dir\nNACRE_SOURCE=/srv/PQC\nNACRE_API=http://127.0.0.1:9000\nNACRE_PAUSE=5\n' > /etc/nacre/answers"
+          docker exec machine bash -c 'git config --system --add safe.directory "*" 2> /dev/null || printf "[safe]\n\tdirectory = *\n" > /etc/gitconfig'
+          docker exec machine apt-get install -yqq python3 curl > /dev/null
+          docker exec -d machine python3 /srv/answers.py
       - name: The setup file
         run: |
-          sed -e "s/^version=.*/version=$GITHUB_SHA/" -e "s/^export NACRE_LETSENCRYPT_TERMS=.*/export NACRE_LETSENCRYPT_TERMS=yes/" hosting/oracle-setup.sh > setup.sh
+          sed "s/^terms=.*/terms=yes/" hosting/oracle-setup.sh > setup.sh
           docker cp setup.sh machine:/root/setup.sh
-          # Pebble's address has to be localhost for its certificate, so a small pipe leads there.
-          gateway=172.30.0.1
-          docker exec machine bash -c "sysctl -qw net.ipv4.conf.all.route_localnet=1; iptables -t nat -A OUTPUT -p tcp -d 127.0.0.1 --dport 14000 -j DNAT --to-destination $gateway:14000; iptables -t nat -A POSTROUTING -p tcp -d $gateway --dport 14000 -j MASQUERADE"
-          time docker exec -e NACRE_IP=$OUTSIDE -e NACRE_ACME_SERVER=https://localhost:14000/dir -e REQUESTS_CA_BUNDLE=/etc/nacre-test-ca.pem machine bash /root/setup.sh
+          time timeout 1200 docker exec machine bash /root/setup.sh
+          docker exec machine cat /var/log/nacre-setup.log | grep -E "^nacre"
+          docker exec machine test -s /var/lib/nacre/version
       - name: What went wrong
         if: failure()
         run: docker exec machine bash -c 'cat /var/log/nacre-setup.log | tail -40; systemctl --failed; journalctl -b --no-pager -n 60 -p warning | cut -c1-300' || true
       - name: From the outside
         run: |
-          curl -sk https://localhost:15000/roots/0 > root.pem
-          curl -sk https://localhost:15000/intermediates/0 > middle.pem
-          sudo cp root.pem /usr/local/share/ca-certificates/nacre-test.crt && sudo update-ca-certificates > /dev/null && rm -f /usr/sbin/policy-rc.d
+          sudo cp root.pem /usr/local/share/ca-certificates/nacre-test.crt && sudo update-ca-certificates > /dev/null
           curl -sS https://$NAME/; curl -sS https://$NAME/.well-known/matrix/client; echo
           curl -sS https://$NAME/_matrix/client/versions | head -c 100; echo
           # What nobody outside should reach.
@@ -75,15 +107,16 @@ jobs:
           grep -qi mlkem answer
       - name: How it does
         run: docker exec machine bash -c 'free -m; systemctl is-active synapse livekit nacre-ticket caddy nginx postgresql nacre-backup.timer; ls -l /etc/nacre; ss -tulnp | cut -c1-150; systemd-analyze security --no-pager synapse livekit nacre-ticket | grep Overall || true'
-      - name: Again, and after a restart
+      - name: Updates, good and bad ones
+        run: set -o pipefail; docker cp tests/server_updates.sh machine:/root/updates.sh && docker exec machine bash /root/updates.sh 2>&1 | grep -vE "^(Get:|Hit:|Reading|Building|[0-9]+ upgraded|.* is already)"
+      - name: A new certificate, a backup and a restart
         run: |
           before=$(docker exec machine sha256sum /etc/nacre/signing-key /etc/nacre/livekit-secret /etc/nacre/name)
-          docker exec -e NACRE_ACME_SERVER=https://localhost:14000/dir machine /opt/nacre/hosting/server/install.sh 2>&1 | tail -3
-          docker exec -e REQUESTS_CA_BUNDLE=/etc/nacre-test-ca.pem machine certbot renew --dry-run --no-random-sleep-on-renew --server https://localhost:14000/dir 2>&1 | tail -5
+          docker exec machine certbot renew --force-renewal --no-random-sleep-on-renew 2>&1 | tail -5
           docker exec machine systemctl start nacre-backup && docker exec machine ls -l /var/backups/nacre
           docker restart machine
-          for _ in $(seq 60); do curl -sf -o /dev/null https://$NAME/_matrix/client/versions && break; sleep 2; done
-          docker exec machine systemctl is-active synapse livekit nacre-ticket caddy nginx nacre-network
+          docker exec machine bash -c 'sysctl -qw net.ipv4.conf.all.route_localnet=1'
+          docker exec machine nacre-check
           test "$before" = "$(docker exec machine sha256sum /etc/nacre/signing-key /etc/nacre/livekit-secret /etc/nacre/name)"
       - uses: actions/cache@v4
         with:

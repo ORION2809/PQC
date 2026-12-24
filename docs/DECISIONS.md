@@ -52,3 +52,4 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 46 | Until there is a domain, the server is named by its address through sslip.io | It costs nothing and needs no account. The name can't change later, so a real launch starts with a name of its own |
 | 47 | Caddy answers https on that server, in a pinned version of its own | Ubuntu 24.04, the newest that Oracle had listed, has no ML-KEM for TLS in its nginx. Chats don't need it, but names and passwords on the way to the server do |
 | 48 | Calls also get through on port 443 alone | Many offices and hotels let nothing else out. nginx tells the two kinds of traffic apart by the name that is asked for |
+| 49 | The server fetches its updates from the branch `deployment`; GitHub doesn't push them | A key to the server in a public repository's workflows would be the weakest spot of all. This way there is none, and no port has to be open for it |

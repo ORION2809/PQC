@@ -54,6 +54,12 @@ https://@NAME@:8443 {
 		header Content-Type application/json
 		respond `{"m.homeserver":{"base_url":"https://@NAME@"}}`
 	}
+	# Which version of this repository runs here.
+	handle /.well-known/nacre/version {
+		rewrite * /version
+		root * /var/www/nacre
+		file_server
+	}
 	handle /_matrix/client/* {
 		reverse_proxy 127.0.0.1:8008
 	}

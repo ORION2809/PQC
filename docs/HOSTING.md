@@ -15,9 +15,8 @@ What the app needs when it goes live. The tests run exactly these parts on one c
 
 [hosting/oracle-setup.sh](../hosting/oracle-setup.sh) goes into the box for a start script when a
 server is created on Oracle's site, or runs as root on any fresh Ubuntu 24.04 machine. Before that, put
-the commit to install after `version=`, and `yes` after `NACRE_LETSENCRYPT_TERMS=` once you accept
-those terms. It fetches this repository and runs [hosting/server/install.sh](../hosting/server/install.sh),
-which can run again at any time, for example after an update.
+`yes` after `terms=` once you accept the terms of Let's Encrypt. It gets the branch `deployment` and
+starts `nacre-update`, which does the first setup the same way as every later update.
 
 - **Ports to open:** TCP 80, 443 and 7881, UDP 3478 and 7882. Calls from networks that only let web
   pages through come in on 443 too: nginx looks at the name that a visitor asks for and passes them on to LiveKit's TURN.
@@ -31,6 +30,25 @@ which can run again at any time, for example after an update.
   the whole disk are up to the host.
 - **Tried:** the workflow [Server](../.github/workflows/server.yml) runs the file on a clean Arm
   machine that has only an inner address, as in a cloud, and then the whole test from the outside.
+
+### Updates: push to `deployment`
+
+A push to that branch is all it takes:
+
+1. The workflow [Server](../.github/workflows/server.yml) sets up a whole server with that version on
+   a clean machine, tries updates on it, and runs the whole test against it.
+2. The real server looks every two minutes. It takes the version only if GitHub says that this very
+   workflow passed for a push to `deployment` in this repository. Pull requests and copies of the
+   repository don't count.
+3. It copies the database, puts the new version in place, and checks chats, calls, tickets and the
+   database from where the app comes in. Only what changed gets restarted.
+4. If a check fails it goes back to the version before, with the copied database if need be, and never
+   tries that version again.
+5. The workflow [Live](../.github/workflows/live.yml) turns red if the version doesn't arrive.
+
+So GitHub holds no key to the server, and no port is open for updates. Whoever may push to this
+repository decides what runs on the server. `https://…/.well-known/nacre/version` says which version
+that is, and `sudo nacre-update status` which ones were refused.
 
 ### Oracle's always-free services
 

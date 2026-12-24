@@ -1,6 +1,7 @@
 #!/bin/bash
 # Turns a fresh Ubuntu machine into a Nacre server: accounts, chats, files and calls.
-# Safe to run again: it keeps the name, the secrets and the data, and puts everything else in place.
+# nacre-update runs it for each version, the first one included. It keeps the name, the secrets and
+# the data, puts everything else in place, and leaves alone what didn't change, so that calls go on.
 #
 # Needs a public address with these ports open: TCP 80, 443, 7881 and UDP 3478, 7882.
 # NACRE_LETSENCRYPT_TERMS=yes says that you accept the terms of Let's Encrypt, who sign the
@@ -29,7 +30,7 @@ declare -A caddy_sum=(
 say "Programs from Ubuntu"
 apt-get -o DPkg::Lock::Timeout=600 update -q
 apt-get -o DPkg::Lock::Timeout=600 install -yq --no-install-recommends \
-  ca-certificates curl openssl iptables python3-venv python3-yaml postgresql nginx-light libnginx-mod-stream \
+  git ca-certificates curl openssl iptables python3-venv python3-yaml postgresql nginx-light libnginx-mod-stream \
   certbot unattended-upgrades gcc libc6-dev cmake "$(apt-cache pkgnames cargo-1. | grep -xE 'cargo-1\.[0-9]+' | sort -V | tail -1 | grep . || echo cargo)"
 
 say "Its name"
@@ -99,13 +100,19 @@ say "Database"
 memory=$(awk '/^MemTotal/ {print int($2 / 1024)}' /proc/meminfo)
 version=$(ls /etc/postgresql | sort -V | tail -1)
 # A quarter of the memory, as PostgreSQL's manual suggests for a machine that is mostly a database.
-cat > "/etc/postgresql/$version/main/conf.d/nacre.conf" <<CONF
+conf=/etc/postgresql/$version/main/conf.d/nacre.conf
+cat > "$conf.part" <<CONF
 listen_addresses = ''
 shared_buffers = $((memory / 4))MB
 effective_cache_size = $((memory / 2))MB
 CONF
 systemctl enable -q postgresql
-systemctl restart postgresql
+if ! cmp -s "$conf.part" "$conf"; then
+  mv "$conf.part" "$conf"
+  systemctl restart postgresql
+fi
+rm -f "$conf.part"
+systemctl start postgresql
 sql() { runuser -u postgres -- psql -qAt -v ON_ERROR_STOP=1 "$@"; }
 for _ in $(seq 30); do sql -c 'select 1' > /dev/null 2>&1 && break; sleep 1; done
 # No password: PostgreSQL knows the system user at the other end of its socket.
@@ -115,10 +122,11 @@ for _ in $(seq 30); do sql -c 'select 1' > /dev/null 2>&1 && break; sleep 1; don
 
 say "Settings"
 python3 "$here/settings.py" "$name" "$turn" "$ip" "$memory"
-install -m 755 "$here/nacre-invite" "$here/nacre-network" "$here/nacre-backup" /usr/local/bin/
+install -m 755 "$here/nacre-invite" "$here/nacre-network" "$here/nacre-backup" \
+  "$here/nacre-check" "$here/nacre-update" /usr/local/bin/
 install -m 644 "$here"/units/* /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable -q --now nacre-network.service
+systemctl restart nacre-network
 
 say "Certificate"
 install -d /var/www/nacre /etc/letsencrypt/renewal-hooks/deploy
@@ -140,13 +148,28 @@ fi
 /etc/letsencrypt/renewal-hooks/deploy/nacre-certificate
 
 say "Start"
+echo "${NACRE_VERSION:-by hand}" > /var/www/nacre/version
 nginx -t -q
-systemctl enable -q nginx caddy synapse livekit nacre-ticket nacre-backup.timer
-systemctl restart synapse livekit nacre-ticket caddy nginx nacre-backup.timer
-for _ in $(seq 90); do
-  curl -fsS -o /dev/null http://127.0.0.1:8008/health 2> /dev/null && break
-  sleep 1
-done
-for what in synapse livekit nacre-ticket caddy nginx; do systemctl is-active -q "$what" || { say "$what doesn't run"; false; }; done
-curl -fsS http://127.0.0.1:8090/healthz > /dev/null
+runuser -u caddy -- /usr/local/bin/caddy validate --config /etc/nacre/Caddyfile --adapter caddyfile > /dev/null 2>&1
+systemctl enable -q nginx caddy synapse livekit nacre-ticket nacre-network nacre-backup.timer nacre-update.timer
+install -d -m 700 /var/lib/nacre/runs
+# turn HOW SERVICE FILES...: restarts or reloads it if one of these files isn't the one it runs with.
+turn() {
+  local how=$1 what=$2 now
+  shift 2
+  now=$(cat "$@" "/etc/systemd/system/$what.service" | sha256sum)
+  if [ "$now" != "$(cat "/var/lib/nacre/runs/$what" 2> /dev/null)" ] || ! systemctl is-active -q "$what"; then
+    rm -f "/var/lib/nacre/runs/$what"
+    systemctl reset-failed -q "$what" || true
+    systemctl "$how" "$what"
+    echo "$now" > "/var/lib/nacre/runs/$what"
+  fi
+}
+turn restart synapse "$here/requirements.txt" /etc/nacre/synapse/*
+turn restart livekit /usr/local/bin/livekit-server /etc/nacre/livekit.yaml
+turn restart nacre-ticket /usr/local/bin/nacre-call-token /etc/nacre/ticket.env
+turn restart caddy /usr/local/bin/caddy /etc/nacre/Caddyfile
+turn reload-or-restart nginx /etc/nginx/nginx.conf
+systemctl start nacre-backup.timer nacre-update.timer
+nacre-check
 say "Ready. In the app, enter $name as the server. 'sudo nacre-invite' makes an invite code."

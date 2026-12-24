@@ -1,0 +1,111 @@
+#!/bin/bash
+# Brings this server to what the branch `deployment` holds, and back again if that doesn't work.
+#
+# The server comes and gets it, so nothing outside needs a key to this machine. It takes a version
+# only when GitHub says that the workflow "Server" of this very repository ran for a push to that
+# branch and passed. A pull request or a copy of the repository can't bring that about.
+#
+#   nacre-update           what the timer runs every two minutes
+#   nacre-update status    which version runs, and which were refused
+set -euo pipefail
+
+state=/var/lib/nacre
+say() { echo "nacre-update: $*"; }
+
+passed() {
+  curl -fsS --retry 3 --max-time 30 -H 'Accept: application/vnd.github+json' \
+    "$api/actions/workflows/server.yml/runs?branch=deployment&event=push&head_sha=$1&per_page=50" |
+    python3 -c '
+import json, sys
+commit, repository = sys.argv[1:]
+for run in json.load(sys.stdin)["workflow_runs"]:
+    if (
+        run["head_sha"] == commit
+        and run["head_branch"] == "deployment"
+        and run["event"] == "push"
+        and run["path"].split("@")[0] == ".github/workflows/server.yml"
+        and run["repository"]["full_name"] == repository
+        and run["head_repository"]["full_name"] == repository
+        and run["status"] == "completed"
+        and run["conclusion"] == "success"
+    ):
+        sys.exit(0)
+sys.exit(1)' "$1" "ORION2809/PQC"
+}
+
+unpack() {
+  local to=$state/releases/$1
+  [ -d "$to" ] && return
+  git --git-dir="$state/repository" fetch -q --depth 1 "$source" "$1"
+  rm -rf "$to.part"
+  mkdir -p "$to.part"
+  git --git-dir="$state/repository" archive "$1" hosting app/Cargo.toml app/Cargo.lock app/call-token | tar x -C "$to.part"
+  mv "$to.part" "$to"
+}
+
+apply() {
+  unpack "$1" || return 1
+  NACRE_VERSION=$1 "$state/releases/$1/hosting/server/install.sh" || return 1
+}
+
+# The database as it was before the update. The one that went wrong is kept beside it.
+turn_back_database() {
+  systemctl stop synapse
+  cd /
+  runuser -u postgres -- psql -qX -c 'drop database if exists synapse_failed' -c 'alter database synapse rename to synapse_failed'
+  runuser -u postgres -- createdb -O synapse -E UTF8 --locale=C -T template0 synapse
+  runuser -u postgres -- pg_restore --exit-on-error -d synapse < "$1"
+}
+
+main() {
+  mkdir -p "$state/releases"
+  touch "$state/refused"
+  local have want
+  have=$(cat "$state/version" 2> /dev/null || true)
+  if [ "${1:-}" = status ]; then
+    echo "Runs: ${have:-nothing yet}"
+    sed 's/^/Refused: /' "$state/refused"
+    return
+  fi
+
+  exec 9> /run/nacre-update.lock
+  flock -n 9 || return 0
+  if [ -f /etc/nacre/answers ]; then
+    set -a
+    # shellcheck disable=SC1091
+    . /etc/nacre/answers
+    set +a
+  fi
+  source=${NACRE_SOURCE:-https://github.com/ORION2809/PQC}
+  api=${NACRE_API:-https://api.github.com/repos/ORION2809/PQC}
+
+  want=$(git ls-remote "$source" refs/heads/deployment | cut -f1)
+  [[ $want =~ ^[0-9a-f]{40}$ ]] || { say "The branch deployment isn't there"; return 0; }
+  [ "$want" != "$have" ] || return 0
+  ! grep -qxF "$want" "$state/refused" || return 0
+  passed "$want" || return 0
+  [ -d "$state/repository" ] || git init -q --bare "$state/repository"
+
+  say "From ${have:-nothing} to $want"
+  if [ -z "$have" ]; then
+    apply "$want" || { say "The first setup didn't get through"; return 1; }
+  else
+    local copy=$state/before-update.dump
+    (umask 077; cd /; runuser -u postgres -- pg_dump -Fc synapse > "$copy.part")
+    mv "$copy.part" "$copy"
+    if ! apply "$want"; then
+      say "$want doesn't work here. Going back to $have"
+      echo "$want" >> "$state/refused"
+      apply "$have" || { turn_back_database "$copy" && apply "$have"; }
+      say "Back at $have"
+      return 1
+    fi
+  fi
+  echo "$want" > "$state/version"
+  # This one, the one before it, and nothing else.
+  for old in "$state"/releases/*; do
+    [[ $old == */$want || $old == */${have:-none} ]] || rm -rf "$old"
+  done
+  say "Runs $want"
+}
+main "$@"
