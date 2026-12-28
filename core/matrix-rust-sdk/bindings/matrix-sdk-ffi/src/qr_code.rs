@@ -543,7 +543,8 @@ impl From<qrcode::QRCodeLoginError> for HumanQrLoginError {
             QRCodeLoginError::SecureChannel(e) => match e {
                 SecureChannelError::MessageDecode(_)
                 | SecureChannelError::RendezvousChannel(_)
-                | SecureChannelError::QrCodeCreationError(_) => HumanQrLoginError::Unknown,
+                | SecureChannelError::QrCodeCreationError(_)
+                | SecureChannelError::NotPostQuantum => HumanQrLoginError::Unknown,
                 SecureChannelError::UnsupportedQrCodeType => {
                     HumanQrLoginError::UnsupportedQrCodeType
                 }
@@ -643,7 +644,8 @@ impl From<qrcode::QRCodeGrantLoginError> for HumanQrGrantLoginError {
             QRCodeGrantLoginError::SecureChannel(e) => match e {
                 SecureChannelError::MessageDecode(_)
                 | SecureChannelError::RendezvousChannel(_)
-                | SecureChannelError::QrCodeCreationError(_) => Self::Unknown(e.to_string()),
+                | SecureChannelError::QrCodeCreationError(_)
+                | SecureChannelError::NotPostQuantum => Self::Unknown(e.to_string()),
                 SecureChannelError::UnsupportedQrCodeType => Self::UnsupportedQrCodeType,
                 SecureChannelError::SecureChannelMessage { .. }
                 | SecureChannelError::Decryption(_)

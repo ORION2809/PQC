@@ -1974,9 +1974,16 @@ impl PartialEq for Account {
 /// > used for shared history.
 ///
 /// [MSC3061]: https://github.com/matrix-org/matrix-spec-proposals/pull/3061
+///
+/// In the post-quantum mode the flag is never set: the history visibility is
+/// the server's word, and nobody gets the keys from before their invitation.
 pub(crate) fn shared_history_from_history_visibility(
     history_visibility: &HistoryVisibility,
 ) -> bool {
+    if cfg!(feature = "post-quantum") {
+        return false;
+    }
+
     match history_visibility {
         HistoryVisibility::Shared | HistoryVisibility::WorldReadable => true,
         HistoryVisibility::Invited | HistoryVisibility::Joined | _ => false,
@@ -2312,6 +2319,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "post-quantum"))]
     fn test_shared_history_flag_from_history_visibility() {
         assert!(
             shared_history_from_history_visibility(&HistoryVisibility::WorldReadable),
@@ -2354,9 +2362,11 @@ mod tests {
             .await
             .expect("We should be able to create a group session pair");
 
-        assert!(
+        assert_eq!(
             session.shared_history(),
-            "The shared history flag should have been set when we created the new session"
+            !cfg!(feature = "post-quantum"),
+            "The shared history flag should have been set when we created the new session, \
+             except in the post-quantum mode"
         );
     }
 }
