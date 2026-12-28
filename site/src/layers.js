@@ -15,7 +15,7 @@ export function layers(P) {
   layer('open', {
     cam: { fov: 62, a: { eye: [-.6, .1, 9], at: [.5, .3, -8], roll: -.08, focus: 9 }, b: { eye: [-.2, .2, 3], at: [.6, .4, -14], roll: .05, focus: 9 } },
     tall: { fov: 84, a: { eye: [-.4, .1, 9], at: [.2, .5, -8], roll: -.1, focus: 9 }, b: { eye: [0, .2, 4], at: [.2, .4, -14], roll: .04, focus: 9 } },
-    look: { zenith: '#5a96a3', horizon: '#ffe0c6', nadir: '#39606f', up: 1.1, sun: [.05, .06, -1], sunColor: '#fff0d8', sunUp: 3, sunSize: .02, glow: '#ffc79a', glowUp: 1.3, fog: '#ffe2c6', far: 52, iris: 1, exposure: 1, bloom: .35, lens: .9, wave: .22, thick: .5, haze: .8, shadow: 13, arc: 5, swirl: 5, edge: .6, right: .22 },
+    look: { zenith: '#5a96a3', horizon: '#ffe0c6', nadir: '#39606f', up: 1.1, sun: [.05, .06, -1], sunColor: '#fff0d8', sunUp: 3, sunSize: .02, glow: '#ffc79a', glowUp: 1.3, fog: '#ffe2c6', far: 52, iris: 1, exposure: 1, bloom: .35, lens: .9, wave: .22, thick: .5, haze: .8, shadow: 13, arc: 5, swirl: 5, edge: .6, right: .42 },
     place(put) {
       const turns = 1.42, b = .155, R = 3.1, z0 = 10, z1 = -46, total = (R / b) * (exp(b * TAU * turns) - 1), area = total * (z0 - z1), s = sqrt(area / n / 2.05) * 1.34
       const du = s * 1.5 / 1.34, dv = s * 1.732 / 1.34, cols = ceil(total / du), order = []
@@ -48,14 +48,15 @@ export function layers(P) {
   const max = Math.max, min = Math.min
 
   // ---- Two moons: 32 bytes and 1,568 bytes, to scale.
+  const SMALL = [5.4, 1.4, 8.5]
   layer('scale', {
-    cam: { fov: 40, a: { eye: [-6.3, 1.15, 13.2], at: [-5.2, 1.35, 6], focus: 7.4 }, b: { eye: [-3, 2.1, 27], at: [.6, 5.1, 0], focus: 30 } },
-    tall: { fov: 58, a: { eye: [-5.9, 1.3, 13.2], at: [-5.2, .1, 6], focus: 7.4 }, b: { eye: [-2.2, 2.6, 30], at: [1.7, .6, 0], focus: 33 } },
-    look: { zenith: '#275a78', horizon: '#ff9f78', nadir: '#1c3444', up: .9, sun: [-.78, .3, .45], sunColor: '#ffd9ae', sunUp: 3.4, sunSize: .0005, glow: '#ffb27c', glowUp: .7, fog: '#d58a72', far: 105, bloom: .32, lens: .8, wave: .035, thick: .45, water: '#0e2d3b', waterUp: 1, ripple: .5, haze: 1, shadow: 15, arc: 3, swirl: 4, exposure: 1.05, ambient: .62, right: .16 },
+    cam: { fov: 40, a: { eye: [4.2, 1.1, 15.4], at: [5.2, 1.5, 8.5], focus: 7 }, b: { eye: [-3, 2.1, 27], at: [.6, 5.1, 0], focus: 30 } },
+    tall: { fov: 58, a: { eye: [4.7, 1.2, 15.8], at: [5.3, .1, 8.5], focus: 7.4 }, b: { eye: [-2.2, 2.6, 30], at: [1.7, .6, 0], focus: 33 } },
+    look: { zenith: '#275a78', horizon: '#ff9f78', nadir: '#1c3444', up: .9, sun: [-.78, .3, .45], sunColor: '#ffd9ae', sunUp: 3.4, sunSize: .0005, glow: '#ffb27c', glowUp: .7, fog: '#d58a72', far: 105, bloom: .32, lens: .5, wave: .035, thick: .45, water: '#0e2d3b', waterUp: 1, ripple: .5, haze: 1, shadow: 15, arc: 3, swirl: 4, exposure: 1.05, ambient: .62, right: .3 },
     place(put) {
       const u = used(), big = u.take(by.KB), small = u.take(by.EB)
-      disc(put, big, [3.2, 6.9, -4], [-.12, .02, 1], .245, { bow: -.12, late: .1 })
-      disc(put, small, [-5.2, 1.45, 6], [-.1, .02, 1], .245, { bow: -.1, late: .3 })
+      disc(put, big, [2.2, 6.9, -4], [-.12, .02, 1], .245, { bow: -.12, late: .1 })
+      disc(put, small, SMALL, [-.1, .02, 1], .245, { bow: -.1, late: .3 })
       coast(put, u.rest(), -70, -26, 150, 7, .55, { gap: 6, mid: 4 })
     },
   })

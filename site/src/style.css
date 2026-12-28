@@ -41,12 +41,12 @@ main { position: relative; z-index: 2; pointer-events: none }
 .scene { height: calc(var(--len, 1.7) * 100svh); min-height: 700px }
 .stick { position: sticky; top: 0; min-height: 100svh; display: flex; align-items: center; padding: 84px var(--side) 40px }
 .panel { width: min(29.5rem, 100%); text-shadow: 0 1px 14px rgb(4 14 18 / .6) }
-.panel > * + * { margin-top: 1rem }
-.panel a, .panel button, .panel input, .panel pre, .panel label, .paper, footer { pointer-events: auto }
+.panel > * + *, .say > * + * { margin-top: 1rem }
+.panel p, .panel h2, .panel h3, .panel a, .panel button, .panel input, .panel pre, .panel label, .paper, footer { pointer-events: auto }
 h1 { font-size: clamp(2.2rem, 1.3rem + 3.6vw, 4.1rem); line-height: 1.02; font-weight: 750 }
 h2 { font-size: clamp(1.85rem, 1.35rem + 1.9vw, 2.9rem); line-height: 1.06; font-weight: 720 }
 h3 { font-size: clamp(1.45rem, 1.2rem + 1vw, 2rem); line-height: 1.12; font-weight: 680; letter-spacing: -.015em; text-wrap: balance }
-.first .stick { align-items: flex-end; padding-bottom: max(6svh, 40px) }
+.first .panel { text-shadow: 0 1px 18px rgb(4 14 18 / .8) } .first .stick { align-items: flex-end; padding-bottom: max(6svh, 40px) }
 .first .panel { width: min(41rem, 100%) }
 .lead { font-size: clamp(1.0625rem, 1rem + .35vw, 1.2rem) }
 .early { padding-left: 14px; border-left: 3px solid var(--gold); color: #fff }
@@ -59,14 +59,14 @@ h3 { font-size: clamp(1.45rem, 1.2rem + 1vw, 2rem); line-height: 1.12; font-weig
 .next { display: flex; flex-wrap: wrap; gap: 12px }
 
 /* ---- things to press */
-.tool { display: grid; gap: 12px; padding: 16px; background: var(--glass); border: 1px solid var(--line); border-radius: 16px; text-shadow: none }
+.tool, .box { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 16px; background: var(--glass); border: 1px solid var(--line); border-radius: 16px; text-shadow: none }
 .row { display: flex; flex-wrap: wrap; gap: 8px }
 .tool button { min-height: 46px; padding: 8px 16px; border-radius: 23px; border: 1px solid rgb(255 255 255 / .42); background: rgb(255 255 255 / .08); color: #fff; font: 580 1rem/1.2 Grotesk, system-ui, sans-serif; cursor: pointer; text-align: left }
 .tool button:hover { background: rgb(255 255 255 / .18) }
 .tool .switch { display: flex; align-items: center; gap: 12px; border-radius: 12px; border-color: transparent; padding: 6px 8px; background: none }
 .switch::before { content: ''; flex: none; width: 50px; height: 28px; border-radius: 14px; background: radial-gradient(circle at 14px 50%, #fff 9px, transparent 10px) rgb(255 255 255 / .22); transition: background-position .2s, background-color .2s }
 .switch[aria-checked=true]::before { background: radial-gradient(circle at 36px 50%, #3a2405 9px, transparent 10px) var(--gold) }
-.pair { display: grid; gap: 7px }
+.pair { display: grid; gap: 7px } .pair, .pair dd, .panel > * { min-width: 0 }
 .pair div { display: grid; grid-template-columns: 8.2rem minmax(0, 1fr); gap: 10px; align-items: baseline }
 .pair dt { font-size: .9375rem; color: var(--soft) }
 .pair dd, .formula, .paper pre, #event { font: 500 .875rem/1.5 var(--mono) }
@@ -110,18 +110,24 @@ footer { position: relative; padding: 26px var(--side) max(26px, env(safe-area-i
 /* ---- a phone: the scene above, the words below */
 @media (max-width: 760px), (max-aspect-ratio: 1/1) {
   body { font-size: 1rem }
-  .shade { background: linear-gradient(0deg, rgb(5 16 21 / .9), rgb(5 16 21 / .76) 44%, rgb(5 16 21 / .3) 60%, transparent 72%), linear-gradient(180deg, rgb(5 16 21 / .3), transparent 14%) }
-  .stick, .first .stick { align-items: flex-end; padding: 80px var(--side) max(22px, env(safe-area-inset-bottom)) }
-  .panel, .first .panel { width: min(36rem, 100%) } .panel > * + * { margin-top: .7rem }
+  .shade { background: linear-gradient(0deg, rgb(5 16 21 / .5), transparent 34%), linear-gradient(180deg, rgb(5 16 21 / .42), transparent 15%) }
+  .stick, .first .panel { text-shadow: 0 1px 18px rgb(4 14 18 / .8) } .first .stick { align-items: flex-end; padding: 80px var(--side) max(22px, env(safe-area-inset-bottom)) }
+  .panel, .first .panel { width: min(36rem, 100%) } .first .panel > * + *, .say > * + * { margin-top: .75rem }
   .rail { display: none }
   .tool { padding: 12px; gap: 9px } .pair div { grid-template-columns: 7.2rem minmax(0, 1fr) }
   #event { max-height: 9.5rem }
   .figures div { display: block; padding: 14px 0 } .figures dd { width: auto }
   .top button, .top .go { padding: 0 13px }
 }
-/* When the words need more room than the screen has, they scroll like any page. */
-.long .stick { position: relative; min-height: 0; padding-top: 58svh; align-items: flex-start } .long { height: auto !important; min-height: 0 } .long .panel { padding-bottom: 8svh }
-@media (min-width: 761px) and (min-aspect-ratio: 1/1) { .long .stick { padding-top: 30svh; padding-bottom: 30svh } }
+/* On a phone, and wherever the words need more room than the screen has: the scene comes first, the words scroll over
+   it on cards, and what there is to press stays at the bottom for a while, with the scene free above it. */
+.flow { height: auto !important; min-height: 0 }
+.flow .stick { position: relative; display: block; min-height: 0; padding: 66svh var(--side) 30svh }
+.flow .panel { text-shadow: none } .flow .panel > * + * { margin-top: 0 }
+.flow .say { padding: 20px 18px 16px; border-radius: 18px; background: rgb(6 20 25 / .84); border: 1px solid var(--line) }
+.flow .pin { height: calc(var(--tool, 340px) + 74svh); margin-top: 34svh !important }
+.flow .pin .tool { position: sticky; top: calc(100svh - var(--tool, 340px) - 12px); background: rgb(6 20 25 / .8) }
+.flow .more { margin-top: 0 !important }
 
 /* ---- no moving scenes: one still picture for each */
 .still #stage canvas, .still #byte, .still #tags { display: none }

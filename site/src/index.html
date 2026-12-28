@@ -11,7 +11,7 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="preload" href="grotesk.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
-<noscript><style>.tool,.loading,nav.rail{display:none!important}</style></noscript>
+<noscript><style>.tool,.loading,nav.rail{display:none!important}.scene{height:auto!important}.stick{position:relative!important}</style></noscript>
 </head>
 <body>
 <a class="skip" href="#facts">Skip to the facts in plain text</a>
@@ -35,53 +35,70 @@
 </div></div></section>
 
 <section class="scene" id="scale" data-name="Two keys, to scale" data-still="scale" style="--len:2.4"><div class="stick"><div class="panel">
+  <div class="say">
   <h2>Two public keys, drawn to scale</h2>
   <p>The small disc is an <b>X25519</b> key: 32 bytes. The large one is an <b>ML-KEM-1024</b> key: 1,568. Both do the same job, which is to agree on a secret with someone you’ve never met.</p>
   <p>X25519 has protected chats for years, but a large quantum computer could undo it. Nobody has one today. A recording made today can wait for it.</p>
   <p>ML-KEM is made to withstand that machine, but it’s young. So Nacre never picks one. It uses both for every message key.</p>
   <p class="hint">Point at any plate to read its byte.</p>
   <p class="src"><a href="https://csrc.nist.gov/pubs/fips/203/final">FIPS 203</a> <a href="https://github.com/ORION2809/PQC/blob/c6e34b8/core/vodozemac/src/types/mlkem.rs#L69">mlkem.rs</a></p>
+  </div>
 </div></div></section>
 
 <section class="scene" id="publish" data-name="The handshake" data-still="publish" style="--len:1.9"><div class="stick"><div class="panel">
+  <div class="say">
   <h2>The handshake</h2>
   <p>Alice wants to write to Bob, who’s asleep. Between them stands a server that neither of them should have to trust: the ring.</p>
   <p><b>Bob left keys there earlier.</b> Each one-time key has two halves, X25519 and ML-KEM-1024, under a single Ed25519 signature. The server can’t swap one half, or drop the new one and hope that nobody notices.</p>
   <p class="src"><a href="https://github.com/ORION2809/PQC/blob/c6e34b8/docs/DESIGN.md#4-session-setup">Design, section 4</a></p>
+  </div>
 </div></div></section>
 <section class="scene" id="agree" data-still="agree" style="--len:1.9"><div class="stick"><div class="panel">
+  <div class="say">
   <h3>Alice makes four secrets</h3>
   <p>She checks the signature and makes a key of her own for this one session. Three X25519 exchanges give her <b>DH1, DH2 and DH3</b>.</p>
   <p>Then she locks a fourth secret, <b>ss</b>, to Bob’s ML-KEM key. The locked box is the second large disc: a ciphertext of 1,568 bytes.</p>
   <p>The glowing discs are the secrets. They never leave her phone.</p>
+  </div>
 </div></div></section>
 <section class="scene" id="send" data-still="send" style="--len:2"><div class="stick"><div class="panel">
+  <div class="say">
   <h3>One message carries all Bob needs</h3>
   <p>Her two public keys, the ciphertext and the first encrypted message cross together: <b data-v="first">2,983</b> bytes. When Bob wakes up, he makes the same four secrets from his side.</p>
-  <dl class="pair tool"><div><dt>Alice’s root key</dt><dd data-hex="alice"></dd></div><div><dt>Bob’s root key</dt><dd data-hex="bob"></dd></div></dl>
+  <dl class="pair box"><div><dt>Alice’s root key</dt><dd data-hex="alice"></dd></div><div><dt>Bob’s root key</dt><dd data-hex="bob"></dd></div></dl>
   <p class="small">Both were worked out separately, just now, in this tab. The signature is the one step this page leaves out. In the app, what crosses here is keys for the chat rather than the text itself; short lines stand in for them, so that you can see what opens.</p>
+  </div>
 </div></div></section>
 
 <section class="scene" id="mix" data-name="Break one half" data-still="mix" style="--len:2.6"><div class="stick"><div class="panel">
+  <div class="say">
   <h2>160 bytes go in, 64 come out</h2>
   <pre class="formula" tabindex="0" aria-label="How the root key and the chain key are made"><span data-part="out">R0 ‖ C0</span> = HKDF-SHA-256(
   salt = 0³²,
   ikm  = FF³² ‖ <span data-part="dh">DH1 ‖ DH2 ‖ DH3</span> ‖ <span data-part="ss">ss</span>,
   info = label ‖ "_ROOT" ‖ T )</pre>
   <p>T is a hash of every public key and ciphertext in the handshake. Now play the attacker, years from now, with a full recording.</p>
+  </div>
+  <div class="pin">
   <div class="tool" role="group" aria-label="What the attacker has broken">
     <button type="button" class="switch" role="switch" aria-checked="false" id="breakX">X25519 is broken</button>
     <button type="button" class="switch" role="switch" aria-checked="false" id="breakK">ML-KEM is broken</button>
     <dl class="pair"><div><dt>The real key</dt><dd data-hex="root"></dd></div><div><dt>The attacker’s</dt><dd id="guess">nothing yet</dd></div></dl>
     <p class="says" id="mixSays" aria-live="polite">Break one of the two and see what they get.</p>
   </div>
+  </div>
+  <div class="say more">
   <p class="src"><a href="https://github.com/ORION2809/PQC/blob/c6e34b8/core/vodozemac/src/olm/shared_secret.rs#L111">shared_secret.rs</a></p>
+  </div>
 </div></div></section>
 
 <section class="scene" id="ratchet" data-name="The ratchet" data-still="ratchet" style="--len:2.8"><div class="stick"><div class="panel">
+  <div class="say">
   <h2>Every answer adds a chamber</h2>
   <p>Each time the conversation changes direction, both phones throw the old keys away and make new ones, again from X25519 and ML-KEM together, this time ML-KEM-768. That costs <b>2,304 bytes</b> of public keys and ciphertext a turn.</p>
   <p>The glowing thread is the root key. It runs through every wall, and each wall changes it.</p>
+  </div>
+  <div class="pin">
   <div class="tool">
     <label for="turn">Chamber <output id="turnNo" for="turn">6</output></label>
     <input type="range" id="turn" min="0" max="12" value="6" step="1">
@@ -89,54 +106,81 @@
     <div class="row"><button type="button" id="stealChain">Steal this chain key</button><button type="button" id="stealAll">Steal the whole phone’s keys</button></div>
     <p class="says" id="turnSays" aria-live="polite">Steal something and see how far it gets you. Gold chambers are the ones that open.</p>
   </div>
+  </div>
+  <div class="say more">
   <p class="src"><a href="https://github.com/ORION2809/PQC/blob/c6e34b8/core/vodozemac/src/olm/session/root_key.rs#L109">root_key.rs</a> <a href="https://github.com/ORION2809/PQC/blob/c6e34b8/docs/DESIGN.md#5-ratchet">Design, section 5</a></p>
+  </div>
 </div></div></section>
 
 <section class="scene" id="storm" data-name="Broken messages" data-still="storm" style="--len:2.3"><div class="stick"><div class="panel">
+  <div class="say">
   <h2>Change one bit</h2>
   <p>This disc is a whole message on the wire, <b data-v="wire">2,397</b> bytes. Every one of them counts towards the check at its end, a full 32-byte HMAC.</p>
+  </div>
+  <div class="pin">
   <div class="tool">
     <div class="row"><button type="button" id="flip">Flip a random bit</button><button type="button" id="flood">Send 1,000 broken copies</button></div>
     <p class="says" id="stormSays" aria-live="polite">You can also press any plate of the disc.</p>
   </div>
+  </div>
+  <div class="say more">
   <p>The app’s own library got a harder time: <b>more than 1.5 billion</b> random inputs in two hours, without a crash or a hang. That shows this door didn’t fall over in two hours. It doesn’t show that there’s no other way in.</p>
   <p class="src"><a href="https://github.com/ORION2809/PQC/tree/c6e34b8/core/vodozemac/afl/olm-v3-decryption">The fuzzer</a> <a href="https://github.com/ORION2809/PQC/blob/c6e34b8/docs/TESTS.md">All tests</a></p>
+  </div>
 </div></div></section>
 
 <section class="scene" id="server" data-name="What the server has" data-still="server" style="--len:2.6"><div class="stick"><div class="panel">
+  <div class="say">
   <h2>What your server has</h2>
   <p>Write something. This is all that the server stores of it.</p>
+  </div>
+  <div class="pin">
   <div class="tool">
     <label for="say">Your message</label><input type="text" id="say" maxlength="120" value="The keys are in the blue drawer." autocomplete="off">
     <pre id="event" tabindex="0" aria-label="The event as the server stores it"></pre>
     <p class="small">Encrypted here, in this tab, as Matrix does it for chats (Megolm). It isn’t sent anywhere.</p>
   </div>
+  </div>
+  <div class="say more">
   <p>It also knows who has an account, who is in which chat, who wrote or called and when, how much, and from which IP address. Encryption doesn’t hide that. Running the server yourself decides who gets to see it.</p>
   <p class="src"><a href="https://github.com/ORION2809/PQC/blob/c6e34b8/docs/PRIVACY.md">Everything it can see</a> <a href="https://github.com/ORION2809/PQC/blob/c6e34b8/tests/check_server_is_blind.py">The test that searches it</a></p>
+  </div>
 </div></div></section>
 
 <section class="scene" id="group" data-name="Sixty devices" data-still="group" style="--len:2.3"><div class="stick"><div class="panel">
+  <div class="say">
   <h2>Sixty devices, one key for each writer</h2>
   <p>In a group, each person’s messages have a key of their own, AES-256. It travels to every approved device over a session like the one you just saw, one by one.</p>
   <p>It’s replaced after 100 messages, after a day, and when someone leaves.</p>
+  </div>
+  <div class="pin">
   <div class="tool">
     <div class="row"><button type="button" id="leave">Remove someone</button><button type="button" id="back" hidden>Let everyone back in</button></div>
     <p class="says" id="groupSays" aria-live="polite">60 devices have the key.</p>
   </div>
+  </div>
+  <div class="say more">
   <p class="small">Tested with 60 people in one group. For 300 devices, handing out one key takes about 1.8 MB.</p>
   <p class="src"><a href="https://github.com/ORION2809/PQC/blob/c6e34b8/docs/DESIGN.md#6-groups">Design, section 6</a></p>
+  </div>
 </div></div></section>
 
 <section class="scene" id="call" data-name="A call" data-still="call" style="--len:2.3"><div class="stick"><div class="panel">
+  <div class="say">
   <h2>A call through a server that can’t watch</h2>
   <p>Every call runs through a media server, even between two people. Each device locks its sound and picture before they leave, with AES-GCM and a 256-bit key that travels the same way as every other.</p>
+  </div>
+  <div class="pin">
   <div class="tool seats" id="seats">
     <figure><canvas id="seatA" width="96" height="72"></canvas><figcaption>Alice’s camera</figcaption></figure>
     <figure><canvas id="seatS" width="96" height="72"></canvas><figcaption>The media server</figcaption></figure>
     <figure><canvas id="seatB" width="96" height="72"></canvas><figcaption>Bob’s screen</figcaption></figure>
   </div>
+  </div>
+  <div class="say more">
   <p class="small">Live: this drawing is encrypted here with AES-256-GCM, frame by frame. A few bytes of each frame, its size and its timing stay readable to the server, and so does who’s talking.</p>
   <p class="src"><a href="https://github.com/ORION2809/PQC/blob/c6e34b8/docs/DESIGN.md#7-calls">Design, section 7</a> <a href="https://github.com/ORION2809/PQC/blob/c6e34b8/docs/evidence/interface/outsider.json">What a listener got</a></p>
+  </div>
 </div></div></section>
 
 <div class="paper" id="facts" data-name="The facts">

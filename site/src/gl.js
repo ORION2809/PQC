@@ -33,7 +33,7 @@ export function facing(n, spin = 0) {
 }
 
 export function program(gl, vs, fs, name) {
-  const p = gl.createProgram(), list = [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]].map(([type, src]) => { const s = gl.createShader(type); gl.shaderSource(s, '#version 300 es\nprecision highp float;precision highp int;precision highp sampler2DArray;precision highp sampler2DShadow;\n' + src); gl.compileShader(s); gl.attachShader(p, s); return s })
+  const p = gl.createProgram(), list = [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]].map(([type, src]) => { const s = gl.createShader(type); gl.shaderSource(s, '#version 300 es\nprecision highp float;precision highp int;precision highp sampler2D;precision highp sampler2DArray;precision highp sampler2DShadow;\n' + src); gl.compileShader(s); gl.attachShader(p, s); return s })
   gl.linkProgram(p)
   const u = {}
   return {

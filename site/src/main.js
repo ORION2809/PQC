@@ -42,7 +42,11 @@ function picture() { // for .still
 let tops = []
 function measure() {
   const vh = innerHeight
-  scenes.forEach((s) => { s.classList.remove('long'); if (!s.matches('.first, .last') && $('.panel', s).scrollHeight > vh - (narrow.matches ? 90 : 110)) s.classList.add('long') })
+  scenes.forEach((s) => {
+    s.classList.remove('flow'); if (s.matches('.first, .last')) return
+    if (narrow.matches || $('.panel', s).scrollHeight > vh - 110) s.classList.add('flow')
+    const t = $('.tool', s); if (t) s.style.setProperty('--tool', t.offsetHeight + 'px')
+  })
   tops = scenes.map((s) => { const r = s.getBoundingClientRect(); return { top: r.top + scrollY, height: r.height } })
 }
 function where() {
@@ -188,7 +192,7 @@ const mine = O.group(), b64 = (b) => btoa(String.fromCharCode(...b)).replace(/=+
 function store() {
   const say = $('#say').value, sealed = mine.encrypt(O.utf8(JSON.stringify({ type: 'm.room.message', content: { msgtype: 'm.text', body: say }, room_id: room })))
   const mark = Object.assign(document.createElement('mark'), { textContent: b64(sealed) })
-  event.replaceChildren(`{\n  "type": "m.room.encrypted",\n  "sender": "@alice:chat.example.com",\n  "room_id": "${room}",\n  "origin_server_ts": ${Date.now()},\n  "content": {\n    "algorithm": "m.megolm.v1.aes-sha2",\n    "session_id": "${b64(mine.id)}",\n    "ciphertext": "`, mark, '"\n  }\n}')
+  event.replaceChildren('{\n  "type": "m.room.encrypted",\n  "content": {\n    "algorithm": "m.megolm.v1.aes-sha2",\n    "ciphertext": "', mark, `",\n    "session_id": "${b64(mine.id)}"\n  },\n  "sender": "@alice:chat.example.com",\n  "room_id": "${room}",\n  "origin_server_ts": ${Date.now()}\n}`)
 }
 $('#say').addEventListener('input', store); store()
 
