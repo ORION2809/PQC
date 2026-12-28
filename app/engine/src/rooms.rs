@@ -343,7 +343,36 @@ impl Engine {
         Ok(())
     }
 
+    /// Keeps which chats are muted the same as in the account's rules. The library writes it down
+    /// with a chat only when something else in that chat changes, so after a start a chat that was
+    /// muted last, or on another device, made a sound again.
+    fn watch_muted(&self, active: &Arc<Active>) {
+        let weak = Arc::downgrade(active);
+        active.spawn(async move {
+            use tokio::sync::broadcast::error::RecvError;
+            let Some(active) = weak.upgrade() else { return };
+            let settings = active.client.notification_settings().await;
+            drop(active);
+            let mut changes = settings.subscribe_to_changes();
+            loop {
+                let Some(active) = weak.upgrade() else { return };
+                for room in active.client.joined_rooms() {
+                    let id = room.room_id();
+                    match settings.get_user_defined_room_notification_mode(id).await {
+                        Some(mode) => room.update_cached_user_defined_notification_mode(mode),
+                        None => room.clear_user_defined_notification_mode(),
+                    }
+                }
+                drop(active);
+                if let Err(RecvError::Closed) = changes.recv().await {
+                    return;
+                }
+            }
+        });
+    }
+
     pub(crate) fn watch_rooms(&self, active: &Arc<Active>) {
+        self.watch_muted(active);
         let engine = self.clone();
         let mut changes = active.client.room_info_notable_update_receiver();
         let mut sending = active.client.send_queue().subscribe();

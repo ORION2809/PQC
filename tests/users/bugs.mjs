@@ -666,6 +666,21 @@ const BUGS = {
       return { there: wrong.length > 0, seen: { wrong } }
     },
   },
+  B35: {
+    words: 'A muted chat isn’t muted any more after the app starts again',
+    async run({ ann: g, second }) {
+      const muted = async () => (await g.page.evaluate(() => window.ear.run('rooms.list'))).rooms.find((one) => one.id === second).muted
+      const mute = (on) => g.page.evaluate(([room, on]) => window.ear.run('rooms.mute', { room, on }), [second, on])
+      const wrong = []
+      for (const on of [true, false, true, false]) {
+        await mute(on); await wait(700)
+        await g.crash(300); await until(async () => (await g.look()).heading === 'home', 60_000); await wait(1500)
+        if ((await muted()) !== on) wrong.push(on ? 'not muted any more' : 'muted again')
+      }
+      await mute(false)
+      return { there: wrong.length > 0, seen: { wrong } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, offset: { type: 'string', default: '0' } } })
