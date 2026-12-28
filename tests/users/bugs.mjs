@@ -984,6 +984,53 @@ const BUGS = {
       return { there: first !== 'done' || again !== 'done', seen: { first, again } }
     },
   },
+  B52: {
+    words: 'The server won’t renew the sign-in any more: the app says “Connecting” for ever, and never asks to sign in again',
+    async run({ ann: g }, c) {
+      const eve = c.people.eve ?? await c.add('eve', ['phone'])
+      const [phone] = eve.gadgets
+      const pair = await c.together(g.owner, [eve])
+      await c.move(g, 'say', { room: pair, text: 'kept on the phone' })
+      await until(async () => (await phone.rooms())?.some((one) => one.id === pair && one.preview?.content.text === 'kept on the phone'), 15_000)
+      const device = await phone.page.evaluate(() => window.ear.run('trust.devices').then(({ devices }) => devices.find((one) => one.this).id))
+      const db = new DatabaseSync(c.world.db)
+      db.exec('pragma busy_timeout = 10000')
+      db.prepare('update refresh_tokens set expiry_ts = 1 where device_id = ?').run(device)
+      db.close()
+      const asked = await until(async () => (await phone.look()).heading === 'Sign in again.', 100_000, 500)
+      const heading = (await phone.look()).heading
+      if (asked) {
+        await phone.page.getByLabel('Password').fill(c.context.password(eve))
+        await phone.button('Sign in').click()
+      }
+      const back = asked && await until(async () => (await phone.look()).heading === 'home' && (await phone.rooms())?.some((one) => one.id === pair && one.preview?.content.text === 'kept on the phone'), 30_000)
+      return { there: !back, seen: { heading, back: Boolean(back), now: (await phone.look()).heading, last: (await phone.rooms())?.find((one) => one.id === pair)?.preview?.content.text } }
+    },
+  },
+  B53: {
+    words: 'Several messages written quickly one after the other: some change places',
+    async run({ ann: g, ben, pair }) {
+      await g.enter(pair); await ben.home()
+      const mark = `n${Date.now() % 10_000}.`
+      await g.page.evaluate(async (mark) => {
+        const box = document.querySelector('.composer textarea')
+        const put = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set
+        const next = () => new Promise((done) => setTimeout(done))
+        for (let at = 10; at < 60; at++) {
+          put.call(box, mark + at)
+          box.dispatchEvent(new Event('input', { bubbles: true }))
+          await next()
+          document.querySelector('.composer button[aria-label=Send]').click()
+          await next()
+        }
+      }, mark)
+      const got = () => ben.page.evaluate(([room, mark]) => window.ear.run('timeline.open', { room }).then(({ items }) => items.map((one) => one.text ?? '').filter((one) => one.startsWith(mark)).map((one) => Number(one.slice(mark.length)))), [pair, mark])
+      let all = []
+      await until(async () => { all = await got(); if (all.length < 50) await ben.page.evaluate((room) => window.ear.run('timeline.older', { room }).catch(() => {}), pair); return all.length === 50 }, 40_000, 500)
+      const swapped = all.filter((one, at) => at && one < all[at - 1])
+      return { there: all.length !== 50 || swapped.length > 0, seen: { arrived: all.length, swapped } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, offset: { type: 'string', default: '0' } } })

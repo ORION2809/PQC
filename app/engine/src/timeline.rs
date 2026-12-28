@@ -6,7 +6,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -52,6 +52,10 @@ use crate::{
     disappearing::{self, EXPIRES_IN, delete_for_everyone},
     done, ended, parse, rooms,
 };
+
+/// How long a message waits for the check of its readers' keys, and when the next one asks again.
+const KEYS_WAIT: Duration = Duration::from_secs(4);
+const KEYS_AGAIN: Duration = Duration::from_secs(30);
 
 /// Who looks at a chat, and whose messages they don't want to see.
 ///
@@ -550,8 +554,26 @@ impl Engine {
             .map(|member| member.user_id().to_owned())
             .filter(|user| user != room.own_user_id())
             .collect();
-        let encryption = room.client().encryption();
-        let unreachable = match encryption.reach_users(&others).await.map_err(Error::from) {
+        // On a line that swallows answers this could take a minute, and the message shows nowhere
+        // until then. It asks on, and the next messages don't wait for it a second time.
+        let active = self.active().await?;
+        if active
+            .key_check
+            .lock()
+            .expect("not poisoned")
+            .is_some_and(|at| at.elapsed() < KEYS_AGAIN)
+        {
+            return Ok(());
+        }
+        let (client, asked) = (room.client(), others.clone());
+        let check = tokio::spawn(async move { client.encryption().reach_users(&asked).await });
+        let Ok(answer) = tokio::time::timeout(KEYS_WAIT, check).await else {
+            *active.key_check.lock().expect("not poisoned") = Some(Instant::now());
+            return Ok(());
+        };
+        let answer =
+            answer.map_err(|_| Error::new("internal", "Something went wrong. Try again."))?;
+        let unreachable = match answer.map_err(Error::from) {
             Ok(users) => users,
             // The queue holds the message until there's a connection.
             Err(error) if error.code == "offline" => return Ok(()),

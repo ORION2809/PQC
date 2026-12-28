@@ -129,7 +129,7 @@ function look() {
     toasts: [...document.querySelectorAll('.toast')].map((one) => ({ text: text(one), error: one.classList.contains('error') })),
     problems: [...document.querySelectorAll('.field-error')].map(text),
     waiting: [...(window.ear?.pending.values() ?? [])].map((one) => ({ command: one.command, ms: Math.round(performance.now() - one.at) })),
-    spinners: [...document.querySelectorAll('.spinner')].filter((one) => one.getClientRects().length).map((one) => one.getAttribute('aria-label') ?? one.parentElement?.className ?? ''),
+    spinners: [...document.querySelectorAll('.spinner:not(.still)')].filter((one) => one.getClientRects().length).map((one) => one.getAttribute('aria-label') ?? one.parentElement?.className ?? ''),
     size: [innerWidth, innerHeight], wide: document.documentElement.scrollWidth > innerWidth + 1,
   }
 }
@@ -259,7 +259,10 @@ export class Gadget {
       view.dispatchEvent(new Event('scroll'))
       return false
     }), limit, 150)
-    return { whole: Boolean(whole), list: await this.messages() }
+    // The beginning can be on the screen a moment before the last messages under it.
+    let list = await this.messages()
+    await until(async () => { const before = list.length; await wait(400); list = await this.messages(); return list.length === before }, 10_000, 0)
+    return { whole: Boolean(whole), list }
   }
   async toEnd() {
     await this.page.evaluate(() => { const view = document.querySelector('.timeline'); if (view) { view.scrollTop = view.scrollHeight; view.dispatchEvent(new Event('scroll')) } })

@@ -884,6 +884,7 @@ impl Engine {
             call: Default::default(),
             joining: Default::default(),
             rings: Default::default(),
+            key_check: Default::default(),
             endings: Default::default(),
             backup: Default::default(),
             files: Default::default(),

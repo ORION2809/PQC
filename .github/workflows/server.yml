@@ -146,7 +146,7 @@ jobs:
           mkdir -p out ~/profiles
           (nohup app/target/debug/nacre-bridge ~/profiles app/ui/dist > out/bridge.log 2>&1 &)
           cat > run.sh <<'RUN'
-          export DISPLAY=:99 NODE_EXTRA_CA_CERTS=$PWD/root.pem NACRE_TEST_ANY_CERTIFICATE=1
+          export DISPLAY=:99 NODE_EXTRA_CA_CERTS=$PWD/root.pem NACRE_TEST_ANY_CERTIFICATE=1 NACRE_TEST_REAL_SERVER=1
           export NACRE_TEST_SERVER=https://$NAME NACRE_TEST_FRONT=https://$NAME NACRE_TEST_DOMAIN=$NAME NACRE_TEST_SERVER_NAME=$NAME
           export NACRE_TEST_INVITE=$(docker exec machine nacre-invite 100 3)
           export NACRE_TEST_LIVEKIT=wss://$NAME/livekit NACRE_TEST_LIVEKIT_ROOMS=http://127.0.0.1:17880

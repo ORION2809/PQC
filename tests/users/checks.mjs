@@ -106,7 +106,9 @@ export async function check({ world, book, people, note, shots }) {
       for (const one of messages) {
         if (['sending', 'waiting'].includes(one.state)) add('never-leaves', 'A message stays on “sending” although the connection is good', { ...where, seen: one })
         if (one.broken) add('picture-broken', 'A picture doesn’t load', { ...where, seen: one.file })
-        if (one.state === 'failed') add('failed-stays', 'A message couldn’t be sent, although the connection is good again', { ...where, seen: one })
+        // To someone who has left a chat for two nothing goes any more, and the app says so.
+        const alone = list.get(room)?.direct && events.findLast((other) => other.type === 'm.room.member' && other.key !== user)?.content.membership === 'leave'
+        if (one.state === 'failed' && !alone) add('failed-stays', 'A message couldn’t be sent, although the connection is good again', { ...where, seen: one })
         if (!one.event) continue
         const right = may.get(one.event)
         if (right && !right.may && !right.sameTime && !one.quiet && !one.own) add('reads-without-right', 'Someone who isn’t in the group reads a message', { ...where, private: true, seen: one })
@@ -143,7 +145,8 @@ export async function check({ world, book, people, note, shots }) {
         const token = TOKEN.exec(preview?.text ?? preview?.file?.name ?? '')?.[1]
         const lastToken = TOKEN.exec(last.text || last.file || '')?.[1]
         const lastAt = messages.filter((one) => one.event).at(-1)
-        if (token && lastToken && token !== lastToken && lastAt === last) add('list-behind', 'The list of chats shows an older message than the chat', { ...where, seen: { list: preview.text?.slice(0, 60), chat: last.text.slice(0, 60) } })
+        // One that disappears can be gone from the list a moment after the chat was read.
+        if (token && lastToken && token !== lastToken && lastAt === last && !last.dies) add('list-behind', 'The list of chats shows an older message than the chat', { ...where, seen: { list: preview.text?.slice(0, 60), chat: last.text.slice(0, 60) } })
       }
       if (line?.in_call) add('call-ghost', 'The chat says that a call is going on, but everyone has left', { ...where, seen: { since: line.in_call, members: calls(events) } })
     }

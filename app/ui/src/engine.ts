@@ -95,7 +95,21 @@ const transport: Transport = inApp
     : new BridgeTransport()
 
 /** Run an engine command. Failures reject with an `EngineError`. */
-export const run = <T = any>(command: string, args: object = {}): Promise<T> => transport.run(command, args).then(tidy)
+/** What someone does in a chat arrives there in the order in which they did it. */
+const IN_ORDER = new Set(['timeline.send', 'timeline.send_file', 'timeline.edit', 'timeline.react'])
+const before = new Map<string, Promise<unknown>>()
+
+function inOrder(room: string, go: () => Promise<any>): Promise<any> {
+  const turn = (before.get(room) ?? Promise.resolve()).then(go)
+  const over = turn.catch(() => {}).then(() => void (before.get(room) === over && before.delete(room)))
+  before.set(room, over)
+  return turn
+}
+
+export const run = <T = any>(command: string, args: object = {}): Promise<T> => {
+  const go = () => transport.run(command, args)
+  return (IN_ORDER.has(command) && 'room' in args ? inOrder(args.room as string, go) : go()).then(tidy)
+}
 
 export const words = (error: unknown): string =>
   (error as EngineError)?.message ?? 'Something went wrong. Try again.'

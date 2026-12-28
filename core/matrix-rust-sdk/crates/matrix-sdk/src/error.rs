@@ -741,11 +741,21 @@ impl RefreshTokenError {
             Self::RefreshTokenRequired => Some(UnknownTokenErrorData::default()),
 
             Self::MatrixAuth(error) => {
-                if error.as_client_api_error()?.status_code != StatusCode::UNAUTHORIZED {
-                    return None;
-                }
+                let status = error.as_client_api_error()?.status_code;
                 match error.client_api_error_kind()? {
-                    ErrorKind::UnknownToken(data) => Some(data.clone()),
+                    ErrorKind::UnknownToken(data) if status == StatusCode::UNAUTHORIZED => {
+                        Some(data.clone())
+                    }
+                    // This is what Synapse says about a refresh token that was used up or has
+                    // expired. The device can still be there, so the user signs in again and
+                    // keeps what's on it.
+                    ErrorKind::Unknown | ErrorKind::Forbidden
+                        if status == StatusCode::FORBIDDEN =>
+                    {
+                        let mut data = UnknownTokenErrorData::default();
+                        data.soft_logout = true;
+                        Some(data)
+                    }
                     _ => None,
                 }
             }
@@ -851,6 +861,22 @@ mod tests {
         assert_matches!(
             refresh_failure(StatusCode::BAD_GATEWAY, "").retry_kind(),
             RetryKind::Transient { .. }
+        );
+
+        // Synapse's words for a refresh token that was used up. A page of a proxy
+        // with the same status says nothing about the session.
+        let used_up = refresh_failure(
+            StatusCode::FORBIDDEN,
+            r#"{"errcode": "M_UNKNOWN", "error": "refresh token isn't valid anymore"}"#,
+        );
+        assert_matches!(
+            used_up,
+            HttpError::RefreshToken(error)
+                if error.session_rejection().is_some_and(|rejection| rejection.soft_logout)
+        );
+        assert_matches!(
+            refresh_failure(StatusCode::FORBIDDEN, "<html>"),
+            HttpError::RefreshToken(error) if error.session_rejection().is_none()
         );
 
         // The homeserver rejected the refresh token so retrying would only fail
