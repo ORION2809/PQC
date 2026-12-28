@@ -78,7 +78,19 @@ class BridgeTransport implements Transport {
   }
 }
 
-const transport: Transport = inApp ? new AppTransport() : new BridgeTransport()
+/** `?demo` in a development build: made-up people, no server. See demo.ts. */
+class DemoTransport implements Transport {
+  private ready = import('./demo').then(({ demo }) => demo(deliver, new URLSearchParams(location.search).get('demo') || 'chats'))
+  async run(command: string, args: object) {
+    return (await this.ready).run(command, args)
+  }
+}
+
+const transport: Transport = inApp
+  ? new AppTransport()
+  : import.meta.env.DEV && new URLSearchParams(location.search).has('demo')
+    ? new DemoTransport()
+    : new BridgeTransport()
 
 /** Run an engine command. Failures reject with an `EngineError`. */
 export const run = <T = any>(command: string, args: object = {}): Promise<T> => transport.run(command, args)

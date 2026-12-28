@@ -125,8 +125,16 @@ function ProtectionPage() {
     [state.has_passcode, 'App lock is on', 'Without the passcode, nobody can open Nacre on this device.'],
     [https, 'The way to the server is encrypted', 'This hides from the network who you talk to. Messages are encrypted on top of it.'],
   ]
+  const on = checks.filter(([yes]) => yes).length
   return (
     <div className="stack">
+      <div className={`shield-head ${on < checks.length ? 'wary' : ''}`}>
+        {on < checks.length ? <ShieldAlert size={36} strokeWidth={1.6} aria-hidden /> : <ShieldCheck size={36} strokeWidth={1.6} aria-hidden />}
+        <span>
+          <b>{on === checks.length ? 'Everything is in place' : `${on} of ${checks.length} in place`}</b>
+          <small>{on === checks.length ? 'Your messages are protected against the computers of today and of tomorrow.' : 'Turn on what’s missing below for the full protection.'}</small>
+        </span>
+      </div>
       <section className="card">
         {checks.map(([on, title, hint]) => <Row key={title} icon={on ? ShieldCheck : ShieldAlert} title={title} hint={hint} end={<small className={on ? 'good' : 'bad'}>{on ? 'Yes' : 'No'}</small>} />)}
       </section>

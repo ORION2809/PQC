@@ -1,11 +1,11 @@
-import { MessageCircle } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { Empty } from '../parts/basics'
+import { Mark } from '../parts/basics'
 import { openChat, openRoom, rooms, say, useStore } from '../store'
 import { ChatList } from './ChatList'
 import { Conversation } from './Conversation'
 import { NewChat } from './NewChat'
 import { Settings } from './Settings'
+import { Shell } from './Start'
 
 export type Sheet = null | 'new' | 'settings'
 
@@ -69,7 +69,17 @@ export function Home() {
         <Conversation key={room} room={open} />
       ) : (
         <div className="nothing-open">
-          <Empty icon={MessageCircle} title="Pick a chat">Or press Ctrl N to start a new one.</Empty>
+          <div className="hero">
+            <span className="hero-shell" aria-hidden><Shell /><Mark size={56} /></span>
+            <h2>Pick a chat</h2>
+            <p>Or press Ctrl N to start a new one. Everything in here is encrypted so that only the people in a chat can ever read it.</p>
+            <div className="hero-keys" aria-hidden>
+              <span><kbd>Ctrl</kbd><kbd>N</kbd></span><span>New chat</span>
+              <span><kbd>Ctrl</kbd><kbd>K</kbd></span><span>Search</span>
+              <span><kbd>Alt</kbd><kbd>↑</kbd><kbd>↓</kbd></span><span>Next chat</span>
+              <span><kbd>Ctrl</kbd><kbd>,</kbd></span><span>Settings</span>
+            </div>
+          </div>
         </div>
       )}
       {sheet === 'new' && <NewChat onClose={() => setSheet(null)} />}

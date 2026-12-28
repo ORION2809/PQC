@@ -1,6 +1,6 @@
 import { Archive, ArchiveRestore, BellOff, Bell, Check, Mail, MailOpen, Phone, Pin, PinOff, Search, Settings2, SquarePen, WifiOff, X } from 'lucide-react'
 import { type KeyboardEvent, useDeferredValue, useEffect, useMemo, useState } from 'react'
-import { Avatar, Button, Empty, IconButton, Mark, Menu, spot } from '../parts/basics'
+import { Avatar, Button, Dots, Empty, IconButton, Mark, Menu, spot } from '../parts/basics'
 import { run } from '../engine'
 import { gist, shortName, when } from '../format'
 import { app, attempt, connection, leftOver, openChat, openRoom, rooms, typing, useStore } from '../store'
@@ -76,8 +76,8 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
           <Skeleton />
         ) : (
           <ul onKeyDown={moveInList}>
-            {shown.map((room) => (
-              <ChatRow key={room.id} room={room} me={state.user_id!} onMenu={(x, y) => setMenu({ room, x, y })} />
+            {shown.map((room, index) => (
+              <ChatRow key={room.id} room={room} me={state.user_id!} index={index} onMenu={(x, y) => setMenu({ room, x, y })} />
             ))}
           </ul>
         )}
@@ -137,7 +137,7 @@ function moveInList(event: KeyboardEvent<HTMLUListElement>) {
   }
 }
 
-function ChatRow({ room, me, onMenu }: { room: RoomSummary; me: string; onMenu: (x: number, y: number) => void }) {
+function ChatRow({ room, me, index, onMenu }: { room: RoomSummary; me: string; index: number; onMenu: (x: number, y: number) => void }) {
   const open = useStore(openRoom) === room.id
   const writing = useStore(typing)[room.id]?.length
   const { preview } = room
@@ -149,8 +149,10 @@ function ChatRow({ room, me, onMenu }: { room: RoomSummary; me: string; onMenu: 
       <button
         type="button"
         className="chat-row"
+        style={{ ['--i' as string]: Math.min(index, 12) }}
         aria-current={open ? 'true' : undefined}
         data-unread={unread}
+        data-call={room.in_call}
         onClick={() => {
           // The chat that's already open: back to writing.
           if (openRoom.get() === room.id && !matchMedia('(pointer: coarse)').matches) document.querySelector<HTMLElement>('.composer textarea')?.focus()
@@ -170,7 +172,7 @@ function ChatRow({ room, me, onMenu }: { room: RoomSummary; me: string; onMenu: 
           </span>
           <span className="chat-bottom">
             <span className="preview">
-              {writing ? <i className="writing">{room.direct ? 'typing…' : 'someone is typing…'}</i> : draft && !open ? <><i className="draft">Draft:</i> {draft}</> : preview ? <>{['message', 'deleted'].includes(preview.content.kind) ? who : ''}{gist(preview.content, me, preview.sender, preview.name)}</> : room.at ? '' : 'No messages yet'}
+              {writing ? <i className="writing">{room.direct ? 'typing' : 'someone is typing'}<Dots /></i> : draft && !open ? <><i className="draft">Draft:</i> {draft}</> : preview ? <>{['message', 'deleted'].includes(preview.content.kind) ? who : ''}{gist(preview.content, me, preview.sender, preview.name)}</> : room.at ? '' : 'No messages yet'}
             </span>
             {preview?.state === 'failed' && <span className="failed-dot" title="Not sent">!</span>}
             {room.in_call && <Phone size={14} className="in-call" aria-label="Call going on" />}

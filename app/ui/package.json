@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@fontsource-variable/schibsted-grotesk": "^5.3.1",
+    "@fontsource/instrument-serif": "^6.0.0",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tauri-apps/plugin-fs": "^2.8.0",

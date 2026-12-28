@@ -1,6 +1,6 @@
 import { ArrowDown, ArrowLeft, Info, Phone, ShieldAlert, ShieldCheck, Shield, Video, WifiOff } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Avatar, Button, Empty, IconButton } from '../parts/basics'
+import { Avatar, Button, Dots, Empty, IconButton, Mark } from '../parts/basics'
 import { Composer, type Editing } from '../parts/Composer'
 import { MessageRow, Note } from '../parts/Message'
 import { call, joinCall } from '../call'
@@ -54,8 +54,9 @@ export function Conversation({ room }: { room: RoomSummary }) {
   useEffect(() => void reload(), [memberEvents, room.direct, room.people, room.name, room.avatar, details, reload])
 
   const status = writing.length
-    ? writing.length === 1 ? `${room.direct ? '' : `${nameOf(writing[0])} is `}typing…` : `${writing.length} people are typing…`
+    ? writing.length === 1 ? `${room.direct ? '' : `${nameOf(writing[0])} is `}typing` : `${writing.length} people are typing`
     : room.direct ? (contact?.verified ? 'Verified' : (contact?.user_id ?? '')) : people(info?.people.length ?? room.people)
+  const tone = writing.length ? 'writing' : changed.length ? 'wary' : contact?.verified ? 'safe' : ''
 
   return (
     <>
@@ -66,9 +67,10 @@ export function Conversation({ room }: { room: RoomSummary }) {
             <Avatar name={room.name} seed={room.contact ?? room.id} url={room.avatar} size={40} />
             <span>
               <b>{room.name}</b>
-              <small className={writing.length ? 'writing' : ''}>
+              <small className={tone}>
                 {!writing.length && (changed.length ? <ShieldAlert size={13} aria-hidden /> : contact?.verified ? <ShieldCheck size={13} aria-hidden /> : <Shield size={13} aria-hidden />)}
                 {status}
+                {writing.length > 0 && <Dots />}
               </small>
             </span>
           </button></h1>
@@ -304,11 +306,13 @@ const NOBODY: string[] = []
 const isBubble = (item: Item) => ['message', 'deleted', 'undecryptable', 'unprotected', 'unsupported'].includes(item.kind)
 
 function Beginning({ room }: { room: RoomSummary }) {
+  const keys = useStore(app).protection?.key_exchange
   return (
     <div className="beginning">
       <Avatar name={room.name} seed={room.contact ?? room.id} url={room.avatar} size={76} />
       <h2>{room.name}</h2>
       <p>Only the people in this chat can open its messages and calls. The server can’t. Keeping them now to break them with a quantum computer later isn’t expected to work either.</p>
+      <span className="seal"><Mark size={16} /> {keys ? `Keys from ${keys}` : 'Post-quantum encrypted'}</span>
     </div>
   )
 }

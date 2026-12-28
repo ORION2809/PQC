@@ -1,5 +1,5 @@
 import { ArrowRight, Check, Copy, Download, Hourglass, KeyRound, LockKeyhole, Smartphone } from 'lucide-react'
-import { type FormEvent, type ReactNode, useEffect, useState } from 'react'
+import { type FormEvent, type ReactNode, useEffect, useId, useState } from 'react'
 import { Button, Confirm, Dialog, Field, Mark } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { app, attempt, kept, recoveryInSettings, recoveryKept, say, useStore } from '../store'
@@ -8,11 +8,17 @@ import { saveFile } from '../system'
 
 const server = kept('server', '')
 
-function Frame({ title, lead, children }: { title: string; lead?: ReactNode; children: ReactNode }) {
+function Frame({ title, lead, children }: { title: ReactNode; lead?: ReactNode; children: ReactNode }) {
   return (
     <main className="start">
       <div className="start-art" aria-hidden>
         <Shell />
+        <span className="shell-light" />
+        <div className="start-brand">
+          <div className="wordmark"><Mark size={34} onDark /><span>Nacre</span></div>
+          <p>Private today. <em>Private after quantum.</em></p>
+          <small>Messages and calls that a recording made today can’t be opened tomorrow, not even with a quantum computer.</small>
+        </div>
       </div>
       <section className="start-panel">
         <div className="start-inner">
@@ -27,30 +33,36 @@ function Frame({ title, lead, children }: { title: string; lead?: ReactNode; chi
 }
 
 /** Layers of a shell. Each stands for a key that is thrown away after use. */
-function Shell() {
+export function Shell() {
+  const id = useId()
   return (
     <svg viewBox="0 0 600 600" className="shell">
       <defs>
-        <linearGradient id="sheen" x1="0" y1="0" x2="1" y2="1">
+        <linearGradient id={id} x1="0" y1="0" x2="1" y2="1">
           <stop offset="0" stopColor="#fff4e6" />
           <stop offset=".3" stopColor="#a9dcd3" />
           <stop offset=".55" stopColor="#f3c3b8" />
           <stop offset=".8" stopColor="#b9cbf0" />
           <stop offset="1" stopColor="#f6ead9" />
         </linearGradient>
+        <radialGradient id={`${id}-glow`} cx="0.42" cy="0.52" r="0.45">
+          <stop offset="0" stopColor="#fff4e6" stopOpacity="0.28" />
+          <stop offset="1" stopColor="#fff4e6" stopOpacity="0" />
+        </radialGradient>
       </defs>
-      {Array.from({ length: 22 }, (_, ring) => (
+      <circle cx="300" cy="300" r="300" fill={`url(#${id}-glow)`} />
+      {Array.from({ length: 24 }, (_, ring) => (
         <ellipse
           key={ring}
           cx={300 + ring * 3.2}
           cy={330 - ring * 6.5}
-          rx={286 - ring * 12.4}
-          ry={262 - ring * 11.6}
+          rx={286 - ring * 11.8}
+          ry={262 - ring * 11}
           transform={`rotate(${-24 + ring * 2.1} 300 300)`}
           fill="none"
-          stroke="url(#sheen)"
-          strokeWidth={ring % 4 === 0 ? 2.6 : 1.1}
-          opacity={0.25 + ring * 0.03}
+          stroke={`url(#${id})`}
+          strokeWidth={ring % 4 === 0 ? 2.8 : 1.1}
+          opacity={0.22 + ring * 0.028}
         />
       ))}
     </svg>
@@ -97,7 +109,7 @@ export function Welcome() {
   const known = ['bad_server', 'name_taken', 'bad_name', 'weak_password', 'wrong_password', 'needs_invite_code']
   return (
     <Frame
-      title={creating ? 'Private today, and built to stay private.' : 'Welcome back.'}
+      title={creating ? <>Private today, and <em>built to stay private.</em></> : 'Welcome back.'}
       lead={creating ? 'Messages and calls are encrypted against the computers of today and the quantum computers of tomorrow.' : 'Sign in, then approve this device with your recovery key or another device.'}
     >
       <form onSubmit={submit} className="stack">

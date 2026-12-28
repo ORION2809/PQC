@@ -40,7 +40,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
       <header><h2>{info.direct ? 'Contact' : 'Group'}</h2><IconButton icon={X} label="Close details" onClick={onClose} /></header>
       <div className="details-scroll">
         <div className="details-head">
-          <span className="with-camera">
+          <span className="with-camera" data-verified={Boolean(other && contact?.verified)}>
             <Avatar name={info.name} seed={room.contact ?? room.id} url={room.avatar} size={96} />
             {!info.direct && info.can.rename && <IconButton icon={Camera} label="Change the picture" look="camera" size={16} onClick={() => picture.current?.click()} />}
             <input ref={picture} type="file" accept="image/*" hidden onChange={async (event) => {

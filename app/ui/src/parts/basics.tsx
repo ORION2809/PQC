@@ -4,8 +4,26 @@ import { initials } from '../format'
 import { useMedia } from '../media'
 import { toasts, useStore } from '../store'
 
-export function Mark({ size = 40 }: { size?: number }) {
-  return <img src="./icon.svg" width={size} height={size} alt="" className="mark" />
+/** The mark: a nacre spiral on deep teal. Drawn here so that it can sit on any ground. */
+export function Mark({ size = 40, onDark }: { size?: number; onDark?: boolean }) {
+  const id = useId()
+  return (
+    <svg viewBox="0 0 64 64" width={size} height={size} className={`mark ${onDark ? 'on-dark' : ''}`} aria-hidden>
+      <defs>
+        <linearGradient id={id} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#fff5e8" /><stop offset=".3" stopColor="#b6e2db" />
+          <stop offset=".55" stopColor="#f5cdc2" /><stop offset=".78" stopColor="#c0d1f2" /><stop offset="1" stopColor="#faf0e2" />
+        </linearGradient>
+      </defs>
+      <rect className="mark-ground" width="64" height="64" rx="15" />
+      <path d="M32 13c11.6 0 20 8.3 20 18.6C52 42 43.6 50 33 50c-8.7 0-15.5-6.2-15.5-14.2 0-6.9 5.5-12.3 12.5-12.3 5.9 0 10.3 4.2 10.3 9.6 0 4.6-3.5 8.1-7.9 8.1-3.6 0-6.3-2.4-6.3-5.6" fill="none" stroke={`url(#${id})`} strokeWidth="5.5" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+/** Three breathing dots, after "typing". */
+export function Dots() {
+  return <span className="dots" aria-hidden><i /><i /><i /></span>
 }
 
 /** The hue comes from the name, so that people keep their color everywhere. */
@@ -95,7 +113,7 @@ export function Dialog({ title, onClose, children, wide, footer }: { title: stri
     dialog.showModal()
     // The browser picks the first button, which closes it. Whoever has a keyboard wants to type.
     // On a phone that would bring up the keyboard without being asked.
-    if (!matchMedia('(pointer: coarse)').matches) dialog.querySelector<HTMLElement>(FIELDS)?.focus()
+    if (!matchMedia('(pointer: coarse)').matches) (dialog.querySelector<HTMLElement>(FIELDS) ?? dialog.querySelector<HTMLElement>('.dialog-body'))?.focus()
     return () => dialog.close()
   }, [])
   return (
@@ -109,7 +127,7 @@ export function Dialog({ title, onClose, children, wide, footer }: { title: stri
       }}
       onMouseDown={(event) => event.target === box.current && close.current?.()}
     >
-      <div className="dialog-body">
+      <div className="dialog-body" tabIndex={-1}>
         <header>
           <h2>{title}</h2>
           {onClose && <IconButton icon={X} label="Close" onClick={onClose} />}
