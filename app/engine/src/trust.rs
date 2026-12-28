@@ -438,10 +438,19 @@ impl Engine {
     /// until it's back, so that the interface doesn't show the old state.
     async fn see_own_approval(&self, client: &Client) -> Result<()> {
         let user = client.user_id().expect("signed in").to_owned();
-        for _ in 0..20 {
-            client.encryption().request_user_identity(&user).await?;
+        let encryption = client.encryption();
+        for round in 1..=20 {
+            encryption.request_user_identity(&user).await?;
             if self.protection(client).await?.device_approved {
                 return Ok(());
+            }
+            // Right after signing in, the server may not have had the device's
+            // keys yet. Then it dropped the signature.
+            if round % 5 == 0
+                && let Some(device) = encryption.get_own_device().await?
+                && let Err(error) = device.verify().await
+            {
+                tracing::warn!("Couldn't sign this device again: {error}");
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
