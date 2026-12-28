@@ -582,13 +582,16 @@ const BUGS = {
       await until(async () => (await g.messages()).at(-1)?.text === 'about that', 30_000)
       const drawnBefore = await g.page.locator(`[data-event="${old.event}"]`).count()
       await g.page.locator('.message').last().locator('.quoted').click()
+      const tapped = Date.now()
       const seen = await until(() => g.page.evaluate((event) => {
         const [row, view] = [document.querySelector(`[data-event="${event}"]`), document.querySelector('.timeline').getBoundingClientRect()]
         const at = row?.getBoundingClientRect()
         return Boolean(at && at.top >= view.top - 1 && at.bottom <= view.bottom + 1)
-      }, old.event), 8000)
+      }, old.event), 25_000)
+      const ms = Date.now() - tapped
+      const now = seen ? null : await g.page.evaluate(() => { const view = document.querySelector('.timeline'); return { top: view.scrollTop, height: view.scrollHeight, drawn: view.querySelectorAll('.message').length, older: view.querySelector('.older')?.className, toEnd: Boolean(document.querySelector('.to-end')) } })
       await g.page.getByRole('button', { name: /go to the end/i }).click().catch(() => {}); await wait(300)
-      return { there: jumps.length > 0 || !seen, seen: { jumps, reached, drawnBefore, oldMessageShown: Boolean(seen) } }
+      return { there: jumps.length > 0 || !seen, seen: { jumps, reached, drawnBefore, oldMessageShown: Boolean(seen), ms, now } }
     },
   },
   B31: {

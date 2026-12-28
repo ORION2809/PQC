@@ -25,4 +25,4 @@ for (const line of read('findings.jsonl').split('\n').filter(Boolean)) {
   if (!one.private) for (const line of before(one)) console.log('  before', line)
 }
 const failed = log.filter((one) => one.kind === 'failed')
-for (const one of failed.slice(0, 60)) console.log('FAILED', JSON.stringify({ t: one.t, gadget: one.gadget, move: one.move, calm: one.calm, words: one.words?.slice(0, 260), heading: one.seen?.heading, call: one.seen?.call, toasts: one.seen?.toasts }))
+for (const one of failed.slice(0, 60)) console.log('FAILED', JSON.stringify({ t: one.t, gadget: one.gadget, move: one.move, calm: one.calm, words: one.words?.slice(0, 700), heading: one.seen?.heading, call: one.seen?.call, toasts: one.seen?.toasts }))

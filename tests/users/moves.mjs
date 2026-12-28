@@ -255,7 +255,8 @@ export const MOVES = {
   remove: {
     often: 0.3, async plan(g, c) { const room = c.dice.pick((await chats(g)).filter((one) => !one.direct && one.people > 2)); return room && { room: room.id, nth: c.dice.between(0, 5) } },
     async go(g, { room, nth }) {
-      await person(g, room, nth, 'Remove from group')
+      const me = await person(g, room, nth, 'Remove from group')
+      if (me) return me
       await g.page.getByRole('dialog').getByRole('button', { name: 'Remove', exact: true }).click()
     },
   },
