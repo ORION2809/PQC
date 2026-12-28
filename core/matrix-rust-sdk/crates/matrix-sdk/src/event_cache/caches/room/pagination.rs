@@ -396,6 +396,12 @@ impl PaginatedCache for Arc<RoomEventCacheInner> {
         // timeline ordering of [D, E, F, A, B, C], which is incorrect. So we do
         // have to remove all the events, in case this happens (see also #4746).
 
+        let all_duplicates = all_duplicates
+            && state.room_linked_chunk().stand_in_this_order(
+                events.iter().rev(),
+                &[&in_memory_duplicated_event_ids, &in_store_duplicated_event_ids],
+            );
+
         if !all_duplicates {
             // Let's forget all the previous events.
             state
