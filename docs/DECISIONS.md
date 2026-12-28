@@ -102,3 +102,5 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 96 | Classical backup, sign-in by QR code, dehydrated devices and sharing old keys with new members are refused in the library, not only unused by the app | One changed line shouldn't open them again |
 | 97 | libcrux is built without its code for vector units | Only the portable code is the verified part that the app relies on (4) |
 | 98 | The server takes no older version by itself, knows the repository by its number, and refuses a version only after two tries | A busy machine isn't a bad version, and an old one brings old mistakes back |
+| 99 | When the server's answer gets lost, the app looks what happened before it does anything again: a group, an account and a new password are never asked for twice blindly | On a bad line the first ask often arrived, so a second one makes two groups or finds its own name taken |
+| 100 | On Android the app takes changes of text size, display and language itself, and starts afresh when Android gives it a new screen | The page and its engine can't move from one screen into another, and stood still |
