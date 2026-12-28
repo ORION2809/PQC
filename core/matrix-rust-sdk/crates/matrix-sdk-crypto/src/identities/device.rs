@@ -980,6 +980,11 @@ impl DeviceData {
                 self.ed25519_key().map(Box::new),
                 device_keys.ed25519_key().map(Box::new),
             ))
+        } else if self.curve25519_key() != device_keys.curve25519_key() {
+            Err(SignatureError::EncryptionKeyChanged(
+                self.curve25519_key(),
+                device_keys.curve25519_key(),
+            ))
         } else if self.device_keys.as_ref() != device_keys {
             trace!(
                 user_id = ?self.user_id(),
@@ -1142,12 +1147,16 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use ruma::{MilliSecondsSinceUnixEpoch, user_id};
+    use assert_matches::assert_matches;
+    use ruma::{
+        DeviceKeyAlgorithm, DeviceKeyId, MilliSecondsSinceUnixEpoch, canonical_json::to_canonical_value,
+        device_id, user_id,
+    };
     use serde_json::json;
     use vodozemac::{Curve25519PublicKey, Ed25519PublicKey};
 
     use super::testing::{device_keys, get_device};
-    use crate::{DeviceData, identities::LocalTrust};
+    use crate::{Account, DeviceData, error::SignatureError, identities::LocalTrust};
 
     #[test]
     fn create_a_device() {
@@ -1194,6 +1203,42 @@ pub(crate) mod tests {
         // A second call to `update_device` with the same data should return
         // `false`.
         assert!(!device.update_device(&device_keys).unwrap());
+    }
+
+    /// A device keeps its Curve25519 key, also when it signed another one.
+    #[test]
+    fn a_device_with_another_curve25519_key_is_refused() {
+        let account =
+            Account::with_device_id(user_id!("@example:localhost"), device_id!("BNYQQWUMXO"));
+        let known = account.device_keys();
+        let key_id = DeviceKeyId::from_parts(DeviceKeyAlgorithm::Curve25519, &known.device_id);
+        let mut device = DeviceData::try_from(&known).unwrap();
+
+        let update_with = |key: Option<Curve25519PublicKey>| {
+            let mut keys = account.unsigned_device_keys();
+            keys.keys.remove(&key_id);
+            keys.keys.extend(key.map(|key| (key_id.clone(), key.into())));
+            let signature = account.sign_json(to_canonical_value(&keys).unwrap()).unwrap();
+            keys.signatures.add_signature(
+                keys.user_id.clone(),
+                DeviceKeyId::from_parts(DeviceKeyAlgorithm::Ed25519, &keys.device_id),
+                signature,
+            );
+            keys.check_self_signature().unwrap();
+
+            keys
+        };
+
+        let other = Curve25519PublicKey::from([7; 32]);
+        assert_matches!(
+            device.update_device(&update_with(Some(other))),
+            Err(SignatureError::EncryptionKeyChanged(Some(_), Some(_)))
+        );
+        assert_matches!(
+            device.update_device(&update_with(None)),
+            Err(SignatureError::EncryptionKeyChanged(Some(_), None))
+        );
+        assert_eq!(device.as_device_keys(), &known);
     }
 
     #[test]

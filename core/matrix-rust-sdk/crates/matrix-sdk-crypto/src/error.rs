@@ -316,6 +316,11 @@ pub enum SignatureError {
     #[error("the signing key that used to sign the object has changed, old: {0:?}, new: {1:?}")]
     SigningKeyChanged(Option<Box<Ed25519PublicKey>>, Option<Box<Ed25519PublicKey>>),
 
+    /// A device has another Curve25519 key than before. A device keeps its keys
+    /// for as long as it exists.
+    #[error("the Curve25519 key of the device has changed, old: {0:?}, new: {1:?}")]
+    EncryptionKeyChanged(Option<Curve25519PublicKey>, Option<Curve25519PublicKey>),
+
     /// The signed object couldn't be deserialized.
     #[error(transparent)]
     JsonError(#[from] CanonicalJsonError),
