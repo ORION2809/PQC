@@ -98,15 +98,18 @@ A push to that branch is all it takes:
 2. The real server looks every two minutes. It takes the version only if GitHub says that this very
    workflow passed for a push to `deployment` in this repository. Pull requests and copies of the
    repository don't count.
-3. It copies the database, puts the new version in place, and checks chats, calls, tickets and the
+3. It fetches and builds everything first, while the server goes on as it is. If that doesn't work,
+   because the network, the disk or another installation is in the way, it tries again ten minutes later.
+4. It copies the database, puts the new version in place, and checks chats, calls, tickets and the
    database from where the app comes in. Only what changed gets restarted.
-4. If a check fails it goes back to the version before, with the copied database if need be, and never
-   tries that version again.
-5. The workflow [Live](../.github/workflows/live.yml) turns red if the version doesn't arrive.
+5. If a check fails it goes back to the version before, with the copied database if need be. The
+   version gets a second try an hour later, then it's refused. If the version before doesn't come up
+   either, it's the machine's trouble: it tries that one again every two minutes, and refuses nothing.
+6. The workflow [Live](../.github/workflows/live.yml) turns red if the version doesn't arrive.
 
 So GitHub holds no key to the server, and no port is open for updates. Whoever may push to this
 repository decides what runs on the server. `https://…/.well-known/nacre/version` says which version
-that is, and `sudo nacre-update status` which ones were refused.
+that is, and `sudo nacre-update status` which ones were refused or wait for another try.
 
 ### Oracle's always-free services
 

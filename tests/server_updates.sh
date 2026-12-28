@@ -1,5 +1,6 @@
 #!/bin/bash
-# Tries what nacre-update does with a good version, one that didn't pass, and two that break.
+# Tries what nacre-update does with a good version, one that didn't pass, two that break,
+# and a machine that can't do it right now.
 # Runs on the clean machine of .github/workflows/server.yml, against a copy of the repository there.
 set -euo pipefail
 # Here only this file looks for updates, not the timer.
@@ -24,6 +25,9 @@ change() {
 version() { curl -fsS --resolve "$name:443:127.0.0.1" "https://$name/.well-known/nacre/version"; }
 is() { [ "$1" = "$2" ] || { echo "FAIL $3: $1 instead of $2"; exit 1; }; echo "ok   $3"; }
 main_pid() { systemctl show -p MainPID --value "$1"; }
+# After a failure it waits before it tries the same version again. This lets that time pass.
+soon() { awk '{ print $1, $2, 0 }' /var/lib/nacre/tries > /tmp/tries && mv /tmp/tries /var/lib/nacre/tries; }
+refused() { nacre-update status | grep -cxF "Refused: $1" || true; }
 code=$(nacre-invite 5 1)
 
 first=$(version)
@@ -39,12 +43,41 @@ is "$(version)" "$next" "a version that passed gets in by itself"
 curl -fsS --resolve "$name:443:127.0.0.1" "https://$name/" | grep -q changed
 is "$(main_pid livekit) $(main_pid synapse)" "$calls $chats" "chats and calls went on meanwhile"
 
+good=$(change "Another small change" hosting/server/Caddyfile 's/A changed Nacre/A newly changed Nacre/')
+echo "$good" >> /srv/passed
+calls=$(main_pid livekit) chats=$(main_pid synapse)
+echo 'NACRE_ROOM=999999999' >> /etc/nacre/answers
+nacre-update && exit 1
+is "$(version) $(refused "$good")" "$next 0" "with a full disk the version waits, and isn't refused"
+is "$(main_pid livekit) $(main_pid synapse)" "$calls $chats" "chats and calls didn't notice"
+sed -i '$d' /etc/nacre/answers
+
+# Synapse can't start with that, whatever the version.
+echo 'NACRE_KEEP_DAYS=many' >> /etc/nacre/answers
+soon
+nacre-update && exit 1
+is "$(refused "$good")" 0 "when the version before doesn't come up either, it isn't the new one's fault"
+sed -i '$d' /etc/nacre/answers
+nacre-update || true
+nacre-check
+is "$(version)" "$next" "the server mends itself once the trouble is over"
+is "$(cd / && runuser -u synapse -- psql -qAtX -d synapse -c "select count(*) from registration_tokens where token = '$code'")" 1 "with the data as it was"
+soon
+nacre-update
+is "$(version)" "$good" "and then takes the version that waited"
+next=$good
+
 broken=$(change "This breaks calls" hosting/server/units/livekit.service 's|^ExecStart=.*|ExecStart=/bin/false|')
 echo "$broken" >> /srv/passed
 nacre-update && exit 1
 is "$(version)" "$next" "a version that breaks calls is taken back"
 nacre-check
-is "$(nacre-update status | tail -1)" "Refused: $broken" "it isn't tried again"
+nacre-update
+is "$(version) $(refused "$broken")" "$next 0" "it gets a second try, but not at once"
+soon
+nacre-update && exit 1
+is "$(version) $(refused "$broken")" "$next 1" "after that it isn't tried again"
+nacre-check
 nacre-update
 
 worse=$(change "This breaks the database" hosting/server/install.sh "s|^say \"Start\"|runuser -u postgres -- psql -d synapse -c 'drop table users cascade'; false|")

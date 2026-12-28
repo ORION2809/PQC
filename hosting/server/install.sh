@@ -7,13 +7,19 @@
 # NACRE_LETSENCRYPT_TERMS=yes says that you accept the terms of Let's Encrypt, who sign the
 # certificate for https: https://letsencrypt.org/repository/
 # Every secret is made here and stays here, in /etc/nacre and in Synapse's own folder.
+#
+# `install.sh get` only fetches and builds what this version needs, and changes nothing that runs.
+# `install.sh put` does the rest, without the network. Without a word it does both.
 set -Eeuo pipefail
+only=${1:-}
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 export DEBIAN_FRONTEND=noninteractive
 umask 022
 say() { echo "nacre: $*"; }
-trap 'say "Stopped at line $LINENO. Everything so far is in what it said above"' ERR
+# Until "Programs" a failure says nothing about this version: no network, a full disk, or another
+# program that installs something. nacre-update knows that by the 75 and tries again later.
+trap 'say "Stopped at line $LINENO. Everything so far is in what it said above"; exit 75' ERR
 
 livekit=1.14.1
 declare -A livekit_sum=(
@@ -27,11 +33,18 @@ declare -A caddy_sum=(
   [arm64]=9e5e76d7888542924de2c25353ae87c5f77e2a22c5b1198633cae13688922282e05383d142599205c88d8d80eee5e967d291214d7abce4835329a191b20dd6e0
 )
 
-say "Programs from Ubuntu"
-apt-get -o DPkg::Lock::Timeout=600 update -q
-apt-get -o DPkg::Lock::Timeout=600 install -yq --no-install-recommends \
-  git ca-certificates curl openssl iptables python3-venv python3-yaml postgresql nginx-light libnginx-mod-stream \
-  certbot unattended-upgrades gcc libc6-dev cmake "$(apt-cache pkgnames cargo-1. | grep -xE 'cargo-1\.[0-9]+' | sort -V | tail -1 | grep . || echo cargo)"
+if [ "$(df --output=avail -m /var | tail -1)" -lt "${NACRE_ROOM:-1500}" ]; then
+  say "There's too little room on the disk"
+  exit 75
+fi
+
+if [ "$only" != put ]; then
+  say "Programs from Ubuntu"
+  apt-get -o DPkg::Lock::Timeout=600 update -q
+  apt-get -o DPkg::Lock::Timeout=600 install -yq --no-install-recommends \
+    git ca-certificates curl openssl iptables python3-venv python3-yaml postgresql nginx-light libnginx-mod-stream \
+    certbot unattended-upgrades gcc libc6-dev cmake "$(apt-cache pkgnames cargo-1. | grep -xE 'cargo-1\.[0-9]+' | sort -V | tail -1 | grep . || echo cargo)"
+fi
 
 say "Memory"
 memory=$(awk '/^MemTotal/ {print int($2 / 1024)}' /proc/meminfo)
@@ -72,9 +85,18 @@ for one in macaroon-secret form-secret livekit-secret; do secret "$one"; done
 [ -s /etc/nacre/signing-key ] ||
   (umask 077; echo "ed25519 a_$(openssl rand -hex 2) $(openssl rand -base64 32 | tr -d =)" > /etc/nacre/signing-key)
 
+# What this version needs waits here until "Programs" below, and stays for the way back to it.
+programs=$repo/programs
+mkdir -p "$programs"
+
 say "Synapse"
 [ -x /opt/synapse/bin/python ] || python3 -m venv /opt/synapse
-/opt/synapse/bin/pip install -q --disable-pip-version-check --require-hashes --only-binary :all: -r "$here/requirements.txt"
+pip() { /opt/synapse/bin/pip "$1" -q --disable-pip-version-check --require-hashes --only-binary :all: -r "$here/requirements.txt" "${@:2}"; }
+if [ ! -d "$programs/synapse" ]; then
+  rm -rf "$programs/synapse.part"
+  pip download -d "$programs/synapse.part"
+  mv "$programs/synapse.part" "$programs/synapse"
+fi
 
 arch=$(dpkg --print-architecture)
 # fetch ADDRESS PROGRAM CHECK SUM: takes one program out of an archive, once the sum is right.
@@ -84,31 +106,50 @@ fetch() {
   curl -fsSL --retry 5 -o "$part/archive" "$1"
   echo "$4  $part/archive" | "$3" -c --quiet
   tar xzf "$part/archive" -C "$part" "$2"
-  install -m 755 "$part/$2" /usr/local/bin/
+  install -m 755 "$part/$2" "$programs/$2.part"
+  mv "$programs/$2.part" "$programs/$2"
   rm -r "$part"
 }
+# have PROGRAM VERSION WORDS...: is it here already, in this version, or does the machine run it?
+have() {
+  [ -x "$programs/$1" ] && return
+  "/usr/local/bin/$1" "${@:3}" 2> /dev/null | grep -qF "$2" && cp "/usr/local/bin/$1" "$programs/$1"
+}
 say "LiveKit"
-/usr/local/bin/livekit-server --version 2> /dev/null | grep -qF "$livekit" ||
+have livekit-server "$livekit" --version ||
   fetch "https://github.com/livekit/livekit/releases/download/v$livekit/livekit_${livekit}_linux_$arch.tar.gz" \
     livekit-server sha256sum "${livekit_sum[$arch]}"
 say "Caddy"
 # Not the one from Ubuntu: https needs ML-KEM, which older ones don't have.
-/usr/local/bin/caddy version 2> /dev/null | grep -qF "v$caddy " ||
+have caddy "v$caddy " version ||
   fetch "https://github.com/caddyserver/caddy/releases/download/v$caddy/caddy_${caddy}_linux_$arch.tar.gz" \
     caddy sha512sum "${caddy_sum[$arch]}"
 
-say "The ticket service, built from this repository"
-build=/var/lib/nacre-build/src
-install -d -o nacre-build -g nacre-build "$build"
-cp -r "$repo/app/call-token" "$repo/app/Cargo.toml" "$repo/app/Cargo.lock" "$build/"
-# Only this one member, so that the build doesn't need the rest of the app.
-sed -i -E 's/^members = .*/members = ["call-token"]/' "$build/Cargo.toml"
-chown -R nacre-build: "$build"
-cargo=$(ls /usr/bin/cargo-1.[0-9]* 2> /dev/null | sort -V | tail -1 || true)
-(cd "$build" && runuser -u nacre-build -- env HOME=/var/lib/nacre-build \
-  ${cargo:+RUSTC=${cargo/cargo/rustc}} ${CARGO_HTTP_CAINFO:+CARGO_HTTP_CAINFO=$CARGO_HTTP_CAINFO} ${HTTPS_PROXY:+HTTPS_PROXY=$HTTPS_PROXY} \
-  "${cargo:-cargo}" build -q --release -p nacre-call-token)
-install -m 755 "$build/target/release/nacre-call-token" /usr/local/bin/
+if [ ! -x "$programs/nacre-call-token" ]; then
+  say "The ticket service, built from this repository"
+  build=/var/lib/nacre-build/src
+  install -d -o nacre-build -g nacre-build "$build"
+  cp -r "$repo/app/call-token" "$repo/app/Cargo.toml" "$repo/app/Cargo.lock" "$build/"
+  # Only this one member, so that the build doesn't need the rest of the app.
+  sed -i -E 's/^members = .*/members = ["call-token"]/' "$build/Cargo.toml"
+  chown -R nacre-build: "$build"
+  cargo=$(ls /usr/bin/cargo-1.[0-9]* 2> /dev/null | sort -V | tail -1 || true)
+  in_build() {
+    (cd "$build" && runuser -u nacre-build -- env HOME=/var/lib/nacre-build \
+      ${cargo:+RUSTC=${cargo/cargo/rustc}} ${CARGO_HTTP_CAINFO:+CARGO_HTTP_CAINFO=$CARGO_HTTP_CAINFO} ${HTTPS_PROXY:+HTTPS_PROXY=$HTTPS_PROXY} \
+      "${cargo:-cargo}" "$@")
+  }
+  in_build build -q --release -p nacre-call-token
+  install -m 755 "$build/target/release/nacre-call-token" "$programs/"
+fi
+[ "$only" != get ] || exit 0
+
+trap 'say "Stopped at line $LINENO. Everything so far is in what it said above"' ERR
+say "Programs"
+pip install --no-index --find-links "$programs/synapse"
+for one in livekit-server caddy nacre-call-token; do
+  cmp -s "$programs/$one" "/usr/local/bin/$one" || install -m 755 "$programs/$one" /usr/local/bin/
+done
 
 say "Database"
 version=$(ls /etc/postgresql | sort -V | tail -1)
