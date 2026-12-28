@@ -362,7 +362,7 @@ impl Engine {
                     self.watch_end(saved);
                     return Ok(());
                 }
-                let client = self.client(&saved.server).await?;
+                let client = self.client(&saved.server, &saved.address).await?;
                 Box::pin(client.restore_session(saved.session)).await?;
                 Box::pin(self.open(client)).await?;
             }
@@ -405,7 +405,9 @@ impl Engine {
         self.0.dir.join("store")
     }
 
-    async fn client(&self, server: &str) -> Result<Client> {
+    /// `server` is what the user typed. It may lead to the real address, which takes a
+    /// connection to find out. With `known`, that was done before.
+    async fn client(&self, server: &str, known: &str) -> Result<Client> {
         let key = self.key().await?;
         let server = server.trim();
         let url = if server.contains("://") {
@@ -428,7 +430,9 @@ impl Engine {
             .pool_max_size(4);
         let index_key = STANDARD_NO_PAD.encode(*key);
         let builder = Client::builder();
-        let builder = if local {
+        let builder = if !known.is_empty() {
+            builder.homeserver_url(known)
+        } else if local {
             builder.homeserver_url(&url)
         } else {
             builder.server_name_or_homeserver_url(url.as_str())
@@ -475,7 +479,7 @@ impl Engine {
     async fn register(&self, args: Register) -> Result<()> {
         let _guard = self.0.switching.lock().await;
         self.must_be_signed_out().await?;
-        let client = self.client(&args.server).await?;
+        let client = self.client(&args.server, "").await?;
         let mut request = assign!(register::v3::Request::new(), {
             username: Some(args.username.trim().to_lowercase()),
             password: Some(args.password.clone()),
@@ -535,7 +539,7 @@ impl Engine {
     async fn login(&self, args: Login) -> Result<()> {
         let _guard = self.0.switching.lock().await;
         self.must_be_signed_out().await?;
-        let client = self.client(&args.server).await?;
+        let client = self.client(&args.server, "").await?;
         let device = args.device.unwrap_or_else(default_device_name);
         client
             .matrix_auth()
@@ -568,7 +572,8 @@ impl Engine {
         let Some(mut saved) = self.saved_session().await else {
             return Err(Error::new("signed_out", "Sign in first."));
         };
-        let client = self.client(&saved.server).await?;
+        // It may have moved since.
+        let client = self.client(&saved.server, "").await?;
         let meta = &saved.session.meta;
         let who = UserIdentifier::Matrix(meta.user_id.clone().into());
         let password = login::v3::Password::new(who, password.to_owned());
@@ -985,6 +990,20 @@ mod tests {
         let state = engine.dispatch("app.clear", json!({})).await.unwrap();
         assert_eq!(state["phase"], "signed_out");
         assert!(!dir.path().join("store").exists());
+    }
+
+    #[tokio::test]
+    async fn a_known_server_is_used_without_asking_and_only_with_https() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(dir.path(), crate::vault::random_secret()).unwrap();
+        engine.dispatch("app.start", json!({})).await.unwrap();
+        // Nothing answers at this address, and nothing has to.
+        let known = "https://real.chat.invalid/";
+        let client = engine.client("chat.invalid", known).await.unwrap();
+        assert_eq!(client.homeserver().as_str(), known);
+        let open = "http://real.chat.invalid/";
+        let refused = engine.client("chat.invalid", open).await;
+        assert_eq!(refused.err().unwrap().code, "bad_server");
     }
 
     #[tokio::test]
