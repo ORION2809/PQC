@@ -140,6 +140,7 @@ Added:
 - `crates/matrix-sdk-crypto/src/machine/tests/hybrid_identity.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/own_certificate.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/remembered.rs`
+- `crates/matrix-sdk-crypto/src/machine/tests/signed_keys.rs`
 - `crates/matrix-sdk-crypto/src/store/remembered.rs`
 - `crates/matrix-sdk/src/encryption/symmetric_backup.rs`
 - `crates/matrix-sdk/src/event_cache/known_events.rs`

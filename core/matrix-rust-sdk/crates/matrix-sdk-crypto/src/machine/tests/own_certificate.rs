@@ -29,12 +29,12 @@ use ruma::{
 };
 use serde_json::{Value, json};
 use strass::assert_let;
-use vodozemac::olm::OlmMessage;
+use vodozemac::{Ed25519SecretKey, MlDsaRole, olm::OlmMessage};
 
 use crate::{
     Account, DecryptionSettings, DeviceData, EncryptionSyncChanges, OlmMachine, OlmMachineBuilder,
     TrustRequirement,
-    identities::certificate::check,
+    identities::certificate::{HybridSigner, certify_first_version, check},
     machine::test_helpers::bootstrap_requests_to_keys_query_response,
     olm::{PrivateCrossSigningIdentity, SenderData, Session},
     store::{MemoryStore, types::Changes},
@@ -72,6 +72,8 @@ struct Server {
     changed: bool,
     /// How many uploads had a certificate in them.
     certificates: usize,
+    /// How many one-time keys came with the last one.
+    keys_with_certificate: usize,
     queries: usize,
 }
 
@@ -94,6 +96,7 @@ impl Server {
             silent: false,
             changed: false,
             certificates: 0,
+            keys_with_certificate: 0,
             queries: 0,
         };
         server.meet(&machine).await;
@@ -136,6 +139,7 @@ impl Server {
             match request.request() {
                 AnyOutgoingRequest::KeysUpload(upload) => {
                     if let Some(device) = &upload.device_keys {
+                        self.keys_with_certificate = upload.one_time_keys.len();
                         self.receive(json!(device));
                     }
                     if !self.silent {
@@ -372,6 +376,52 @@ async fn test_a_certificate_with_other_keys_is_replaced() {
     assert_eq!(server.certificates, 1);
     assert_ne!(server.device, Some(json!(device)));
     assert!(has_certificate(&machine).await);
+}
+
+/// A certificate of the first version is replaced, in the same request that
+/// brings the one-time keys which the new one promises.
+#[async_test]
+async fn test_a_certificate_of_the_first_version_is_replaced() {
+    let mut server = Server::with_account().await;
+    let machine = server.start().await;
+    let key = machine
+        .store()
+        .with_transaction(async |tr| {
+            let account = tr.account().await?;
+            account.mark_keys_as_published();
+            account.sign_keys_once();
+            Ok(account.ml_dsa_65_key().unwrap())
+        })
+        .await
+        .unwrap();
+    let mut device: DeviceKeys = serde_json::from_value(server.device.clone().unwrap()).unwrap();
+    let seed = |key: &str| Ed25519SecretKey::from_base64(key).unwrap();
+    let master = server.identity.master_key.lock().await.as_ref().unwrap().export_seed();
+    let self_signing =
+        server.identity.self_signing_key.lock().await.as_ref().unwrap().export_seed();
+    certify_first_version(
+        &mut device,
+        &key,
+        &HybridSigner::new(&seed(&master), MlDsaRole::Master),
+        &HybridSigner::new(&seed(&self_signing), MlDsaRole::SelfSigning),
+    )
+    .unwrap();
+    server.device = Some(json!(device));
+
+    // The server showed its keys, but no answer to a sync came yet.
+    machine.received_own_keys().await;
+    for request in machine.outgoing_requests().await.unwrap() {
+        assert!(!matches!(request.request(), AnyOutgoingRequest::KeysUpload(_)));
+    }
+
+    let machine = server.start().await;
+    for _ in 0..6 {
+        server.meet(&machine).await;
+    }
+    assert_eq!(server.certificates, 1);
+    assert_eq!(server.keys_with_certificate, 50);
+    assert!(has_certificate(&machine).await);
+    assert!(machine.store().get_own_device().await.unwrap().hybrid().unwrap().signs_keys);
 }
 
 /// The certificate vouches for all the device says of itself. So the device

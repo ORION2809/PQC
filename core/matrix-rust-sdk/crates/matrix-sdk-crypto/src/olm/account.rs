@@ -63,6 +63,8 @@ use super::{
 };
 #[cfg(feature = "unstable-msc3814")]
 use crate::dehydrated_devices::DehydrationError;
+#[cfg(feature = "post-quantum")]
+use crate::types::HYBRID_ONE_TIME_KEY_ALGORITHM;
 #[cfg(not(feature = "post-quantum"))]
 use crate::types::events::room::encrypted::OlmV1Curve25519AesSha2Content;
 #[cfg(feature = "experimental-algorithms")]
@@ -374,6 +376,10 @@ pub struct Account {
     /// Will be `None` if we never created a fallback key, or if we're migrating
     /// from a `AccountPickle` that didn't use time-based fallback key rotation.
     fallback_creation_timestamp: Option<MilliSecondsSinceUnixEpoch>,
+    /// Do the one-time keys that we made have a second signature? If not, they
+    /// were made before there was one, and new ones are needed.
+    #[cfg(feature = "post-quantum")]
+    signs_keys_twice: bool,
 }
 
 impl Deref for Account {
@@ -411,6 +417,10 @@ pub struct PickledAccount {
     /// The timestamp of the last time we generated a fallback key.
     #[serde(default)]
     pub fallback_key_creation_timestamp: Option<MilliSecondsSinceUnixEpoch>,
+    /// Do the one-time keys have an ML-DSA signature too?
+    #[cfg(feature = "post-quantum")]
+    #[serde(default)]
+    pub signs_keys_twice: bool,
 }
 
 fn default_account_creation_time() -> MilliSecondsSinceUnixEpoch {
@@ -463,6 +473,8 @@ impl Account {
             shared: false,
             uploaded_signed_key_count: 0,
             fallback_creation_timestamp: None,
+            #[cfg(feature = "post-quantum")]
+            signs_keys_twice: true,
         }
     }
 
@@ -576,6 +588,9 @@ impl Account {
         unused_fallback_keys: Option<&[OneTimeKeyAlgorithm]>,
         is_missing_count_zero: bool,
     ) {
+        #[cfg(feature = "post-quantum")]
+        self.replace_keys_with_one_signature();
+
         let count = if is_missing_count_zero {
             Some(one_time_key_counts.get(&one_time_key_algorithm()).copied().unwrap_or(uint!(0)))
         } else {
@@ -605,6 +620,38 @@ impl Account {
         if unused_fallback_keys.is_some() || self.fallback_creation_timestamp.is_some() {
             self.generate_fallback_key_if_needed();
         }
+    }
+
+    /// After the update that brought the second signature, make new keys, as the
+    /// server has none under the new name and wouldn't say so.
+    ///
+    /// It has to happen here, where the account is saved with the new keys
+    /// before they are uploaded. The old keys stay, for those who got one.
+    #[cfg(feature = "post-quantum")]
+    fn replace_keys_with_one_signature(&mut self) {
+        if !self.signs_keys_twice {
+            self.signs_keys_twice = true;
+            // The server may already have those that wait here, under the old name.
+            self.mark_keys_as_published();
+            self.update_uploaded_key_count(0);
+            self.generate_one_time_keys_if_needed();
+
+            if self.fallback_creation_timestamp.take().is_some() {
+                self.generate_fallback_key_if_needed();
+            }
+        }
+    }
+
+    /// Do our one-time keys have a second signature? Our certificate says so.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn signs_keys_twice(&self) -> bool {
+        self.signs_keys_twice
+    }
+
+    /// Be like an account from before the second signature.
+    #[cfg(all(test, feature = "post-quantum"))]
+    pub(crate) fn sign_keys_once(&mut self) {
+        self.signs_keys_twice = false;
     }
 
     /// Generate new one-time keys that need to be uploaded to the server.
@@ -747,6 +794,8 @@ impl Account {
             uploaded_signed_key_count: self.uploaded_key_count(),
             creation_local_time: self.static_data.creation_local_time,
             fallback_key_creation_timestamp: self.fallback_creation_timestamp,
+            #[cfg(feature = "post-quantum")]
+            signs_keys_twice: self.signs_keys_twice,
         }
     }
 
@@ -834,6 +883,8 @@ impl Account {
             shared: pickle.shared,
             uploaded_signed_key_count: pickle.uploaded_signed_key_count,
             fallback_creation_timestamp: pickle.fallback_key_creation_timestamp,
+            #[cfg(feature = "post-quantum")]
+            signs_keys_twice: pickle.signs_keys_twice,
         })
     }
 
@@ -952,20 +1003,50 @@ impl Account {
     /// Sign and prepare fallback keys to be uploaded.
     ///
     /// If no fallback keys need to be uploaded returns an empty BTreeMap.
+    ///
+    /// The fallback key is there under both names, so that those who don't know
+    /// yet that we sign our keys twice can write to us.
     pub fn signed_fallback_keys(&self) -> FallbackKeys {
         #[cfg(feature = "post-quantum")]
         let fallback_key = self.inner.hybrid_fallback_key();
         #[cfg(not(feature = "post-quantum"))]
         let fallback_key = self.fallback_key();
 
-        if fallback_key.is_empty() { BTreeMap::new() } else { self.signed_keys(fallback_key, true) }
+        #[cfg(feature = "post-quantum")]
+        let for_older_apps: OneTimeKeys = fallback_key
+            .iter()
+            .map(|(key_id, key)| {
+                let id = OneTimeKeyId::from_parts(
+                    HYBRID_ONE_TIME_KEY_ALGORITHM.into(),
+                    key_id.to_base64().as_str().into(),
+                );
+                (id, self.sign_key(key.to_owned(), true).into_raw())
+            })
+            .collect();
+
+        #[cfg_attr(not(feature = "post-quantum"), allow(unused_mut))]
+        let mut keys = self.signed_keys(fallback_key, true);
+        #[cfg(feature = "post-quantum")]
+        keys.extend(for_older_apps);
+
+        keys
     }
 
     fn signed_keys(&self, keys: HashMap<KeyId, PublishedKey>, fallback: bool) -> OneTimeKeys {
         let mut keys_map = BTreeMap::new();
 
+        #[cfg(feature = "post-quantum")]
+        let (device_keys, ml_dsa_key) = (self.unsigned_device_keys(), self.ml_dsa_65_key());
+
         for (key_id, key) in keys {
-            let signed_key = self.sign_key(key, fallback);
+            #[cfg_attr(not(feature = "post-quantum"), allow(unused_mut))]
+            let mut signed_key = self.sign_key(key, fallback);
+            #[cfg(feature = "post-quantum")]
+            if let Some(ml_dsa_key) = &ml_dsa_key {
+                signed_key
+                    .sign_with_ml_dsa(&device_keys, ml_dsa_key)
+                    .expect("Newly created one-time keys can always be signed");
+            }
 
             keys_map.insert(
                 OneTimeKeyId::from_parts(
@@ -2221,7 +2302,7 @@ mod tests {
     #[cfg(feature = "post-quantum")]
     #[test]
     fn test_hybrid_key_signing() {
-        use crate::types::{HYBRID_ONE_TIME_KEY_ALGORITHM, OneTimeKey};
+        use crate::types::OneTimeKey;
 
         let mut account = Account::with_device_id(user_id(), device_id());
         account.generate_fallback_key_if_needed();
@@ -2229,11 +2310,10 @@ mod tests {
 
         let (_, one_time_keys, fallback_keys) = account.keys_for_upload();
         assert_eq!(one_time_keys.len(), account.max_one_time_keys());
-        assert_eq!(fallback_keys.len(), 1);
+        assert_eq!(fallback_keys.len(), 2);
 
         let mut decoded = Vec::new();
         for (key_id, key) in one_time_keys.iter().take(2).chain(&fallback_keys) {
-            assert_eq!(key_id.algorithm().as_str(), HYBRID_ONE_TIME_KEY_ALGORITHM);
             let OneTimeKey::SignedKey(signed) =
                 OneTimeKey::deserialize(key_id.algorithm(), key).unwrap();
             device.verify_one_time_key(&signed).unwrap();

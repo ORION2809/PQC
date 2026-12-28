@@ -1059,7 +1059,8 @@ impl OlmMachine {
                      have a complete set of private cross-signing keys",
                 );
                 #[cfg(feature = "post-quantum")]
-                if let Some(key) = account.ml_dsa_65_key()
+                if account.signs_keys_twice()
+                    && let Some(key) = account.ml_dsa_65_key()
                     && let Err(error) = guard.certify_device(device_keys, &key).await
                 {
                     warn!("Couldn't make this device's certificate: {error}");

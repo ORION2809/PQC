@@ -109,7 +109,9 @@ impl OlmMachine {
 
         // Before the first upload there's nothing to look at. That upload holds a certificate
         // already if we can make one.
-        if !own.look || !account.shared() {
+        //
+        // The certificate says that our one-time keys have two signatures, so those come first.
+        if !own.look || !account.shared() || !account.signs_keys_twice() {
             return;
         }
 
@@ -137,6 +139,7 @@ impl OlmMachine {
                 {
                     Err(NotHybrid::WrongIdentity)
                 }
+                Ok(device) if !device.signs_keys => Err(NotHybrid::FirstVersion),
                 Ok(_) => Ok(()),
                 Err(reason) => Err(reason),
             }

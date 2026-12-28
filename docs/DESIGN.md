@@ -193,9 +193,10 @@ Calls, two people included, go through LiveKit with its frame encryption on.
 
 Ed25519 device keys and cross-signing stay. A forged signature is only useful at the moment
 of attack, so it cannot open recordings afterwards. ML-DSA alongside Ed25519 is the next
-version's work. Two steps are done: approved devices publish a certificate, and the app wants one
-from new contacts and new devices (section 8a). **One-time keys, sessions and comparing pictures
-still depend on Ed25519 alone**, so someone who can forge that can still get in between.
+version's work. Three steps are done: approved devices publish a certificate, the app wants one
+from new contacts and new devices, and one-time keys have both signatures (section 8a). **Who opened
+a session and comparing pictures still depend on elliptic curves alone**, so someone who can break
+those can still get in between.
 
 Only devices signed by their owner's identity receive keys (the SDK's identity-based
 strategy). A changed identity stops sending until the user accepts it.
@@ -219,12 +220,16 @@ each signature. Ed25519 signs the same bytes. Lengths are 4 bytes, big-endian.
 |---|---|---|
 | `identity` | user ID, then Ed25519 and ML-DSA key of the master, then of the self-signing key | Master key, both kinds |
 | `device` | user ID, device ID, SHA-256 of the `identity` message, the device's Ed25519, Curve25519 and ML-DSA keys, SHA-256 of what the device signs with Ed25519 (canonical JSON of its keys) | Self-signing key, both kinds |
+| `device that signs its keys` | The same | The same |
+| `one-time key`, `fallback key` | user ID, device ID, the device's Ed25519 key, the Curve25519 and the ML-KEM part of the key | The device's ML-DSA key. Its Ed25519 key signs the JSON as before |
 | `fingerprint` | user ID, Ed25519 and ML-DSA key of the master | Not signed. Its SHA-256 names the identity |
 
 The certificate is one more entry in the `signatures` of a device's keys, named
-`io.github.orion2809.certificate:<device ID>`. It is unpadded base64 of 12,603 bytes: version `0x01`,
+`io.github.orion2809.certificate:<device ID>`. It is unpadded base64 of 12,603 bytes: version `0x02`,
 the ML-DSA keys of the master and the self-signing key, Ed25519 and ML-DSA signature of `identity`,
-the device's ML-DSA key, Ed25519 and ML-DSA signature of `device`. An ordinary Synapse keeps it and shows it to everyone.
+the device's ML-DSA key, Ed25519 and ML-DSA signature of `device that signs its keys`. An ordinary Synapse keeps it and shows it to everyone.
+Version `0x01` has a `device` statement in its place. The first apps with certificates made it, before their
+one-time keys had two signatures.
 
 A device makes its own certificate as soon as it has the private master and self-signing keys. At
 every start it looks at what the server shows of it, and uploads the certificate again if it's
@@ -240,6 +245,15 @@ What the app does with the certificates of others, always on top of the Ed25519 
 - **Another fingerprint** counts as a new identity: sending stops until the user accepts it, and an
   earlier comparison no longer counts.
 - **A certificate that is gone:** what was checked once still holds for the same device keys.
+- **One-time keys:** from a device with version `0x02` the app asks only for keys under the name
+  `io.github.orion2809.signed_curve25519_mlkem1024_mldsa65`, and takes one only with both signatures.
+  Once it has seen that version, it never goes back to the older name for that device. So a server can
+  refuse to give a key, and nothing else. A server that shows a device for the first time can still
+  show its older certificate, for as long as version `0x01` counts.
+
+A device publishes its one-time keys under the new name only, and its fallback key also under the
+older one, for the apps that know no other. After the update it makes new keys in the same step as
+the new certificate, which then never promises keys that aren't there.
 
 The app stores the result of the check and not the certificate, which would be read for each message.
 After the update it asks the server once for the devices of everyone it knows.

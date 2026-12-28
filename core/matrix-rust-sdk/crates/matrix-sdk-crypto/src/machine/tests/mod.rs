@@ -113,6 +113,8 @@ mod own_certificate;
 mod remembered;
 mod room_settings;
 mod send_encrypted_to_device;
+#[cfg(feature = "post-quantum")]
+mod signed_keys;
 
 fn alice_id() -> &'static UserId {
     user_id!("@alice:example.org")

@@ -20,7 +20,7 @@
 //!
 //! ```text
 //! signatures → <user> → "io.github.orion2809.certificate:<device>" = base64(
-//!     0x01 || master ML-DSA key || self-signing ML-DSA key || identity: both signatures
+//!     0x02 || master ML-DSA key || self-signing ML-DSA key || identity: both signatures
 //!          || device ML-DSA key || device: both signatures)
 //! ```
 //!
@@ -53,11 +53,20 @@ use crate::{
 };
 
 const ALGORITHM: &str = "io.github.orion2809.certificate";
-const VERSION: u8 = 1;
+
+/// The version of a device that signs its one-time keys twice.
+const VERSION: u8 = 2;
+/// The version before, which only ties the device to its identity.
+const FIRST_VERSION: u8 = 1;
 
 /// Why a device isn't hybrid.
 #[derive(Debug, Error)]
 pub(crate) enum NotHybrid {
+    /// The certificate doesn't say yet that the device signs its one-time keys
+    /// twice. Only the device itself minds.
+    #[error("the certificate is of the first version")]
+    FirstVersion,
+
     /// The device has no certificate.
     #[error("the device has no certificate")]
     NoCertificate,
@@ -94,6 +103,10 @@ pub struct HybridDevice {
     pub fingerprint: Fingerprint,
     /// The device's own ML-DSA key.
     pub ml_dsa_key: MlDsa65PublicKey,
+    /// Does the device sign its one-time keys with that key? From then on
+    /// others don't count.
+    #[serde(default)]
+    pub signs_keys: bool,
 }
 
 /// Is this device tied to this identity by both kinds of signatures?
@@ -130,7 +143,8 @@ pub(crate) fn check(
         return Err(NotHybrid::WrongIdentity);
     }
 
-    let device = device_statement(device_keys, &identity, &certificate.device_key)?;
+    let device =
+        device_statement(certificate.version, device_keys, &identity, &certificate.device_key)?;
     if !certificate.device.is_by((&self_signing_ed25519, &certificate.self_signing), &device) {
         return Err(NotHybrid::WrongDevice);
     }
@@ -138,6 +152,7 @@ pub(crate) fn check(
     Ok(HybridDevice {
         fingerprint: fingerprint(user, (&master_ed25519, &certificate.master)),
         ml_dsa_key: certificate.device_key,
+        signs_keys: certificate.version == VERSION,
     })
 }
 
@@ -269,8 +284,30 @@ pub(crate) mod testing {
 
 /// Give the device a certificate, in place of one it may have.
 ///
-/// Whoever calls this has made sure that the keys are the device's own.
+/// Whoever calls this has made sure that the keys are the device's own, and that
+/// it signs its one-time keys twice.
 pub(crate) fn certify(
+    device_keys: &mut DeviceKeys,
+    device_key: &MlDsa65SecretKey,
+    master: &HybridSigner<'_>,
+    self_signing: &HybridSigner<'_>,
+) -> Result<(), SignatureError> {
+    certify_as(VERSION, device_keys, device_key, master, self_signing)
+}
+
+/// A certificate as the first apps made it.
+#[cfg(test)]
+pub(crate) fn certify_first_version(
+    device_keys: &mut DeviceKeys,
+    device_key: &MlDsa65SecretKey,
+    master: &HybridSigner<'_>,
+    self_signing: &HybridSigner<'_>,
+) -> Result<(), SignatureError> {
+    certify_as(FIRST_VERSION, device_keys, device_key, master, self_signing)
+}
+
+fn certify_as(
+    version: u8,
     device_keys: &mut DeviceKeys,
     device_key: &MlDsa65SecretKey,
     master: &HybridSigner<'_>,
@@ -281,9 +318,10 @@ pub(crate) fn certify(
         (&master.ed25519.public_key(), master.ml_dsa.public_key()),
         (&self_signing.ed25519.public_key(), self_signing.ml_dsa.public_key()),
     );
-    let device = device_statement(device_keys, &identity, device_key.public_key())?;
+    let device = device_statement(version, device_keys, &identity, device_key.public_key())?;
 
     let certificate = Certificate {
+        version,
         master: master.ml_dsa.public_key().clone(),
         self_signing: self_signing.ml_dsa.public_key().clone(),
         identity: master.sign(&identity)?,
@@ -330,6 +368,7 @@ fn identity_statement(
 }
 
 fn device_statement(
+    version: u8,
     device_keys: &DeviceKeys,
     identity: &LabelledMessage,
     ml_dsa_key: &MlDsa65PublicKey,
@@ -338,7 +377,7 @@ fn device_statement(
     let curve25519 = device_keys.curve25519_key().ok_or(SignatureError::MissingSigningKey)?;
 
     Ok(LabelledMessage::new(
-        "device",
+        if version == FIRST_VERSION { "device" } else { "device that signs its keys" },
         &[
             device_keys.user_id.as_bytes(),
             device_keys.device_id.as_bytes(),
@@ -408,6 +447,7 @@ impl HybridSignature {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Certificate {
+    version: u8,
     master: MlDsa65PublicKey,
     self_signing: MlDsa65PublicKey,
     identity: HybridSignature,
@@ -441,11 +481,13 @@ impl Certificate {
         }
 
         let mut parts = Parts(bytes);
-        if parts.next(1)? != [VERSION] {
+        let version = *parts.next(1)?.first()?;
+        if ![FIRST_VERSION, VERSION].contains(&version) {
             return None;
         }
 
         Some(Self {
+            version,
             master: parts.key()?,
             self_signing: parts.key()?,
             identity: parts.signature()?,
@@ -460,7 +502,7 @@ impl Certificate {
 
     fn to_bytes(&self) -> Vec<u8> {
         [
-            &[VERSION][..],
+            &[self.version][..],
             self.master.as_bytes(),
             self.self_signing.as_bytes(),
             &self.identity.ed25519.to_bytes(),
@@ -497,15 +539,21 @@ impl<'a> Parts<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use assert_matches::assert_matches;
     use matrix_sdk_test::async_test;
     use proptest::prelude::*;
-    use ruma::{canonical_json::to_canonical_value, device_id, user_id};
-    use serde_json::json;
+    use ruma::{canonical_json::to_canonical_value, device_id, serde::Raw, user_id};
+    use serde_json::{Value, json};
     use vodozemac::Curve25519PublicKey;
 
     use super::*;
-    use crate::{Account, olm::PrivateCrossSigningIdentity, types::DeviceKey};
+    use crate::{
+        Account,
+        olm::PrivateCrossSigningIdentity,
+        types::{DeviceKey, OneTimeKey, one_time_key_algorithm},
+    };
 
     /// Someone with an identity and a device.
     struct Person {
@@ -823,7 +871,7 @@ mod tests {
         let text = base64_encode(&bytes);
 
         let longer = [&bytes[..], &[0]].concat();
-        let version = [&[2], &bytes[1..]].concat();
+        let version = [&[3], &bytes[1..]].concat();
         for bytes in [&[][..], &bytes[1..], &bytes[..12_602], &longer, &version] {
             let device_keys = alice.with(&base64_encode(bytes));
             assert_matches!(alice.check(&device_keys), Err(NotHybrid::Unreadable));
@@ -839,6 +887,11 @@ mod tests {
             assert_matches!(alice.check(&alice.with(&text)), Err(NotHybrid::Unreadable));
         }
         alice.check(&alice.with(&text)).unwrap();
+
+        // The version is part of what is signed.
+        let first_version = [&[FIRST_VERSION], &bytes[1..]].concat();
+        let device_keys = alice.with(&base64_encode(&first_version));
+        assert_matches!(alice.check(&device_keys), Err(NotHybrid::WrongDevice));
     }
 
     /// One change anywhere, and nonsense of every length.
@@ -885,16 +938,33 @@ mod tests {
         master_key: MasterPubkey,
         self_signing_key: SelfSigningPubkey,
         device_keys: DeviceKeys,
+        /// A one-time key and a fallback key.
+        #[serde(default)]
+        one_time_keys: Vec<Value>,
     }
 
     #[test]
-    fn a_stored_certificate_stays_valid() {
-        let stored: Stored =
-            serde_json::from_str(include_str!("testdata/certificate.json")).unwrap();
-        let hybrid =
-            check(&stored.device_keys, &stored.master_key, &stored.self_signing_key).unwrap();
-        assert_eq!(base64_encode(hybrid.fingerprint), stored.fingerprint);
-        assert_eq!(hybrid.ml_dsa_key.to_base64(), stored.device_ml_dsa_key);
+    fn stored_certificates_stay_valid() {
+        for (version, stored) in [
+            (FIRST_VERSION, include_str!("testdata/certificate_1.json")),
+            (VERSION, include_str!("testdata/certificate.json")),
+        ] {
+            let stored: Stored = serde_json::from_str(stored).unwrap();
+            let hybrid =
+                check(&stored.device_keys, &stored.master_key, &stored.self_signing_key).unwrap();
+            assert_eq!(base64_encode(hybrid.fingerprint), stored.fingerprint);
+            assert_eq!(hybrid.ml_dsa_key.to_base64(), stored.device_ml_dsa_key);
+            assert_eq!(hybrid.signs_keys, version == VERSION);
+
+            assert_eq!(stored.one_time_keys.len(), if version == VERSION { 2 } else { 0 });
+            for key in stored.one_time_keys {
+                let key = Raw::new(&key).unwrap().cast_unchecked();
+                let OneTimeKey::SignedKey(key) =
+                    OneTimeKey::deserialize(one_time_key_algorithm(), &key).unwrap();
+                key.verify_with_ml_dsa(&stored.device_keys, &hybrid.ml_dsa_key).unwrap();
+                stored.device_keys.has_signed(&key).unwrap();
+            }
+        }
     }
 
     /// Run by hand to make the file anew. That is only right together with a
@@ -902,8 +972,17 @@ mod tests {
     #[async_test]
     #[ignore = "writes a file"]
     async fn test_write_certificate() {
-        let alice = Person::alice().await;
+        let mut alice = Person::alice().await;
         let hybrid = alice.check(&alice.device_keys).unwrap();
+        alice.account.update_key_counts(&BTreeMap::new(), Some(&[]), true);
+        let (_, one_time_keys, fallback_keys) = alice.account.keys_for_upload();
+        let one_time_keys = [one_time_keys, fallback_keys]
+            .into_iter()
+            .filter_map(|keys| {
+                keys.into_iter().find(|(id, _)| id.algorithm() == one_time_key_algorithm())
+            })
+            .map(|(_, key)| key.deserialize_as_unchecked().unwrap())
+            .collect();
         let stored = Stored {
             master_seed: alice.identity.master_key.lock().await.as_ref().unwrap().export_seed(),
             self_signing_seed: alice
@@ -919,6 +998,7 @@ mod tests {
             master_key: alice.master,
             self_signing_key: alice.self_signing,
             device_keys: alice.device_keys,
+            one_time_keys,
         };
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/identities/testdata/certificate.json");
         std::fs::write(path, serde_json::to_string_pretty(&stored).unwrap() + "\n").unwrap();

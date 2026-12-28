@@ -23,8 +23,8 @@ use std::{
 
 use matrix_sdk_common::locks::RwLock;
 use ruma::{
-    DeviceId, DeviceKeyAlgorithm, DeviceKeyId, MilliSecondsSinceUnixEpoch, OwnedDeviceId,
-    OwnedDeviceKeyId, UInt, UserId,
+    DeviceId, DeviceKeyAlgorithm, DeviceKeyId, MilliSecondsSinceUnixEpoch, OneTimeKeyAlgorithm,
+    OwnedDeviceId, OwnedDeviceKeyId, UInt, UserId,
     api::client::keys::upload_signatures::v3::Request as SignatureUploadRequest,
     events::{AnyToDeviceEventContent, key::verification::VerificationMethod},
     serde::Raw,
@@ -39,6 +39,8 @@ use super::certificate::{self, HybridDevice};
 use super::{atomic_bool_deserializer, atomic_bool_serializer};
 #[cfg(any(test, feature = "testing", doc))]
 use crate::OlmMachine;
+#[cfg(feature = "post-quantum")]
+use crate::types::HYBRID_ONE_TIME_KEY_ALGORITHM;
 #[cfg(feature = "experimental-x509-identity-verification")]
 use crate::x509::X509Verifier;
 use crate::{
@@ -60,6 +62,7 @@ use crate::{
             EventType, forwarded_room_key::ForwardedRoomKeyContent,
             room::encrypted::ToDeviceEncryptedEventContent,
         },
+        one_time_key_algorithm,
         requests::{OutgoingVerificationRequest, ToDeviceRequest},
     },
     verification::VerificationMachine,
@@ -1059,6 +1062,11 @@ impl DeviceData {
         &self,
         one_time_key: &SignedKey,
     ) -> Result<(), SignatureError> {
+        #[cfg(feature = "post-quantum")]
+        if let Some(hybrid) = self.hybrid.as_ref().filter(|hybrid| hybrid.signs_keys) {
+            one_time_key.verify_with_ml_dsa(&self.device_keys, &hybrid.ml_dsa_key)?;
+        }
+
         self.device_keys.has_signed(one_time_key)
     }
 
@@ -1105,6 +1113,20 @@ impl DeviceData {
         self.hybrid.as_ref()
     }
 
+    /// The one-time keys that we ask for this device.
+    ///
+    /// Once its certificate says that it signs them twice, we never take any
+    /// others. So a server can refuse to give us a key, but it can't give us
+    /// one that only Ed25519 vouches for.
+    pub(crate) fn one_time_key_algorithm(&self) -> OneTimeKeyAlgorithm {
+        #[cfg(feature = "post-quantum")]
+        if self.hybrid.as_ref().is_none_or(|hybrid| !hybrid.signs_keys) {
+            return HYBRID_ONE_TIME_KEY_ALGORITHM.into();
+        }
+
+        one_time_key_algorithm()
+    }
+
     /// Does the device count without a certificate?
     #[cfg(feature = "post-quantum")]
     pub(crate) fn is_known_before(&self) -> bool {
@@ -1120,10 +1142,12 @@ impl DeviceData {
     /// Remember what the certificate says that came with these device keys.
     ///
     /// Returns `true` if it's something new. A device that had a certificate
-    /// for the same keys keeps it when the server no longer shows it.
+    /// for the same keys keeps it when the server no longer shows it, or shows
+    /// an older one that promised less.
     #[cfg(feature = "post-quantum")]
     pub(crate) fn set_hybrid(&mut self, hybrid: Option<HybridDevice>) -> bool {
-        let new = hybrid.is_some() && hybrid != self.hybrid;
+        let promises = |hybrid: &Option<HybridDevice>| hybrid.as_ref().map(|h| h.signs_keys);
+        let new = hybrid != self.hybrid && promises(&hybrid) >= promises(&self.hybrid);
         if new {
             self.hybrid = hybrid;
         }
