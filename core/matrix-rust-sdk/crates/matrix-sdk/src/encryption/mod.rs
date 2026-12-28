@@ -1684,6 +1684,37 @@ impl Encryption {
         symmetric_backup::SymmetricBackup::new(self.client.clone())
     }
 
+    /// Go on with a server that may know less than it did when this device last
+    /// talked to it, because it was put back from a copy. To be called after a
+    /// new login of the same device, and before the next sync.
+    #[cfg(feature = "post-quantum")]
+    pub async fn continue_after_login(&self) -> Result<()> {
+        // The server numbers what it sends to devices, and one that was put back
+        // counts from an earlier number again. With the last one that we had, it
+        // would send no room keys until it got there.
+        {
+            let olm = self.client.olm_machine().await;
+            let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+            olm.store().delete_next_batch_token().await?;
+        }
+
+        let Some(device) = self.get_own_device().await? else { return Ok(()) };
+        let (user_id, device_id) = (device.user_id(), device.device_id());
+
+        let mut request = get_keys::v3::Request::new();
+        request.device_keys = BTreeMap::from([(user_id.to_owned(), vec![device_id.to_owned()])]);
+        let known = self.client.send(request).await?.device_keys;
+
+        if known.get(user_id).is_none_or(|devices| !devices.contains_key(device_id)) {
+            // The one-time keys follow with the sync.
+            let mut request = upload_keys::v3::Request::new();
+            request.device_keys = Some(device.as_device_keys().to_raw());
+            self.client.send(request).await?;
+        }
+
+        Ok(())
+    }
+
     /// Create and upload a new cross signing identity.
     ///
     /// # Arguments
@@ -2621,7 +2652,7 @@ mod tests {
     use serde_json::json;
     use wiremock::{
         Mock, MockServer, Request, ResponseTemplate,
-        matchers::{header, method, path_regex},
+        matchers::{body_partial_json, header, method, path_regex},
     };
 
     use crate::{
@@ -3026,6 +3057,43 @@ mod tests {
             .await;
 
         assert!(!client.encryption().has_devices_to_verify_against().await.unwrap());
+    }
+
+    #[cfg(feature = "post-quantum")]
+    #[async_test]
+    async fn test_a_server_that_forgot_this_device_gets_its_keys_again() {
+        for (known, uploads) in [(false, 1), (true, 0)] {
+            let server = MockServer::start().await;
+            let client = logged_in_client(Some(server.uri())).await;
+            let (user, device) = (client.user_id().unwrap(), client.device_id().unwrap());
+            let ours = client.encryption().get_own_device().await.unwrap().unwrap();
+            let devices = if known {
+                json!({ device: ours.as_device_keys() })
+            } else {
+                json!({})
+            };
+
+            Mock::given(method("POST"))
+                .and(path_regex(r"^/_matrix/client/.*/keys/query"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({ "device_keys": { user: devices } })),
+                )
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path_regex(r"^/_matrix/client/.*/keys/upload"))
+                .and(body_partial_json(json!({ "device_keys": ours.as_device_keys() })))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({ "one_time_key_counts": {} })),
+                )
+                .expect(uploads)
+                .mount(&server)
+                .await;
+
+            client.encryption().continue_after_login().await.unwrap();
+        }
     }
 
     #[async_test]

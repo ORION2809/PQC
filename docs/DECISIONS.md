@@ -56,3 +56,66 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 50 | The server deletes messages and files after 30 days, and there is no other backup | The owner chose it: a break-in finds little, and the free disk doesn't fill up. A lost phone takes the older history with it, and the app says so |
 | 51 | Files are fetched when their message arrives | Otherwise one that nobody opened within 30 days would be gone |
 | 52 | No copies of the whole disk at the host | They would bring deleted messages back. If the disk is lost, accounts have to be made again, and people still have their history |
+| 53 | The app opens from what it has on the device: the server's address, the chats and whether there is a recovery key | Without a connection it asked for a new recovery key instead, and on a slow line it showed the form for a new account. Where the server lives is still looked up, but afterwards and for the next start |
+| 54 | A call that nobody answers ends after 50 seconds; a group call waits | The other phones ring for 45. A group call is a place that people come to later |
+| 55 | The server's goodbye for a device stays in place for 30 seconds after it left a call | A message from a bad connection can arrive late and put the device back into the call. Then the chat said for hours that a call was going on |
+| 56 | Signing out also ends the app lock, and whoever forgot the passcode can delete everything on the device | The next account on the device was locked with a passcode that belonged to someone else. Deleting shows nothing to whoever holds the phone; the account and the other devices keep their messages |
+| 57 | A forwarded message says “Forwarded”, inside the encryption, and not who wrote it | Without a mark it read as the forwarder's own words. Whose words they were is theirs to tell |
+| 58 | Several files, one of them too big: the others go, and the window keeps the one that didn't | Trying again sent the first ones twice |
+| 59 | Of a long chat the app draws the newest 120 messages, and more while someone scrolls back | Each new message took longer the longer the chat was: 48 ms for the styles alone at 400 messages, now 3 |
+| 60 | A call in a chat for two says how it ended: missed, no answer, or how long it took | An unanswered call looked like one that took place. The app works it out from who went into the call; nothing more is sent |
+| 61 | A message whose time ran out leaves nothing behind; one that somebody took back says so until its time is over | Both are the same on the server, so each device remembers when a message ends |
+| 62 | The search takes what is typed as words, not as a query language, needs all of them, and finds the beginnings of words | A bracket made it fail without a word, and any one of the words was enough. In languages without spaces it finds any part |
+| 63 | On Linux the app gives freed memory back at once and keeps two pools instead of eight per core | It stayed at 768 MB after three files of 15 MB, and had never lost any of it. Now 86 MB |
+| 64 | The new look is frozen as it stands at `925d264`, with a second typeface, Instrument Serif, shipped inside the app | The owner approved it on 28 December 2026. Fixes keep it; how it works is in [LOOK.md](LOOK.md) |
+| 65 | The light under everything moves in small steps, and rests while the window isn't in use | Moving smoothly it kept a processor busy all the time, also for a window that nobody looked at |
+| 66 | A message that can't be sent stays in the chat as “Not sent”, and what was written after it goes on | One file that was too big held up everything after it in that chat, without a word about why. The order can differ then, which is better than silence |
+| 67 | Received keys are saved together with the session that opened them, and the app waits when the disk is full | A key can be opened only once. When the disk was full, or the app closed at that moment, the messages it belonged to stayed closed for good |
+| 68 | A download that gets nothing for 45 seconds is given up and tried again | On a connection that died without a word, a picture never came until the app started again |
+| 69 | New sign-in tokens are saved before they are used, and the app waits when they can't be | The server forgets the old ones as soon as it sees the new. An app that was closed in between, or had a full disk, was refused by the server from then on |
+| 70 | A cached file is found by its address, its key and its hash. Older entries move over only after a check against the hash | Profile pictures are fetched unencrypted into the same store, so the address alone isn't enough |
+| 71 | Accepting a changed identity accepts the one that was shown, and says so when it changed again | The person checked that one, not a later one |
+| 72 | Signing in never makes a new identity. The person does, when they're told that the server shows none | The server may be hiding the real one |
+| 73 | A device whose session ended clears itself only when the server says a second time that it's gone for good. Otherwise it closes and asks for the password | It may hold the only copy of older messages |
+| 74 | A new password leaves the other devices signed in, unless the person asks for more | They would clear themselves (24) |
+| 75 | A new recovery key makes a new backup key as well, and the other approved devices get it in an encrypted message | Whoever saw the old key could go on opening the backup |
+| 76 | Turning off app lock and making a new recovery key take the passcode or the password | An unlocked phone in the wrong hand isn't its owner |
+| 77 | After the fifth wrong passcode the next try waits, from 30 seconds to 15 minutes. New passcodes have at least six characters | Four digits are guessed quickly. The wait starts anew with the app, so that it needs no clock that can be changed |
+| 78 | Blocking someone hides their messages and deletes nothing | The list of who is blocked comes from the server |
+| 79 | A stored message goes only when its sender takes it back, or a member with the power to | The device may have the only copy. The server can still write a name on a deletion; deletions inside the encryption are the next step |
+| 80 | One event for each encrypted message, remembered on the device | The server could show the same message twice |
+| 81 | A reply carries a fingerprint of what it answers | The server picks the message that is shown above a reply when the device doesn't have it |
+| 82 | Whether a chat is as it should be is asked again at the moment a message goes out | It can wait for hours, and the server decides who is in a chat |
+| 83 | A message disappears after the time that its sender saw above the text box | The chat's setting can change in the same moment, and the server can write it |
+| 84 | A ring needs a call that the caller is in, five a minute per person at most, none from someone who is blocked | A phone that rings for nothing gets switched off |
+| 85 | Calls merge only when they start within ten seconds, by the server's clock | Members can write any time of their own |
+| 86 | The server can mute someone in a call, but only the person switches the microphone or camera on | Otherwise it decides who is heard |
+| 87 | Others drop a person's old call key ten seconds after a new one, and each frame plays once | What was said could be played again |
+| 88 | Chats and people whose names look alike show their address, and a new name leaves a line in the chat | Everyone can take any name |
+| 89 | Names lose invisible and direction characters; a file's name loses folders, drives and names that a system reserves | The name goes into the window for saving |
+| 90 | Pictures of more than 64 million points aren't drawn, 16 million for a profile picture. Large ones wait for a tap | A few kilobytes can take gigabytes of memory |
+| 91 | Files come by themselves up to 25 MB each and 250 MB a day on phones, 100 MB and 2 GB elsewhere; the rest when someone opens them (51) | Otherwise anyone in a chat could fill the device |
+| 92 | Opened files stay in memory up to 256 MB, 32 MB on phones | Chromium writes more than that to the disk, unencrypted |
+| 93 | Before a file goes out that may say where it was made and can't be cleaned, the app asks | It used to send it without a word |
+| 94 | A link that goes elsewhere than it looks asks first and shows the host | Letters of other alphabets look the same |
+| 95 | On Android the screen is shielded while app lock is on, unless the person chooses otherwise | Screenshots keep working for everyone else |
+| 96 | Classical backup, sign-in by QR code, dehydrated devices and sharing old keys with new members are refused in the library, not only unused by the app | One changed line shouldn't open them again |
+| 97 | libcrux is built without its code for vector units | Only the portable code is the verified part that the app relies on (4) |
+| 98 | The server takes no older version by itself, knows the repository by its number, and refuses a version only after two tries | A busy machine isn't a bad version, and an old one brings old mistakes back |
+| 99 | When the server's answer gets lost, the app looks what happened before it does anything again: a group, an account and a new password are never asked for twice blindly | On a bad line the first ask often arrived, so a second one makes two groups or finds its own name taken |
+| 100 | On Android the app takes changes of text size, display and language itself, and starts afresh when Android gives it a new screen | The page and its engine can't move from one screen into another, and stood still |
+| 101 | What someone does in a chat goes to the engine one after the other, and the check of people's keys before a message takes four seconds at most | Side by side, quick messages changed places; and on a line that swallows answers a message showed nowhere for a minute |
+| 102 | After a break a message waits up to six seconds until the server has said what happened meanwhile | Whoever joined in that time never got the key, and could never open it. Longer waits would hold up everyone for a server that answers slowly |
+| 103 | A server that refuses with 403 to renew the sign-in has ended it for now: the app asks for the password and keeps the chats | Synapse says that about a used-up or expired sign-in, and the app said "Connecting" for ever |
+| 104 | Locking and closing end the old copy of the account first, with every request it still waits for, before another copy may open | On a slow line both went on side by side: messages went out twice, and each used up the other's sign-in, so the server asked for the password after an unlock |
+| 105 | What someone sends stays saved as a draft until the engine has it | Whoever closed the app right after “Send” found the message neither in the chat nor in the text box. Now and then it can be in both, which is easier to live with |
+| 106 | Before a message goes into the queue, the list of who is in the chat gets three seconds, and none for the next half a minute if it didn't come. The queue asks again before the message goes out, with more patience | On a line that swallows answers each message showed nowhere for ten seconds. A call still waits, because nothing asks again there |
+| 107 | A file on the device belongs to the first message that named it, by address, key and hash, and goes only when that message is deleted here | Everyone in a chat can name its files again |
+| 108 | A new recovery key takes the account's password, also with app lock on (changes 76) | The passcode belongs to one device and can be changed on it |
+| 109 | What came without being asked for counts for the day, opened or not. Three tries, then it waits. Small pictures 2 MB, profile pictures 5 MB, one person at most half a day (91) | A message can claim any size, and one person could use up everyone's day |
+| 110 | The server says when it was put back from a copy. A device that it knew before that closes and asks for the password (24, 73) | Sign-ins change every five minutes, so a copy knows none, and every device would clear itself |
+| 111 | The first changed identity that was told is remembered on the device until it's accepted or verified (71) | The question to the person can take longer than the app stays open |
+| 112 | Texts with a link lose signs that turn letters around, and links read left to right (94) | What stands before a link could change how it looks |
+| 113 | Five requests to compare pictures an hour per person, none from blocked people | The question covers the whole app |
+| 114 | A chat that someone else ended stays, read only, until it's deleted | The device may have the only copy |
+| 115 | One message at a time is encrypted for a chat, from the look at its key on | Two at the same moment could use up a key that was good for one |

@@ -1,5 +1,5 @@
 import { ShieldCheck, ShieldX } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Button, Dialog } from '../parts/basics'
 import { run } from '../engine'
 import { app, attempt, rooms, useStore, verification } from '../store'
@@ -11,6 +11,9 @@ export function VerificationDialog() {
   const me = useStore(app).user_id
   const known = useStore(rooms)
   const [busy, setBusy] = useState(false)
+  // Only then can the pictures have been different.
+  const compared = useRef<string | null>(null)
+  if (flow?.step === 'compare') compared.current = flow.flow
   if (!flow) return null
   const other = flow.own_device ? 'your other device' : (known?.find((room) => room.direct && room.contact === flow.user)?.name ?? shortName(flow.user))
   const act = async (command: string) => {
@@ -18,7 +21,7 @@ export function VerificationDialog() {
     await attempt(run(command, { flow: flow.flow }))
     setBusy(false)
   }
-  const over = flow.step === 'done' || flow.step === 'cancelled'
+  const over = ['done', 'unsigned', 'cancelled'].includes(flow.step)
   const close = () => {
     if (!over) void run('trust.verify_cancel', { flow: flow.flow }).catch(() => {})
     verification.set(null)
@@ -28,6 +31,7 @@ export function VerificationDialog() {
   return (
     <Dialog title={title} onClose={close}>
       <div className="verify">
+        {!flow.own_device && <p className="mono">{flow.user}</p>}
         {flow.step === 'asked' && (
           <>
             <p>{flow.own_device ? 'A device that just signed in to your account asks to be approved. If that wasn’t you, decline and change your password.' : `${other} wants to compare pictures with you. Do it together, in person or on a call.`}</p>
@@ -63,7 +67,22 @@ export function VerificationDialog() {
             <Button look="main" onClick={close}>Done</Button>
           </div>
         )}
-        {flow.step === 'cancelled' && (
+        {flow.step === 'unsigned' && (
+          <div className="verdict bad">
+            <ShieldX size={44} strokeWidth={1.6} aria-hidden />
+            <h3>Not saved</h3>
+            <p>The pictures were the same, but {flow.own_device ? 'the new device isn’t approved' : `${other} isn’t marked as verified`}: this device or the server couldn’t sign it. Try again later, or from another device.</p>
+            <Button look="main" onClick={close}>Close</Button>
+          </div>
+        )}
+        {flow.step === 'cancelled' && compared.current !== flow.flow && (
+          <div className="verdict">
+            <h3>The check was stopped</h3>
+            <p>No pictures were compared, so nothing has changed. You can start again at any time.</p>
+            <Button look="main" onClick={close}>Close</Button>
+          </div>
+        )}
+        {flow.step === 'cancelled' && compared.current === flow.flow && (
           <div className="verdict bad">
             <ShieldX size={44} strokeWidth={1.6} aria-hidden />
             <h3>Not confirmed</h3>

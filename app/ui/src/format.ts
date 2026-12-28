@@ -7,19 +7,24 @@ const date = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'long',
 const shortDate = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' })
 const full = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short' })
 
+/** A server can write any number as the time of a message, and dates end somewhere. */
+const real = (at: number) => Math.abs(at) <= 8.64e15
+const write = (format: Intl.DateTimeFormat, at: number) => (real(at) ? format.format(at) : '–')
+
 const daysAgo = (at: number) => {
   const start = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime()
   return Math.round((start(new Date()) - start(new Date(at))) / 86_400_000)
 }
 
-export const clock = (at: number) => time.format(at)
-export const exactly = (at: number) => full.format(at)
+export const clock = (at: number) => write(time, at)
+export const exactly = (at: number) => write(full, at)
+export const machine = (at: number) => (real(at) ? new Date(at).toISOString() : undefined)
 
 export function day(at: number): string {
   const ago = daysAgo(at)
   if (ago === 0) return 'Today'
   if (ago === 1) return 'Yesterday'
-  return ago > 1 && ago < 7 ? weekday.format(at) : date.format(at)
+  return ago > 1 && ago < 7 ? write(weekday, at) : write(date, at)
 }
 
 /** For the chat list: as short as it can be. */
@@ -27,11 +32,11 @@ export function when(at: number): string {
   const ago = daysAgo(at)
   if (ago <= 0) return clock(at)
   if (ago === 1) return 'Yesterday'
-  return ago < 7 ? shortDay.format(at) : shortDate.format(at)
+  return ago < 7 ? write(shortDay, at) : write(shortDate, at)
 }
 
 export function length(ms: number): string {
-  const seconds = Math.round(ms / 1000)
+  const seconds = Number.isFinite(ms) && ms > 0 ? Math.round(ms / 1000) : 0
   const rest = String(seconds % 60).padStart(2, '0')
   const minutes = Math.floor(seconds / 60)
   return minutes < 60 ? `${minutes}:${rest}` : `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}:${rest}`
@@ -61,6 +66,9 @@ export const FILE_WORDS: Record<string, string> = {
   file: 'File',
 }
 
+/** Someone else took the user out of a chat. */
+export const OVER = 'You’re no longer in this chat.'
+
 export const disappearChoices: [number, string][] = [
   [0, 'Off'],
   [30, '30 seconds'],
@@ -88,6 +96,10 @@ export function gist(content: Content | undefined, me: string | undefined, sende
       return 'Message deleted'
     case 'disappeared':
       return 'Message disappeared'
+    case 'another':
+      return 'Not the message that was answered'
+    case 'blocked':
+      return 'Message from someone you blocked'
     case 'undecryptable':
       return 'Message that this device can’t read'
     case 'unprotected':
@@ -118,6 +130,12 @@ export function membership(change: string | undefined, who: string, by: string):
   return words[change ?? ''] ?? `${who} was updated`
 }
 
+/** With the address, since anyone can take any name. */
+export function profileChange({ person = '', person_name, old_name }: Content): string {
+  const who = old_name ?? shortName(person)
+  return `${who} ${person_name ? `is now called ${person_name}` : 'has no name any more'} (${person})`
+}
+
 const STATE_WORDS: Record<string, string> = {
   'm.room.name': 'changed the name of the chat',
   'm.room.avatar': 'changed the picture of the chat',
@@ -127,8 +145,8 @@ const STATE_WORDS: Record<string, string> = {
   'io.github.orion2809.disappearing': 'changed how long messages are kept',
 }
 /** Events that only say how the chat was set up aren't shown. */
-export const shownState = (type: string | undefined) => Boolean(type && STATE_WORDS[type])
-export const state = (type: string | undefined, by: string) => `${by} ${STATE_WORDS[type ?? ''] ?? 'changed a setting'}`
+export const shownState = (type: string | undefined) => Boolean(type && Object.hasOwn(STATE_WORDS, type))
+export const state = (type: string | undefined, by: string) => `${by} ${shownState(type) ? STATE_WORDS[type!] : 'changed a setting'}`
 
 export const thumbnail = (file: FileInfo) =>
   file.info?.thumbnail_file

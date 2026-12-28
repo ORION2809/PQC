@@ -1,18 +1,33 @@
 import { ArrowUp, Check, Hourglass, Mic, Paperclip, Smile, Trash2, X } from 'lucide-react'
 import { type ClipboardEvent, type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { run } from '../engine'
+import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { prepare, type Ready, VoiceRecorder } from '../media'
-import { app, attempt, say, useStore } from '../store'
+import { fileName } from '../names'
+import { app, attempt, draftOf, handOver, keepDraft, say, useStore } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Avatar, Button, Dialog, IconButton } from './basics'
 import { EmojiPicker } from './Emoji'
 
+/** How tall the text box is by now. What floats over the messages stays above it. */
+function measured(footer: HTMLElement | null) {
+  if (!footer) return
+  const { style } = document.documentElement
+  const tell = () => style.setProperty('--composer', `${footer.offsetHeight}px`)
+  const observer = new ResizeObserver(tell)
+  observer.observe(footer)
+  tell()
+  return () => {
+    observer.disconnect()
+    style.removeProperty('--composer')
+  }
+}
+
 export type Editing = { kind: 'reply' | 'edit'; item: Item } | null
 
-export function Composer({ room, info, draft, editing, onEditing, nameOf }: { room: RoomSummary; info: RoomInfo | null; draft: string; editing: Editing; onEditing: (editing: Editing) => void; nameOf: (user: string) => string }) {
+export function Composer({ room, info, editing, onEditing, nameOf }: { room: RoomSummary; info: RoomInfo | null; editing: Editing; onEditing: (editing: Editing) => void; nameOf: (user: string) => string }) {
   const me = useStore(app).user_id
-  const [text, setText] = useState(draft)
+  const [text, setText] = useState(() => draftOf(room.id))
   const [files, setFiles] = useState<File[]>([])
   const [emoji, setEmoji] = useState(false)
   const [voice, setVoice] = useState<VoiceRecorder | null>(null)
@@ -22,7 +37,27 @@ export function Composer({ room, info, draft, editing, onEditing, nameOf }: { ro
   const box = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const typed = useRef(0)
-  const kept = useRef(draft)
+  /** What was half written when a message was picked to be changed. */
+  const kept = useRef('')
+  const before = useRef<Editing>(null)
+  /** What someone made of a message, when the change didn't go through. */
+  const again = useRef<string | null>(null)
+  // The microphone goes off with the view: another chat, the lock, a warning in its place.
+  const recording = useRef<VoiceRecorder | null>(null)
+  const gone = useRef(false)
+  useEffect(() => {
+    gone.current = false
+    return () => {
+      gone.current = true
+      void recording.current?.cancel()
+    }
+  }, [])
+  async function record() {
+    const voice = await attempt(VoiceRecorder.start(() => {}))
+    if (gone.current) return void voice?.cancel()
+    recording.current = voice ?? null
+    setVoice(voice ?? null)
+  }
 
   useLayoutEffect(() => {
     const field = box.current
@@ -31,28 +66,37 @@ export function Composer({ room, info, draft, editing, onEditing, nameOf }: { ro
     field.style.height = `${Math.min(field.scrollHeight, 180)}px`
   }, [text, voice])
 
-  useEffect(() => {
+  // While a message is being changed its text is in the box. What was there before comes back
+  // afterwards, whichever way that ends: saved, stopped, or by picking “Reply”.
+  useLayoutEffect(() => {
+    const was = before.current
+    before.current = editing
     if (editing?.kind === 'edit') {
-      kept.current = text
-      setText(editing.item.text ?? '')
-    }
+      if (was?.kind !== 'edit') kept.current = text
+      setText(again.current ?? editing.item.text ?? '')
+      again.current = null
+    } else if (was?.kind === 'edit') setText(kept.current)
+    setAsking(null)
+  }, [editing])
+  // After the menu has given the focus back to where it was.
+  useEffect(() => {
     if (editing) box.current?.focus()
   }, [editing])
 
   // A draft stays with its chat, encrypted on this device.
-  const latest = useRef({ text, editing })
-  latest.current = { text, editing }
+  const latest = useRef({ text, editing, here: true })
+  latest.current = { text, editing, here: true }
   useEffect(() => {
-    if (editing?.kind === 'edit') return
-    const wait = setTimeout(() => run('timeline.save_draft', { room: room.id, text }).catch(() => {}), 600)
-    return () => clearTimeout(wait)
+    if (editing?.kind !== 'edit') keepDraft(room.id, text)
   }, [text, room.id, editing])
   useEffect(() => () => {
-    const { text, editing } = latest.current
-    if (editing?.kind !== 'edit') run('timeline.save_draft', { room: room.id, text }).catch(() => {})
+    latest.current.here = false
+    keepDraft(room.id, latest.current.editing?.kind === 'edit' ? kept.current : latest.current.text, 0)
     if (typed.current) run('timeline.typing', { room: room.id, on: false }).catch(() => {})
   }, [room.id])
 
+  // What the line above the text box says, also when the chat's setting changes at this moment.
+  const disappearing = info ? (info.disappearing ?? 0) : undefined
   const people = info?.people.filter((person) => !person.me && !person.invited) ?? []
   const suggestions = asking && !room.direct
     ? people.filter((person) => (person.name ?? shortName(person.user_id)).toLowerCase().startsWith(asking.word.toLowerCase())).slice(0, 5)
@@ -86,17 +130,36 @@ export function Composer({ room, info, draft, editing, onEditing, nameOf }: { ro
     if (editing?.kind === 'edit') {
       const { event, transaction } = editing.item
       onEditing(null)
-      setText(kept.current)
-      if (words !== editing.item.text) await attempt(run('timeline.edit', { room: room.id, event, transaction, text: words }))
+      if (words === editing.item.text) return
+      const changed = await attempt(run('timeline.edit', { room: room.id, event, transaction, text: words }).then(() => true))
+      if (!changed && latest.current.here && !latest.current.editing) {
+        again.current = words
+        onEditing({ ...editing })
+      }
       return
     }
     const mentioned = [...mentions.current].filter(([name]) => words.includes(`@${name}`)).map(([, user]) => user)
     const reply_to = editing?.item.event
+    const names = new Map(mentions.current)
     setText('')
     onEditing(null)
     mentions.current.clear()
-    const sent = await attempt(run('timeline.send', { room: room.id, text: words, reply_to, mentions: mentioned }).then(() => true))
-    if (!sent) setText(words)
+    const sent = await handOver(room.id, words, () => attempt(run('timeline.send', { room: room.id, text: words, reply_to, mentions: mentioned, disappearing }).then(() => true)))
+    if (sent) return
+    // It goes back into the box, before what was typed since.
+    names.forEach((user, name) => mentions.current.set(name, user))
+    if (latest.current.here) setText((now) => (now ? `${words}\n${now}` : words))
+    else keepDraft(room.id, [words, draftOf(room.id)].filter(Boolean).join('\n'), 0)
+  }
+
+  /** Puts something where the cursor is. */
+  function insert(piece: string) {
+    const field = box.current
+    if (!field) return setText((now) => now + piece)
+    const { selectionStart: from, selectionEnd: to } = field
+    setText(text.slice(0, from) + piece + text.slice(to))
+    field.focus()
+    requestAnimationFrame(() => field.setSelectionRange(from + piece.length, from + piece.length))
   }
 
   function onKeyDown(event: KeyboardEvent) {
@@ -111,10 +174,7 @@ export function Composer({ room, info, draft, editing, onEditing, nameOf }: { ro
       }
       if (event.key === 'Escape') return setAsking(null)
     }
-    if (event.key === 'Escape' && editing) {
-      if (editing.kind === 'edit') setText(kept.current)
-      onEditing(null)
-    }
+    if (event.key === 'Escape' && editing) onEditing(null)
     // On a phone, Enter makes a new line and the button sends.
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !matchMedia('(pointer: coarse)').matches) {
       event.preventDefault()
@@ -122,7 +182,11 @@ export function Composer({ room, info, draft, editing, onEditing, nameOf }: { ro
     }
   }
 
-  const add = (list: FileList | File[] | null | undefined) => list?.length && setFiles([...list].slice(0, 20))
+  const add = (list: FileList | File[] | null | undefined) => {
+    if (!list?.length) return
+    if (list.length > MOST_FILES) say(`${MOST_FILES} files can go at a time, so the last ${list.length - MOST_FILES} are left out.`, 'error')
+    setFiles([...list].slice(0, MOST_FILES))
+  }
   const onPaste = (event: ClipboardEvent) => {
     if (event.clipboardData.files.length) {
       event.preventDefault()
@@ -147,12 +211,12 @@ export function Composer({ room, info, draft, editing, onEditing, nameOf }: { ro
   if (voice) {
     return <Recording voice={voice} onEnd={async (ready) => {
       setVoice(null)
-      if (ready) await attempt(run('timeline.send_file', { room: room.id, reply_to: editing?.item.event, ...ready }))
+      if (ready) await attempt(run('timeline.send_file', { room: room.id, reply_to: editing?.item.event, disappearing, ...ready }))
       onEditing(null)
     }} />
   }
   return (
-    <footer className="composer">
+    <footer className="composer" ref={measured}>
       {suggestions.length > 0 && (
         <ul className="suggestions" role="listbox" aria-label="Mention someone">
           {suggestions.map((person, index) => (
@@ -170,7 +234,7 @@ export function Composer({ room, info, draft, editing, onEditing, nameOf }: { ro
             <b>{editing.kind === 'edit' ? 'Edit message' : `Reply to ${editing.item.own ? 'yourself' : (editing.item.name ?? nameOf(editing.item.sender))}`}</b>
             <small>{gist(editing.item, me)}</small>
           </span>
-          <IconButton icon={X} label="Stop" size={17} onClick={() => { if (editing.kind === 'edit') setText(kept.current); onEditing(null) }} />
+          <IconButton icon={X} label="Stop" size={17} onClick={() => onEditing(null)} />
         </div>
       )}
       {Boolean(info?.disappearing) && <p className="disappears"><Hourglass size={12} aria-hidden /> Messages disappear after {disappearWords(info!.disappearing)}</p>}
@@ -194,11 +258,11 @@ export function Composer({ room, info, draft, editing, onEditing, nameOf }: { ro
         {text.trim() || editing?.kind === 'edit' ? (
           <IconButton icon={editing?.kind === 'edit' ? Check : ArrowUp} label={editing?.kind === 'edit' ? 'Save' : 'Send'} look="send" onClick={send} />
         ) : (
-          <IconButton icon={Mic} label="Record a voice message" look="send soft" onClick={async () => setVoice((await attempt(VoiceRecorder.start(() => {}))) ?? null)} />
+          <IconButton icon={Mic} label="Record a voice message" look="send soft" onClick={record} />
         )}
       </div>
-      {emoji && <EmojiPicker onClose={() => setEmoji(false)} onPick={(one) => { setText((now) => now + one); box.current?.focus() }} />}
-      {files.length > 0 && <SendFiles files={files} room={room} replyTo={editing?.item.event} onClose={() => { setFiles([]); onEditing(null) }} />}
+      {emoji && <EmojiPicker onClose={() => setEmoji(false)} onPick={insert} />}
+      {files.length > 0 && <SendFiles files={files} onLeft={setFiles} room={room} disappearing={disappearing} replyTo={editing?.item.event} onClose={() => { setFiles([]); onEditing(null) }} />}
     </footer>
   )
 }
@@ -211,7 +275,7 @@ function Recording({ voice, onEnd }: { voice: VoiceRecorder; onEnd: (ready: Read
   }, [])
   const elapsed = voice.elapsed()
   return (
-    <footer className="composer">
+    <footer className="composer" ref={measured}>
       <div className="composer-line recording" role="status">
         <IconButton icon={Trash2} label="Throw away" onClick={async () => { await voice.cancel(); onEnd(null) }} />
         <span className="recording-dot" aria-hidden />
@@ -230,39 +294,100 @@ function Recording({ voice, onEnd }: { voice: VoiceRecorder; onEnd: (ready: Read
   )
 }
 
-function SendFiles({ files, room, replyTo, onClose }: { files: File[]; room: RoomSummary; replyTo?: string | null; onClose: () => void }) {
+const MOST_FILES = 20
+
+/** `onLeft` gets the files that didn't go, so that trying again sends only those. */
+function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { files: File[]; onLeft: (files: File[]) => void; room: RoomSummary; disappearing?: number; replyTo?: string | null; onClose: () => void }) {
   const [caption, setCaption] = useState('')
   const [original, setOriginal] = useState(false)
   const [busy, setBusy] = useState(false)
   const [previews, setPreviews] = useState<string[]>([])
-  const pictures = files.some((file) => file.type.startsWith('image/'))
+  const pictures = files.some((file) => /^(image|video)\//.test(file.type))
+  /** Those that may still say where they were made. The person decides. */
+  const [doubtful, setDoubtful] = useState<File[] | null>(null)
   useEffect(() => {
-    const urls = files.map((file) => (file.type.startsWith('image/') ? URL.createObjectURL(file) : ''))
+    const urls = files.map((file) => (/^(image|video)\//.test(file.type) ? URL.createObjectURL(file) : ''))
     setPreviews(urls)
-    return () => urls.forEach((url) => url && URL.revokeObjectURL(url))
+    // A moment later, because the ones on the screen may still be loading.
+    return () => void setTimeout(() => urls.forEach((url) => url && URL.revokeObjectURL(url)), 2000)
   }, [files])
 
-  async function send() {
+  const sending = useRef(false)
+  const went = useRef(false)
+  const answers = useRef(replyTo)
+  const open = useRef(true)
+  useEffect(() => { open.current = true; return () => void (open.current = false) }, [])
+  async function send(these = files, anyway = original) {
+    if (sending.current) return
+    sending.current = true
     setBusy(true)
-    for (const [index, file] of files.entries()) {
-      const sent = await attempt(prepare(file, original).then((ready) =>
-        run('timeline.send_file', { room: room.id, ...ready, caption: index === 0 ? caption : undefined, reply_to: index === 0 ? (replyTo ?? undefined) : undefined }).then(() => true),
-      ))
-      if (!sent) return setBusy(false)
+    const left: File[] = []
+    const unclear: File[] = []
+    let words = caption
+    for (const [index, file] of these.entries()) {
+      // Closing the window stops before the next file.
+      if (!open.current) return
+      try {
+        const { ready, clean } = await prepare(file, anyway)
+        if (!clean) {
+          unclear.push(file)
+          continue
+        }
+        if (!open.current) return
+        await run('timeline.send_file', { room: room.id, ...ready, disappearing, caption: words || undefined, reply_to: answers.current ?? undefined })
+        went.current = true
+        words = ''
+        answers.current = null
+      } catch (error) {
+        say(files.length > 1 ? `${file.name}: ${problem(error)}` : problem(error), 'error')
+        left.push(file)
+        // One file can be too big. Anything else stands in the way of the others as well.
+        if (code(error) !== 'too_big') {
+          left.push(...these.slice(index + 1))
+          break
+        }
+      }
     }
-    onClose()
+    // Those that didn't go, also from an earlier try.
+    const rest = files.filter((file) => !these.includes(file) || left.includes(file) || unclear.includes(file))
+    if (!rest.length) return onClose()
+    setCaption(words)
+    onLeft(rest)
+    setDoubtful(unclear.length ? unclear : null)
+    setBusy(false)
+    sending.current = false
+  }
+  /** The person keeps these to themselves. What else didn't go stays in the window. */
+  function without(these: File[]) {
+    const rest = files.filter((file) => !these.includes(file))
+    if (!rest.length) return onClose()
+    onLeft(rest)
+    setDoubtful(null)
+  }
+  if (doubtful) {
+    const one = doubtful.length === 1
+    return (
+      <Dialog title="Send as it is?" onClose={onClose} footer={
+        <>
+          <Button look="plain" busy={busy} onClick={() => send(doubtful, true)}>Send anyway</Button>
+          <Button look="main" onClick={() => without(doubtful)}>Don’t send</Button>
+        </>
+      }>
+        <p>{one ? `“${fileName(doubtful[0].name)}” may say` : `${doubtful.length} of the files may say`} where and with which device {one ? 'it was' : 'they were'} made, and Nacre can’t take that out of {one ? 'this kind of file' : 'them'}.{went.current && doubtful.length === files.length && ' The others are on their way.'}</p>
+      </Dialog>
+    )
   }
   return (
     <Dialog title={files.length === 1 ? `Send ${FILE_WORDS[files[0].type.split('/')[0]]?.toLowerCase() ?? 'file'}` : `Send ${files.length} files`} onClose={onClose} footer={
       <>
         <Button look="plain" onClick={onClose}>Cancel</Button>
-        <Button look="main" busy={busy} onClick={send}>Send</Button>
+        <Button look="main" busy={busy} onClick={() => send()}>Send</Button>
       </>
     }>
       <div className={`file-previews ${files.length === 1 ? 'one' : ''}`}>
         {files.map((file, index) => (
           <figure key={index}>
-            {previews[index] ? <img src={previews[index]} alt="" /> : <span className="file-icon"><Paperclip size={20} aria-hidden /></span>}
+            {previews[index] && file.type.startsWith('video/') ? <video src={previews[index]} muted playsInline preload="metadata" /> : previews[index] ? <img src={previews[index]} alt="" /> : <span className="file-icon"><Paperclip size={20} aria-hidden /></span>}
             <figcaption><b>{file.name}</b><small>{size(file.size)}</small></figcaption>
           </figure>
         ))}
@@ -270,7 +395,7 @@ function SendFiles({ files, room, replyTo, onClose }: { files: File[]; room: Roo
       <input value={caption} onChange={(event) => setCaption(event.target.value)} placeholder="Add a caption" aria-label="Caption" onKeyDown={(event) => event.key === 'Enter' && send()} autoFocus />
       {pictures && (
         <label className="check"><input type="checkbox" checked={original} onChange={(event) => setOriginal(event.target.checked)} />
-          <span>Send the original<small>It keeps what the camera wrote into it, like the place.</small></span></label>
+          <span>Send the original<small>It keeps what the camera wrote into it, like the place and the device.</small></span></label>
       )}
     </Dialog>
   )

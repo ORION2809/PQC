@@ -49,6 +49,12 @@ pub(super) enum ChannelVariant {
     Msc4388,
 }
 
+/// The channel moves the secrets of an account, and rests on Curve25519 alone. A
+/// build that promises post-quantum security must not use it.
+fn refuse_if_post_quantum() -> Result<(), Error> {
+    if cfg!(feature = "post-quantum") { Err(Error::NotPostQuantum) } else { Ok(()) }
+}
+
 pub(super) struct SecureChannel {
     channel: RendezvousChannel,
     qr_code_data: QrCodeData,
@@ -61,6 +67,8 @@ impl SecureChannel {
     /// The rendezvous session is created on the homeserver of the given
     /// [`Client`].
     pub(super) async fn login(client: &Client, msc_4388: bool) -> Result<Self, Error> {
+        refuse_if_post_quantum()?;
+
         let channel = RendezvousChannel::create_outbound(client, msc_4388).await?;
 
         let (crypto_channel, qr_code_data) = match channel.rendezvous_info() {
@@ -217,6 +225,8 @@ impl EstablishedSecureChannel {
         qr_code_data: &QrCodeData,
         expected_mode: QrCodeIntent,
     ) -> Result<Self, Error> {
+        refuse_if_post_quantum()?;
+
         enum ChannelType {
             Ecies(EstablishedEcies),
             #[cfg(feature = "unstable-msc4388")]
@@ -401,7 +411,39 @@ impl EstablishedSecureChannel {
     }
 }
 
-#[cfg(all(test, not(target_family = "wasm")))]
+#[cfg(all(test, not(target_family = "wasm"), feature = "post-quantum"))]
+mod refusal_tests {
+    use matrix_sdk_test::async_test;
+
+    use super::*;
+    use crate::test_utils::mocks::MatrixMockServer;
+
+    #[async_test]
+    async fn test_no_channel_for_a_login_with_a_qr_code() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+
+        assert!(matches!(SecureChannel::login(&client, false).await, Err(Error::NotPostQuantum)));
+        assert!(matches!(
+            SecureChannel::reciprocate(&client, false).await,
+            Err(Error::NotPostQuantum)
+        ));
+
+        let code = QrCodeData::new_msc4108(
+            CryptoChannel::new_ecies().public_key(),
+            client.homeserver(),
+            Msc4108IntentData::Login,
+        );
+        let scanned = EstablishedSecureChannel::from_qr_code(
+            reqwest::Client::new(),
+            &code,
+            QrCodeIntent::Login,
+        );
+        assert!(matches!(scanned.await, Err(Error::NotPostQuantum)));
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm"), not(feature = "post-quantum")))]
 pub(super) mod test {
     use std::{
         collections::HashMap,

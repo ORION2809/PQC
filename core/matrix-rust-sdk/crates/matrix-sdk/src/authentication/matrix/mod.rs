@@ -18,7 +18,7 @@
 
 #[cfg(feature = "sso-login")]
 use std::future::Future;
-use std::{borrow::Cow, fmt};
+use std::{borrow::Cow, fmt, time::Duration};
 
 use matrix_sdk_base::{SessionMeta, store::RoomLoadSettings};
 use ruma::{
@@ -53,6 +53,10 @@ pub use self::login_builder::LoginBuilder;
 #[cfg(feature = "sso-login")]
 pub use self::login_builder::SsoLoginBuilder;
 use super::SessionTokens;
+
+/// How often, and how far apart, refreshed tokens are offered to be saved.
+const KEEP_TOKENS_TRIES: u32 = 40;
+const KEEP_TOKENS_PAUSE: Duration = Duration::from_millis(250);
 
 /// A high-level API to interact with the native Matrix authentication API.
 ///
@@ -535,13 +539,16 @@ impl MatrixAuth {
 
         match res {
             Ok(res) => {
-                *guard = Ok(());
-
                 session_tokens.access_token = res.access_token;
                 if let Some(refresh_token) = res.refresh_token {
                     session_tokens.refresh_token = Some(refresh_token);
                 }
 
+                if !self.keep_tokens(&session_tokens).await {
+                    fail!(guard, RefreshTokenError::NotSaved);
+                }
+
+                *guard = Ok(());
                 self.client.auth_ctx().set_session_tokens(session_tokens);
 
                 if let Some(save_session_callback) =
@@ -565,6 +572,22 @@ impl MatrixAuth {
                 fail!(guard, error);
             }
         }
+    }
+
+    /// Save the new tokens before the server sees them for the first time. A
+    /// full disk can have room again a moment later.
+    async fn keep_tokens(&self, tokens: &SessionTokens) -> bool {
+        let Some(keep) = self.client.auth_ctx().keep_tokens_callback.get() else {
+            return true;
+        };
+        for _ in 0..KEEP_TOKENS_TRIES {
+            match keep(tokens) {
+                Ok(()) => return true,
+                Err(error) => error!("The new session tokens couldn't be saved: {error}"),
+            }
+            matrix_sdk_common::sleep::sleep(KEEP_TOKENS_PAUSE).await;
+        }
+        false
     }
 
     /// Register a user to the server.

@@ -7,8 +7,11 @@
 //! worthless without the device, and with app lock on also without the passcode.
 
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, Instant},
 };
 
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -31,6 +34,8 @@ const LABEL: &[u8] = b"nacre vault v1";
 pub enum VaultError {
     #[error("wrong passcode")]
     WrongPasscode,
+    #[error("too many wrong tries")]
+    Wait(Duration),
     #[error("the app’s key on this device can’t be opened")]
     Damaged,
     #[error(transparent)]
@@ -49,11 +54,25 @@ struct KeyFile {
     /// Salt for the passcode. Only there when app lock is on.
     passcode_salt: Option<String>,
     key: Sealed,
+    /// Wrong passcodes since the last right one.
+    #[serde(default)]
+    wrong_tries: u32,
 }
 
 pub struct Vault {
     dir: PathBuf,
     device_secret: Secret,
+    /// When the wait after a wrong passcode began. Starting the app begins it
+    /// anew, because a clock that keeps running until then can be changed.
+    waiting_since: Mutex<Instant>,
+}
+
+/// How long to wait after this many wrong passcodes in a row.
+fn pause(wrong_tries: u32) -> Duration {
+    match wrong_tries.checked_sub(5) {
+        None => Duration::ZERO,
+        Some(more) => Duration::from_secs((30 << more.min(5)).min(15 * 60)),
+    }
 }
 
 impl Vault {
@@ -62,6 +81,7 @@ impl Vault {
         Ok(Self {
             dir: dir.to_owned(),
             device_secret,
+            waiting_since: Mutex::new(Instant::now()),
         })
     }
 
@@ -88,34 +108,65 @@ impl Vault {
 
     /// Open the vault, or make it on first use.
     pub fn open(&self, passcode: Option<&str>) -> Result<Secret, VaultError> {
-        let Some(file) = self.read()? else {
+        // One try at a time.
+        let mut waiting_since = self.waiting_since.lock().expect("not poisoned");
+        let Some(mut file) = self.read()? else {
+            // A new key would open nothing of what is here.
+            if self.is_used()? {
+                return Err(VaultError::Damaged);
+            }
             let key = random_secret();
             self.write(&key, None)?;
             return Ok(key);
         };
-        let salt = file
-            .passcode_salt
-            .as_deref()
-            .map(|salt| B64.decode(salt).map_err(|_| VaultError::Damaged))
-            .transpose()?;
-        let failure = if salt.is_some() {
-            VaultError::WrongPasscode
-        } else {
-            VaultError::Damaged
+        let Some(salt) = &file.passcode_salt else {
+            let wrapping = self.wrapping_key(None)?;
+            return unwrap_key(&wrapping, &file.key)?.ok_or(VaultError::Damaged);
         };
-        if salt.is_some() && passcode.is_none() {
-            return Err(VaultError::WrongPasscode);
+        let salt = B64.decode(salt).map_err(|_| VaultError::Damaged)?;
+        let passcode = passcode.ok_or(VaultError::WrongPasscode)?;
+        let left = pause(file.wrong_tries).saturating_sub(waiting_since.elapsed());
+        if !left.is_zero() {
+            return Err(VaultError::Wait(left));
         }
-        let wrapping = self.wrapping_key(passcode.zip(salt.as_deref()))?;
-        let key = open(&wrapping, b"store key", &file.key).ok_or(failure)?;
-        Ok(Zeroizing::new(
-            key.as_slice().try_into().map_err(|_| VaultError::Damaged)?,
-        ))
+        // Counted before it's checked, so that stopping the app in between
+        // doesn't save a try.
+        file.wrong_tries = file.wrong_tries.saturating_add(1);
+        self.store(&file)?;
+        let wrapping = self.wrapping_key(Some((passcode, &salt)))?;
+        let Some(key) = unwrap_key(&wrapping, &file.key)? else {
+            *waiting_since = Instant::now();
+            return Err(VaultError::WrongPasscode);
+        };
+        file.wrong_tries = 0;
+        self.store(&file)?;
+        Ok(key)
+    }
+
+    /// Is there anything in the folder that was encrypted with the key?
+    fn is_used(&self) -> Result<bool, VaultError> {
+        for entry in fs::read_dir(&self.dir)? {
+            let path = entry?.path();
+            if path.ends_with("store") || path.extension().is_some_and(|end| end == "sealed") {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Turn app lock on, change its passcode, or turn it off with `None`.
     pub fn set_passcode(&self, key: &Secret, passcode: Option<&str>) -> Result<(), VaultError> {
+        // A try at the same moment would write the old file back when it's counted.
+        let _guard = self.waiting_since.lock().expect("not poisoned");
         self.write(key, passcode)
+    }
+
+    /// Start with a new key and without a passcode. What the old key closed stays closed for good.
+    pub fn start_over(&self) -> Result<Secret, VaultError> {
+        let _guard = self.waiting_since.lock().expect("not poisoned");
+        let key = random_secret();
+        self.write(&key, None)?;
+        Ok(key)
     }
 
     fn write(&self, key: &Secret, passcode: Option<&str>) -> Result<(), VaultError> {
@@ -129,11 +180,14 @@ impl Vault {
             version: 1,
             passcode_salt: salt.map(|salt| B64.encode(salt)),
             key: seal(&wrapping, b"store key", &**key),
+            wrong_tries: 0,
         };
-        write_atomically(
-            &self.key_file(),
-            &serde_json::to_vec(&file).expect("valid JSON"),
-        )
+        self.store(&file)
+    }
+
+    fn store(&self, file: &KeyFile) -> Result<(), VaultError> {
+        let bytes = serde_json::to_vec(file).expect("valid JSON");
+        write_atomically(&self.key_file(), &bytes)
     }
 
     fn wrapping_key(&self, passcode: Option<(&str, &[u8])>) -> Result<Secret, VaultError> {
@@ -198,6 +252,15 @@ pub fn random_secret() -> Secret {
     key
 }
 
+/// The store key, or nothing if this isn't what it was wrapped with.
+fn unwrap_key(wrapping: &Secret, sealed: &Sealed) -> Result<Option<Secret>, VaultError> {
+    let Some(key) = open(wrapping, b"store key", sealed) else {
+        return Ok(None);
+    };
+    let key = key.as_slice().try_into().map_err(|_| VaultError::Damaged)?;
+    Ok(Some(Zeroizing::new(key)))
+}
+
 fn seal(key: &Secret, label: &[u8], plain: &[u8]) -> Sealed {
     let mut nonce = [0u8; 24];
     rand::rng().fill_bytes(&mut nonce);
@@ -233,13 +296,21 @@ fn open(key: &Secret, label: &[u8], sealed: &Sealed) -> Option<Zeroizing<Vec<u8>
 
 fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
     let temporary = path.with_extension("tmp");
-    fs::write(&temporary, bytes)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))?;
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&temporary)?;
+    file.write_all(bytes)?;
+    // On the disk before it takes the place of the old one. A power cut would leave neither.
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&temporary, path)?;
+    #[cfg(unix)]
+    if let Some(folder) = path.parent() {
+        fs::File::open(folder)?.sync_all()?;
     }
-    Ok(fs::rename(temporary, path)?)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -279,5 +350,103 @@ mod tests {
             vault.load::<String>(&key, "session").unwrap().as_deref(),
             Some("token")
         );
+    }
+    #[test]
+    fn wrong_passcodes_make_the_next_try_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = random_secret();
+        let vault = Vault::new(dir.path(), device.clone()).unwrap();
+        let key = vault.open(None).unwrap();
+        vault.set_passcode(&key, Some("271828")).unwrap();
+
+        for _ in 0..4 {
+            assert!(matches!(
+                vault.open(Some("wrong")),
+                Err(VaultError::WrongPasscode)
+            ));
+        }
+        // The right one starts the count again.
+        assert_eq!(*vault.open(Some("271828")).unwrap(), *key);
+        for _ in 0..5 {
+            assert!(matches!(
+                vault.open(Some("wrong")),
+                Err(VaultError::WrongPasscode)
+            ));
+        }
+        assert!(matches!(
+            vault.open(Some("271828")),
+            Err(VaultError::Wait(_))
+        ));
+        // Starting the app again doesn't end the wait.
+        let vault = Vault::new(dir.path(), device).unwrap();
+        assert!(matches!(vault.open(None), Err(VaultError::WrongPasscode)));
+        assert!(matches!(
+            vault.open(Some("271828")),
+            Err(VaultError::Wait(_))
+        ));
+        // When it's over, the right one opens and the next wrong one waits longer.
+        *vault.waiting_since.lock().unwrap() = Instant::now() - Duration::from_secs(31);
+        assert!(matches!(
+            vault.open(Some("wrong")),
+            Err(VaultError::WrongPasscode)
+        ));
+        *vault.waiting_since.lock().unwrap() = Instant::now() - Duration::from_secs(31);
+        assert!(matches!(
+            vault.open(Some("271828")),
+            Err(VaultError::Wait(_))
+        ));
+        *vault.waiting_since.lock().unwrap() = Instant::now() - Duration::from_secs(61);
+        assert_eq!(*vault.open(Some("271828")).unwrap(), *key);
+        assert_eq!(pause(4), Duration::ZERO);
+        assert_eq!(pause(u32::MAX), Duration::from_secs(15 * 60));
+    }
+
+    #[test]
+    fn a_new_passcode_waits_for_a_try_that_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::new(dir.path(), random_secret()).unwrap();
+        let key = vault.open(None).unwrap();
+        vault.set_passcode(&key, Some("271828")).unwrap();
+        let before = fs::read(vault.key_file()).unwrap();
+        std::thread::scope(|scope| {
+            // As long as someone tries a passcode, `open` holds this.
+            let trying = vault.waiting_since.lock().unwrap();
+            let change = scope.spawn(|| vault.set_passcode(&key, Some("314159")));
+            std::thread::sleep(Duration::from_secs(3));
+            assert_eq!(fs::read(vault.key_file()).unwrap(), before);
+            drop(trying);
+            change.join().unwrap().unwrap();
+        });
+        assert_eq!(*vault.open(Some("314159")).unwrap(), *key);
+    }
+
+    #[test]
+    fn a_missing_key_file_is_noticed() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::new(dir.path(), random_secret()).unwrap();
+        let key = vault.open(None).unwrap();
+        vault.save(&key, "session", &"token").unwrap();
+        fs::remove_file(vault.key_file()).unwrap();
+        assert!(matches!(vault.open(None), Err(VaultError::Damaged)));
+        assert!(!vault.key_file().exists());
+
+        vault.remove("session").unwrap();
+        fs::create_dir(dir.path().join("store")).unwrap();
+        assert!(matches!(vault.open(None), Err(VaultError::Damaged)));
+        fs::remove_dir(dir.path().join("store")).unwrap();
+        vault.open(None).unwrap();
+    }
+
+    #[test]
+    fn a_key_file_from_before_wrong_tries_were_counted_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::new(dir.path(), random_secret()).unwrap();
+        let key = vault.open(None).unwrap();
+        vault.set_passcode(&key, Some("4821")).unwrap();
+        let mut file: serde_json::Value =
+            serde_json::from_slice(&fs::read(vault.key_file()).unwrap()).unwrap();
+        file.as_object_mut().unwrap().remove("wrong_tries").unwrap();
+        fs::write(vault.key_file(), file.to_string()).unwrap();
+        assert_eq!(*vault.open(Some("4821")).unwrap(), *key);
     }
 }

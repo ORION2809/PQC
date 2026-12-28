@@ -1,0 +1,280 @@
+// Lets made-up people use the real app for a while, and says what went wrong.
+//
+//     node tests/users/run.mjs --out <folder> [--seed 7] [--minutes 20] [--every 6] [--people asha,ravi]
+//                              [--trouble 1] [--offset 0] [--calls 0]
+//     node tests/users/run.mjs --out <folder> --replay <an older folder>/log.jsonl
+//
+// See README.md for what it needs. Findings that could help an attacker are only written to
+// <out>/private, never printed.
+import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { join, resolve } from 'node:path'
+import { parseArgs } from 'node:util'
+import { cast } from './cast.mjs'
+import { check } from './checks.mjs'
+import { Dice, until, wait } from './dice.mjs'
+import { MOVES, Skip } from './moves.mjs'
+import { Phone, PHONE_MOVES } from './phone.mjs'
+import { PEOPLE } from './people.mjs'
+import { REPO } from './stack.mjs'
+
+const { values: options } = parseArgs({ options: { out: { type: 'string' }, seed: { type: 'string', default: String(Date.now() % 100_000) }, minutes: { type: 'string', default: '20' }, every: { type: 'string', default: '6' }, people: { type: 'string' }, trouble: { type: 'string', default: '1' }, offset: { type: 'string', default: '0' }, calls: { type: 'string', default: '1' }, days: { type: 'string', default: '0' }, replay: { type: 'string' }, only: { type: 'string' }, phone: { type: 'string' } } })
+const out = resolve(options.out ?? join(REPO, '../rounds', `${options.seed}`))
+for (const dir of ['', 'shots', 'private', 'world']) mkdirSync(join(out, dir), { recursive: true })
+const start = Date.now()
+const clock = () => +((Date.now() - start) / 1000).toFixed(2)
+const write = (one) => appendFileSync(join(out, 'log.jsonl'), `${JSON.stringify({ t: clock(), ...one })}\n`)
+const say = (text) => console.log(`${String(Math.round(clock())).padStart(5)} s  ${text}`)
+
+const chosen = options.people?.split(',') ?? Object.keys(PEOPLE)
+const findings = []
+const counts = {}
+/** Slow answers, and what the app said when something didn't work. */
+const slow = {}
+const complaints = {}
+const calm = () => Date.now() > lastTrouble + 45_000
+let lastTrouble = 0
+let resting = false
+
+/** Bugs that have their steps in bugs.mjs are said once in a round, and counted. */
+const KNOWN = { 'sent-twice': null }
+const told = new Set()
+function finding(one) {
+  const at = clock()
+  findings.push({ at, seed: options.seed, ...one })
+  appendFileSync(join(out, one.private ? 'private/findings.jsonl' : 'findings.jsonl'), `${JSON.stringify({ at, seed: options.seed, ...one })}\n`)
+  if (KNOWN[one.check]) { if (told.has(one.check)) return; told.add(one.check) }
+  say(one.private ? `!! held back: something for the security review` : `!! ${one.check}: ${one.words}${one.device ? ` [${one.device}]` : ''}`)
+}
+
+// ------------------------------------------------- names that also hold when a round is played again
+const names = new Map()
+const made = new Map()
+function heard(gadget, one) {
+  if (/^rooms\.start_/.test(one.command) && one.room && !names.has(one.room)) {
+    const nth = (made.get(gadget.name) ?? 0) + 1
+    made.set(gadget.name, nth)
+    names.set(one.room, `${gadget.name}/${nth}`)
+  }
+  if (one.error) {
+    const key = `${one.command}: ${one.error.code} ${one.error.message}`.slice(0, 200)
+    ;(complaints[key] ??= { times: 0, calm: 0, first: clock(), device: gadget.name }).times++
+    if (calm()) complaints[key].calm++
+    write({ kind: 'refused', gadget: gadget.name, command: one.command, error: one.error, ms: one.ms })
+  }
+  if (one.ms > 3000 && calm()) (slow[one.command] ??= []).push(one.ms)
+}
+const PLACES = ['room', 'other']
+const EVENTS = ['event', 'first', 'second']
+const outward = (args) => Object.fromEntries(Object.entries(args).map(([key, value]) => [key, PLACES.includes(key) ? (names.get(value) ?? value) : EVENTS.includes(key) ? (book.events.get(value)?.split(' ')[1] ?? value) : value]))
+function inward(args) {
+  const room = (name) => [...names].find(([, one]) => one === name)?.[0] ?? name
+  const place = room(args.room)
+  const event = (token) => [...book.events].filter(([, key]) => key === `${place} ${token}`).at(-1)?.[0] ?? token
+  return Object.fromEntries(Object.entries(args).map(([key, value]) => [key, PLACES.includes(key) ? room(value) : EVENTS.includes(key) ? event(value) : value]))
+}
+
+// Clocks that are wrong by some minutes are common. Kofi's phone is late, Mei's tablet is early.
+const { world, book, people, context, register, close } = await cast(out, { seed: options.seed, offset: Number(options.offset), heard, ...(options.phone && { phone: { who: chosen[0], kind: options.phone } }), skews: options.trouble !== '0' ? { 'kofi-phone': -420, 'mei-tablet': 200 } : {} })
+context.calls = options.calls !== '0'
+
+// ------------------------------------------------------------------------------- one device's day
+/** A real phone can do less in some ways, and more in others. */
+const movesOf = (g) => (g instanceof Phone ? Object.fromEntries(Object.entries(PHONE_MOVES).filter(([, one]) => !one.only || one.only === g.kind)) : MOVES)
+async function act(g, name, args) {
+  counts[name] = (counts[name] ?? 0) + 1
+  const quietBefore = calm() && g.engine.line.mode === 'good'
+  write({ kind: 'move', gadget: g.name, move: name, args: outward(args), line: g.engine.line.mode })
+  if (name === 'block') g.owner.everBlocked.add(args.contact)
+  try {
+    const result = await movesOf(g)[name].go(g, args, context)
+    if (result?.finding) finding({ check: result.finding, words: result.words, device: g.name, private: result.private, seen: result.seen, move: name, args: outward(args), calm: quietBefore })
+    if (result?.note) write({ kind: 'note', gadget: g.name, move: name, note: result.note })
+  } catch (error) {
+    if (error instanceof Skip) return write({ kind: 'skip', gadget: g.name, move: name, why: error.message })
+    const words = error.message.replace(/\u001b\[\d+m/g, '').split('\n').filter(Boolean).filter((line, at, all) => at < 5 || at > all.length - 5).join(' | ').slice(0, 900)
+    const seen = await g.look().catch((problem) => ({ problem: String(problem) }))
+    const quiet = quietBefore && calm() && !(name === 'accept' && seen.waiting?.length) && g.engine.line.mode === 'good'
+    write({ kind: 'failed', gadget: g.name, move: name, words, calm: quiet, seen })
+    const picture = `move-${name}-${g.name}-${Math.round(clock())}.png`
+    await g.shot(join(out, 'shots', picture))
+    if (quiet) finding({ check: `couldn’t-${name}`, words: words.split(' | ')[0], device: g.name, picture, move: name, args: outward(args), seen })
+    await g.tidy().catch(() => {})
+  }
+  const now = await g.look().catch(() => null)
+  if (now?.wide) finding({ check: 'too-wide', words: 'The page is wider than the screen', device: g.name, seen: { title: now.title, size: now.size }, picture: await g.shot(join(out, 'shots', `wide-${g.name}-${Math.round(clock())}.png`)).then(() => `wide-${g.name}-${Math.round(clock())}.png`) })
+}
+async function live(g, end) {
+  const [short, long] = g.owner.pace
+  while (Date.now() < end) {
+    if (g.borrowed) { await wait(300); continue }
+    if (resting) { g.resting = true; await wait(200); continue }
+    g.resting = false
+    const list = Object.entries(movesOf(g)).filter(([name]) => !options.only || options.only.split(',').includes(name)).map(([name, move]) => [name, move.often * (g.owner.likes?.[name] ?? 1)])
+    const now = await g.look().catch(() => ({}))
+    // The app isn't where it should be, for example because it was opened without a connection.
+    if (now.heading && !['home', 'splash'].includes(now.heading)) {
+      if ((g.lostFor = (g.lostFor ?? 0) + 1) > 20) {
+        g.lostFor = 0
+        finding({ check: 'not-at-home', words: `The app shows “${now.heading}” instead of the chats`, device: g.name, seen: { line: g.engine.line.mode, online: now.online } })
+        g.engine.line.set('good')
+        await wait(1500)
+        await g.reload().catch(() => {})
+        await until(async () => (await g.look()).heading === 'home', 15_000)
+      }
+      await wait(500)
+      continue
+    }
+    g.lostFor = 0
+    // Whoever is called answers now, or not at all.
+    const name = now.incoming && movesOf(g).declinecall && g.dice.chance(0.8) ? g.dice.weigh([['answer', 4], ['declinecall', 1]]) : now.invites && g.dice.chance(0.7) ? 'accept' : g.dice.weigh(list)
+    const args = await movesOf(g)[name].plan(g, g.context).catch((error) => { write({ kind: 'plan-failed', gadget: g.name, move: name, words: error.message.split('\n')[0] }); return null })
+    if (args && !resting) await act(g, name, args)
+    if (g.dice.chance(0.3) && !g.borrowed) await g.tidy().catch(() => {})
+    await wait(args ? g.dice.between(short, long) : 60)
+  }
+  g.resting = true
+}
+
+// ----------------------------------------------------------------------------------- bad luck
+async function trouble(end) {
+  const dice = new Dice(`${options.seed} trouble`)
+  const much = Number(options.trouble)
+  if (!much) return
+  const all = Object.values(people).flatMap((one) => one.gadgets)
+  while (Date.now() < end) {
+    await wait(dice.between(4000, 16_000) / much)
+    if (resting) continue
+    const g = dice.pick(all)
+    const what = dice.weigh([['cut', 5], ['lossy', 5], ['slow', 3], ['hang', 3], ['moved', 3], ['full', 0.8], ['server', 1], ['killserver', 0.7], ['media', 1.2]])
+    const ms = dice.between(3000, 25_000)
+    write({ kind: 'trouble', what, gadget: g.name, ms })
+    counts[`trouble: ${what}`] = (counts[`trouble: ${what}`] ?? 0) + 1
+    await misfortune(what, g, ms)
+  }
+}
+async function misfortune(what, g, ms) {
+  if (['cut', 'lossy', 'slow', 'hang', 'moved'].includes(what)) {
+    g.engine.line.set(what)
+    g.troubled = Date.now()
+    // The others go on meanwhile, so nobody waits for this one.
+    void wait(ms).then(() => { if (!resting) g.engine.line.set('good'); lastTrouble = Math.max(lastTrouble, Date.now() - 25_000) })
+  } else if (what === 'full') {
+    g.engine.fullDisk(true)
+    g.diskFull = [...(g.diskFull ?? []), Date.now()]
+    void wait(Math.min(ms, 12_000)).then(() => g.engine.fullDisk(false))
+    lastTrouble = Date.now()
+  } else if (what === 'media') {
+    world.freezeMedia()
+    await wait(Math.min(ms, 15_000))
+    world.wakeMedia()
+    lastTrouble = Date.now()
+  } else {
+    lastTrouble = Date.now() + ms
+    await (what === 'server' ? world.stopServer() : world.killServer())
+    await wait(Math.min(ms, 15_000))
+    await world.startServer()
+    lastTrouble = Date.now()
+  }
+}
+/** Some people always have a bad connection. */
+async function badLines(end) {
+  while (Date.now() < end) {
+    await wait(5000)
+    if (resting) continue
+    for (const one of Object.values(people)) {
+      if (!one.line || options.trouble === '0') continue
+      const [g] = one.gadgets
+      if (g.dice.chance(one.line[1] / 3)) g.engine.line.set(one.line[0] === 'any' ? g.dice.pick(['cut', 'lossy', 'slow', 'hang', 'moved']) : one.line[0])
+      else if (g.dice.chance(0.4)) g.engine.line.set('good')
+    }
+  }
+}
+
+// --------------------------------------------------------------------------------- the round
+const costs = []
+async function rest(label) {
+  resting = true
+  const all = Object.values(people).flatMap((one) => one.gadgets)
+  await until(async () => all.every((g) => g.resting), 90_000, 200)
+  for (const g of all) g.borrowed = false
+  say(`${label}: everyone stops, now comparing`)
+  write({ kind: 'rest', label })
+  const list = await check({ world, book, people, shots: join(out, 'shots'), note: (one) => write({ kind: 'checked', ...one }) })
+  // The same thing on ten messages is one finding with ten examples.
+  const grouped = new Map()
+  for (const one of list) { const key = `${one.check} ${one.device ?? ''} ${one.room ?? ''} ${one.check.startsWith('error') ? one.words : ''}`; grouped.set(key, grouped.has(key) ? { ...grouped.get(key), times: grouped.get(key).times + 1 } : { ...one, times: 1 }) }
+  for (const one of grouped.values()) finding({ ...one, room: names.get(one.room) ?? one.room, label })
+  const cost = Object.fromEntries(await Promise.all(all.map(async (g) => [g.name, await g.cost()])))
+  const disk = Number(execFileSync('du', ['-sm', join(out, 'world/devices')]).toString().split('\t')[0])
+  costs.push({ t: clock(), disk, db: Math.round(statSync(world.db).size / 1e6), devices: cost })
+  write({ kind: 'cost', disk, devices: cost })
+  for (const g of all) if (!g.engine.alive()) await g.engine.up().then(() => g.reload())
+  await save()
+  resting = false
+}
+async function save() {
+  const result = {
+    seed: options.seed, began: new Date(start).toISOString(), seconds: clock(), people: chosen, commit: execFileSync('git', ['-C', REPO, 'rev-parse', '--short', 'HEAD']).toString().trim(),
+    actions: Object.fromEntries(Object.entries(counts).toSorted(([, a], [, b]) => b - a)), messages: [...book.notes.values()].reduce((sum, one) => sum + one.sent, 0),
+    findings: findings.filter((one) => !one.private).reduce((all, one) => ({ ...all, [one.check]: (all[one.check] ?? 0) + 1 }), {}), held_back: findings.filter((one) => one.private).length,
+    complaints, slow: Object.fromEntries(Object.entries(slow).map(([command, all]) => [command, { times: all.length, longest: Math.max(...all) }])), costs,
+  }
+  writeFileSync(join(out, 'result.json'), JSON.stringify(result, null, 1))
+  return result
+}
+
+process.on('SIGINT', async () => { await save(); await world.close(); process.exit(130) })
+try {
+  say(`seed ${options.seed}, ${chosen.length} people`)
+  for (let at = 0; at < chosen.length; at += 4) await Promise.all(chosen.slice(at, at + 4).map(register))
+  say(`everyone has an account, ${Object.values(people).flatMap((one) => one.gadgets).length} devices`)
+  write({ kind: 'start', options })
+  if (options.replay) {
+    const lines = readFileSync(options.replay, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+    const zero = lines.find((one) => one.kind === 'start').t
+    const mine = clock()
+    const all = Object.fromEntries(Object.values(people).flatMap((one) => one.gadgets).map((g) => [g.name, g]))
+    const queues = {}
+    for (const one of lines) {
+      if (one.kind === 'rest') { await Promise.all(Object.values(queues)); await rest(one.label); continue }
+      if (!['move', 'trouble'].includes(one.kind)) continue
+      await wait(Math.max(0, (one.t - zero - (clock() - mine)) * 1000))
+      if (one.kind === 'trouble') { void misfortune(one.what, all[one.gadget], one.ms); continue }
+      const g = all[one.gadget]
+      if (g) queues[one.gadget] = (queues[one.gadget] ?? Promise.resolve()).then(() => act(g, one.move, inward(one.args)))
+    }
+  } else {
+    // Something to talk about from the first minute.
+    const opener = new Dice(`${options.seed} start`)
+    const [first, ...others] = Object.values(people).map((one) => one.gadgets[0]).sort((a, b) => Number(a instanceof Phone) - Number(b instanceof Phone))
+    await act(first, 'newgroup', { name: 'Everyone', who: others.map((g) => g.owner.user) })
+    for (const g of others.slice(0, 6)) if (!(g instanceof Phone)) await act(g, 'newchat', { who: opener.pick(Object.values(people).filter((one) => one !== g.owner)).user })
+    const end = Date.now() + Number(options.minutes) * 60_000
+    const all = Object.values(people).flatMap((one) => one.gadgets)
+    const lives = [...all.map((g) => live(g, end)), trouble(end), badLines(end)]
+    let day = 0
+    for (let round = 1; Date.now() < end; round++) {
+      await wait(Math.min(Number(options.every) * 60_000, Math.max(0, end - Date.now())))
+      if (Date.now() < end) await rest(`round ${round}`)
+      if (day < Number(options.days)) {
+        // A night passes for everyone at once.
+        day++
+        write({ kind: 'trouble', what: 'day', days: day })
+        world.clock(day * 86_400)
+        for (const g of all) { g.skew += 86_400 }
+        lastTrouble = Date.now()
+      }
+    }
+    await Promise.all(lives)
+  }
+  await rest('at the end')
+} catch (error) {
+  finding({ check: 'round-broke', words: error.message.split('\n')[0], seen: error.stack?.slice(0, 1500) })
+  for (const g of Object.values(people).flatMap((one) => one.gadgets)) await g.shot(join(out, 'shots', `broke-${g.name}.png`))
+}
+const result = await save()
+say(`${result.messages} messages, ${Object.values(counts).reduce((a, b) => a + b, 0)} actions. Findings: ${JSON.stringify(result.findings)}, held back: ${result.held_back}`)
+await close()
+process.exit(0)
+

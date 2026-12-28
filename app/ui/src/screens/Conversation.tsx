@@ -1,13 +1,16 @@
-import { ArrowDown, ArrowLeft, Info, Phone, ShieldAlert, ShieldCheck, Shield, Video } from 'lucide-react'
+import { ArrowDown, ArrowLeft, Info, Phone, ShieldAlert, ShieldCheck, Shield, Video, WifiOff } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Avatar, Button, Empty, IconButton } from '../parts/basics'
+import { Avatar, Button, Dots, Empty, IconButton, Mark } from '../parts/basics'
+import { Boundary } from '../parts/Boundary'
 import { Composer, type Editing } from '../parts/Composer'
 import { MessageRow, Note } from '../parts/Message'
 import { call, joinCall } from '../call'
 import { run, words } from '../engine'
-import { people, day, shortName, shownState } from '../format'
+import { people, day, OVER, shortName, shownState } from '../format'
+import { twins } from '../names'
+import { howCallsEnded } from '../notes'
 import { inView } from '../system'
-import { app, attempt, chats, identities, loadOlder, openRoom, readReceipts, typing, useStore, wantedEvent } from '../store'
+import { app, attempt, chats, connection, identities, loadOlder, openRoom, readReceipts, say, typing, useStore, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -22,12 +25,15 @@ export function useRoomInfo(room: string) {
   return [info, load] as const
 }
 
+/** `again`: it isn't the identity that the user was told about before, and maybe asked them about. */
+type ChangedPerson = { user: string; identity: string; again: boolean }
+
 /** People in the chat whose security identity changed and wasn't looked at yet. */
 function useChanged(room: string) {
-  const [changed, setChanged] = useState<string[]>([])
+  const [changed, setChanged] = useState<ChangedPerson[]>([])
   const seen = useStore(identities)
   useEffect(() => {
-    run<{ people: string[] }>('trust.changed', { room }).then(({ people }) => setChanged(people), () => {})
+    run<{ people: ChangedPerson[] }>('trust.changed', { room }).then(({ people }) => setChanged(people), () => {})
   }, [room, seen])
   return changed
 }
@@ -38,21 +44,26 @@ export function Conversation({ room }: { room: RoomSummary }) {
   const writing = (useStore(typing)[room.id] ?? []).filter((person) => person !== me)
   const [info, reload] = useRoomInfo(room.id)
   const inThisCall = useStore(call)?.room === room.id
+  const online = useStore(connection)
   const changed = useChanged(room.id)
   const [details, setDetails] = useState(false)
   const [editing, setEditing] = useState<Editing>(null)
-  const names = useMemo(() => new Map(info?.people.map((person) => [person.user_id, person.name ?? shortName(person.user_id)])), [info])
+  // The same map for as long as the names are the same, or every message would be drawn again.
+  const said = JSON.stringify(info?.people.map((person) => [person.user_id, person.name ?? shortName(person.user_id)]) ?? [])
+  const names = useMemo(() => new Map<string, string>(JSON.parse(said)), [said])
   const nameOf = useCallback((user: string) => names.get(user) ?? shortName(user), [names])
+  const same = useMemo(() => twins((info?.people ?? []).map((person) => ({ user: person.user_id, name: person.name ?? shortName(person.user_id) }))), [info])
   const contact = info?.direct ? info.people.find((person) => !person.me) : undefined
 
   // Who joined or left changes what the header and the member list say. So does what others change,
   // and a chat that was accepted a moment ago isn't known as one for two yet.
-  const memberEvents = chat?.items.filter((item) => item.kind === 'membership' || item.kind === 'state').length
+  const memberEvents = chat?.items.filter((item) => ['membership', 'state', 'profile'].includes(item.kind)).length
   useEffect(() => void reload(), [memberEvents, room.direct, room.people, room.name, room.avatar, details, reload])
 
   const status = writing.length
-    ? writing.length === 1 ? `${room.direct ? '' : `${nameOf(writing[0])} is `}typing…` : `${writing.length} people are typing…`
-    : room.direct ? (contact?.verified ? 'Verified' : (contact?.user_id ?? '')) : people(info?.people.length ?? room.people)
+    ? writing.length === 1 ? `${room.direct ? '' : `${nameOf(writing[0])} is `}typing` : `${writing.length} people are typing`
+    : room.direct ? `${contact?.verified ? 'Verified · ' : ''}${contact?.user_id ?? room.contact ?? ''}` : people(info?.people.length ?? room.people)
+  const tone = writing.length ? 'writing' : changed.length ? 'wary' : contact?.verified ? 'safe' : ''
 
   return (
     <>
@@ -63,30 +74,34 @@ export function Conversation({ room }: { room: RoomSummary }) {
             <Avatar name={room.name} seed={room.contact ?? room.id} url={room.avatar} size={40} />
             <span>
               <b>{room.name}</b>
-              <small className={writing.length ? 'writing' : ''}>
+              <small className={tone}>
                 {!writing.length && (changed.length ? <ShieldAlert size={13} aria-hidden /> : contact?.verified ? <ShieldCheck size={13} aria-hidden /> : <Shield size={13} aria-hidden />)}
                 {status}
+                {writing.length > 0 && <Dots />}
               </small>
             </span>
           </button></h1>
-          <IconButton icon={Phone} label="Voice call" onClick={() => attempt(joinCall(room, false))} />
-          <IconButton icon={Video} label="Video call" onClick={() => attempt(joinCall(room, true))} />
+          {!room.over && <IconButton icon={Phone} label="Voice call" onClick={() => attempt(joinCall(room, false))} />}
+          {!room.over && <IconButton icon={Video} label="Video call" onClick={() => attempt(joinCall(room, true))} />}
           <IconButton icon={Info} label="Chat details" aria-pressed={details} onClick={() => setDetails(!details)} />
         </header>
-        {room.in_call && !inThisCall && <OngoingCall room={room} />}
+        {online === 'offline' && <p className="offline in-chat"><WifiOff size={15} aria-hidden /> Offline. Messages are sent when you’re back.</p>}
+        {room.in_call && !inThisCall && <OngoingCall room={room} nameOf={nameOf} />}
         {!chat || chat.loading ? (
           <div className="timeline loading"><span className="spinner" aria-label="Loading messages" /></div>
         ) : chat.problem ? (
           <div className="timeline"><Empty title="This chat didn’t open">{chat.problem}</Empty></div>
         ) : (
-          <Timeline room={room} items={chat.items} atStart={chat.atStart} me={me} nameOf={nameOf} onEdit={setEditing} />
+          <Timeline room={room} items={chat.items} atStart={chat.atStart} me={me} nameOf={nameOf} same={same} onEdit={setEditing} />
         )}
-        {changed.length > 0 ? (
+        {room.over ? (
+          <p className="blocked">{OVER} You can read it until you delete it.</p>
+        ) : changed.length > 0 ? (
           <Changed people={changed} nameOf={nameOf} />
         ) : !room.encrypted ? (
           <p className="blocked">This chat isn’t encrypted, so Nacre doesn’t send anything to it.</p>
         ) : (
-          chat && !chat.loading && <Composer key={room.id} room={room} info={info} draft={chat.draft} editing={editing} onEditing={setEditing} nameOf={nameOf} />
+          chat && !chat.loading && <Composer key={room.id} room={room} info={info} editing={editing} onEditing={setEditing} nameOf={nameOf} />
         )}
       </main>
       {details && <Details room={room} info={info} onChange={reload} onClose={() => setDetails(false)} />}
@@ -94,36 +109,51 @@ export function Conversation({ room }: { room: RoomSummary }) {
   )
 }
 
-function OngoingCall({ room }: { room: RoomSummary }) {
+function OngoingCall({ room, nameOf }: { room: RoomSummary; nameOf: (user: string) => string }) {
+  const [there, setThere] = useState<string[]>([])
+  useEffect(() => {
+    const look = () => run<{ members: { user: string }[] }>('calls.members', { room: room.id }).then(({ members }) => setThere([...new Set(members.map(({ user }) => user))]), () => {})
+    void look()
+    const again = setInterval(look, 4000)
+    return () => clearInterval(again)
+  }, [room.id])
+  const names = there.slice(0, 2).map(nameOf).join(there.length > 2 ? ', ' : ' and ')
   return (
     <div className="ongoing">
-      <Phone size={16} aria-hidden /> <span>There’s a call in this chat.</span>
+      <Phone size={16} aria-hidden /> <span>{!there.length ? 'There’s a call in this chat.' : there.length > 2 ? `${names} and ${there.length - 2} more are in a call.` : `${names} ${there.length > 1 ? 'are' : 'is'} in a call.`}</span>
       <Button look="main" onClick={() => attempt(joinCall(room, false))}>Join</Button>
     </div>
   )
 }
 
-function Changed({ people, nameOf }: { people: string[]; nameOf: (user: string) => string }) {
-  const names = people.map(nameOf).join(', ')
+function Changed({ people, nameOf }: { people: ChangedPerson[]; nameOf: (user: string) => string }) {
+  const names = people.map(({ user }) => `${nameOf(user)} (${user})`).join(', ')
+  const again = people.some((one) => one.again)
   return (
     <section className="changed" role="alert" data-testid="identity-changed">
       <ShieldAlert size={22} aria-hidden />
       <div>
-        <b>The security identity of {names} changed.</b>
-        <p>That happens when someone starts over with a new account identity. It would also happen if someone got in between you. Nothing is sent until you decide.</p>
+        <b>The security identity of {names} changed{again && ' again'}.</b>
+        <p>{again
+          ? 'It isn’t the one that you were told about before. Ask them once more, or better, compare pictures.'
+          : 'That happens when someone starts over with a new account identity. It would also happen if someone got in between you. Nothing is sent until you decide.'}</p>
         <div className="pair">
-          <Button onClick={() => people.forEach((user) => void attempt(run('trust.accept_identity', { user })))}>I asked them, it’s fine</Button>
-          <Button look="main" onClick={() => attempt(run('trust.verify', { user: people[0] }))}>Compare pictures</Button>
+          {again
+            ? <Button onClick={() => people.forEach(({ user, identity }) => void attempt(run('trust.ask_again', { user, identity })))}>I’ll ask again</Button>
+            : <Button onClick={() => people.forEach(({ user, identity }) => void attempt(run('trust.accept_identity', { user, identity })))}>I asked them, it’s fine</Button>}
+          <Button look="main" onClick={() => attempt(run('trust.verify', { user: people[0].user }))}>Compare pictures</Button>
         </div>
       </div>
     </section>
   )
 }
 
-const visible = (item: Item) =>
+const visible = (now: number, direct: boolean) => (item: Item) =>
   item.kind !== 'hidden' &&
+  // Your own you know, and in a group the pictures of others aren't news.
+  !(item.kind === 'profile' && (item.own || (item.change === 'picture' && !direct))) &&
   !(item.kind === 'state' && !shownState(item.type)) &&
-  !(item.expires_at && item.expires_at < Date.now())
+  !(item.expires_at && item.expires_at <= now)
 
 /** What the app does by itself while a chat is made isn't news to anyone. */
 function withoutSetup(items: Item[], direct: boolean) {
@@ -135,13 +165,27 @@ function withoutSetup(items: Item[], direct: boolean) {
   })
 }
 
-function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSummary; items: Item[]; atStart: boolean; me: string; nameOf: (user: string) => string; onEdit: (editing: Editing) => void }) {
+function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: RoomSummary; items: Item[]; atStart: boolean; me: string; nameOf: (user: string) => string; same: Set<string>; onEdit: (editing: Editing) => void }) {
   const box = useRef<HTMLDivElement>(null)
   const [atEnd, setAtEnd] = useState(true)
+  const covered = useStore(call)?.small === false
   const [missed, setMissed] = useState(0)
   const [, tick] = useState(0)
-  const shown = withoutSetup(items.filter(visible), room.direct)
-  const first = shown.find((item) => item.event)?.id
+  // One time for the whole page. A message is either still shown and has a wake-up ahead, or it's gone:
+  // with two looks at the clock it could be neither, and stayed until something else happened.
+  const now = Date.now()
+  const shown = withoutSetup(items.filter(visible(now, room.direct)), room.direct)
+  // Everything that was loaded stays loaded, but only a part of a long chat is drawn: the newest
+  // messages, or for someone who scrolled back, all from `top` on. Each new message would take
+  // longer to show otherwise.
+  const [top, setTop] = useState<string | null>(null)
+  const newest = Math.max(0, shown.length - DRAWN)
+  const found = atEnd ? -1 : shown.findIndex((item) => item.id === top)
+  const start = found < 0 ? newest : Math.min(found, newest)
+  const drawn = shown.slice(start)
+  const topNow = useRef<string | undefined>(undefined)
+  topNow.current = drawn[0]?.id
+  const first = drawn.find((item) => item.event)?.id
   const last = shown.at(-1)
   const anchor = useRef<{ height: number; top: number; first?: string }>({ height: 0, top: 0 })
 
@@ -167,11 +211,15 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
 
   useEffect(() => {
     if (atEnd) setMissed(0)
+    // Whoever writes wants to see it.
+    else if (last?.own && last.state !== 'sent') setAtEnd(true)
     else if (last && !last.own) setMissed((count) => count + 1)
   }, [last?.id])
 
   useEffect(() => {
     const read = () => {
+      // Nobody reads a chat under a call that covers it.
+      if (covered) return
       if (atEnd && inView() && readReceipts.get()) run('timeline.read', { room: room.id }).catch((error) => console.warn('Not marked as read', words(error)))
       else if (atEnd && inView()) run('rooms.mark_unread', { room: room.id, on: false }).catch(() => {})
     }
@@ -182,10 +230,10 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
       removeEventListener('focus', read)
       document.removeEventListener('visibilitychange', read)
     }
-  }, [last?.event, atEnd, room.id])
+  }, [last?.event, atEnd, room.id, covered])
 
   // Messages that disappear go when their time comes, also without news.
-  const nextEnd = Math.min(...shown.flatMap((item) => [item.expires_at, item.reply?.expires_at]).filter((at): at is number => !!at && at > Date.now()))
+  const nextEnd = Math.min(...shown.flatMap((item) => [item.expires_at, item.reply?.expires_at]).filter((at): at is number => !!at && at > now))
   useEffect(() => {
     if (nextEnd === Infinity) return
     const wait = setTimeout(() => tick((n) => n + 1), Math.min(Math.max(nextEnd - Date.now(), 250), 60_000))
@@ -194,64 +242,99 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
 
   const onScroll = () => {
     const view = box.current!
-    setAtEnd(view.scrollHeight - view.scrollTop - view.clientHeight < 60)
+    const end = view.scrollHeight - view.scrollTop - view.clientHeight < 60
+    if (atEnd && !end) setTop(topNow.current ?? null)
+    setAtEnd(end)
     anchor.current.top = view.scrollTop
     anchor.current.height = view.scrollHeight
-    if (view.scrollTop < 700) void loadOlder(room.id)
+    if (view.scrollTop < 700 && !end && start > 0) setTop(shown[Math.max(0, start - MORE)].id)
+    else if (view.scrollTop < 700) void loadOlder(room.id)
   }
-  const jump = (event: string) => {
+  const reply = useCallback((item: Item) => onEdit({ kind: 'reply', item }), [onEdit])
+  const edit = useCallback((item: Item) => onEdit({ kind: 'edit', item }), [onEdit])
+  const show = (event: string, behavior: ScrollBehavior) => {
     const target = box.current!.querySelector(`[data-event="${CSS.escape(event)}"]`)
-    if (!target) return
-    target.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    if (!target) return false
+    target.scrollIntoView({ block: 'center', behavior })
     target.classList.add('found')
     setTimeout(() => target.classList.remove('found'), 1600)
+    return true
   }
+  // An answer can point to a message that isn't drawn, or one that isn't loaded yet.
+  const jump = useCallback((event: string) => void (show(event, 'smooth') || wantedEvent.set(event)), [])
+  // As soon as it's drawn, before the browser tells of a place at the end of the chat.
+  const goTo = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    if (goTo.current && show(goTo.current, 'instant')) goTo.current = null
+  })
   const wanted = useStore(wantedEvent)
+  const [looked, setLooked] = useState(0)
   useEffect(() => {
     if (!wanted) return
-    if (shown.some((item) => item.event === wanted)) {
+    const at = shown.findIndex((item) => item.event === wanted)
+    if (at >= 0) {
+      setTop(shown[Math.max(0, Math.min(at - MORE, start))].id)
       setAtEnd(false)
-      requestAnimationFrame(() => jump(wanted))
+      goTo.current = wanted
+      tick((n) => n + 1)
       wantedEvent.set(null)
     } else if (atStart) wantedEvent.set(null)
-    else void loadOlder(room.id)
-  }, [wanted, items, atStart])
+    else {
+      // Look again afterwards. The messages can come before the loading is over, and then nothing
+      // else changes that would start the next part.
+      let current = true
+      void loadOlder(room.id).then((through) => {
+        if (!current) return
+        if (through) setLooked((n) => n + 1)
+        else {
+          wantedEvent.set(null)
+          say('Older messages can’t be loaded right now.', 'error')
+        }
+      })
+      return () => void (current = false)
+    }
+  }, [wanted, items, atStart, looked])
 
-  // The last own message that each person has read.
-  const readBy = new Map<string, string[]>()
-  shown.forEach((item) => item.read_by?.length && readBy.set(item.id, item.read_by))
+  const calls = useMemo(() => howCallsEnded(items, me, room.in_call), [items, me, room.in_call])
+
   // Whoever has read a message, or written one, has read those before it. Without the second,
   // the marks would go away as soon as someone answers: a mark stands at one message only.
-  const readTo = shown.findLastIndex((item) => item.read_by?.length || (item.own === false && !!item.event && !['membership', 'state'].includes(item.kind)))
+  const readTo = shown.findLastIndex((item) => item.read_by?.length || (item.own === false && !!item.event && !NOTES.includes(item.kind)))
 
   return (
     <>
       <div className="timeline" ref={box} onScroll={onScroll} tabIndex={0} role="log" aria-label="Messages">
         <div className="timeline-inner">
-          {atStart ? <Beginning room={room} /> : <span className="spinner older" aria-label="Loading older messages" />}
-          {shown.map((item, index) => {
+          {/* It turns only while someone can see it: an animation costs battery, also out of sight. */}
+          {atStart && start === 0 ? <Beginning room={room} /> : <span className={`older ${atEnd || start > 0 ? 'spinner still' : 'spinner'}`} role="status" aria-label={atEnd || start > 0 ? undefined : 'Loading older messages'} />}
+          {drawn.map((item, place) => {
+            const index = start + place
             if (item.kind === 'day') return <div key={item.id} className="day"><span>{day(item.at)}</span></div>
             if (item.kind === 'unread') return <div key={item.id} className="new-line"><span>New</span></div>
             if (item.kind === 'start') return null
-            if (['membership', 'state'].includes(item.kind)) return <Note key={item.id} item={item} me={me} nameOf={nameOf} />
+            if (NOTES.includes(item.kind)) return <Note key={item.id} item={item} me={me} nameOf={nameOf} />
             const before = shown[index - 1]
             const after = shown[index + 1]
             const together = (other?: Item) => Boolean(other && other.sender === item.sender && isBubble(other) && Math.abs(other.at - item.at) < 300_000)
             return (
-              <MessageRow
-                key={item.id}
+              <Boundary key={item.id} instead={() => <div className="note">A message that can’t be shown</div>}><MessageRow
                 item={item}
-                room={room}
+                room={room.id}
+                direct={room.direct}
+                over={Boolean(room.over)}
                 me={me}
                 nameOf={nameOf}
                 firstOfGroup={!together(before)}
                 lastOfGroup={!together(after)}
-                readBy={readBy.get(item.id) ?? NOBODY}
+                twin={same.has(item.sender)}
+                readBy={item.read_by?.length ? item.read_by : NOBODY}
                 read={index <= readTo}
-                onReply={() => onEdit({ kind: 'reply', item })}
-                onEdit={() => onEdit({ kind: 'edit', item })}
+                ended={calls.get(item.id)}
+                quoteOver={Boolean(item.reply?.expires_at && item.reply.expires_at <= now)}
+                onReply={reply}
+                onEdit={edit}
                 onJump={jump}
-              />
+              /></Boundary>
             )
           })}
         </div>
@@ -265,15 +348,21 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
   )
 }
 
+/** How many messages are drawn at the end of a chat, and how many more at a time while scrolling back. */
+const DRAWN = 120
+const MORE = 60
 const NOBODY: string[] = []
+const NOTES = ['membership', 'state', 'profile']
 const isBubble = (item: Item) => ['message', 'deleted', 'undecryptable', 'unprotected', 'unsupported'].includes(item.kind)
 
 function Beginning({ room }: { room: RoomSummary }) {
+  const keys = useStore(app).protection?.key_exchange
   return (
     <div className="beginning">
       <Avatar name={room.name} seed={room.contact ?? room.id} url={room.avatar} size={76} />
       <h2>{room.name}</h2>
-      <p>Messages and calls here can only be opened by the people in this chat. Keys are agreed with X25519 and ML-KEM together, so recording them now and breaking them later with a quantum computer isn’t expected to work.</p>
+      <p>Only the people in this chat can open its messages and calls. The server can’t. Keeping them now to break them with a quantum computer later isn’t expected to work either.</p>
+      {room.encrypted && <span className="seal"><Mark size={16} /> {keys ? `Keys from ${keys}` : 'Post-quantum encrypted'}</span>}
     </div>
   )
 }

@@ -1,11 +1,16 @@
 //! The chat list, making and changing chats, and people.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use futures_util::future::join_all;
 use matrix_sdk::{
-    Room, RoomMemberships, RoomState,
+    Client, Room, RoomDisplayName, RoomMemberships, RoomState,
     notification_settings::RoomNotificationMode,
+    room::RoomMember,
     ruma::{
         Int, OwnedRoomId, OwnedUserId, UserId,
         api::client::room::create_room::v3::{Request as CreateRoom, RoomPreset},
@@ -13,7 +18,7 @@ use matrix_sdk::{
         events::{
             StateEventType,
             ignored_user_list::IgnoredUserListEventContent,
-            room::power_levels::UserPowerLevel,
+            room::{member::MembershipState, power_levels::UserPowerLevel},
             tag::{TagInfo, TagName},
         },
         serde::Raw,
@@ -26,7 +31,10 @@ use matrix_sdk_ui::timeline::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Active, Engine, Error, Result, done, parse, timeline};
+use crate::{
+    Active, Engine, Error, Result, done, ended, parse,
+    timeline::{self, Reader},
+};
 
 const ARCHIVED: &str = "u.nacre.archived";
 /// How long messages are kept, in seconds. Everyone in the chat sees it.
@@ -107,6 +115,7 @@ impl Engine {
                     if room.state() == RoomState::Joined
                         && room.encryption_state().is_encrypted()
                         && is_for_two(&room).await
+                        && !has_left(&room, &user).await
                     {
                         existing = Some(room);
                         break;
@@ -116,9 +125,7 @@ impl Engine {
                     Some(room) => room,
                     None => {
                         self.must_be_reachable(&active, &user).await?;
-                        client
-                            .create_room(new_room(None, None, vec![user], true))
-                            .await?
+                        create(client, None, None, vec![user]).await?
                     }
                 };
                 Some(json!({ "room": room.room_id() }))
@@ -136,9 +143,7 @@ impl Engine {
                 for person in &people {
                     self.must_be_reachable(&active, person).await?;
                 }
-                let room = client
-                    .create_room(new_room(Some(name), topic, people, false))
-                    .await?;
+                let room = create(client, Some(name), topic, people).await?;
                 Some(json!({ "room": room.room_id() }))
             }
             "rooms.accept" => {
@@ -147,13 +152,18 @@ impl Engine {
                 let details = room.invite_details().await.ok();
                 // Asked before joining: only the invitation says so until the account data is there.
                 let direct = room.is_direct().await.unwrap_or(false);
-                room.join().await?;
+                // First, because joining can work without an answer coming back. Then the chat is
+                // there, and nothing would say any more that it's one for two.
                 if direct && let Some(inviter) = details.and_then(|details| details.inviter) {
                     let inviter = inviter.user_id().to_owned();
                     client
                         .account()
                         .mark_as_dm(room.room_id(), &[inviter])
                         .await?;
+                }
+                // Someone who taps twice, or taps again after a lost answer, is in already.
+                if room.state() != RoomState::Joined {
+                    room.join().await?;
                 }
                 done()
             }
@@ -275,11 +285,14 @@ impl Engine {
                         }
                         // The server keeps names to people who share a chat. Whether there's
                         // someone at that address shows when a chat with them starts.
-                        Err(error) => {
-                            if Error::from(error).code == "forbidden" {
+                        Err(error) => match Error::from(error) {
+                            error if error.code == "forbidden" => {
                                 people.push(json!({ "user_id": user }));
                             }
-                        }
+                            // Without an answer nobody can say that there's no such person.
+                            error if error.code == "offline" => return Err(error),
+                            _ => (),
+                        },
                     }
                 } else if !query.is_empty() {
                     for user in client.search_users(query, 20).await?.results {
@@ -351,10 +364,40 @@ impl Engine {
         Ok(())
     }
 
+    /// Keeps which chats are muted the same as in the account's rules. The library writes it down
+    /// with a chat only when something else in that chat changes, so after a start a chat that was
+    /// muted last, or on another device, made a sound again.
+    fn watch_muted(&self, active: &Arc<Active>) {
+        let weak = Arc::downgrade(active);
+        active.spawn(async move {
+            use tokio::sync::broadcast::error::RecvError;
+            let Some(active) = weak.upgrade() else { return };
+            let settings = active.client.notification_settings().await;
+            drop(active);
+            let mut changes = settings.subscribe_to_changes();
+            loop {
+                let Some(active) = weak.upgrade() else { return };
+                for room in active.client.joined_rooms() {
+                    let id = room.room_id();
+                    match settings.get_user_defined_room_notification_mode(id).await {
+                        Some(mode) => room.update_cached_user_defined_notification_mode(mode),
+                        None => room.clear_user_defined_notification_mode(),
+                    }
+                }
+                drop(active);
+                if let Err(RecvError::Closed) = changes.recv().await {
+                    return;
+                }
+            }
+        });
+    }
+
     pub(crate) fn watch_rooms(&self, active: &Arc<Active>) {
+        self.watch_muted(active);
         let engine = self.clone();
         let mut changes = active.client.room_info_notable_update_receiver();
         let mut sending = active.client.send_queue().subscribe();
+        let mut blocking = active.client.subscribe_to_ignore_user_list_changes();
         let weak = Arc::downgrade(active);
         active.spawn(async move {
             use tokio::sync::broadcast::error::RecvError;
@@ -363,6 +406,7 @@ impl Engine {
                 tokio::select! {
                     change = changes.recv() => if matches!(change, Err(RecvError::Closed)) { return },
                     change = sending.recv() => if matches!(change, Err(RecvError::Closed)) { return },
+                    change = blocking.next() => if change.is_none() { return },
                 }
                 tokio::time::sleep(Duration::from_millis(60)).await;
                 changes = changes.resubscribe();
@@ -383,6 +427,48 @@ fn archived() -> TagName {
 
 /// Every chat is encrypted from its first event, closed to guests, and hides
 /// what was said before someone joined.
+/// Make a chat for two, or a group when it has a name. The server can make it although its answer
+/// gets lost on the way. Then it's there a moment later, and whoever heard “can't be reached” would
+/// make a second one.
+async fn create(
+    client: &Client,
+    name: Option<String>,
+    topic: Option<String>,
+    people: Vec<OwnedUserId>,
+) -> Result<Room> {
+    let before: BTreeSet<_> = client
+        .rooms()
+        .iter()
+        .map(|room| room.room_id().to_owned())
+        .collect();
+    let request = new_room(name.clone(), topic, people.clone(), name.is_none());
+    let error = match client.create_room(request).await {
+        Ok(room) => return Ok(room),
+        Err(error) => Error::from(error),
+    };
+    if error.code != "offline" {
+        return Err(error);
+    }
+    let ours = |room: &Room| {
+        !before.contains(room.room_id())
+            && room
+                .creators()
+                .is_some_and(|all| all.iter().any(|one| one == room.own_user_id()))
+            && room.name().filter(|name| !name.is_empty()) == name
+    };
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let Some(room) = client.joined_rooms().into_iter().find(ours) else {
+            continue;
+        };
+        if name.is_none() {
+            client.account().mark_as_dm(room.room_id(), &people).await?;
+        }
+        return Ok(room);
+    }
+    Err(error)
+}
+
 fn new_room(
     name: Option<String>,
     topic: Option<String>,
@@ -424,22 +510,38 @@ fn new_room(
 }
 
 async fn room_list(active: &Active) -> Result<Value> {
-    let rooms: Vec<_> = active
-        .client
-        .rooms()
-        .into_iter()
-        .filter(|room| {
-            matches!(room.state(), RoomState::Joined | RoomState::Invited) && !room.is_space()
-        })
-        .collect();
+    let mut rooms = active.client.rooms();
+    rooms.retain(|room| !room.is_space());
+    let shown = join_all(rooms.iter().map(async |room| {
+        matches!(room.state(), RoomState::Joined | RoomState::Invited) || is_over(room).await
+    }));
+    let mut shown = shown.await.into_iter();
+    rooms.retain(|_| shown.next().unwrap_or(false));
     let mut rooms = join_all(rooms.iter().map(summary)).await;
     rooms.retain(|room| !room.is_null());
     rooms.sort_by_key(|room| std::cmp::Reverse(room["at"].as_u64().unwrap_or(0)));
     Ok(json!({ "rooms": rooms }))
 }
 
+/// Whether someone else took this user out of a chat. What was said until then is on this device,
+/// perhaps nowhere else, so the chat stays to be read until the user deletes it.
+pub(crate) async fn is_over(room: &Room) -> bool {
+    if !matches!(room.state(), RoomState::Left | RoomState::Banned) {
+        return false;
+    }
+    let last = std::ops::Deref::deref(room).latest_event();
+    if matches!(last, BaseLatest::None | BaseLatest::RemoteInvite { .. }) {
+        // An invitation that was taken back. There's nothing to read.
+        return false;
+    }
+    let me = room.get_member_no_sync(room.own_user_id()).await;
+    let me = me.ok().flatten();
+    me.is_none_or(|me| me.event().sender() != room.own_user_id())
+}
+
 async fn summary(room: &Room) -> Value {
     let invited = room.state() == RoomState::Invited;
+    let over = !invited && room.state() != RoomState::Joined;
     let (preview, at) = preview(room).await;
     let tags = room.tags().await.ok().flatten().unwrap_or_default();
     let is_dm = room.is_direct().await.unwrap_or(false) && is_for_two(room).await;
@@ -463,23 +565,28 @@ async fn summary(room: &Room) -> Value {
         "direct": is_dm,
         "contact": contact,
         "invited": invited,
+        "over": over,
         "inviter": inviter,
         "encrypted": room.encryption_state().is_encrypted(),
-        "unread": room.num_unread_messages(),
-        "mentions": room.num_unread_mentions(),
-        "marked_unread": room.is_marked_unread(),
+        // The server takes no word any more on what was read in a chat that is over.
+        "unread": if over { 0 } else { room.num_unread_messages() },
+        "mentions": if over { 0 } else { room.num_unread_mentions() },
+        "marked_unread": !over && room.is_marked_unread(),
         "pinned": tags.contains_key(&TagName::Favorite),
         "archived": tags.contains_key(&archived()),
         "muted": muted,
-        "in_call": room.has_active_room_call(),
+        "in_call": !over && room.has_active_room_call(),
         "people": room.active_members_count(),
         "preview": preview,
-        "at": at,
+        "at": at.map(crate::disappearing::sane),
     })
 }
 
 pub(crate) async fn name(room: &Room) -> String {
     match room.display_name().await {
+        // Everyone else has left. It keeps their name: that nobody is there is said in the chat.
+        Ok(RoomDisplayName::EmptyWas(name)) => name,
+        Ok(RoomDisplayName::Empty) => "Nobody here".to_owned(),
         Ok(name) => name.to_string(),
         Err(_) => room.room_id().to_string(),
     }
@@ -491,13 +598,106 @@ fn contact(room: &Room) -> Option<OwnedUserId> {
         .find_map(|target| target.as_user_id().map(ToOwned::to_owned))
 }
 
+/// Chats whose list of people didn't come in time, and when that was.
+static LATE: std::sync::Mutex<BTreeMap<OwnedRoomId, Instant>> =
+    std::sync::Mutex::new(BTreeMap::new());
+/// For how long nobody waits for that list a second time.
+const LATE_AGAIN: Duration = Duration::from_secs(30);
+
+/// Who is in the chat or invited to it. The first look asks the server for the whole list. Without a
+/// connection it's those who are known here, so that writing works and waits for the connection.
+pub(crate) async fn members(room: &Room) -> Result<Vec<RoomMember>> {
+    members_within(room, Duration::from_secs(10)).await
+}
+
+/// The same with less patience. The list is asked for all the same, for the next look.
+pub(crate) async fn members_soon(room: &Room) -> Result<Vec<RoomMember>> {
+    let late = |at: &Instant| at.elapsed() < LATE_AGAIN;
+    let late = LATE
+        .lock()
+        .expect("not poisoned")
+        .get(room.room_id())
+        .is_some_and(late);
+    let wait = if late {
+        Duration::ZERO
+    } else {
+        Duration::from_secs(3)
+    };
+    members_within(room, wait).await
+}
+
+async fn members_within(room: &Room, wait: Duration) -> Result<Vec<RoomMember>> {
+    if !room.are_members_synced() {
+        let asking = tokio::spawn({
+            let room = room.clone();
+            async move { room.sync_members().await }
+        });
+        let answer = tokio::time::timeout(wait, asking).await;
+        let mut late = LATE.lock().expect("not poisoned");
+        match answer {
+            Ok(Ok(Ok(()))) => drop(late.remove(room.room_id())),
+            Ok(Ok(Err(error))) => {
+                let error = Error::from(error);
+                if error.code != "offline" {
+                    return Err(error);
+                }
+            }
+            Ok(Err(_)) => return Err(Error::new("internal", "Something went wrong. Try again.")),
+            Err(_) if wait.is_zero() => (),
+            Err(_) => drop(late.insert(room.room_id().to_owned(), Instant::now())),
+        }
+    }
+    Ok(room.members_no_sync(RoomMemberships::ACTIVE).await?)
+}
+
+const FOR_TWO: &str = "nacre.for_two.";
+
+/// Remember whom this chat is with, now that something is sent to it. Later
+/// the server can't make a group of it, or put someone else in their place.
+pub(crate) async fn remember_contact(room: &Room) -> Result<()> {
+    if let Some(contact) = contact(room)
+        && remembered(room).await.is_none()
+    {
+        let key = format!("{FOR_TWO}{}", room.room_id());
+        room.client()
+            .state_store()
+            .set_custom_value(key.as_bytes(), contact.as_bytes().to_vec())
+            .await?;
+    }
+    Ok(())
+}
+
+async fn remembered(room: &Room) -> Option<OwnedUserId> {
+    let key = format!("{FOR_TWO}{}", room.room_id());
+    let client = room.client();
+    let saved = client.state_store().get_custom_value(key.as_bytes());
+    let saved = saved.await.ok()??;
+    UserId::parse(String::from_utf8(saved).ok()?).ok()
+}
+
+/// The other person of a chat for two.
+pub(crate) async fn other_person(room: &Room) -> Option<OwnedUserId> {
+    remembered(room).await.or_else(|| contact(room))
+}
+
+pub(crate) async fn has_left(room: &Room, user: &UserId) -> bool {
+    let member = room.get_member_no_sync(user).await.ok().flatten();
+    // Right after a chat is made, the list of who is in it may not be here yet.
+    member.is_some_and(|member| {
+        matches!(
+            member.membership(),
+            MembershipState::Leave | MembershipState::Ban
+        )
+    })
+}
+
 /// The people in a chat for two who don't belong there.
 ///
 /// Which chats are for two, and with whom, comes from the server. It could add
 /// someone, or put another chat under a contact's name. Such a chat is shown
 /// as a group with everyone in it, and nothing is sent to it.
 pub(crate) async fn intruders(room: &Room) -> Vec<OwnedUserId> {
-    let Some(contact) = contact(room) else {
+    let Some(contact) = other_person(room).await else {
         return Vec::new();
     };
     let members = room.members_no_sync(RoomMemberships::ACTIVE).await;
@@ -521,6 +721,18 @@ async fn avatar(room: &Room, contact: Option<&UserId>) -> Option<String> {
     member.avatar_url().map(ToString::to_string)
 }
 
+/// The newest message was deleted because its time was over.
+async fn has_ended(room: &Room) -> bool {
+    let BaseLatest::Remote(event) = std::ops::Deref::deref(room).latest_event() else {
+        return false;
+    };
+    let Some(id) = event.event_id() else {
+        return false;
+    };
+    let end = ended::end_of(&room.client(), id).await;
+    end.is_some_and(|end| end <= crate::disappearing::now())
+}
+
 async fn preview(room: &Room) -> (Value, Option<u64>) {
     let recency = room.latest_event_timestamp().map(|at| at.get().into());
     let (unprotected, over) = match std::ops::Deref::deref(room).latest_event() {
@@ -531,7 +743,7 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
         ),
         _ => (false, false),
     };
-    let own = room.own_user_id();
+    let reader = Reader::of(room);
     match RoomExt::latest_event(room).await {
         LatestEventValue::Remote {
             timestamp,
@@ -540,9 +752,12 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
             profile,
             content,
         } => {
-            let content = timeline::content(&content, own);
+            let content = timeline::content(&content, &reader);
             // Words that reached us without encryption are never shown.
-            let content = if unprotected && content["kind"] == "message" {
+            let over = over || content["kind"] == "deleted" && has_ended(room).await;
+            let content = if reader.hides(&sender, &content) {
+                json!({ "kind": "blocked" })
+            } else if unprotected && content["kind"] == "message" {
                 json!({ "kind": "unprotected" })
             } else if over {
                 json!({ "kind": "disappeared" })
@@ -568,7 +783,7 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
                 LatestEventValueLocalState::HasBeenSent => "sent",
                 LatestEventValueLocalState::CannotBeSent => "failed",
             };
-            let content = timeline::content(&content, own);
+            let content = timeline::content(&content, &reader);
             (
                 json!({ "own": true, "state": state, "content": content }),
                 Some(timestamp.get().into()),
@@ -579,7 +794,7 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
 }
 
 async fn info(room: &Room) -> Result<Value> {
-    let members = room.members(RoomMemberships::ACTIVE).await?;
+    let members = members(room).await?;
     let own = room.own_user_id();
     let me = members.iter().find(|member| member.user_id() == own);
     let can = |check: fn(&matrix_sdk::room::RoomMember) -> bool| me.is_some_and(check);
@@ -588,7 +803,11 @@ async fn info(room: &Room) -> Result<Value> {
     let people = join_all(members.iter().map(|member| {
         let encryption = encryption.clone();
         async move {
-            let identity = encryption.get_user_identity(member.user_id()).await.ok().flatten();
+            let identity = encryption
+                .get_user_identity(member.user_id())
+                .await
+                .ok()
+                .flatten();
             json!({
                 "user_id": member.user_id(),
                 "name": member.name(),
@@ -598,7 +817,7 @@ async fn info(room: &Room) -> Result<Value> {
                     UserPowerLevel::Int(level) => level >= Int::from(50),
                     _ => false,
                 },
-                "invited": *member.membership() == matrix_sdk::ruma::events::room::member::MembershipState::Invite,
+                "invited": *member.membership() == MembershipState::Invite,
                 "me": member.user_id() == own,
                 "verified": identity.is_some_and(|identity| identity.is_verified()),
             })
@@ -641,4 +860,5 @@ pub(crate) async fn disappearing(room: &Room) -> Option<u64> {
     event["content"]["seconds"]
         .as_u64()
         .filter(|seconds| *seconds > 0)
+        .map(|seconds| seconds.min(crate::disappearing::LONGEST))
 }

@@ -92,6 +92,11 @@ pub enum HttpError {
     /// [`HttpError`] into an [`Arc`] to be able to clone it.
     #[error(transparent)]
     Cached(Arc<HttpError>),
+
+    /// The client was ended while the request was on its way, see
+    /// [`Client::end()`][crate::Client::end]. Nobody knows whether it arrived.
+    #[error("the client was ended")]
+    Ended,
 }
 
 #[rustfmt::skip] // stop rustfmt breaking the `<code>` in docs across multiple lines
@@ -157,7 +162,7 @@ impl HttpError {
             // If it was a plain network error, it's either that we're
             // disconnected from the internet, or that the remote is, so retry a
             // few times.
-            HttpError::Reqwest(_) => RetryKind::NetworkFailure,
+            HttpError::Reqwest(_) | HttpError::Ended => RetryKind::NetworkFailure,
 
             HttpError::Api(error) => match error.as_ref() {
                 FromHttpResponseError::Server(api_error) => RetryKind::from_api_error(api_error),
@@ -725,6 +730,11 @@ pub enum RefreshTokenError {
     /// An error occurred interacting with the OAuth 2.0 API.
     #[error(transparent)]
     OAuth(#[from] Arc<OAuthError>),
+
+    /// The new tokens couldn't be saved, so they aren't used. The old ones stay
+    /// good for another try.
+    #[error("the new session tokens couldn't be saved")]
+    NotSaved,
 }
 
 impl RefreshTokenError {
@@ -736,14 +746,26 @@ impl RefreshTokenError {
             Self::RefreshTokenRequired => Some(UnknownTokenErrorData::default()),
 
             Self::MatrixAuth(error) => {
-                if error.as_client_api_error()?.status_code != StatusCode::UNAUTHORIZED {
-                    return None;
-                }
+                let status = error.as_client_api_error()?.status_code;
                 match error.client_api_error_kind()? {
-                    ErrorKind::UnknownToken(data) => Some(data.clone()),
+                    ErrorKind::UnknownToken(data) if status == StatusCode::UNAUTHORIZED => {
+                        Some(data.clone())
+                    }
+                    // This is what Synapse says about a refresh token that was used up or has
+                    // expired. The device can still be there, so the user signs in again and
+                    // keeps what's on it.
+                    ErrorKind::Unknown | ErrorKind::Forbidden
+                        if status == StatusCode::FORBIDDEN =>
+                    {
+                        let mut data = UnknownTokenErrorData::default();
+                        data.soft_logout = true;
+                        Some(data)
+                    }
                     _ => None,
                 }
             }
+
+            Self::NotSaved => None,
 
             Self::OAuth(oauth_error) => matches!(
                 &**oauth_error,
@@ -844,6 +866,22 @@ mod tests {
         assert_matches!(
             refresh_failure(StatusCode::BAD_GATEWAY, "").retry_kind(),
             RetryKind::Transient { .. }
+        );
+
+        // Synapse's words for a refresh token that was used up. A page of a proxy
+        // with the same status says nothing about the session.
+        let used_up = refresh_failure(
+            StatusCode::FORBIDDEN,
+            r#"{"errcode": "M_UNKNOWN", "error": "refresh token isn't valid anymore"}"#,
+        );
+        assert_matches!(
+            used_up,
+            HttpError::RefreshToken(error)
+                if error.session_rejection().is_some_and(|rejection| rejection.soft_logout)
+        );
+        assert_matches!(
+            refresh_failure(StatusCode::FORBIDDEN, "<html>"),
+            HttpError::RefreshToken(error) if error.session_rejection().is_none()
         );
 
         // The homeserver rejected the refresh token so retrying would only fail

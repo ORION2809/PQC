@@ -135,6 +135,7 @@ async fn test_thread_contains_its_root_event() {
     assert!(thread_stream.is_empty());
 }
 
+#[cfg(not(feature = "post-quantum"))] // It keeps what is stored.
 #[async_test]
 async fn test_ignored_user_empties_threads() {
     let server = MatrixMockServer::new().await;

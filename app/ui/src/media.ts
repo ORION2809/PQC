@@ -1,62 +1,165 @@
 /** Files: opening encrypted ones, and getting ones ready to send. All of it happens on the device. */
 import { useEffect, useState } from 'react'
 import { run } from './engine'
+import { cleaned, cleanVideo, kindOf, moves, sizeOf } from './pictures'
+import { notHere, useStore } from './store'
+import { PHONE } from './system'
 import type { MediaSource } from './types'
 
-const open = new Map<string, Promise<string>>()
-const order: string[] = []
+type Opened = { blob: Blob; size: ReturnType<typeof sizeOf> }
+type Kept = { url: Promise<string>; file: Opened | null; uses: number }
+const open = new Map<string, Kept>()
+/** Goes up when everything is forgotten, so that an answer that comes later isn't kept. */
+let life = 0
 
-const keyOf = (source: MediaSource) => ('file' in source ? source.file.url : source.url)
+/** Decrypted files stay in memory up to this many bytes. Chromium writes more than that to the disk, unencrypted. */
+const ROOM = PHONE ? 32e6 : 256e6
+/** A picture of a few kilobytes can take gigabytes when it's drawn. A phone's best camera makes 50 million points. */
+const DRAWN = 64e6
+const FACE = 16e6
 
-/** Decrypted files are kept as object URLs, the last hundred of them. */
-export function mediaUrl(source: MediaSource, mime?: string): Promise<string> {
+// Not the address alone: a profile picture is fetched unencrypted, and may have the address of an encrypted file.
+const keyOf = (source: MediaSource) => JSON.stringify(source)
+
+let asked = false
+export function useNotHere(source: MediaSource): boolean {
+  useEffect(() => {
+    if (asked) return
+    asked = true
+    const mine = life
+    run<MediaSource[]>('media.waiting').then((all) => { if (mine === life) notHere.set(all) }, () => {})
+  }, [])
   const key = keyOf(source)
-  let url = open.get(key)
-  if (!url) {
-    url = run<{ data: string }>('media.get', { source }).then(({ data }) => {
-      const bytes = Uint8Array.from(atob(data), (letter) => letter.charCodeAt(0))
-      return URL.createObjectURL(new Blob([bytes], { type: safeType(mime) }))
-    })
-    open.set(key, url)
-    url.catch(() => open.delete(key))
-    order.push(key)
-    if (order.length > 100) {
-      const old = order.shift()!
-      open.get(old)?.then(URL.revokeObjectURL, () => {})
-      open.delete(old)
-    }
+  return useStore(notHere).some((one) => keyOf(one) === key)
+}
+
+function keep(key: string, get: () => Promise<Opened>): Kept {
+  const known = open.get(key)
+  if (known) {
+    // The newest stand last.
+    open.delete(key)
+    open.set(key, known)
+    return known
   }
-  return url
+  const mine = life
+  const kept: Kept = { url: Promise.resolve(''), file: null, uses: 0 }
+  kept.url = get().then((file) => {
+    if (mine !== life) throw { code: 'locked', message: 'Nacre was locked.' }
+    kept.file = file
+    trim(kept)
+    return URL.createObjectURL(file.blob)
+  })
+  open.set(key, kept)
+  kept.url.catch(() => open.get(key) === kept && open.delete(key))
+  return kept
+}
+
+function trim(newest?: Kept) {
+  let bytes = [...open.values()].reduce((sum, { file }) => sum + (file?.blob.size ?? 0), 0)
+  for (const [key, kept] of open) {
+    if (bytes <= ROOM) return
+    if (kept.uses || !kept.file || kept === newest) continue
+    bytes -= kept.file.blob.size
+    drop(key, kept)
+  }
+}
+
+function drop(key: string, { url }: Kept) {
+  open.delete(key)
+  url.then(URL.revokeObjectURL, () => {})
 }
 
 export function forgetMedia() {
-  open.forEach((url) => url.then(URL.revokeObjectURL, () => {}))
-  open.clear()
-  order.length = 0
+  life++
+  open.forEach((kept, key) => drop(key, kept))
+  asked = false
+  notHere.set([])
+}
+
+/** `unasked` is what nobody opened. It has to be small, and there's only so much of it in a day. */
+async function fetched(source: MediaSource, mime?: string, size?: number, unasked = false): Promise<Opened> {
+  const { data } = await run<{ data: string }>('media.get', { source, size, unasked })
+  const bytes = Uint8Array.from(atob(data), (letter) => letter.charCodeAt(0))
+  return { blob: new Blob([bytes], { type: safeType(mime) }), size: sizeOf(bytes) }
+}
+const file = (source: MediaSource, mime?: string, size?: number, unasked?: boolean) => keep(keyOf(source), () => fetched(source, mime, size, unasked))
+/** `size` is what the message says. */
+export const mediaUrl = (source: MediaSource, mime?: string, size?: number): Promise<string> => file(source, mime, size).url
+
+/** Keeps a file while something plays it. */
+export function hold(source: MediaSource): () => void {
+  const kept = open.get(keyOf(source))
+  if (!kept) return () => {}
+  kept.uses++
+  return () => { kept.uses-- }
 }
 
 /** A sender picks the type. Only types that can't run as a page are used. */
 const safeType = (mime = 'image/jpeg') =>
   /^(image\/(jpeg|png|gif|webp|avif|bmp)|video\/(mp4|webm|quicktime|ogg)|audio\/[\w.+-]+)$/.test(mime) ? mime : 'application/octet-stream'
 
-export function useMedia(source: MediaSource | null | undefined, mime?: string) {
+/** Something to show for as long as it's on the screen. A picture that claims an absurd size isn't drawn. */
+function useKept(key: string | null, get: () => Kept, picture: boolean) {
   const [state, setState] = useState<{ url: string | null; failed: boolean }>({ url: null, failed: false })
-  const key = source ? keyOf(source) : null
   useEffect(() => {
     let current = true
+    let again = 0
     setState({ url: null, failed: false })
-    if (source) {
-      mediaUrl(source, mime).then(
-        (url) => current && setState({ url, failed: false }),
-        () => current && setState({ url: null, failed: true }),
+    if (key === null) return
+    let kept: Kept
+    // On a bad connection it says that it didn't load, and goes on trying. Only a file that the
+    // server doesn't have any more is gone, or one that isn't what its message says.
+    const load = (tries: number) => {
+      const mine = (kept = get())
+      mine.uses++
+      mine.url.then(
+        (url) => {
+          const size = mine.file?.size
+          const fits = !picture || (size && size.width * size.height <= DRAWN)
+          if (current) setState(fits ? { url, failed: false } : { url: null, failed: true })
+        },
+        (problem) => {
+          if (!current) return
+          setState({ url: null, failed: true })
+          if (['not_found', 'forbidden', 'too_big', 'later', 'locked'].includes(problem?.code)) return
+          again = window.setTimeout(() => {
+            mine.uses--
+            load(tries + 1)
+          }, Math.min(60_000, 3000 * 2 ** tries))
+        },
       )
     }
-    return () => void (current = false)
+    load(0)
+    return () => {
+      current = false
+      clearTimeout(again)
+      kept.uses--
+      trim()
+    }
     // The key names the source.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, mime])
+  }, [key, picture])
   return state
 }
+
+export const useMedia = (source: MediaSource | null | undefined, mime: string | undefined, picture: boolean, size?: number, unasked?: boolean) =>
+  useKept(source ? keyOf(source) : null, () => file(source!, mime, size, unasked), picture)
+
+/** Profile pictures come from anyone, at any size. They are drawn small, one after the other. */
+let turn: Promise<unknown> = Promise.resolve()
+export const useFace = (url: string | null | undefined) =>
+  useKept(url ? `face ${url}` : null, () => keep(`face ${url}`, async () => {
+    const { blob, size } = await fetched({ url: url! }, undefined, undefined, true)
+    if (!size || size.width * size.height > FACE) throw { message: 'That picture is too large.' }
+    const mine = turn.then(async () => {
+      const picture = await createImageBitmap(blob)
+      const small = await shrink(picture, picture.width, picture.height, Math.min(1024, 256 * (Math.max(size.width, size.height) / Math.min(size.width, size.height))), 0.86)
+      picture.close()
+      return { blob: small.blob, size: { width: small.width, height: small.height } }
+    })
+    turn = mine.catch(() => {})
+    return mine
+  }), true)
 
 export async function toBase64(blob: Blob): Promise<string> {
   const url = await new Promise<string>((resolve, reject) => {
@@ -96,19 +199,46 @@ async function shrink(source: CanvasImageSource, width: number, height: number, 
   return { blob, width: canvas.width, height: canvas.height }
 }
 
+/** Drawn again. That drops what the camera wrote into it, like the place and the device, and makes it smaller. */
+async function redrawn(file: Blob) {
+  const picture = await createImageBitmap(file).catch(() => null)
+  if (!picture) return null
+  try {
+    return {
+      full: await shrink(picture, picture.width, picture.height, 2560, 0.86),
+      small: await shrink(picture, picture.width, picture.height, 640, 0.72),
+    }
+  } finally {
+    picture.close()
+  }
+}
+
+/** A picture for a profile or a group. Everyone on the server can see it, so nothing else may be in it. */
+export async function portrait(file: File): Promise<{ picture: string; mime: string }> {
+  const drawn = await redrawn(file)
+  if (!drawn) throw { code: 'picture', message: 'Nacre can’t read that picture. Choose a JPEG or a PNG.' }
+  return { picture: await toBase64(drawn.small.blob), mime: 'image/jpeg' }
+}
+
 /**
- * Photos are drawn again before sending. That drops what the camera wrote into
- * them, like the place and the device, and makes them smaller.
+ * Gets a file ready to send. Not clean: a picture or video that may still say where and with what
+ * it was made.
  */
-export async function prepare(file: File, original = false): Promise<Ready> {
+export async function prepare(file: File, original = false): Promise<{ ready: Ready; clean: boolean }> {
   const mime = file.type || 'application/octet-stream'
-  if (/^image\/(jpeg|png|webp|bmp|avif|heic|heif)$/.test(mime) && !original) {
-    const picture = await createImageBitmap(file).catch(() => null)
-    if (picture) {
-      const full = await shrink(picture, picture.width, picture.height, 2560, 0.86)
-      const small = await shrink(picture, picture.width, picture.height, 640, 0.72)
-      picture.close()
-      return {
+  const bytes = new Uint8Array(await file.arrayBuffer().catch(() => { throw { code: 'file', message: 'That file can’t be read.' } }))
+  const kind = kindOf(bytes)
+  const video = mime.startsWith('video/') || ((kind === 'mp4' || kind === 'webm') && !mime.startsWith('audio/'))
+  const picture = !video && (mime.startsWith('image/') || (kind !== null && kind !== 'mp4' && kind !== 'webm'))
+  let clean = original || !(picture || video)
+  if (picture && !original) {
+    // Drawing would leave only the first picture of one that moves.
+    const same = moves(bytes) ? cleaned(bytes) : null
+    if (same) return { ready: { name: file.name, mime: `image/${kind}`, data: await toBase64(new Blob([same])), ...sizeOf(same) }, clean: true }
+    const drawn = moves(bytes) ? null : await redrawn(file)
+    if (drawn) {
+      const { full, small } = drawn
+      const ready = {
         name: file.name.replace(/\.\w+$/, '') + '.jpg',
         mime: 'image/jpeg',
         data: await toBase64(full.blob),
@@ -118,13 +248,12 @@ export async function prepare(file: File, original = false): Promise<Ready> {
         thumbnail_width: small.width,
         thumbnail_height: small.height,
       }
+      return { ready, clean: true }
     }
   }
-  if (mime.startsWith('video/')) {
-    const still = await firstFrame(file).catch(() => null)
-    return { name: file.name, mime, data: await toBase64(file), ...still }
-  }
-  return { name: file.name, mime, data: await toBase64(file) }
+  const still = video ? await firstFrame(file).catch(() => null) : null
+  if (video && !original) clean = cleanVideo(bytes)
+  return { ready: { name: file.name, mime, data: await toBase64(new Blob([bytes])), ...still }, clean }
 }
 
 async function firstFrame(file: File): Promise<Partial<Ready>> {
@@ -192,7 +321,9 @@ export class VoiceRecorder {
 
   elapsed = () => performance.now() - this.started
 
-  private async end() {
+  private ended: Promise<void> | null = null
+  private end = () => (this.ended ??= this.stop())
+  private async stop() {
     clearInterval(this.timer)
     if (this.recorder.state !== 'inactive') {
       await new Promise((resolve) => {

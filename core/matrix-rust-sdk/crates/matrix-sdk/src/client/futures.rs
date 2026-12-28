@@ -174,7 +174,9 @@ where
                         Ok(RetryRequest::No)
                     }
 
-                    RefreshTokenError::OAuth(_) | RefreshTokenError::MatrixAuth(_) => {
+                    RefreshTokenError::OAuth(_)
+                    | RefreshTokenError::MatrixAuth(_)
+                    | RefreshTokenError::NotSaved => {
                         if let Some(rejection) = refresh_error.session_rejection() {
                             error!(
                                 "Token refresh: the refresh token was rejected: {refresh_error}"

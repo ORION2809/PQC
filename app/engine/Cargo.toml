@@ -16,6 +16,7 @@ chacha20poly1305 = "0.10"
 eyeball-im = "0.9.1"
 futures-util = "0.3"
 hkdf = "0.13"
+httpdate = "1"
 mime = "0.3"
 rand = "0.10"
 serde.workspace = true
@@ -33,4 +34,5 @@ webpki-root-certs = "1"
 [dev-dependencies]
 anyhow.workspace = true
 tempfile = "3"
+tokio = { workspace = true, features = ["io-util", "net"] }
 tracing-subscriber.workspace = true

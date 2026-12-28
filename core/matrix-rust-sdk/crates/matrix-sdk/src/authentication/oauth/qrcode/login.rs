@@ -571,7 +571,7 @@ impl LoginWithGeneratedQrCode {
     }
 }
 
-#[cfg(all(test, not(target_family = "wasm")))]
+#[cfg(all(test, not(target_family = "wasm"), not(feature = "post-quantum")))]
 mod test {
     use std::{assert_matches, time::Duration};
 

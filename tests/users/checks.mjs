@@ -1,0 +1,219 @@
+// After a while of use everyone stops, the trouble ends, and everything has to be right again.
+import { until, wait } from './dice.mjs'
+import { rights, TOKEN } from './book.mjs'
+
+/** Who the server says is in a chat's call. */
+const calls = (events) => [...new Map(events.filter((one) => one.type === 'org.matrix.msc3401.call.member').map((one) => [one.key, one])).values()].filter((one) => Object.keys(one.content).length).map((one) => `${one.key} since ${new Date(one.at).toISOString().slice(11, 19)}`)
+/** Changes that the app itself shows as a line of their own. */
+const plain = (text) => text.replace(/\s+/g, ' ').trim()
+
+/**
+ * @returns findings: { check, words, seen, room, device, private }
+ * `private` ones could help someone to attack and are never printed.
+ */
+export async function check({ world, book, people, note, shots }) {
+  let found = []
+  const add = (check, words, more = {}) => found.push({ check, words, ...more })
+  const gadgets = Object.values(people).flatMap((one) => one.gadgets)
+
+  // ---------------------------------------------------- coming to rest
+  world.wakeMedia()
+  for (const g of gadgets) { g.engine.line.set('good'); g.engine.fullDisk(false) }
+  await Promise.all(gadgets.map(async (g) => {
+    if (!g.engine.alive()) add('engine-died', 'The app’s engine ended by itself', { device: g.name })
+    for (let tries = 0; tries < 3 && (await g.look()).call; tries++) { await g.button('Leave the call').first().click({ timeout: 4000 }).catch(() => {}); await wait(500) }
+    if ((await g.look()).call) add('call-stays', 'A call can’t be left', { device: g.name, seen: await g.look() })
+    await g.tidy()
+  }))
+  const quiet = await until(async () => {
+    const all = await Promise.all(gadgets.map((g) => g.look()))
+    return all.every((one) => ['online', null, undefined].includes(one.online) && !one.offline && !one.waiting.length)
+  }, 90_000, 1000)
+  if (!quiet) for (const g of gadgets) {
+    const now = await g.look()
+    if (now.offline || (now.online && now.online !== 'online')) add('stays-offline', 'The app doesn’t come back online after the connection is good again', { device: g.name, seen: { online: now.online, offline: now.offline } })
+    for (const one of now.waiting) if (one.ms > 60_000) add('endless-wait', `Something never ends: ${one.command}`, { device: g.name, seen: one })
+  }
+  await wait(4000)
+
+  // Something can still be on its way at the first look. What is wrong at the second one, a good
+  // while later, stays wrong.
+  const early = found
+  let rooms = 0
+  const looks = []
+  const shown = new Map()
+  for (const second of [false, true]) {
+    found = []
+    await compare(second ? new Set(looks[0].filter((one) => one.room).map((one) => `${one.device ?? ''} ${one.room}`)) : null)
+    looks.push(found)
+    if (!looks[0].length) break
+    if (!second) { note?.({ first: looks[0].reduce((all, one) => ({ ...all, [one.check]: (all[one.check] ?? 0) + 1 }), {}) }); await wait(looks[0].some((one) => one.check === 'call-ghost') ? 45_000 : 12_000) }
+  }
+  const same = (one) => `${one.check} ${one.device ?? ''} ${one.room ?? ''}`
+  const again = new Set((looks[1] ?? []).map(same))
+  found = [...early, ...looks[0].filter((one) => /^(error|window)/.test(one.check)), ...(looks[1] ?? [])]
+  note?.({ passing: looks[0].filter((one) => !again.has(same(one)) && !/^(error|window)/.test(one.check)).map(({ check, device, room, seen }) => ({ check, device, room, seen })).slice(0, 40) })
+
+  async function compare(only) {
+  // Whether someone had left a chat, or was removed from it, at a moment.
+  const left = (room, user, at) => at && truth.get(room)?.findLast((event) => event.type === 'm.room.member' && event.key === user && event.at < at + 5000)?.content.membership === 'leave'
+  // ------------------------------------------------- what every device shows
+  await Promise.all(gadgets.map(async (g) => {
+    const mine = shown.get(g) ?? new Map()
+    shown.set(g, mine)
+    const list = ((await g.rooms()) ?? []).filter((one) => !one.invited && (!only || only.has(`${g.name} ${one.id}`) || only.has(` ${one.id}`)))
+    if (!only) mine.clear()
+    for (const room of list) {
+      if (!(await g.enter(room.id).catch(() => false))) {
+        if ((await g.rooms())?.some((one) => one.id === room.id && !one.invited)) add('chat-won’t-open', 'A chat in the list doesn’t open', { device: g.name, room: room.id, seen: await g.look() })
+        continue
+      }
+      let { whole, list: messages } = await g.all()
+      if (!whole) add('history-won’t-load', 'The beginning of a chat never loads', { device: g.name, room: room.id, seen: { spinners: (await g.look()).spinners, messages: messages.length, asked: await g.askOlder(room.id) } })
+      // What is still on its way gets a minute and a half more.
+      if (messages.some((one) => ['sending', 'waiting'].includes(one.state))) { await until(async () => !(await g.messages()).some((one) => ['sending', 'waiting'].includes(one.state)), 90_000, 1000); messages = await g.messages() }
+      messages.readAt = Date.now()
+      mine.set(room.id, messages)
+      book.seen(room.id, messages)
+      await g.toEnd()
+      await wait(250)
+    }
+    await g.home()
+  }))
+  await wait(2500)
+
+  // ------------------------------------------------------------- compare
+  const truth = book.server()
+  rooms = truth.size
+  const byUser = new Map(Object.values(people).map((one) => [one.user, one]))
+  for (const g of gadgets) {
+    const user = g.owner.user
+    const list = new Map(((await g.rooms()) ?? []).map((one) => [one.id, one]))
+    for (const [room, messages] of shown.get(g)) {
+      const events = truth.get(room) ?? []
+      const { map: may } = rights(events, user)
+      const order = new Map(events.map((one, at) => [one.id, at]))
+      const byId = new Map(events.map((one) => [one.id, one]))
+      const where = { device: g.name, room }
+      const ids = messages.filter((one) => one.event).map((one) => one.event)
+      if (new Set(ids).size !== ids.length) add('shown-twice', 'The same message is shown twice', { ...where, seen: ids.filter((one, at) => ids.indexOf(one) !== at) })
+      const places = ids.map((id) => order.get(id)).filter((at) => at !== undefined)
+      const wrong = places.findIndex((at, index) => index > 0 && at < places[index - 1])
+      // Written at the same moment, two messages can stand either way round: the server itself has two orders.
+      const depth = new Map(events.map((one) => [one.id, one.depth]))
+      const really = ids.filter((id) => order.has(id)).some((id, index, all) => index > 0 && order.get(id) < order.get(all[index - 1]) && depth.get(id) < depth.get(all[index - 1]))
+      if (wrong > 0 && really) add('order', 'Messages stand in another order than on the server', { ...where, seen: messages.filter((one) => one.event).slice(Math.max(0, wrong - 2), wrong + 2).map((one) => one.text.slice(0, 40)) })
+      for (const one of messages) {
+        if (['sending', 'waiting'].includes(one.state)) add('never-leaves', 'A message stays on “sending” although the connection is good', { ...where, seen: one })
+        if (one.broken) add('picture-broken', 'A picture doesn’t load', { ...where, seen: one.file })
+        // To someone who has left a chat for two nothing goes any more, and the app says so.
+        const alone = list.get(room)?.direct && events.findLast((other) => other.type === 'm.room.member' && other.key !== user)?.content.membership === 'leave'
+        if (one.state === 'failed' && !alone) add('failed-stays', 'A message couldn’t be sent, although the connection is good again', { ...where, seen: one })
+        if (!one.event) continue
+        const right = may.get(one.event)
+        if (right && !right.may && !right.sameTime && !one.quiet && !one.own) add('reads-without-right', 'Someone who isn’t in the group reads a message', { ...where, private: true, seen: one })
+        const sent = byId.get(one.event)
+        if (one.quiet && /doesn’t have the key/.test(one.text)) {
+          const sender = byUser.get(sent?.sender)
+          const before = g.approved && sent?.at < g.approved
+          // Written in the last moments of a phone that is gone, and its keys with it.
+          if (before && g.approved - sent.at < 30_000) continue
+          add(before ? 'unreadable-history' : right?.since < 15_000 ? 'unreadable-new-member' : 'unreadable', `A message can’t be opened: “This device doesn’t have the key for this message”${before ? ' (sent before this device was signed in)' : right?.since < 15_000 ? ' (sent just after this person was invited)' : ''}`, { ...where, seen: { event: one.event, at: sent?.at, afterJoining: right?.since, sender: sender?.id, senderDevices: sender?.gadgets.length, mine: g.approved, fullDisk: g.diskFull ?? null } })
+        }
+        if (one.warning) add('warning', `A message carries a warning: ${one.warning}`, { ...where, seen: { event: one.event, sender: sent?.sender } })
+      }
+      // What the server has and this person may read has to be there.
+      const there = new Set(ids)
+      for (const one of events) {
+        if (one.type !== 'm.room.encrypted' || one.relation === 'm.replace' || one.relation === 'm.annotation' || one.redacted || there.has(one.id)) continue
+        const right = may.get(one.id)
+        if (!right?.may || right.sameTime) continue
+        const key = book.events.get(one.id)
+        const text = book.notes.get(key)
+        if (!text) continue
+        const fate = book.fate(room, text.at)
+        if (fate.kind !== 'stays') continue
+        const blocked = g.owner.everBlocked.has(one.sender)
+        // What shows nowhere went by a timer that its sender's phone still had.
+        const others = gadgets.some((other) => other !== g && shown.get(other).get(room)?.some((shows) => shows.event === one.id))
+        if (!blocked && others) add('missing', 'A message that others see isn’t there', { ...where, seen: { event: one.id, token: text.token, at: one.at, afterJoining: right.since, invited: right.invited, engine: await g.diagnose(room, one.id) } })
+      }
+      // The list says the same as the chat.
+      const line = list.get(room)
+      const last = messages.filter((one) => one.event && !one.quiet).at(-1)
+      if (line && last) {
+        if (line.unread > 0) add('unread-stays', 'A chat still counts unread messages after everything was read', { ...where, seen: { unread: line.unread } })
+        const preview = line.preview?.content
+        const token = TOKEN.exec(preview?.text ?? preview?.file?.name ?? '')?.[1]
+        const lastToken = TOKEN.exec(last.text || last.file || '')?.[1]
+        const lastAt = messages.filter((one) => one.event).at(-1)
+        // One that disappears can be gone from the list a moment after the chat was read.
+        if (token && lastToken && token !== lastToken && lastAt === last && !last.dies) add('list-behind', 'The list of chats shows an older message than the chat', { ...where, seen: { list: preview.text?.slice(0, 60), chat: last.text.slice(0, 60), tail: messages.slice(-6).map((one) => [TOKEN.exec(one.text || one.file || '')?.[1] ?? one.kind ?? one.text.slice(0, 20), one.state, byId.get(one.event)?.depth, order.get(one.event)]), listed: [...book.events].filter(([, key]) => book.notes.get(key)?.token === token).map(([event]) => [byId.get(event)?.depth, order.get(event), byId.get(event)?.relation]) } })
+      }
+      if (line?.in_call) add('call-ghost', 'The chat says that a call is going on, but everyone has left', { ...where, seen: { since: line.in_call, members: calls(events) } })
+    }
+  }
+
+  // ------------------------------------------------------- each message by itself
+  for (const one of book.notes.values()) {
+    const mine = [...book.events].filter(([, key]) => key === one.key).map(([event]) => event)
+    const alive = mine.filter((event) => !one.gone?.has(event))
+    const devices = gadgets.filter((g) => shown.get(g).has(one.room))
+    const fate = book.fate(one.room, one.at)
+    if (mine.length > one.sent + one.unsure) add('sent-twice', `One press on “Send” made ${mine.length} messages`, { room: one.room, device: one.device, seen: { token: one.token, sent: one.sent, unsure: one.unsure, file: one.file } })
+    const author = devices.find((g) => g.owner.user === one.user)
+    const stuck = author && shown.get(author).get(one.room).some((message) => !message.event && `${message.text} ${message.file ?? ''}`.includes(`#${one.token}`))
+    if (author && mine.length < one.sent && fate.kind === 'stays' && !stuck && !one.deleted && one.at > (author.approved ?? 0)) add('lost', 'The app took a message, and it’s nowhere', { room: one.room, device: one.device, seen: { token: one.token, text: one.text.slice(0, 50), sent: one.sent, there: mine.length } })
+    for (const g of devices) {
+      for (const message of shown.get(g).get(one.room)) {
+        if (!mine.includes(message.event) || message.quiet) continue
+        if (one.gone?.has(message.event) && !left(one.room, g.owner.user, one.deleted?.at)) add('deleted-shows', 'A deleted message can still be read', { room: one.room, device: g.name, seen: { token: one.token, text: message.text.slice(0, 50) } })
+        // Its time runs from when the server got it, by the clock of the device that shows it.
+        const waited = Math.max(0, (truth.get(one.room)?.find((sent) => sent.id === message.event)?.at ?? 0) - one.at)
+        if (fate.kind === 'goes' && message.dies && (shown.get(g).get(one.room).readAt ?? Date.now()) + Math.min(0, (g.skew ?? 0) * 1000) > fate.by + waited + 90_000) add('expired-shows', 'A message that should have disappeared can still be read', { room: one.room, device: g.name, seen: { token: one.token, event: message.event, shows: message.text.slice(0, 40), late: (shown.get(g).get(one.room).readAt ?? Date.now()) - fate.by - waited } })
+        const right = one.texts ? [...one.texts, one.text] : [one.text]
+        // Whoever wasn't in the chat when it was changed keeps the old words.
+        const outside = left(one.room, g.owner.user, one.edited)
+        if (!outside && alive.includes(message.event) && !one.file && one.sent === 1 && !right.some((text) => plain(text) === plain(message.text))) add('text-differs', 'A message doesn’t say what its writer wrote last', { room: one.room, device: g.name, seen: { shows: message.text.slice(0, 90), wrote: one.text.slice(0, 90), edited: one.edited ?? null } })
+      }
+      // Nor in a quote.
+      if (one.gone?.size && alive.length === 0) for (const message of shown.get(g).get(one.room)) if (message.quote?.includes(`#${one.token}`)) add('deleted-in-quote', 'A deleted message can still be read in the answer to it', { room: one.room, device: g.name, seen: { token: one.token, quote: message.quote.slice(0, 60) } })
+    }
+  }
+  // ------------------------------------------------ the same for everyone
+  for (const room of truth.keys()) {
+    const devices = gadgets.filter((g) => shown.get(g).has(room))
+    const reactions = new Map()
+    // Whoever blocked someone doesn't see that person's reactions either.
+    for (const g of devices.filter((one) => !one.owner.everBlocked.size)) for (const one of shown.get(g).get(room)) if (one.event && !one.quiet && !(truth.get(room).find(({ id }) => id === one.event)?.at < g.approved)) reactions.set(one.event, [...(reactions.get(one.event) ?? []), [g.name, one.reactions.map((key) => key.replace('*', '')).join(' ')]])
+    for (const [event, all] of reactions) if (new Set(all.map(([, key]) => key)).size > 1) add('reactions-differ', 'People see different reactions on the same message', { room, device: all[0][0], seen: { event, all } })
+    // A group without a name of its own is called after the others in it, so by everyone in another way.
+    const names = new Set()
+    if (truth.get(room).some((one) => one.type === 'm.room.name' && one.content.name)) for (const g of devices) { const one = (await g.rooms())?.find((line) => line.id === room); if (one && !one.direct) names.add(one.name) }
+    if (names.size > 1) add('names-differ', 'The group has different names on different devices', { room, seen: [...names] })
+  }
+  for (const g of gadgets) {
+    const now = await g.look()
+    if (now.spinners.length) add('spinner', `Something goes on spinning: ${now.spinners[0]}`, { device: g.name, seen: now.spinners })
+    for (const one of g.problems.splice(0)) {
+      if (/missing key at index|InvalidKey: Decryption failed|ERR_CONNECTION|ERR_EMPTY|ERR_NETWORK|leave request while trying to|development bridge|WebSocket connection to|the engine went away/.test(one.text)) continue
+      add(one.kind === 'crash' ? 'window-crashed' : 'error-in-page', `Error in the app’s page: ${one.text.split('\n')[0].slice(0, 160)}`, { device: g.name, seen: one })
+    }
+  }
+  }
+  note?.({ checked: found.length, rooms, notes: book.notes.size })
+  // A picture of the first of each kind.
+  const kinds = new Set()
+  for (const one of found) {
+    if (kinds.has(one.check) || !one.device || one.private) continue
+    kinds.add(one.check)
+    const g = gadgets.find((other) => other.name === one.device)
+    if (!g) continue
+    if (one.room) await g.enter(one.room).catch(() => {})
+    if (one.seen?.event) await g.bubble(one.seen.event).scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {})
+    one.picture = `${one.check}-${g.name}.png`
+    await g.shot(`${shots}/${one.picture}`)
+    await g.home().catch(() => {})
+  }
+  return found
+}

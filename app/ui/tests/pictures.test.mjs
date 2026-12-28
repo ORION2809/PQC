@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import { cleaned, cleanVideo, kindOf, moves, sizeOf } from '../src/pictures.ts'
+
+/** Three points wide and two high. All but the last two have PLACE written into them, and png, gif and webp move. */
+const PICTURES = {
+  jpeg: '/9j/4AAQSkZJRgABAQAAAQABAAD/4QAoRXhpZgAATU0AKgAAAAgAAQEOAAIAAAAGAAAAGgAAAABQTEFDRQD/2wBDACgcHiMeGSgjISMtKygwPGRBPDc3PHtYXUlkkYCZlo+AjIqgtObDoKrarYqMyP/L2u71////m8H////6/+b9//j/2wBDASstLTw1PHZBQXb4pYyl+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj/wAARCAACAAMDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAT/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAwX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCYASg//9k=',
+  png: 'iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAADXRFWHRDb21tZW50AFBMQUNFU6aZ3wAAAAhhY1RMAAAAAgAAAADzjZNwAAAAGmZjVEwAAAAAAAAAAwAAAAIAAAAAAAAAAAABAAoAAD+2XFgAAAAVSURBVHicYzwhJ8fAwMDAwMDEAAMAEy4BCGrAZWEAAAAaZmNUTAAAAAEAAAADAAAAAgAAAAAAAAAAAAEACgAApMW2jAAAABlmZEFUAAAAAnicY2SQO8HAwMDAwMDEAAMAD6AA6tzqFoQAAAAASUVORK5CYII=',
+  gif: 'R0lGODlhAwACAIEAAMgeHgAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh/gVQTEFDRQAh+QQACgAAACwAAAAAAwACAAAIBgABCBwYEAAh+QQBCgABACwAAAAAAwACAIEAHsgAAAAAAAAAAAAIBgABCBwYEAA7',
+  webp: 'UklGRrQAAABXRUJQVlA4WAoAAAAKAAAAAgAAAQAAQU5JTQYAAAAAAAAAAABBTk1GKgAAAAAAAAAAAAIAAAEAAGQAAAJWUDhMEQAAAC8CQAAAB1CPItej/4GI6H8AAEFOTUYoAAAAAAAAAAAAAgAAAQAAZAAAAFZQOEwQAAAALwJAAAAHUI8ocv8DEdH/AEVYSUYmAAAARXhpZgAATU0AKgAAAAgAAQEOAAIAAAAGAAAAGgAAAABQTEFDRQA=',
+  bmp: 'Qk1OAAAAAAAAADYAAAAoAAAAAwAAAAIAAAABABgAAAAAABgAAADEDgAAxA4AAAAAAAAAAAAAHh7IHh7IHh7IAAAAHh7IHh7IHh7IAAAA',
+  heif: 'AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAADrbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAAAAAAAOcGl0bQAAAAAAAQAAAB5pbG9jAAAAAEQAAAEAAQAAAAEAAAETAAAAIwAAAChpaW5mAAAAAAABAAAAGmluZmUCAAAAAAEAAGF2MDFDb2xvcgAAAABqaXBycAAAAEtpcGNvAAAAFGlzcGUAAAAAAAAAAwAAAAIAAAAQcGl4aQAAAAADCAgIAAAADGF2MUOBAAwAAAAAE2NvbHJuY2x4AAEADQAGgAAAABdpcG1hAAAAAAAAAAEAAQQBAoMEAAAAK21kYXQSAAoIGAQrRAQ0GhAyFR7Hh4VZ3///4sAAAJA1jjxnR0yXTA==',
+}
+const bytes = (name) => new Uint8Array(Buffer.from(PICTURES[name], 'base64'))
+const says = (data, word = 'PLACE') => Buffer.from(data).includes(word)
+
+test('Each kind of picture is known by its bytes, with its size', () => {
+  for (const kind of Object.keys(PICTURES)) {
+    assert.equal(kindOf(bytes(kind)), kind)
+    assert.deepEqual(sizeOf(bytes(kind)), { width: 3, height: 2 }, kind)
+  }
+  assert.equal(kindOf(Buffer.from('<?xml version="1.0"?><!-- x --><svg xmlns="x"/>')), 'svg')
+  for (const other of ['', 'BMW and others', '<html><svg/></html>', '%PDF-1.7']) assert.equal(kindOf(Buffer.from(other)), null, other)
+})
+
+test('A picture that claims to be huge says so before it’s drawn', () => {
+  const png = bytes('png')
+  new DataView(png.buffer).setUint32(16, 23_000)
+  new DataView(png.buffer).setUint32(20, 23_000)
+  assert.deepEqual(sizeOf(png), { width: 23_000, height: 23_000 })
+})
+
+test('A broken picture has no size, and nothing hangs', () => {
+  for (const kind of Object.keys(PICTURES)) {
+    const whole = bytes(kind)
+    for (let end = 0; end < whole.length; end++) {
+      const cut = whole.slice(0, end)
+      sizeOf(cut)
+      moves(cut)
+      cleaned(cut)
+      const other = whole.slice()
+      other[end] ^= 0xff
+      sizeOf(other)
+      cleaned(other)
+    }
+  }
+  assert.equal(sizeOf(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0])), null)
+})
+
+test('A picture that moves loses what was written into it, and still moves', () => {
+  for (const kind of ['png', 'gif', 'webp']) {
+    const [before, after] = [bytes(kind), cleaned(bytes(kind))]
+    assert.ok(moves(before) && says(before), kind)
+    assert.ok(moves(after) && !says(after), kind)
+    assert.deepEqual(sizeOf(after), { width: 3, height: 2 })
+  }
+  for (const kind of ['jpeg', 'bmp', 'heif']) assert.equal(moves(bytes(kind)), false)
+})
+
+const box = (name, ...parts) => {
+  const body = Buffer.concat(parts.map((part) => Buffer.from(part)))
+  const head = Buffer.alloc(8)
+  head.writeUInt32BE(body.length + 8)
+  head.write(name, 4, 'latin1')
+  return Buffer.concat([head, body])
+}
+const track = (holds, ...more) => box('trak', box('tkhd', 'turned'), box('mdia', box('hdlr', '\0\0\0\0\0\0\0\0' + holds), box('minf', ...more)), box('udta', 'PLACE'))
+const film = (...tracks) => new Uint8Array(Buffer.concat([box('ftyp', 'isom'), box('moov', ...tracks, box('udta', box('\xa9xyz', 'PLACE')), box('meta', 'PLACE')), box('uuid', 'PLACE'), box('mdat', 'pictures')]))
+
+test('A video loses where and with what it was made, and nothing in it moves', () => {
+  const video = film(track('vide'), track('soun'))
+  const length = video.length
+  const at = Buffer.from(video).indexOf('pictures')
+  assert.ok(cleanVideo(video))
+  assert.ok(!says(video) && says(video, 'turned'))
+  assert.equal(video.length, length)
+  assert.equal(Buffer.from(video).indexOf('pictures'), at)
+})
+
+test('A video that may say it elsewhere isn’t called clean', () => {
+  for (const other of [film(track('vide'), track('meta', 'gpmd')), film(track('vide'), track('text')), film(track('vide'), track('meta', 'mebx com.apple.quicktime.location')), film().slice(0, 40), new Uint8Array(Buffer.from('....ftypisom'))]) assert.equal(cleanVideo(other), false)
+  assert.ok(cleanVideo(film(track('vide'), track('meta', 'mebx still-image-time'))))
+})
+
+test('The same for WebM', () => {
+  const part = (id, body) => Buffer.concat([Buffer.from(id, 'hex'), Buffer.from([0x40 | (body.length >> 8), body.length & 255]), Buffer.from(body)])
+  const video = new Uint8Array(Buffer.concat([part('1a45dfa3', 'webm'), Buffer.from('1853806701ffffffffffffff', 'hex'), part('1254c367', 'x PLACE x'), part('1f43b675', 'pictures')]))
+  assert.ok(cleanVideo(video) && !says(video) && says(video, 'pictures'))
+  const recorded = new Uint8Array(readFileSync(new URL('../../../tests/ui/media/clip.webm', import.meta.url)))
+  const before = recorded.slice()
+  assert.ok(cleanVideo(recorded))
+  assert.equal(recorded.length, before.length)
+})

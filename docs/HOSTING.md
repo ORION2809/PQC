@@ -88,7 +88,8 @@ starts `nacre-update`, which does the first setup the same way as every later up
   that was. This shows who takes the most room:
   `sudo -u postgres psql synapse -c 'select user_id, pg_size_pretty(sum(media_length)) from local_media_repository group by 1 order by sum(media_length) desc limit 5'`
 - **Backups:** a copy of the database every night in `/var/backups/nacre`, kept for two days. Older ones
-  would keep old messages alive.
+  would keep old messages alive. `sudo nacre-restore` goes back to the newest one, see
+  [Going back to a copy](#going-back-to-a-copy) before you do it in any other way.
 - **Tried:** the workflow [Server](../.github/workflows/server.yml) runs the file on a clean Arm
   machine that has only an inner address, as in a cloud, and then the whole test from the outside.
   [tests/oracle_machine.py](../tests/oracle_machine.py) runs `oracle-machine.py` against a stand-in
@@ -189,6 +190,28 @@ takes all of it gets who, when and how much. They get no message, file, call or 
 Whoever controls the server can also refuse service, or add a device to someone's account, which the
 app refuses to send to until that person approves it.
 
+### Going back to a copy
+
+    sudo nacre-restore                                        # to the newest copy
+    sudo nacre-restore /var/backups/nacre/synapse-2027-01-31.dump
+
+**Never start Synapse with an older database in any other way.** The copy knows none of the sign-ins made
+since, and they change every five minutes. To an app that looks as if its device had been removed, and a
+removed device deletes everything it holds, also messages that exist nowhere else. So the server has to
+say first that it was put back. `nacre-restore` does that, and `nacre-update` when an update takes the
+database back with it. By hand it's this line, after Synapse has stopped and *before* it starts again:
+
+    date +%s%3N | sudo tee /var/www/nacre/about/restored
+
+It's the time in milliseconds since 1970, at `https://…/.well-known/nacre/restored`. An app that heard
+from the server before that time closes the chats and asks for the password, and then goes on with all it
+has. Leave the file there: a device can come back after weeks. On a new machine that is to get an old
+copy, make the folder and write the line before the first setup, since that starts Synapse with an empty database.
+
+What people sent after the copy was made stays on the devices that got it. New accounts and new chats
+since then are gone, and those people have to start again. A password that was changed since then is the
+old one again. A device that was removed since then is back, perhaps with its sign-in: remove it again.
+
 ### After a break-in
 
 If someone was on the machine, don't clean it: set up a new one, as at the start. If only a copy of the
@@ -197,18 +220,19 @@ clear, so whoever has the copy can act as anyone in it until they're gone.
 
     sudo systemctl stop caddy synapse livekit nacre-ticket
     sudo -u postgres psql synapse -c 'delete from access_tokens' -c 'delete from refresh_tokens' -c 'delete from registration_tokens'
+    date +%s%3N | sudo tee /var/www/nacre/about/restored
     sudo rm /etc/nacre/macaroon-secret /etc/nacre/form-secret /etc/nacre/livekit-secret /var/backups/nacre/*
     sudo bash -c 'set -a; . /etc/nacre/answers; NACRE_VERSION=$(cat /var/lib/nacre/version) /var/lib/nacre/releases/$(cat /var/lib/nacre/version)/hosting/server/install.sh'
     sudo certbot renew --force-renewal
 
-The line before the last makes new secrets and starts everything. Then everyone has to sign in again. The app clears
-a device that the server signed out, so people need their password and recovery key, and only the messages
-of the last 30 days come back. Tell them that before, and ask them to choose a new password. The stolen
-copy holds their old one only as a hash, but a short one can be found from it.
+The line before the last makes new secrets and starts everything. Then everyone has to sign in again. Because
+of the line with `restored`, see [above](#going-back-to-a-copy), the apps ask for the password and keep what they
+hold. Ask people to choose a new password as well. The stolen copy holds their old one only as a hash, but a
+short one can be found from it.
 
 ## Before the first users
 
 - An outside review of the encryption. Until then it isn't for people who depend on it.
 - A look at how many calls one LiveKit machine carries: it was only tried with eight people in one call.
-- Monitoring for all four services, and a tested restore.
+- Monitoring for all four services, and `nacre-restore` tried on the real machine.
 - Notifications for iPhones, and for Android phones that have the app closed. They need a push gateway and an Apple and a Google account, see [RELEASE.md](RELEASE.md).

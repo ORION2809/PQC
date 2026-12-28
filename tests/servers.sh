@@ -38,6 +38,8 @@ answers() {
 cd "$dir/synapse"
 "$python" -m synapse.app.homeserver --server-name $name --config-path homeserver.yaml \
     --generate-config --report-stats=no > /dev/null
+# Some computers for tests have no IPv6.
+[ -e /proc/net/if_inet6 ] || [ "$(uname)" != Linux ] || sed -i '/- ::1$/d' homeserver.yaml
 start synapse "$python" -m synapse.app.homeserver -c homeserver.yaml -c "$repo/tests/synapse-extra.yaml"
 
 cat > "$dir/livekit.yaml" <<YAML
@@ -45,6 +47,8 @@ port: 7880
 bind_addresses: ["127.0.0.1"]
 rtc: {tcp_port: 7881, udp_port: 7882, node_ip: ${NACRE_TEST_MEDIA_IP:-127.0.0.1}, use_external_ip: false, enable_loopback_candidate: true}
 keys: {$key: $secret}
+# Off on a real server. The tests play one that means harm.
+room: {enable_remote_unmute: true}
 YAML
 start livekit livekit-server --config "$dir/livekit.yaml"
 MATRIX_SERVER_NAME=$name MATRIX_URL=http://127.0.0.1:8008 LIVEKIT_URL=ws://127.0.0.1:7880 \

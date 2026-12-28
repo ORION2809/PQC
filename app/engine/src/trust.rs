@@ -1,38 +1,55 @@
 //! Devices, identities, the recovery key and the encrypted backup.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Weak},
+    time::{Duration, Instant},
+};
 
 use futures_util::StreamExt;
 use matrix_sdk::{
-    Client, Room, RoomMemberships,
+    Client, Room, ToDeviceMessage,
     encryption::{
         VerificationState,
         identities::UserIdentity,
+        secret_storage::SecretStorageError,
         verification::{
             SasState, SasVerification, Verification, VerificationRequest, VerificationRequestState,
         },
     },
+    room::RoomMember,
     ruma::{
-        OwnedDeviceId, OwnedUserId,
+        DeviceId, OwnedDeviceId, OwnedUserId, UserId,
         api::client::uiaa::AuthData,
+        events::AnyToDeviceEventContent,
         events::key::verification::{
             VerificationMethod, request::ToDeviceKeyVerificationRequestEvent,
         },
-        events::room::message::{MessageType, OriginalSyncRoomMessageEvent},
+        events::secret_storage::default_key::SecretStorageDefaultKeyEventContent,
+        serde::Raw,
     },
+};
+use matrix_sdk_base::{
+    crypto::{CollectStrategy, backups::symmetric::SymmetricBackupKey},
+    deserialized_responses::{EncryptionInfo, VerificationState as MessageState},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::time::timeout;
 
 use crate::{Active, Engine, Error, Result, account, done, parse};
 
 /// What protects the account right now. All of it is read from live state.
 #[derive(Serialize)]
 pub(crate) struct Protection {
+    /// The server showed a security identity of this account.
+    pub identity: bool,
     /// This device was approved with the recovery key or another device.
     pub device_approved: bool,
     /// The user has a recovery key.
     pub recovery: bool,
+    /// Without a connection it can stay open whether there is a recovery key.
+    #[serde(skip)]
+    pub recovery_known: bool,
     /// Room keys are backed up, encrypted with a symmetric key.
     pub backup: bool,
     /// The keys that new conversations start with.
@@ -43,12 +60,27 @@ impl Protection {
     pub fn phase(&self) -> &'static str {
         if !self.device_approved {
             "needs_approval"
-        } else if !self.recovery {
+        } else if self.recovery_known && !self.recovery {
             "needs_recovery"
         } else {
             "ready"
         }
     }
+}
+
+/// How often one person can ask to compare pictures.
+const COMPARISONS_AN_HOUR: usize = 5;
+const HOUR: Duration = Duration::from_secs(60 * 60);
+
+/// Followed by a person: the changed identity that this device told its user about first. What they
+/// ask that person counts for this one, and not for another that the server shows afterwards.
+const TOLD: &str = "nacre.told.";
+
+const BACKUP_KEY_EVENT: &str = "io.github.orion2809.backup_key";
+
+#[derive(Serialize, Deserialize)]
+struct BackupKey {
+    key: String,
 }
 
 #[derive(Clone)]
@@ -65,6 +97,13 @@ struct Unlock {
 #[derive(Deserialize)]
 struct UserArg {
     user: OwnedUserId,
+}
+
+/// Someone's security identity as `trust.changed` showed it.
+#[derive(Deserialize)]
+struct Shown {
+    user: OwnedUserId,
+    identity: String,
 }
 
 #[derive(Deserialize)]
@@ -85,6 +124,26 @@ struct FlowArg {
     flow: String,
 }
 
+/// Is there a recovery key? What this device already knows comes first, so that the app also opens
+/// without a connection and doesn't wait for a slow one. `None` when only the server could say.
+async fn has_recovery(client: &Client) -> Option<bool> {
+    let known = client
+        .account()
+        .account_data::<SecretStorageDefaultKeyEventContent>()
+        .await;
+    if let Ok(Some(content)) = known
+        && content.deserialize().is_ok()
+    {
+        return Some(true);
+    }
+    let storage = client.encryption().secret_storage();
+    let answer = storage.is_enabled();
+    match tokio::time::timeout(Duration::from_secs(10), answer).await {
+        Ok(Ok(enabled)) => Some(enabled),
+        _ => None,
+    }
+}
+
 impl Engine {
     pub(crate) async fn trust_command(&self, command: &str, args: Value) -> Result<Option<Value>> {
         let active = self.active().await?;
@@ -92,45 +151,83 @@ impl Engine {
         let encryption = client.encryption();
         Ok(match command {
             "trust.protection" => Some(json!(self.protection(client).await?)),
-            // Makes a new recovery key. An older one stops working.
+            // The server showed no identity of this account. Maybe it does now.
+            "trust.look_again" => {
+                let user = client.user_id().expect("signed in");
+                encryption.request_user_identity(user).await?;
+                let state = self.state().await?;
+                self.emit("app.state", &state);
+                Some(state)
+            }
+            // Makes a new recovery key and a new key for the backup. The older ones open nothing
+            // that is written from then on, not even on a server that kept what they opened.
             "trust.create_recovery" => {
                 self.must_be_approved(client).await?;
+                // Someone who finds the app open can't take the account's key with them.
+                if encryption.symmetric_backup().is_enabled().await?
+                    || encryption.secret_storage().is_enabled().await?
+                {
+                    self.must_be_proven()?;
+                }
+                let _turn = active.backup.lock().await;
+                let backup = encryption.symmetric_backup();
+                // The old recovery key still works if this fails.
+                backup.prepare_renewal().await?;
                 let store = encryption
                     .secret_storage()
                     .create_secret_store()
                     .await
                     .map_err(secret_storage)?;
                 store.export_secrets().await.map_err(secret_storage)?;
-                let backup = encryption.symmetric_backup();
-                backup.enable().await?;
-                backup.save_key_to(&store).await?;
-                backup.upload().await?;
+                backup.renew(&store).await.map_err(secret_storage)?;
+                self.share_backup_key(client).await;
+                // The old backup goes when the new one holds everything. If that doesn't work
+                // out now, `watch_trust` goes on with it.
+                if let Err(error) = backup.upload().await {
+                    tracing::warn!("The new backup isn't complete yet: {error}");
+                }
                 let key = store.secret_storage_key();
-                self.emit("app.state", self.state().await?);
+                self.set_proven(false);
+                // From here on nothing may stand between this key and the user.
+                if let Ok(state) = self.state().await {
+                    self.emit("app.state", state);
+                }
                 Some(json!({ "recovery_key": key }))
             }
             // Approves this device and brings the history back.
             "trust.unlock_recovery" => {
                 let Unlock { recovery_key } = parse(args)?;
-                let store = encryption
-                    .secret_storage()
-                    .open_secret_store(recovery_key.trim())
-                    .await
-                    .map_err(|_| {
-                        Error::new(
+                let storage = encryption.secret_storage();
+                let store = in_time(storage.open_secret_store(recovery_key.trim()))
+                    .await?
+                    .map_err(|error| match error {
+                        SecretStorageError::Sdk(error) => error.into(),
+                        _ => Error::new(
                             "wrong_recovery_key",
                             "That recovery key doesn’t fit this account.",
-                        )
+                        ),
                     })?;
-                store.import_secrets().await.map_err(secret_storage)?;
-                self.see_own_approval(client).await?;
+                in_time(store.import_secrets())
+                    .await?
+                    .map_err(secret_storage)?;
+                in_time(self.see_own_approval(client)).await??;
+                let _turn = active.backup.lock().await;
                 let backup = encryption.symmetric_backup();
-                let restored = match backup.enable_from(&store).await {
-                    Ok(true) => backup.restore().await?,
-                    Ok(false) => 0,
-                    Err(error) => {
-                        // The device is approved all the same. Say what's missing.
+                let restoring = async {
+                    if !backup.enable_from(&store).await? {
+                        return Ok(0);
+                    }
+                    backup.restore().await
+                };
+                let restored = match timeout(Duration::from_secs(120), restoring).await {
+                    Ok(Ok(count)) => count,
+                    // The device is approved all the same.
+                    Ok(Err(error)) => {
                         tracing::warn!("The backup can't be used: {error}");
+                        0
+                    }
+                    Err(_) => {
+                        tracing::warn!("The backup didn't arrive in time");
                         0
                     }
                 };
@@ -149,6 +246,8 @@ impl Engine {
                 self.new_identity(client, &password)
                     .await
                     .map_err(account::wrong_password)?;
+                // The new recovery key comes next.
+                self.set_proven(true);
                 encryption.symmetric_backup().delete().await?;
                 self.see_own_approval(client).await?;
                 self.emit("app.state", self.state().await?);
@@ -166,8 +265,8 @@ impl Engine {
                         let keys = known.get(&device.device_id);
                         json!({
                             "id": device.device_id,
-                            "name": device.display_name,
-                            "last_seen": device.last_seen_ts,
+                            "name": device.display_name.as_deref().map(tidy),
+                            "last_seen": device.last_seen_ts.map(|at| crate::disappearing::sane(at.get().into())),
                             "this": Some(&*device.device_id) == client.device_id(),
                             "approved": keys.is_some_and(|keys| keys.is_cross_signed_by_owner()),
                         })
@@ -210,20 +309,53 @@ impl Engine {
                 }
                 let RoomArg { room } = parse(args)?;
                 let room = self.room(&active, &room)?;
-                Some(json!({ "people": self.changed_identities(&room).await? }))
+                let mut people = Vec::new();
+                let members = crate::rooms::members(&room).await?;
+                for user in self.changed_identities(&room, members).await? {
+                    let identity = encryption.get_user_identity(&user).await?;
+                    let identity = identity.as_ref().and_then(fingerprint);
+                    let told = match told(client, &user).await? {
+                        Some(told) => Some(told),
+                        None => {
+                            if let Some(identity) = &identity {
+                                remember_told(client, &user, identity).await?;
+                            }
+                            identity.clone()
+                        }
+                    };
+                    people.push(json!({
+                        "user": user, "identity": identity, "again": told != identity,
+                    }));
+                }
+                Some(json!({ "people": people }))
             }
-            // The user looked at a changed identity and wants to go on.
+            // It changed again, and the user goes and asks about the one that `trust.changed` shows now.
+            "trust.ask_again" => {
+                let Shown { user, identity } = parse(args)?;
+                remember_told(client, &user, &identity).await?;
+                self.emit("trust.identities", json!({ "people": [user] }));
+                done()
+            }
+            // The user looked at a changed identity and wants to go on. `identity` is what
+            // `trust.changed` said about it, so that nothing newer gets accepted with it.
             "trust.accept_identity" => {
-                let UserArg { user } = parse(args)?;
-                let identity = encryption
+                let Shown { user, identity } = parse(args)?;
+                let accepted = encryption
                     .get_user_identity(&user)
                     .await?
-                    .ok_or_else(|| Error::not_found("person"))?;
-                if identity.has_verification_violation() {
-                    identity.withdraw_verification().await?;
+                    .ok_or_else(|| Error::not_found("person"))?
+                    .pin_if_master_key(&identity)
+                    .await?;
+                if accepted {
+                    forget_told(client, &user).await;
                 }
-                identity.pin().await?;
                 self.emit("trust.identities", json!({ "people": [user] }));
+                if !accepted {
+                    return Err(Error::new(
+                        "changed_again",
+                        "The security identity changed again. Ask them once more before you go on.",
+                    ));
+                }
                 done()
             }
             "trust.verify" => {
@@ -276,30 +408,104 @@ impl Engine {
     pub(crate) async fn protection(&self, client: &Client) -> Result<Protection> {
         let encryption = client.encryption();
         let device = encryption.get_own_device().await?;
+        let user = client.user_id().expect("signed in");
+        let backup = encryption.symmetric_backup().is_enabled().await?;
+        // Without an answer: the backup is only set up together with a recovery key.
+        let recovery = has_recovery(client).await.or(backup.then_some(true));
         Ok(Protection {
+            identity: encryption.get_user_identity(user).await?.is_some(),
             device_approved: device.is_some_and(|device| device.is_cross_signed_by_owner())
                 && encryption
                     .cross_signing_status()
                     .await
                     .is_some_and(|keys| keys.has_self_signing),
-            recovery: encryption
-                .secret_storage()
-                .is_enabled()
-                .await
-                .unwrap_or(false),
-            backup: encryption.symmetric_backup().is_enabled().await?,
+            recovery: recovery.unwrap_or(false),
+            recovery_known: recovery.is_some(),
+            backup,
             key_exchange: "X25519 with ML-KEM-1024, then ML-KEM-768 at every turn",
         })
+    }
+
+    /// Give the key of a new backup to the user's other approved devices. They
+    /// would have none otherwise until they get the new recovery key.
+    async fn share_backup_key(&self, client: &Client) {
+        let encryption = client.encryption();
+        let user = client.user_id().expect("signed in");
+        let (Ok(Some(key)), Ok(all)) = (
+            encryption.symmetric_backup().key().await,
+            encryption.get_user_devices(user).await,
+        ) else {
+            return;
+        };
+        let devices: Vec<_> = all
+            .devices()
+            .filter(|device| {
+                device.is_cross_signed_by_owner() && Some(device.device_id()) != client.device_id()
+            })
+            .collect();
+        if devices.is_empty() {
+            return;
+        }
+        let message = BackupKey {
+            key: key.to_base64().to_string(),
+        };
+        let content: Raw<AnyToDeviceEventContent> =
+            Raw::new(&message).expect("valid JSON").cast_unchecked();
+        let strategy = CollectStrategy::IdentityBasedStrategy;
+        let sent = encryption
+            .encrypt_and_send_raw_to_device(
+                devices.iter().collect(),
+                BACKUP_KEY_EVENT,
+                content,
+                strategy,
+            )
+            .await;
+        if let Err(error) = sent {
+            tracing::warn!("The other devices didn't get the backup's key: {error}");
+        }
+    }
+
+    /// Another device of ours made a new backup and sends its key.
+    async fn receive_backup_key(&self, active: &Active, message: ToDeviceMessage) -> Result<()> {
+        let own = |info: &EncryptionInfo| {
+            Some(&*info.sender) == active.client.user_id()
+                && info.verification_state == MessageState::Verified
+        };
+        if !message.encryption_info.as_ref().is_some_and(own) {
+            return Err(Error::bad_request("It isn’t from an approved device."));
+        }
+        let BackupKey { key } = message
+            .raw
+            .get_field("content")?
+            .ok_or_else(|| Error::bad_request("It’s empty."))?;
+        let key = SymmetricBackupKey::from_base64(&key)
+            .map_err(|_| Error::bad_request("It isn’t a key."))?;
+        let _turn = active.backup.lock().await;
+        let backup = active.client.encryption().symmetric_backup();
+        // Only if the server's backup was made with this key.
+        backup.enable_with_key(&key).await?;
+        backup.upload().await?;
+        self.emit("app.state", self.state().await?);
+        Ok(())
     }
 
     /// The signature that approves this device goes through the server. Wait
     /// until it's back, so that the interface doesn't show the old state.
     async fn see_own_approval(&self, client: &Client) -> Result<()> {
         let user = client.user_id().expect("signed in").to_owned();
-        for _ in 0..20 {
-            client.encryption().request_user_identity(&user).await?;
+        let encryption = client.encryption();
+        for round in 1..=20 {
+            encryption.request_user_identity(&user).await?;
             if self.protection(client).await?.device_approved {
                 return Ok(());
+            }
+            // Right after signing in, the server may not have had the device's
+            // keys yet. Then it dropped the signature.
+            if round % 5 == 0
+                && let Some(device) = encryption.get_own_device().await?
+                && let Err(error) = device.verify().await
+            {
+                tracing::warn!("Couldn't sign this device again: {error}");
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
@@ -329,15 +535,19 @@ impl Engine {
     }
 
     /// The people in a chat whose identity changed and wasn't accepted yet.
-    pub(crate) async fn changed_identities(&self, room: &Room) -> Result<Vec<String>> {
+    pub(crate) async fn changed_identities(
+        &self,
+        room: &Room,
+        members: Vec<RoomMember>,
+    ) -> Result<Vec<OwnedUserId>> {
         let mut changed = Vec::new();
-        for member in room.members(RoomMemberships::ACTIVE).await? {
+        for member in members {
             if member.user_id() != room.own_user_id()
                 && self
                     .identity_changed(&room.client(), member.user_id())
                     .await?
             {
-                changed.push(member.user_id().to_string());
+                changed.push(member.user_id().to_owned());
             }
         }
         Ok(changed)
@@ -428,7 +638,11 @@ impl Engine {
                             return engine.follow_sas(weak, flow.clone(), sas, tell).await;
                         }
                     }
-                    VerificationRequestState::Done => return tell("done", json!({})),
+                    // Another device of ours did it.
+                    VerificationRequestState::Done => {
+                        let signed = is_signed(&weak, request.other_user_id(), None).await;
+                        return tell(if signed { "done" } else { "unsigned" }, json!({}));
+                    }
                     VerificationRequestState::Cancelled(info) => {
                         return tell("cancelled", json!({ "reason": info.reason() }));
                     }
@@ -453,6 +667,8 @@ impl Engine {
                 .await
                 .insert(flow, Flow::Sas(sas.clone()));
         }
+        // Held only while it's needed, so that closing the account ends this.
+        let account = active;
         let mut states = std::pin::pin!(sas.changes());
         let mut state = Some(sas.state());
         while let Some(now) = state {
@@ -472,7 +688,13 @@ impl Engine {
                 }
                 SasState::Confirmed => tell("confirmed", json!({})),
                 SasState::Done { .. } => {
-                    tell("done", json!({}));
+                    // The pictures matched. What counts later is the signature that says so.
+                    let device = sas.other_device().device_id();
+                    let signed = is_signed(&account, sas.other_user_id(), Some(device)).await;
+                    if signed && let Some(active) = account.upgrade() {
+                        forget_told(&active.client, sas.other_user_id()).await;
+                    }
+                    tell(if signed { "done" } else { "unsigned" }, json!({}));
                     if let Ok(state) = self.state().await {
                         self.emit("app.state", state);
                     }
@@ -495,7 +717,8 @@ impl Engine {
         let client = active.client.clone();
         let weak = Arc::downgrade(active);
 
-        // Someone asks to compare emoji: another device of ours, or a contact.
+        // Someone asks to compare emoji: another device of ours, or a contact. The app only asks
+        // devices directly, so a request in a chat isn't from it.
         let (engine, account) = (self.clone(), weak.clone());
         client.add_event_handler(
             move |event: ToDeviceKeyVerificationRequestEvent, client: Client| {
@@ -512,22 +735,9 @@ impl Engine {
                 }
             },
         );
-        let (engine, account) = (self.clone(), weak.clone());
-        client.add_event_handler(move |event: OriginalSyncRoomMessageEvent, client: Client| {
-            let (engine, account) = (engine.clone(), account.clone());
-            async move {
-                if matches!(event.content.msgtype, MessageType::VerificationRequest(_))
-                    && Some(&*event.sender) != client.user_id()
-                {
-                    engine
-                        .incoming(&client, account, &event.sender, event.event_id.as_str())
-                        .await;
-                }
-            }
-        });
-
         // New room keys go to the backup, a little later so that they go together.
         let (engine, encryption) = (self.clone(), client.encryption());
+        let account = weak.clone();
         active.spawn(async move {
             encryption.wait_for_e2ee_initialization_tasks().await;
             let backup = encryption.symmetric_backup();
@@ -536,22 +746,50 @@ impl Engine {
             };
             let mut keys = std::pin::pin!(keys);
             loop {
+                let mut wait = Duration::from_secs(2);
                 if backup.is_enabled().await.unwrap_or(false) {
+                    let Some(active) = account.upgrade() else {
+                        return;
+                    };
+                    let _turn = active.backup.lock().await;
                     match backup.upload().await {
                         Ok(0) => (),
                         Ok(count) => engine.emit("trust.backed_up", json!({ "count": count })),
-                        Err(error) => tracing::warn!("The backup is behind: {error}"),
+                        Err(error) => {
+                            tracing::warn!("The backup is behind: {error}");
+                            wait = Duration::from_secs(60);
+                        }
                     }
+                }
+                // A new key, or another try.
+                if wait.as_secs() > 2 {
+                    tokio::time::sleep(wait).await;
+                    continue;
                 }
                 if keys.next().await.is_none() {
                     return;
                 }
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                tokio::time::sleep(wait).await;
+            }
+        });
+
+        let (engine, account) = (self.clone(), weak.clone());
+        let kinds = vec![BACKUP_KEY_EVENT.into()];
+        let mut messages = Box::pin(client.subscribe_to_custom_to_device_messages(kinds));
+        active.spawn(async move {
+            while let Some(message) = messages.next().await {
+                let Some(active) = account.upgrade() else {
+                    return;
+                };
+                if let Err(error) = engine.receive_backup_key(&active, message).await {
+                    tracing::warn!("Ignored a key for the backup: {error}");
+                }
             }
         });
 
         // Tell the interface when someone's identity or our own approval changes.
         let (engine, encryption) = (self.clone(), client.encryption());
+        let own = client.user_id().expect("signed in").to_owned();
         active.spawn(async move {
             let Ok(changes) = encryption.user_identities_stream().await else {
                 return;
@@ -560,6 +798,11 @@ impl Engine {
             while let Some(change) = changes.next().await {
                 let people: Vec<_> = change.new.keys().chain(change.changed.keys()).collect();
                 engine.emit("trust.identities", json!({ "people": people }));
+                if people.contains(&&own)
+                    && let Ok(state) = engine.state().await
+                {
+                    engine.emit("app.state", state);
+                }
             }
         });
         let (engine, encryption) = (self.clone(), client.encryption());
@@ -586,10 +829,106 @@ impl Engine {
             .encryption()
             .get_verification_request(sender, flow)
             .await;
-        if let (Some(request), Some(active)) = (request, active.upgrade()) {
+        let Some(active) = active.upgrade() else {
+            return;
+        };
+        // The question covers the whole app.
+        if client.user_id() != Some(sender) {
+            let (now, most) = (Instant::now(), COMPARISONS_AN_HOUR);
+            if client.is_user_ignored(sender).await
+                || !active.comparisons.may(sender, now, most, HOUR)
+            {
+                tracing::info!("Ignored a request to compare pictures");
+                return;
+            }
+        }
+        if let Some(request) = request {
             self.follow_request(&active, request).await;
         }
     }
+}
+
+async fn told(client: &Client, user: &UserId) -> Result<Option<String>> {
+    let key = format!("{TOLD}{user}");
+    let saved = client
+        .state_store()
+        .get_custom_value(key.as_bytes())
+        .await?;
+    Ok(saved.and_then(|saved| String::from_utf8(saved).ok()))
+}
+
+async fn remember_told(client: &Client, user: &UserId, identity: &str) -> Result<()> {
+    let key = format!("{TOLD}{user}");
+    let store = client.state_store();
+    store
+        .set_custom_value(key.as_bytes(), identity.into())
+        .await?;
+    Ok(())
+}
+
+async fn forget_told(client: &Client, user: &UserId) {
+    let key = format!("{TOLD}{user}");
+    let _ = client
+        .state_store()
+        .remove_custom_value(key.as_bytes())
+        .await;
+}
+
+/// Did comparing pictures leave a signature? It takes a key that this device may
+/// not have, and a server that passes it on.
+async fn is_signed(active: &Weak<Active>, user: &UserId, device: Option<&DeviceId>) -> bool {
+    for _ in 0..30 {
+        let Some(active) = active.upgrade() else {
+            return false;
+        };
+        let encryption = active.client.encryption();
+        let identity = encryption.request_user_identity(user).await.ok().flatten();
+        let signed = if active.client.user_id() == Some(user) {
+            let mut signed = true;
+            for device in active.client.device_id().into_iter().chain(device) {
+                let device = encryption.get_device(user, device).await.ok().flatten();
+                signed &= device.is_some_and(|device| device.is_cross_signed_by_owner());
+            }
+            signed
+        } else {
+            identity.is_some_and(|identity| identity.is_verified())
+        };
+        if signed {
+            return true;
+        }
+        drop(active);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    false
+}
+
+/// The name of a device as whoever signed in wrote it, without what could turn the text around
+/// or hide in it, and not longer than a line.
+fn tidy(name: &str) -> String {
+    let hidden = |sign: &char| {
+        sign.is_control()
+            || matches!(sign, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    };
+    let mut name: Vec<char> = name.chars().filter(|sign| !hidden(sign)).collect();
+    if name.len() > 60 {
+        name.truncate(59);
+        name.push('…');
+    }
+    name.iter().collect::<String>().trim().to_owned()
+}
+
+/// What tells one security identity of a person from another: the public master key.
+fn fingerprint(identity: &UserIdentity) -> Option<String> {
+    let key = identity.master_key().get_first_key()?;
+    Some(key.to_base64())
+}
+
+/// The library asks a failing server again and again for a quarter of an hour.
+/// Nobody waits that long in front of a button.
+async fn in_time<T>(work: impl Future<Output = T>) -> Result<T> {
+    let answer = timeout(Duration::from_secs(20), work).await;
+    answer.map_err(|_| Error::new("offline", "The server doesn’t answer. Try again later."))
 }
 
 fn secret_storage(error: impl std::fmt::Display) -> Error {
@@ -598,4 +937,17 @@ fn secret_storage(error: impl std::fmt::Display) -> Error {
         "recovery",
         "The recovery key couldn’t be set up. Try again.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tidy;
+
+    #[test]
+    fn names_of_devices_stay_on_one_line() {
+        assert_eq!(tidy("Nacre on Mira’s phone 📱"), "Nacre on Mira’s phone 📱");
+        assert_eq!(tidy("\u{202e}enohp\u{202c}\nApproved"), "enohpApproved");
+        assert_eq!(tidy(&"x".repeat(5000)).chars().count(), 60);
+        assert_eq!(tidy("\u{200b} \u{2066}"), "");
+    }
 }

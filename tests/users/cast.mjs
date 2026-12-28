@@ -1,0 +1,119 @@
+// Gives everyone an account and devices, in a world of their own.
+import { join } from 'node:path'
+import { Book } from './book.mjs'
+import { Dice, until } from './dice.mjs'
+import { Gadget } from './gadget.mjs'
+import { Phone } from './phone.mjs'
+import { MOVES } from './moves.mjs'
+import { PASSWORD, PEOPLE } from './people.mjs'
+import { DOMAIN, stack } from './stack.mjs'
+
+/**
+ * @param out a folder for this world
+ * @param heard gets every answer of every engine
+ */
+export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () => {}, phone, many } = {}) {
+  const world = await stack(join(out, 'world'), { offset, many })
+  const book = new Book(world)
+  const people = {}
+  const context = { world, book, people, lose, signIn, password: (owner) => owner.password ?? PASSWORD }
+  const hear = (g, one) => { book.heard(g, one); heard(g, one) }
+  async function gadget(owner, size, name) {
+    const one = ['android', 'ios'].includes(size)
+      ? new Phone(owner, size, await world.line(`${seed} ${name}`, 8018), hear)
+      : new Gadget(owner, await world.device(name, `${seed} ${name}`), size, hear)
+    const { engine } = one
+    one.dice = new Dice(`${seed} ${name}`)
+    one.context = Object.assign(Object.create(context), { dice: one.dice })
+    one.skew = skews[name] ?? 0
+    if (one.skew) engine.clock(one.skew)
+    await one.open()
+    return one
+  }
+  async function register(id) {
+    const { devices, ...habits } = PEOPLE[id]
+    const owner = (people[id] = { id, ...habits, user: `@${id}:${DOMAIN}`, gadgets: [], blocked: new Set(), everBlocked: new Set(), ready: false })
+    if (phone?.who === id) devices[0] = phone.kind
+    const first = await gadget(owner, devices[0], `${id}-${devices[0]}`)
+    owner.gadgets.push(first)
+    const { page } = first
+    await page.getByLabel('Server').fill(first.engine.line.url)
+    await page.getByLabel('Your name').fill(owner.name)
+    await page.getByLabel('Username').fill(id)
+    await page.getByLabel('Password').fill(PASSWORD)
+    await first.button('Create account').click()
+    await first.button('Create recovery key').click({ timeout: 60_000 })
+    owner.key = await keep(first)
+    first.since = Date.now()
+    for (const size of devices.slice(1)) owner.gadgets.push(await another(owner, size, `${id}-${size}`))
+    owner.ready = true
+  }
+  /** Someone who has just installed the app. */
+  async function blank(id) {
+    const { devices, ...habits } = PEOPLE[id]
+    const owner = (people[id] = { id, ...habits, user: `@${id}:${DOMAIN}`, gadgets: [], blocked: new Set(), everBlocked: new Set(), ready: false })
+    const one = await gadget(owner, devices[0], `${id}-${devices[0]}`)
+    owner.gadgets.push(one)
+    // The page can ask its engine something once it shows where to begin.
+    await one.button('Create account').waitFor({ timeout: 60_000 })
+    return owner
+  }
+  /** Shows the recovery key, checks it like the app asks, and says it. */
+  async function keep(g) {
+    await g.page.getByTestId('recovery-key').waitFor({ timeout: 60_000 })
+    const key = (await g.page.getByTestId('recovery-key').locator('span').allTextContents()).join(' ')
+    await g.page.getByRole('button', { name: 'I kept it' }).click()
+    await g.page.getByLabel('Last group').fill(key.split(' ').at(-1))
+    await g.button('Done').click()
+    await g.page.getByRole('heading', { name: 'Chats' }).waitFor({ timeout: 30_000 })
+    return key
+  }
+  async function signIn(g) {
+    const { owner, page } = g
+    await g.button('I already have an account').click()
+    await page.getByLabel('Server').fill(g.engine.line.url)
+    await page.getByLabel('Username').fill(owner.id)
+    await page.getByLabel('Password').fill(owner.password ?? PASSWORD)
+    await g.button('Sign in').click()
+    await page.getByRole('heading', { name: 'Approve this device.' }).waitFor({ timeout: 40_000 })
+    await page.getByLabel('Recovery key').fill(owner.key)
+    await g.button('Approve with the key').click()
+    await page.getByRole('heading', { name: 'Chats' }).waitFor({ timeout: 60_000 })
+    g.since = g.approved = Date.now()
+  }
+  async function another(owner, size, name) {
+    const one = await gadget(owner, size, name)
+    await signIn(one)
+    return one
+  }
+  /** Signs out and in again with the recovery key: a lost phone, and a new one. */
+  async function lose(g) {
+    g.engine.line.set('good')
+    await g.home()
+    await g.button('Settings').last().click()
+    await g.page.locator('.settings .row', { hasText: 'Sign out' }).click()
+    await g.button('Sign out').last().click()
+    await g.button('Create account').waitFor({ timeout: 30_000 })
+    await signIn(g)
+  }
+  /** Short words for tests that follow steps. */
+  const move = (g, name, args = {}) => MOVES[name].go(g, args, g.context)
+  /** A person who isn't one of the twelve, or one of them with other devices. */
+  const add = async (id, devices) => { PEOPLE[id] = { name: id[0].toUpperCase() + id.slice(1), does: '', pace: [0, 0], words: 'plain', ...PEOPLE[id], ...(devices && { devices }) }; await register(id); return people[id] }
+  /** Starts a chat for two, or a group, and waits until everyone is in it. */
+  const together = async (first, others, name) => {
+    const [g] = first.gadgets
+    await move(g, name ? 'newgroup' : 'newchat', name ? { name, who: others.map((one) => one.user) } : { who: others[0].user })
+    await until(async () => (await g.look()).open, 15_000)
+    const { room } = await g.look()
+    for (const one of others) {
+      const [phone] = one.gadgets
+      if (!(await until(async () => (await phone.look()).invites, 20_000))) throw new Error(`${one.id} got no invitation`)
+      await move(phone, 'accept')
+      await until(async () => (await phone.rooms())?.some((other) => other.id === room && !other.invited), 15_000)
+    }
+    return room
+  }
+  const close = async () => { await Promise.all(Object.values(people).flatMap((one) => one.gadgets).map((g) => g.close())); await world.close() }
+  return { world, book, people, context, register, blank, another, signIn, keep, lose, move, add, together, close }
+}

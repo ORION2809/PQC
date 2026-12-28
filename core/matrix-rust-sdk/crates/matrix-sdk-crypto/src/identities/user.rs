@@ -174,6 +174,15 @@ impl UserIdentity {
         }
     }
 
+    /// Accept the identity of another user if its master key is still the
+    /// given one. See [`OtherUserIdentity::pin_if_master_key`].
+    pub async fn pin_if_master_key(&self, shown: &str) -> Result<bool, CryptoStoreError> {
+        match self {
+            UserIdentity::Own(_) => Ok(false),
+            UserIdentity::Other(u) => u.pin_if_master_key(shown).await,
+        }
+    }
+
     /// Was this identity previously verified, and is no longer?
     pub fn has_verification_violation(&self) -> bool {
         match self {
@@ -476,6 +485,33 @@ impl OtherUserIdentity {
         };
         self.verification_machine.store.inner().save_changes(changes).await?;
         Ok(())
+    }
+
+    /// Accept the user's identity, provided that its master key is still the
+    /// one that was shown to the person who accepts it (in unpadded base64).
+    ///
+    /// The stored identity is compared, not this copy of it, and no answer of
+    /// the server can replace it between the comparison and the pinning.
+    /// Returns `false`, and changes nothing, if the identity is another one by
+    /// now.
+    pub async fn pin_if_master_key(&self, shown: &str) -> Result<bool, CryptoStoreError> {
+        let store = self.verification_machine.store.inner();
+        let _guard = store.identities_lock.lock().await;
+        let Some(UserIdentityData::Other(now)) = store.get_user_identity(self.user_id()).await?
+        else {
+            return Ok(false);
+        };
+        if now.master_key().get_first_key().is_none_or(|key| key.to_base64() != shown) {
+            return Ok(false);
+        }
+        let current = Self { inner: now, ..self.clone() };
+        if current.is_verified() {
+            current.pin_current_master_key().await?;
+        } else {
+            // Pins as well.
+            current.withdraw_verification().await?;
+        }
+        Ok(true)
     }
 
     /// Has the identity changed in a way that requires approval from the user?
@@ -1972,6 +2008,46 @@ pub(crate) mod tests {
         assert!(!other_identity.identity_needs_user_approval());
         // And should not have a pin violation
         assert!(!other_identity.inner.has_pin_violation());
+    }
+
+    #[async_test]
+    async fn test_only_the_identity_that_was_shown_is_accepted() {
+        use test_json::keys_query_sets::IdentityChangeDataSet as DataSet;
+
+        let machine = OlmMachine::new(user_id!("@me:localhost"), device_id!("ABCDEFGH")).await;
+        let other = DataSet::user_id();
+        let answer = async |response| {
+            machine.mark_request_as_sent(&TransactionId::new(), &response).await.unwrap()
+        };
+        let identity =
+            async || machine.get_identity(other, None).await.unwrap().unwrap().other().unwrap();
+        let key = |identity: &super::OtherUserIdentity| {
+            identity.master_key().get_first_key().unwrap().to_base64()
+        };
+
+        answer(DataSet::key_query_with_identity_a()).await;
+        let first = key(&identity().await);
+        answer(DataSet::key_query_with_identity_b()).await;
+        let shown = identity().await;
+        let second = key(&shown);
+        assert_ne!(first, second);
+
+        // What was shown is the first one, but it's the second by now.
+        assert!(!shown.pin_if_master_key(&first).await.unwrap());
+        assert!(identity().await.identity_needs_user_approval());
+
+        // The identity changes once more after it was shown. The new one stays,
+        // and isn't replaced by the old copy.
+        answer(DataSet::key_query_with_identity_a()).await;
+        assert!(!shown.pin_if_master_key(&second).await.unwrap());
+        assert_eq!(key(&identity().await), first);
+
+        answer(DataSet::key_query_with_identity_b()).await;
+        identity().await.mark_as_previously_verified().await.unwrap();
+        assert!(shown.pin_if_master_key(&second).await.unwrap());
+        let accepted = identity().await;
+        assert!(!accepted.identity_needs_user_approval());
+        assert!(!accepted.has_verification_violation());
     }
 
     #[async_test]

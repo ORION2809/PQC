@@ -29,7 +29,9 @@ class CallService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val call = intent?.getBooleanExtra(CALL, false) ?: false
-        if (!show(call, kinds(call)) && !show(call, waiting())) stopSelf()
+        val shown = show(call, kinds(call)) || show(call, waiting())
+        starting = false
+        if (!shown || !wanted) stopSelf()
         return START_NOT_STICKY
     }
 
@@ -87,17 +89,28 @@ class CallService : Service() {
         private const val ID = 1
         private const val CALL = "call"
         private var running = false
+        /** Android was asked for the service and it isn't up yet. */
+        private var starting = false
+        private var wanted = false
 
         fun set(context: Context, call: Boolean, stay: Boolean) {
+            wanted = call || stay
+            // Android closes the whole app when a service that it was asked for is stopped before it
+            // showed its notice. This one stops itself as soon as it did.
+            if (!wanted && starting) return
             val service = Intent(context, CallService::class.java).putExtra(CALL, call)
             try {
                 when {
-                    !call && !stay -> context.stopService(service)
+                    !wanted -> context.stopService(service)
                     running -> context.startService(service)
-                    else -> context.startForegroundService(service)
+                    else -> {
+                        starting = true
+                        context.startForegroundService(service)
+                    }
                 }
             } catch (error: Exception) {
                 // Android refuses this when the app isn't in front.
+                starting = false
                 Log.w("Nacre", "Android refuses to keep the app in the background: ${error.javaClass.simpleName}")
             }
         }

@@ -14,9 +14,11 @@ const _: () = assert!(
 mod account;
 mod calls;
 mod disappearing;
+mod ended;
 mod error;
 mod files;
 mod http;
+mod memory;
 mod rooms;
 mod timeline;
 mod trust;
@@ -25,7 +27,11 @@ pub mod vault;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::Instant,
 };
 
 use futures_util::future::BoxFuture;
@@ -59,6 +65,17 @@ struct Inner {
     switching: Mutex<()>,
     key: RwLock<Option<Secret>>,
     active: RwLock<Option<Arc<Active>>>,
+    /// The saved account is being opened. On a slow line that takes a while, and nobody is signed out.
+    opening: AtomicBool,
+    /// How often the account was closed since the app started.
+    closed: AtomicU64,
+    short_passcode: AtomicBool,
+    /// When the user last gave their password for something that only they may do.
+    proven: std::sync::Mutex<Option<Instant>>,
+    /// The server is being asked whether an ended session is over for good.
+    asking: AtomicBool,
+    /// An account that may have been made, though no answer said so.
+    unfinished: std::sync::Mutex<Option<account::Unfinished>>,
 }
 
 /// An account that is signed in and open.
@@ -68,7 +85,16 @@ pub(crate) struct Active {
     pub timelines: Mutex<HashMap<String, Arc<timeline::OpenTimeline>>>,
     pub verifications: Mutex<HashMap<String, trust::Flow>>,
     pub call: Mutex<Option<Arc<calls::OpenCall>>>,
+    pub joining: calls::Joining,
+    pub rings: calls::Lately,
+    pub comparisons: calls::Lately,
+    pub news: timeline::News,
+    /// When a check of people's keys last took too long.
+    pub key_check: std::sync::Mutex<Option<Instant>>,
     pub endings: Arc<disappearing::Endings>,
+    /// Whoever changes the backup or uploads to it takes turns.
+    pub backup: Mutex<()>,
+    pub files: files::Files,
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
 }
 
@@ -79,13 +105,18 @@ impl Active {
         tasks.retain(|task| !task.is_finished());
         tasks.push(tokio::spawn(future).abort_handle());
     }
+
+    /// End all of that, also when a command still holds the account.
+    pub fn stop(&self) {
+        for task in self.tasks.lock().expect("not poisoned").drain(..) {
+            task.abort();
+        }
+    }
 }
 
 impl Drop for Active {
     fn drop(&mut self) {
-        for task in self.tasks.get_mut().expect("not poisoned") {
-            task.abort();
-        }
+        self.stop();
     }
 }
 
@@ -93,6 +124,7 @@ impl Engine {
     /// Start the engine on a folder of its own. `device_secret` comes from the
     /// platform's key store.
     pub fn new(dir: &Path, device_secret: Secret) -> Result<Self> {
+        memory::give_back();
         let vault = Vault::new(dir, device_secret)?;
         Ok(Self(Arc::new(Inner {
             dir: dir.to_owned(),
@@ -101,6 +133,12 @@ impl Engine {
             switching: Mutex::new(()),
             key: RwLock::new(None),
             active: RwLock::new(None),
+            opening: AtomicBool::new(false),
+            closed: AtomicU64::new(0),
+            short_passcode: AtomicBool::new(false),
+            proven: std::sync::Mutex::new(None),
+            asking: AtomicBool::new(false),
+            unfinished: Default::default(),
         })))
     }
 
@@ -132,16 +170,26 @@ impl Engine {
     }
 
     async fn answer(&self, command: &str, args: Value) -> Result<Value> {
-        let answer = match command.split_once('.').map_or(command, |(area, _)| area) {
-            // On the heap: these futures are too big for a phone thread's stack.
-            "account" | "app" => Box::pin(self.account_command(command, args)).await?,
-            "rooms" | "people" => Box::pin(self.rooms_command(command, args)).await?,
-            "timeline" | "media" => Box::pin(self.timeline_command(command, args)).await?,
-            "calls" => Box::pin(self.calls_command(command, args)).await?,
-            "trust" => Box::pin(self.trust_command(command, args)).await?,
-            _ => None,
-        };
-        answer.ok_or_else(|| Error::bad_request(format!("Unknown command {command}")))
+        let closed = self.0.closed.load(Ordering::SeqCst);
+        let area = command.split_once('.').map_or(command, |(area, _)| area);
+        let answer: Result<Option<Value>> = async {
+            Ok(match area {
+                // On the heap: these futures are too big for a phone thread's stack.
+                "account" | "app" => Box::pin(self.account_command(command, args)).await?,
+                "rooms" | "people" => Box::pin(self.rooms_command(command, args)).await?,
+                "timeline" | "media" => Box::pin(self.timeline_command(command, args)).await?,
+                "calls" => Box::pin(self.calls_command(command, args)).await?,
+                "trust" => Box::pin(self.trust_command(command, args)).await?,
+                _ => None,
+            })
+        }
+        .await;
+        // Someone locked the app or signed out meanwhile. What this found, or why it broke off, is no
+        // longer for the screen.
+        if closed != self.0.closed.load(Ordering::SeqCst) && !["account", "app"].contains(&area) {
+            return Err(Error::new("locked", "Unlock the app first."));
+        }
+        answer?.ok_or_else(|| Error::bad_request(format!("Unknown command {command}")))
     }
 }
 

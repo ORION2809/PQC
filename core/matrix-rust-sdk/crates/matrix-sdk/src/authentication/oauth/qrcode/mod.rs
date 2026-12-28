@@ -407,6 +407,11 @@ pub enum SecureChannelError {
     /// The QR code couldn't have been created.
     #[error(transparent)]
     QrCodeCreationError(#[from] QrCodeCreationError),
+
+    /// This build only uses post-quantum secure channels, and there is none for
+    /// a login with a QR code.
+    #[error("This build doesn't log in with QR codes, as the channel isn't post-quantum secure")]
+    NotPostQuantum,
 }
 
 /// Metadata to be used with [`LoginProgress::EstablishingSecureChannel`] or

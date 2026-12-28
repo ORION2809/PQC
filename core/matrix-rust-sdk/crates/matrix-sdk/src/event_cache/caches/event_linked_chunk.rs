@@ -222,6 +222,34 @@ impl EventLinkedChunk {
         self.order_tracker.ordering(event_pos)
     }
 
+    /// Whether these events, oldest first, stand in this same order here.
+    ///
+    /// `duplicates` tells where they are. An event without a known place
+    /// doesn't count.
+    ///
+    /// Not part of the upstream SDK. One of our events that was sent while a
+    /// gappy sync was on its way ends up before the gap, and events after the
+    /// gap that are older than it stand behind it. Whoever sees that all events
+    /// of a batch are known can't ignore the batch then, or it stays that way.
+    pub fn stand_in_this_order<'a>(
+        &self,
+        events: impl Iterator<Item = &'a Event>,
+        duplicates: &[&[(ruma::OwnedEventId, Position)]],
+    ) -> bool {
+        let places = events
+            .filter_map(|event| {
+                let event_id = event.event_id()?;
+                let (_, position) = duplicates
+                    .iter()
+                    .flat_map(|some| some.iter())
+                    .find(|(duplicate, _)| duplicate == event_id)?;
+                self.event_order(*position)
+            })
+            .collect::<Vec<_>>();
+
+        places.is_sorted()
+    }
+
     #[cfg(any(test, debug_assertions))]
     #[allow(dead_code)] // Temporarily, until we figure out why it's crashing production builds.
     fn assert_event_ordering(&self) {

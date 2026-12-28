@@ -18,6 +18,8 @@ use std::collections::BTreeMap;
 #[cfg(feature = "e2e-encryption")]
 use std::collections::BTreeSet;
 
+use std::sync::atomic::Ordering;
+
 use as_variant::as_variant;
 use matrix_sdk_common::timer;
 use ruma::{
@@ -81,6 +83,17 @@ pub async fn update_any_room(
 
     // Find or create the room in the store
     let is_new_room = !state_store.room_exists(room_id);
+
+    // Not part of the upstream SDK: on a slow connection the server's answer can
+    // be older than our acceptance of the invitation. It would turn the room
+    // into an invited one again, and with that throw away who's in it.
+    if let Some(room) = state_store.room(room_id) {
+        if room_response.invite_state.is_none() {
+            room.invite_accepted.store(false, Ordering::SeqCst);
+        } else if room.state() == RoomState::Joined && room.invite_accepted.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+    }
 
     let mut raw_invite_state_events =
         room_response.invite_state.as_ref().map(|events| state_events::stripped::collect(events));
@@ -281,6 +294,11 @@ fn membership(
                 let room = store.get_or_create_room(room_id, RoomState::Invited);
                 let mut room_info = room.clone_info();
                 // Override the room state if the room already exists.
+                if room_info.state() != RoomState::Invited {
+                    // Not part of the upstream SDK: the store drops the members
+                    // that it had.
+                    room_info.mark_members_missing();
+                }
                 room_info.mark_as_invited();
 
                 let invited_room = InvitedRoom::from(InviteState::from(raw_events));

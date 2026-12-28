@@ -1,18 +1,26 @@
 //! Creating accounts, signing in and out, and app lock.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 use matrix_sdk::{
     Client, SessionChange, SqliteStoreConfig,
-    authentication::matrix::MatrixSession,
+    authentication::{SessionTokens, matrix::MatrixSession},
     encryption::CrossSigningResetAuthType,
     encryption::EncryptionSettings,
     ruma::{
         api::client::{
-            account::register,
+            account::{change_password, register},
+            session::login,
             uiaa::{AuthData, Dummy, Password, RegistrationToken, UserIdentifier},
         },
         assign,
+        events::GlobalAccountDataEventType,
     },
     search_index::SearchIndexStoreKind,
 };
@@ -20,13 +28,57 @@ use matrix_sdk_base::crypto::{CollectStrategy, DecryptionSettings, TrustRequirem
 use matrix_sdk_ui::sync_service::{State as SyncState, SyncService};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::broadcast::error::RecvError;
+use zeroize::Zeroizing;
 
-use crate::{Active, Engine, Error, Result, done, parse, vault::Secret};
+use crate::{
+    Active, Engine, Error, Result,
+    disappearing::{millis, now},
+    done, parse,
+    vault::Secret,
+};
+
+/// What someone asked for when the connection broke off.
+#[derive(PartialEq)]
+pub(crate) struct Unfinished {
+    server: String,
+    username: String,
+    password: Zeroizing<String>,
+}
+
+/// On a bad line, a few times before giving up. Only for what may be done twice.
+macro_rules! patiently {
+    ($work:expr) => {{
+        let mut pauses = [500, 1500, 4000].into_iter();
+        let from = Instant::now();
+        loop {
+            let result: Result<_> = $work.await.map_err(Error::from);
+            let offline = result.as_ref().is_err_and(|error| error.code == "offline");
+            // On a line that swallows answers one try takes long enough.
+            let again = offline && from.elapsed() < Duration::from_secs(15);
+            match pauses.next().filter(|_| again) {
+                Some(pause) => tokio::time::sleep(Duration::from_millis(pause)).await,
+                None => break result,
+            }
+        }
+    }};
+}
 
 #[derive(Serialize, Deserialize)]
 struct SavedSession {
+    /// The address as it was typed. The server's own page can say where its chats are.
     server: String,
+    /// Where that led. With it the app opens without a connection.
+    homeserver: Option<url::Url>,
     session: MatrixSession,
+    /// The server ended the session. What's on the device stays closed until
+    /// the user gives the password again.
+    #[serde(default)]
+    ended: bool,
+    /// When the server last gave this device tokens, in milliseconds since 1970 by this device's
+    /// clock. It does so every few minutes.
+    #[serde(default)]
+    seen: u64,
 }
 
 #[derive(Deserialize)]
@@ -53,9 +105,30 @@ struct Passcode {
 }
 
 #[derive(Deserialize)]
+struct NewPasscode {
+    /// Nothing turns app lock off.
+    passcode: Option<String>,
+    /// The one in use, when app lock is on.
+    current: Option<String>,
+}
+
+/// What shows that the owner holds the device, and not someone who found it open. Not the passcode,
+/// which belongs to this device alone and can be changed on it.
+#[derive(Deserialize)]
+struct Prove {
+    password: Option<String>,
+}
+
+/// How long the owner has after that.
+const PROOF_LASTS: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Deserialize)]
 struct ChangePassword {
     old: String,
     new: String,
+    /// The user's other devices clear themselves then.
+    #[serde(default)]
+    sign_out_others: bool,
 }
 
 #[derive(Deserialize)]
@@ -84,6 +157,16 @@ impl Engine {
                 Box::pin(self.unlock(passcode.as_deref())).await?;
                 Some(self.state().await?)
             }
+            // What's on the device can't be opened any more. The user gives it up.
+            "app.clear" => {
+                match self.start().await? {
+                    state if state["phase"] == "damaged" => (),
+                    _ => return Err(Error::bad_request("Nothing is damaged")),
+                }
+                let _guard = self.0.switching.lock().await;
+                self.wipe().await?;
+                Some(self.state().await?)
+            }
             "app.lock" => {
                 let _guard = self.0.switching.lock().await;
                 if self.0.vault.has_passcode()? {
@@ -94,21 +177,31 @@ impl Engine {
                 done()
             }
             "app.set_passcode" => {
-                let Passcode { passcode } = parse(args)?;
-                if passcode
-                    .as_deref()
-                    .is_some_and(|passcode| passcode.chars().count() < 4)
-                {
-                    return Err(Error::new("weak_passcode", "Use at least 4 characters."));
+                let NewPasscode { passcode, current } = parse(args)?;
+                if passcode.as_deref().is_some_and(is_short) {
+                    return Err(Error::new("weak_passcode", "Use at least 6 characters."));
                 }
                 let key = self.key().await?;
+                if self.0.vault.has_passcode()? {
+                    self.check_passcode(current).await?;
+                }
                 let vault_engine = self.clone();
                 tokio::task::spawn_blocking(move || {
                     vault_engine.0.vault.set_passcode(&key, passcode.as_deref())
                 })
                 .await
                 .expect("no panic")?;
+                self.0.short_passcode.store(false, Ordering::SeqCst);
                 self.emit("app.state", self.state().await?);
+                done()
+            }
+            // Someone forgot their passcode. Everything on this device goes, unread.
+            "app.forget" => {
+                let _guard = self.0.switching.lock().await;
+                if self.0.key.read().await.is_some() {
+                    return Err(Error::bad_request("The app isn’t locked"));
+                }
+                self.wipe().await?;
                 done()
             }
             "app.state" => Some(self.state().await?),
@@ -137,24 +230,73 @@ impl Engine {
             }
             "account.logout" => {
                 let _guard = self.0.switching.lock().await;
-                let active = self.active().await?;
+                let Ok(active) = self.active().await else {
+                    // The server ended the session before. What's left goes.
+                    self.key().await?;
+                    self.wipe().await?;
+                    return Ok(Some(json!({ "reached_server": false })));
+                };
+                let _ = self.leave_call(&active).await;
                 active.sync.stop().await;
+                // The newest keys may not be in the backup yet, and this is the
+                // last chance.
+                let last = async {
+                    let _turn = active.backup.lock().await;
+                    let backup = active.client.encryption().symmetric_backup();
+                    backup.upload().await.is_ok()
+                };
+                let _ = tokio::time::timeout(Duration::from_secs(15), last).await;
                 // Signing out goes on when the server can't be reached. The
                 // keys leave this device either way.
-                let reached = active.client.matrix_auth().logout().await.is_ok();
+                let auth = active.client.matrix_auth();
+                let last = tokio::time::timeout(Duration::from_secs(8), auth.logout()).await;
+                let reached = last.is_ok_and(|answer| answer.is_ok());
                 drop(active);
                 self.wipe().await?;
                 Some(json!({ "reached_server": reached }))
             }
             "account.change_password" => {
-                let ChangePassword { old, new } = parse(args)?;
+                let ChangePassword {
+                    old,
+                    new,
+                    sign_out_others,
+                } = parse(args)?;
                 let client = self.active().await?.client.clone();
-                let auth = password_auth(&client, &old, None);
-                client
-                    .account()
-                    .change_password(&new, Some(auth))
-                    .await
-                    .map_err(wrong_password)?;
+                let change = async |known: &str| {
+                    let request = assign!(change_password::v3::Request::new(new.clone()), {
+                        auth: Some(password_auth(&client, known, None)),
+                        logout_devices: sign_out_others,
+                    });
+                    client.send(request).await.map(drop).map_err(wrong_password)
+                };
+                let mut result = change(&old).await;
+                // Without an answer nobody knows which password counts now. The server takes the
+                // new one from whoever shows the new one, so that is how it says.
+                if result.as_ref().is_err_and(|error| error.code == "offline") {
+                    result = patiently!(change(&new));
+                    if result
+                        .as_ref()
+                        .is_err_and(|error| error.code == "wrong_password")
+                    {
+                        result = change(&old).await;
+                    }
+                }
+                result?;
+                done()
+            }
+            // The server ended the session, and what this device holds is still here.
+            "account.sign_in_again" => {
+                let WithPassword { password } = parse(args)?;
+                Box::pin(self.sign_in_again(&password)).await?;
+                Some(self.state().await?)
+            }
+            // Before something that only the owner may do.
+            "account.prove" => {
+                let Prove { password } = parse(args)?;
+                let password = password.ok_or_else(not_proven)?;
+                let client = self.active().await?.client.clone();
+                check_password(&client, &password).await?;
+                self.set_proven(true);
                 done()
             }
             "account.delete" => {
@@ -162,12 +304,17 @@ impl Engine {
                 let _guard = self.0.switching.lock().await;
                 let active = self.active().await?;
                 let auth = password_auth(&active.client, &password, None);
-                active
-                    .client
-                    .account()
-                    .deactivate(None, Some(auth), true)
-                    .await
-                    .map_err(wrong_password)?;
+                let account = active.client.account();
+                let deleted = account.deactivate(None, Some(auth), true).await;
+                if let Err(error) = deleted.map_err(wrong_password) {
+                    // The answer can get lost. With the account, its session is gone too.
+                    let known = patiently!(active.client.whoami());
+                    if error.code != "offline"
+                        || !known.is_err_and(|error| error.code == "signed_out")
+                    {
+                        return Err(error);
+                    }
+                }
                 active.sync.stop().await;
                 drop(active);
                 self.wipe().await?;
@@ -175,11 +322,11 @@ impl Engine {
             }
             "account.profile" => {
                 let client = self.active().await?.client.clone();
-                let account = client.account();
+                let profile = client.account().fetch_user_profile().await?;
                 Some(json!({
                     "user_id": client.user_id(),
-                    "name": account.get_display_name().await?,
-                    "avatar": account.get_avatar_url().await?,
+                    "name": profile.get("displayname"),
+                    "avatar": profile.get("avatar_url"),
                 }))
             }
             "account.set_profile" => {
@@ -220,30 +367,87 @@ impl Engine {
             .ok_or_else(|| Error::new("locked", "Unlock the app first."))
     }
 
-    async fn start(&self) -> Result<Value> {
-        if !self.0.vault.has_passcode()? {
-            Box::pin(self.unlock(None)).await?;
+    async fn check_passcode(&self, passcode: Option<String>) -> Result<()> {
+        let engine = self.clone();
+        tokio::task::spawn_blocking(move || engine.0.vault.open(passcode.as_deref()))
+            .await
+            .expect("no panic")?;
+        Ok(())
+    }
+
+    /// For something that only the owner may do, and only a while after they showed who they are.
+    pub(crate) fn must_be_proven(&self) -> Result<()> {
+        let proven = *self.0.proven.lock().expect("not poisoned");
+        match proven {
+            Some(at) if at.elapsed() < PROOF_LASTS => Ok(()),
+            _ => Err(not_proven()),
         }
-        self.state().await
+    }
+
+    pub(crate) fn set_proven(&self, now: bool) {
+        *self.0.proven.lock().expect("not poisoned") = now.then(Instant::now);
+    }
+
+    async fn start(&self) -> Result<Value> {
+        let start = async {
+            if !self.0.vault.has_passcode()? {
+                Box::pin(self.unlock(None)).await?;
+            }
+            self.state().await
+        };
+        match start.await {
+            Err(error) if error.code == "damaged" => {
+                Ok(json!({ "phase": "damaged", "has_passcode": false }))
+            }
+            started => started,
+        }
     }
 
     async fn unlock(&self, passcode: Option<&str>) -> Result<()> {
         let _guard = self.0.switching.lock().await;
         if self.0.key.read().await.is_none() {
             let engine = self.clone();
+            let short = passcode.is_some_and(is_short);
             let passcode = passcode.map(ToOwned::to_owned);
             let key = tokio::task::spawn_blocking(move || engine.0.vault.open(passcode.as_deref()))
                 .await
                 .expect("no panic")?;
             *self.0.key.write().await = Some(key);
+            self.0.short_passcode.store(short, Ordering::SeqCst);
         }
-        if self.0.active.read().await.is_none() {
-            let key = self.key().await?;
-            if let Some(saved) = self.0.vault.load::<SavedSession>(&key, "session")? {
-                let client = self.client(&saved.server).await?;
-                Box::pin(client.restore_session(saved.session)).await?;
-                Box::pin(self.open(client)).await?;
+        if self.0.active.read().await.is_none()
+            && let Err(error) = self.open_saved().await
+        {
+            // Not half open: the next try asks for the passcode again.
+            if self.0.vault.has_passcode()? {
+                *self.0.key.write().await = None;
             }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    async fn open_saved(&self) -> Result<()> {
+        let key = self.key().await?;
+        let Some(saved) = self.0.vault.load::<SavedSession>(&key, "session")? else {
+            return Ok(());
+        };
+        if saved.ended {
+            self.watch_end(saved);
+            return Ok(());
+        }
+        let _opening = Opening::new(&self.0.opening);
+        let known = saved.homeserver.is_some();
+        let client = self
+            .client(&saved.server, saved.homeserver.as_ref())
+            .await?;
+        Box::pin(client.restore_session(saved.session)).await?;
+        Box::pin(self.open(client.clone())).await?;
+        if known {
+            self.watch_address(&saved.server).await;
+        } else {
+            let found = client.homeserver();
+            self.change_saved(&key, |saved| saved.homeserver = Some(found))?;
         }
         Ok(())
     }
@@ -255,17 +459,32 @@ impl Engine {
             return Ok(json!({ "phase": "locked", "has_passcode": has_passcode }));
         }
         let Ok(active) = self.active().await else {
-            return Ok(json!({ "phase": "signed_out", "has_passcode": has_passcode }));
+            if self.0.opening.load(Ordering::Relaxed) {
+                return Ok(json!({ "phase": "starting", "has_passcode": has_passcode }));
+            }
+            return Ok(match self.saved_session().await {
+                Some(saved) if saved.ended => json!({
+                    "phase": "needs_password",
+                    "has_passcode": has_passcode,
+                    "account": saved.session.meta.user_id,
+                }),
+                // An account that is saved but couldn't be opened isn't gone. The page tries again.
+                Some(_) => json!({ "phase": "starting", "has_passcode": has_passcode }),
+                None => json!({ "phase": "signed_out", "has_passcode": has_passcode }),
+            });
         };
         let client = &active.client;
         let protection = self.protection(client).await?;
         Ok(json!({
             "phase": protection.phase(),
             "has_passcode": has_passcode,
+            // From before six characters were asked for.
+            "short_passcode": has_passcode && self.0.short_passcode.load(Ordering::SeqCst),
             "user_id": client.user_id(),
             "device_id": client.device_id(),
             "server": client.homeserver(),
             "protection": protection,
+            "connection": connection_name(&active.sync.state().get()),
         }))
     }
 
@@ -273,7 +492,8 @@ impl Engine {
         self.0.dir.join("store")
     }
 
-    async fn client(&self, server: &str) -> Result<Client> {
+    /// `known` is where the chats of this server were the last time.
+    async fn client(&self, server: &str, known: Option<&url::Url>) -> Result<Client> {
         let key = self.key().await?;
         let server = server.trim();
         let url = if server.contains("://") {
@@ -283,7 +503,7 @@ impl Engine {
         };
         let url = url::Url::parse(&url)
             .map_err(|_| Error::new("bad_server", "That isn’t a server address."))?;
-        let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "10.0.2.2"));
+        let local = crate::http::is_local(&url);
         if url.scheme() != "https" && !local {
             return Err(Error::new("bad_server", "The server has to use https."));
         }
@@ -296,10 +516,10 @@ impl Engine {
             .pool_max_size(4);
         let index_key = STANDARD_NO_PAD.encode(*key);
         let builder = Client::builder();
-        let builder = if local {
-            builder.homeserver_url(&url)
-        } else {
-            builder.server_name_or_homeserver_url(url.as_str())
+        let builder = match known {
+            Some(known) => builder.homeserver_url(known),
+            None if local => builder.homeserver_url(&url),
+            None => builder.server_name_or_homeserver_url(url.as_str()),
         };
         let client = builder
             .http_client(crate::http::client())
@@ -309,6 +529,8 @@ impl Engine {
                 index_key,
             ))
             .handle_refresh_tokens()
+            // Only the address found below is used, not one that comes with the sign-in.
+            .respect_login_well_known(false)
             // Whoever is invited doesn't get the keys of what was said before.
             .with_enable_share_history_on_invite(false)
             .with_encryption_settings(EncryptionSettings {
@@ -323,20 +545,109 @@ impl Engine {
                 sender_device_trust_requirement: TrustRequirement::CrossSigned,
             })
             .build();
-        Box::pin(client).await.map_err(|error| {
+        let client = Box::pin(client).await.map_err(|error| {
             tracing::warn!("Couldn't reach the server: {error}");
             Error::new("bad_server", "No chat server answers at that address.")
-        })
+        })?;
+        // The address that was typed may lead to another one. Nothing secret
+        // was sent yet.
+        if client.homeserver().scheme() != "https" && !local {
+            return Err(Error::new(
+                "bad_server",
+                "That server wants to be reached without https, so nothing is sent to it.",
+            ));
+        }
+        let engine = self.clone();
+        client.set_keep_tokens_callback(Box::new(move |tokens| {
+            engine
+                .keep_tokens(tokens)
+                .map_err(|error| error.message.into())
+        }))?;
+        Ok(client)
     }
 
     async fn register(&self, args: Register) -> Result<()> {
         let _guard = self.0.switching.lock().await;
         self.must_be_signed_out().await?;
-        let client = self.client(&args.server).await?;
+        let this = Unfinished {
+            server: args.server.trim().to_owned(),
+            username: args.username.trim().to_lowercase(),
+            password: Zeroizing::new(args.password.clone()),
+        };
+        let before = self.0.unfinished.lock().expect("not poisoned").take();
+        let client = self.client(&args.server, None).await?;
+        let result = Box::pin(self.make_account(client, &args, before.as_ref() == Some(&this)));
+        let result = result.await;
+        // The server can have made the account although its answer got lost. The next try would
+        // hear that the name is taken, by nobody else than the one who asks.
+        if result.as_ref().is_err_and(|error| error.code == "offline") {
+            *self.0.unfinished.lock().expect("not poisoned") = Some(this);
+        }
+        result
+    }
+
+    async fn make_account(&self, client: Client, args: &Register, tried: bool) -> Result<()> {
+        let there = match self.ask_for_account(&client, args).await {
+            Err(error) if tried && error.code == "name_taken" => {
+                let device = args.device.clone().unwrap_or_else(default_device_name);
+                let login = client
+                    .matrix_auth()
+                    .login_username(args.username.trim().to_lowercase(), &args.password)
+                    .initial_device_display_name(&device)
+                    .request_refresh_token()
+                    .send();
+                if let Err(refused) = login.await.map_err(Error::from) {
+                    return Err(if refused.code == "offline" {
+                        refused
+                    } else {
+                        error
+                    });
+                }
+                true
+            }
+            result => result.map(|()| false)?,
+        };
+
+        self.save_session(&client, &args.server).await?;
+        let user = client.user_id().expect("signed in").to_owned();
+        let encryption = client.encryption();
+        if !there {
+            patiently!(self.approve_first_device(&client, &args.password))?;
+        } else if patiently!(self.never_used(&client))? {
+            // The keys of the first try are gone, and nobody was ever told a recovery key for them.
+            if patiently!(encryption.request_user_identity(&user))?.is_some() {
+                patiently!(self.new_identity(&client, &args.password))?;
+            } else {
+                patiently!(self.approve_first_device(&client, &args.password))?;
+            }
+        } else {
+            // It was their own account from before, so this is a sign-in like any other.
+            return Box::pin(self.open(client)).await;
+        }
+        let name = args.name.as_deref().map(str::trim);
+        if let Some(name) = name.filter(|name| !name.is_empty()) {
+            let account = client.account();
+            // It can be set again in the settings. The account is worth more.
+            if let Err(error) = patiently!(account.set_display_name(Some(name))) {
+                tracing::warn!("The name wasn't set: {}", error.message);
+            }
+        }
+        Box::pin(self.open(client)).await
+    }
+
+    /// Whether an account is as empty as one whose making was cut short: no recovery key, and no
+    /// device but the lost first one and this.
+    async fn never_used(&self, client: &Client) -> Result<bool> {
+        let kind = GlobalAccountDataEventType::SecretStorageDefaultKey;
+        let recovery = client.account().fetch_account_data(kind).await?;
+        Ok(recovery.is_none() && client.devices().await?.devices.len() <= 2)
+    }
+
+    async fn ask_for_account(&self, client: &Client, args: &Register) -> Result<()> {
         let mut request = assign!(register::v3::Request::new(), {
             username: Some(args.username.trim().to_lowercase()),
             password: Some(args.password.clone()),
-            initial_device_display_name: Some(args.device.unwrap_or_else(default_device_name)),
+            initial_device_display_name: Some(args.device.clone().unwrap_or_else(default_device_name)),
             refresh_token: true,
         });
 
@@ -381,18 +692,13 @@ impl Engine {
             });
         }
 
-        self.save_session(&client, &args.server).await?;
-        Box::pin(self.approve_first_device(&client, &args.password)).await?;
-        if let Some(name) = args.name.filter(|name| !name.trim().is_empty()) {
-            client.account().set_display_name(Some(name.trim())).await?;
-        }
-        Box::pin(self.open(client)).await
+        Ok(())
     }
 
     async fn login(&self, args: Login) -> Result<()> {
         let _guard = self.0.switching.lock().await;
         self.must_be_signed_out().await?;
-        let client = self.client(&args.server).await?;
+        let client = self.client(&args.server, None).await?;
         let device = args.device.unwrap_or_else(default_device_name);
         client
             .matrix_auth()
@@ -404,21 +710,51 @@ impl Engine {
             .map_err(wrong_password)?;
         self.save_session(&client, &args.server).await?;
 
-        // An account without an identity yet (made elsewhere, never used for
-        // encrypted chats) gets one now. Otherwise this device waits for the
-        // recovery key or another device.
+        // An account gets its identity where it's registered. When the server
+        // shows none here, it may be hiding it, and a new one would shut out
+        // the user's other devices. So that waits for the user to choose it.
         client
             .encryption()
             .wait_for_e2ee_initialization_tasks()
             .await;
         let user = client.user_id().expect("signed in").to_owned();
-        if client
-            .encryption()
-            .request_user_identity(&user)
-            .await?
-            .is_none()
-        {
-            Box::pin(self.approve_first_device(&client, &args.password)).await?;
+        client.encryption().request_user_identity(&user).await?;
+        Box::pin(self.open(client)).await
+    }
+
+    /// Go on with the same device and everything it holds.
+    async fn sign_in_again(&self, password: &str) -> Result<()> {
+        let _guard = self.0.switching.lock().await;
+        if self.0.active.read().await.is_some() {
+            return Ok(());
+        }
+        let Some(mut saved) = self.saved_session().await else {
+            return Err(Error::new("signed_out", "Sign in first."));
+        };
+        // It may have moved since.
+        let client = self.client(&saved.server, None).await?;
+        let meta = &saved.session.meta;
+        let who = UserIdentifier::Matrix(meta.user_id.clone().into());
+        let password = login::v3::Password::new(who, password.to_owned());
+        let request = assign!(login::v3::Request::new(login::v3::LoginInfo::Password(password)), {
+            device_id: Some(meta.device_id.clone()),
+            refresh_token: true,
+        });
+        let answer = client.send(request).await.map_err(wrong_password)?;
+        if answer.user_id != meta.user_id || answer.device_id != meta.device_id {
+            return Err(Error::new(
+                "server",
+                "The server answered for another account or device.",
+            ));
+        }
+        saved.session.tokens.access_token = answer.access_token;
+        saved.session.tokens.refresh_token = answer.refresh_token;
+        saved.ended = false;
+        Box::pin(client.restore_session(saved.session)).await?;
+        self.save_session(&client, &saved.server).await?;
+        let encryption = client.encryption();
+        if let Err(error) = patiently!(encryption.continue_after_login()) {
+            tracing::warn!("The server may not know this device's keys: {error}");
         }
         Box::pin(self.open(client)).await
     }
@@ -462,6 +798,12 @@ impl Engine {
                 "Sign out of the current account first.",
             ));
         }
+        if self.saved_session().await.is_some_and(|saved| saved.ended) {
+            return Err(Error::new(
+                "signed_in",
+                "Sign in again with the account on this device, or sign out first.",
+            ));
+        }
         // Left over from a sign-in that didn't finish.
         self.wipe().await
     }
@@ -470,12 +812,81 @@ impl Engine {
         let session = client.matrix_auth().session().expect("signed in");
         let saved = SavedSession {
             server: server.trim().to_owned(),
+            homeserver: Some(client.homeserver()),
             session,
+            ended: false,
+            seen: now(),
         };
         Ok(self.0.vault.save(&self.key().await?, "session", &saved)?)
     }
 
+    /// The server hands out new tokens every few minutes and forgets the old ones once it has seen
+    /// the new. So they are saved before they are used: an app that ends in between, or a full
+    /// disk, would cost the sign-in and everything on the device otherwise.
+    fn keep_tokens(&self, tokens: &SessionTokens) -> Result<()> {
+        let key = self.0.key.try_read().ok().and_then(|key| key.clone());
+        let key = key.ok_or_else(|| Error::new("locked", "Unlock the app first."))?;
+        self.change_saved(&key, |saved| {
+            saved.session.tokens = tokens.clone();
+            saved.seen = now();
+        })
+    }
+
+    /// Only one at a time, or an older one would come back. Nothing is saved yet while someone
+    /// signs in, and that saves everything.
+    fn change_saved(&self, key: &Secret, change: impl FnOnce(&mut SavedSession)) -> Result<()> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|broken| broken.into_inner());
+        if let Some(mut saved) = self.0.vault.load::<SavedSession>(key, "session")? {
+            change(&mut saved);
+            self.0.vault.save(key, "session", &saved)?;
+        }
+        Ok(())
+    }
+
+    /// A server can move. Look where it says that its chats are, for the next start.
+    async fn watch_address(&self, server: &str) {
+        let Ok(active) = self.active().await else {
+            return;
+        };
+        if server.contains("://")
+            && url::Url::parse(server).is_ok_and(|url| crate::http::is_local(&url))
+        {
+            return;
+        }
+        let (engine, server) = (self.clone(), server.to_owned());
+        let client = active.client.clone();
+        active.spawn(async move {
+            let address = if server.contains("://") {
+                server.clone()
+            } else {
+                format!("https://{server}")
+            };
+            let look = Client::builder()
+                .http_client(crate::http::client())
+                .server_name_or_homeserver_url(address)
+                .build();
+            let Ok(found) = Box::pin(look).await else {
+                return;
+            };
+            let found = found.homeserver();
+            if found == client.homeserver() || found.scheme() != "https" {
+                return;
+            }
+            tracing::info!("The server moved");
+            let _guard = engine.0.switching.lock().await;
+            let Ok(key) = engine.key().await else {
+                return;
+            };
+            let moved = engine.change_saved(&key, |saved| saved.homeserver = Some(found));
+            if let Err(error) = moved {
+                tracing::warn!("The new address wasn't saved: {error}");
+            }
+        });
+    }
+
     async fn open(&self, client: Client) -> Result<()> {
+        self.guard_sending(&client);
         let sync = SyncService::builder(client.clone())
             .with_offline_mode()
             .build()
@@ -486,7 +897,14 @@ impl Engine {
             timelines: Default::default(),
             verifications: Default::default(),
             call: Default::default(),
+            joining: Default::default(),
+            rings: Default::default(),
+            comparisons: Default::default(),
+            news: Default::default(),
+            key_check: Default::default(),
             endings: Default::default(),
+            backup: Default::default(),
+            files: Default::default(),
             tasks: Default::default(),
         });
 
@@ -509,13 +927,24 @@ impl Engine {
     }
 
     async fn close(&self) {
-        if let Some(active) = self.0.active.write().await.take() {
+        self.set_proven(false);
+        let active = self.0.active.write().await.take();
+        self.0.closed.fetch_add(1, Ordering::SeqCst);
+        if let Some(active) = active {
             let _ = self.leave_call(&active).await;
             active.sync.stop().await;
+            active.stop();
+            // What still waits for an answer would hold on to the old client, beside the next one.
+            let client = active.client.clone();
+            drop(active);
+            if !client.end().await {
+                tracing::warn!("Something still holds the account that was closed");
+            }
         }
     }
 
-    /// Forget everything about the account on this device.
+    /// Forget everything about the account on this device, with the key to it.
+    /// App lock goes off with that key.
     async fn wipe(&self) -> Result<()> {
         self.close().await;
         self.0.vault.remove("session")?;
@@ -527,51 +956,107 @@ impl Engine {
                 _ => (),
             }
         }
+        // The next account on this device starts without the app lock of this one.
+        *self.0.key.write().await = None;
+        *self.0.key.write().await = Some(self.0.vault.start_over()?);
         self.emit("app.state", self.state().await?);
         Ok(())
     }
 
-    /// Keep the saved session current, and notice when the server ends it.
+    /// Notice when the server ends the session.
     fn watch_session(&self, active: &Arc<Active>) {
         let engine = self.clone();
         let client = active.client.clone();
         let mut changes = client.subscribe_to_session_changes();
         active.spawn(async move {
-            while let Ok(change) = changes.recv().await {
-                match change {
-                    SessionChange::TokensRefreshed => {
-                        let server = engine.saved_server().await;
-                        if let Err(error) = engine.save_session(&client, &server).await {
-                            tracing::error!("Couldn't save the session: {error}");
-                        }
-                    }
-                    SessionChange::UnknownToken(_) => {
-                        // This device was removed elsewhere, or its session ended. What it
-                        // holds goes too. Not from this task, which ends with the account.
+            loop {
+                match changes.recv().await {
+                    // They are saved already, see `keep_tokens`.
+                    Ok(SessionChange::TokensRefreshed) | Err(RecvError::Lagged(_)) => (),
+                    Ok(SessionChange::UnknownToken(answer)) => {
+                        // Not from this task, which ends with the account.
                         let engine = engine.clone();
                         tokio::spawn(async move {
-                            engine.emit("account.signed_out_by_server", ());
-                            if let Err(error) = engine.wipe().await {
-                                tracing::error!("Couldn't clear the account: {error}");
+                            if let Err(error) = engine.session_ended(answer.soft_logout).await {
+                                tracing::error!("Couldn't close the account: {error}");
                             }
                         });
                         return;
                     }
+                    Err(RecvError::Closed) => return,
                 }
             }
         });
     }
 
-    async fn saved_server(&self) -> String {
-        let Ok(key) = self.key().await else {
-            return String::new();
+    /// The server doesn't take this device's session any more. If the device
+    /// was removed elsewhere, what it holds goes too, but only when the server
+    /// says so a second time, and not when it was put back from a copy since.
+    /// Otherwise everything stays, and is closed until the user gives the
+    /// password again.
+    async fn session_ended(&self, for_now: bool) -> Result<()> {
+        let active = self.active().await?;
+        let Some(mut saved) = self.saved_session().await else {
+            return Ok(());
         };
-        let saved = self.0.vault.load::<SavedSession>(&key, "session");
-        saved
-            .ok()
-            .flatten()
-            .map(|saved| saved.server)
-            .unwrap_or_default()
+        saved.ended = true;
+        saved.homeserver = Some(active.client.homeserver());
+        drop(active);
+        if !for_now && device_is_gone(&saved).await == Some(true) {
+            return self.clear_after_removal(&saved).await;
+        }
+        let _guard = self.0.switching.lock().await;
+        if self.is_still(&saved).await {
+            self.close().await;
+            let key = self.key().await?;
+            self.0.vault.save(&key, "session", &saved)?;
+            self.emit("app.state", self.state().await?);
+            self.watch_end(saved);
+        }
+        Ok(())
+    }
+
+    /// Ask what became of a device whose session ended, until the server says it.
+    fn watch_end(&self, saved: SavedSession) {
+        if self.0.asking.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let engine = self.clone();
+        tokio::spawn(async move {
+            while engine.is_still(&saved).await {
+                match device_is_gone(&saved).await {
+                    Some(true) => {
+                        if let Err(error) = engine.clear_after_removal(&saved).await {
+                            tracing::error!("Couldn't clear the account: {error}");
+                        }
+                        break;
+                    }
+                    Some(false) => break,
+                    None => tokio::time::sleep(Duration::from_secs(30)).await,
+                }
+            }
+            engine.0.asking.store(false, Ordering::SeqCst);
+        });
+    }
+
+    /// Is this the session that is saved now? The user may have signed out or in again.
+    async fn is_still(&self, saved: &SavedSession) -> bool {
+        let now = self.saved_session().await;
+        now.is_some_and(|now| now.session.tokens == saved.session.tokens)
+    }
+
+    async fn clear_after_removal(&self, ended: &SavedSession) -> Result<()> {
+        let _guard = self.0.switching.lock().await;
+        if !self.is_still(ended).await {
+            return Ok(());
+        }
+        self.emit("account.signed_out_by_server", ());
+        self.wipe().await
+    }
+
+    async fn saved_session(&self) -> Option<SavedSession> {
+        let key = self.key().await.ok()?;
+        self.0.vault.load(&key, "session").ok().flatten()
     }
 
     fn watch_connection(&self, active: &Arc<Active>) {
@@ -581,10 +1066,14 @@ impl Engine {
         // Sending pauses after a failure. It goes on by itself a little later,
         // and at once when the connection is back.
         let client = active.client.clone();
+        let held = weak.clone();
         let mut failures = client.send_queue().subscribe_errors();
         active.spawn(async move {
             while let Ok(failure) = failures.recv().await {
                 if failure.is_recoverable {
+                    let Some(active) = held.upgrade() else { return };
+                    active.news.missed();
+                    drop(active);
                     tokio::time::sleep(Duration::from_secs(5)).await;
                     client.send_queue().set_enabled(true).await;
                 }
@@ -597,15 +1086,11 @@ impl Engine {
                 if matches!(now, SyncState::Running) {
                     client.send_queue().set_enabled(true).await;
                 }
-                let name = match now {
-                    SyncState::Running => "online",
-                    SyncState::Idle => "connecting",
-                    _ => "offline",
-                };
-                engine.emit("app.connection", name);
+                engine.emit("app.connection", connection_name(&now));
                 if matches!(now, SyncState::Error(_) | SyncState::Terminated) {
                     tokio::time::sleep(Duration::from_secs(3)).await;
                     let Some(active) = weak.upgrade() else { return };
+                    active.news.missed();
                     active.sync.start().await;
                 }
                 if state.next().await.is_none() {
@@ -616,12 +1101,84 @@ impl Engine {
     }
 }
 
+/// Does the server say that this session is over for good, and not only until
+/// the next sign-in? Nothing when it can't be reached.
+///
+/// A server that was put back from last night's copy knows no session of today, and says the same
+/// about all of them. It has to say that this happened, or every device would clear itself.
+async fn device_is_gone(saved: &SavedSession) -> Option<bool> {
+    #[derive(Default, Deserialize)]
+    struct Answer {
+        #[serde(default)]
+        errcode: String,
+        #[serde(default)]
+        soft_logout: bool,
+    }
+    let server = saved.homeserver.as_ref()?;
+    let answer = crate::http::client()
+        .get(server.join("/_matrix/client/v3/account/whoami").ok()?)
+        .bearer_auth(&saved.session.tokens.access_token)
+        .send()
+        .await
+        .ok()?;
+    if answer.status().is_server_error() {
+        return None;
+    }
+    let refused = answer.status() == 401;
+    let answer: Answer = serde_json::from_str(&answer.text().await.ok()?).unwrap_or_default();
+    if !refused || answer.errcode != "M_UNKNOWN_TOKEN" || answer.soft_logout {
+        return Some(false);
+    }
+    let restored = crate::http::client()
+        .get(server.join("/.well-known/nacre/restored").ok()?)
+        .send()
+        .await
+        .ok()?;
+    if restored.status().is_server_error() {
+        return None;
+    }
+    let date = restored.headers().get("date");
+    let date = date.and_then(|date| httpdate::parse_http_date(date.to_str().ok()?).ok());
+    let server_time = date.map(millis);
+    let known = restored.status().is_success();
+    let text = restored.text().await.ok()?;
+    let at = text.trim().parse().ok().filter(|_| known);
+    Some(!was_put_back(at, server_time, saved.seen))
+}
+
+/// Whether the server was put back from a copy, at `restored`, after it last knew this device.
+fn was_put_back(restored: Option<u64>, server_time: Option<u64>, seen: u64) -> bool {
+    // Two clocks. What passed since then is the same on both.
+    let since = now().saturating_sub(seen);
+    let seen = server_time.unwrap_or_else(now).saturating_sub(since);
+    restored.is_some_and(|restored| restored > seen)
+}
+
 pub(crate) fn password_auth(client: &Client, password: &str, session: Option<String>) -> AuthData {
     let user = client.user_id().expect("signed in").to_owned();
     let identifier = UserIdentifier::Matrix(user.into());
     AuthData::Password(assign!(Password::new(identifier, password.to_owned()), {
         session
     }))
+}
+
+/// Ask the server whether this is the password. It checks one before it removes
+/// devices, also when there are none to remove.
+async fn check_password(client: &Client, password: &str) -> Result<()> {
+    let auth = password_auth(client, password, None);
+    client
+        .delete_devices(&[], Some(auth))
+        .await
+        .map_err(wrong_password)?;
+    Ok(())
+}
+
+fn is_short(passcode: &str) -> bool {
+    passcode.chars().count() < 6
+}
+
+fn not_proven() -> Error {
+    Error::new("needs_proof", "Enter your password first.")
 }
 
 pub(crate) fn wrong_password(error: impl Into<Error>) -> Error {
@@ -632,8 +1189,40 @@ pub(crate) fn wrong_password(error: impl Into<Error>) -> Error {
     error
 }
 
+fn connection_name(state: &SyncState) -> &'static str {
+    match state {
+        SyncState::Running => "online",
+        SyncState::Idle => "connecting",
+        _ => "offline",
+    }
+}
+
+/// The saved account is being opened, until this goes away.
+struct Opening<'a>(&'a AtomicBool);
+
+impl<'a> Opening<'a> {
+    fn new(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::Relaxed);
+        Self(flag)
+    }
+}
+
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
 fn default_device_name() -> String {
-    format!("Nacre on {}", std::env::consts::OS)
+    let system = match std::env::consts::OS {
+        "macos" => "Mac",
+        "windows" => "Windows",
+        "linux" => "Linux",
+        "android" => "Android",
+        "ios" => "iPhone",
+        other => other,
+    };
+    format!("Nacre on {system}")
 }
 
 const CODE: &str = "m.login.registration_token";
@@ -675,6 +1264,81 @@ fn next_step<'a>(flows: &[Vec<&str>], done: &[&str], code: Option<&'a str>) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_device_without_its_key_starts_again_only_when_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = crate::vault::random_secret();
+        let engine = Engine::new(dir.path(), secret.clone()).unwrap();
+        engine.dispatch("app.start", json!({})).await.unwrap();
+        let untouched = engine.dispatch("app.clear", json!({})).await;
+        assert_eq!(untouched.unwrap_err().code, "bad_request");
+        drop(engine);
+        std::fs::remove_file(dir.path().join("vault.json")).unwrap();
+        std::fs::create_dir(dir.path().join("store")).unwrap();
+
+        let engine = Engine::new(dir.path(), secret).unwrap();
+        let state = engine.dispatch("app.start", json!({})).await.unwrap();
+        assert_eq!(state["phase"], "damaged");
+        let state = engine.dispatch("app.clear", json!({})).await.unwrap();
+        assert_eq!(state["phase"], "signed_out");
+        assert!(!dir.path().join("store").exists());
+    }
+
+    #[tokio::test]
+    async fn a_known_server_is_used_without_asking_and_only_with_https() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(dir.path(), crate::vault::random_secret()).unwrap();
+        engine.dispatch("app.start", json!({})).await.unwrap();
+        // Nothing answers at this address, and nothing has to.
+        let known = url::Url::parse("https://real.chat.invalid/").unwrap();
+        let client = engine.client("chat.invalid", Some(&known)).await;
+        assert_eq!(client.unwrap().homeserver(), known);
+        let open = url::Url::parse("http://real.chat.invalid/").unwrap();
+        let refused = engine.client("chat.invalid", Some(&open)).await;
+        assert_eq!(refused.err().unwrap().code, "bad_server");
+    }
+
+    #[tokio::test]
+    async fn signing_out_changes_the_key_of_this_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(dir.path(), crate::vault::random_secret()).unwrap();
+        engine.dispatch("app.start", json!({})).await.unwrap();
+        let before = engine.key().await.unwrap();
+        let lock = json!({ "passcode": "2718281" });
+        engine.dispatch("app.set_passcode", lock).await.unwrap();
+
+        engine.dispatch("account.logout", json!({})).await.unwrap();
+        assert_ne!(*engine.key().await.unwrap(), *before);
+        let state = engine.dispatch("app.state", json!({})).await.unwrap();
+        assert_eq!(state["phase"], "signed_out");
+        assert_eq!(state["has_passcode"], false);
+    }
+
+    #[test]
+    fn a_server_that_was_put_back_is_told_from_one_that_removed_the_device() {
+        const HOUR: u64 = 60 * 60 * 1000;
+        let seen = now() - HOUR;
+        assert!(!was_put_back(None, None, seen));
+        assert!(was_put_back(Some(seen + 1000), None, seen));
+        assert!(!was_put_back(Some(seen - 1000), None, seen));
+        // This device's clock is a day ahead of the server's.
+        let server_time = now() - 24 * HOUR;
+        let seen_there = server_time - HOUR;
+        assert!(was_put_back(
+            Some(seen_there + 1000),
+            Some(server_time),
+            seen
+        ));
+        assert!(!was_put_back(
+            Some(seen_there - 1000),
+            Some(server_time),
+            seen
+        ));
+        // Saved before this was remembered.
+        assert!(was_put_back(Some(seen), None, 0));
+        assert!(!was_put_back(None, None, 0));
+    }
 
     #[test]
     fn a_new_account_goes_through_the_steps_of_a_server() {

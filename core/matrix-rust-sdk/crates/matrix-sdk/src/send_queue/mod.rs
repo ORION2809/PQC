@@ -28,10 +28,9 @@
 //! paragraph below) or using [`RoomSendQueue::subscribe()`].
 //!
 //! Requests are sent in the order they were queued. A request that failed with
-//! an unrecoverable error is marked as "wedged", and blocks all the requests
-//! queued after it (in the same room) from being sent, so events are never sent
-//! out of order; the queue resumes when the wedged request is retried (with
-//! [`SendHandle::unwedge`]) or removed (with [`SendHandle::abort`]).
+//! an unrecoverable error is marked as "wedged", and stays until it's retried
+//! (with [`SendHandle::unwedge`]) or removed (with [`SendHandle::abort`]).
+//! Unlike in the upstream SDK, the requests after it are sent all the same.
 //!
 //! It is possible to control whether a single room is enabled using
 //! [`RoomSendQueue::set_enabled()`].
@@ -496,17 +495,21 @@ impl SendQueueData {
     }
 }
 
-impl Drop for SendQueueData {
-    fn drop(&mut self) {
-        // Mark the whole send queue as shutting down, then wake up all the room
-        // queues so they're stopped too.
-        debug!("globally dropping the send queue");
+impl SendQueueData {
+    /// Mark the whole send queue as shutting down, then wake up all the room
+    /// queues so they're stopped too.
+    pub(crate) fn end(&self) {
         self.is_dropping.store(true, Ordering::SeqCst);
-
-        let rooms = self.rooms.read().unwrap();
-        for room in rooms.values() {
+        for room in self.rooms.read().unwrap().values() {
             room.inner.notifier.notify_one();
         }
+    }
+}
+
+impl Drop for SendQueueData {
+    fn drop(&mut self) {
+        debug!("globally dropping the send queue");
+        self.end();
     }
 }
 
@@ -801,7 +804,7 @@ impl RoomSendQueue {
                 Ok(Some(request)) => request,
 
                 Ok(None) => {
-                    trace!("queue is empty or blocked on a wedged request, sleeping");
+                    trace!("queue is empty, sleeping");
                     // Wait for an explicit wakeup.
                     notifier.notified().await;
                     continue;
@@ -1665,13 +1668,11 @@ impl QueueStorage {
         let queued_requests =
             guard.client()?.state_store().load_send_queue_requests(&self.room_id).await?;
 
-        // Only ever consider the head of the queue: requests must be sent in
-        // the order they were queued, so a wedged request (which failed to be
-        // sent with an unrecoverable error) blocks all the requests queued
-        // after it. Otherwise, messages would be sent out of order, until the
-        // wedged request is either manually unwedged or removed (both of which
-        // will wake up the sending task).
-        if let Some(request) = queued_requests.first().filter(|queued| !queued.is_wedged()) {
+        // Not part of the upstream SDK: a request that failed for good stays in
+        // the chat as "not sent", and the ones after it go on. Upstream it holds
+        // them all up, to keep the order. Then one file that's too big stopped
+        // everything that was written after it, without a word about why.
+        if let Some(request) = queued_requests.iter().find(|queued| !queued.is_wedged()) {
             let (cancel_upload_tx, cancel_upload_rx) =
                 if matches!(request.kind, QueuedRequestKind::MediaUpload { .. }) {
                     let (tx, rx) = oneshot::channel();
@@ -2929,8 +2930,8 @@ pub enum RoomSendQueueUpdate {
     ///
     /// The event has not been removed from the queue. A recoverable error
     /// disables the room's send queue, which must then be manually re-enabled;
-    /// an unrecoverable one wedges the request, which blocks its room's queue
-    /// until the request is unwedged or aborted.
+    /// an unrecoverable one wedges the request until it's unwedged or aborted;
+    /// the ones after it are sent all the same.
     SendError {
         /// Transaction id used to identify this event.
         transaction_id: OwnedTransactionId,

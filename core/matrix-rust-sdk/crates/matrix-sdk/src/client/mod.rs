@@ -115,7 +115,7 @@ use crate::{
     Account, AuthApi, AuthSession, Error, HttpError, Media, Pusher, RefreshTokenError, Result,
     Room, SessionTokens,
     authentication::{
-        AuthCtx, AuthData, ReloadSessionCallback, SaveSessionCallback, matrix::MatrixAuth,
+        AuthCtx, AuthData, KeepTokensCallback, ReloadSessionCallback, SaveSessionCallback, matrix::MatrixAuth,
         oauth::OAuth,
     },
     client::{
@@ -177,6 +177,14 @@ type NotificationHandlerFn =
 #[cfg(target_family = "wasm")]
 type NotificationHandlerFn = Box<dyn Fn(Notification, Room, Client) -> NotificationHandlerFut>;
 
+/// Says whether a message may go to this room as the room is now, or why not.
+///
+/// See [`Client::set_send_guard`].
+#[cfg(feature = "post-quantum")]
+pub type SendGuard = Box<
+    dyn Fn(Room) -> futures_core::future::BoxFuture<'static, Result<(), String>> + Send + Sync,
+>;
+
 /// Enum controlling if a loop running callbacks should continue or abort.
 ///
 /// This is mainly used in the [`sync_with_callback`] method, the return value
@@ -235,6 +243,18 @@ pub struct Client {
     pub(crate) inner: Arc<ClientInner>,
 }
 
+/// One lock for each room.
+#[cfg(feature = "e2e-encryption")]
+#[derive(Default)]
+pub(crate) struct RoomLocks(StdMutex<BTreeMap<OwnedRoomId, Arc<Mutex<()>>>>);
+
+#[cfg(feature = "e2e-encryption")]
+impl RoomLocks {
+    pub(crate) fn of(&self, room: &RoomId) -> Arc<Mutex<()>> {
+        self.0.lock().unwrap().entry(room.to_owned()).or_default().clone()
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ClientLocks {
     /// Lock ensuring that only a single room may be marked as a DM at once.
@@ -278,6 +298,11 @@ pub(crate) struct ClientLocks {
     /// flight per room.
     #[cfg(feature = "e2e-encryption")]
     pub(crate) group_session_deduplicated_handler: DeduplicatingHandler<OwnedRoomId>,
+
+    /// Locks making sure that only one message at a time is encrypted for a
+    /// room.
+    #[cfg(feature = "e2e-encryption")]
+    pub(crate) encrypting: RoomLocks,
 
     /// Lock making sure we're only doing one key claim request at a time.
     #[cfg(feature = "e2e-encryption")]
@@ -407,6 +432,10 @@ pub(crate) struct ClientInner {
     /// store.
     pub(crate) sync_beat: event_listener::Event,
 
+    /// When the server last told this client about its rooms, see
+    /// [`Client::heard_after()`].
+    pub(crate) heard: std::sync::Mutex<Option<Instant>>,
+
     /// A central cache for events.
     pub(crate) event_cache: OnceCell<EventCache>,
 
@@ -462,6 +491,10 @@ pub(crate) struct ClientInner {
         broadcast::Sender<Option<DuplicateOneTimeKeyErrorMessage>>,
 
     pub(crate) media_fetcher: RwLock<Arc<dyn MediaFetcher>>,
+
+    /// See [`Client::set_send_guard`].
+    #[cfg(feature = "post-quantum")]
+    pub(crate) send_guard: std::sync::OnceLock<SendGuard>,
 
     /// When `Some`, `m.call` auto-sync is enabled and the held
     /// [`AutomaticCallStatus`] owns the event handler registration. Dropping
@@ -535,6 +568,7 @@ impl ClientInner {
             respect_login_well_known,
             well_known_lookup_disabled: StdRwLock::new(well_known_lookup_disabled),
             sync_beat: event_listener::Event::new(),
+            heard: Default::default(),
             event_cache: OnceCell::new(),
             send_queue_data: send_queue,
             latest_events: OnceCell::new(),
@@ -554,6 +588,8 @@ impl ClientInner {
             #[cfg(feature = "e2e-encryption")]
             duplicate_key_upload_error_sender: broadcast::channel(1).0,
             media_fetcher: RwLock::new(media_fetcher),
+            #[cfg(feature = "post-quantum")]
+            send_guard: Default::default(),
             #[cfg(feature = "unstable-msc4426")]
             automatic_call_status: StdMutex::new(None),
         };
@@ -4232,6 +4268,21 @@ impl Client {
         Ok(())
     }
 
+    /// Sets a callback that saves refreshed tokens before they are used.
+    ///
+    /// When it fails, it's called again for a few seconds. If the tokens still
+    /// can't be saved, the client goes on with the ones it had: the server
+    /// takes the old refresh token until it has seen the new tokens.
+    ///
+    /// Only for the native Matrix authentication API.
+    pub fn set_keep_tokens_callback(&self, callback: Box<KeepTokensCallback>) -> Result<()> {
+        self.inner
+            .auth_ctx
+            .keep_tokens_callback
+            .set(callback)
+            .map_err(|_| Error::MultipleSessionCallbacks)
+    }
+
     /// Get the notification settings of the current owner of the client.
     pub async fn notification_settings(&self) -> NotificationSettings {
         let ruleset = self.account().push_rules().await.unwrap_or_else(|_| Ruleset::new());
@@ -4635,6 +4686,58 @@ impl Client {
             media_store: media_store_size,
             search_index: search_index_size,
         })
+    }
+
+    /// End this client, with everything that it still has under way, before
+    /// another one opens the same stores.
+    ///
+    /// Dropping it isn't enough: a request on a slow connection keeps the
+    /// client alive until its answer comes. Two of them for one session send
+    /// the same messages, and each uses up the refresh token of the other, so
+    /// that the server ends the session.
+    ///
+    /// Says whether the client is gone. It isn't when someone still holds it.
+    pub async fn end(self) -> bool {
+        self.inner.http_client.ended.cancel();
+        self.inner.send_queue_data.end();
+        let inner = Arc::downgrade(&self.inner);
+        drop(self);
+        for _ in 0..300 {
+            if inner.strong_count() == 0 {
+                return true;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    /// Wait until the server has told this client about its rooms at some point
+    /// after the given one.
+    ///
+    /// After a break the client doesn't know who has joined a room meanwhile.
+    /// A message that goes out before that can never be opened by them.
+    pub async fn heard_after(&self, moment: Instant) {
+        loop {
+            let beat = self.inner.sync_beat.listen();
+            if self.inner.heard.lock().unwrap().is_some_and(|heard| heard > moment) {
+                return;
+            }
+            beat.await;
+        }
+    }
+
+    /// Ask this before every message, right where the room key is shared.
+    ///
+    /// The send queue can hold a message for a long time, and the room may
+    /// have changed since the app looked at it. The guard sees the same members
+    /// that the key would go to. When it says no, the message stays in the
+    /// queue as failed, with the guard's reason as a
+    /// [`QueueWedgeError::GenericApiError`]. Only the first guard counts.
+    ///
+    /// [`QueueWedgeError::GenericApiError`]: matrix_sdk_base::store::QueueWedgeError::GenericApiError
+    #[cfg(feature = "post-quantum")]
+    pub fn set_send_guard(&self, guard: SendGuard) {
+        let _ = self.inner.send_guard.set(guard);
     }
 
     /// Get a reference to the client's task monitor, for spawning background

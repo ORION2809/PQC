@@ -1,0 +1,377 @@
+// Copyright 2026 The Matrix.org Foundation C.I.C.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! What the server may change about events that this device already has.
+//!
+//! In the post-quantum mode the stored events may be the only copy left, so
+//! they aren't a mere cache of what the server has.
+
+use matrix_sdk_base::{
+    deserialized_responses::{TimelineEventKind, UnableToDecryptReason},
+    event_cache::{Event, store::EventCacheStoreLockGuard},
+};
+use matrix_sdk_common::serde_helpers::extract_redaction_target;
+use ruma::{OwnedUserId, UserId, events::room::member::MembershipState};
+use serde_json::Value;
+use tracing::warn;
+
+use super::Result;
+use crate::Room;
+
+/// Go through events from the server, before any cache gets them.
+///
+/// - A redaction only stays if its sender [may redact](may_redact) the event.
+/// - An encrypted event that we already have stays the way we have it.
+/// - An encrypted message that came before as another event is left out.
+pub(super) async fn keep_known_events(
+    room: &Room,
+    store: &EventCacheStoreLockGuard,
+    events: Vec<Event>,
+) -> Result<Vec<Event>> {
+    let redaction_rules = room.clone_info().room_version_rules_or_default().redaction;
+    let mut kept = Vec::with_capacity(events.len());
+
+    for event in &events {
+        if matches!(&event.kind, TimelineEventKind::UnableToDecrypt { utd_info, .. }
+            if utd_info.reason == UnableToDecryptReason::RepeatedMessage)
+        {
+            warn!(event_id = ?event.event_id(), "Ignoring a repeated message");
+            continue;
+        }
+
+        if let Some(target_id) = extract_redaction_target(event.raw(), &redaction_rules) {
+            // Rather ask our own copy who sent it.
+            let target = match store.find_event(room.room_id(), &target_id).await? {
+                Some(target) => Some(target),
+                None => events.iter().find(|event| event.event_id() == Some(&target_id)).cloned(),
+            };
+            let target_sender = target.and_then(|target| target.sender());
+
+            if !may_redact(room, event.sender(), target_sender.as_deref()).await {
+                warn!(event_id = ?event.event_id(), ?target_id, "Ignoring a redaction");
+                continue;
+            }
+        }
+
+        let known = match event.event_id() {
+            Some(event_id) => store.find_event(room.room_id(), event_id).await?,
+            None => None,
+        };
+        kept.push(match known {
+            Some(mut known) if !may_replace(room, &known, event).await => {
+                known.waiting_on_remote_echo = false;
+                known
+            }
+            _ => event.clone(),
+        });
+    }
+
+    Ok(kept)
+}
+
+/// Whether the given user may redact an event of the target's sender, as far as
+/// we know: it's their own event, or they're in the room and have the power
+/// level for it.
+///
+/// Someone who deleted an event of their own may have left since. If we don't
+/// know the event, we also don't have anything to lose, so it's enough that
+/// they're in the room.
+async fn may_redact(
+    room: &Room,
+    sender: Option<OwnedUserId>,
+    target_sender: Option<&UserId>,
+) -> bool {
+    let Some(sender) = sender else { return false };
+
+    if target_sender == Some(&sender) {
+        return true;
+    }
+
+    let is_in_room = matches!(
+        room.get_member_no_sync(&sender).await,
+        Ok(Some(member)) if *member.membership() == MembershipState::Join
+    );
+
+    is_in_room
+        && (target_sender.is_none()
+            || room.power_levels_or_default().await.user_can_redact_event_of_other(&sender))
+}
+
+/// Whether an event that we know may be replaced by what the server sends now.
+async fn may_replace(room: &Room, known: &Event, new: &Event) -> bool {
+    if redacted_by(known).is_some() {
+        // What was deleted stays deleted.
+        return false;
+    }
+
+    let is_decrypted = known.encryption_info().is_some();
+    if !is_decrypted && !known.kind.is_utd() {
+        // It was never protected.
+        return true;
+    }
+
+    if let Some(redaction_sender) = redacted_by(new) {
+        return may_redact(room, redaction_sender, known.sender().as_deref()).await;
+    }
+
+    // For a message that we just sent, the server's copy is the complete one.
+    !is_decrypted || (known.waiting_on_remote_echo && is_same_message(known, new))
+}
+
+/// Whether two decrypted events are one message: from the same session, with the same content.
+fn is_same_message(one: &Event, other: &Event) -> bool {
+    let (Some(first), Some(second)) = (one.encryption_info(), other.encryption_info()) else {
+        return false;
+    };
+    let field = |event: &Event, name| event.raw().get_field::<Value>(name).ok().flatten();
+
+    first.sender == second.sender
+        && first.session_id() == second.session_id()
+        && ["type", "content"].iter().all(|name| field(one, name) == field(other, name))
+}
+
+/// If the event was redacted, the sender of the redaction.
+fn redacted_by(event: &Event) -> Option<Option<OwnedUserId>> {
+    let unsigned = event.raw().get_field::<Value>("unsigned").ok().flatten()?;
+    let redaction = unsigned.get("redacted_because").filter(|redaction| !redaction.is_null())?;
+    let sender = redaction.get("sender").and_then(Value::as_str);
+
+    Some(sender.and_then(|sender| UserId::parse(sender).ok()))
+}
+
+#[cfg(test)]
+#[cfg(not(target_family = "wasm"))]
+mod tests {
+    use std::{ops::Not, sync::Arc};
+
+    use matrix_sdk_base::deserialized_responses::{
+        AlgorithmInfo, DecryptedRoomEvent, EncryptionInfo, UnableToDecryptInfo, VerificationState,
+    };
+    use matrix_sdk_test::{
+        JoinedRoomBuilder, TestRoom, User, async_test, event_factory::EventFactory,
+    };
+    use ruma::{
+        RoomVersionId,
+        events::{room::member::MembershipState, room::message::RedactedRoomMessageEventContent},
+        owned_event_id,
+        serde::Raw,
+    };
+
+    use super::*;
+    use crate::{
+        Client,
+        test_utils::{assert_event_matches_msg, mocks::MatrixMockServer},
+    };
+
+    fn decrypted(event: impl Into<Raw<ruma::events::AnyTimelineEvent>>, sender: User) -> Event {
+        Event::from_decrypted(
+            DecryptedRoomEvent {
+                event: event.into(),
+                encryption_info: Arc::new(EncryptionInfo {
+                    sender: sender.into(),
+                    sender_device: None,
+                    forwarder: None,
+                    algorithm_info: AlgorithmInfo::MegolmV1AesSha2 {
+                        curve25519_key: "key".to_owned(),
+                        sender_claimed_keys: Default::default(),
+                        session_id: Some("session".to_owned()),
+                    },
+                    verification_state: VerificationState::Verified,
+                }),
+                unsigned_encryption_info: None,
+            },
+            None,
+        )
+    }
+
+    fn not_decrypted(sender: User, reason: UnableToDecryptReason) -> Event {
+        let event = Raw::from_json_string(
+            serde_json::json!({
+                "type": "m.room.encrypted", "event_id": "$message", "sender": OwnedUserId::from(sender),
+                "origin_server_ts": 1, "content": {
+                    "algorithm": "m.megolm.v1.aes-sha2", "ciphertext": "x", "session_id": "session",
+                },
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        Event::from_utd(event, UnableToDecryptInfo { session_id: None, reason })
+    }
+
+    fn missing_key(sender: User) -> Event {
+        not_decrypted(sender, UnableToDecryptReason::MissingMegolmSession { withheld_code: None })
+    }
+
+    /// A room with Alice, Bob, Carol, who may delete everyone's messages, and
+    /// Ella, who may too, but isn't in the room any more.
+    async fn room(server: &MatrixMockServer) -> (Client, Room) {
+        let client = server.client_builder().build().await;
+        let f = EventFactory::new();
+        let room = server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(TestRoom::Default)
+                    .add_state_event(f.create(User::Alice, RoomVersionId::V11))
+                    .add_state_event(f.member(User::Alice))
+                    .add_state_event(f.member(User::Bob))
+                    .add_state_event(f.member(User::Carol))
+                    .add_state_event(f.member(User::Ella).membership(MembershipState::Leave))
+                    .add_state_event(
+                        f.power_levels()
+                            .set_users([(User::Carol, 50), (User::Ella, 50)])
+                            .sender(User::Carol),
+                    ),
+            )
+            .await;
+
+        (client, room)
+    }
+
+    #[async_test]
+    async fn test_a_redaction_needs_the_right_to_it() {
+        let server = MatrixMockServer::new().await;
+        let (client, _room) = room(&server).await;
+        let f = EventFactory::new();
+        let event_id = owned_event_id!("$message");
+        let stranger = ruma::user_id!("@nobody:localhost");
+
+        // Each on a message of its own, first in the same sync and then in a later one.
+        for (redacter, allowed) in [
+            (User::Alice.into(), true),
+            (User::Bob.into(), false),
+            (User::Carol.into(), true),
+            (User::Ella.into(), false),
+            (stranger.to_owned(), false),
+        ] {
+            let redacter: OwnedUserId = redacter;
+            for in_one_sync in [true, false] {
+                client.event_cache().unwrap().clear_all_rooms().await.unwrap();
+                let message = f.text_msg("from last year").sender(User::Alice).event_id(&event_id);
+                let redaction = f
+                    .redaction(&event_id)
+                    .sender(&redacter)
+                    .event_id(ruma::event_id!("$redaction"));
+
+                let sync = JoinedRoomBuilder::new(TestRoom::Default).add_timeline_event(message);
+                if in_one_sync {
+                    server.sync_room(&client, sync.add_timeline_event(redaction)).await;
+                } else {
+                    server.sync_room(&client, sync).await;
+                    server
+                        .sync_room(
+                            &client,
+                            JoinedRoomBuilder::new(TestRoom::Default).add_timeline_event(redaction),
+                        )
+                        .await;
+                }
+
+                let (cache, _drop_handles) =
+                    client.event_cache().unwrap().room(TestRoom::Default.into()).await.unwrap();
+                let events = cache.events().await.unwrap();
+                assert_eq!(redacted_by(&events[0]).is_some(), allowed, "{redacter}");
+                // Nobody else gets to see a redaction that doesn't count.
+                assert_eq!(events.len(), if allowed { 2 } else { 1 }, "{redacter}");
+                if !allowed {
+                    assert_event_matches_msg(&events[0], "from last year");
+                }
+            }
+        }
+    }
+
+    #[async_test]
+    async fn test_a_message_stays_the_way_we_have_it() {
+        let server = MatrixMockServer::new().await;
+        let (client, room) = room(&server).await;
+        let (cache, _drop_handles) =
+            client.event_cache().unwrap().room(room.room_id()).await.unwrap();
+        let f = EventFactory::new().room(room.room_id());
+        let id = owned_event_id!("$message");
+
+        let message =
+            |text: &str| decrypted(f.text_msg(text).sender(User::Alice).event_id(&id), User::Alice);
+        let deleted_by = |redacter: OwnedUserId| -> Event {
+            f.redacted(redacter, RedactedRoomMessageEventContent::new())
+                .sender(User::Alice)
+                .event_id(&id)
+                .into_event()
+        };
+        let just_sent = {
+            let mut event = message("ours");
+            event.waiting_on_remote_echo = true;
+            event
+        };
+        let missing_key = || missing_key(User::Alice);
+
+        for (what, known, new, expected) in [
+            ("other words", message("ours"), message("theirs"), Some("ours")),
+            ("garbage", message("ours"), missing_key(), Some("ours")),
+            ("deleted by Bob", message("ours"), deleted_by(User::Bob.into()), Some("ours")),
+            ("deleted by Alice", message("ours"), deleted_by(User::Alice.into()), None),
+            ("deleted by Carol", message("ours"), deleted_by(User::Carol.into()), None),
+            ("back again", deleted_by(User::Alice.into()), message("theirs"), None),
+            ("another in place of our own", just_sent.clone(), message("theirs"), Some("ours")),
+            ("our own message, garbage", just_sent, missing_key(), Some("ours")),
+            ("the key arrived", missing_key(), message("theirs"), Some("theirs")),
+        ] {
+            let mut state = cache.state().write().await.unwrap();
+            state.save_events([known]).await.unwrap();
+
+            let kept = keep_known_events(&room, &state.store, vec![new]).await.unwrap();
+
+            assert_eq!(kept.len(), 1, "{what}");
+            assert!(kept[0].waiting_on_remote_echo.not(), "{what}");
+            match expected {
+                Some(text) => assert_event_matches_msg(&kept[0], text),
+                None => assert!(redacted_by(&kept[0]).is_some(), "{what}"),
+            }
+        }
+
+        // The server's copy of our own message has its time.
+        let just_sent = || {
+            let mut event = message("ours");
+            event.waiting_on_remote_echo = true;
+            event
+        };
+        let echo = |sender: User| {
+            let event = f.text_msg("ours").sender(User::Alice).event_id(&id).server_ts(5);
+            decrypted(event, sender)
+        };
+        let theirs = echo(User::Alice);
+        for (new, replaced) in [(theirs, true), (echo(User::Bob), false)] {
+            let mut state = cache.state().write().await.unwrap();
+            state.save_events([just_sent()]).await.unwrap();
+
+            let kept = keep_known_events(&room, &state.store, vec![new]).await.unwrap();
+
+            let at = kept[0].raw().get_field::<u64>("origin_server_ts").unwrap();
+            assert_eq!(at == Some(5), replaced);
+        }
+    }
+
+    #[async_test]
+    async fn test_a_repeated_message_is_left_out() {
+        let server = MatrixMockServer::new().await;
+        let (client, room) = room(&server).await;
+        let (cache, _drop_handles) =
+            client.event_cache().unwrap().room(room.room_id()).await.unwrap();
+        let state = cache.state().read().await.unwrap();
+
+        let repeated = not_decrypted(User::Alice, UnableToDecryptReason::RepeatedMessage);
+        let events = vec![repeated, missing_key(User::Alice)];
+
+        let kept = keep_known_events(&room, &state.store, events).await.unwrap();
+        assert_eq!(kept.len(), 1);
+    }
+}

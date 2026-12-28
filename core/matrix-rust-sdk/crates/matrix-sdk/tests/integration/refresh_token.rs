@@ -366,6 +366,45 @@ async fn test_refresh_token_transient_failure_is_not_a_logout() {
 }
 
 #[async_test]
+async fn test_refreshed_tokens_are_saved_before_they_are_used() {
+    let server = MatrixMockServer::new().await;
+    let client = server
+        .client_builder()
+        .unlogged()
+        .on_builder(|builder| builder.handle_refresh_tokens())
+        .build()
+        .await;
+    let auth = client.matrix_auth();
+    let before = session();
+    auth.restore_session(before.clone(), RoomLoadSettings::default()).await.unwrap();
+
+    // The disk is full for the first two tries.
+    let tries = Arc::new(Mutex::new(Vec::new()));
+    let (seen, tokens) = (tries.clone(), client.clone());
+    client
+        .set_keep_tokens_callback(Box::new(move |new| {
+            // Nothing uses the new ones yet.
+            assert_eq!(tokens.session_tokens().unwrap(), before.tokens);
+            let mut seen = seen.lock().unwrap();
+            seen.push(new.clone());
+            if seen.len() < 3 { Err("no room".into()) } else { Ok(()) }
+        }))
+        .unwrap();
+
+    server
+        .mock_refresh(Some(TestAuthToken::RefreshDefault))
+        .ok_with_both_tokens("new-access", "new-refresh")
+        .expect(1)
+        .mount()
+        .await;
+    client.refresh_access_token().await.unwrap();
+
+    let saved = tries.lock().unwrap().last().cloned();
+    assert_eq!(tries.lock().unwrap().len(), 3);
+    assert_eq!(saved, client.session_tokens());
+}
+
+#[async_test]
 async fn test_refresh_token_rate_limit_preserves_session_and_recovers() {
     let server = MatrixMockServer::new().await;
     let client = server

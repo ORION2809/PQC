@@ -1,9 +1,9 @@
 import { Ban, Camera, Crown, Hourglass, LogOut, Pencil, ShieldCheck, ShieldQuestion, UserPlus, UserMinus, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { Avatar, Button, Confirm, Dialog, Field, IconButton, Menu, Row } from '../parts/basics'
+import { Avatar, Button, Confirm, Dialog, Field, IconButton, Menu, onEnter, Row } from '../parts/basics'
 import { run } from '../engine'
 import { people, disappearChoices, disappearWords, shortName } from '../format'
-import { prepare } from '../media'
+import { portrait } from '../media'
 import { attempt, identities, openRoom, say, useStore } from '../store'
 import type { Person, RoomInfo, RoomSummary } from '../types'
 import { PersonRow, usePeople } from './NewChat'
@@ -18,13 +18,21 @@ export function useContact(user: string | undefined) {
 }
 
 export function Details({ room, info, onChange, onClose }: { room: RoomSummary; info: RoomInfo | null; onChange: () => Promise<void>; onClose: () => void }) {
-  const [asking, setAsking] = useState<null | 'leave' | 'block' | 'rename' | 'invite' | 'timer'>(null)
+  const [asking, setAsking] = useState<null | 'leave' | Person | 'block' | 'rename' | 'invite' | 'timer'>(null)
   const [menu, setMenu] = useState<{ person: Person; x: number; y: number } | null>(null)
   const picture = useRef<HTMLInputElement>(null)
   const other = info?.direct ? info.people.find((person) => !person.me) : undefined
   const contact = useContact(other?.user_id)
+  // The keyboard goes where the eyes go, and back again.
+  const panel = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null
+    panel.current?.focus()
+    return () => void (before?.isConnected && document.activeElement === document.body && before.focus())
+  }, [Boolean(info)])
   if (!info) return <aside className="details"><span className="spinner" /></aside>
 
+  const gone = info.direct || room.over
   const change = async (args: object) => {
     await attempt(run('rooms.change', { room: room.id, ...args }))
     await onChange()
@@ -36,18 +44,18 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
   }
 
   return (
-    <aside className="details" aria-label="Chat details">
+    <aside ref={panel} tabIndex={-1} className="details" aria-label="Chat details" onKeyDown={(event) => event.key === 'Escape' && !asking && !menu && onClose()}>
       <header><h2>{info.direct ? 'Contact' : 'Group'}</h2><IconButton icon={X} label="Close details" onClick={onClose} /></header>
       <div className="details-scroll">
         <div className="details-head">
-          <span className="with-camera">
+          <span className="with-camera" data-verified={Boolean(other && contact?.verified)}>
             <Avatar name={info.name} seed={room.contact ?? room.id} url={room.avatar} size={96} />
             {!info.direct && info.can.rename && <IconButton icon={Camera} label="Change the picture" look="camera" size={16} onClick={() => picture.current?.click()} />}
             <input ref={picture} type="file" accept="image/*" hidden onChange={async (event) => {
               const file = event.target.files?.[0]
               if (!file) return
-              const ready = await attempt(prepare(file))
-              if (ready) await change({ picture: ready.thumbnail ?? ready.data, mime: ready.mime })
+              const ready = await attempt(portrait(file))
+              if (ready) await change(ready)
             }} />
           </span>
           <h3>{info.name}{!info.direct && info.can.rename && <IconButton icon={Pencil} label="Rename" size={15} onClick={() => setAsking('rename')} />}</h3>
@@ -88,7 +96,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
         )}
         <section className="card">
           {other && <Row icon={Ban} title={`Block ${other.name ?? shortName(other.user_id)}`} danger onClick={() => setAsking('block')} />}
-          <Row icon={LogOut} title={info.direct ? 'Delete chat' : 'Leave group'} danger onClick={() => setAsking('leave')} />
+          <Row icon={LogOut} title={gone ? 'Delete chat' : 'Leave group'} danger onClick={() => setAsking('leave')} />
         </section>
       </div>
 
@@ -96,12 +104,12 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
         <Menu at={menu} onClose={() => setMenu(null)} entries={[
           { icon: ShieldCheck, label: 'Verify', run: () => void attempt(run('trust.verify', { user: menu.person.user_id })) },
           info.can.set_roles ? { icon: Crown, label: menu.person.admin ? 'No longer admin' : 'Make admin', run: async () => { await attempt(run('rooms.set_role', { room: room.id, user: menu.person.user_id, admin: !menu.person.admin })); await onChange() } } : null,
-          info.can.remove && !menu.person.admin ? { icon: UserMinus, label: 'Remove from group', danger: true, run: async () => { await attempt(run('rooms.remove', { room: room.id, user: menu.person.user_id })); await onChange() } } : null,
+          info.can.remove && !menu.person.admin ? { icon: UserMinus, label: 'Remove from group', danger: true, run: () => setAsking(menu.person) } : null,
         ]} />
       )}
       {asking === 'leave' && (
-        <Confirm title={info.direct ? 'Delete this chat?' : 'Leave this group?'} action={info.direct ? 'Delete' : 'Leave'} danger onDone={(yes) => (yes ? leave() : setAsking(null))}>
-          <p>{info.direct ? 'It goes from your devices. The other person keeps their copy.' : 'You won’t get new messages from it, and it goes from your devices.'}</p>
+        <Confirm title={gone ? 'Delete this chat?' : 'Leave this group?'} action={gone ? 'Delete' : 'Leave'} danger onDone={(yes) => (yes ? leave() : setAsking(null))}>
+          <p>{room.over ? 'It goes from your devices.' : info.direct ? 'It goes from your devices. The other person keeps their copy.' : 'You won’t get new messages from it, and it goes from your devices.'}</p>
         </Confirm>
       )}
       {asking === 'block' && other && (
@@ -111,6 +119,17 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           await leave()
         }}>
           <p>You won’t see messages, invitations or calls from them. They aren’t told. You can undo it in Settings.</p>
+        </Confirm>
+      )}
+      {asking && typeof asking === 'object' && (
+        <Confirm title={`Remove ${asking.name ?? shortName(asking.user_id)}?`} action="Remove" danger onDone={async (yes) => {
+          if (yes) {
+            await attempt(run('rooms.remove', { room: room.id, user: asking.user_id }))
+            await onChange()
+          }
+          setAsking(null)
+        }}>
+          <p><span className="mono">{asking.user_id}</span> gets no new messages from {info.name}, and everyone in it sees that you removed them.</p>
         </Confirm>
       )}
       {asking === 'rename' && <Rename now={info.name} onDone={async (name) => { if (name) await change({ name }); setAsking(null) }} />}
@@ -133,7 +152,7 @@ function Rename({ now, onDone }: { now: string; onDone: (name: string | null) =>
   const [name, setName] = useState(now)
   return (
     <Dialog title="Rename group" onClose={() => onDone(null)} footer={<Button look="main" disabled={!name.trim()} onClick={() => onDone(name)}>Save</Button>}>
-      <Field label="Group name" hint="The server can see it.">{(id) => <input id={id} value={name} onChange={(event) => setName(event.target.value)} maxLength={80} autoFocus />}</Field>
+      <Field label="Group name" hint="The server can see it.">{(id) => <input id={id} value={name} onChange={(event) => setName(event.target.value)} onKeyDown={onEnter(() => name.trim() && onDone(name))} maxLength={80} autoFocus />}</Field>
     </Dialog>
   )
 }

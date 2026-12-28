@@ -1,13 +1,13 @@
-import { ChevronDown, LayoutGrid, Maximize2, Mic, MicOff, MonitorUp, MonitorX, PhoneOff, Phone, Settings2, ShieldCheck, SwitchCamera, UserRound, Video, VideoOff, WifiOff } from 'lucide-react'
+import { ChevronDown, LayoutGrid, Maximize2, MessageCircle, Mic, MicOff, MonitorUp, MonitorX, PhoneOff, Phone, Settings2, ShieldCheck, SwitchCamera, UserRound, Video, VideoOff, WifiOff } from 'lucide-react'
 import type { Track } from 'livekit-client'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Avatar, Button, Dialog } from '../parts/basics'
 import { call, type Call, canShareScreen, choose, chosen, devices, flipCamera, joinCall, leaveCall, type Seat, setCamera, setMic, setScreen } from '../call'
 import { listen, run } from '../engine'
 import { length, shortName } from '../format'
-import { attempt, openChat, ringing, rooms, say, useStore } from '../store'
+import { attempt, connection, openChat, ringing, rooms, say, useStore } from '../store'
 import { showCall } from '../notifications'
-import type { Ringing } from '../types'
+import type { Ringing, RoomInfo } from '../types'
 
 export function CallLayer() {
   const now = useStore(call)
@@ -78,20 +78,32 @@ function Incoming({ ring }: { ring: Ringing }) {
     const end = setTimeout(missed, Math.max(0, ring.until - Date.now()))
     // Another device of ours answered or declined, or the caller gave up.
     const stop = [
-      listen('calls.declined', ({ event, by }) => event === ring.event && by === ring.me && ringing.set(null)),
+      listen('calls.declined', ({ event, by }) => {
+        if (event !== ring.event) return
+        if (by === ring.me) ringing.set(null)
+        else if (by === ring.from) missed()
+      }),
     ]
+    // Who is in the call can arrive a little later than the ringing.
     let seen = false
+    let empty = 0
     const check = setInterval(async () => {
       const { members } = await run('calls.members', { room: ring.room }).catch(() => ({ members: null }))
+      if (ringing.get() !== ring) return
       if (members?.some(({ user }: { user: string }) => user === ring.me)) ringing.set(null)
       else if (members?.length) seen = true
-      else if (members && seen) missed()
-    }, 2500)
+      else if (members && (seen || ++empty >= 8)) missed()
+    }, 1000)
     return () => {
       clearTimeout(end)
       clearInterval(check)
       stop.forEach((one) => one())
     }
+  }, [ring])
+
+  const [caller, setCaller] = useState<string | null>(null)
+  useEffect(() => {
+    run<RoomInfo>('rooms.info', { room: ring.room }).then(({ people }) => setCaller(people.find((one) => one.user_id === ring.from)?.name ?? null), () => {})
   }, [ring])
 
   const answer = async (video: boolean) => {
@@ -105,7 +117,7 @@ function Incoming({ ring }: { ring: Ringing }) {
       <Avatar name={ring.room_name} seed={room?.contact ?? ring.room} url={room?.avatar} size={52} />
       <span>
         <b>{ring.room_name}</b>
-        <small>{room && !room.direct ? `${shortName(ring.from)} calls the group` : ring.video ? 'Video call' : 'Voice call'}</small>
+        <small>{room && !room.direct ? `${caller ? `${caller} (${ring.from})` : ring.from} calls the group` : `${ring.video ? 'Video call' : 'Voice call'} · ${ring.from}`}</small>
       </span>
       <Round icon={<PhoneOff size={22} />} label="Decline" look="end" onClick={() => {
         ringing.set(null)
@@ -122,6 +134,8 @@ function Round({ icon, label, look = '', on, onClick }: { icon: ReactNode; label
   )
 }
 
+const nameIn = (now: Call | null, seat: Seat) => (seat.me ? 'You' : (now?.names[seat.user] ?? shortName(seat.user)))
+
 function statusWords(now: Call, clock: string | null) {
   if (now.status === 'connecting') return 'Connecting…'
   if (now.status === 'reconnecting') return 'Reconnecting…'
@@ -129,12 +143,31 @@ function statusWords(now: Call, clock: string | null) {
   return clock ?? ''
 }
 
+/** The call covers everything, so the keyboard and a screen reader stay in it. */
+function useCovering() {
+  const box = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null
+    const below = document.querySelector('.home')
+    below?.toggleAttribute('inert', true)
+    box.current?.focus()
+    return () => {
+      below?.toggleAttribute('inert', false)
+      if (before?.isConnected) before.focus()
+    }
+  }, [])
+  return box
+}
+
 function FullCall({ now }: { now: Call }) {
+  const box = useCovering()
   const clock = useClock(now.since)
   const [speakerView, setSpeakerView] = useState(false)
   const [settings, setSettings] = useState(false)
-  useRing(now.status === 'waiting' && !now.since ? 'out' : null)
+  useRing(now.status === 'waiting' && !now.since && now.direct ? 'out' : null)
 
+  // Someone writes "can you hear me?" while the call covers the chat.
+  const unread = useStore(rooms)?.find((one) => one.id === now.room)?.unread ?? 0
   const others = now.seats.filter((seat) => !seat.me)
   const me = now.seats.find((seat) => seat.me)
   const sharing = now.seats.find((seat) => seat.screen)
@@ -157,10 +190,11 @@ function FullCall({ now }: { now: Call }) {
   }, [now.mic, now.camera])
 
   return (
-    <section className="call" data-pictures={anyPicture} role="dialog" aria-label={`Call with ${now.name}`} data-testid="call" data-status={now.status}>
+    <section ref={box} tabIndex={-1} className="call" data-pictures={anyPicture} data-voice={!anyPicture && others.length <= 1} role="dialog" aria-label={`Call with ${now.name}`} data-testid="call" data-status={now.status}>
       <header>
         <button type="button" className="call-small" onClick={() => call.set({ ...now, small: true })} aria-label="Make the call small"><ChevronDown size={22} aria-hidden /></button>
-        <div>
+        {unread > 0 && <button type="button" className="call-unread" onClick={() => { call.set({ ...now, small: true }); void openChat(now.room) }}><MessageCircle size={15} aria-hidden /> {unread === 1 ? '1 new message' : `${unread} new messages`}</button>}
+        <div className="call-head">
           <b>{now.name}</b>
           <small role="status">{now.status === 'reconnecting' && <WifiOff size={13} aria-hidden />}{statusWords(now, clock)}</small>
         </div>
@@ -174,9 +208,17 @@ function FullCall({ now }: { now: Call }) {
 
       <div className="call-stage">
         {!anyPicture && others.length <= 1 ? (
-          <div className="call-voice" data-speaking={main?.speaking}>
-            <span className="rings" aria-hidden><i /><i /><i /></span>
-            <Avatar name={now.name} seed={now.contact ?? now.room} url={now.avatar} size={132} />
+          <div className="call-column">
+            <div className="call-voice" data-speaking={main?.speaking}>
+              <span className="rings" aria-hidden><i /><i /><i /></span>
+              <Avatar name={now.name} seed={now.contact ?? now.room} url={now.avatar} size={132} />
+            </div>
+            <h2 className="call-name" aria-hidden>{now.name}</h2>
+            <p className="call-words" aria-hidden>{statusWords(now, clock)}</p>
+            {/* Without a picture nothing else says why it's quiet. */}
+            <p className="call-quiet" role="status">
+              {main?.muted ? <><MicOff size={15} aria-hidden /> {nameIn(now, main)} is muted</> : main?.weak ? <><WifiOff size={15} aria-hidden /> {nameIn(now, main)} has a weak connection</> : !main && now.since && !now.direct ? 'Nobody else is here right now' : null}
+            </p>
           </div>
         ) : focus ? (
           <>
@@ -186,7 +228,7 @@ function FullCall({ now }: { now: Call }) {
             </div>
           </>
         ) : (
-          <div className="call-grid" style={{ ['--columns' as string]: Math.ceil(Math.sqrt(now.seats.length)) }}>
+          <div className="call-grid" data-seats={now.seats.length} data-many={now.seats.length > 3} style={{ ['--columns' as string]: Math.ceil(Math.sqrt(now.seats.length)) }}>
             {[...others, ...(me ? [me] : [])].map((seat) => <Tile key={seat.identity} seat={seat} track={seat.camera} />)}
           </div>
         )}
@@ -206,12 +248,12 @@ function FullCall({ now }: { now: Call }) {
 }
 
 function Tile({ seat, track, large, contain }: { seat: Seat; track: Track | null; large?: boolean; contain?: boolean }) {
-  const names = useStore(call)?.names
-  const name = seat.me ? 'You' : (names?.[seat.user] ?? shortName(seat.user))
+  const name = nameIn(useStore(call), seat)
+  const offline = useStore(connection) === 'offline'
   return (
     <div className={`tile ${large ? 'large' : ''}`} data-speaking={seat.speaking} data-user={seat.user} data-identity={seat.identity}>
       {track && (seat.open || seat.me) ? <Picture track={track} mirror={seat.me && !contain} contain={contain} /> : <Avatar name={name} seed={seat.user} size={large ? 120 : 64} />}
-      {!seat.open && !seat.me && <span className="tile-wait">Waiting for the key…</span>}
+      {!seat.open && !seat.me && <span className="tile-wait">{offline ? 'You’re offline, trying again…' : 'Waiting for the key…'}</span>}
       <span className="tile-name">{seat.muted && <MicOff size={13} aria-label="Muted" />}{seat.weak && <WifiOff size={13} aria-label="Weak connection" />}{name}</span>
     </div>
   )
@@ -230,6 +272,11 @@ function Picture({ track, mirror, contain }: { track: Track; mirror?: boolean; c
 function SmallCall({ now }: { now: Call }) {
   const clock = useClock(now.since)
   const picture = now.seats.find((seat) => !seat.me && seat.open && (seat.screen || seat.camera))
+  // Lists leave room for it at their end.
+  useEffect(() => {
+    document.documentElement.toggleAttribute('data-small-call', true)
+    return () => void document.documentElement.toggleAttribute('data-small-call', false)
+  }, [])
   return (
     <div className="small-call" data-testid="small-call">
       <button type="button" className="small-call-main" onClick={() => call.set({ ...now, small: false })}><span className="unseen">Open the call</span>

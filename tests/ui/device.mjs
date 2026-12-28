@@ -23,6 +23,12 @@ const PLATFORMS = {
     back: async () => void execFileSync('adb', ['shell', 'input', 'keyevent', 'BACK']),
     picture: () => execFileSync('adb', ['exec-out', 'screencap', '-p'], { maxBuffer: 1 << 26 }),
     stop: () => execFileSync('adb', ['shell', 'am', 'force-stop', APP]),
+    /** What sweeping it out of the list of open apps does: the screen goes, the process may stay. */
+    sweep: () => {
+      const task = execFileSync('adb', ['shell', 'am', 'stack', 'list']).toString().match(new RegExp(`taskId=(\\d+): ${APP}/`))?.[1]
+      if (!task) throw new Error('The app has no screen to sweep away')
+      execFileSync('adb', ['shell', 'am', 'stack', 'remove', task])
+    },
   },
   ios: {
     // A finger from the left edge. The simulator can't be touched from outside.
@@ -286,14 +292,14 @@ export async function device(kind, server) {
   })
   const problems = []
   /** Closes the whole app, runs `meanwhile`, and opens it again. */
-  const reopen = async (meanwhile) => {
-    platform.stop()
+  const reopen = async (meanwhile, stop = platform.stop) => {
+    stop()
     line?.destroy()
     line = undefined
     await wait(1500)
     await meanwhile?.()
     await open()
   }
-  const app = { report, reopen, async close() { platform.stop(); line?.destroy(); listener.close() } }
+  const app = { report, reopen, sweep: platform.sweep, async close() { platform.stop(); line?.destroy(); listener.close() } }
   return words({ app, page, problems, server, back: platform.back && (() => platform.back(page)) })
 }

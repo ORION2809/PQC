@@ -867,6 +867,10 @@ impl Room {
         let push_ctx = self.push_context().await?;
         let event = self.try_decrypt_event(raw_event, push_ctx.as_ref()).await;
 
+        if event.event_id() != Some(event_id) {
+            return Err(Error::UnknownError("The server sent another event".into()));
+        }
+
         Ok(event)
     }
 
@@ -2539,6 +2543,11 @@ impl Room {
             .locks()
             .group_session_deduplicated_handler
             .run(self.room_id().to_owned(), async move {
+                // Before the members are read: after a break the app waits here for the news of who
+                // has joined, because someone it doesn't know about would never get the key.
+                #[cfg(feature = "post-quantum")]
+                self.ask_send_guard().await?;
+
                 {
                     let members = self
                         .client
@@ -2546,9 +2555,34 @@ impl Room {
                         .get_user_ids(self.room_id(), RoomMemberships::ACTIVE)
                         .await?;
                     self.client.claim_one_time_keys(members.iter().map(Deref::deref)).await?;
+
+                    // Someone whose devices we never got to ask for would miss this message for
+                    // good, while everyone else reads it. That happens to the first message in a
+                    // group on a bad connection. So ask now, and wait if there's no connection. If
+                    // the server refuses, the others still get the message.
+                    #[cfg(feature = "post-quantum")]
+                    {
+                        let mut others = members;
+                        others.retain(|user| user != self.own_user_id());
+                        let asked = self.client.encryption().reach_users(&others).await;
+                        if let Err(error @ Error::Http(_)) = asked
+                            && error.as_client_api_error().is_none()
+                        {
+                            return Err(error);
+                        }
+                    }
                 };
 
+                #[cfg(not(feature = "post-quantum"))]
                 let response = self.share_room_key().await;
+                // Look again afterwards: someone may have come in between.
+                #[cfg(feature = "post-quantum")]
+                let response = async {
+                    self.ask_send_guard().await?;
+                    self.share_room_key().await?;
+                    self.ask_send_guard().await
+                }
+                .await;
 
                 // If one of the responses failed invalidate the group session
                 // as using it would end up in undecryptable messages.
@@ -2586,6 +2620,16 @@ impl Room {
         self.someone_must_have_the_key().await?;
 
         Ok(())
+    }
+
+    /// Whether the app still wants to send to this room.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn ask_send_guard(&self) -> Result<()> {
+        let Some(guard) = self.client.inner.send_guard.get() else { return Ok(()) };
+        guard(self.clone()).await.map_err(|msg| {
+            use matrix_sdk_base::store::QueueWedgeError::GenericApiError;
+            Error::SendQueueWedgeError(Box::new(GenericApiError { msg }))
+        })
     }
 
     /// Don't send a message that nobody else in the room could open.
@@ -5234,6 +5278,52 @@ mod tests {
             .encrypt_room_event_raw(room.room_id(), "test-event", &message_like_event_content!({}))
             .await
             .unwrap();
+    }
+
+    #[async_test]
+    async fn test_messages_sent_at_the_same_moment_each_have_a_room_key() {
+        use std::future::IntoFuture;
+
+        use futures_util::future::join_all;
+        use ruma::{
+            EventEncryptionAlgorithm, RoomId, event_id,
+            events::room::{
+                encryption::RoomEncryptionEventContent, message::RoomMessageEventContent,
+            },
+            uint,
+        };
+
+        let server = MatrixMockServer::new().await;
+        server.mock_crypto_endpoints_preset().await;
+        let (client, bob) = server.set_up_alice_and_bob_for_encryption().await;
+
+        let f = EventFactory::new()
+            .room(<&RoomId>::from(TestRoom::Default))
+            .sender(client.user_id().unwrap());
+        // In this room, each message gets a new room key.
+        let mut encryption =
+            RoomEncryptionEventContent::new(EventEncryptionAlgorithm::MegolmV1AesSha2);
+        encryption.rotation_period_msgs = Some(uint!(1));
+        let bob = f.member(bob.user_id().unwrap());
+        server.mock_get_members().ok(vec![bob.into_raw()]).mount().await;
+        server.mock_send_to_device().expect_any_access_token().ok().mount().await;
+        server.mock_room_send().ok(event_id!("$one")).mount().await;
+        let room = server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::default()
+                    .add_state_event(f.member(client.user_id().unwrap()))
+                    .add_state_event(f.power_levels())
+                    .add_state_event(f.event(encryption).state_key("")),
+            )
+            .await;
+
+        let sends = (0..10).map(|n| {
+            room.send(RoomMessageEventContent::text_plain(format!("message {n}"))).into_future()
+        });
+        for sent in join_all(sends).await {
+            assert!(sent.unwrap().encryption_info.is_some());
+        }
     }
 
     #[async_test]

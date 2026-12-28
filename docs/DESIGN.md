@@ -130,9 +130,11 @@ passed on. A quoted message is held to the same rules as the message itself.
 ## 6a. History backup
 
 One random 32-byte key per account, made on the device and kept in secret storage, which the
-recovery key opens. Making a new recovery key removes what the old one opened. A server that kept an
-old copy could still use a stolen old key on it, so "Someone saw my recovery key" also makes a new
-identity and a new backup key. Each Megolm key is sealed with XChaCha20-Poly1305, a fresh 24-byte nonce, and
+recovery key opens. Making a new recovery key removes what the old one opened and makes a new backup
+key: everything on the device is uploaded again, and then the old backup is deleted. The user's other
+approved devices get the new key in an encrypted message. A server that kept an old copy could still
+use a stolen old key on it to be a device of the user, so "Someone saw my recovery key" also makes a
+new identity. Each Megolm key is sealed with XChaCha20-Poly1305, a fresh 24-byte nonce, and
 room and session as associated data, after padding to a multiple of 512
 bytes. The server can't add keys, because it can't make a valid box. What the device knew about
 the key's sender is inside, so an imported key doesn't look better checked than it was.
@@ -140,7 +142,8 @@ the key's sender is inside, so an imported key doesn't look better checked than 
 The server deletes messages after 30 days ([PRIVACY.md](PRIVACY.md)), and the app is built for that. The
 device keeps every message in its own encrypted store. When it was away for longer, it shows what it
 had, then what the server still has, without an error in between. It fetches files when their message
-arrives, not when someone opens them. A new device gets only what the server still has, and the app
+arrives, not when someone opens them. Very large files, and more than enough in one day, wait until
+someone opens them, so that nobody can fill a device. The app says so next to them. A new device gets only what the server still has, and the app
 says so when it makes and shows the recovery key. There is no other backup: a lost phone takes the
 older history with it. The owner chose that, so that a break-in at the server has little to find.
 
@@ -149,7 +152,8 @@ older history with it. The owner chose that, so that a break-in at the server ha
 The time is inside each encrypted message. The sender's device deletes the message and its edits
 for everyone when it's over. All devices hide it on time by themselves, and in a two-person chat
 the other device deletes it an hour later if the sender's hasn't. The setting itself is a room
-setting that the server can read. Synapse keeps the ciphertext of deleted events for a day, and
+setting that the server can read and write, so a message gets the time that its sender saw above the
+text box when they sent it. Synapse keeps the ciphertext of deleted events for a day, and
 files until their 30 days are over, both without any key. Someone can always take a picture of a screen.
 
 ## 7. Calls
@@ -160,13 +164,19 @@ Calls, two people included, go through LiveKit with its frame encryption on.
   call inside a v3 message. The message names room, call and key index. Whose key it is comes from the
   authenticated sender of the message, not from its text. Keys and rings from someone whose identity
   changed are refused until the user accepted it.
-- New key when anyone joins or leaves; the old one is dropped after a short overlap.
+- New key when anyone joins or leaves. The others drop the old one ten seconds after the new one came.
+- Each encrypted frame plays once, so the media server can't play again what someone said earlier. It
+  can still hold a frame back and pass it on late, and a new connection doesn't remember the old one's.
+- Frames aren't signed. Everyone in a call has everyone's current key, so someone in the call who
+  also controls the media server could speak in another member's name. Nobody else can.
 - A device that gets frames it has no key for asks their sender again, in a v3 message. The sender
   gives its current key only to a device that this key was made for, so nobody gets an older one.
 - Per-participant keys with HKDF derivation, not a shared password with PBKDF2.
 - No fallback: if frame encryption is not active for a track, the app does not play or publish.
   LiveKit's client believes the media server about which tracks are encrypted, so ours tells the
   decrypting part that all of them are. Only people whom the chat lists as in the call are heard.
+- A muted microphone or a camera that is off can only be switched on by the person, and moving to
+  another call or connection leaves both as they were. The app doesn't join under a name that isn't its own.
 - Frames use AES-GCM with 256-bit keys. LiveKit's default is 128.
 - A few codec bytes of each frame stay readable (1 for audio, 3 to 10 for VP8), and so do
   timing, sizes, and who is speaking.
@@ -200,6 +210,10 @@ The app speaks v3 only. There is no negotiation to attack.
 | Server lists a made-up device, or none | Only devices that a person's identity approved count as reached |
 | Someone sends an Olm v1 first message | Refused; no session made |
 | Room set to another algorithm | App refuses to send |
+| Server shows a message once more, as another event | Left out: the device remembers which event each message came as |
+| Someone passes a group session's key on as their own | Changes nothing for its real owner: each person's messages are held to the device that sent us the key in their name |
+| Server deletes a message that the device has, or sends it with other content | It stays as it is, unless the deletion comes in the name of its sender or of a member who may delete messages |
+| Server answers with another message when the app asks for a quoted one | Refused if it has another ID. An encrypted reply also carries a fingerprint of the message it answers, and one that doesn't fit isn't shown |
 | Server switches key backup on | Ignored |
 | Contact uses an ordinary Matrix app | Shown as not reachable securely |
 

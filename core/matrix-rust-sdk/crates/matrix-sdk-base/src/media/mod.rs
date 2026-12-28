@@ -118,7 +118,10 @@ impl UniqueKey for MediaSource {
     fn unique_key(&self) -> String {
         match self {
             Self::Plain(uri) => uri.to_string(),
-            Self::Encrypted(file) => file.url.to_string(),
+            // The address alone doesn't name the content: only the key and the hash do.
+            Self::Encrypted(file) => {
+                serde_json::to_string(file).expect("an encrypted file can always be serialized")
+            }
         }
     }
 }
@@ -143,11 +146,26 @@ impl MediaRequestParameters {
             MediaSource::Encrypted(file) => file.url.as_ref(),
         }
     }
+
+    /// What tells apart the entries that a media cache holds for the same
+    /// [`MxcUri`]: the format and, for an encrypted file, its key and hash.
+    ///
+    /// Without the latter, bytes that were fetched unencrypted and unchecked
+    /// from an address would be taken for the encrypted file at that address.
+    pub fn format_key(&self) -> String {
+        let format = self.format.unique_key();
+        match &self.source {
+            MediaSource::Plain(_) => format,
+            MediaSource::Encrypted(_) => {
+                format!("{format}{UNIQUE_SEPARATOR}{}", self.source.unique_key())
+            }
+        }
+    }
 }
 
 impl UniqueKey for MediaRequestParameters {
     fn unique_key(&self) -> String {
-        format!("{}{UNIQUE_SEPARATOR}{}", self.source.unique_key(), self.format.unique_key())
+        format!("{}{UNIQUE_SEPARATOR}{}", self.uri(), self.format_key())
     }
 }
 

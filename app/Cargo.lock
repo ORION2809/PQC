@@ -4086,6 +4086,7 @@ dependencies = [
  "tauri-plugin-fs",
  "tauri-plugin-notification",
  "tauri-plugin-opener",
+ "tauri-plugin-single-instance",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -4136,6 +4137,7 @@ dependencies = [
  "eyeball-im",
  "futures-util",
  "hkdf 0.13.0",
+ "httpdate",
  "matrix-sdk",
  "matrix-sdk-base",
  "matrix-sdk-ui",
@@ -6845,6 +6847,22 @@ dependencies = [
  "thiserror 2.0.21",
  "url",
  "windows 0.62.0",
+ "zbus 5.19.1",
+]
+
+[[package]]
+name = "tauri-plugin-single-instance"
+version = "2.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "726b6da0dd5bd1344f84f4108a622c07d01923baacb5c803a605189672c5352f"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
  "zbus 5.19.1",
 ]
 

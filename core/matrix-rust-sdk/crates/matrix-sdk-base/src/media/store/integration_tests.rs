@@ -16,7 +16,7 @@
 //! implementations.
 
 use ruma::{
-    events::room::MediaSource,
+    events::room::{EncryptedFile, EncryptedFileHashes, MediaSource, V2EncryptedFileInfo},
     media::Method,
     mxc_uri, owned_mxc_uri,
     time::{Duration, SystemTime},
@@ -1081,6 +1081,10 @@ pub trait MediaStoreIntegrationTests {
     /// Test replacing a MXID.
     async fn test_replace_media_key(&self);
 
+    /// Test that encrypted and unencrypted media with the same address are kept
+    /// apart.
+    async fn test_encrypted_media_with_shared_address(&self);
+
     /// Test media sizes.
     async fn test_media_sizes(&self);
 }
@@ -1245,6 +1249,51 @@ where
         assert_eq!(self.get_media_content(&new_req).await.unwrap().unwrap(), b"hello");
     }
 
+    async fn test_encrypted_media_with_shared_address(&self) {
+        let uri = mxc_uri!("mxc://localhost/media");
+        let file = |key: u8, hash: u8| {
+            MediaSource::Encrypted(Box::new(EncryptedFile::new(
+                uri.to_owned(),
+                V2EncryptedFileInfo::encode([key; 32], [0; 16]).into(),
+                EncryptedFileHashes::with_sha256([hash; 32]),
+            )))
+        };
+        let thumbnail = MediaFormat::Thumbnail(MediaThumbnailSettings::new(uint!(100), uint!(100)));
+
+        let requests = [
+            (MediaSource::Plain(uri.to_owned()), MediaFormat::File),
+            (MediaSource::Plain(uri.to_owned()), thumbnail.clone()),
+            (file(1, 1), MediaFormat::File),
+            (file(1, 1), thumbnail),
+            (file(2, 1), MediaFormat::File),
+            (file(1, 2), MediaFormat::File),
+        ]
+        .map(|(source, format)| MediaRequestParameters { source, format });
+
+        for (index, request) in requests.iter().enumerate() {
+            assert!(
+                self.get_media_content(request).await.unwrap().is_none(),
+                "found media of another request"
+            );
+            self.add_media_content(request, vec![index as u8], IgnoreMediaRetentionPolicy::No)
+                .await
+                .expect("adding media failed");
+        }
+        for (index, request) in requests.iter().enumerate() {
+            assert_eq!(self.get_media_content(request).await.unwrap(), Some(vec![index as u8]));
+        }
+
+        self.remove_media_content(&requests[2]).await.expect("removing media failed");
+        assert!(self.get_media_content(&requests[2]).await.unwrap().is_none());
+        assert!(self.get_media_content(&requests[0]).await.unwrap().is_some());
+
+        // Everything with this address goes at once.
+        self.remove_media_content_for_uri(uri).await.expect("removing media failed");
+        for request in &requests {
+            assert!(self.get_media_content(request).await.unwrap().is_none());
+        }
+    }
+
     async fn test_media_sizes(&self) {
         let uri = mxc_uri!("mxc://localhost/media");
         let other_uri = mxc_uri!("mxc://localhost/media-other");
@@ -1364,6 +1413,12 @@ macro_rules! media_store_integration_tests {
             async fn test_replace_media_key() {
                 let media_store = get_media_store().await.unwrap();
                 media_store.test_replace_media_key().await;
+            }
+
+            #[async_test]
+            async fn test_encrypted_media_with_shared_address() {
+                let media_store = get_media_store().await.unwrap();
+                media_store.test_encrypted_media_with_shared_address().await;
             }
 
             #[async_test]

@@ -21,6 +21,8 @@ use std::borrow::Borrow;
 use std::{future::IntoFuture, time::Duration};
 
 use eyeball::SharedObservable;
+#[cfg(feature = "e2e-encryption")]
+use matrix_sdk_base::crypto::MegolmError;
 use matrix_sdk_base::deserialized_responses::EncryptionInfo;
 use matrix_sdk_common::boxed_into_future;
 use mime::Mime;
@@ -41,6 +43,8 @@ use ruma::{
     events::{AnyMessageLikeEventContent, AnyStateEventContent, MessageLikeEventContent},
     serde::Raw,
 };
+#[cfg(feature = "post-quantum")]
+use tracing::warn;
 use tracing::{Instrument, Span, info, trace};
 
 use super::Room;
@@ -281,8 +285,24 @@ impl<'a> IntoFuture for SendRawMessageLikeEvent<'a> {
             );
             #[cfg(feature = "unstable-msc4354")]
             let request = assign!(request, { sticky_duration_ms: sticky_duration });
+            #[cfg(feature = "post-quantum")]
+            let encrypted_content = encryption_info.is_some().then(|| request.body.clone());
 
             let response = room.client.send(request).with_request_config(request_config).await?;
+
+            #[cfg(feature = "post-quantum")]
+            if let Some(content) = encrypted_content
+                && let Some(machine) = room.client.olm_machine().await.as_ref()
+                && let Err(error) = machine
+                    .mark_message_as_sent(
+                        room.room_id(),
+                        content.cast_ref_unchecked(),
+                        &response.event_id,
+                    )
+                    .await
+            {
+                warn!("Couldn't remember which event a message became: {error}");
+            }
 
             Span::current().record("event_id", tracing::field::debug(&response.event_id));
             info!("Sent event in room");
@@ -413,12 +433,23 @@ async fn prepare_message_like_event<'a>(
                 "Sending encrypted event because the room is encrypted.",
             );
 
-            ensure_room_encryption_ready(room).await?;
+            // One after the other: a message in between could use up the room key.
+            let turn = room.client.locks().encrypting.of(room.room_id());
+            let _turn = turn.lock().await;
+            let mut tries = 0;
 
-            let olm = room.client.olm_machine().await;
-            let olm = olm.as_ref().expect("Olm machine wasn't started");
+            let result = loop {
+                ensure_room_encryption_ready(room).await?;
 
-            let result = olm.encrypt_room_event_raw(room.room_id(), event_type, &content).await?;
+                let olm = room.client.olm_machine().await;
+                let olm = olm.as_ref().expect("Olm machine wasn't started");
+
+                match olm.encrypt_room_event_raw(room.room_id(), event_type, &content).await {
+                    // Its time was over just now.
+                    Err(MegolmError::NoRoomKeyToEncrypt) if tries < 3 => tries += 1,
+                    result => break result?,
+                }
+            };
             content = result.content.cast();
             encryption_info = Some(result.encryption_info);
             event_type = "m.room.encrypted";
@@ -426,6 +457,8 @@ async fn prepare_message_like_event<'a>(
     } else {
         Span::current().record("is_room_encrypted", false);
         trace!("Sending plaintext event because the room is NOT encrypted.");
+        #[cfg(feature = "post-quantum")]
+        room.ask_send_guard().await?;
     }
 
     Ok(PreparedMessageLikeEvent { txn_id, event_type, content, encryption_info })

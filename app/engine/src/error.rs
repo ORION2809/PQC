@@ -1,5 +1,6 @@
 //! Errors in the form the interface needs: a stable code, and words for a person.
 
+use matrix_sdk::encryption::symmetric_backup::BackupError;
 use serde::Serialize;
 
 use crate::vault::VaultError;
@@ -32,6 +33,24 @@ impl From<VaultError> for Error {
     fn from(error: VaultError) -> Self {
         match error {
             VaultError::WrongPasscode => Self::new("wrong_passcode", "That passcode isn’t right."),
+            VaultError::Damaged => Self::new(
+                "damaged",
+                "What Nacre keeps on this device can’t be opened.",
+            ),
+            VaultError::Wait(left) => {
+                let seconds = left.as_secs() + 1;
+                let left = match seconds.div_ceil(60) {
+                    1 if seconds < 60 => format!("{seconds} seconds"),
+                    1 => "a minute".to_owned(),
+                    minutes => format!("{minutes} minutes"),
+                };
+                Self::new(
+                    "wait",
+                    format!(
+                        "Too many wrong passcodes. Try again in {left}, and leave the app open."
+                    ),
+                )
+            }
             other => Self::new("storage", other.to_string()),
         }
     }
@@ -42,7 +61,11 @@ impl From<matrix_sdk::Error> for Error {
         if let matrix_sdk::Error::Http(http) = &error {
             return from_http(http);
         }
-        Self::new("internal", error.to_string())
+        // Two asked for the same thing at once, and the one that went out got no answer.
+        if let matrix_sdk::Error::ConcurrentRequestFailed = &error {
+            return Self::new("offline", "The server can’t be reached.");
+        }
+        internal(&error)
     }
 }
 
@@ -52,13 +75,27 @@ impl From<matrix_sdk::HttpError> for Error {
     }
 }
 
+fn signed_out() -> Error {
+    Error::new("signed_out", "The server has signed this device out.")
+}
+
 fn from_http(error: &matrix_sdk::HttpError) -> Error {
     use matrix_sdk::ruma::api::error::ErrorKind;
     if error.as_uiaa_response().is_some() {
         return Error::new("wrong_password", "That password isn’t right.");
     }
+    // The sign-in couldn't be renewed first. Did the server refuse, or was there no answer?
+    if let matrix_sdk::HttpError::RefreshToken(matrix_sdk::RefreshTokenError::MatrixAuth(why)) =
+        error
+    {
+        return match why.client_api_error_kind() {
+            Some(ErrorKind::LimitExceeded { .. }) | None => from_http(why),
+            Some(_) => signed_out(),
+        };
+    }
     match error.client_api_error_kind() {
         Some(ErrorKind::Forbidden) => Error::new("forbidden", "The server didn’t allow that."),
+        Some(ErrorKind::UnknownToken { .. }) => signed_out(),
         Some(ErrorKind::UserInUse) => Error::new("name_taken", "That username is taken."),
         Some(ErrorKind::InvalidUsername) => Error::new(
             "bad_name",
@@ -84,10 +121,35 @@ fn from_http(error: &matrix_sdk::HttpError) -> Error {
     }
 }
 
+fn internal(error: &impl std::fmt::Display) -> Error {
+    let words = error.to_string();
+    if words.contains("disk is full") || words.contains("No space left") {
+        return Error::new(
+            "disk_full",
+            "This device has no space left. Free some and try again.",
+        );
+    }
+    // Some parts of the library only hand on the words of a lost connection, with the address in
+    // it, or say that a rule for notifications couldn't be changed. Nobody can do much with those.
+    if words.contains("error sending request") || words.starts_with("Unable to ") {
+        return Error::new("offline", "The server can’t be reached.");
+    }
+    Error::new("internal", words)
+}
+
+impl From<BackupError> for Error {
+    fn from(error: BackupError) -> Self {
+        match error {
+            BackupError::Sdk(error) => error.into(),
+            other => internal(&other),
+        }
+    }
+}
+
 macro_rules! internal {
     ($($source:ty),* $(,)?) => {$(
         impl From<$source> for Error {
-            fn from(error: $source) -> Self { Self::new("internal", error.to_string()) }
+            fn from(error: $source) -> Self { internal(&error) }
         }
     )*};
 }
@@ -96,7 +158,6 @@ internal!(
     matrix_sdk_base::StoreError,
     matrix_sdk_base::crypto::CryptoStoreError,
     matrix_sdk_ui::sync_service::Error,
-    matrix_sdk::encryption::symmetric_backup::BackupError,
     matrix_sdk::encryption::identities::RequestVerificationError,
     matrix_sdk::NotificationSettingsError,
     std::io::Error,

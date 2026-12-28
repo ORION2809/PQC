@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { elsewhere, fileName, fold, plainName, steady, tidy, twins, unmarked } from '../src/names.ts'
+
+test('A file’s name is only a name', () => {
+  for (const [given, wanted] of [
+    ['Invoice.pdf', 'Invoice.pdf'],
+    ['Été à la mer (2).jpg', 'Été à la mer (2).jpg'],
+    ['రసీదు.pdf', 'రసీదు.pdf'],
+    ['\\\\other.example\\share\\Invoice.pdf', 'Invoice.pdf'],
+    ['../../.config/autostart/Invoice.desktop', 'Invoice.desktop'],
+    ['/etc/passwd', 'passwd'],
+    ['C:\\Windows\\note.txt', 'note.txt'],
+    ['C:note.txt', 'note.txt'],
+    ['note.txt:hidden', 'note.txt_hidden'],
+    ['.bashrc', 'bashrc'],
+    ['..', 'File'],
+    ['', 'File'],
+    ['folder/', 'folder'],
+    ['invoice\u202efdp.exe', 'invoicefdp.exe'],
+    ['a\u0000b\n.txt', 'ab.txt'],
+    ['report.pdf' + ' '.repeat(200) + '.exe', 'report.pdf .exe'],
+    ['CON', '_CON'],
+    ['nul.txt', '_nul.txt'],
+    ['com1 .txt', '_com1 .txt'],
+    ['console.txt', 'console.txt'],
+    ['file.txt. . ', 'file.txt'],
+  ]) assert.equal(fileName(given), wanted, JSON.stringify(given))
+})
+
+test('A long file name gets shorter and keeps its end', () => {
+  for (const letter of ['a', 'త', '😀']) {
+    const short = fileName(letter.repeat(60_000) + '.exe')
+    assert.ok(new TextEncoder().encode(short).length <= 180, short)
+    assert.ok(short.endsWith('.exe') && short.includes('…'))
+  }
+})
+
+test('Names lose what turns text around or can’t be seen', () => {
+  assert.equal(plainName('\u202ennA\u2069'), 'nnA')
+  assert.equal(plainName(' Ann \n Lee\u200b '), 'Ann Lee')
+  assert.equal(plainName('\u2060\u3164'), 'No name')
+  assert.equal(plainName('రామ 👩‍🚀'), 'రామ 👩‍🚀')
+})
+
+test('Names that look the same are the same', () => {
+  for (const other of ['ann', ' A n n', 'Аnn', 'Ánn', 'Ann\u200d', 'Ａｎｎ', 'ANN']) assert.equal(fold(other), fold('Ann'), other)
+  assert.equal(fold('PayPal'), fold('PayPaI'))
+  assert.notEqual(fold('Ann'), fold('Anna'))
+  assert.notEqual(fold('రామ'), fold('రమ'))
+})
+
+test('Everyone whose name isn’t theirs alone is found', () => {
+  const people = [['@ann:x', 'Ann'], ['@bob:x', 'аnn'], ['@carol:x', 'Carol'], ['@dan:x', '@ann:x'], ['@carol:x', 'Carol']].map(([user, name]) => ({ user, name }))
+  assert.deepEqual([...twins(people)], ['@ann:x', '@bob:x', '@dan:x'])
+})
+
+test('What comes from the engine is cleaned wherever a name stands', () => {
+  const given = { rooms: [{ name: 'A\u202enn', inviter: { name: '\u200b' }, preview: { person_name: null, content: { text: 'x\u202ey', file: { name: '../x.pdf', source: { url: 'mxc://x/y' } } } } }], name: '' }
+  assert.deepEqual(tidy(given), { rooms: [{ name: 'Ann', inviter: { name: 'No name' }, preview: { person_name: null, content: { text: 'x\u202ey', file: { name: 'x.pdf', source: { url: 'mxc://x/y' } } } } }], name: '' })
+})
+
+test('A link that goes elsewhere than it looks says where', () => {
+  for (const plain of ['https://example.org', 'http://example.org:8080/a?b#c', 'https://EXAMPLE.org/', 'https://example.org:443/x', 'https://xn--pple-43d.com/', 'https://[::1]/']) assert.equal(elsewhere(plain), null, plain)
+  assert.equal(elsewhere('https://аpple.com/login').host, 'xn--pple-43d.com')
+  assert.equal(elsewhere('https://bank.example@other.example/').host, 'other.example')
+  assert.equal(elsewhere('https://bank.example\\@other.example/'), null)
+  assert.deepEqual(elsewhere('https://other.example/\u202egpj.moc'), { host: 'other.example', href: 'https://other.example/gpj.moc' })
+  assert.equal(elsewhere('https://2130706433/').host, '127.0.0.1')
+})
+
+test('Nothing in a message turns its links around', () => {
+  assert.equal(steady('\u202ehttps://other.example/x\u202c, \u2067see\u2069'), 'https://other.example/x, see')
+  // Texts without a link, and the marks that Arabic and Hebrew use, stay as they are.
+  for (const same of ['\u2067שלום\u2069 Tom', 'שלום\u200f! https://example.org/', 'مرحبا\u061c https://example.org/']) assert.equal(steady(same), same)
+})
+
+test('Markup in a message stays text', () => {
+  assert.equal(unmarked('<a href="https://x.example">Tom & Ann</a>'), '&lt;a href="https://x.example"&gt;Tom &amp; Ann&lt;/a&gt;')
+})

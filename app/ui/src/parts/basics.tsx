@@ -1,18 +1,37 @@
 import { X, type LucideIcon } from 'lucide-react'
-import { type ButtonHTMLAttributes, type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { type ButtonHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { initials } from '../format'
-import { useMedia } from '../media'
+import { useFace } from '../media'
 import { toasts, useStore } from '../store'
 
-export function Mark({ size = 40 }: { size?: number }) {
-  return <img src="./icon.svg" width={size} height={size} alt="" className="mark" />
+/** The mark: a nacre spiral on deep teal. Drawn here so that it can sit on any ground. */
+export function Mark({ size = 40, onDark }: { size?: number; onDark?: boolean }) {
+  const id = useId()
+  return (
+    <svg viewBox="0 0 64 64" width={size} height={size} className={`mark ${onDark ? 'on-dark' : ''}`} aria-hidden>
+      <defs>
+        <linearGradient id={id} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#fff5e8" /><stop offset=".3" stopColor="#b6e2db" />
+          <stop offset=".55" stopColor="#f5cdc2" /><stop offset=".78" stopColor="#c0d1f2" /><stop offset="1" stopColor="#faf0e2" />
+        </linearGradient>
+      </defs>
+      <rect className="mark-ground" width="64" height="64" rx="15" />
+      <path d="M32 13c11.6 0 20 8.3 20 18.6C52 42 43.6 50 33 50c-8.7 0-15.5-6.2-15.5-14.2 0-6.9 5.5-12.3 12.5-12.3 5.9 0 10.3 4.2 10.3 9.6 0 4.6-3.5 8.1-7.9 8.1-3.6 0-6.3-2.4-6.3-5.6" fill="none" stroke={`url(#${id})`} strokeWidth="5.5" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+/** Three breathing dots, after "typing". */
+export function Dots() {
+  return <span className="dots" aria-hidden><i /><i /><i /></span>
 }
 
 /** The hue comes from the name, so that people keep their color everywhere. */
 const hue = (seed: string) => [...seed].reduce((sum, letter) => (sum * 31 + letter.codePointAt(0)!) % 360, 7)
 
 export function Avatar({ name, seed, url, size = 44 }: { name: string; seed: string; url?: string | null; size?: number }) {
-  const picture = useMedia(url ? { url } : null)
+  const picture = useFace(url)
   return (
     <span className="avatar" style={{ width: size, height: size, fontSize: size * 0.38, ['--hue' as string]: hue(seed) }} aria-hidden>
       {picture.url ? <img src={picture.url} alt="" draggable={false} /> : initials(name)}
@@ -83,6 +102,8 @@ export function Row({ icon: Icon, title, hint, end, onClick, danger, disabled }:
   )
 }
 
+const FIELDS = '.dialog-content :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [hidden]), textarea)'
+
 /** A dialog that keeps the keyboard inside, closes with Escape and gives the focus back. */
 export function Dialog({ title, onClose, children, wide, footer }: { title: string; onClose?: () => void; children: ReactNode; wide?: boolean; footer?: ReactNode }) {
   const box = useRef<HTMLDialogElement>(null)
@@ -91,6 +112,9 @@ export function Dialog({ title, onClose, children, wide, footer }: { title: stri
   useEffect(() => {
     const dialog = box.current!
     dialog.showModal()
+    // The browser picks the first button, which closes it. Whoever has a keyboard wants to type.
+    // On a phone that would bring up the keyboard without being asked.
+    if (!matchMedia('(pointer: coarse)').matches) (dialog.querySelector<HTMLElement>(FIELDS) ?? dialog.querySelector<HTMLElement>('.dialog-body'))?.focus()
     return () => dialog.close()
   }, [])
   return (
@@ -104,7 +128,7 @@ export function Dialog({ title, onClose, children, wide, footer }: { title: stri
       }}
       onMouseDown={(event) => event.target === box.current && close.current?.()}
     >
-      <div className="dialog-body">
+      <div className="dialog-body" tabIndex={-1}>
         <header>
           <h2>{title}</h2>
           {onClose && <IconButton icon={X} label="Close" onClick={onClose} />}
@@ -114,6 +138,13 @@ export function Dialog({ title, onClose, children, wide, footer }: { title: stri
       </div>
     </dialog>
   )
+}
+
+/** For a field that is the only one in its window. */
+export const onEnter = (act: () => unknown) => (event: ReactKeyboardEvent) => {
+  if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+  event.preventDefault()
+  void act()
 }
 
 export function Confirm({ title, children, action, danger, onDone }: { title: string; children: ReactNode; action: string; danger?: boolean; onDone: (yes: boolean) => void | Promise<unknown> }) {
@@ -146,36 +177,65 @@ export function Confirm({ title, children, action, danger, onDone }: { title: st
 
 export type MenuEntry = { icon: LucideIcon; label: string; run: () => void; danger?: boolean } | null
 
+/** Where to put a menu: at the pointer, or below what was pressed with the keyboard. */
+export function spot(event: { clientX: number; clientY: number; currentTarget: Element }) {
+  if (event.clientX || event.clientY) return { x: event.clientX, y: event.clientY }
+  const { left, bottom } = event.currentTarget.getBoundingClientRect()
+  return { x: left, y: bottom + 4 }
+}
+
 /** A menu at a point on the screen, or a sheet from below on a phone. */
 export function Menu({ at, entries, onClose, head }: { at: { x: number; y: number }; entries: MenuEntry[]; onClose: () => void; head?: ReactNode }) {
   const box = useRef<HTMLDivElement>(null)
   const [place, setPlace] = useState<{ left: number; top: number } | null>(null)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const menu = box.current!
     const { width, height } = menu.getBoundingClientRect()
     setPlace({
       left: Math.max(8, Math.min(at.x, innerWidth - width - 8)),
       top: Math.max(8, Math.min(at.y, innerHeight - height - 8)),
     })
-    const before = document.activeElement as HTMLElement | null
-    menu.querySelector<HTMLElement>('button')?.focus()
-    return () => before?.focus?.()
   }, [at.x, at.y])
+  // What is hidden can't have the focus, so this waits until the menu has its place.
+  const shown = place !== null
+  useEffect(() => {
+    if (!shown) return
+    const before = document.activeElement as HTMLElement | null
+    box.current!.querySelector<HTMLElement>('button')?.focus()
+    return () => before?.focus?.()
+  }, [shown])
+  const close = useRef(onClose)
+  close.current = onClose
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || box.current?.contains(event.target as Node)) return
+      event.stopPropagation()
+      close.current()
+    }
+    addEventListener('keydown', onKey, true)
+    return () => removeEventListener('keydown', onKey, true)
+  }, [])
   const move = (step: number) => {
     const all = [...box.current!.querySelectorAll<HTMLElement>('[role=menuitem]')]
     all[(all.indexOf(document.activeElement as HTMLElement) + step + all.length) % all.length]?.focus()
   }
-  return (
-    <div className="menu-back" onMouseDown={(event) => event.target === event.currentTarget && onClose()} onContextMenu={(event) => event.preventDefault()}>
+  // On the page's body, so that no pane with a blur or a slide behind it becomes the box it's placed in.
+  return createPortal(
+    <div className="menu-back" role="dialog" aria-label="Menu" onMouseDown={(event) => event.target === event.currentTarget && onClose()} onContextMenu={(event) => event.preventDefault()}>
       <div
         ref={box}
         className="menu"
         role="menu"
         style={place ?? { visibility: 'hidden' }}
         onKeyDown={(event) => {
-          if (event.key === 'Escape') onClose()
-          if (event.key === 'ArrowDown') move(1)
-          if (event.key === 'ArrowUp') move(-1)
+          if (event.key === 'Escape') {
+            event.stopPropagation()
+            return onClose()
+          }
+          const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key]
+          if (!step) return
+          event.preventDefault()
+          move(step)
         }}
       >
         {head}
@@ -195,7 +255,8 @@ export function Menu({ at, entries, onClose, head }: { at: { x: number; y: numbe
           </button>
         ))}
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 

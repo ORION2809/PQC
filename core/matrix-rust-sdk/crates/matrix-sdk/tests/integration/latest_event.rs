@@ -11,6 +11,7 @@ use matrix_sdk_test::{TestRoom, User, async_test, event_factory::EventFactory};
 use ruma::event_id;
 use tokio::task::yield_now;
 
+#[cfg(not(feature = "post-quantum"))] // It keeps what is stored.
 #[async_test]
 async fn test_latest_event_is_recomputed_when_a_user_is_ignored() {
     let room_id = TestRoom::Default;

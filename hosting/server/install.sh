@@ -187,7 +187,7 @@ for _ in $(seq 30); do sql -c 'select 1' > /dev/null 2>&1 && break; sleep 1; don
 
 say "Settings"
 python3 "$here/settings.py" "$name" "$turn" "$ip" "$memory"
-install -m 755 "$here/nacre-invite" "$here/nacre-network" "$here/nacre-backup" \
+install -m 755 "$here/nacre-invite" "$here/nacre-network" "$here/nacre-backup" "$here/nacre-restore" \
   "$here/nacre-check" "$here/nacre-update" "$here/nacre-forget" "$here/nacre-guard" /usr/local/bin/
 install -m 644 "$here"/units/* /etc/systemd/system/
 if ! cmp -s "$here/journald.conf" /etc/systemd/journald.conf.d/nacre.conf; then

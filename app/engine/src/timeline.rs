@@ -1,25 +1,28 @@
 //! Messages: reading, sending, changing them, and the files that go with them.
 
 use std::{
+    collections::BTreeSet,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use eyeball_im::VectorDiff;
 use futures_util::StreamExt;
 use matrix_sdk::{
-    Room, RoomMemberships,
+    Room, RoomMemberships, RoomState,
     attachment::{
         AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo, Thumbnail,
     },
-    media::{MediaFormat, MediaRequestParameters},
-    room::reply::{EnforceThread, Reply},
+    room::{
+        RoomMember,
+        reply::{EnforceThread, Reply},
+    },
     ruma::{
-        OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, UInt, UserId,
+        EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, UInt, UserId,
         api::client::receipt::create_receipt::v3::ReceiptType,
         events::{
             Mentions,
@@ -31,6 +34,7 @@ use matrix_sdk::{
                 },
             },
         },
+        serde::Raw,
     },
     send_queue::SendHandle,
 };
@@ -43,13 +47,96 @@ use matrix_sdk_ui::timeline::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use tokio::task::AbortHandle;
 
 use crate::{
     Active, Engine, Error, Result,
     disappearing::{self, EXPIRES_IN, delete_for_everyone},
-    done, parse, rooms,
+    done, ended, parse, rooms,
 };
+
+/// How long a message waits for the check of its readers' keys, and when the next one asks again.
+const KEYS_WAIT: Duration = Duration::from_secs(4);
+const KEYS_AGAIN: Duration = Duration::from_secs(30);
+
+/// How long a message waits, after a break, for what happened meanwhile, and how soon the next one
+/// waits again when nothing came.
+const NEWS_WAIT: Duration = Duration::from_secs(6);
+const NEWS_AGAIN: Duration = Duration::from_secs(30);
+
+/// Whether this device has heard from the server since the connection last broke.
+///
+/// A message that goes out before that can never be opened by someone who joined meanwhile.
+pub(crate) struct News {
+    /// There was a break, and nothing came since.
+    since: std::sync::Mutex<Option<Instant>>,
+    in_vain: std::sync::Mutex<Option<Instant>>,
+}
+
+/// It starts with a break: nobody knows for how long the app was closed.
+impl Default for News {
+    fn default() -> Self {
+        Self {
+            since: std::sync::Mutex::new(Some(Instant::now())),
+            in_vain: Default::default(),
+        }
+    }
+}
+
+impl News {
+    pub(crate) fn missed(&self) {
+        *self.since.lock().expect("not poisoned") = Some(Instant::now());
+    }
+
+    async fn wait(&self, client: &matrix_sdk::Client) {
+        let since = *self.since.lock().expect("not poisoned");
+        let in_vain = *self.in_vain.lock().expect("not poisoned");
+        let Some(break_at) = since.filter(|_| in_vain.is_none_or(|at| at.elapsed() > NEWS_AGAIN))
+        else {
+            return;
+        };
+        let heard = tokio::time::timeout(NEWS_WAIT, client.heard_after(break_at)).await;
+        if heard.is_err() {
+            *self.in_vain.lock().expect("not poisoned") = Some(Instant::now());
+        } else {
+            let mut since = self.since.lock().expect("not poisoned");
+            // There can have been another break by now.
+            if *since == Some(break_at) {
+                *since = None;
+            }
+        }
+    }
+}
+
+/// Who looks at a chat, and whose messages they don't want to see.
+///
+/// The server says who is blocked, so blocking only hides. The messages stay on the device.
+pub(crate) struct Reader {
+    own: OwnedUserId,
+    blocked: Vec<OwnedUserId>,
+}
+
+impl Reader {
+    pub(crate) fn of(room: &Room) -> Self {
+        let blocked = room.client().subscribe_to_ignore_user_list_changes().get();
+        Self::new(room, blocked)
+    }
+
+    fn new(room: &Room, mut blocked: Vec<OwnedUserId>) -> Self {
+        let own = room.own_user_id().to_owned();
+        blocked.retain(|person| *person != own);
+        Self { own, blocked }
+    }
+
+    /// Who joins, leaves or is removed is news about the chat and stays visible.
+    pub(crate) fn hides(&self, sender: &UserId, content: &Value) -> bool {
+        !["membership", "state"]
+            .map(Value::from)
+            .contains(&content["kind"])
+            && self.blocked.iter().any(|person| person == sender)
+    }
+}
 
 static SESSION: AtomicU64 = AtomicU64::new(1);
 
@@ -64,6 +151,9 @@ impl Drop for OpenTimeline {
     }
 }
 
+/// Inside the encrypted message: it was passed on, and isn't the sender's own words.
+const FORWARDED: &str = "io.github.orion2809.forwarded";
+
 #[derive(Deserialize)]
 struct RoomArg {
     room: OwnedRoomId,
@@ -76,6 +166,10 @@ struct Send {
     reply_to: Option<OwnedEventId>,
     #[serde(default)]
     mentions: Vec<OwnedUserId>,
+    #[serde(default)]
+    forwarded: bool,
+    /// The time that the interface showed next to the message, in seconds. 0 is no end.
+    disappearing: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -89,6 +183,8 @@ struct SendFile {
     reply_to: Option<OwnedEventId>,
     width: Option<u32>,
     height: Option<u32>,
+    #[serde(default)]
+    forwarded: bool,
     /// In milliseconds.
     duration: Option<u64>,
     /// Loudness over time, 0 to 1. Only voice messages have it.
@@ -97,6 +193,8 @@ struct SendFile {
     thumbnail: Option<String>,
     thumbnail_width: Option<u32>,
     thumbnail_height: Option<u32>,
+    /// As for a text.
+    disappearing: Option<u64>,
 }
 
 /// A message, by its event or, before it was sent, by its transaction.
@@ -149,16 +247,24 @@ impl Engine {
                     text,
                     reply_to,
                     mentions,
+                    forwarded,
+                    disappearing,
                 } = parse(args)?;
                 let timeline = self.timeline(&active, &room).await?;
-                self.may_send(timeline.room()).await?;
+                self.may_queue(timeline.room()).await?;
                 let text = text.trim_end();
                 if text.trim().is_empty() {
                     return Err(Error::bad_request("There’s nothing to send."));
                 }
                 let content = RoomMessageEventContentWithoutRelation::text_plain(text)
                     .add_mentions(Mentions::with_user_ids(mentions));
-                let extra = extra_content(timeline.room()).await;
+                let extra = extra_content(
+                    timeline.room(),
+                    disappearing,
+                    forwarded,
+                    reply_to.as_deref(),
+                )
+                .await;
                 let content = match reply_to {
                     Some(event_id) => {
                         let reply = Reply {
@@ -177,14 +283,14 @@ impl Engine {
             "timeline.send_file" => {
                 let args: SendFile = parse(args)?;
                 let timeline = self.timeline(&active, &args.room).await?;
-                self.may_send(timeline.room()).await?;
+                self.may_queue(timeline.room()).await?;
                 Box::pin(self.send_file(&timeline, args)).await?;
                 done()
             }
             "timeline.edit" => {
                 let args: MessageArg = parse(args)?;
                 let timeline = self.timeline(&active, &args.room).await?;
-                self.may_send(timeline.room()).await?;
+                self.may_queue(timeline.room()).await?;
                 let text = args.text.as_deref().unwrap_or_default().trim();
                 if text.is_empty() {
                     return Err(Error::bad_request("An edited message can’t be empty."));
@@ -197,7 +303,7 @@ impl Engine {
             "timeline.react" => {
                 let args: MessageArg = parse(args)?;
                 let timeline = self.timeline(&active, &args.room).await?;
-                self.may_send(timeline.room()).await?;
+                self.may_queue(timeline.room()).await?;
                 let key = args.key.as_deref().unwrap_or_default();
                 if key.is_empty() || key.chars().count() > 12 {
                     return Err(Error::bad_request("Pick an emoji."));
@@ -210,7 +316,11 @@ impl Engine {
                 let timeline = self.timeline(&active, &args.room).await?;
                 match args.id()? {
                     TimelineEventItemId::EventId(event) => {
-                        delete_for_everyone(timeline.room(), &event).await?;
+                        let all = delete_for_everyone(timeline.room(), &event).await?;
+                        active.forget_files_of(&event).await;
+                        if !all {
+                            active.finish_deleting(timeline.room(), &event).await;
+                        }
                     }
                     id => timeline.redact(&id, None).await?,
                 }
@@ -219,7 +329,7 @@ impl Engine {
             "timeline.retry" => {
                 let args: MessageArg = parse(args)?;
                 let timeline = self.timeline(&active, &args.room).await?;
-                self.may_send(timeline.room()).await?;
+                self.may_queue(timeline.room()).await?;
                 timeline.room().send_queue().set_enabled(true);
                 self.send_handle(&timeline, &args)
                     .await?
@@ -289,19 +399,20 @@ impl Engine {
                 #[derive(Deserialize)]
                 struct Get {
                     source: MediaSource,
+                    size: Option<u64>,
+                    #[serde(default)]
+                    unasked: bool,
                 }
-                let Get { source } = parse(args)?;
-                let request = MediaRequestParameters {
+                let Get {
                     source,
-                    format: MediaFormat::File,
-                };
-                let bytes = active
-                    .client
-                    .media()
-                    .get_media_content(&request, true)
-                    .await?;
+                    size,
+                    unasked,
+                } = parse(args)?;
+                let bytes = self.file(&active, source, size, unasked).await?;
                 Some(json!({ "data": STANDARD.encode(bytes) }))
             }
+            // Which files aren't on this device and only come when someone asks.
+            "media.waiting" => Some(json!(active.files_for_later().await)),
             _ => None,
         })
     }
@@ -338,18 +449,44 @@ impl Engine {
         // Tells the interface which snapshot a change belongs to.
         let session = SESSION.fetch_add(1, Ordering::Relaxed);
         let engine = self.clone();
-        let own = room.own_user_id().to_owned();
-        let (watched, id, me) = (timeline.clone(), room_id.clone(), own.clone());
+        let mut blocking = active.client.subscribe_to_ignore_user_list_changes();
+        let mut reader = Reader::new(&room, blocking.next_now());
+        let (watched, id, mut shown) = (timeline.clone(), room_id.clone(), items.clone());
+        let mut first: Vec<_> = items.iter().map(|item| item_json(item, &reader)).collect();
         let endings = Arc::downgrade(active);
         let task = tokio::spawn(async move {
             let mut stream = std::pin::pin!(stream);
-            while let Some(diffs) = stream.next().await {
+            loop {
+                let diffs = tokio::select! {
+                    diffs = stream.next() => diffs,
+                    people = blocking.next() => {
+                        let Some(people) = people else { return };
+                        // Everything is still there, so hiding it and showing it again is all it takes.
+                        reader = Reader::new(watched.room(), people);
+                        Some(vec![VectorDiff::Reset { values: shown.clone() }])
+                    }
+                };
+                let Some(diffs) = diffs else { return };
                 fetch_replies(&watched, diffs.iter().flat_map(new_items));
                 if let Some(active) = endings.upgrade() {
                     let new = diffs.iter().flat_map(new_items);
                     remember_endings(&active, watched.room(), new).await;
                 }
-                let changes: Vec<_> = diffs.into_iter().map(|diff| change(diff, &me)).collect();
+                for diff in &diffs {
+                    diff.clone().apply(&mut shown);
+                }
+                let mut changes: Vec<_> = diffs
+                    .into_iter()
+                    .map(|diff| change(diff, &reader))
+                    .collect();
+                let new = changes.iter_mut().filter_map(Value::as_object_mut);
+                let new =
+                    new.flat_map(|change| change.values_mut())
+                        .flat_map(|value| match value {
+                            Value::Array(items) => items.iter_mut().collect(),
+                            item => vec![item],
+                        });
+                ended::mark(watched.room(), new).await;
                 engine.emit(
                     "timeline.changes",
                     json!({ "room": id, "session": session, "changes": changes }),
@@ -358,7 +495,7 @@ impl Engine {
         });
         fetch_replies(&timeline, items.iter());
         remember_endings(active, &room, items.iter()).await;
-        let items: Vec<_> = items.iter().map(|item| item_json(item, &own)).collect();
+        ended::mark(&room, first.iter_mut()).await;
         let open = OpenTimeline {
             timeline: timeline.clone(),
             task: task.abort_handle(),
@@ -371,7 +508,7 @@ impl Engine {
             .load_composer_draft(None)
             .await?
             .map(|draft| draft.plain_text);
-        Ok(json!({ "items": items, "draft": draft, "session": session }))
+        Ok(json!({ "items": first, "draft": draft, "session": session }))
     }
 
     fn watch_typing(&self, active: &Arc<Active>, room: &Room) {
@@ -398,22 +535,70 @@ impl Engine {
         });
     }
 
-    /// Nothing is ever queued for a chat without encryption, or for people
-    /// whose identity changed and wasn't looked at.
+    /// Nothing is ever queued for a chat that isn't as it should be, or that
+    /// nobody could read.
     pub(crate) async fn may_send(&self, room: &Room) -> Result<()> {
+        self.may_send_to(room, rooms::members(room)).await
+    }
+
+    /// The same for what waits in the queue, where it's asked once more before it goes out. On a bad
+    /// line nobody should wait long until their message stands in the chat.
+    async fn may_queue(&self, room: &Room) -> Result<()> {
+        self.may_send_to(room, rooms::members_soon(room)).await
+    }
+
+    async fn may_send_to(
+        &self,
+        room: &Room,
+        members: impl Future<Output = Result<Vec<RoomMember>>>,
+    ) -> Result<()> {
+        let fine = async { self.is_as_it_should_be(room, members.await?).await };
+        let (fine, keys) = tokio::join!(fine, self.must_have_keys(room));
+        fine?;
+        keys?;
+        rooms::remember_contact(room).await
+    }
+
+    /// A message can wait for a connection, and the chat can change meanwhile.
+    /// So the same questions are asked again at the moment it goes out.
+    pub(crate) fn guard_sending(&self, client: &matrix_sdk::Client) {
+        let engine = self.clone();
+        client.set_send_guard(Box::new(move |room| {
+            let engine = engine.clone();
+            Box::pin(async move {
+                if let Ok(active) = engine.active().await {
+                    active.news.wait(&active.client).await;
+                }
+                let fine = async {
+                    let members = rooms::members(&room).await?;
+                    engine.is_as_it_should_be(&room, members).await
+                };
+                let fine: Result<()> = fine.await;
+                fine.map_err(|error| error.code.to_owned())
+            })
+        }));
+    }
+
+    /// Nothing is sent without encryption, to people whose identity changed
+    /// and wasn't looked at, or to someone else than the chat is with.
+    async fn is_as_it_should_be(&self, room: &Room, members: Vec<RoomMember>) -> Result<()> {
+        if matches!(room.state(), RoomState::Left | RoomState::Banned) {
+            return Err(Error::new("removed", "You’re no longer in this chat."));
+        }
         if !room.latest_encryption_state().await?.is_encrypted() {
             return Err(Error::new(
                 "not_protected",
                 "This chat isn’t encrypted, so nothing is sent to it.",
             ));
         }
-        let changed = self.changed_identities(room).await?;
+        let changed = self.changed_identities(room, members).await?;
         if !changed.is_empty() {
+            let names: Vec<_> = changed.iter().map(ToString::to_string).collect();
             return Err(Error::new(
                 "identity_changed",
                 format!(
                     "Check {} first: their security identity changed.",
-                    changed.join(", ")
+                    names.join(", ")
                 ),
             ));
         }
@@ -428,7 +613,21 @@ impl Engine {
                 ),
             ));
         }
-        self.must_have_keys(room).await
+        if let Some(contact) = rooms::other_person(room).await {
+            if rooms::has_left(room, &contact).await {
+                return Err(Error::new(
+                    "contact_left",
+                    format!("Not sent: {contact} isn’t in this chat any more. Start a new one."),
+                ));
+            }
+            if room.client().is_user_ignored(&contact).await {
+                return Err(Error::new(
+                    "contact_blocked",
+                    format!("Not sent: you blocked {contact}."),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Don't send what nobody could open. A server that holds back keys, or
@@ -441,8 +640,26 @@ impl Engine {
             .map(|member| member.user_id().to_owned())
             .filter(|user| user != room.own_user_id())
             .collect();
-        let encryption = room.client().encryption();
-        let unreachable = match encryption.reach_users(&others).await.map_err(Error::from) {
+        // On a line that swallows answers this could take a minute, and the message shows nowhere
+        // until then. It asks on, and the next messages don't wait for it a second time.
+        let active = self.active().await?;
+        if active
+            .key_check
+            .lock()
+            .expect("not poisoned")
+            .is_some_and(|at| at.elapsed() < KEYS_AGAIN)
+        {
+            return Ok(());
+        }
+        let (client, asked) = (room.client(), others.clone());
+        let check = tokio::spawn(async move { client.encryption().reach_users(&asked).await });
+        let Ok(answer) = tokio::time::timeout(KEYS_WAIT, check).await else {
+            *active.key_check.lock().expect("not poisoned") = Some(Instant::now());
+            return Ok(());
+        };
+        let answer =
+            answer.map_err(|_| Error::new("internal", "Something went wrong. Try again."))?;
+        let unreachable = match answer.map_err(Error::from) {
             Ok(users) => users,
             // The queue holds the message until there's a connection.
             Err(error) if error.code == "offline" => return Ok(()),
@@ -454,7 +671,7 @@ impl Engine {
         if !others.is_empty() && unreachable.len() == others.len() {
             return Err(Error::new(
                 "no_keys",
-                "Not sent: the server didn’t hand over a key that fits. Try again later.",
+                "Not sent: they have no device right now that could open it. They may have signed out everywhere. Try again later.",
             ));
         }
         if !unreachable.is_empty() {
@@ -487,12 +704,14 @@ impl Engine {
         };
         let bytes = decode(&args.data)?;
         let size = u32::try_from(bytes.len()).ok().map(UInt::from);
-        let limit: u64 = timeline
-            .room()
-            .client()
-            .load_or_fetch_max_upload_size()
-            .await?
-            .into();
+        // Without a connection the file waits like any message, and the server has the last word.
+        let client = timeline.room().client();
+        let limit = client.load_or_fetch_max_upload_size();
+        let limit = tokio::time::timeout(Duration::from_secs(5), limit).await;
+        let limit = match limit {
+            Ok(Ok(limit)) => u64::from(limit),
+            _ => u64::MAX,
+        };
         if bytes.len() as u64 > limit {
             let megabytes = limit / 1024 / 1024;
             return Err(Error::new(
@@ -549,8 +768,14 @@ impl Engine {
             info: Some(info),
             thumbnail,
             caption: caption.map(|caption| TextMessageEventContent::plain(caption.trim())),
+            extra_content: extra_content(
+                timeline.room(),
+                args.disappearing,
+                args.forwarded,
+                args.reply_to.as_deref(),
+            )
+            .await,
             in_reply_to: args.reply_to,
-            extra_content: extra_content(timeline.room()).await,
             ..Default::default()
         };
         let source = AttachmentSource::Data {
@@ -576,10 +801,19 @@ impl Engine {
         }
         let rooms = match only {
             Some(room) => vec![self.room(active, &room)?],
-            None => active.client.joined_rooms(),
+            None => {
+                let mut rooms = active.client.joined_rooms();
+                for room in active.client.rooms() {
+                    if rooms::is_over(&room).await {
+                        rooms.push(room);
+                    }
+                }
+                rooms
+            }
         };
         let mut results = Vec::new();
         for room in rooms {
+            let reader = Reader::of(&room);
             let mut pages = std::pin::pin!(room.search_messages(query.to_owned()));
             let Some(Ok(page)) = pages.next().await else {
                 continue;
@@ -596,13 +830,20 @@ impl Engine {
                 let Some(content) = TimelineItemContent::from_event(&room, event).await else {
                     continue;
                 };
+                let content = self::content(&content, &reader);
+                if sender
+                    .as_ref()
+                    .is_some_and(|sender| reader.hides(sender, &content))
+                {
+                    continue;
+                }
                 results.push(json!({
                     "room": room.room_id(),
                     "room_name": rooms::name(&room).await,
                     "event": id,
                     "sender": sender,
-                    "at": u64::from(at.get()),
-                    "content": self::content(&content, room.own_user_id()),
+                    "at": disappearing::sane(at.get().into()),
+                    "content": content,
                 }));
             }
         }
@@ -611,9 +852,59 @@ impl Engine {
     }
 }
 
-async fn extra_content(room: &Room) -> Option<Map<String, Value>> {
-    let seconds = rooms::disappearing(room).await?;
-    Some(Map::from_iter([(EXPIRES_IN.to_owned(), seconds.into())]))
+/// What goes into a message besides its words. All of it is encrypted with them.
+///
+/// How long a message is kept is a setting of the chat that the server can write
+/// and others can change. What counts is what its sender saw when they sent it.
+async fn extra_content(
+    room: &Room,
+    shown: Option<u64>,
+    forwarded: bool,
+    reply_to: Option<&EventId>,
+) -> Option<Map<String, Value>> {
+    let mut extra = Map::new();
+    let seconds = match shown {
+        Some(seconds) => Some(seconds).filter(|seconds| *seconds > 0),
+        None => rooms::disappearing(room).await,
+    };
+    if let Some(seconds) = seconds {
+        extra.insert(EXPIRES_IN.to_owned(), seconds.into());
+    }
+    if forwarded {
+        extra.insert(FORWARDED.to_owned(), true.into());
+    }
+    if let Some(event) = reply_to
+        && let Ok(event) = room.load_or_fetch_event(event, None).await
+        && let Some(fingerprint) = fingerprint(event.raw())
+    {
+        extra.insert(ANSWERS.to_owned(), fingerprint.into());
+    }
+    (!extra.is_empty()).then_some(extra)
+}
+
+/// Inside the encrypted reply: a fingerprint of the message that it answers.
+///
+/// Whoever doesn't have that message asks the server for it, and the server could pick another one.
+const ANSWERS: &str = "io.github.orion2809.answers";
+
+/// Who wrote a message and what it says, before any edit.
+fn fingerprint<T>(event: &Raw<T>) -> Option<String> {
+    let event: Value = event.deserialize_as_unchecked().ok()?;
+    let content = &event["content"];
+    let kind = content["msgtype"].as_str()?;
+    let file = &content["file"]["hashes"]["sha256"];
+    let message = json!([event["sender"], kind, content["body"], file]).to_string();
+    Some(STANDARD.encode(Sha256::digest(message)))
+}
+
+/// Whether the message that is shown with a reply is the one that it answers. Replies from before
+/// this was sent along don't say.
+fn is_answered_by<T, U>(quoted: &Raw<T>, reply: &Raw<U>) -> bool {
+    let reply: Value = reply.deserialize_as_unchecked().unwrap_or_default();
+    match reply["content"][ANSWERS].as_str() {
+        Some(expected) => fingerprint(quoted).as_deref() == Some(expected),
+        None => true,
+    }
 }
 
 async fn remember_endings(
@@ -622,7 +913,12 @@ async fn remember_endings(
     items: impl Iterator<Item = &Arc<TimelineItem>>,
 ) {
     for event in items.filter_map(|item| item.as_event()) {
+        // Only the sender decides, and an event without encryption could be the server's.
+        if event.encryption_info().is_none() {
+            continue;
+        }
         if let (Some(id), Some(raw)) = (event.event_id(), event.original_json()) {
+            active.claim_files_in(event).await;
             active.remember_ending(room, id, raw).await;
         }
     }
@@ -660,8 +956,8 @@ fn new_items(diff: &VectorDiff<Arc<TimelineItem>>) -> Vec<&Arc<TimelineItem>> {
     }
 }
 
-fn change(diff: VectorDiff<Arc<TimelineItem>>, own: &UserId) -> Value {
-    let one = |item: &Arc<TimelineItem>| item_json(item, own);
+fn change(diff: VectorDiff<Arc<TimelineItem>>, reader: &Reader) -> Value {
+    let one = |item: &Arc<TimelineItem>| item_json(item, reader);
     let all = |items: &dyn Fn() -> Vec<Value>| items();
     match diff {
         VectorDiff::Append { values } => {
@@ -686,11 +982,11 @@ fn change(diff: VectorDiff<Arc<TimelineItem>>, own: &UserId) -> Value {
     }
 }
 
-fn item_json(item: &TimelineItem, own: &UserId) -> Value {
+fn item_json(item: &TimelineItem, reader: &Reader) -> Value {
     let id = &item.unique_id().0;
     match item.kind() {
         TimelineItemKind::Virtual(VirtualTimelineItem::DateDivider(day)) => {
-            json!({ "id": id, "kind": "day", "at": day })
+            json!({ "id": id, "kind": "day", "at": disappearing::sane(day.get().into()) })
         }
         TimelineItemKind::Virtual(VirtualTimelineItem::ReadMarker) => {
             json!({ "id": id, "kind": "unread" })
@@ -699,20 +995,32 @@ fn item_json(item: &TimelineItem, own: &UserId) -> Value {
             json!({ "id": id, "kind": "start" })
         }
         TimelineItemKind::Event(event) => {
-            let mut value = event_json(event, own);
+            let mut value = event_json(event, reader);
             value["id"] = json!(id);
             value
         }
     }
 }
 
-fn event_json(event: &EventTimelineItem, own: &UserId) -> Value {
-    let mut value = content(event.content(), own);
+fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
+    let mut value = content(event.content(), reader);
     let shield = event.get_shield(true);
     let in_clear = event.is_remote_event() && event.encryption_info().is_none();
     if in_clear && (value["kind"] == "message" || value["kind"] == "call") {
         // The server could have written this itself. Never show it as a message.
         value = json!({ "kind": "unprotected" });
+    }
+    if let TimelineItemContent::MsgLike(message) = event.content()
+        && let Some(reply) = &message.in_reply_to
+        && let TimelineDetails::Ready(quoted) = &reply.event
+        && let (Some(quoted), Some(reply)) = (&quoted.original_json, event.original_json())
+        && value["reply"]["content"]["kind"] == "message"
+        && !is_answered_by(quoted, reply)
+    {
+        value["reply"]["content"] = json!({ "kind": "another" });
+    }
+    if reader.hides(event.sender(), &value) {
+        value = json!({ "kind": "hidden" });
     }
 
     let (name, avatar) = match event.sender_profile() {
@@ -739,12 +1047,17 @@ fn event_json(event: &EventTimelineItem, own: &UserId) -> Value {
         .content()
         .reactions_of(event)
         .into_iter()
-        .map(|(key, people)| json!({ "key": key, "mine": people.iter().any(|p| p == own), "people": people }))
+        .map(|(key, mut people)| {
+            people.retain(|person| !reader.blocked.contains(person));
+            (key, people)
+        })
+        .filter(|(_, people)| !people.is_empty())
+        .map(|(key, people)| json!({ "key": key, "mine": people.contains(&reader.own), "people": people }))
         .collect();
     let read_by: Vec<_> = event
         .read_receipts()
         .keys()
-        .filter(|user| *user != own && *user != event.sender())
+        .filter(|user| **user != reader.own && *user != event.sender())
         .collect();
 
     let extra = [
@@ -754,7 +1067,10 @@ fn event_json(event: &EventTimelineItem, own: &UserId) -> Value {
         ("name", json!(name)),
         ("avatar", json!(avatar)),
         ("own", json!(event.is_own())),
-        ("at", json!(event.timestamp())),
+        (
+            "at",
+            json!(disappearing::sane(event.timestamp().get().into())),
+        ),
         ("state", json!(state)),
         ("problem", json!(problem)),
         ("reactions", json!(reactions)),
@@ -763,9 +1079,18 @@ fn event_json(event: &EventTimelineItem, own: &UserId) -> Value {
         ("editable", json!(event.is_editable())),
         ("warning", json!(warning(shield))),
         ("expires_at", json!(expires_at(event))),
+        ("forwarded", json!(is_forwarded(event))),
+        ("detail", what_changed(event)),
     ];
     for (key, field) in extra {
         value[key] = field;
+    }
+    if value["kind"] == "deleted" {
+        let json = event.latest_json().map(|raw| raw.json().get());
+        let json: Option<Value> = json.and_then(|json| serde_json::from_str(json).ok());
+        let because = json.map(|json| json["unsigned"]["redacted_because"].clone());
+        value["deleted_at"] =
+            because.map_or(Value::Null, |event| event["origin_server_ts"].clone());
     }
     value
 }
@@ -804,6 +1129,45 @@ fn warning(shield: TimelineEventShieldState) -> Option<&'static str> {
     })
 }
 
+fn is_forwarded(event: &EventTimelineItem) -> bool {
+    let first = event.original_json();
+    let first = first.and_then(|json| json.get_field::<Value>("content").ok().flatten());
+    first.is_some_and(|content| content[FORWARDED] == json!(true))
+}
+
+/// What a change to the chat's settings says, so that the note about it can name it.
+fn what_changed(event: &EventTimelineItem) -> Value {
+    if !matches!(event.content(), TimelineItemContent::OtherState(_)) {
+        return Value::Null;
+    }
+    let json = event.original_json().map(|raw| raw.json().get());
+    json.and_then(|json| serde_json::from_str(json).ok())
+        .map_or(Value::Null, |event: Value| setting(&event))
+}
+
+fn setting(event: &Value) -> Value {
+    let (now, before) = (&event["content"], &event["unsigned"]["prev_content"]);
+    match event["type"].as_str() {
+        Some("m.room.name") => json!({ "name": now["name"].as_str() }),
+        Some(rooms::DISAPPEARING) => json!({ "seconds": now["seconds"].as_u64().unwrap_or(0) }),
+        Some("m.room.power_levels") if before.is_object() => {
+            let admins = |content: &Value| -> BTreeSet<String> {
+                let users = content["users"].as_object().into_iter().flatten();
+                users
+                    .filter(|(_, level)| level.as_i64().is_some_and(|level| level >= 100))
+                    .map(|(user, _)| user.clone())
+                    .collect()
+            };
+            let (now, before) = (admins(now), admins(before));
+            json!({
+                "admins": now.difference(&before).collect::<Vec<_>>(),
+                "not_admins": before.difference(&now).collect::<Vec<_>>(),
+            })
+        }
+        _ => Value::Null,
+    }
+}
+
 fn expires_at(event: &EventTimelineItem) -> Option<u64> {
     disappearing::expires_at(event.original_json()?)
 }
@@ -815,6 +1179,17 @@ fn problem(error: &matrix_sdk::Error) -> &'static str {
             Wedge::IdentityViolations { .. } | Wedge::InsecureDevices { .. } => "identity_changed",
             Wedge::CrossVerificationRequired => "device_not_approved",
             Wedge::MissingMediaContent | Wedge::InvalidMimeType { .. } => "file_missing",
+            // What the guard above said.
+            Wedge::GenericApiError { msg } => [
+                "not_protected",
+                "identity_changed",
+                "someone_else",
+                "contact_left",
+                "contact_blocked",
+            ]
+            .into_iter()
+            .find(|code| code == msg)
+            .unwrap_or("other"),
             _ => "other",
         },
         _ => "other",
@@ -822,7 +1197,7 @@ fn problem(error: &matrix_sdk::Error) -> &'static str {
 }
 
 /// What an event says, in the few kinds that the interface draws.
-pub(crate) fn content(content: &TimelineItemContent, own: &UserId) -> Value {
+pub(crate) fn content(content: &TimelineItemContent, reader: &Reader) -> Value {
     match content {
         TimelineItemContent::MsgLike(message) => {
             let mut value = match &message.kind {
@@ -846,8 +1221,8 @@ pub(crate) fn content(content: &TimelineItemContent, own: &UserId) -> Value {
                             TimelineDetails::Ready(profile) => profile.display_name.clone(),
                             _ => None,
                         },
-                        "own": event.sender == own,
-                        "content": quoted(event, own),
+                        "own": event.sender == reader.own,
+                        "content": quoted(event, reader),
                         "expires_at": event.original_json.as_ref().and_then(disappearing::expires_at),
                     }),
                     _ => json!({ "event": reply.event_id }),
@@ -873,15 +1248,27 @@ pub(crate) fn content(content: &TimelineItemContent, own: &UserId) -> Value {
             "video": call_intent.as_ref().is_some_and(|intent| intent.as_str() == "video"),
             "declined_by": declined_by,
         }),
-        TimelineItemContent::ProfileChange(_) => json!({ "kind": "hidden" }),
+        TimelineItemContent::ProfileChange(change) => {
+            let name = change.displayname_change();
+            json!({
+                "kind": "profile",
+                "change": if name.is_some() { "name" } else { "picture" },
+                "person": change.user_id(),
+                "person_name": name.and_then(|name| name.new.as_ref()),
+                "old_name": name.and_then(|name| name.old.as_ref()),
+            })
+        }
         _ => json!({ "kind": "unsupported" }),
     }
 }
 
 /// A quoted message doesn't quote again, and is no way around what holds for
 /// the message itself.
-fn quoted(event: &EmbeddedEvent, own: &UserId) -> Value {
-    let mut value = self::content(&event.content, own);
+fn quoted(event: &EmbeddedEvent, reader: &Reader) -> Value {
+    let mut value = self::content(&event.content, reader);
+    if reader.hides(&event.sender, &value) {
+        return json!({ "kind": "blocked" });
+    }
     if value["kind"] == "message" {
         if !event.is_encrypted {
             return json!({ "kind": "unprotected" });
@@ -900,7 +1287,7 @@ fn quoted(event: &EmbeddedEvent, own: &UserId) -> Value {
     value
 }
 
-fn message_json(message: &MessageType) -> Value {
+pub(crate) fn message_json(message: &MessageType) -> Value {
     let file =
         |kind: &str, source: &MediaSource, name: &str, caption: Option<&str>, info: Value| {
             json!({
@@ -944,5 +1331,65 @@ fn message_json(message: &MessageType) -> Value {
             json!(document.info),
         ),
         other => json!({ "type": "text", "text": other.body() }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_name_what_changed() {
+        let name = json!({ "type": "m.room.name", "content": { "name": "Garden" } });
+        assert_eq!(setting(&name), json!({ "name": "Garden" }));
+        let off = json!({ "type": rooms::DISAPPEARING, "content": {} });
+        assert_eq!(setting(&off), json!({ "seconds": 0 }));
+        let mut roles = json!({
+            "type": "m.room.power_levels",
+            "content": { "users": { "@a:x": 100, "@b:x": 100, "@c:x": 0 } },
+            "unsigned": { "prev_content": { "users": { "@a:x": 100, "@c:x": 100 } } },
+        });
+        assert_eq!(
+            setting(&roles),
+            json!({ "admins": ["@b:x"], "not_admins": ["@c:x"] })
+        );
+        // Without the setting from before, nobody can say what is new.
+        roles["unsigned"] = json!({});
+        assert_eq!(setting(&roles), Value::Null);
+    }
+
+    #[test]
+    fn a_reply_only_fits_the_message_that_it_answers() {
+        let raw = |event: &Value| Raw::new(event).unwrap();
+        let text =
+            json!({ "sender": "@ann:x", "content": { "msgtype": "m.text", "body": "At noon?" } });
+        let reply = |content: Value| raw(&json!({ "content": content }));
+        let good = reply(json!({ "body": "Yes", ANSWERS: fingerprint(&raw(&text)) }));
+
+        assert!(is_answered_by(&raw(&text), &good));
+        // Where and when it arrived, and to whom, can differ.
+        let mut same = text.clone();
+        same["origin_server_ts"] = json!(5);
+        same["content"]["m.mentions"] = json!({});
+        assert!(is_answered_by(&raw(&same), &good));
+
+        for (place, value) in [
+            ("/sender", "@bob:x"),
+            ("/content/body", "Pay now?"),
+            ("/content/msgtype", "m.notice"),
+        ] {
+            let mut other = text.clone();
+            *other.pointer_mut(place).unwrap() = json!(value);
+            assert!(!is_answered_by(&raw(&other), &good), "{place}");
+        }
+        let mut other = text.clone();
+        other["content"]["file"] = json!({ "hashes": { "sha256": "abc" } });
+        assert!(!is_answered_by(&raw(&other), &good));
+
+        // An older reply doesn't say what it answers.
+        assert!(is_answered_by(
+            &raw(&text),
+            &reply(json!({ "body": "Yes" }))
+        ));
     }
 }
