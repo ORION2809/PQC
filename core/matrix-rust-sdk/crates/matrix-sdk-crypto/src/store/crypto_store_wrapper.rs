@@ -16,6 +16,8 @@ use super::{
     DeviceChanges, IdentityChanges, LockableCryptoStore, caches::SessionStore,
     types::RoomKeyBundleInfo,
 };
+#[cfg(feature = "post-quantum")]
+use crate::machine::checked_notes::NotesToLookAt;
 use crate::{
     CryptoStoreError, OwnUserIdentityData, Session, UserIdentityData,
     olm::InboundGroupSession,
@@ -68,6 +70,10 @@ pub(crate) struct CryptoStoreWrapper {
     /// This device's ML-DSA key, which signs its Olm sessions.
     #[cfg(feature = "post-quantum")]
     pub(crate) ml_dsa_key: OnceLock<MlDsa65SecretKey>,
+
+    /// Whose notes have to be looked at.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) checked_notes: Mutex<NotesToLookAt>,
 }
 
 /// Capacity of the room keys received broadcast channel.
@@ -106,6 +112,8 @@ impl CryptoStoreWrapper {
             identities_lock: Mutex::new(()),
             #[cfg(feature = "post-quantum")]
             ml_dsa_key: OnceLock::new(),
+            #[cfg(feature = "post-quantum")]
+            checked_notes: Default::default(),
         }
     }
 
@@ -166,6 +174,10 @@ impl CryptoStoreWrapper {
         }
 
         self.store.save_changes(changes).await?;
+        #[cfg(feature = "post-quantum")]
+        self.checked_notes.lock().await.add(
+            identities.new.iter().chain(&identities.changed).map(|identity| identity.user_id()),
+        );
 
         // If we updated our own public identity, log it for debugging purposes
         if tracing::level_enabled!(tracing::Level::DEBUG) {

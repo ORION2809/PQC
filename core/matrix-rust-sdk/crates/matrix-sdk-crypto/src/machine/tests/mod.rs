@@ -102,6 +102,8 @@ use crate::{
 };
 
 #[cfg(feature = "post-quantum")]
+mod checked_notes;
+#[cfg(feature = "post-quantum")]
 mod compared_keys;
 mod decryption_verification_state;
 #[cfg(feature = "post-quantum")]

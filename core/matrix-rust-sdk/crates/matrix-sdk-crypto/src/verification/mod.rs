@@ -743,7 +743,7 @@ impl IdentitiesBeingVerified {
                         }
                         UserIdentityData::Other(_i) => {
                             #[cfg(feature = "post-quantum")]
-                            _i.pin_fingerprint();
+                            _i.mark_as_checked();
                             false
                         }
                     };

@@ -282,6 +282,9 @@ pub struct OlmMachineInner {
     /// Messages that just came, from devices that we can't judge yet.
     #[cfg(feature = "post-quantum")]
     new_waiting_messages: Mutex<Vec<WaitingMessage>>,
+    /// The notes that this run of the app has sent.
+    #[cfg(feature = "post-quantum")]
+    sent_notes: Mutex<BTreeMap<OwnedUserId, certificate::Note>>,
 }
 
 #[cfg(not(tarpaulin_include))]
@@ -421,6 +424,8 @@ impl OlmMachine {
             own_certificate: Default::default(),
             #[cfg(feature = "post-quantum")]
             new_waiting_messages: Default::default(),
+            #[cfg(feature = "post-quantum")]
+            sent_notes: Default::default(),
         });
 
         Self { inner }
@@ -1037,8 +1042,12 @@ impl OlmMachine {
         let changes =
             self.inner.identity_manager.receive_keys_query_response(request_id, response).await?;
         #[cfg(feature = "post-quantum")]
-        if response.device_keys.contains_key(self.user_id()) {
-            self.received_own_keys().await;
+        {
+            if response.device_keys.contains_key(self.user_id()) {
+                self.received_own_keys().await;
+            }
+            let people = response.device_keys.keys().map(|user| user.as_ref());
+            self.store().crypto_store().checked_notes.lock().await.add(people);
         }
 
         Ok(changes)
@@ -3888,6 +3897,8 @@ impl From<DecryptToDeviceError> for OlmError {
     }
 }
 
+#[cfg(feature = "post-quantum")]
+pub(crate) mod checked_notes;
 #[cfg(feature = "post-quantum")]
 mod own_certificate;
 #[cfg(feature = "post-quantum")]

@@ -20,8 +20,8 @@ use std::{collections::BTreeMap, sync::Arc};
 use matrix_sdk_common::deserialized_responses::{ProcessedToDeviceEvent, VerificationState};
 use matrix_sdk_test::{async_test, ruma_response_from_json};
 use ruma::{
-    TransactionId, UserId, api::client::keys::claim_keys::v3::Response as ClaimResponse, assign,
-    device_id, events::AnyToDeviceEvent, room_id, serde::Raw, user_id,
+    DeviceId, TransactionId, UserId, api::client::keys::claim_keys::v3::Response as ClaimResponse,
+    assign, device_id, events::AnyToDeviceEvent, room_id, serde::Raw, user_id,
 };
 use serde_json::{Value, json};
 use vodozemac::{
@@ -92,9 +92,17 @@ impl Person {
         transaction.commit().await.unwrap();
     }
 
+    /// Another approved device of the same person.
+    pub(super) async fn another_device(&self, name: &DeviceId) -> Self {
+        let store = Arc::new(MemoryStore::new());
+        let machine = open_device(self.user(), name, &store).await;
+        *machine.store().private_identity().lock().await = self.identity.clone();
+        Self { machine, store, identity: self.identity.clone() }
+    }
+
     /// The app is closed and opened again.
     pub(super) async fn restart(&mut self) {
-        self.machine = open(self.user(), &self.store).await;
+        self.machine = open_device(self.user(), self.machine.device_id(), &self.store).await;
         // The memory store forgets it.
         *self.machine.store().private_identity().lock().await = self.identity.clone();
     }
@@ -298,7 +306,11 @@ impl Forger {
 }
 
 pub(super) async fn open(user: &UserId, store: &Arc<MemoryStore>) -> OlmMachine {
-    let builder = OlmMachineBuilder::new(user, device_id!("PHONE"));
+    open_device(user, device_id!("PHONE"), store).await
+}
+
+async fn open_device(user: &UserId, name: &DeviceId, store: &Arc<MemoryStore>) -> OlmMachine {
+    let builder = OlmMachineBuilder::new(user, name);
     builder.with_crypto_store(store.clone()).build().await.unwrap()
 }
 

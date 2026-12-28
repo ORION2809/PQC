@@ -195,6 +195,8 @@ impl Client {
         self.handle_sync_events(HandlerKind::GlobalAccountData, None, account_data).await?;
         self.handle_sync_events(HandlerKind::Presence, None, presence).await?;
         self.handle_sync_to_device_events(to_device).await?;
+        #[cfg(feature = "post-quantum")]
+        self.receive_checked_notes(account_data).await;
 
         // Broadcast updates if and only if there is at least one receiver. The
         // goal is to avoid to clone `rooms`.

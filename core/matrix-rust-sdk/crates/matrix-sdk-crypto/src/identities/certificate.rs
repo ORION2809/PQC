@@ -36,7 +36,10 @@
 
 use std::collections::BTreeSet;
 
-use ruma::{DeviceId, DeviceKeyAlgorithm, DeviceKeyId, OwnedDeviceKeyId, UserId};
+use ruma::{
+    DeviceId, DeviceKeyAlgorithm, DeviceKeyId, MilliSecondsSinceUnixEpoch, OwnedDeviceKeyId,
+    OwnedUserId, UserId, uint,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -170,22 +173,83 @@ pub(crate) struct HybridIdentity {
     /// We knew this identity before there were certificates and haven't seen
     /// one yet. Only then does a device without a certificate count.
     classical: bool,
+    /// How the pinned identity was compared.
+    #[serde(default)]
+    checked: Checked,
+    /// Did the user accept or compare the pinned identity? Otherwise it's just
+    /// the first one that we saw.
+    #[serde(default)]
+    by_user: bool,
+    /// When it was pinned.
+    #[serde(default = "epoch")]
+    since: MilliSecondsSinceUnixEpoch,
+}
+
+fn epoch() -> MilliSecondsSinceUnixEpoch {
+    MilliSecondsSinceUnixEpoch(uint!(0))
+}
+
+/// How two people compared their identities, if they did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Checked {
+    /// They didn't.
+    #[default]
+    No,
+    /// Before there were certificates. The Ed25519 key that they compared then
+    /// signed the ML-DSA key.
+    Before,
+    /// With the keys of both kinds.
+    Yes,
+}
+
+/// What one of our devices tells the others about the identity of someone. It's
+/// sealed, see [`OlmMachine::exchange_checked_note`].
+///
+/// [`OlmMachine::exchange_checked_note`]: crate::OlmMachine::exchange_checked_note
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Note {
+    pub(crate) user: OwnedUserId,
+    fingerprint: Fingerprint,
+    checked: Checked,
+    by_user: bool,
+    since: MilliSecondsSinceUnixEpoch,
+}
+
+impl Note {
+    pub(crate) fn says_the_same(&self, other: &Self) -> bool {
+        self.fingerprint == other.fingerprint
+            && self.checked == other.checked
+            && self.by_user == other.by_user
+    }
 }
 
 impl HybridIdentity {
     /// An identity that we meet now.
     pub(crate) fn new() -> Self {
-        Self { fingerprint: None, pinned: None, classical: !required() }
+        Self { classical: !required(), ..Self::known_before() }
     }
 
     /// An identity that was stored before there were certificates.
     pub(crate) fn known_before() -> Self {
-        Self { fingerprint: None, pinned: None, classical: true }
+        Self {
+            fingerprint: None,
+            pinned: None,
+            classical: true,
+            checked: Checked::No,
+            by_user: false,
+            since: epoch(),
+        }
     }
 
     /// Our own identity, whose private keys we have.
     pub(crate) fn ours(fingerprint: Fingerprint) -> Self {
-        Self { fingerprint: Some(fingerprint), pinned: Some(fingerprint), classical: false }
+        Self {
+            fingerprint: Some(fingerprint),
+            pinned: Some(fingerprint),
+            classical: false,
+            ..Self::known_before()
+        }
     }
 
     /// Does a new device count, although it has no certificate?
@@ -221,6 +285,15 @@ impl HybridIdentity {
         self.fingerprint = None;
     }
 
+    /// Was the pinned identity compared, whatever the devices show now?
+    pub(crate) fn was_compared(&self) -> bool {
+        self.checked > Checked::No
+    }
+
+    pub(crate) fn has_same_pin(&self, other: &Self) -> bool {
+        self.pinned == other.pinned
+    }
+
     /// Take in what the certificates of all the user's devices say.
     pub(crate) fn see(&mut self, fingerprints: &BTreeSet<Fingerprint>) {
         let known = [self.fingerprint, self.pinned].into_iter().flatten();
@@ -234,18 +307,101 @@ impl HybridIdentity {
         }
     }
 
-    /// Accept what the devices show now. From the first certificate on nothing
-    /// less will do.
+    /// The user accepts what the devices show now. From the first certificate on
+    /// nothing less will do.
     pub(crate) fn pin(&mut self) {
-        self.classical &= self.pinned.is_none() && self.fingerprint.is_none();
-        self.pinned = self.fingerprint;
+        self.pin_as(true);
     }
 
-    /// Accept the first certificate without asking.
-    pub(crate) fn pin_first(&mut self) {
+    /// Accept the first certificate without asking. If they compared pictures
+    /// before, that goes on to count: the key that they compared has signed the
+    /// certificate.
+    pub(crate) fn pin_first(&mut self, was_checked: bool) {
         if self.pinned.is_none() && self.fingerprint.is_some() {
-            self.pin();
+            self.pin_as(was_checked);
+            if was_checked {
+                self.checked = Checked::Before;
+            }
         }
+    }
+
+    fn pin_as(&mut self, by_user: bool) {
+        self.classical &= self.pinned.is_none() && self.fingerprint.is_none();
+        if self.pinned != self.fingerprint {
+            self.checked = Checked::No;
+        }
+        self.pinned = self.fingerprint;
+        self.by_user = by_user;
+        // Later than anything that was decided before, even if a clock is wrong.
+        self.since = MilliSecondsSinceUnixEpoch::now()
+            .max(MilliSecondsSinceUnixEpoch(self.since.0.saturating_add(uint!(1))));
+    }
+
+    /// The user compared the identity that the devices show now.
+    pub(crate) fn check(&mut self) {
+        self.pin();
+        if self.pinned.is_some() {
+            self.checked = Checked::Yes;
+        }
+    }
+
+    /// Did the user compare the identity that the devices show now? An Ed25519
+    /// signature that says so has to be there as well.
+    ///
+    /// Before the first certificate that signature is all there is.
+    pub(crate) fn is_checked(&self) -> bool {
+        match self.fingerprint {
+            Some(_) => self.checked > Checked::No && self.pinned == self.fingerprint,
+            None => self.classical,
+        }
+    }
+
+    /// Was it compared before there were certificates, and not since?
+    pub(crate) fn was_checked_before(&self) -> bool {
+        self.is_checked() && self.checked == Checked::Before
+    }
+
+    /// What our other devices should know.
+    pub(crate) fn note(&self, user: &UserId) -> Option<Note> {
+        Some(Note {
+            user: user.to_owned(),
+            fingerprint: self.pinned?,
+            checked: self.checked,
+            by_user: self.by_user,
+            since: self.since,
+        })
+    }
+
+    /// Take in what another device of ours knows. Returns `true` if that changed
+    /// anything.
+    ///
+    /// What the user decided counts more than what a device just saw first. Of
+    /// two decisions the later one counts, and of two first looks the earlier
+    /// one. A device that has seen no certificate yet waits for its own first
+    /// look, as it may have to carry over a comparison.
+    pub(crate) fn take_in(&mut self, note: &Note) -> bool {
+        let before = self.clone();
+
+        if self.pinned == Some(note.fingerprint) {
+            self.checked = self.checked.max(note.checked);
+            self.by_user |= note.by_user;
+        } else if match (note.by_user, self.by_user && self.pinned.is_some()) {
+            // The fingerprints are there so that two devices always agree.
+            (true, true) => (note.since, Some(note.fingerprint)) > (self.since, self.pinned),
+            (false, false) => match self.pinned {
+                Some(pinned) => (note.since, note.fingerprint) < (self.since, pinned),
+                None => !self.classical,
+            },
+            (note, _) => note,
+        } {
+            self.pinned = Some(note.fingerprint);
+            self.classical = false;
+            self.checked = note.checked;
+            self.by_user = note.by_user;
+            self.since = note.since;
+        }
+
+        *self != before
     }
 }
 

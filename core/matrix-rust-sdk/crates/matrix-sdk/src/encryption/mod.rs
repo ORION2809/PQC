@@ -112,6 +112,8 @@ use crate::{
 };
 
 pub mod backups;
+#[cfg(feature = "post-quantum")]
+mod checked_notes;
 #[cfg(feature = "unstable-msc3814")]
 pub mod dehydrated_devices;
 pub mod futures;
@@ -679,7 +681,10 @@ impl Client {
         self.mark_request_as_sent(request_id, &response).await?;
         self.encryption().update_state_after_keys_query(&response).await;
         #[cfg(feature = "post-quantum")]
-        self.open_waiting_messages().await;
+        {
+            self.open_waiting_messages().await;
+            self.exchange_checked_notes().await;
+        }
 
         Ok(response)
     }
@@ -1074,6 +1079,8 @@ impl Client {
                 }
             })
             .await;
+        #[cfg(feature = "post-quantum")]
+        self.exchange_checked_notes().await;
 
         Ok(())
     }

@@ -35,7 +35,7 @@ use serde_json::Value;
 use tracing::{error, info};
 
 #[cfg(feature = "post-quantum")]
-use super::certificate::{Fingerprint, HybridIdentity};
+use super::certificate::{Fingerprint, HybridIdentity, Note};
 #[cfg(feature = "experimental-x509-identity-verification")]
 use crate::x509::X509Verifier;
 use crate::{
@@ -416,14 +416,26 @@ impl OtherUserIdentity {
     /// verified.
     pub async fn verify(&self) -> Result<SignatureUploadRequest, SignatureError> {
         if self.user_id() != self.verification_machine.own_user_id() {
-            Ok(self
+            let request = self
                 .verification_machine
                 .store
                 .private_identity
                 .lock()
                 .await
                 .sign_user(&self.inner)
-                .await?)
+                .await?;
+            #[cfg(feature = "post-quantum")]
+            {
+                self.inner.mark_as_checked();
+                let changed = vec![self.inner.clone().into()];
+                let changes = Changes {
+                    identities: IdentityChanges { changed, ..Default::default() },
+                    ..Default::default()
+                };
+                self.verification_machine.store.inner().save_changes(changes).await?;
+            }
+
+            Ok(request)
         } else {
             Err(SignatureError::UserIdMismatch)
         }
@@ -526,6 +538,13 @@ impl OtherUserIdentity {
             current.withdraw_verification().await?;
         }
         Ok(true)
+    }
+
+    /// Is this identity verified by a comparison from before it had ML-DSA keys,
+    /// and by none since? The Ed25519 key that was compared then has signed them.
+    #[cfg(feature = "post-quantum")]
+    pub fn was_verified_without_ml_dsa(&self) -> bool {
+        self.is_verified() && self.inner.hybrid().was_checked_before()
     }
 
     /// Has the identity changed in a way that requires approval from the user?
@@ -1053,24 +1072,51 @@ impl OtherUserIdentityData {
     /// identity. The first one is accepted without asking, like the first
     /// master key.
     ///
+    /// `was_checked` says that this identity was marked as checked before the
+    /// answer that showed these certificates.
+    ///
     /// Returns `true` if that changed anything.
     #[cfg(feature = "post-quantum")]
-    pub(crate) fn see_certificates(&self, fingerprints: &BTreeSet<Fingerprint>) -> bool {
+    pub(crate) fn see_certificates(
+        &self,
+        fingerprints: &BTreeSet<Fingerprint>,
+        was_checked: bool,
+    ) -> bool {
         let mut hybrid = self.hybrid.write();
         let before = hybrid.clone();
         hybrid.see(fingerprints);
         if !self.has_other_master_key() {
-            hybrid.pin_first();
+            hybrid.pin_first(was_checked);
         }
 
         *hybrid != before
     }
 
-    /// Accept the ML-DSA side of the identity as it is now. A comparison
-    /// covered it.
+    /// The user compared the identity as it is now, with the keys of both kinds.
     #[cfg(feature = "post-quantum")]
-    pub(crate) fn pin_fingerprint(&self) {
-        self.hybrid.write().pin();
+    pub(crate) fn mark_as_checked(&self) {
+        self.hybrid.write().check();
+    }
+
+    /// Take in what another device of ours knows about this identity. Returns
+    /// `true` if that changed anything.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn take_in(&self, note: &Note) -> bool {
+        let mut hybrid = self.hybrid.write();
+        let (before, changed) = (hybrid.clone(), hybrid.take_in(note));
+
+        let is_pinned = hybrid.fingerprint().is_some() && !hybrid.has_pin_violation();
+        if changed && is_pinned {
+            // The fingerprint covers this key.
+            *self.pinned_master_key.write() = self.master_key.as_ref().clone();
+        }
+        if changed && !hybrid.has_same_pin(&before) {
+            // The user has seen on another device that the last one was replaced, or this one has
+            // yet to tell them.
+            self.previously_verified.store(hybrid.was_compared(), Ordering::SeqCst);
+        }
+
+        changed
     }
 
     /// The ML-DSA side of the identity.
@@ -1126,6 +1172,8 @@ impl OtherUserIdentityData {
 
         #[cfg(feature = "post-quantum")]
         let hybrid = hybrid_after(&self.hybrid, &self.master_key, &master_key);
+        #[cfg(feature = "post-quantum")]
+        let updated_is_verified = updated_is_verified && hybrid.read().is_checked();
 
         let new = Self {
             user_id: master_key.user_id().into(),
@@ -1324,8 +1372,12 @@ impl OwnUserIdentityData {
         // The signature is only for the Ed25519 master key. With other ML-DSA keys than the ones we
         // accepted it's another identity.
         #[cfg(feature = "post-quantum")]
-        if identity.hybrid.read().has_pin_violation() {
-            return false;
+        {
+            // And a signature alone doesn't say that someone compared them, see `checked_notes`.
+            let hybrid = identity.hybrid.read();
+            if hybrid.has_pin_violation() || !hybrid.is_checked() {
+                return false;
+            }
         }
 
         self.user_signing_key.verify_master_key(&identity.master_key).is_ok()
@@ -1359,7 +1411,7 @@ impl OwnUserIdentityData {
         let mut hybrid = self.hybrid.write();
         let before = hybrid.clone();
         hybrid.see(fingerprints);
-        hybrid.pin_first();
+        hybrid.pin_first(false);
 
         *hybrid != before
     }

@@ -435,6 +435,16 @@ impl UserIdentity {
         self.inner.is_verified()
     }
 
+    /// Is this identity of another user verified by a comparison from before it
+    /// had ML-DSA keys, and by none since?
+    #[cfg(feature = "post-quantum")]
+    pub fn was_verified_without_ml_dsa(&self) -> bool {
+        match &self.inner {
+            CryptoUserIdentity::Own(_) => false,
+            CryptoUserIdentity::Other(identity) => identity.was_verified_without_ml_dsa(),
+        }
+    }
+
     /// True if we verified this identity at some point in the past.
     ///
     /// To reset this latch back to `false`, one must call

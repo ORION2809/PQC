@@ -193,11 +193,12 @@ Calls, two people included, go through LiveKit with its frame encryption on.
 
 Ed25519 device keys and cross-signing stay. A forged signature is only useful at the moment
 of attack, so it cannot open recordings afterwards. ML-DSA alongside Ed25519 is the next
-version's work. Five steps are done: approved devices publish a certificate, the app wants one
+version's work, and most of it is done: approved devices publish a certificate, the app wants one
 from new contacts and new devices, one-time keys have both signatures, devices sign the sessions
-that they open, and the emoji that people compare depend on all of these keys (section 8a). **What the
-app remembers of a comparison still depends on elliptic curves alone**, so someone who can break those can
-still have a person shown as checked.
+that they open, the emoji that people compare depend on all of these keys, and "checked" needs a sealed
+note besides the signature (section 8a). **Each message in a group is still signed with Ed25519 alone.**
+To write in another member's name someone would need the group's key, control of the server and a way to
+break Ed25519.
 
 Only devices signed by their owner's identity receive keys (the SDK's identity-based
 strategy). A changed identity stops sending until the user accepts it.
@@ -295,6 +296,33 @@ and the numbers are made from, one for the device that started and one for the o
   comparison or in its answer, as `io.github.orion2809.ml_dsa_65`. The key needs no signature, as H covers
   it. After the comparison the older device treats it like one with a certificate, so the account's
   secrets reach it over signed sessions only. With these it makes its certificate.
+
+**Who was compared.** In Matrix that is an Ed25519 signature on the person's master key, and a server
+throws away any other signature there. It's still needed. In addition, each device wants a note that it wrote
+itself or that another device of the user has sealed. These are in the account's data, one for each contact:
+
+    type:       "io.github.orion2809.checked." || hex(HMAC-SHA-256(name key, user ID), first 16 bytes)
+    content:    { "nonce", "ciphertext" }, XChaCha20-Poly1305 with the type as associated data
+    keys:       HKDF-SHA-256(salt = none, ikm = seed of the user-signing key,
+                             info = "io.github.orion2809.nacre/checked/1/" || "name" or "seal", 32 bytes)
+    plaintext:  JSON with the user ID, the fingerprint, whether it was compared, whether the user decided
+                it or a device just saw it first, and when; padded to 1,024 bytes
+
+- **Without a note, or with one that can't be opened, nobody is shown as checked,** whoever has signed
+  what. Such a signature doesn't stop anything either.
+- **Notes about people who were only seen** let a new device start with the fingerprints that the others
+  know, and not with what the server shows first. If the server shows another one, the app asks. A decision
+  of the user counts for all their devices. Of two decisions the later one counts, and a decision
+  counts more than what a device just saw.
+- **A comparison from before the certificates** carries over when a device that knows of it sees the
+  first certificate: the key that was compared has signed the ML-DSA key. The note says that it was made
+  before, and a new comparison replaces it. This is as good as that comparison if nobody could forge
+  Ed25519 at that time.
+- **The server** can hold a note back or show an older one. It can't make one, change one, or put one in
+  another's place. It sees how many there are and when they change, and no names.
+
+Only the user's own approved devices have the seed that these keys come from. Who makes a new identity
+begins with new notes.
 
 The app stores the result of the check and not the certificate, which would be read for each message.
 After the update it asks the server once for the devices of everyone it knows.

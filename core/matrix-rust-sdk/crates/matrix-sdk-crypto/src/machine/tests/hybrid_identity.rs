@@ -284,7 +284,7 @@ async fn test_a_new_identity_has_to_be_accepted_and_needs_a_certificate() {
     assert!(!identity(&machine).await.identity_needs_user_approval());
 }
 
-/// Being marked as checked is a signature on the Ed25519 key alone.
+/// The signature that marks someone as checked is on the Ed25519 key alone.
 #[async_test]
 async fn test_a_checked_contact_is_no_longer_checked_with_other_ml_dsa_keys() {
     require_certificates();
@@ -292,6 +292,8 @@ async fn test_a_checked_contact_is_no_longer_checked_with_other_ml_dsa_keys() {
     machine.bootstrap_cross_signing(false).await.unwrap();
     let own = machine.store().private_identity().lock().await.clone();
     let mut bob = Person::new(bob()).with(device_id!("PHONE"), true).await;
+    bob.show_to(&machine).await;
+    identity(&machine).await.verify().await.unwrap();
 
     // The server shows Alice's signature on Bob's master key.
     let data = OtherUserIdentityData::from_private(&bob.identity).await;

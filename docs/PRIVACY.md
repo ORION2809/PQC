@@ -24,7 +24,8 @@ days old at most, so after 32 days nothing that anyone sent is left, in any copy
 
 What stays until the account or the chat goes: accounts and their public keys, who is in which chat,
 chat names and pictures, how far each person has read, when the newest message of a chat was sent and
-by whom (without what it said), and the sealed keys of old messages, which open nothing any more.
+by whom (without what it said), the sealed keys of old messages, which open nothing any more, and in
+each account one sealed note for every person whose keys a device has seen, without their name.
 IP addresses go after 7 days.
 
 So the honest promise is "we can't read your messages or hear your calls, and we don't keep them",

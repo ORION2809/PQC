@@ -129,6 +129,7 @@ Changed:
 - `crates/matrix-sdk/src/room/futures.rs`
 - `crates/matrix-sdk/src/room/mod.rs`
 - `crates/matrix-sdk/src/sliding_sync/mod.rs`
+- `crates/matrix-sdk/src/sync.rs`
 - `crates/matrix-sdk/tests/integration/event_cache/mod.rs`
 - `crates/matrix-sdk/tests/integration/event_cache/threads/mod.rs`
 - `crates/matrix-sdk/tests/integration/latest_event.rs`
@@ -144,6 +145,8 @@ Added:
 - `crates/matrix-sdk-crypto/src/identities/testdata/`
 - `crates/matrix-sdk-crypto/src/machine/own_certificate.rs`
 - `crates/matrix-sdk-crypto/src/machine/waiting_messages.rs`
+- `crates/matrix-sdk-crypto/src/machine/checked_notes.rs`
+- `crates/matrix-sdk-crypto/src/machine/tests/checked_notes.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/compared_keys.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/hybrid_identity.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/own_certificate.rs`
@@ -153,5 +156,6 @@ Added:
 - `crates/matrix-sdk-crypto/src/olm/session_signature.rs`
 - `crates/matrix-sdk-crypto/src/store/remembered.rs`
 - `crates/matrix-sdk-crypto/src/verification/compared_keys.rs`
+- `crates/matrix-sdk/src/encryption/checked_notes.rs`
 - `crates/matrix-sdk/src/encryption/symmetric_backup.rs`
 - `crates/matrix-sdk/src/event_cache/known_events.rs`

@@ -730,13 +730,17 @@ impl IdentityManager {
                 }
             }
             UserIdentityData::Other(mut identity) => {
+                #[cfg(feature = "post-quantum")]
+                let was_checked = maybe_verified_own_identity
+                    .is_some_and(|own_identity| own_identity.is_identity_signed(&identity));
                 let has_changed = identity.update(
                     master_key,
                     self_signing,
                     maybe_verified_own_identity.map(|o| o.user_signing_key()),
                 )?;
                 #[cfg(feature = "post-quantum")]
-                let has_changed = identity.see_certificates(fingerprints) | has_changed;
+                let has_changed =
+                    identity.see_certificates(fingerprints, was_checked) | has_changed;
 
                 if has_changed {
                     Ok(IdentityUpdateResult::Updated(identity.into()))
@@ -800,7 +804,7 @@ impl IdentityManager {
             // pinned.
             let identity = OtherUserIdentityData::new(master_key, self_signing)?;
             #[cfg(feature = "post-quantum")]
-            identity.see_certificates(fingerprints);
+            identity.see_certificates(fingerprints, false);
             let is_verified = maybe_verified_own_identity
                 .is_some_and(|own_user_identity| own_user_identity.is_identity_signed(&identity));
             if is_verified {
