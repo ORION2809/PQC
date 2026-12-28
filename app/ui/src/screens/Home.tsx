@@ -68,7 +68,7 @@ export function Home() {
       {room && open ? (
         <Conversation key={room} room={open} />
       ) : (
-        <div className="nothing-open">
+        <aside className="nothing-open" aria-label="Nothing open">
           <div className="hero">
             <span className="hero-shell" aria-hidden><Shell /><Mark size={56} /></span>
             <h2>Pick a chat</h2>
@@ -80,7 +80,7 @@ export function Home() {
               <span><kbd>Ctrl</kbd><kbd>,</kbd></span><span>Settings</span>
             </div>
           </div>
-        </div>
+        </aside>
       )}
       {sheet === 'new' && <NewChat onClose={() => setSheet(null)} />}
       {sheet === 'settings' && <Settings onClose={() => setSheet(null)} />}

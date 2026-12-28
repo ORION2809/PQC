@@ -221,7 +221,7 @@ export function Menu({ at, entries, onClose, head }: { at: { x: number; y: numbe
   }
   // On the page's body, so that no pane with a blur or a slide behind it becomes the box it's placed in.
   return createPortal(
-    <div className="menu-back" onMouseDown={(event) => event.target === event.currentTarget && onClose()} onContextMenu={(event) => event.preventDefault()}>
+    <div className="menu-back" role="dialog" aria-label="Menu" onMouseDown={(event) => event.target === event.currentTarget && onClose()} onContextMenu={(event) => event.preventDefault()}>
       <div
         ref={box}
         className="menu"
