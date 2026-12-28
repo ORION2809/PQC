@@ -4,7 +4,7 @@ import { Button, Dialog, Field, Mark } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { app, attempt, kept, recoveryKept, say, useStore } from '../store'
 import { shortName } from '../format'
-import { saveFile } from '../system'
+import { inView, saveFile } from '../system'
 
 const server = kept('server', '', true)
 
@@ -136,6 +136,26 @@ function useKeeps() {
     : 'A new phone gets only the messages and files that the server still has. Older ones stay on your other devices.'
 }
 
+/**
+ * Clears the clipboard when the person comes back from where they kept the key. Some systems let a
+ * page do that only while it is in front, or right after a press, so it tries at each of these.
+ * While they check their copy they may bring its last letters along, so then it waits for the end.
+ */
+function useClearedCopy(copied: boolean, checking: boolean, done: () => void) {
+  useEffect(() => {
+    if (!copied || checking) return
+    let away = false
+    const left = () => { away ||= !inView() }
+    const back = () => {
+      if (away && inView()) navigator.clipboard.writeText('').then(done, () => {})
+    }
+    const events = [['blur', left], ['visibilitychange', left], ['focus', back], ['visibilitychange', back], ['click', back]] as const
+    events.forEach(([name, work]) => addEventListener(name, work, true))
+    return () => events.forEach(([name, work]) => removeEventListener(name, work, true))
+  }, [copied, checking])
+  useEffect(() => () => { if (copied) void navigator.clipboard.writeText('').catch(() => {}) }, [copied])
+}
+
 /** Shows the recovery key once, and goes on only when it was really kept. */
 export function Recovery({ onDone }: { onDone?: () => void }) {
   const [key, setKey] = useState<string | null>(null)
@@ -143,6 +163,8 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
   const [checking, setChecking] = useState(false)
   const [typed, setTyped] = useState('')
   const [wrong, setWrong] = useState(false)
+  const [copied, setCopied] = useState(false)
+  useClearedCopy(copied, checking, () => setCopied(false))
   const keeps = useKeeps()
   const parts = key?.split(' ') ?? []
   const last = parts.slice(-1)[0] ?? ''
@@ -175,8 +197,8 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
         <div className="pair">
           <Button onClick={async () => {
             await navigator.clipboard.writeText(key)
-            say('Copied. The copy is cleared in a minute.')
-            setTimeout(() => void navigator.clipboard.writeText('').catch(() => {}), 60_000)
+            setCopied(true)
+            say('Copied. Other apps can read it until you come back here.')
           }}><Copy size={17} aria-hidden /> Copy</Button>
           <Button onClick={() => attempt(saveFile('nacre-recovery-key.txt', new Blob([`Nacre recovery key\n\n${key}\n`], { type: 'text/plain' })))}><Download size={17} aria-hidden /> Save file</Button>
         </div>
@@ -190,6 +212,7 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
       <form className="stack" onSubmit={async (event) => {
         event.preventDefault()
         if (typed.trim() !== last) return setWrong(true)
+        setCopied(false)
         setKey(null)
         recoveryKept.set(true)
         onDone?.()
