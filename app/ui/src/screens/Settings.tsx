@@ -47,7 +47,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
     ),
     profile: () => <ProfilePage />,
     protection: () => <ProtectionPage />,
-    devices: () => <DevicesPage />,
+    devices: () => <DevicesPage onAccount={() => setPage('account')} />,
     lock: () => <LockPage />,
     notifications: () => <NotificationsPage />,
     look: () => <LookPage />,
@@ -161,7 +161,7 @@ function ProtectionPage() {
 
 type Device = { id: string; name: string | null; last_seen: number | null; this: boolean; approved: boolean }
 
-function DevicesPage() {
+function DevicesPage({ onAccount }: { onAccount: () => void }) {
   const [list, setList] = useState<Device[] | null>(null)
   const [removing, setRemoving] = useState<Device | null>(null)
   const [renaming, setRenaming] = useState<Device | null>(null)
@@ -197,7 +197,10 @@ function DevicesPage() {
         }
         setRemoving(null)
         await load()
-      }} />}
+      }}>
+        <p>It’s signed out and clears its chats when it’s next online.</p>
+        {removing.approved && <p>If it was lost or stolen, that isn’t enough, because its keys could be copied before. Also change your password, and choose “Someone saw my recovery key”. Both are in <button type="button" className="link" onClick={onAccount}>Settings, Account</button>.</p>}
+      </OneField>}
     </div>
   )
 }
