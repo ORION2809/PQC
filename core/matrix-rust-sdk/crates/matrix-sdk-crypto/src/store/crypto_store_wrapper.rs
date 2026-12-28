@@ -273,6 +273,11 @@ impl CryptoStoreWrapper {
         Ok(())
     }
 
+    /// Add a session to the cache without saving it.
+    pub async fn cache_session(&self, session: Session) {
+        self.sessions.add(session).await;
+    }
+
     pub async fn get_sessions(
         &self,
         sender_key: &str,

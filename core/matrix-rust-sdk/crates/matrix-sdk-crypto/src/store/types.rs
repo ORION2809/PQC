@@ -73,7 +73,7 @@ impl PendingChanges {
 
 /// Aggregated changes to be saved in the database.
 // If you ever add a field here, make sure to update `Changes::is_empty` too.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 #[allow(missing_docs)]
 pub struct Changes {
     pub private_identity: Option<PrivateCrossSigningIdentity>,
