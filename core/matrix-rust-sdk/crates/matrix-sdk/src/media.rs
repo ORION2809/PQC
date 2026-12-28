@@ -53,8 +53,12 @@ use crate::{
     client::futures::SendMediaUploadRequest, config::RequestConfig,
 };
 
-/// A conservative upload speed of 1Mbps
-const DEFAULT_UPLOAD_SPEED: u64 = 125_000;
+/// The slowest upload that is still worth waiting for, in bytes per second.
+///
+/// Not 1Mbps as in the upstream SDK: a large file on a slower connection could
+/// never arrive, however often it was tried. The send queue notices by itself
+/// when nothing moves any more.
+const DEFAULT_UPLOAD_SPEED: u64 = 4_000;
 /// 5 min minimal upload request timeout, used to clamp the request timeout.
 const MIN_UPLOAD_REQUEST_TIMEOUT: Duration = Duration::from_secs(60 * 5);
 /// The server name used to generate local MXC URIs.

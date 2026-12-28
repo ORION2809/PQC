@@ -4711,6 +4711,17 @@ impl Client {
         false
     }
 
+    /// Send every request from now on with another HTTP client, and so over new
+    /// connections.
+    ///
+    /// After a change of the network or a long sleep, the old connections can
+    /// be dead without anyone knowing yet. A request that is sent over one of
+    /// them waits until it times out.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn use_new_connections(&self, client: reqwest::Client) {
+        *self.inner.http_client.newer.write().unwrap() = Some(client);
+    }
+
     /// Wait until the server has told this client about its rooms at some point
     /// after the given one.
     ///

@@ -90,13 +90,14 @@ impl News {
         *self.since.lock().expect("not poisoned") = Some(Instant::now());
     }
 
-    async fn wait(&self, client: &matrix_sdk::Client) {
+    /// Says whether this device knows what happened meanwhile.
+    async fn wait(&self, client: &matrix_sdk::Client) -> bool {
         let since = *self.since.lock().expect("not poisoned");
         let in_vain = *self.in_vain.lock().expect("not poisoned");
-        let Some(break_at) = since.filter(|_| in_vain.is_none_or(|at| at.elapsed() > NEWS_AGAIN))
-        else {
-            return;
-        };
+        let Some(break_at) = since else { return true };
+        if in_vain.is_some_and(|at| at.elapsed() < NEWS_AGAIN) {
+            return false;
+        }
         let heard = tokio::time::timeout(NEWS_WAIT, client.heard_after(break_at)).await;
         if heard.is_err() {
             *self.in_vain.lock().expect("not poisoned") = Some(Instant::now());
@@ -107,6 +108,7 @@ impl News {
                 *since = None;
             }
         }
+        heard.is_ok()
     }
 }
 
@@ -567,8 +569,12 @@ impl Engine {
         client.set_send_guard(Box::new(move |room| {
             let engine = engine.clone();
             Box::pin(async move {
-                if let Ok(active) = engine.active().await {
-                    active.news.wait(&active.client).await;
+                if let Ok(active) = engine.active().await
+                    && !active.news.wait(&active.client).await
+                {
+                    // The news can take longer than the message. Then the server is asked who is in
+                    // this chat, because someone new couldn't open it otherwise.
+                    room.mark_members_missing();
                 }
                 let fine = async {
                     let members = rooms::members(&room).await?;
@@ -840,11 +846,18 @@ impl Engine {
             }
         };
         let mut results = Vec::new();
+        let mut failed = false;
         for room in rooms {
             let reader = Reader::of(&room);
             let mut pages = std::pin::pin!(room.search_messages(query.to_owned()));
-            let Some(Ok(page)) = pages.next().await else {
-                continue;
+            let page = match pages.next().await {
+                Some(Ok(page)) => page,
+                Some(Err(error)) => {
+                    tracing::warn!("Couldn't search a chat: {error}");
+                    failed = true;
+                    continue;
+                }
+                None => continue,
             };
             for (at, event) in page.events.into_iter().take(20) {
                 let Ok(event) = room.load_or_fetch_event(&event, None).await else {
@@ -874,6 +887,10 @@ impl Engine {
                     "content": content,
                 }));
             }
+        }
+        // As on a full disk. "Nothing found" would be wrong.
+        if failed && results.is_empty() {
+            return Err(Error::new("search", "The search doesn’t work right now."));
         }
         results.sort_by_key(|result| std::cmp::Reverse(result["at"].as_u64()));
         Ok(json!({ "results": results }))

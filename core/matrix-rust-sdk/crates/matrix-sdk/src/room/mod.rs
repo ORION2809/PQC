@@ -3947,6 +3947,21 @@ impl Room {
             warn!(?room_id, "failed to remove room from m.direct account data: {e}");
         }
 
+        self.drop_from_stores().await
+    }
+
+    /// Forget this room on this device only.
+    ///
+    /// For a room that the user left and forgot on another device: a homeserver
+    /// tells that only to the devices that were syncing at the time.
+    pub async fn forget_here(&self) -> Result<()> {
+        self.client.base_client().room_left(self.room_id()).await?;
+        self.drop_from_stores().await
+    }
+
+    async fn drop_from_stores(&self) -> Result<()> {
+        let room_id = self.room_id();
+
         self.client.base_client().forget_room(room_id).await?;
 
         if let Some(event_cache) = self.client.event_cache() {

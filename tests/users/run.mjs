@@ -75,7 +75,7 @@ function inward(args) {
 }
 
 // Clocks that are wrong by some minutes are common. Kofi's phone is late, Mei's tablet is early.
-const { world, book, people, context, register, close } = await cast(out, { seed: options.seed, offset: Number(options.offset), heard, ...(options.phone && { phone: { who: chosen[0], kind: options.phone } }), skews: options.trouble !== '0' ? { 'kofi-phone': -420, 'mei-tablet': 200 } : {} })
+const { world, book, people, context, register, signIn, close } = await cast(out, { seed: options.seed, offset: Number(options.offset), heard, ...(options.phone && { phone: { who: chosen[0], kind: options.phone } }), skews: options.trouble !== '0' ? { 'kofi-phone': -420, 'mei-tablet': 200 } : {} })
 context.calls = options.calls !== '0'
 
 // ------------------------------------------------------------------------------- one device's day
@@ -121,6 +121,8 @@ async function live(g, end) {
         await wait(1500)
         await g.reload().catch(() => {})
         await until(async () => (await g.look()).heading === 'home', 15_000)
+        // Signing in on a new phone didn't get through. Its owner tries again.
+        if ((await g.look()).state === 'signed_out' && g.owner.key) await signIn(g).then(() => write({ kind: 'note', gadget: g.name, note: 'signed in again' }), (error) => write({ kind: 'failed', gadget: g.name, move: 'signin', calm: false, words: error.message.split('\n').slice(0, 4).join(' | ') }))
       }
       await wait(500)
       continue

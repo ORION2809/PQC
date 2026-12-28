@@ -162,7 +162,7 @@ use matrix_sdk_base::{
     },
     task_monitor::BackgroundTaskHandle,
 };
-use matrix_sdk_common::{boxed_into_future, locks::Mutex as SyncMutex};
+use matrix_sdk_common::{boxed_into_future, locks::Mutex as SyncMutex, timeout::timeout};
 use mime::Mime;
 #[cfg(feature = "unstable-msc4354")]
 use ruma::events::sticky::StickyDurationMs;
@@ -491,6 +491,33 @@ impl SendQueueData {
             is_dropping: Arc::new(false.into()),
             report_media_upload_progress: Arc::new(false.into()),
             session_change_task: OnceLock::new(),
+        }
+    }
+}
+
+/// For how long an upload may stand still.
+///
+/// A part of the file can be on its way below us, in the buffers of the
+/// system, so this is longer than it takes to notice a dead connection.
+const UPLOAD_SILENCE: Duration = Duration::from_secs(120);
+
+/// Wait for an upload as long as it gets on. A connection can die without a
+/// word, and the file would hold up everything after it.
+async fn while_it_moves<T>(
+    progress: SharedObservable<TransmissionProgress>,
+    upload: impl IntoFuture<Output = crate::Result<T>>,
+) -> crate::Result<T> {
+    let mut steps = progress.subscribe();
+    let mut upload = std::pin::pin!(upload.into_future());
+    loop {
+        tokio::select! {
+            sent = &mut upload => return sent,
+            step = timeout(steps.next(), UPLOAD_SILENCE) => match step {
+                Ok(Some(_)) => (),
+                Ok(None) => return upload.await,
+                // Recoverable: it's tried again when the queue goes on.
+                Err(_) => return Err(crate::Error::ConcurrentRequestFailed),
+            },
         }
     }
 }
@@ -1223,10 +1250,17 @@ impl RoomSendQueue {
                     .map_err(|err| crate::Error::UnknownError(Box::new(err)))?
                     .into_raw();
 
+                // In the post-quantum mode, each try begins from the start: someone can have
+                // joined since the last one, and couldn't open what was encrypted then.
+                let config = if cfg!(feature = "post-quantum") {
+                    RequestConfig::new().disable_retry()
+                } else {
+                    RequestConfig::short_retry()
+                };
                 let future = room
                     .send_raw(&event_type, &event)
                     .with_transaction_id(&request.transaction_id)
-                    .with_request_config(RequestConfig::short_retry());
+                    .with_request_config(config);
 
                 #[cfg(feature = "unstable-msc4354")]
                 let future = match sticky_duration {
@@ -1278,19 +1312,19 @@ impl RoomSendQueue {
                         ))
                     })?;
 
+                    let progress = progress.unwrap_or_default();
+
                     #[cfg(feature = "e2e-encryption")]
                     let media_source = if room.latest_encryption_state().await?.is_encrypted() {
                         trace!("upload will be encrypted (encrypted room)");
 
                         let mut cursor = std::io::Cursor::new(data);
-                        let mut req = room
+                        let req = room
                             .client
                             .upload_encrypted_file(&mut cursor)
-                            .with_request_config(RequestConfig::short_retry());
-                        if let Some(progress) = progress {
-                            req = req.with_send_progress_observable(progress);
-                        }
-                        let encrypted_file = req.await?;
+                            .with_request_config(RequestConfig::short_retry())
+                            .with_send_progress_observable(progress.clone());
+                        let encrypted_file = while_it_moves(progress, req).await?;
 
                         MediaSource::Encrypted(Box::new(encrypted_file))
                     } else {
@@ -1298,12 +1332,12 @@ impl RoomSendQueue {
 
                         let request_config = RequestConfig::short_retry()
                             .timeout(Media::reasonable_upload_timeout(&data));
-                        let mut req =
-                            room.client().media().upload(&mime, data, Some(request_config));
-                        if let Some(progress) = progress {
-                            req = req.with_send_progress_observable(progress);
-                        }
-                        let res = req.await?;
+                        let req = room
+                            .client()
+                            .media()
+                            .upload(&mime, data, Some(request_config))
+                            .with_send_progress_observable(progress.clone());
+                        let res = while_it_moves(progress, async { Ok(req.await?) }).await?;
 
                         MediaSource::Plain(res.content_uri)
                     };
@@ -1312,12 +1346,12 @@ impl RoomSendQueue {
                     let media_source = {
                         let request_config = RequestConfig::short_retry()
                             .timeout(Media::reasonable_upload_timeout(&data));
-                        let mut req =
-                            room.client().media().upload(&mime, data, Some(request_config));
-                        if let Some(progress) = progress {
-                            req = req.with_send_progress_observable(progress);
-                        }
-                        let res = req.await?;
+                        let req = room
+                            .client()
+                            .media()
+                            .upload(&mime, data, Some(request_config))
+                            .with_send_progress_observable(progress.clone());
+                        let res = while_it_moves(progress, async { Ok(req.await?) }).await?;
                         MediaSource::Plain(res.content_uri)
                     };
 
@@ -3592,6 +3626,7 @@ fn build_redaction_event(
 mod tests {
     use std::{assert_matches, sync::Arc, time::Duration};
 
+    use eyeball::SharedObservable;
     use matrix_sdk_base::store::{
         ChildTransactionId, DependentQueuedRequest, DependentQueuedRequestKind,
         SerializableEventContent,
@@ -3607,12 +3642,36 @@ mod tests {
 
     use super::{
         RoomSendQueueUpdate, build_redaction_event, build_timeline_event,
-        canonicalize_dependent_requests,
+        canonicalize_dependent_requests, while_it_moves,
     };
     use crate::{
-        SessionChange,
+        SessionChange, TransmissionProgress,
         test_utils::{client::MockClientBuilder, mocks::MatrixMockServer},
     };
+
+    #[tokio::test(start_paused = true)]
+    async fn test_an_upload_may_be_slow_but_not_stand_still() {
+        let progress = SharedObservable::new(TransmissionProgress::default());
+        let slow = {
+            let progress = progress.clone();
+            async move {
+                for _ in 0..30 {
+                    tokio::time::sleep(Duration::from_secs(100)).await;
+                    progress.update(|p| p.current += 1);
+                }
+                Ok("sent")
+            }
+        };
+        assert_eq!(while_it_moves(progress.clone(), slow).await.unwrap(), "sent");
+
+        let started = tokio::time::Instant::now();
+        let dead = std::future::pending::<crate::Result<()>>();
+        assert_matches!(
+            while_it_moves(progress, dead).await,
+            Err(crate::Error::ConcurrentRequestFailed)
+        );
+        assert_eq!(started.elapsed().as_secs(), 120);
+    }
 
     #[test]
     fn test_canonicalize_dependent_events_created_at() {

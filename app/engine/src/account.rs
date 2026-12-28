@@ -167,6 +167,17 @@ impl Engine {
                 self.wipe().await?;
                 Some(self.state().await?)
             }
+            // The device slept, or is in another network. The old connection can be dead by now, and
+            // nothing would come over it until it's given up.
+            "app.wake" => {
+                let active = self.active().await?;
+                active.client.use_new_connections(crate::http::client());
+                active.sync.stop().await;
+                active.news.missed();
+                active.sync.start().await;
+                active.client.send_queue().set_enabled(true).await;
+                done()
+            }
             "app.lock" => {
                 let _guard = self.0.switching.lock().await;
                 if self.0.vault.has_passcode()? {
@@ -348,7 +359,7 @@ impl Engine {
                         let bytes = STANDARD
                             .decode(picture)
                             .map_err(|_| Error::bad_request("The picture is damaged"))?;
-                        account.upload_avatar(&mime, bytes).await?;
+                        crate::error::soon(account.upload_avatar(&mime, bytes)).await?;
                     }
                     None => (),
                 }
@@ -1069,20 +1080,42 @@ impl Engine {
         let held = weak.clone();
         let mut failures = client.send_queue().subscribe_errors();
         active.spawn(async move {
-            while let Ok(failure) = failures.recv().await {
-                if failure.is_recoverable {
-                    let Some(active) = held.upgrade() else { return };
-                    active.news.missed();
-                    drop(active);
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                    client.send_queue().set_enabled(true).await;
+            // Short at first: most breaks are over in a moment.
+            let (shortest, longest) = (Duration::from_secs(1), Duration::from_secs(5));
+            let (mut pause, mut last) = (shortest, Instant::now());
+            loop {
+                // A full disk stops the queue without a word, so it's started again now and then.
+                let next = tokio::time::timeout(Duration::from_secs(60), failures.recv());
+                match next.await {
+                    Ok(Ok(failure)) if !failure.is_recoverable => continue,
+                    Ok(Err(RecvError::Closed)) => return,
+                    // With messages waiting in many chats more fail than are read here.
+                    Ok(Ok(_) | Err(RecvError::Lagged(_))) => {
+                        let Some(active) = held.upgrade() else { return };
+                        active.news.missed();
+                        drop(active);
+                        if last.elapsed() > 4 * longest {
+                            pause = shortest;
+                        }
+                        tokio::time::sleep(pause).await;
+                        (pause, last) = (longest.min(2 * pause), Instant::now());
+                    }
+                    Err(_) => (),
                 }
+                // One new start is for all that failed until now.
+                failures = failures.resubscribe();
+                client.send_queue().set_enabled(true).await;
             }
         });
         let client = active.client.clone();
         active.spawn(async move {
             loop {
-                let now = state.get();
+                let mut now = state.get();
+                if matches!(now, SyncState::Idle) {
+                    // Most of the time it only starts anew.
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    now = state.get();
+                }
                 if matches!(now, SyncState::Running) {
                     client.send_queue().set_enabled(true).await;
                 }
@@ -1164,7 +1197,7 @@ pub(crate) fn password_auth(client: &Client, password: &str, session: Option<Str
 
 /// Ask the server whether this is the password. It checks one before it removes
 /// devices, also when there are none to remove.
-async fn check_password(client: &Client, password: &str) -> Result<()> {
+pub(crate) async fn check_password(client: &Client, password: &str) -> Result<()> {
     let auth = password_auth(client, password, None);
     client
         .delete_devices(&[], Some(auth))

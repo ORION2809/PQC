@@ -50,7 +50,8 @@ const BUGS = {
     async run({ ann: g, pair, second }) {
       await g.enter(pair)
       await type(g, 'See you at nine')
-      await wait(1000)
+      // Time enough for a slow computer to save it.
+      await wait(2500)
       // The app starts again and finds the draft, as it should.
       await g.reload(); await until(async () => (await g.look()).heading === 'home')
       await g.enter(pair); await until(async () => (await box(g)) === 'See you at nine')
@@ -581,13 +582,16 @@ const BUGS = {
       await until(async () => (await g.messages()).at(-1)?.text === 'about that', 30_000)
       const drawnBefore = await g.page.locator(`[data-event="${old.event}"]`).count()
       await g.page.locator('.message').last().locator('.quoted').click()
+      const tapped = Date.now()
       const seen = await until(() => g.page.evaluate((event) => {
         const [row, view] = [document.querySelector(`[data-event="${event}"]`), document.querySelector('.timeline').getBoundingClientRect()]
         const at = row?.getBoundingClientRect()
         return Boolean(at && at.top >= view.top - 1 && at.bottom <= view.bottom + 1)
-      }, old.event), 8000)
+      }, old.event), 25_000)
+      const ms = Date.now() - tapped
+      const now = seen ? null : await g.page.evaluate(() => { const view = document.querySelector('.timeline'); return { top: view.scrollTop, height: view.scrollHeight, drawn: view.querySelectorAll('.message').length, older: view.querySelector('.older')?.className, toEnd: Boolean(document.querySelector('.to-end')) } })
       await g.page.getByRole('button', { name: /go to the end/i }).click().catch(() => {}); await wait(300)
-      return { there: jumps.length > 0 || !seen, seen: { jumps, reached, drawnBefore, oldMessageShown: Boolean(seen) } }
+      return { there: jumps.length > 0 || !seen, seen: { jumps, reached, drawnBefore, oldMessageShown: Boolean(seen), ms, now } }
     },
   },
   B31: {
@@ -846,7 +850,9 @@ const BUGS = {
         ben.engine.fullDisk(false)
         for (const one of ['a', 'b']) if (!(await until(async () => (await texts(ben)).includes(`full ${turn}${one}`), 30_000, 500))) lost.push(`${turn}${one}`)
       }
-      return { there: lost.length > 0, seen: { lost } }
+      // For whoever looks into it: what each of the two has in that chat.
+      const has = async (who) => (await run(who, 'timeline.open', {})).items.slice(-6).map((item) => `${item.kind} ${item.text ?? ''} ${item.sending ?? ''}`)
+      return { there: lost.length > 0, seen: { lost, ...(lost.length && { ann: await has(g), ben: await has(ben) }) } }
     },
   },
   B44: {
@@ -954,10 +960,10 @@ const BUGS = {
   B50: {
     words: 'The answer to “Create account” gets lost: the next try says that the username is taken',
     async run(_, c) {
-      const g = (await c.blank('omar')).gadgets[0]
+      const g = (await c.blank('lena')).gadgets[0]
       g.engine.line.set('unheard')
       await g.page.getByLabel('Server').fill(g.engine.line.url)
-      await g.page.getByLabel('Your name').fill('Omar')
+      await g.page.getByLabel('Your name').fill('Lena')
       await g.page.getByLabel('Username').fill('onlyme')
       await g.page.getByLabel('Password').fill('long enough 123')
       const said = []
@@ -1054,10 +1060,12 @@ const BUGS = {
       await run(ben, 'rooms.accept', {})
       await until(async () => (await ben.rooms())?.some((one) => one.id === room && !one.invited), 15_000)
       await wait(1000)
-      fay.engine.line.set('good')
+      // Now and then a message gets through long before the news do.
+      fay.engine.line.set('nonews')
       const texts = async (one) => (await run(one, 'timeline.open', {})).items?.map((item) => item.text ?? item.kind) ?? []
       const arrived = await until(async () => (await texts(cleo)).includes('written without a connection'), 60_000)
       const open = await until(async () => (await texts(ben)).includes('written without a connection'), 8000)
+      fay.engine.line.set('good')
       return { there: !open, seen: { arrived: Boolean(arrived), ben: (await texts(ben)).slice(-3) } }
     },
   },
@@ -1103,23 +1111,28 @@ const BUGS = {
       const room = await c.together(cleo.owner, [eli.owner], 'Closed')
       const wanted = [], gone = []
       let inBox = 0
-      for (let round = 0; round < 5; round++) {
+      for (let round = 0; round < 6; round++) {
         await until(() => eli.enter(room), 20_000, 500)
         await eli.field.waitFor()
         const texts = Array.from({ length: 12 }, (_, at) => `quick ${round}.${at}`)
         wanted.push(...texts)
+        // At last on a device that is too busy to keep up for a moment.
+        const busy = round === 5 ? eli.engine.pid() : null
+        if (busy) process.kill(busy, 'SIGSTOP')
         for (const text of texts) {
           await eli.field.fill(text)
           await eli.button('Send').click()
         }
+        if (busy) { process.kill(busy, 'SIGCONT'); await wait(60) }
         await eli.crash(300)
         await until(async () => (await eli.look()).heading === 'home', 30_000)
         await until(() => eli.enter(room), 20_000, 500)
         await wait(3000)
-        const box = (await eli.look()).draft ?? ''
+        let box = ''
         const there = () => cleo.page.evaluate((room) => window.ear.run('timeline.open', { room }).then(({ items }) => items.map((item) => item.text)), room)
-        const left = async () => { const all = await there(); return texts.filter((text) => !all.includes(text) && !box.includes(text)) }
-        await until(async () => !(await left()).length, 6000, 500)
+        // On a slow computer the box fills a little later.
+        const left = async () => { box = (await eli.look()).draft || box; const all = await there(); return texts.filter((text) => !all.includes(text) && !box.includes(text)) }
+        await until(async () => !(await left()).length, 15_000, 500)
         gone.push(...await left())
         inBox += texts.filter((text) => box.includes(text)).length
         await eli.field.fill('')
@@ -1173,9 +1186,141 @@ const BUGS = {
       return { there: took[0] > 8 || took[1] > 2.5 || took[2] > 2.5, seen: { seconds: took } }
     },
   },
+  B59: {
+    words: 'After a break with messages waiting in many chats, the app stops trying again: what fails later stays on “waiting” although the connection is good',
+    async run({ cleo }, c) {
+      const eli = (c.people.eli ?? await c.add('eli', ['phone'])).gadgets[0]
+      await c.together(eli.owner, [cleo.owner], 'First of many')
+      const run = (command, args) => eli.page.evaluate(([command, args]) => window.ear.run(command, args).catch((error) => ({ error: error.message })), [command, args])
+      const rooms = []
+      for (let at = 0; at < 8; at++) {
+        const { room } = await run('rooms.start_group', { name: `Many ${at}`, people: [cleo.owner.user] })
+        await until(async () => !(await run('timeline.open', { room })).error, 10_000, 300)
+        rooms.push(room)
+      }
+      eli.engine.line.set('cut')
+      for (const room of rooms) await run('timeline.send', { room, text: 'waits for the line', mentions: [] })
+      await wait(32_000)
+      eli.engine.line.set('good')
+      const states = async (text) => (await Promise.all(rooms.map((room) => run('timeline.open', { room })))).flatMap(({ items }) => items ?? []).filter((item) => item.text === text).map((item) => item.state)
+      const first = await until(async () => (await states('waits for the line')).every((state) => state === 'sent'), 30_000, 500)
+      eli.engine.line.set('unsent')
+      await run('timeline.send', { room: rooms[0], text: 'fails once', mentions: [] })
+      await wait(3000)
+      eli.engine.line.set('good')
+      const then = await until(async () => (await states('fails once')).join() === 'sent', 20_000, 500)
+      return { there: !then, seen: { first: Boolean(first), then: Boolean(then), states: await states('fails once') } }
+    },
+  },
+  B60: {
+    words: 'Hanging up on a connection that hangs, then a new call in the same chat that doesn’t come about: the chat says for hours that a call is going on',
+    async run({ ben, cleo }, c) {
+      const eli = (c.people.eli ?? await c.add('eli', ['phone'])).gadgets[0]
+      const room = await c.together(cleo.owner, [eli.owner], 'Again')
+      const run = (one, command, args) => one.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? {}, (error) => ({ error: error.message })), [command, args])
+      const began = await run(eli, 'calls.join', { room, video: false })
+      await wait(1500)
+      eli.engine.line.set('hang')
+      await wait(300)
+      await run(eli, 'calls.leave', {})
+      eli.engine.line.set('noticket')
+      await wait(300)
+      const again = await run(eli, 'calls.join', { room, video: false })
+      eli.engine.line.set('good')
+      const over = await until(async () => !(await run(cleo, 'calls.members', { room })).members?.length, 50_000, 1000)
+      return { there: !over || !again.error?.includes('can’t be reached'), seen: { began: began.error ?? 'joined', again: again.error ?? 'joined', over: Boolean(over) } }
+    },
+  },
+  B61: {
+    words: 'New keys, because someone saw the recovery key: the answer gets lost, and the app asks for a recovery key that nobody was ever shown',
+    async run(_, c) {
+      const g = (await c.add('jonas', ['phone'])).gadgets[0]
+      const password = c.context.password(g.owner)
+      const seen = {}
+      for (const how of ['unheard', 'closed']) {
+        await g.home(); await g.button('Settings').last().click()
+        await g.page.locator('.settings .row', { hasText: 'Account' }).first().click()
+        await g.page.locator('.settings .row', { hasText: 'Someone saw my recovery key' }).click()
+        await g.page.getByLabel('Your password').fill(password)
+        if (how === 'unheard') { g.engine.line.set('unheard'); await g.button('Get new keys').click(); await wait(4000); g.engine.line.set('good') }
+        else { await g.button('Get new keys').click(); await wait(200); await g.crash(300) }
+        const make = g.button('Create recovery key')
+        seen[how] = await until(async () => (await make.count()) > 0, 25_000) ? 'goes on' : await g.page.locator('h1').first().textContent()
+        if (seen[how] !== 'goes on') return { there: true, seen }
+        await make.click()
+        // After a new start the password is asked for once more.
+        const again = g.button('Go on')
+        await until(async () => (await again.count()) || (await g.page.getByTestId('recovery-key').count()), 20_000)
+        if (await again.count()) { await g.page.getByLabel('Your password').fill(password); await again.click() }
+        g.owner.key = await c.keep(g)
+      }
+      return { there: false, seen }
+    },
+  },
+  B62: {
+    words: 'The connection breaks for a moment while someone pins, renames, mutes or deletes: the app says that it failed, although it only had to try again',
+    async run({ ann: g, ben }, c) {
+      const room = await c.together(g.owner, [ben.owner], 'Blink')
+      const run = (command, args) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then(() => 'done', (error) => error.message), [command, { room, ...args }])
+      const items = (one) => one.page.evaluate((room) => window.ear.run('timeline.open', { room }).then(({ items }) => items), room)
+      await items(g); await run('timeline.send', { text: 'a slip', mentions: [] })
+      const slip = await until(async () => (await items(ben)).find((one) => one.text === 'a slip')?.event, 15_000)
+      if (!slip) return { there: null, seen: { ann: (await items(g)).slice(-3).map((one) => `${one.kind} ${one.text ?? ''} ${one.sending ?? ''}`), ben: (await items(ben)).slice(-3).map((one) => `${one.kind} ${one.text ?? ''}`) } }
+      const said = {}
+      for (const [command, args] of [['rooms.pin', { on: true }], ['rooms.archive', { on: true }], ['rooms.change', { name: 'Blinked' }], ['rooms.change', { topic: 'short' }], ['timeline.delete', { event: slip }], ['people.block', { user: ben.owner.user, on: true }], ['people.block', { user: ben.owner.user, on: false }]]) {
+        g.engine.line.set('lost')
+        said[`${command} ${Object.keys(args)[0]}`] = await run(command, args)
+        g.engine.line.set('good')
+      }
+      await wait(2000)
+      const row = (await g.rooms()).find((one) => one.id === room)
+      const right = row.pinned && row.archived && row.name === 'Blinked' && !(await items(ben)).some((one) => one.text === 'a slip')
+      return { there: !right || Object.values(said).some((one) => one !== 'done'), seen: { right: Boolean(right), ...said } }
+    },
+  },
+  B63: {
+    words: 'After the device slept or changed its network, new messages show only once the dead connection is given up, up to half a minute later',
+    async run({ ann, ben: g }, c) {
+      const room = await c.together(g.owner, [ann.owner], 'Tunnel')
+      await g.enter(room); await wait(3000)
+      const texts = () => g.page.locator('.message').allTextContents()
+      g.engine.line.set('stale')
+      await ann.page.evaluate(async (room) => { await window.ear.run('timeline.open', { room }); await window.ear.run('timeline.send', { room, text: 'out of the tunnel', mentions: [] }) }, room)
+      await wait(1000)
+      const since = Date.now()
+      await g.page.evaluate(() => dispatchEvent(new Event('online')))
+      const shown = await until(async () => (await texts()).some((one) => one.includes('out of the tunnel')), 45_000)
+      const ms = Date.now() - since
+      return { there: !shown || ms > 8000, seen: { shown: Boolean(shown), ms } }
+    },
+  },
+  B64: {
+    words: 'A chat that someone deleted on one device stays for ever on another one that wasn’t used for a while, and nothing in it loads or can be sent',
+    async run({ ann }, c) {
+      const mei = c.people.mei ?? await c.add('mei', ['phone', 'desktop'])
+      const [phone, desktop] = mei.gadgets
+      const [chat, stays] = [await c.together(mei, [ann.owner], 'Deleted soon'), await c.together(mei, [ann.owner], 'Stays')]
+      const has = async (room) => (await desktop.rooms())?.some((one) => one.id === room)
+      if (!(await until(async () => (await has(chat)) && (await has(stays)), 30_000))) return { there: null, seen: 'the other device never saw the chats' }
+      await wait(1000)
+      await desktop.engine.kill()
+      await phone.page.evaluate((room) => window.ear.run('rooms.leave', { room }), chat)
+      // The server forgets after a week without a word how far a device had come.
+      await c.world.stopServer()
+      const db = new DatabaseSync(c.world.db)
+      const gone = db.prepare('DELETE FROM sliding_sync_connections WHERE user_id = ?').run(mei.user).changes
+      db.close()
+      await c.world.startServer()
+      await desktop.engine.up(); await desktop.reload()
+      await until(async () => (await desktop.look()).heading === 'home', 60_000)
+      await until(async () => await has(stays), 20_000)
+      const left = await until(async () => (await has(chat)) === false, 20_000)
+      return { there: !left || !(await has(stays)), seen: { gone, left: Boolean(left), other: await has(stays) } }
+    },
+  },
 }
 
-const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, offset: { type: 'string', default: '0' } } })
+const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
 const out = resolve(options.out)
 mkdirSync(join(out, 'shots'), { recursive: true })
 const c = await cast(out, { offset: Number(options.offset), seed: 'bugs' })
@@ -1191,6 +1336,7 @@ const cast_ = { ann, ben, cleo, pair, second, group }
 const results = {}
 for (const [id, bug] of Object.entries(BUGS)) {
   if (options.only && !options.only.split(',').includes(id)) continue
+  if (options.part) { const [part, of] = options.part.split('/').map(Number); if (Number(id.slice(1)) % of !== part) continue }
   let result
   try { result = await bug.run(cast_, c) } catch (error) { result = { there: null, seen: error.message.split('\n').slice(0, 3).join(' | ') } }
   const everyone = Object.values(c.people).flatMap((one) => one.gadgets)

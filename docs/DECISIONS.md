@@ -119,3 +119,9 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 113 | Five requests to compare pictures an hour per person, none from blocked people | The question covers the whole app |
 | 114 | A chat that someone else ended stays, read only, until it's deleted | The device may have the only copy |
 | 115 | One message at a time is encrypted for a chat, from the look at its key on | Two at the same moment could use up a key that was good for one |
+| 116 | A file that is being sent may take as long as it gets on, and is tried again after two minutes without a step | Before, a big file on a slow line could never arrive, and a dead connection held up a chat for five minutes |
+| 117 | A new identity is kept on the device from before the server gets it, until its recovery key is made. If the answer gets lost, the device goes on from there | The server had it, nobody else had its private keys, and the app asked for a recovery key that was never shown |
+| 118 | Each try of a message is encrypted anew. After a break, when the news take longer than the message, the server is asked who is in the chat | Someone who had joined meanwhile could never open what was encrypted before |
+| 119 | Changes that can't do harm twice, like pinning, renaming or deleting, are tried three times within a few seconds before the app says that they failed | Most breaks are over in a moment |
+| 120 | After a sleep, in a new network, or back on the screen after twenty seconds, the app opens new connections instead of trusting the old ones | A connection can die without a word, and new messages waited until it was given up |
+| 121 | A chat that someone deletes on one device goes from their other devices too, also when those were away for long (114 is about chats that someone else ended) | The app says so when it asks. The server tells only devices that listen at that moment, so the others kept a chat in which nothing loads |
