@@ -125,6 +125,26 @@ guard(NACRE_NO_FILES_AT="0", NACRE_NO_WRITING_AT="0")
 fits(ask("PUT", f"{device}five", to_ann, ben["access_token"])[0] == 403, "until it's fuller still")
 subprocess.run(["systemctl", "start", "nacre-guard"], check=True)
 fits(ask("POST", UPLOAD, picture(), ann["access_token"])[0] == 200, "with room on the disk everything goes on")
+
+
+def ticket(who, proof=None):
+    if not proof:
+        status, answer = ask("POST", f"{CLIENT}/user/{who['user_id']}/openid/request_token", {}, who["access_token"])
+        if status != 200:
+            return status, answer
+        proof = answer["access_token"]
+    return ask("POST", "/_nacre/call/ticket", {"proof": {"access_token": proof, "server": NAME}, "device": who["device_id"], "call": "A" * 43})
+
+
+status, answer = ticket(ben)
+claims = json.loads(base64.urlsafe_b64decode(answer["token"].split(".")[1] + "=="))
+fits(claims["exp"] - time.time() <= 61, "a ticket is good for a minute", claims)
+found = often(40, lambda _: ticket(ann))
+fits(found[200] >= 15 and found[429] >= 10, "one person gets so many tickets and no more", found)
+fits(ticket(ben)[0] == 200, "which nobody else notices")
+found = often(250, lambda _: ticket(ann, "made up"))
+fits(found[401] >= 60 and found[429] >= 60, "nor does the server look up any number of made-up proofs", found)
+
 found = often(120, lambda i: ask("POST", f"{CLIENT}/register", {"username": f"name{i}", "password": "a long pass phrase"}))
 fits(found[429] >= 40, "asking for one name after the other comes to an end", found)
 

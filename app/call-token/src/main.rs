@@ -9,17 +9,21 @@
 //! - `LIVEKIT_URL`: where the app reaches LiveKit, starting with `wss://`
 //! - `LIVEKIT_KEY`, `LIVEKIT_SECRET`: LiveKit's key pair
 //! - `LISTEN`: default `127.0.0.1:8090`
+//!
+//! It belongs behind a web server that writes the visitor's address into the header
+//! `X-Forwarded-For`, in place of whatever the visitor says there.
 
 use std::{
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::Context;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -29,7 +33,38 @@ use serde_json::{Value, json};
 use sha2::Sha256;
 
 /// How long a ticket opens the door. Someone who is in stays in.
-const VALID_FOR: u64 = 120;
+const VALID_FOR: u64 = 60;
+
+/// Who may ask how often: so many times at once, and then again each time `every` has passed.
+struct Limit {
+    at_once: u32,
+    every: Duration,
+    /// From when on each one has all of it again.
+    rested: Mutex<HashMap<String, Instant>>,
+}
+
+impl Limit {
+    fn new(at_once: u32, every: Duration) -> Self {
+        Self {
+            at_once,
+            every,
+            rested: Mutex::default(),
+        }
+    }
+
+    fn allows(&self, who: &str, now: Instant) -> bool {
+        let mut rested = self.rested.lock().unwrap_or_else(PoisonError::into_inner);
+        if rested.len() >= 10_000 {
+            rested.retain(|_, at| *at > now);
+        }
+        let next = rested.get(who).map_or(now, |at| now.max(*at)) + self.every;
+        if next > now + self.every * self.at_once {
+            return false;
+        }
+        rested.insert(who.to_owned(), next);
+        true
+    }
+}
 
 struct Settings {
     server_name: String,
@@ -38,6 +73,9 @@ struct Settings {
     key: String,
     secret: String,
     http: reqwest::Client,
+    /// Many people can share an address, so it may ask more often than a person.
+    by_address: Limit,
+    by_person: Limit,
 }
 
 #[derive(Deserialize)]
@@ -60,7 +98,22 @@ struct Person {
 
 type Answer = Result<Json<Value>, (StatusCode, &'static str)>;
 
-async fn ticket(State(settings): State<Arc<Settings>>, Json(ask): Json<Ask>) -> Answer {
+async fn ticket(
+    State(settings): State<Arc<Settings>>,
+    headers: HeaderMap,
+    Json(ask): Json<Ask>,
+) -> Answer {
+    const TOO_MANY: (StatusCode, &str) = (StatusCode::TOO_MANY_REQUESTS, "too many tickets");
+    // Before Synapse has to look anything up.
+    let address = headers
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok());
+    if !settings
+        .by_address
+        .allows(address.unwrap_or_default(), Instant::now())
+    {
+        return Err(TOO_MANY);
+    }
     if ask.proof.server != settings.server_name {
         return Err((StatusCode::FORBIDDEN, "another server's account"));
     }
@@ -100,6 +153,10 @@ async fn ticket(State(settings): State<Arc<Settings>>, Json(ask): Json<Ask>) -> 
     // The server may only speak for its own people.
     if person.sub.split_once(':').map(|(_, server)| server) != Some(&settings.server_name) {
         return Err((StatusCode::UNAUTHORIZED, "proof not accepted"));
+    }
+
+    if !settings.by_person.allows(&person.sub, Instant::now()) {
+        return Err(TOO_MANY);
     }
 
     let identity = format!("{}|{}", person.sub, ask.device);
@@ -150,6 +207,8 @@ async fn main() -> anyhow::Result<()> {
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .build()?,
+        by_address: Limit::new(120, Duration::from_millis(500)),
+        by_person: Limit::new(20, Duration::from_secs(3)),
     };
     anyhow::ensure!(
         settings.secret.len() >= 32,
@@ -170,4 +229,38 @@ async fn main() -> anyhow::Result<()> {
         })
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn everyone_has_a_limit_of_their_own() {
+        let limit = Limit::new(3, Duration::from_secs(10));
+        let start = Instant::now();
+        let later = |seconds| start + Duration::from_secs(seconds);
+
+        assert!((0..3).all(|_| limit.allows("ann", start)));
+        assert!(!limit.allows("ann", start));
+        assert!(limit.allows("ben", start));
+
+        // One more each ten seconds, and never more than three at once.
+        assert!(!limit.allows("ann", later(9)));
+        assert!(limit.allows("ann", later(10)));
+        assert!(!limit.allows("ann", later(10)));
+        assert!((0..3).all(|_| limit.allows("ann", later(3600))));
+        assert!(!limit.allows("ann", later(3600)));
+    }
+
+    #[test]
+    fn it_forgets_who_has_rested() {
+        let limit = Limit::new(2, Duration::from_secs(1));
+        let start = Instant::now();
+        for one in 0..10_000 {
+            assert!(limit.allows(&one.to_string(), start));
+        }
+        assert!(limit.allows("ann", start + Duration::from_secs(2)));
+        assert_eq!(limit.rested.lock().unwrap().len(), 1);
+    }
 }
