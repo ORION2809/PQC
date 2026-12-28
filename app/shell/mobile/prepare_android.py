@@ -17,9 +17,12 @@ lines = [f'    <uses-permission android:name="android.permission.{one}" />' for 
 # A tablet without a camera can still chat.
 lines += [f'    <uses-feature android:name="android.hardware.{one}" android:required="false" />' for one in ("camera", "microphone") if f'hardware.{one}"' not in text]
 text = re.sub(r"(<manifest[^>]*>\n)", lambda match: match[1] + "\n".join(lines) + "\n", text, count=1)
-# The phone's backup would hold files that nothing can open.
+# A backup, or a move to a new phone, would bring files along that nothing can open there.
 if "android:allowBackup" not in text:
     text = text.replace("<application", '<application\n        android:allowBackup="false"\n        android:dataExtractionRules="@xml/no_backup"', 1)
+# Android 9 and 10 let another app put its own screen into the same task otherwise.
+if "android:taskAffinity" not in text:
+    text = text.replace("<activity", '<activity\n            android:taskAffinity=""', 1)
 if ".CallService" not in text:
     why = "Receives end-to-end encrypted messages and calls from the person's own server, without a push service that would learn when they come."
     service = (
@@ -30,9 +33,11 @@ if ".CallService" not in text:
 manifest.write_text(text)
 rules = main / "res/xml/no_backup.xml"
 rules.parent.mkdir(parents=True, exist_ok=True)
+kinds = ("root", "file", "database", "sharedpref", "external", "device_root", "device_file", "device_database", "device_sharedpref")
+nothing = "".join(f'<exclude domain="{one}" path="." />' for one in kinds)
 rules.write_text(
     '<?xml version="1.0" encoding="utf-8"?>\n<data-extraction-rules>\n'
-    + "".join(f'  <{kind}><exclude domain="root" path="." /></{kind}>\n' for kind in ("cloud-backup", "device-transfer"))
+    + "".join(f"  <{kind}>{nothing}</{kind}>\n" for kind in ("cloud-backup", "device-transfer"))
     + "</data-extraction-rules>\n"
 )
 
