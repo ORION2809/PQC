@@ -83,7 +83,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, me, nam
   const canAct = isMessage && Boolean(item.event)
 
   return (
-    <div className="message" data-own={item.own} data-first={firstOfGroup} data-last={lastOfGroup} data-event={item.event ?? undefined} data-state={item.state}>
+    <div className="message" role="article" aria-label={`${item.own ? 'You' : name}, ${clock(item.at)}`} data-own={item.own} data-first={firstOfGroup} data-last={lastOfGroup} data-event={item.event ?? undefined} data-state={item.state}>
       {!item.own && !direct && <span className="message-avatar">{lastOfGroup && <Avatar name={name} seed={item.sender} url={item.avatar} size={30} />}</span>}
       <div className="message-column">
         {firstOfGroup && !item.own && !direct && <span className="message-name">{name}{twin && <small> {item.sender}</small>}</span>}
@@ -123,7 +123,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, me, nam
         {item.reactions?.length > 0 && (
           <div className="reactions">
             {item.reactions.slice(0, MOST).map(({ key, mine, people }) => (
-              <button key={key} type="button" aria-pressed={mine} onClick={() => react(key)} title={people.slice(0, MOST).map((one) => (one === me ? 'You' : nameOf(one))).join(', ')}>
+              <button key={key} type="button" aria-pressed={mine} onClick={() => react(key)} title={people.slice(0, MOST).map((one) => (one === me ? 'You' : nameOf(one))).join(', ')} aria-label={`${[...key].slice(0, 16).join('')}, ${people.slice(0, MOST).map((one) => (one === me ? 'you' : nameOf(one))).join(', ')}`}>
                 {[...key].slice(0, 16).join('')}{people.length > 1 && <small>{people.length}</small>}
               </button>
             ))}

@@ -703,7 +703,15 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             // Post-process the ephemeral events.
             self.post_process_upserted_events(empty(), read_receipt_event.as_ref()).await?;
 
-            return Ok((false, Vec::new()));
+            // Not part of the upstream SDK: the app can be closed after new
+            // events were stored and before their redactions were applied.
+            // Then they arrive once more, and this is the last chance.
+            for event in &events {
+                self.maybe_apply_new_redaction(event).await?;
+            }
+            let timeline_event_diffs = self.room_linked_chunk.updates_as_vector_diffs();
+
+            return Ok((false, timeline_event_diffs));
         }
 
         // If we've never waited for an initial previous-batch token, and we've

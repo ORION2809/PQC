@@ -164,6 +164,7 @@ use super::{
     caches::{
         EventLocation,
         event_linked_chunk::EventLinkedChunk,
+        read_receipts::is_redacted,
         room::{LinkedChunkUpdateSender, RoomEventCacheLinkedChunkUpdate},
     },
 };
@@ -204,6 +205,13 @@ impl MaybeResolvedEvent {
                 // `UnableToDecrypt`” is not enough. The event can already be
                 // decrypted but its encryption info can change. So we must
                 // ensure they are also different.
+                //
+                // Not part of the upstream SDK: an event can be deleted while
+                // its older copy is being decrypted. It must not come back.
+                if is_redacted(unresolved_event.raw()) {
+                    return Self::NotYet(resolved_utd);
+                }
+
                 if matches!(unresolved_event.kind, TimelineEventKind::UnableToDecrypt { .. })
                     || unresolved_event.encryption_info()
                         != Some(&resolved_utd.decrypted_event.encryption_info)
@@ -1644,6 +1652,70 @@ mod tests {
 
         // `key1` should have been evicted, and the first key should be `key2`.
         assert_eq!(collator.room_keys[0].session_id, "session2");
+    }
+
+    /// Not part of the upstream SDK, see `MaybeResolvedEvent::try_resolve_event`.
+    #[async_test]
+    async fn test_a_deleted_event_does_not_come_back_with_its_key() {
+        use std::{collections::BTreeMap, sync::Arc};
+
+        use matrix_sdk_base::deserialized_responses::{
+            AlgorithmInfo, DecryptedRoomEvent, EncryptionInfo, TimelineEvent, UnableToDecryptInfo,
+            UnableToDecryptReason, VerificationState,
+        };
+
+        use super::{MaybeResolvedEvent, ResolvedUtd};
+
+        let alice = user_id!("@alice:localhost");
+        let resolved = ResolvedUtd {
+            event_id: event_id!("$1").to_owned(),
+            decrypted_event: DecryptedRoomEvent {
+                event: Raw::new(&json!({
+                    "type": "m.room.message", "event_id": "$1", "sender": alice, "room_id": "!r:localhost",
+                    "origin_server_ts": 1, "content": { "msgtype": "m.text", "body": "a secret" },
+                }))
+                .unwrap()
+                .cast_unchecked(),
+                encryption_info: Arc::new(EncryptionInfo {
+                    sender: alice.to_owned(),
+                    sender_device: None,
+                    forwarder: None,
+                    algorithm_info: AlgorithmInfo::MegolmV1AesSha2 {
+                        curve25519_key: "key".to_owned(),
+                        sender_claimed_keys: BTreeMap::new(),
+                        session_id: Some("session".to_owned()),
+                    },
+                    verification_state: VerificationState::Verified,
+                }),
+                unsigned_encryption_info: None,
+            },
+            actions: None,
+        };
+        let utd = |raw: serde_json::Value| {
+            TimelineEvent::from_utd(
+                Raw::new(&raw).unwrap().cast_unchecked(),
+                UnableToDecryptInfo {
+                    session_id: Some("session".to_owned()),
+                    reason: UnableToDecryptReason::MissingMegolmSession { withheld_code: None },
+                },
+            )
+        };
+        let encrypted = json!({
+            "type": "m.room.encrypted", "event_id": "$1", "sender": alice, "origin_server_ts": 1,
+            "content": { "algorithm": "m.megolm.v1.aes-sha2", "ciphertext": "…", "session_id": "session" },
+        });
+        let deleted = json!({
+            "type": "m.room.encrypted", "event_id": "$1", "sender": alice, "origin_server_ts": 1, "content": {},
+            "unsigned": { "redacted_because": {
+                "type": "m.room.redaction", "event_id": "$2", "sender": alice, "origin_server_ts": 2,
+                "redacts": "$1", "content": { "redacts": "$1" },
+            } },
+        });
+
+        let first = MaybeResolvedEvent::NotYet(resolved.clone()).try_resolve_event(utd(encrypted));
+        assert!(first.as_resolved().is_some(), "the key opens the message");
+        let second = MaybeResolvedEvent::NotYet(resolved).try_resolve_event(utd(deleted));
+        assert!(second.as_resolved().is_none(), "the key brings a deleted message back");
     }
 
     #[async_test]

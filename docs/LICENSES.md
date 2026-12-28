@@ -12,6 +12,7 @@ with, or runs next to, keep their own, from each project's own licence file:
 | LiveKit server, run unmodified | Apache-2.0 | None while it only runs. Whoever passes it on includes its licence and NOTICE |
 | LiveKit's JavaScript client, React, Vite, Lucide icons, Tauri | Apache-2.0, MIT, ISC | Pass on their licence texts and notices with the app, see below |
 | Schibsted Grotesk (the typeface) | OFL-1.1 | Keep its licence; not sold by itself |
+| Instrument Serif (the typeface) | OFL-1.1 | Keep its licence; not sold by itself |
 | A few Rust crates (`imbl`, `cssparser` and others) | MPL-2.0 | Changes to those files would have to be published; we change none |
 | libcrux-ml-kem 0.0.13 | Apache-2.0 | Same |
 | Synapse, not part of this repository | AGPL-3.0 or commercial | Run unmodified. If modified, users of the server must be offered the source |

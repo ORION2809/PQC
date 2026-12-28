@@ -18,6 +18,7 @@ mod ended;
 mod error;
 mod files;
 mod http;
+mod memory;
 mod rooms;
 mod timeline;
 mod trust;
@@ -117,6 +118,7 @@ impl Engine {
     /// Start the engine on a folder of its own. `device_secret` comes from the
     /// platform's key store.
     pub fn new(dir: &Path, device_secret: Secret) -> Result<Self> {
+        memory::give_back();
         let vault = Vault::new(dir, device_secret)?;
         Ok(Self(Arc::new(Inner {
             dir: dir.to_owned(),

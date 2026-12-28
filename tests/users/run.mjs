@@ -247,9 +247,9 @@ try {
   } else {
     // Something to talk about from the first minute.
     const opener = new Dice(`${options.seed} start`)
-    const [first, ...others] = Object.values(people).map((one) => one.gadgets[0])
+    const [first, ...others] = Object.values(people).map((one) => one.gadgets[0]).sort((a, b) => Number(a instanceof Phone) - Number(b instanceof Phone))
     await act(first, 'newgroup', { name: 'Everyone', who: others.map((g) => g.owner.user) })
-    for (const g of others.slice(0, 6)) await act(g, 'newchat', { who: opener.pick(Object.values(people).filter((one) => one !== g.owner)).user })
+    for (const g of others.slice(0, 6)) if (!(g instanceof Phone)) await act(g, 'newchat', { who: opener.pick(Object.values(people).filter((one) => one !== g.owner)).user })
     const end = Date.now() + Number(options.minutes) * 60_000
     const all = Object.values(people).flatMap((one) => one.gadgets)
     const lives = [...all.map((g) => live(g, end)), trouble(end), badLines(end)]

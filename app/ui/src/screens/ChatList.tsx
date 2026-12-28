@@ -1,6 +1,6 @@
 import { Archive, ArchiveRestore, BellOff, Bell, Check, Mail, MailOpen, Phone, Pin, PinOff, Search, Settings2, SquarePen, WifiOff, X } from 'lucide-react'
 import { type KeyboardEvent, useDeferredValue, useEffect, useMemo, useState } from 'react'
-import { Avatar, Button, Empty, IconButton, Mark, Menu, spot } from '../parts/basics'
+import { Avatar, Button, Dots, Empty, IconButton, Mark, Menu, spot } from '../parts/basics'
 import { run } from '../engine'
 import { gist, people, shortName, when } from '../format'
 import { twins } from '../names'
@@ -41,7 +41,12 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const same = useMemo(() => twins((list ?? []).filter((room) => !room.invited).map((room) => ({ user: room.contact ?? room.id, name: room.name }))), [list])
 
   return (
-    <section className="chat-list" aria-label="Chats" role={open ? 'complementary' : 'main'}>
+    <section className="chat-list" aria-label="Chats" role={open ? 'complementary' : 'main'} onKeyDown={(event) => {
+      // From a result back to the search field, and out of the search.
+      if (event.key !== 'Escape' || !query || menu) return
+      setQuery('')
+      event.currentTarget.querySelector<HTMLElement>('input[type=search]')?.focus()
+    }}>
       <header>
         <button type="button" className="me" onClick={() => onSheet('settings')} aria-label="Chats, open settings">
           <Mark size={30} />
@@ -53,7 +58,6 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
       <div className="search">
         <Search size={17} aria-hidden />
         <input type="search" placeholder="Search chats and messages" aria-label="Search chats and messages" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
-          if (event.key === 'Escape') setQuery('')
           if (event.key === 'ArrowDown') {
             event.preventDefault()
             event.currentTarget.closest('.chat-list')?.querySelector<HTMLElement>('.chat-row')?.focus()
@@ -80,8 +84,8 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
           <Skeleton />
         ) : (
           <ul onKeyDown={moveInList}>
-            {shown.map((room) => (
-              <ChatRow key={room.id} room={room} twin={same.has(room.contact ?? room.id)} me={state.user_id!} onMenu={(x, y) => setMenu({ room, x, y })} />
+            {shown.map((room, index) => (
+              <ChatRow key={room.id} room={room} twin={same.has(room.contact ?? room.id)} me={state.user_id!} index={index} onMenu={(x, y) => setMenu({ room, x, y })} />
             ))}
           </ul>
         )}
@@ -141,7 +145,7 @@ function moveInList(event: KeyboardEvent<HTMLUListElement>) {
   }
 }
 
-function ChatRow({ room, twin, me, onMenu }: { room: RoomSummary; twin: boolean; me: string; onMenu: (x: number, y: number) => void }) {
+function ChatRow({ room, twin, me, index, onMenu }: { room: RoomSummary; twin: boolean; me: string; index: number; onMenu: (x: number, y: number) => void }) {
   const open = useStore(openRoom) === room.id
   const writing = useStore(typing)[room.id]?.length
   const { preview } = room
@@ -153,8 +157,10 @@ function ChatRow({ room, twin, me, onMenu }: { room: RoomSummary; twin: boolean;
       <button
         type="button"
         className="chat-row"
+        style={{ ['--i' as string]: Math.min(index, 12) }}
         aria-current={open ? 'true' : undefined}
         data-unread={unread}
+        data-call={room.in_call}
         onClick={() => {
           // The chat that's already open: back to writing.
           if (openRoom.get() === room.id && !matchMedia('(pointer: coarse)').matches) document.querySelector<HTMLElement>('.composer textarea')?.focus()
@@ -175,7 +181,7 @@ function ChatRow({ room, twin, me, onMenu }: { room: RoomSummary; twin: boolean;
           </span>
           <span className="chat-bottom">
             <span className="preview">
-              {writing ? <i className="writing">{room.direct ? 'typing…' : 'someone is typing…'}</i> : draft && !open ? <><i className="draft">Draft:</i> {draft}</> : preview ? <>{['message', 'deleted'].includes(preview.content.kind) ? who : ''}{missedCall(room) ?? gist(preview.content, me, preview.sender, preview.name)}</> : room.at ? '' : 'No messages yet'}
+              {writing ? <i className="writing">{room.direct ? 'typing' : 'someone is typing'}<Dots /></i> : draft && !open ? <><i className="draft">Draft:</i> {draft}</> : preview ? <>{['message', 'deleted'].includes(preview.content.kind) ? who : ''}{missedCall(room) ?? gist(preview.content, me, preview.sender, preview.name)}</> : room.at ? '' : 'No messages yet'}
             </span>
             {preview?.state === 'failed' && <span className="failed-dot" title="Not sent">!</span>}
             {room.in_call && <Phone size={14} className="in-call" aria-label="Call going on" />}

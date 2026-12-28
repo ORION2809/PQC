@@ -135,6 +135,10 @@ jobs:
         run: |
           node tests/users/public.mjs ~/round
           grep -E 'FATAL|AndroidRuntime|ANR in' ~/logcat.txt | cut -c1-240 | tail -30 || true
+          # What an app that stopped answering was doing: the machine's load, and where its main thread stood.
+          grep -A22 'ANR in' ~/logcat.txt | cut -c1-200 | head -80 || true
+          adb root > /dev/null && sleep 3 && adb shell 'for one in $(ls -t /data/anr | head -2); do echo "== $one"; grep -m1 -A45 "\"main\" prio" /data/anr/$one; done' | cut -c1-200 || true
+          adb shell top -b -n 1 -m 12 | cut -c1-150 || true
   iphone:
     needs: plan
     if: needs.plan.outputs.phones != '0'
