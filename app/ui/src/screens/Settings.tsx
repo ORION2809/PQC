@@ -6,7 +6,7 @@ import { exactly, shortName } from '../format'
 import { lockNow } from '../lock'
 import { portrait } from '../media'
 import { allowNotifications } from '../notifications'
-import { app, attempt, lockAfter, notify, readReceipts, say, stayConnected, textSize, theme, type Theme, useStore } from '../store'
+import { app, attempt, lockAfter, notify, readReceipts, say, shieldScreen, stayConnected, textSize, theme, type Theme, useStore } from '../store'
 import type { Person } from '../types'
 import { PersonRow } from './NewChat'
 import { Recovery, StartOver } from './Start'
@@ -217,6 +217,18 @@ function OneField({ title, label, now = '', action, secret, danger, onDone, chil
   )
 }
 
+/** Without a choice it goes with the app lock. */
+function ShieldSwitch() {
+  const locked = useStore(app).has_passcode
+  const on = useStore(shieldScreen) ?? locked
+  if (!window.NacreScreen) return null
+  return (
+    <section className="card">
+      <Switch label="Shield the screen" hint="No screenshots, nothing to see in the list of open apps, and no presses through what another app lays over it." on={on} onChange={shieldScreen.set} />
+    </section>
+  )
+}
+
 function LockPage() {
   const on = useStore(app).has_passcode
   const after = useStore(lockAfter)
@@ -233,6 +245,7 @@ function LockPage() {
             {[[1, '1 minute'], [5, '5 minutes'], [15, '15 minutes'], [60, '1 hour']].map(([minutes, label]) => <option key={minutes} value={minutes}>{label}</option>)}
           </select>
         )}</Field>
+        <ShieldSwitch />
         <Button onClick={() => attempt(lockNow())}><LockKeyhole size={17} aria-hidden /> Lock now</Button>
         <Button look="plain" className="danger-text" onClick={() => attempt(run('app.set_passcode', { passcode: null }).then(() => say('App lock is off')))}>Turn app lock off</Button>
       </div>
@@ -257,6 +270,7 @@ function LockPage() {
       <Field label="Passcode" hint="Digits or words. Longer is safer.">{(id) => <input id={id} type="password" value={first} onChange={(event) => { setFirst(event.target.value); setProblem(null) }} autoComplete="new-password" minLength={4} required />}</Field>
       <Field label="Again" error={problem}>{(id) => <input id={id} type="password" value={second} onChange={(event) => { setSecond(event.target.value); setProblem(null) }} autoComplete="new-password" required />}</Field>
       <Button type="submit" look="main" busy={busy}>Turn on</Button>
+      <ShieldSwitch />
     </form>
   )
 }

@@ -2,6 +2,7 @@ package io.github.orion2809.nacre
 
 import android.os.Bundle
 import android.view.View
+import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
@@ -72,6 +73,13 @@ class MainActivity : TauriActivity() {
         /** What goes on while another app is in front. Called again when the camera is turned on. */
         @JavascriptInterface
         fun keep(call: Boolean, connected: Boolean) = runOnUiThread { CallService.set(this@MainActivity, call, connected) }
+
+        /** No pictures of the screen, also not in the list of open apps, and no presses through what another app lays over it. */
+        @JavascriptInterface
+        fun shield(on: Boolean) = runOnUiThread {
+            if (on) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            web?.filterTouchesWhenObscured = on
+        }
 
         /** The clock and the signs in the bars have to stand out from the app's own colors. */
         @JavascriptInterface

@@ -63,6 +63,8 @@ export const textSize = kept<number>('text-size', 1)
 export const notify = kept<{ on: boolean; show_content: boolean }>('notifications', { on: true, show_content: false })
 /** Android: keep a connection to the server while another app is in front. */
 export const stayConnected = kept<boolean>('stay-connected', true)
+/** Android: no pictures of the screen. Until someone chooses, it goes with the app lock. */
+export const shieldScreen = kept<boolean | null>('shield-screen', null)
 export const readReceipts = kept<boolean>('read-receipts', true)
 export const lockAfter = kept<number>('lock-after', 5)
 /** False from the moment a recovery key is made until the person showed that they kept it. */
