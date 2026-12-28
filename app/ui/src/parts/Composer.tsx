@@ -287,9 +287,10 @@ function SendFiles({ files, onLeft, room, replyTo, onClose }: { files: File[]; o
   const [previews, setPreviews] = useState<string[]>([])
   const pictures = files.some((file) => file.type.startsWith('image/'))
   useEffect(() => {
-    const urls = files.map((file) => (file.type.startsWith('image/') ? URL.createObjectURL(file) : ''))
+    const urls = files.map((file) => (/^(image|video)\//.test(file.type) ? URL.createObjectURL(file) : ''))
     setPreviews(urls)
-    return () => urls.forEach((url) => url && URL.revokeObjectURL(url))
+    // A moment later, because the ones on the screen may still be loading.
+    return () => void setTimeout(() => urls.forEach((url) => url && URL.revokeObjectURL(url)), 2000)
   }, [files])
 
   const sending = useRef(false)
@@ -335,7 +336,7 @@ function SendFiles({ files, onLeft, room, replyTo, onClose }: { files: File[]; o
       <div className={`file-previews ${files.length === 1 ? 'one' : ''}`}>
         {files.map((file, index) => (
           <figure key={index}>
-            {previews[index] ? <img src={previews[index]} alt="" /> : <span className="file-icon"><Paperclip size={20} aria-hidden /></span>}
+            {previews[index] && file.type.startsWith('video/') ? <video src={previews[index]} muted playsInline preload="metadata" /> : previews[index] ? <img src={previews[index]} alt="" /> : <span className="file-icon"><Paperclip size={20} aria-hidden /></span>}
             <figcaption><b>{file.name}</b><small>{size(file.size)}</small></figcaption>
           </figure>
         ))}

@@ -80,7 +80,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
           <IconButton icon={Info} label="Chat details" aria-pressed={details} onClick={() => setDetails(!details)} />
         </header>
         {online === 'offline' && <p className="offline in-chat"><WifiOff size={15} aria-hidden /> Offline. Messages are sent when you’re back.</p>}
-        {room.in_call && !inThisCall && <OngoingCall room={room} />}
+        {room.in_call && !inThisCall && <OngoingCall room={room} nameOf={nameOf} />}
         {!chat || chat.loading ? (
           <div className="timeline loading"><span className="spinner" aria-label="Loading messages" /></div>
         ) : chat.problem ? (
@@ -101,10 +101,18 @@ export function Conversation({ room }: { room: RoomSummary }) {
   )
 }
 
-function OngoingCall({ room }: { room: RoomSummary }) {
+function OngoingCall({ room, nameOf }: { room: RoomSummary; nameOf: (user: string) => string }) {
+  const [there, setThere] = useState<string[]>([])
+  useEffect(() => {
+    const look = () => run<{ members: { user: string }[] }>('calls.members', { room: room.id }).then(({ members }) => setThere([...new Set(members.map(({ user }) => user))]), () => {})
+    void look()
+    const again = setInterval(look, 4000)
+    return () => clearInterval(again)
+  }, [room.id])
+  const names = there.slice(0, 2).map(nameOf).join(there.length > 2 ? ', ' : ' and ')
   return (
     <div className="ongoing">
-      <Phone size={16} aria-hidden /> <span>There’s a call in this chat.</span>
+      <Phone size={16} aria-hidden /> <span>{!there.length ? 'There’s a call in this chat.' : there.length > 2 ? `${names} and ${there.length - 2} more are in a call.` : `${names} ${there.length > 1 ? 'are' : 'is'} in a call.`}</span>
       <Button look="main" onClick={() => attempt(joinCall(room, false))}>Join</Button>
     </div>
   )
@@ -127,10 +135,10 @@ function Changed({ people, nameOf }: { people: string[]; nameOf: (user: string) 
   )
 }
 
-const visible = (item: Item) =>
+const visible = (now: number) => (item: Item) =>
   item.kind !== 'hidden' &&
   !(item.kind === 'state' && !shownState(item.type)) &&
-  !(item.expires_at && item.expires_at < Date.now())
+  !(item.expires_at && item.expires_at <= now)
 
 /** What the app does by itself while a chat is made isn't news to anyone. */
 function withoutSetup(items: Item[], direct: boolean) {
@@ -145,9 +153,13 @@ function withoutSetup(items: Item[], direct: boolean) {
 function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSummary; items: Item[]; atStart: boolean; me: string; nameOf: (user: string) => string; onEdit: (editing: Editing) => void }) {
   const box = useRef<HTMLDivElement>(null)
   const [atEnd, setAtEnd] = useState(true)
+  const covered = useStore(call)?.small === false
   const [missed, setMissed] = useState(0)
   const [, tick] = useState(0)
-  const shown = withoutSetup(items.filter(visible), room.direct)
+  // One time for the whole page. A message is either still shown and has a wake-up ahead, or it's gone:
+  // with two looks at the clock it could be neither, and stayed until something else happened.
+  const now = Date.now()
+  const shown = withoutSetup(items.filter(visible(now)), room.direct)
   // Everything that was loaded stays loaded, but only a part of a long chat is drawn: the newest
   // messages, or for someone who scrolled back, all from `top` on. Each new message would take
   // longer to show otherwise.
@@ -191,6 +203,8 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
 
   useEffect(() => {
     const read = () => {
+      // Nobody reads a chat under a call that covers it.
+      if (covered) return
       if (atEnd && inView() && readReceipts.get()) run('timeline.read', { room: room.id }).catch((error) => console.warn('Not marked as read', words(error)))
       else if (atEnd && inView()) run('rooms.mark_unread', { room: room.id, on: false }).catch(() => {})
     }
@@ -201,10 +215,10 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
       removeEventListener('focus', read)
       document.removeEventListener('visibilitychange', read)
     }
-  }, [last?.event, atEnd, room.id])
+  }, [last?.event, atEnd, room.id, covered])
 
   // Messages that disappear go when their time comes, also without news.
-  const nextEnd = Math.min(...shown.flatMap((item) => [item.expires_at, item.reply?.expires_at]).filter((at): at is number => !!at && at > Date.now()))
+  const nextEnd = Math.min(...shown.flatMap((item) => [item.expires_at, item.reply?.expires_at]).filter((at): at is number => !!at && at > now))
   useEffect(() => {
     if (nextEnd === Infinity) return
     const wait = setTimeout(() => tick((n) => n + 1), Math.min(Math.max(nextEnd - Date.now(), 250), 60_000))
@@ -262,7 +276,8 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
     <>
       <div className="timeline" ref={box} onScroll={onScroll} tabIndex={0} role="log" aria-label="Messages">
         <div className="timeline-inner">
-          {atStart && start === 0 ? <Beginning room={room} /> : <span className="spinner older" aria-label="Loading older messages" />}
+          {/* It turns only while someone can see it: an animation costs battery, also out of sight. */}
+          {atStart && start === 0 ? <Beginning room={room} /> : <span className={`older ${atEnd || start > 0 ? 'spinner still' : 'spinner'}`} role="status" aria-label={atEnd || start > 0 ? undefined : 'Loading older messages'} />}
           {drawn.map((item, place) => {
             const index = start + place
             if (item.kind === 'day') return <div key={item.id} className="day"><span>{day(item.at)}</span></div>
@@ -285,7 +300,7 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
                 readBy={item.read_by?.length ? item.read_by : NOBODY}
                 read={index <= readTo}
                 ended={calls.get(item.id)}
-                quoteOver={Boolean(item.reply?.expires_at && item.reply.expires_at < Date.now())}
+                quoteOver={Boolean(item.reply?.expires_at && item.reply.expires_at <= now)}
                 onReply={reply}
                 onEdit={edit}
                 onJump={jump}

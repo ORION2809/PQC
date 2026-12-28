@@ -721,7 +721,7 @@ fn marks_as_unread(event: &Raw<AnySyncTimelineEvent>, user_id: &UserId) -> bool 
 }
 
 /// Has the event been redacted?
-fn is_redacted(event: &Raw<AnySyncTimelineEvent>) -> bool {
+pub(in super::super) fn is_redacted(event: &Raw<AnySyncTimelineEvent>) -> bool {
     #[derive(serde::Deserialize)]
     struct UnsignedContent {
         redacted_because: Option<Raw<AnySyncTimelineEvent>>,

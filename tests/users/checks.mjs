@@ -169,7 +169,8 @@ export async function check({ world, book, people, note, shots }) {
   for (const room of truth.keys()) {
     const devices = gadgets.filter((g) => shown.get(g).has(room))
     const reactions = new Map()
-    for (const g of devices) for (const one of shown.get(g).get(room)) if (one.event && !one.quiet) reactions.set(one.event, [...(reactions.get(one.event) ?? []), [g.name, one.reactions.map((key) => key.replace('*', '')).join(' ')]])
+    // Whoever blocked someone doesn't see that person's reactions either.
+    for (const g of devices.filter((one) => !one.owner.everBlocked.size)) for (const one of shown.get(g).get(room)) if (one.event && !one.quiet) reactions.set(one.event, [...(reactions.get(one.event) ?? []), [g.name, one.reactions.map((key) => key.replace('*', '')).join(' ')]])
     for (const [event, all] of reactions) if (new Set(all.map(([, key]) => key)).size > 1) add('reactions-differ', 'People see different reactions on the same message', { room, device: all[0][0], seen: { event, all } })
     const names = new Set()
     for (const g of devices) { const one = (await g.rooms())?.find((line) => line.id === room); if (one && !one.direct) names.add(one.name) }
