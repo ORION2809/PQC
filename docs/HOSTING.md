@@ -97,7 +97,8 @@ A push to that branch is all it takes:
    a clean machine, tries updates on it, and runs the whole test against it.
 2. The real server looks every two minutes. It takes the version only if GitHub says that this very
    workflow passed for a push to `deployment` in this repository. Pull requests and copies of the
-   repository don't count, nor does another repository under the same name.
+   repository don't count, nor does another repository under the same name. A version older than the
+   one that runs isn't taken either: that needs `sudo nacre-update allow` on the machine.
 3. It fetches and builds everything first, while the server goes on as it is. If that doesn't work,
    because the network, the disk or another installation is in the way, it tries again ten minutes later.
 4. It copies the database, puts the new version in place, and checks chats, calls, tickets and the
@@ -110,6 +111,7 @@ A push to that branch is all it takes:
 So GitHub holds no key to the server, and no port is open for updates. Whoever may push to this
 repository decides what runs on the server. `https://…/.well-known/nacre/version` says which version
 that is, and `sudo nacre-update status` which ones were refused or wait for another try.
+`sudo nacre-update allow` takes what the branch holds now, also if it was refused before.
 
 ### Oracle's always-free services
 

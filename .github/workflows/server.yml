@@ -61,11 +61,15 @@ jobs:
           git push -q ./PQC HEAD:refs/heads/deployment
           docker cp PQC machine:/srv/PQC
           docker exec -i machine bash -c 'cat > /srv/answers.py' <<'PY'
-          import json, urllib.parse
+          import json, subprocess, urllib.parse
           from http.server import BaseHTTPRequestHandler, HTTPServer
           class Answers(BaseHTTPRequestHandler):
               def do_GET(self):
                   asked = urllib.parse.urlparse(self.path)
+                  if asked.path.startswith("/compare/"):
+                      base, head = asked.path.removeprefix("/compare/").split("...")
+                      older = subprocess.run(["git", "-C", "/srv/PQC", "merge-base", "--is-ancestor", head, base]).returncode == 0
+                      return self.answer({"status": "behind" if older else "ahead"})
                   sha = urllib.parse.parse_qs(asked.query)["head_sha"][0]
                   mine = {"id": 1508565800, "full_name": "ORION2809/PQC"}
                   done = sha in open("/srv/passed").read().split()

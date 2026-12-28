@@ -1,6 +1,6 @@
 #!/bin/bash
-# Tries what nacre-update does with a good version, one that didn't pass, two that break,
-# and a machine that can't do it right now.
+# Tries what nacre-update does with a good version, one that didn't pass, an older one, two that
+# break, and a machine that can't do it right now.
 # Runs on the clean machine of .github/workflows/server.yml, against a copy of the repository there.
 set -euo pipefail
 # Here only this file looks for updates, not the timer.
@@ -42,6 +42,15 @@ nacre-update
 is "$(version)" "$next" "a version that passed gets in by itself"
 curl -fsS --resolve "$name:443:127.0.0.1" "https://$name/" | grep -q changed
 is "$(main_pid livekit) $(main_pid synapse)" "$calls $chats" "chats and calls went on meanwhile"
+
+git push -qf origin "$first:deployment"
+nacre-update && exit 1
+is "$(version)" "$next" "it doesn't go back to an older version by itself"
+nacre-update allow
+is "$(version)" "$first" "unless someone on the machine says so"
+git push -qf origin "$next:deployment"
+nacre-update
+is "$(version)" "$next" "and forward again"
 
 good=$(change "Another small change" hosting/server/Caddyfile 's/A changed Nacre/A newly changed Nacre/')
 echo "$good" >> /srv/passed
