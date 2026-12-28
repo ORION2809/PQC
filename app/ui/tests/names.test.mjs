@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fileName, plainName, tidy } from '../src/names.ts'
+import { fileName, fold, plainName, tidy, twins } from '../src/names.ts'
 
 test('A file’s name is only a name', () => {
   for (const [given, wanted] of [
@@ -41,6 +41,18 @@ test('Names lose what turns text around or can’t be seen', () => {
   assert.equal(plainName(' Ann \n Lee\u200b '), 'Ann Lee')
   assert.equal(plainName('\u2060\u3164'), 'No name')
   assert.equal(plainName('రామ 👩‍🚀'), 'రామ 👩‍🚀')
+})
+
+test('Names that look the same are the same', () => {
+  for (const other of ['ann', ' A n n', 'Аnn', 'Ánn', 'Ann\u200d', 'Ａｎｎ', 'ANN']) assert.equal(fold(other), fold('Ann'), other)
+  assert.equal(fold('PayPal'), fold('PayPaI'))
+  assert.notEqual(fold('Ann'), fold('Anna'))
+  assert.notEqual(fold('రామ'), fold('రమ'))
+})
+
+test('Everyone whose name isn’t theirs alone is found', () => {
+  const people = [['@ann:x', 'Ann'], ['@bob:x', 'аnn'], ['@carol:x', 'Carol'], ['@dan:x', '@ann:x'], ['@carol:x', 'Carol']].map(([user, name]) => ({ user, name }))
+  assert.deepEqual([...twins(people)], ['@ann:x', '@bob:x', '@dan:x'])
 })
 
 test('What comes from the engine is cleaned wherever a name stands', () => {

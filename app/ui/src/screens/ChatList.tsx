@@ -2,7 +2,8 @@ import { Archive, ArchiveRestore, BellOff, Bell, Check, Mail, MailOpen, Phone, P
 import { type KeyboardEvent, useDeferredValue, useEffect, useMemo, useState } from 'react'
 import { Avatar, Button, Empty, IconButton, Mark, Menu } from '../parts/basics'
 import { run } from '../engine'
-import { gist, shortName, when } from '../format'
+import { gist, people, shortName, when } from '../format'
+import { twins } from '../names'
 import { app, attempt, connection, openChat, openRoom, rooms, typing, useStore } from '../store'
 import type { Content, RoomSummary } from '../types'
 import type { Sheet } from './Home'
@@ -34,6 +35,8 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
         })
     return matching.toSorted((a, b) => Number(b.pinned) - Number(a.pinned))
   }, [list, filter, wanted])
+
+  const same = useMemo(() => twins((list ?? []).filter((room) => !room.invited).map((room) => ({ user: room.contact ?? room.id, name: room.name }))), [list])
 
   return (
     <section className="chat-list" aria-label="Chats" role={open ? 'complementary' : 'main'}>
@@ -75,7 +78,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
         ) : (
           <ul onKeyDown={moveInList}>
             {shown.map((room) => (
-              <ChatRow key={room.id} room={room} me={state.user_id!} onMenu={(x, y) => setMenu({ room, x, y })} />
+              <ChatRow key={room.id} room={room} twin={same.has(room.contact ?? room.id)} me={state.user_id!} onMenu={(x, y) => setMenu({ room, x, y })} />
             ))}
           </ul>
         )}
@@ -135,7 +138,7 @@ function moveInList(event: KeyboardEvent<HTMLUListElement>) {
   }
 }
 
-function ChatRow({ room, me, onMenu }: { room: RoomSummary; me: string; onMenu: (x: number, y: number) => void }) {
+function ChatRow({ room, twin, me, onMenu }: { room: RoomSummary; twin: boolean; me: string; onMenu: (x: number, y: number) => void }) {
   const open = useStore(openRoom) === room.id
   const writing = useStore(typing)[room.id]?.length
   const { preview } = room
@@ -162,6 +165,7 @@ function ChatRow({ room, me, onMenu }: { room: RoomSummary; me: string; onMenu: 
         <span className="chat-main">
           <span className="chat-top">
             <b>{room.name}</b>
+            {twin && <small className="address">{room.contact ?? `Group, ${people(room.people)}`}</small>}
             {room.at && <time>{when(room.at)}</time>}
           </span>
           <span className="chat-bottom">
@@ -185,10 +189,10 @@ function Invite({ room }: { room: RoomSummary }) {
   const from = room.inviter?.name ?? shortName(room.inviter?.user_id ?? '')
   return (
     <div className="invite" data-testid="invite">
-      <Avatar name={room.direct ? from : room.name} seed={room.inviter?.user_id ?? room.id} url={room.avatar} />
+      <Avatar name={room.direct ? from : room.name} seed={room.inviter?.user_id ?? room.id} />
       <div>
         <b>{room.direct ? from : room.name}</b>
-        <small>{room.direct ? `${room.inviter?.user_id} wants to chat` : `${from} invited you`}</small>
+        <small>{room.direct ? `${room.inviter?.user_id} wants to chat` : `${from} (${room.inviter?.user_id}) invited you`}</small>
         <div className="pair">
           <Button onClick={() => attempt(run('rooms.leave', { room: room.id }))}>Decline</Button>
           <Button look="main" busy={busy} onClick={async () => {

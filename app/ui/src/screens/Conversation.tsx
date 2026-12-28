@@ -6,6 +6,7 @@ import { MessageRow, Note } from '../parts/Message'
 import { call, joinCall } from '../call'
 import { run, words } from '../engine'
 import { people, day, shortName, shownState } from '../format'
+import { twins } from '../names'
 import { inView } from '../system'
 import { app, attempt, chats, identities, loadOlder, openRoom, readReceipts, typing, useStore, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
@@ -43,16 +44,17 @@ export function Conversation({ room }: { room: RoomSummary }) {
   const [editing, setEditing] = useState<Editing>(null)
   const names = useMemo(() => new Map(info?.people.map((person) => [person.user_id, person.name ?? shortName(person.user_id)])), [info])
   const nameOf = useCallback((user: string) => names.get(user) ?? shortName(user), [names])
+  const same = useMemo(() => twins((info?.people ?? []).map((person) => ({ user: person.user_id, name: person.name ?? shortName(person.user_id) }))), [info])
   const contact = info?.direct ? info.people.find((person) => !person.me) : undefined
 
   // Who joined or left changes what the header and the member list say. So does what others change,
   // and a chat that was accepted a moment ago isn't known as one for two yet.
-  const memberEvents = chat?.items.filter((item) => item.kind === 'membership' || item.kind === 'state').length
+  const memberEvents = chat?.items.filter((item) => ['membership', 'state', 'profile'].includes(item.kind)).length
   useEffect(() => void reload(), [memberEvents, room.direct, room.people, room.name, room.avatar, details, reload])
 
   const status = writing.length
     ? writing.length === 1 ? `${room.direct ? '' : `${nameOf(writing[0])} is `}typing…` : `${writing.length} people are typing…`
-    : room.direct ? (contact?.verified ? 'Verified' : (contact?.user_id ?? '')) : people(info?.people.length ?? room.people)
+    : room.direct ? `${contact?.verified ? 'Verified · ' : ''}${contact?.user_id ?? room.contact ?? ''}` : people(info?.people.length ?? room.people)
 
   return (
     <>
@@ -79,7 +81,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
         ) : chat.problem ? (
           <div className="timeline"><Empty title="This chat didn’t open">{chat.problem}</Empty></div>
         ) : (
-          <Timeline room={room} items={chat.items} atStart={chat.atStart} me={me} nameOf={nameOf} onEdit={setEditing} />
+          <Timeline room={room} items={chat.items} atStart={chat.atStart} me={me} nameOf={nameOf} same={same} onEdit={setEditing} />
         )}
         {changed.length > 0 ? (
           <Changed people={changed} nameOf={nameOf} />
@@ -104,7 +106,7 @@ function OngoingCall({ room }: { room: RoomSummary }) {
 }
 
 function Changed({ people, nameOf }: { people: string[]; nameOf: (user: string) => string }) {
-  const names = people.map(nameOf).join(', ')
+  const names = people.map((user) => `${nameOf(user)} (${user})`).join(', ')
   return (
     <section className="changed" role="alert" data-testid="identity-changed">
       <ShieldAlert size={22} aria-hidden />
@@ -120,8 +122,10 @@ function Changed({ people, nameOf }: { people: string[]; nameOf: (user: string) 
   )
 }
 
-const visible = (item: Item) =>
+const visible = (item: Item, direct: boolean) =>
   item.kind !== 'hidden' &&
+  // Your own you know, and in a group the pictures of others aren't news.
+  !(item.kind === 'profile' && (item.own || (item.change === 'picture' && !direct))) &&
   !(item.kind === 'state' && !shownState(item.type)) &&
   !(item.expires_at && item.expires_at < Date.now())
 
@@ -135,12 +139,12 @@ function withoutSetup(items: Item[], direct: boolean) {
   })
 }
 
-function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSummary; items: Item[]; atStart: boolean; me: string; nameOf: (user: string) => string; onEdit: (editing: Editing) => void }) {
+function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: RoomSummary; items: Item[]; atStart: boolean; me: string; nameOf: (user: string) => string; same: Set<string>; onEdit: (editing: Editing) => void }) {
   const box = useRef<HTMLDivElement>(null)
   const [atEnd, setAtEnd] = useState(true)
   const [missed, setMissed] = useState(0)
   const [, tick] = useState(0)
-  const shown = withoutSetup(items.filter(visible), room.direct)
+  const shown = withoutSetup(items.filter((item) => visible(item, room.direct)), room.direct)
   const first = shown.find((item) => item.event)?.id
   const last = shown.at(-1)
   const anchor = useRef<{ height: number; top: number; first?: string }>({ height: 0, top: 0 })
@@ -222,7 +226,7 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
   shown.forEach((item) => item.read_by?.length && readBy.set(item.id, item.read_by))
   // Whoever has read a message, or written one, has read those before it. Without the second,
   // the marks would go away as soon as someone answers: a mark stands at one message only.
-  const readTo = shown.findLastIndex((item) => item.read_by?.length || (item.own === false && !!item.event && !['membership', 'state'].includes(item.kind)))
+  const readTo = shown.findLastIndex((item) => item.read_by?.length || (item.own === false && !!item.event && !NOTES.includes(item.kind)))
 
   return (
     <>
@@ -233,7 +237,7 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
             if (item.kind === 'day') return <div key={item.id} className="day"><span>{day(item.at)}</span></div>
             if (item.kind === 'unread') return <div key={item.id} className="new-line"><span>New</span></div>
             if (item.kind === 'start') return null
-            if (['membership', 'state'].includes(item.kind)) return <Note key={item.id} item={item} me={me} nameOf={nameOf} />
+            if (NOTES.includes(item.kind)) return <Note key={item.id} item={item} me={me} nameOf={nameOf} />
             const before = shown[index - 1]
             const after = shown[index + 1]
             const together = (other?: Item) => Boolean(other && other.sender === item.sender && isBubble(other) && Math.abs(other.at - item.at) < 300_000)
@@ -246,6 +250,7 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
                 nameOf={nameOf}
                 firstOfGroup={!together(before)}
                 lastOfGroup={!together(after)}
+                twin={same.has(item.sender)}
                 readBy={readBy.get(item.id) ?? NOBODY}
                 read={index <= readTo}
                 onReply={() => onEdit({ kind: 'reply', item })}
@@ -266,6 +271,7 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
 }
 
 const NOBODY: string[] = []
+const NOTES = ['membership', 'state', 'profile']
 const isBubble = (item: Item) => ['message', 'deleted', 'undecryptable', 'unprotected', 'unsupported'].includes(item.kind)
 
 function Beginning({ room }: { room: RoomSummary }) {

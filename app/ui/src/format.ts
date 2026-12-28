@@ -118,6 +118,12 @@ export function membership(change: string | undefined, who: string, by: string):
   return words[change ?? ''] ?? `${who} was updated`
 }
 
+/** With the address, since anyone can take any name. */
+export function profileChange({ person = '', person_name, old_name }: Content): string {
+  const who = old_name ?? shortName(person)
+  return `${who} ${person_name ? `is now called ${person_name}` : 'has no name any more'} (${person})`
+}
+
 const STATE_WORDS: Record<string, string> = {
   'm.room.name': 'changed the name of the chat',
   'm.room.avatar': 'changed the picture of the chat',

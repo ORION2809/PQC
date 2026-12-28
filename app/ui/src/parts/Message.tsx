@@ -1,7 +1,7 @@
 import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, FileText, Forward, Hourglass, LockKeyholeOpen, Pause, Pencil, Phone, Play, RotateCcw, ShieldAlert, SmilePlus, Trash2, TriangleAlert, Video } from 'lucide-react'
 import { type ReactNode, memo, useEffect, useRef, useState } from 'react'
 import { run } from '../engine'
-import { clock, exactly, FILE_WORDS, gist, length, membership, size, state, thumbnail } from '../format'
+import { clock, exactly, FILE_WORDS, gist, length, membership, profileChange, size, state, thumbnail } from '../format'
 import { mediaUrl, useMedia } from '../media'
 import { attempt, say } from '../store'
 import { saveFile } from '../system'
@@ -27,6 +27,7 @@ const PROBLEMS: Record<string, string> = {
 }
 
 export function Note({ item, me, nameOf }: { item: Item; me: string; nameOf: (user: string) => string }) {
+  if (item.kind === 'profile') return <div className="note">{item.change === 'picture' ? `${nameOf(item.sender)} changed their picture` : profileChange(item)}</div>
   const by = item.sender === me ? 'You' : (item.name ?? nameOf(item.sender))
   const who = item.person === me ? 'You' : (item.person_name ?? nameOf(item.person ?? ''))
   return <div className="note">{item.kind === 'state' ? state(item.type, by) : membership(item.change, who, by)}</div>
@@ -39,6 +40,8 @@ type Props = {
   nameOf: (user: string) => string
   firstOfGroup: boolean
   lastOfGroup: boolean
+  /** Someone else here has the same name. */
+  twin: boolean
   readBy: string[]
   read: boolean
   onReply: () => void
@@ -46,7 +49,7 @@ type Props = {
   onJump: (event: string) => void
 }
 
-export const MessageRow = memo(function MessageRow({ item, room, me, nameOf, firstOfGroup, lastOfGroup, readBy, read, onReply, onEdit, onJump }: Props) {
+export const MessageRow = memo(function MessageRow({ item, room, me, nameOf, firstOfGroup, lastOfGroup, twin, readBy, read, onReply, onEdit, onJump }: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [forwarding, setForwarding] = useState(false)
@@ -66,7 +69,7 @@ export const MessageRow = memo(function MessageRow({ item, room, me, nameOf, fir
     <div className="message" data-own={item.own} data-first={firstOfGroup} data-last={lastOfGroup} data-event={item.event ?? undefined} data-state={item.state}>
       {!item.own && !room.direct && <span className="message-avatar">{lastOfGroup && <Avatar name={name} seed={item.sender} url={item.avatar} size={30} />}</span>}
       <div className="message-column">
-        {firstOfGroup && !item.own && !room.direct && <span className="message-name">{name}</span>}
+        {firstOfGroup && !item.own && !room.direct && <span className="message-name">{name}{twin && <small> {item.sender}</small>}</span>}
         <div className="bubble-line">
           <div
             className={`bubble ${bare ? 'bare' : ''} ${picture ? 'picture' : ''} ${isMessage ? '' : 'quiet'}`}

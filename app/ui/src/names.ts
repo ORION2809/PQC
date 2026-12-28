@@ -1,9 +1,25 @@
-/** Names that others chose: made harmless to show and to save under. */
+/** Names that others chose: made harmless to show, and compared the way eyes compare them. */
 
 /** They change the direction of what stands around them, or can't be seen at all. Not the joiners that emoji and some scripts need. */
 const UNSEEN = /[\u00ad\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0]/gu
 
 export const plainName = (name: string) => name.replace(UNSEEN, '').replace(/[\s\p{Cc}]+/gu, ' ').trim() || 'No name'
+
+/** Letters of other scripts that look like these. */
+const LOOKS = { a: 'аαɑ', b: 'Ьвβ', c: 'сϲ', d: 'ԁ', e: 'еёε', h: 'һн', i: 'іιıl1|', j: 'ј', k: 'кκ', m: 'м', n: 'пη', o: 'оοо0σ', p: 'рρ', q: 'ԛ', s: 'ѕ', t: 'тτ', u: 'υ', v: 'ѵν', w: 'ԝω', x: 'хχ', y: 'уүγ' }
+const LIKE = new Map(Object.entries(LOOKS).flatMap(([letter, all]) => [...all].map((one) => [one, letter] as const)))
+
+/** The same for names that look the same. */
+export const fold = (name: string) =>
+  [...name.normalize('NFKD').toLowerCase().replace(/[\u0300-\u036f\p{C}\p{Z}\s\u115f\u1160\u3164]/gu, '')].map((one) => LIKE.get(one) ?? one).join('')
+
+type Named = { user: string; name: string }
+/** People whose name someone else has too, or whose name looks like an address. Theirs is shown with their address. */
+export function twins(people: Named[]): Set<string> {
+  const by = new Map<string, Set<string>>()
+  for (const { user, name } of people) by.set(fold(name), (by.get(fold(name)) ?? new Set()).add(user))
+  return new Set(people.filter(({ name }) => by.get(fold(name))!.size > 1 || /^@|@.*:/.test(name)).map(({ user }) => user))
+}
 
 // Windows gives these to devices.
 const RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])\s*(\.|$)/i

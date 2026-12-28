@@ -18,6 +18,7 @@ import MediaWorker from './media-worker?worker'
 import { listen, run } from './engine'
 import { attempt, say, Store } from './store'
 import { shortName } from './format'
+import { twins } from './names'
 import type { RoomInfo, RoomSummary } from './types'
 
 export type Seat = {
@@ -203,7 +204,9 @@ export async function joinCall(chat: Chat, video: boolean, mic = true) {
   try {
     const ticket = await run<Ticket>('calls.join', { room: chat.id, video })
     void run<RoomInfo>('rooms.info', { room: chat.id }).then(({ people }) => {
-      const names = Object.fromEntries(people.map((person) => [person.user_id, person.name ?? shortName(person.user_id)]))
+      const all = people.map((person) => ({ user: person.user_id, name: person.name ?? shortName(person.user_id) }))
+      const same = twins(all)
+      const names = Object.fromEntries(all.map(({ user, name }) => [user, same.has(user) ? `${name} (${user})` : name]))
       call.set((now) => now && { ...now, names })
     }, () => {})
     for (let tries = 1; ; tries++) {

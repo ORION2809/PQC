@@ -105,7 +105,7 @@ function Incoming({ ring }: { ring: Ringing }) {
       <Avatar name={ring.room_name} seed={room?.contact ?? ring.room} url={room?.avatar} size={52} />
       <span>
         <b>{ring.room_name}</b>
-        <small>{room && !room.direct ? `${shortName(ring.from)} calls the group` : ring.video ? 'Video call' : 'Voice call'}</small>
+        <small>{room && !room.direct ? `${ring.from} calls the group` : `${ring.video ? 'Video call' : 'Voice call'} · ${ring.from}`}</small>
       </span>
       <Round icon={<PhoneOff size={22} />} label="Decline" look="end" onClick={() => {
         ringing.set(null)

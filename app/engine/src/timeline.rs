@@ -873,7 +873,16 @@ pub(crate) fn content(content: &TimelineItemContent, own: &UserId) -> Value {
             "video": call_intent.as_ref().is_some_and(|intent| intent.as_str() == "video"),
             "declined_by": declined_by,
         }),
-        TimelineItemContent::ProfileChange(_) => json!({ "kind": "hidden" }),
+        TimelineItemContent::ProfileChange(change) => {
+            let name = change.displayname_change();
+            json!({
+                "kind": "profile",
+                "change": if name.is_some() { "name" } else { "picture" },
+                "person": change.user_id(),
+                "person_name": name.and_then(|name| name.new.as_ref()),
+                "old_name": name.and_then(|name| name.old.as_ref()),
+            })
+        }
         _ => json!({ "kind": "unsupported" }),
     }
 }
