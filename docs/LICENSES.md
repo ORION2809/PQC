@@ -14,7 +14,7 @@ with, or runs next to, keep their own, from each project's own licence file:
 | Schibsted Grotesk (the typeface) | OFL-1.1 | Keep its licence; not sold by itself |
 | Instrument Serif (the typeface) | OFL-1.1 | Keep its licence; not sold by itself |
 | A few Rust crates (`imbl`, `cssparser` and others) | MPL-2.0 | Changes to those files would have to be published; we change none |
-| libcrux-ml-kem 0.0.13 | Apache-2.0 | Same |
+| libcrux-ml-kem 0.0.13 and libcrux-ml-dsa 0.0.13 | Apache-2.0 | Same |
 | Synapse, not part of this repository | AGPL-3.0 or commercial | Run unmodified. If modified, users of the server must be offered the source |
 | element-x-ios, element-x-android, element-call | AGPL-3.0 (element-call also commercial) | Reference only. No code, assets or text copied |
 | Signal libsignal, SPQR, RingRTC | AGPL-3.0 | No code used. RingRTC was read to check a claim, not to build from |

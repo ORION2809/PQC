@@ -34,16 +34,19 @@ Changed:
 - `src/olm/session_config.rs`
 - `src/olm/session_keys.rs`
 - `src/olm/shared_secret.rs`
+- `src/types/ed25519.rs`
 - `src/types/mod.rs`
 
 Added:
 
 - `.cargo/config.toml`
 - `afl/olm-v3-decryption/`
+- `contrib/check_ml_dsa_vectors.py`
 - `contrib/check_olm_v3_conversation.py`
 - `contrib/check_olm_v3_vectors.py`
 - `src/olm/hybrid_tests.rs`
 - `src/olm/testdata/`
+- `src/types/mldsa.rs`
 - `src/types/mlkem.rs`
 - `src/types/testdata/`
 

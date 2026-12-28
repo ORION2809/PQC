@@ -3,8 +3,8 @@
 
 #![recursion_limit = "512"]
 
-// ML-KEM is to run in libcrux's portable code only, so the rest of it stays out of the build. Cargo reads
-// that from app/.cargo/config.toml, and only when it's started in app/ or below.
+// ML-KEM and ML-DSA are to run in libcrux's portable code only, so the rest of it stays out of the build.
+// Cargo reads that from app/.cargo/config.toml, and only when it's started in app/ or below.
 const _: () = assert!(
     option_env!("LIBCRUX_DISABLE_SIMD128").is_some()
         && option_env!("LIBCRUX_DISABLE_SIMD256").is_some(),

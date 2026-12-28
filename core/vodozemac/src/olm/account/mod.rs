@@ -42,7 +42,8 @@ use crate::{
     Ed25519Signature, MlKem1024PublicKey, PickleError, olm,
     types::{
         Curve25519Keypair, Curve25519KeypairPickle, Curve25519PublicKey, Curve25519SecretKey,
-        Ed25519Keypair, Ed25519KeypairPickle, Ed25519PublicKey, KeyId, MlKem1024SecretKey,
+        Ed25519Keypair, Ed25519KeypairPickle, Ed25519PublicKey, KeyId, MlDsa65SecretKey, MlDsaRole,
+        MlKem1024SecretKey,
     },
     utilities::{pickle, unpickle},
 };
@@ -184,6 +185,13 @@ impl Account {
     /// Sign the given message using our Ed25519 fingerprint key.
     pub fn sign(&self, message: impl AsRef<[u8]>) -> Ed25519Signature {
         self.signing_key.sign(message.as_ref())
+    }
+
+    /// Get the ML-DSA-65 key that belongs to the account's Ed25519 key.
+    ///
+    /// Accounts that were imported from libolm have none.
+    pub fn ml_dsa_65_key(&self) -> Option<MlDsa65SecretKey> {
+        self.signing_key.ml_dsa_65(MlDsaRole::Device)
     }
 
     /// Get the maximum number of one-time keys the client should keep on the
