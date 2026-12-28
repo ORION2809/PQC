@@ -477,7 +477,7 @@ const BUGS = {
         await wait(250)
       }
       await ben.shot(join(out, 'shots', 'B26-ben.png'))
-      const { told } = await ben.page.evaluate((room) => { const all = Object.values(window.ear.told[room]); return { told: all.at(-1).items.length } }, pair)
+      const { told } = await ben.page.evaluate((room) => { const all = Object.values(window.ear.told[room]); return { told: all.at(-1)?.items?.length ?? null } }, pair)
       return { there: seen.size < 70 || !heart, seen: { before: before.list.length, away: seen.size, heart, engineTold: told } }
     },
   },
@@ -730,6 +730,64 @@ const BUGS = {
       await cleo.page.locator('.incoming').getByRole('button', { name: 'Decline' }).click({ timeout: 2000 }).catch(() => {})
       await g.button('Leave the call').first().click(); await wait(2000)
       return { there: !ringing || !bar, seen: { ringing: Boolean(ringing), words } }
+    },
+  },
+  B39: {
+    words: 'The app is closed at the moment something arrives: messages and deletions of that moment are gone for good',
+    async run({ ann: g, ben, pair }) {
+      await g.enter(pair); await ben.home()
+      const run = (one, command, args) => one.page.evaluate(([command, args]) => window.ear.run(command, args), [command, { room: pair, ...args }])
+      let going = true, sent = 0, taken = 0
+      const writing = (async () => {
+        const late = []
+        while (going) {
+          await run(g, 'timeline.send', { text: `moment ${++sent}`, mentions: [] })
+          if (sent % 4 === 0) late.push(`moment ${sent - 3}`)
+          const { items } = sent % 8 === 0 ? await run(g, 'timeline.open', {}) : { items: [] }
+          for (const text of items.length ? late.splice(0) : []) {
+            const one = items.findLast((item) => item.text === text && item.event)
+            if (one) { await run(g, 'timeline.delete', { event: one.event }); taken++ }
+          }
+          await wait(60)
+        }
+      })()
+      for (let turn = 0; turn < 14; turn++) { await wait(900 + (turn * 397) % 1100); await ben.crash(60) }
+      going = false; await writing
+      await until(async () => (await ben.look()).heading === 'home', 60_000)
+      const all = async (one) => {
+        await run(one, 'timeline.open', {})
+        for (let page = 0; page < 60; page++) if ((await run(one, 'timeline.older', {})).at_start) break
+        await wait(500)
+        return (await run(one, 'timeline.open', {})).items
+      }
+      await until(async () => (await all(ben)).findLast((item) => item.kind === 'message')?.text === `moment ${sent}`, 40_000, 1000)
+      const [hers, his] = [await all(g), await all(ben)]
+      const known = new Map(his.map((item) => [item.event, item]))
+      const missing = hers.filter((item) => item.event && ['message', 'deleted'].includes(item.kind) && !known.has(item.event)).map((item) => item.text ?? 'deleted')
+      const readable = hers.filter((item) => item.kind === 'deleted' && known.get(item.event)?.kind === 'message').map((item) => known.get(item.event).text)
+      return { there: missing.length + readable.length > 0, seen: { sent, taken, missing, readable } }
+    },
+  },
+  B40: {
+    words: 'A disappearing message now and then stays on the screen after its time, until something else happens in the chat',
+    async run({ ann: g, ben, group }) {
+      const run = (command, args) => g.page.evaluate(([command, args]) => window.ear.run(command, args), [command, { room: group, ...args }])
+      await g.enter(group); await ben.enter(group)
+      await run('rooms.change', { disappearing: 30 })
+      for (const one of [g, ben]) await until(async () => (await one.page.locator('.disappears').count()) > 0, 10_000)
+      // Each has a moment of its own to go, and the last one has nothing after it.
+      const words = ['one word', 'two words', 'three words', 'four words']
+      for (const text of words) { await post(g, group, text); await wait(700) }
+      await run('timeline.edit', { event: (await g.messages()).findLast((one) => one.text === 'two words').event, text: 'other words' })
+      const all = await until(async () => (await texts(ben)).includes('other words') && (await texts(ben)).includes('four words'), 15_000)
+      // Nobody is there to delete them, so each device has to stop showing them by itself.
+      g.engine.line.set('cut')
+      const left = async () => [await texts(g), await texts(ben)].map((shown) => shown.filter((text) => /words?$/.test(text)))
+      const gone = await until(async () => (await left()).every((one) => !one.length), 40_000, 500)
+      const seen = { arrived: Boolean(all), left: await left() }
+      g.engine.line.set('good')
+      await run('rooms.change', { disappearing: 0 }).catch(() => {})
+      return { there: !all || !gone, seen }
     },
   },
 }
