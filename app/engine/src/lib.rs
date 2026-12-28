@@ -6,6 +6,7 @@
 mod account;
 mod calls;
 mod disappearing;
+mod ended;
 mod error;
 mod files;
 mod http;

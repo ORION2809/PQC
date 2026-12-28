@@ -1,6 +1,7 @@
 //! Messages: reading, sending, changing them, and the files that go with them.
 
 use std::{
+    collections::BTreeSet,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -48,7 +49,7 @@ use tokio::task::AbortHandle;
 use crate::{
     Active, Engine, Error, Result,
     disappearing::{self, EXPIRES_IN, delete_for_everyone},
-    done, parse, rooms,
+    done, ended, parse, rooms,
 };
 
 static SESSION: AtomicU64 = AtomicU64::new(1);
@@ -357,7 +358,15 @@ impl Engine {
                     let new = diffs.iter().flat_map(new_items);
                     remember_endings(&active, watched.room(), new).await;
                 }
-                let changes: Vec<_> = diffs.into_iter().map(|diff| change(diff, &me)).collect();
+                let mut changes: Vec<_> = diffs.into_iter().map(|diff| change(diff, &me)).collect();
+                let new = changes.iter_mut().filter_map(Value::as_object_mut);
+                let new =
+                    new.flat_map(|change| change.values_mut())
+                        .flat_map(|value| match value {
+                            Value::Array(items) => items.iter_mut().collect(),
+                            item => vec![item],
+                        });
+                ended::mark(watched.room(), new).await;
                 engine.emit(
                     "timeline.changes",
                     json!({ "room": id, "session": session, "changes": changes }),
@@ -366,7 +375,8 @@ impl Engine {
         });
         fetch_replies(&timeline, items.iter());
         remember_endings(active, &room, items.iter()).await;
-        let items: Vec<_> = items.iter().map(|item| item_json(item, &own)).collect();
+        let mut items: Vec<_> = items.iter().map(|item| item_json(item, &own)).collect();
+        ended::mark(&room, items.iter_mut()).await;
         let open = OpenTimeline {
             timeline: timeline.clone(),
             task: task.abort_handle(),
@@ -781,9 +791,17 @@ fn event_json(event: &EventTimelineItem, own: &UserId) -> Value {
         ("warning", json!(warning(shield))),
         ("expires_at", json!(expires_at(event))),
         ("forwarded", json!(is_forwarded(event))),
+        ("detail", what_changed(event)),
     ];
     for (key, field) in extra {
         value[key] = field;
+    }
+    if value["kind"] == "deleted" {
+        let json = event.latest_json().map(|raw| raw.json().get());
+        let json: Option<Value> = json.and_then(|json| serde_json::from_str(json).ok());
+        let because = json.map(|json| json["unsigned"]["redacted_because"].clone());
+        value["deleted_at"] =
+            because.map_or(Value::Null, |event| event["origin_server_ts"].clone());
     }
     value
 }
@@ -826,6 +844,39 @@ fn is_forwarded(event: &EventTimelineItem) -> bool {
     let first = event.original_json();
     let first = first.and_then(|json| json.get_field::<Value>("content").ok().flatten());
     first.is_some_and(|content| content[FORWARDED] == json!(true))
+}
+
+/// What a change to the chat's settings says, so that the note about it can name it.
+fn what_changed(event: &EventTimelineItem) -> Value {
+    if !matches!(event.content(), TimelineItemContent::OtherState(_)) {
+        return Value::Null;
+    }
+    let json = event.original_json().map(|raw| raw.json().get());
+    json.and_then(|json| serde_json::from_str(json).ok())
+        .map_or(Value::Null, |event: Value| setting(&event))
+}
+
+fn setting(event: &Value) -> Value {
+    let (now, before) = (&event["content"], &event["unsigned"]["prev_content"]);
+    match event["type"].as_str() {
+        Some("m.room.name") => json!({ "name": now["name"].as_str() }),
+        Some(rooms::DISAPPEARING) => json!({ "seconds": now["seconds"].as_u64().unwrap_or(0) }),
+        Some("m.room.power_levels") if before.is_object() => {
+            let admins = |content: &Value| -> BTreeSet<String> {
+                let users = content["users"].as_object().into_iter().flatten();
+                users
+                    .filter(|(_, level)| level.as_i64().is_some_and(|level| level >= 100))
+                    .map(|(user, _)| user.clone())
+                    .collect()
+            };
+            let (now, before) = (admins(now), admins(before));
+            json!({
+                "admins": now.difference(&before).collect::<Vec<_>>(),
+                "not_admins": before.difference(&now).collect::<Vec<_>>(),
+            })
+        }
+        _ => Value::Null,
+    }
 }
 
 fn expires_at(event: &EventTimelineItem) -> Option<u64> {
@@ -968,5 +1019,30 @@ fn message_json(message: &MessageType) -> Value {
             json!(document.info),
         ),
         other => json!({ "type": "text", "text": other.body() }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_name_what_changed() {
+        let name = json!({ "type": "m.room.name", "content": { "name": "Garden" } });
+        assert_eq!(setting(&name), json!({ "name": "Garden" }));
+        let off = json!({ "type": rooms::DISAPPEARING, "content": {} });
+        assert_eq!(setting(&off), json!({ "seconds": 0 }));
+        let mut roles = json!({
+            "type": "m.room.power_levels",
+            "content": { "users": { "@a:x": 100, "@b:x": 100, "@c:x": 0 } },
+            "unsigned": { "prev_content": { "users": { "@a:x": 100, "@c:x": 100 } } },
+        });
+        assert_eq!(
+            setting(&roles),
+            json!({ "admins": ["@b:x"], "not_admins": ["@c:x"] })
+        );
+        // Without the setting from before, nobody can say what is new.
+        roles["unsigned"] = json!({});
+        assert_eq!(setting(&roles), Value::Null);
     }
 }

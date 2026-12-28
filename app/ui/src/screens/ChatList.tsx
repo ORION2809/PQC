@@ -3,6 +3,7 @@ import { type KeyboardEvent, useDeferredValue, useEffect, useMemo, useState } fr
 import { Avatar, Button, Dots, Empty, IconButton, Mark, Menu, spot } from '../parts/basics'
 import { run } from '../engine'
 import { gist, shortName, when } from '../format'
+import { missedCall } from '../notes'
 import { app, attempt, connection, leftOver, openChat, openRoom, rooms, typing, useStore } from '../store'
 import type { Content, RoomSummary } from '../types'
 import type { Sheet } from './Home'
@@ -172,7 +173,7 @@ function ChatRow({ room, me, index, onMenu }: { room: RoomSummary; me: string; i
           </span>
           <span className="chat-bottom">
             <span className="preview">
-              {writing ? <i className="writing">{room.direct ? 'typing' : 'someone is typing'}<Dots /></i> : draft && !open ? <><i className="draft">Draft:</i> {draft}</> : preview ? <>{['message', 'deleted'].includes(preview.content.kind) ? who : ''}{gist(preview.content, me, preview.sender, preview.name)}</> : room.at ? '' : 'No messages yet'}
+              {writing ? <i className="writing">{room.direct ? 'typing' : 'someone is typing'}<Dots /></i> : draft && !open ? <><i className="draft">Draft:</i> {draft}</> : preview ? <>{['message', 'deleted'].includes(preview.content.kind) ? who : ''}{missedCall(room) ?? gist(preview.content, me, preview.sender, preview.name)}</> : room.at ? '' : 'No messages yet'}
             </span>
             {preview?.state === 'failed' && <span className="failed-dot" title="Not sent">!</span>}
             {room.in_call && <Phone size={14} className="in-call" aria-label="Call going on" />}

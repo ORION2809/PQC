@@ -72,7 +72,7 @@ export function Home() {
           <div className="hero">
             <span className="hero-shell" aria-hidden><Shell /><Mark size={56} /></span>
             <h2>Pick a chat</h2>
-            <p>Or press Ctrl N to start a new one. Everything in here is encrypted so that only the people in a chat can ever read it.</p>
+            <p>Or press Ctrl N to start a new one. Everything in here is encrypted so that only the people in a chat can open and read it.</p>
             <div className="hero-keys" aria-hidden>
               <span><kbd>Ctrl</kbd><kbd>N</kbd></span><span>New chat</span>
               <span><kbd>Ctrl</kbd><kbd>K</kbd></span><span>Search</span>

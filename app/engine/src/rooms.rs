@@ -27,7 +27,7 @@ use matrix_sdk_ui::timeline::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Active, Engine, Error, Result, done, parse, timeline};
+use crate::{Active, Engine, Error, Result, done, ended, parse, timeline};
 
 const ARCHIVED: &str = "u.nacre.archived";
 /// How long messages are kept, in seconds. Everyone in the chat sees it.
@@ -343,7 +343,36 @@ impl Engine {
         Ok(())
     }
 
+    /// Keeps which chats are muted the same as in the account's rules. The library writes it down
+    /// with a chat only when something else in that chat changes, so after a start a chat that was
+    /// muted last, or on another device, made a sound again.
+    fn watch_muted(&self, active: &Arc<Active>) {
+        let weak = Arc::downgrade(active);
+        active.spawn(async move {
+            use tokio::sync::broadcast::error::RecvError;
+            let Some(active) = weak.upgrade() else { return };
+            let settings = active.client.notification_settings().await;
+            drop(active);
+            let mut changes = settings.subscribe_to_changes();
+            loop {
+                let Some(active) = weak.upgrade() else { return };
+                for room in active.client.joined_rooms() {
+                    let id = room.room_id();
+                    match settings.get_user_defined_room_notification_mode(id).await {
+                        Some(mode) => room.update_cached_user_defined_notification_mode(mode),
+                        None => room.clear_user_defined_notification_mode(),
+                    }
+                }
+                drop(active);
+                if let Err(RecvError::Closed) = changes.recv().await {
+                    return;
+                }
+            }
+        });
+    }
+
     pub(crate) fn watch_rooms(&self, active: &Arc<Active>) {
+        self.watch_muted(active);
         let engine = self.clone();
         let mut changes = active.client.room_info_notable_update_receiver();
         let mut sending = active.client.send_queue().subscribe();
@@ -528,6 +557,18 @@ async fn avatar(room: &Room, contact: Option<&UserId>) -> Option<String> {
     member.avatar_url().map(ToString::to_string)
 }
 
+/// The newest message was deleted because its time was over.
+async fn has_ended(room: &Room) -> bool {
+    let BaseLatest::Remote(event) = std::ops::Deref::deref(room).latest_event() else {
+        return false;
+    };
+    let Some(id) = event.event_id() else {
+        return false;
+    };
+    let end = ended::end_of(&room.client(), id).await;
+    end.is_some_and(|end| end <= crate::disappearing::now())
+}
+
 async fn preview(room: &Room) -> (Value, Option<u64>) {
     let recency = room.latest_event_timestamp().map(|at| at.get().into());
     let (unprotected, over) = match std::ops::Deref::deref(room).latest_event() {
@@ -549,6 +590,7 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
         } => {
             let content = timeline::content(&content, own);
             // Words that reached us without encryption are never shown.
+            let over = over || content["kind"] == "deleted" && has_ended(room).await;
             let content = if unprotected && content["kind"] == "message" {
                 json!({ "kind": "unprotected" })
             } else if over {

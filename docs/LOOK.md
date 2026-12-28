@@ -1,6 +1,6 @@
 # How Nacre looks, and why
 
-Status: 28 December 2026, branch `ui-remodel`. The rules below live in one file,
+Status: frozen on 28 December 2026, as it stands at commit `925d264`. Fixes may change what the app does, not how it looks. The rules below live in one file,
 [`app/ui/src/app.css`](../app/ui/src/app.css); everything else follows its tokens.
 
 ## One idea

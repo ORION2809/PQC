@@ -6,6 +6,7 @@
 // Each says `there: true` when the bug shows. BUGS.md in the project's folder tells more about each.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { parseArgs } from 'node:util'
 import { cast } from './cast.mjs'
 import { until, wait } from './dice.mjs'
@@ -579,6 +580,105 @@ const BUGS = {
       }, old.event), 8000)
       await g.page.getByRole('button', { name: /go to the end/i }).click().catch(() => {}); await wait(300)
       return { there: jumps.length > 0 || !seen, seen: { jumps, reached, drawnBefore, oldMessageShown: Boolean(seen) } }
+    },
+  },
+  B31: {
+    words: 'A call that nobody answered looks the same afterwards as one that took place',
+    async run({ ann: g, ben, pair }) {
+      await g.enter(pair); await ben.home()
+      const ring = async () => { await g.button('Voice call').click(); return until(async () => (await ben.look()).incoming, 15_000) }
+      const notes = (one) => one.page.locator('.call-note').allInnerTexts()
+      await ring()
+      await ben.page.locator('.incoming').getByRole('button', { name: /answer/i }).first().click()
+      await until(async () => (await g.look()).call === 'active', 20_000); await wait(1500)
+      await g.button('Leave the call').first().click(); await wait(2500)
+      if ((await ben.look()).call) await ben.button('Leave the call').first().click()
+      await wait(1500); await ben.home(); await wait(1000)
+      await ring(); await wait(1000)
+      await g.button('Leave the call').first().click()
+      const row = ben.page.locator('.chat-row', { hasText: 'Missed voice call' })
+      const inTheList = Boolean(await until(async () => (await row.count()) > 0, 10_000))
+      const caller = (await notes(g)).slice(-2)
+      await ben.enter(pair); await wait(1000)
+      const called = (await notes(ben)).slice(-2)
+      const right = inTheList && /missed voice call/i.test(called[1]) && !/missed/i.test(called[0]) && /minute/.test(called[0]) && /no answer/.test(caller[1]) && /minute/.test(caller[0])
+      return { there: !right, seen: { inTheList, caller, called } }
+    },
+  },
+  B32: {
+    words: 'Notes in a chat say that a setting changed, but not what it is now',
+    async run({ ann: g, ben, group }) {
+      const run = (command, args) => g.page.evaluate(([command, args]) => window.ear.run(command, args), [command, { room: group, ...args }])
+      await ben.enter(group)
+      await run('rooms.change', { name: 'Garden plans' })
+      await run('rooms.change', { disappearing: 86_400 })
+      await run('rooms.change', { disappearing: 0 })
+      await run('rooms.set_role', { user: ben.owner.user, admin: true })
+      await run('rooms.set_role', { user: ben.owner.user, admin: false })
+      const wanted = [/Garden plans/, /disappear after 1 day/, /disappearing messages off/, /made you an admin/, /took the admin role from you/]
+      const notes = () => ben.page.locator('.note').allInnerTexts()
+      const all = await until(async () => { const said = (await notes()).join(' | '); return wanted.every((one) => one.test(said)) }, 15_000)
+      return { there: !all, seen: { notes: (await notes()).slice(-5) } }
+    },
+  },
+  B33: {
+    words: 'A message whose time ran out leaves “Message deleted” behind, as if somebody had taken it back',
+    async run({ ann: g, ben, group }, c) {
+      const run = (command, args) => g.page.evaluate(([command, args]) => window.ear.run(command, args), [command, { room: group, ...args }])
+      await g.enter(group); await ben.enter(group)
+      await run('rooms.change', { disappearing: 30 })
+      await until(async () => (await ben.page.locator('.disappears').count()) > 0, 10_000)
+      await post(g, group, 'gone by itself'); await post(g, group, 'taken back')
+      const event = (await g.messages()).findLast((one) => one.text === 'gone by itself').event
+      await until(async () => (await texts(ben)).includes('taken back'), 15_000)
+      const back = (await g.messages()).findLast((one) => one.text === 'taken back')
+      await run('timeline.delete', { event: back.event })
+      const said = (one) => one.page.getByText('Message deleted').count()
+      const early = await until(async () => (await said(ben)) > 0, 15_000)
+      const db = new DatabaseSync(c.world.db, { readOnly: true })
+      const onServer = await until(async () => db.prepare('select 1 from redactions where redacts = ?').get(event), 50_000, 1000)
+      db.close()
+      await wait(4000)
+      const after = [await said(g), await said(ben)]
+      await ben.home(); await wait(500)
+      const list = await ben.page.locator('.chat-row', { hasText: 'Message deleted' }).count()
+      await run('rooms.change', { disappearing: 0 }); await wait(1000)
+      // Also when the app starts again, with the setting turned off by now.
+      await ben.reload(); await until(async () => (await ben.look()).heading === 'home'); await ben.enter(group); await wait(1500)
+      after.push(await said(ben))
+      return { there: !onServer || !early || list > 0 || after.some((count) => count > 0), seen: { takenBackSaysSo: Boolean(early), goneFromTheServer: Boolean(onServer), saysDeletedAfterwards: after, inTheList: list } }
+    },
+  },
+  B34: {
+    words: 'The search finds only whole words, takes any of them for enough, and finds nothing when a bracket is typed',
+    async run({ ann: g, pair }) {
+      await g.enter(pair)
+      for (const text of ['The greenhouse door (north) sticks', 'Is the door open?', 'నమస్కారం, రేపు కలుద్దాం', '明天下午三点在图书馆门口见面好吗我会带上那本书']) await post(g, pair, text)
+      await g.home(); await wait(1000)
+      const field = g.page.locator('.chat-list input[type=search]')
+      const wrong = []
+      for (const [typed, wanted, not] of [['greenh', 'greenhouse'], ['(north', 'greenhouse'], ['greenhouse door', 'greenhouse', 'Is the door'], ['రేపు', 'రేపు'], ['图书馆', '图书馆']]) {
+        await field.fill(typed); await wait(1500)
+        const found = await g.page.locator('.preview').allInnerTexts()
+        if (!found.some((text) => text.includes(wanted)) || (not && found.some((text) => text.includes(not) && !text.startsWith('Draft')))) wrong.push({ typed, found })
+      }
+      await field.fill('')
+      return { there: wrong.length > 0, seen: { wrong } }
+    },
+  },
+  B35: {
+    words: 'A muted chat isn’t muted any more after the app starts again',
+    async run({ ann: g, second }) {
+      const muted = async () => (await g.page.evaluate(() => window.ear.run('rooms.list'))).rooms.find((one) => one.id === second).muted
+      const mute = (on) => g.page.evaluate(([room, on]) => window.ear.run('rooms.mute', { room, on }), [second, on])
+      const wrong = []
+      for (const on of [true, false, true, false]) {
+        await mute(on); await wait(700)
+        await g.crash(300); await until(async () => (await g.look()).heading === 'home', 60_000); await wait(1500)
+        if ((await muted()) !== on) wrong.push(on ? 'not muted any more' : 'muted again')
+      }
+      await mute(false)
+      return { there: wrong.length > 0, seen: { wrong } }
     },
   },
 }

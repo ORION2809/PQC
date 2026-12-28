@@ -1,7 +1,8 @@
-import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, FileText, Forward, Hourglass, LockKeyholeOpen, Pause, Pencil, Phone, Play, RotateCcw, ShieldAlert, SmilePlus, Trash2, TriangleAlert, Video } from 'lucide-react'
+import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, FileText, Forward, Hourglass, LockKeyholeOpen, Pause, Pencil, Phone, PhoneMissed, Play, RotateCcw, ShieldAlert, SmilePlus, Trash2, TriangleAlert, Video } from 'lucide-react'
 import { type ReactNode, memo, useEffect, useRef, useState } from 'react'
 import { run } from '../engine'
-import { clock, exactly, FILE_WORDS, gist, length, membership, size, state, thumbnail } from '../format'
+import { clock, exactly, FILE_WORDS, gist, length, membership, size, thumbnail } from '../format'
+import { callWords, setting } from '../notes'
 import { mediaUrl, useMedia } from '../media'
 import { attempt, say } from '../store'
 import { saveFile } from '../system'
@@ -29,7 +30,7 @@ const PROBLEMS: Record<string, string> = {
 export function Note({ item, me, nameOf }: { item: Item; me: string; nameOf: (user: string) => string }) {
   const by = item.sender === me ? 'You' : (item.name ?? nameOf(item.sender))
   const who = item.person === me ? 'You' : (item.person_name ?? nameOf(item.person ?? ''))
-  return <div className="note">{item.kind === 'state' ? state(item.type, by) : membership(item.change, who, by)}</div>
+  return <div className="note">{item.kind === 'state' ? setting(item, by, (user) => (user === me ? 'you' : nameOf(user))) : membership(item.change, who, by)}</div>
 }
 
 type Props = {
@@ -45,6 +46,8 @@ type Props = {
   read: boolean
   /** The message that this one answers has disappeared. */
   quoteOver: boolean
+  /** How a call ended, see notes.ts. */
+  ended?: string
   onReply: (item: Item) => void
   onEdit: (item: Item) => void
   onJump: (event: string) => void
@@ -52,7 +55,7 @@ type Props = {
 
 /** In a long chat only the rows that changed are drawn again, so every prop has to stay the same
  *  thing for as long as it says the same. */
-export const MessageRow = memo(function MessageRow({ item, room, direct, me, nameOf, firstOfGroup, lastOfGroup, readBy, read, quoteOver, onReply, onEdit, onJump }: Props) {
+export const MessageRow = memo(function MessageRow({ item, room, direct, me, nameOf, firstOfGroup, lastOfGroup, readBy, read, quoteOver, ended, onReply, onEdit, onJump }: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [forwarding, setForwarding] = useState(false)
@@ -61,7 +64,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, me, nam
   const react = (key: string) => void attempt(run('timeline.react', { ...which, key }))
   const name = item.name ?? nameOf(item.sender)
 
-  if (item.kind === 'call') return <CallNote item={item} name={name} />
+  if (item.kind === 'call') return <CallNote item={item} words={callWords(item, name, direct, ended)} missed={direct && ended === 'missed'} />
 
   const isMessage = item.kind === 'message'
   const bare = isMessage && item.type === 'text' && /^(\p{Extended_Pictographic}(\p{Emoji_Modifier}|\uFE0F|\u200D\p{Extended_Pictographic})*\s*){1,3}$/u.test(item.text ?? '') && !item.reply
@@ -300,13 +303,11 @@ function Sound({ file, voice }: { file: FileInfo; voice: boolean }) {
   )
 }
 
-function CallNote({ item, name }: { item: Item; name: string }) {
-  const Icon = item.video ? Video : Phone
-  const kind = item.video ? 'video call' : 'voice call'
-  const declined = item.declined_by?.length
+function CallNote({ item, words, missed }: { item: Item; words: string; missed: boolean }) {
+  const Icon = missed ? PhoneMissed : item.video ? Video : Phone
   return (
-    <div className="note call-note">
-      <Icon size={14} aria-hidden /> {item.own ? `You started a ${kind}` : `${name} started a ${kind}`}{declined ? ', declined' : ''} <time>{clock(item.at)}</time>
+    <div className="note call-note" data-missed={missed}>
+      <Icon size={14} aria-hidden /> {words} <time>{clock(item.at)}</time>
     </div>
   )
 }

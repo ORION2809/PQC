@@ -63,3 +63,6 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 57 | A forwarded message says “Forwarded”, inside the encryption, and not who wrote it | Without a mark it read as the forwarder's own words. Whose words they were is theirs to tell |
 | 58 | Several files, one of them too big: the others go, and the window keeps the one that didn't | Trying again sent the first ones twice |
 | 59 | Of a long chat the app draws the newest 120 messages, and more while someone scrolls back | Each new message took longer the longer the chat was: 48 ms for the styles alone at 400 messages, now 3 |
+| 60 | A call in a chat for two says how it ended: missed, no answer, or how long it took | An unanswered call looked like one that took place. The app works it out from who went into the call; nothing more is sent |
+| 61 | A message whose time ran out leaves nothing behind; one that somebody took back says so until its time is over | Both are the same on the server, so each device remembers when a message ends |
+| 62 | The search takes what is typed as words, not as a query language, needs all of them, and finds the beginnings of words | A bracket made it fail without a word, and any one of the words was enough. In languages without spaces it finds any part |

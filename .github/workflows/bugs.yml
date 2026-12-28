@@ -1,0 +1,44 @@
+# Every bug that test users have found, as a few steps in the real app on real servers. All of them
+# have to stay away.
+name: Bugs that were fixed
+on:
+  push:
+    branches: [main, ui-remodel]
+    paths: ["app/**", "core/**", "tests/users/**", ".github/workflows/bugs.yml"]
+concurrency: { group: "bugs-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+
+jobs:
+  bugs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env: { CARGO_INCREMENTAL: 0 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/cache@v4
+        id: built
+        with:
+          path: built
+          key: test-users-${{ hashFiles('app/engine/**', 'app/bridge/**', 'app/call-token/**', 'app/Cargo.lock', 'core/**') }}
+      - name: Engine and services
+        if: steps.built.outputs.cache-hit != 'true'
+        working-directory: app
+        run: |
+          rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+          cargo build --locked -p nacre-bridge -p nacre-call-token
+          mkdir -p ../built && strip -o ../built/nacre-bridge target/debug/nacre-bridge && strip -o ../built/nacre-call-token target/debug/nacre-call-token
+          cd ../core/matrix-rust-sdk && CARGO_TARGET_DIR=../../app/target cargo test -p matrix-sdk-search --lib
+      - name: Servers and interface
+        run: |
+          python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
+          curl -fsSL https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz | sudo tar xz -C /usr/local/bin livekit-server
+          cc -shared -fPIC -O2 -o /tmp/shim.so tests/users/shim.c -ldl
+          sudo apt-get update -q && sudo apt-get install -qy xvfb > /dev/null
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null || true
+          cd app/ui && npm ci && npx vite build && node node_modules/electron/install.js
+      - name: The steps of each bug
+        run: |
+          export NACRE_BIN=$PWD/built PYTHON=~/synapse/bin/python LIVEKIT=/usr/local/bin/livekit-server NACRE_SHIM_LIB=/tmp/shim.so
+          xvfb-run -a -s "-screen 0 1600x1200x24" node --no-warnings tests/users/bugs.mjs --out ~/bugs
