@@ -45,6 +45,7 @@ jobs:
           NACRE_TURN_NAME: ${{ vars.NACRE_TURN_NAME }}
           NACRE_DISK_GB: ${{ vars.NACRE_DISK_GB }}
           NACRE_DISK_VPUS: ${{ vars.NACRE_DISK_VPUS }}
+          NACRE_SMALL_MACHINE: ${{ vars.NACRE_SMALL_MACHINE }}
           # The timer's runs look after what a run by hand asked for, and ask for nothing new.
           NACRE_ONLY_KEEP: ${{ github.event_name == 'schedule' && 'yes' || '' }}
 

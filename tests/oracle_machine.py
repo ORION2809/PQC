@@ -5,7 +5,8 @@
 
 A fresh account gets exactly the free things and no copies of the disk, a second run changes nothing,
 anything that would cost money stops it, a machine that Oracle stopped is started, a disk that was left
-behind is used again, no room in one availability domain means the next one, and --plan makes nothing.
+behind is used again, no room in one availability domain means the next one, the small AMD machine
+comes only when asked for and only after the Arm machine's wait, and --plan makes nothing.
 """
 
 import base64
@@ -37,9 +38,10 @@ class Account:
     """One account, with everything that the script asks for. Lists filter by what they are asked;
     things that are being made are ready at the next look."""
 
-    def __init__(self, domains=("AD-1", "AD-2"), room=("AD-1", "AD-2"), home="eu-frankfurt-1"):
+    def __init__(self, domains=("AD-1", "AD-2"), room=("AD-1", "AD-2"), home="eu-frankfurt-1", small_room=None):
         self.tenancy = "ocid1.tenancy.oc1..root"
         self.domains, self.room, self.home = domains, set(room), home
+        self.small_room = set(domains if small_room is None else small_room)
         self.things = defaultdict(list)
         self.counter = 0
         self.throttle = 0
@@ -76,6 +78,13 @@ class Account:
             lifecycle_state="RUNNING",
             availability_domain="AD-1",
             compartment_id=compartment or self.tenancy,
+        )
+
+    def another_small_machine(self, compartment=None):
+        return self.new(
+            "instance", core.Instance, display_name="tiny", shape=om.SMALL_SHAPE,
+            shape_config=core.InstanceShapeConfig(ocpus=1, memory_in_gbs=1), lifecycle_state="RUNNING",
+            availability_domain="AD-1", compartment_id=compartment or self.tenancy,
         )
 
     def another_disk(self, gb, compartment=None):
@@ -221,12 +230,14 @@ class Compute:
         if self.a.throttle > 0:
             self.a.throttle -= 1
             raise oci.exceptions.ServiceError(429, "TooManyRequests", {}, "Too many requests for the tenant")
-        if d.availability_domain not in self.a.room:
+        room = self.a.small_room if d.shape == om.SMALL_SHAPE else self.a.room
+        if d.availability_domain not in room:
             raise oci.exceptions.ServiceError(500, "InternalError", {}, "Out of host capacity.")
         self.a.launches.append(d)
+        size = d.shape_config or core.LaunchInstanceShapeConfigDetails(ocpus=1, memory_in_gbs=1)
         machine = self.a.new(
             "instance", core.Instance, display_name=d.display_name, shape=d.shape, compartment_id=d.compartment_id,
-            shape_config=core.InstanceShapeConfig(ocpus=d.shape_config.ocpus, memory_in_gbs=d.shape_config.memory_in_gbs),
+            shape_config=core.InstanceShapeConfig(ocpus=size.ocpus, memory_in_gbs=size.memory_in_gbs),
             availability_domain=d.availability_domain, lifecycle_state="PROVISIONING", freeform_tags=d.freeform_tags, metadata=d.metadata,
         )
         vnic_id = f"ocid1.vnic.oc1..{machine.id[-1]}"
@@ -250,12 +261,21 @@ class Compute:
     def list_boot_volume_attachments(self, domain, compartment, instance_id=None, boot_volume_id=None, **kw):
         return answer(self.a.pick("bootattachment", availability_domain=domain, compartment_id=compartment, instance_id=instance_id, boot_volume_id=boot_volume_id))
 
-    def list_images(self, compartment, **kw):
-        return answer([
-            core.Image(id="ocid1.image.oc1..new", display_name="Canonical-Ubuntu-24.04-aarch64-2026.12.01-0", lifecycle_state="AVAILABLE"),
-            core.Image(id="ocid1.image.oc1..small", display_name="Canonical-Ubuntu-24.04-Minimal-aarch64-2026.12.01-0", lifecycle_state="AVAILABLE"),
-            core.Image(id="ocid1.image.oc1..old", display_name="Canonical-Ubuntu-24.04-aarch64-2026.11.01-0", lifecycle_state="AVAILABLE"),
-        ])
+    images = [
+        core.Image(id="ocid1.image.oc1..new", display_name="Canonical-Ubuntu-24.04-aarch64-2026.12.01-0", lifecycle_state="AVAILABLE"),
+        core.Image(id="ocid1.image.oc1..small", display_name="Canonical-Ubuntu-24.04-Minimal-aarch64-2026.12.01-0", lifecycle_state="AVAILABLE"),
+        core.Image(id="ocid1.image.oc1..old", display_name="Canonical-Ubuntu-24.04-aarch64-2026.11.01-0", lifecycle_state="AVAILABLE"),
+        core.Image(id="ocid1.image.oc1..amd", display_name="Canonical-Ubuntu-24.04-2026.12.01-0", lifecycle_state="AVAILABLE"),
+        core.Image(id="ocid1.image.oc1..amdsmall", display_name="Canonical-Ubuntu-24.04-Minimal-2026.12.01-0", lifecycle_state="AVAILABLE"),
+    ]
+
+    def list_images(self, compartment, shape=None, **kw):
+        # Oracle only lists the images that fit the shape asked for.
+        arm = shape != om.SMALL_SHAPE
+        return answer([i for i in self.images if ("aarch64" in i.display_name) == arm])
+
+    def get_image(self, id, **kw):
+        return answer(next(i for i in self.images if i.id == id))
 
 
 class Storage:
@@ -446,6 +466,46 @@ def a_disk_left_behind():
     is_(len(a.things["bootvolume"]), 2, "and no new disk, so 150 and 50 GB fit")
 
 
+def the_small_machine():
+    a = Account(room=())
+    code, said, told = run(a, {"NACRE_WAIT": "0"})
+    is_((code, a.launches, told["machine"]), (0, [], "waiting"), "no room for Arm and no yes to a small machine: it waits")
+    code, said, told = run(a, {"NACRE_WAIT": "0", "NACRE_SMALL_MACHINE": "yes"})
+    d = a.launches[0]
+    is_((code, len(a.launches), d.shape, d.shape_config, told["machine"]), (0, 1, om.SMALL_SHAPE, None, "running"), "with the yes, the small AMD machine comes once the Arm wait is over")
+    is_((d.source_details.boot_volume_size_in_gbs, d.source_details.image_id), (50, "ocid1.image.oc1..amd"), "with the small disk and Ubuntu for AMD")
+    assert "asking for the small one instead" in said and "Machine nacre: made" in said, said
+    before = a.count()
+    code, said, told = run(a, {"NACRE_SMALL_MACHINE": "yes"})
+    is_((code, a.count(), told["machine"], "::warning" in said), (0, before, "running", False), "a second run keeps it, and it costs nothing")
+    b = Account()
+    code, said, told = run(b, {"NACRE_SMALL_MACHINE": "yes"})
+    is_((code, b.launches[0].shape), (0, om.SHAPE), "with room for an Arm machine, the Arm machine comes, yes or no")
+    c = Account(room=())
+    c.another_small_machine()
+    c.another_small_machine()
+    code, said, told = run(c, {"NACRE_WAIT": "0", "NACRE_SMALL_MACHINE": "yes"})
+    is_((code, c.launches), (1, []), "two small machines in the account already: a third would cost money")
+    assert "small machines already" in said, said
+    e = Account(room=())
+    ours = e.new("compartment", identity.Compartment, name="nacre", compartment_id=e.tenancy, lifecycle_state="ACTIVE")
+    e.new("bootvolume", core.BootVolume, display_name="nacre (Boot Volume)", size_in_gbs=150, lifecycle_state="AVAILABLE",
+          availability_domain="AD-1", compartment_id=ours.id, image_id="ocid1.image.oc1..old")
+    code, said, told = run(e, {"NACRE_WAIT": "0", "NACRE_SMALL_MACHINE": "yes"})
+    is_((code, e.launches, told["machine"]), (0, [], "waiting"), "an Arm disk left behind: only an Arm machine can start from it, so it waits")
+    f = Account()
+    ours = f.new("compartment", identity.Compartment, name="nacre", compartment_id=f.tenancy, lifecycle_state="ACTIVE")
+    disk = f.new("bootvolume", core.BootVolume, display_name="nacre (Boot Volume)", size_in_gbs=50, lifecycle_state="AVAILABLE",
+                 availability_domain="AD-2", compartment_id=ours.id, image_id="ocid1.image.oc1..amd")
+    code, said, told = run(f, {"NACRE_SMALL_MACHINE": "yes"})
+    d = f.launches[0]
+    is_((code, d.shape, d.shape_config, d.source_details.boot_volume_id), (0, om.SMALL_SHAPE, None, disk.id), "a small machine's disk left behind: a small machine starts from it, even with room for Arm")
+    g = Account(room=())
+    code, said, told = run(g, {"NACRE_SMALL_MACHINE": "yes"}, plan=True)
+    is_((code, g.launches), (0, []), "a plan with the yes makes nothing")
+    assert "or, when Oracle has no room for that" in said, said
+
+
 def no_letsencrypt():
     a = Account()
     env = {"NACRE_LETSENCRYPT_TERMS": ""}
@@ -478,6 +538,7 @@ if __name__ == "__main__":
     too_many_requests()
     only_keep_asks_for_nothing()
     a_disk_left_behind()
+    the_small_machine()
     no_letsencrypt()
     own_names()
     print("All good")

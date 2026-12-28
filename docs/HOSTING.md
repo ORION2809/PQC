@@ -22,7 +22,13 @@ Oracle gives away for good, see below. Before it makes anything it adds
 up what the rest of the account uses: another Arm machine, disks past 200 GB or a region other than the
 home region stop it, since that is where a bill would start. Every run leaves the account the same way,
 so running it again is safe; it only starts the machine again when Oracle stopped it. When Oracle has
-no room for an Arm machine, which happens, the address is kept and the next run asks again.
+no room for an Arm machine, which happens, the address is kept and the next run asks again. Some regions
+have no room for weeks on end. For those there is the variable `NACRE_SMALL_MACHINE`: set to `yes`, a run
+whose wait for an Arm machine is over asks for one of Oracle's two small AMD machines instead
+(`VM.Standard.E2.1.Micro`: an eighth of a processor, 1 GB of memory, a 50 GB disk), which is free as
+well and enough for a test with a few people, though slow. To move to the Arm machine later, take the
+variable away, terminate the small machine *with* its disk on Oracle's site, and run the workflow: an
+Arm machine can't start from an AMD disk, so the new server starts from scratch, with new accounts.
 
 What goes into the repository's settings, under *Secrets and variables → Actions*:
 
@@ -37,6 +43,7 @@ What goes into the repository's settings, under *Secrets and variables → Actio
 | `NACRE_SSH_KEY` | Your public SSH key, to log in as `ubuntu` for `sudo nacre-invite`. Without it port 22 stays shut |
 | `NACRE_NAME`, `NACRE_TURN_NAME` | Names of your own, once their DNS points at the address. Without them names from sslip.io, which can never change |
 | `NACRE_DISK_GB`, `NACRE_DISK_VPUS` | 150 and 10 unless set. `NACRE_DISK_VPUS=0` is the slower disk tier, see below |
+| `NACRE_SMALL_MACHINE` | `yes`: when a run's wait for an Arm machine is over, it makes one of the small AMD machines instead, see above |
 
 Then *Actions → Oracle → Run workflow*: with *plan* ticked it only says what it would do with your
 account; without, it does it. From then on it runs every half hour by itself. The address goes into
@@ -113,7 +120,7 @@ either case, and adds up the whole account first.
 
 | Used | Left out, and why |
 |---|---|
-| One Arm server with both processors and all 12 GB | The two small AMD servers: a second machine to look after, with too little memory to help |
+| One Arm server with both processors and all 12 GB; or, with `NACRE_SMALL_MACHINE`, one of the two small AMD servers while Oracle has no room for an Arm one | The other small AMD server: a second machine to look after, with too little memory to help |
 | 150 GB of its disk, 50 GB kept free for a rescue machine | Oracle's own databases: Synapse needs PostgreSQL |
 | 10 TB of traffic a month | Copies of the whole disk: they would keep messages alive that were deleted. If the machine goes but its disk stays, the next run starts a new machine from that disk |
 | One reserved public address, which stays when the machine goes. Oracle asks nothing for addresses | Load balancer: there is one server. Object storage: the server would need a key to the account |
@@ -125,7 +132,8 @@ either case, and adds up the whole account first.
   certain: the slower tier has no speed units that could be billed.
 - Oracle may stop a server when its processor, memory and network all stay under a fifth for a week.
   PostgreSQL gets a quarter of the memory, as its manual suggests, which also keeps the server above
-  that. Should Oracle stop it anyway, the workflow Oracle starts it again within half an hour.
+  that (an eighth on a small machine, which gets a 4 GB swap file as well). Should Oracle stop it
+  anyway, the workflow Oracle starts it again within half an hour.
 
 ## Addresses
 

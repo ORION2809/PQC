@@ -33,6 +33,20 @@ apt-get -o DPkg::Lock::Timeout=600 install -yq --no-install-recommends \
   git ca-certificates curl openssl iptables python3-venv python3-yaml postgresql nginx-light libnginx-mod-stream \
   certbot unattended-upgrades gcc libc6-dev cmake "$(apt-cache pkgnames cargo-1. | grep -xE 'cargo-1\.[0-9]+' | sort -V | tail -1 | grep . || echo cargo)"
 
+say "Memory"
+memory=$(awk '/^MemTotal/ {print int($2 / 1024)}' /proc/meminfo)
+# Oracle's small machine has 1 GB. Building the ticket program, and Synapse next to PostgreSQL, need
+# more now and then, so a machine under 4 GB gets a swap file. The big one doesn't need it.
+if [ "$memory" -lt 4096 ] && [ ! -s /swapfile ]; then
+  fallocate -l 4G /swapfile
+  chmod 600 /swapfile
+  mkswap -q /swapfile
+  echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+if [ -s /swapfile ] && ! grep -q '^/swapfile ' /proc/swaps; then
+  swapon /swapfile
+fi
+
 say "Its name"
 install -d -m 755 /etc/nacre
 if [ ! -s /etc/nacre/name ]; then
@@ -97,13 +111,15 @@ cargo=$(ls /usr/bin/cargo-1.[0-9]* 2> /dev/null | sort -V | tail -1 || true)
 install -m 755 "$build/target/release/nacre-call-token" /usr/local/bin/
 
 say "Database"
-memory=$(awk '/^MemTotal/ {print int($2 / 1024)}' /proc/meminfo)
 version=$(ls /etc/postgresql | sort -V | tail -1)
-# A quarter of the memory, as PostgreSQL's manual suggests for a machine that is mostly a database.
+# A quarter of the memory, as PostgreSQL's manual suggests for a machine that is mostly a database;
+# an eighth on a small machine, where Synapse needs the rest.
+buffers=$((memory / 4))
+[ "$memory" -ge 2048 ] || buffers=$((memory / 8))
 conf=/etc/postgresql/$version/main/conf.d/nacre.conf
 cat > "$conf.part" <<CONF
 listen_addresses = ''
-shared_buffers = $((memory / 4))MB
+shared_buffers = ${buffers}MB
 effective_cache_size = $((memory / 2))MB
 CONF
 systemctl enable -q postgresql

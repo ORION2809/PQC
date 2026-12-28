@@ -8,7 +8,8 @@ it is the same:
     OCI_CLI_KEY_CONTENT="$(cat key.pem)" OCI_CLI_REGION=eu-frankfurt-1 python3 hosting/oracle-machine.py [--plan]
 
 Every run leaves the account the same way: a compartment `nacre` with one network, one reserved public
-address, one Arm machine with 2 processors and 12 GB of memory and a 150 GB disk, and
+address, one Arm machine with 2 processors and 12 GB of memory and a 150 GB disk (or, when Oracle has
+no room for one and NACRE_SMALL_MACHINE says yes, one of the small AMD machines), and
 hosting/oracle-setup.sh as the machine's start script. No copies of the whole disk: they would bring
 back messages that the server deleted (DECISIONS.md #52). What is there is kept, what is missing is
 made, and a machine that Oracle stopped is started again. Before it makes anything it adds up what the
@@ -22,6 +23,7 @@ Settings, all optional:
     NACRE_DISK_GB            the disk, 150 by default; NACRE_DISK_VPUS its speed, 10 as Oracle has it, or 0 for the slow tier
     NACRE_WAIT               minutes to keep asking when Oracle has no room for an Arm machine, 25 by default
     NACRE_ONLY_KEEP          yes: look after what a run before asked for, and ask for nothing new (the timer's runs)
+    NACRE_SMALL_MACHINE      yes: when the wait for an Arm machine is over, ask for one of Oracle's small AMD machines (1 GB)
 """
 
 import argparse
@@ -45,6 +47,11 @@ FREE_MEMORY_GB = 12
 FREE_DISK_GB = 200
 FREE_VCNS = 2
 SHAPE = "VM.Standard.A1.Flex"
+# The other machines Oracle gives away: two small AMD ones, an eighth of a processor and 1 GB each.
+# For when no Arm host has room for weeks: enough for a test with a few people, not for a crowd.
+SMALL_SHAPE = "VM.Standard.E2.1.Micro"
+FREE_SMALL_MACHINES = 2
+SMALL_DISK_GB = 50
 
 NAME = "nacre"
 TAG = {"nacre": "server"}
@@ -105,6 +112,7 @@ class Settings:
         self.disk_vpus = int(env.get("NACRE_DISK_VPUS") or 10)
         self.wait_minutes = int(env.get("NACRE_WAIT") or 25)
         self.only_keep = env.get("NACRE_ONLY_KEEP", "") == "yes"
+        self.small = env.get("NACRE_SMALL_MACHINE", "") == "yes"
         if not 50 <= self.disk_gb <= FREE_DISK_GB:
             raise Stop(f"NACRE_DISK_GB has to be between 50 and {FREE_DISK_GB}")
         if self.disk_vpus not in (0, 10):
@@ -240,7 +248,7 @@ class Usage:
     """What the account uses apart from our own things, against the always-free amounts."""
 
     def __init__(self):
-        self.ocpus = self.memory = self.disk = self.vcns = 0
+        self.ocpus = self.memory = self.disk = self.vcns = self.small = 0
         self.lines = []
 
 
@@ -257,6 +265,9 @@ def usage(cloud, all_compartments, machine, disk, domains):
                     use.ocpus += i.shape_config.ocpus or 0
                     use.memory += i.shape_config.memory_in_gbs or 0
                     use.lines.append(f"machine {i.display_name}: {i.shape_config.ocpus:g} processors, {i.shape_config.memory_in_gbs:g} GB")
+                if i.id != own_machine_id and i.shape == SMALL_SHAPE and i.lifecycle_state not in GONE:
+                    use.small += 1
+                    use.lines.append(f"small machine {i.display_name}")
             for domain in domains:
                 for v in everything(cloud.storage.list_boot_volumes, availability_domain=domain, compartment_id=c):
                     if v.id != own_disk_id and v.lifecycle_state not in GONE:
@@ -278,15 +289,27 @@ def usage(cloud, all_compartments, machine, disk, domains):
         raise
     say(
         f"The rest of the account uses {use.ocpus:g} of {FREE_OCPUS} processors, {use.memory:g} of {FREE_MEMORY_GB} GB, "
-        f"{use.disk} of {FREE_DISK_GB} GB of disk, {use.vcns} of {FREE_VCNS} networks"
+        f"{use.disk} of {FREE_DISK_GB} GB of disk, {use.vcns} of {FREE_VCNS} networks, {use.small} of {FREE_SMALL_MACHINES} small machines"
     )
     for line in use.lines:
         say(f"  {line}")
     return use
 
 
-def room_for_machine(use, settings, new_disk):
+def room_for_machine(use, settings, new_disk, shape=SHAPE):
     """Stops before a machine that would cost money."""
+    if shape == SMALL_SHAPE:
+        if use.small + 1 > FREE_SMALL_MACHINES:
+            raise Stop(
+                f"The account has {use.small} small machines already, all that are free. Take one away first, "
+                "or the server would cost money"
+            )
+        if new_disk and use.disk + SMALL_DISK_GB > FREE_DISK_GB:
+            raise Stop(
+                f"Other disks use {use.disk} GB; with the small machine's {SMALL_DISK_GB} GB that passes the free "
+                f"{FREE_DISK_GB} GB. Take some away"
+            )
+        return
     if use.ocpus + FREE_OCPUS > FREE_OCPUS or use.memory + FREE_MEMORY_GB > FREE_MEMORY_GB:
         raise Stop(
             f"Another Arm machine uses {use.ocpus:g} processors and {use.memory:g} GB of the free {FREE_OCPUS} and "
@@ -473,21 +496,23 @@ def start_script(address, settings):
     return base64.b64encode(text.encode()).decode()
 
 
-def newest_image(cloud):
-    """Ubuntu 24.04 for Arm, as Canonical gives it to Oracle. No image from the marketplace: those can cost."""
+def newest_image(cloud, shape=SHAPE):
+    """Ubuntu 24.04 as Canonical gives it to Oracle, for Arm or for the small AMD machine. No image from
+    the marketplace: those can cost."""
     images = everything(
         cloud.compute.list_images,
         cloud.tenancy,
         operating_system="Canonical Ubuntu",
         operating_system_version="24.04",
-        shape=SHAPE,
+        shape=shape,
         sort_by="TIMECREATED",
         sort_order="DESC",
         lifecycle_state="AVAILABLE",
     )
-    image = first(i for i in images if "aarch64" in i.display_name and "Minimal" not in i.display_name)
+    arm = shape == SHAPE
+    image = first(i for i in images if ("aarch64" in i.display_name) == arm and "Minimal" not in i.display_name)
     if image is None:
-        raise Stop("Oracle has no Ubuntu 24.04 image for Arm in this region?")
+        raise Stop(f"Oracle has no Ubuntu 24.04 image for {'Arm' if arm else 'the small AMD machine'} in this region?")
     return image
 
 
@@ -502,6 +527,20 @@ def spare_disk(cloud, compartment, domains):
     return None
 
 
+def disk_shape(cloud, disk):
+    """The kind of machine that can start from a disk: an Arm disk starts an Arm machine only."""
+    if not disk.image_id:
+        return SHAPE
+    try:
+        image = cloud.compute.get_image(disk.image_id).data
+    except oci.exceptions.ServiceError as error:
+        if error.status != 404:
+            raise
+        say(f"Disk {disk.display_name}: its image is gone, so it is taken for an Arm disk")
+        return SHAPE
+    return SHAPE if "aarch64" in (image.display_name or "") else SMALL_SHAPE
+
+
 def no_room(error):
     """Oracle's answer when no Arm host has room. It changes from hour to hour."""
     text = f"{error.code} {error.message}".lower()
@@ -514,39 +553,68 @@ TRY_EVERY = 180
 AFTER_TOO_MANY = 600
 
 
+class Kind:
+    """One kind of machine to ask for: the Arm one, or the small AMD one."""
+
+    def __init__(self, shape, source, domains, disk_gb):
+        self.shape, self.source, self.domains = shape, source, domains
+        if shape == SHAPE:
+            self.shape_config = core.LaunchInstanceShapeConfigDetails(ocpus=FREE_OCPUS, memory_in_gbs=FREE_MEMORY_GB)
+            self.words = f"{SHAPE} with {FREE_OCPUS} processors, {FREE_MEMORY_GB} GB, a {disk_gb} GB disk"
+            self.what = "an Arm machine"
+        else:
+            self.shape_config = None  # the small machine comes in one size
+            self.words = f"{SMALL_SHAPE}, the small AMD machine with 1 GB, a {disk_gb} GB disk"
+            self.what = "a small machine"
+
+
+def kinds_to_ask(cloud, use, settings, domains, disk):
+    """What to ask Oracle for, in order: the Arm machine, and after its wait the small one when
+    NACRE_SMALL_MACHINE says yes. A disk that was left behind settles it: only the kind of machine that
+    can start from it, with everything that is on it."""
+    if disk:
+        shape = disk_shape(cloud, disk)
+        room_for_machine(use, settings, new_disk=False, shape=shape)
+        kind = Kind(shape, core.InstanceSourceViaBootVolumeDetails(boot_volume_id=disk.id), [disk.availability_domain], disk.size_in_gbs)
+        say(f"Disk {disk.display_name} of a machine that is gone: the new one starts from it, so it is {kind.what}")
+        return [kind]
+    kinds = []
+    for shape, disk_gb in [(SHAPE, settings.disk_gb)] + ([(SMALL_SHAPE, SMALL_DISK_GB)] if settings.small else []):
+        room_for_machine(use, settings, new_disk=True, shape=shape)
+        image = newest_image(cloud, shape)
+        say(f"Image {image.display_name}")
+        source = core.InstanceSourceViaImageDetails(image_id=image.id, boot_volume_size_in_gbs=disk_gb, boot_volume_vpus_per_gb=settings.disk_vpus)
+        kinds.append(Kind(shape, source, domains, disk_gb))
+    return kinds
+
+
 def launch(cloud, compartment, subnet, address, use, settings, domains, disk):
     """A new machine, in whichever availability domain has room. With a disk that was left behind, it
-    starts from that one."""
-    room_for_machine(use, settings, new_disk=disk is None)
+    starts from that one. When the wait for an Arm machine is over and NACRE_SMALL_MACHINE says yes,
+    the small AMD machine is asked for once, in each availability domain."""
     if not settings.letsencrypt:
         raise Stop("A new machine needs your yes to the terms of Let's Encrypt: set NACRE_LETSENCRYPT_TERMS to yes")
-    if disk:
-        say(f"Disk {disk.display_name} of a machine that is gone: the new one starts from it")
-        source = core.InstanceSourceViaBootVolumeDetails(boot_volume_id=disk.id)
-        domains = [disk.availability_domain]
-    else:
-        image = newest_image(cloud)
-        say(f"Image {image.display_name}")
-        source = core.InstanceSourceViaImageDetails(
-            image_id=image.id, boot_volume_size_in_gbs=settings.disk_gb, boot_volume_vpus_per_gb=settings.disk_vpus
-        )
+    kinds = kinds_to_ask(cloud, use, settings, domains, disk)
     metadata = {"user_data": start_script(address, settings)}
     if settings.ssh_key:
         metadata["ssh_authorized_keys"] = settings.ssh_key
     if cloud.plan:
-        say(f"Machine {NAME}: would be made, {SHAPE} with {FREE_OCPUS} processors, {FREE_MEMORY_GB} GB, a {settings.disk_gb} GB disk")
+        say(f"Machine {NAME}: would be made, {kinds[0].words}")
+        for kind in kinds[1:]:
+            say(f"  or, when Oracle has no room for that in {settings.wait_minutes} minutes, {kind.words}")
         return Planned()
     end = time.monotonic() + settings.wait_minutes * 60
-    pause = TRY_EVERY
+    asking = kinds[0]
     while True:
-        for domain in domains:
+        throttled = False
+        for domain in asking.domains:
             details = core.LaunchInstanceDetails(
                 availability_domain=domain,
                 compartment_id=compartment.id,
                 display_name=NAME,
-                shape=SHAPE,
-                shape_config=core.LaunchInstanceShapeConfigDetails(ocpus=FREE_OCPUS, memory_in_gbs=FREE_MEMORY_GB),
-                source_details=source,
+                shape=asking.shape,
+                shape_config=asking.shape_config,
+                source_details=asking.source,
                 create_vnic_details=core.CreateVnicDetails(
                     subnet_id=subnet.id, assign_public_ip=False, display_name=NAME, hostname_label=NAME, freeform_tags=TAG
                 ),
@@ -562,25 +630,27 @@ def launch(cloud, compartment, subnet, address, use, settings, domains, disk):
                 machine = cloud.compute.launch_instance(details, retry_strategy=oci.retry.NoneRetryStrategy()).data
             except oci.exceptions.ServiceError as error:
                 if no_room(error):
-                    say(f"No room in {domain} right now")
+                    say(f"No room in {domain} right now for {asking.what}")
                     continue
                 if error.status == 429:
                     say(f"Oracle asks for a pause: {error.message}")
-                    pause = AFTER_TOO_MANY
+                    throttled = True
                     break
                 if error.code == "LimitExceeded":
                     raise Stop(
                         f"Oracle refuses: {error.message} Another machine or disk may be using the free amount, "
-                        "or the account's limit for Arm machines is 0 here"
+                        "or the account's limit for such machines is 0 here"
                     ) from error
                 raise
-            say(f"Machine {NAME}: made in {domain}")
+            say(f"Machine {NAME}: made in {domain}, {asking.words}")
             cloud.made.append(f"Machine {NAME}")
             return machine
         if time.monotonic() > end:
-            return None
-        time.sleep(pause)
-        pause = TRY_EVERY
+            if asking is kinds[-1]:
+                return None
+            asking = kinds[-1]
+            say(f"No room for an Arm machine in {settings.wait_minutes} minutes; asking for the small one instead")
+        time.sleep(AFTER_TOO_MANY if throttled else TRY_EVERY)
 
 
 def give_address(cloud, compartment, machine, address):
@@ -624,8 +694,10 @@ def running(cloud, machine):
         cloud.compute.instance_action(machine.id, "START")
         say(f"Machine {NAME}: was stopped, starting it")
         machine = until(lambda: cloud.compute.get_instance(machine.id).data, is_state("RUNNING"), "The machine", seconds=600)
-    say(f"Machine {NAME}: runs, {machine.shape} with {machine.shape_config.ocpus:g} processors and {machine.shape_config.memory_in_gbs:g} GB")
-    if machine.shape != SHAPE or machine.shape_config.ocpus > FREE_OCPUS or machine.shape_config.memory_in_gbs > FREE_MEMORY_GB:
+    size = machine.shape_config
+    say(f"Machine {NAME}: runs, {machine.shape}" + (f" with {size.ocpus:g} processors and {size.memory_in_gbs:g} GB" if size else ""))
+    too_big = machine.shape != SHAPE or not size or size.ocpus > FREE_OCPUS or size.memory_in_gbs > FREE_MEMORY_GB
+    if machine.shape != SMALL_SHAPE and too_big:
         print(f"::warning title=This costs money::The machine is bigger than the free {FREE_OCPUS} processors and {FREE_MEMORY_GB} GB of {SHAPE}")
     return machine
 
@@ -640,7 +712,7 @@ def tell_github(address, name, machine_state, env=os.environ):
             if machine_state == "running":
                 out.write(f"The server runs at **{name}**. In the app, enter that as the server.\n")
             elif machine_state == "waiting":
-                out.write(f"Oracle has no room for an Arm machine right now. The next run asks again. The address will be **{name}**.\n")
+                out.write(f"Oracle has no room for the machine right now. The next run asks again. The address will be **{name}**.\n")
             else:
                 out.write(f"Machine: {machine_state}. Address: {name}.\n")
 
@@ -665,7 +737,7 @@ def run(cloud, settings, env=os.environ):
     else:
         machine = launch(cloud, ours, subnet, address, use, settings, domains, disk)
     if machine is None:
-        say(f"Oracle has no room for an Arm machine right now. Asked for {settings.wait_minutes} minutes; the next run asks again")
+        say(f"Oracle has no room for the machine right now. Asked for {settings.wait_minutes} minutes; the next run asks again")
         print(f"::warning title=No room at Oracle yet::The next run of this workflow asks again. The server will be {name}")
         tell_github(address, name, "waiting", env)
         return 0
