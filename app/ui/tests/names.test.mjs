@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fileName, fold, plainName, tidy, twins, unmarked } from '../src/names.ts'
+import { elsewhere, fileName, fold, plainName, tidy, twins, unmarked } from '../src/names.ts'
 
 test('A file’s name is only a name', () => {
   for (const [given, wanted] of [
@@ -58,6 +58,15 @@ test('Everyone whose name isn’t theirs alone is found', () => {
 test('What comes from the engine is cleaned wherever a name stands', () => {
   const given = { rooms: [{ name: 'A\u202enn', inviter: { name: '\u200b' }, preview: { person_name: null, content: { text: 'x\u202ey', file: { name: '../x.pdf', source: { url: 'mxc://x/y' } } } } }], name: '' }
   assert.deepEqual(tidy(given), { rooms: [{ name: 'Ann', inviter: { name: 'No name' }, preview: { person_name: null, content: { text: 'x\u202ey', file: { name: 'x.pdf', source: { url: 'mxc://x/y' } } } } }], name: '' })
+})
+
+test('A link that goes elsewhere than it looks says where', () => {
+  for (const plain of ['https://example.org', 'http://example.org:8080/a?b#c', 'https://EXAMPLE.org/', 'https://example.org:443/x', 'https://xn--pple-43d.com/', 'https://[::1]/']) assert.equal(elsewhere(plain), null, plain)
+  assert.equal(elsewhere('https://аpple.com/login').host, 'xn--pple-43d.com')
+  assert.equal(elsewhere('https://bank.example@other.example/').host, 'other.example')
+  assert.equal(elsewhere('https://bank.example\\@other.example/'), null)
+  assert.deepEqual(elsewhere('https://other.example/\u202egpj.moc'), { host: 'other.example', href: 'https://other.example/gpj.moc' })
+  assert.equal(elsewhere('https://2130706433/').host, '127.0.0.1')
 })
 
 test('Markup in a message stays text', () => {

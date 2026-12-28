@@ -19,13 +19,19 @@ export async function saveFile(name: string, bytes: Blob): Promise<boolean> {
   return true
 }
 
+export async function openLink(url: string) {
+  if (inApp) await (await import('@tauri-apps/plugin-opener')).openUrl(url)
+  else window.open(url, '_blank', 'noopener')
+}
+
 /** In the app a link would do nothing by itself. It opens in the browser. */
 if (inApp) {
   addEventListener('click', (event) => {
     const link = (event.target as HTMLElement).closest?.('a[href^="http"]') as HTMLAnchorElement | null
-    if (!link) return
+    // The plugin may have opened it already.
+    if (!link || event.defaultPrevented) return
     event.preventDefault()
-    void import('@tauri-apps/plugin-opener').then(({ openUrl }) => openUrl(link.href))
+    void openLink(link.href)
   })
 }
 

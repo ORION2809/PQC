@@ -3,8 +3,9 @@ import { type ReactNode, memo, useEffect, useRef, useState } from 'react'
 import { run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, length, machine, membership, profileChange, size, state, thumbnail } from '../format'
 import { hold, mediaUrl, useMedia } from '../media'
+import { elsewhere, plainName } from '../names'
 import { attempt, say } from '../store'
-import { saveFile } from '../system'
+import { openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote, RoomSummary } from '../types'
 import { Avatar, Confirm, IconButton, Menu } from './basics'
 import { ForwardDialog } from './Forward'
@@ -208,8 +209,28 @@ function linked(text: string, mentions: string[] | undefined, nameOf: (user: str
   return text.split(pattern).map((part, index) => {
     if (index % 2 === 0) return part
     if (!part.startsWith('http')) return <span key={index} className="mention">{part}</span>
+    const real = elsewhere(part)
+    if (real) return <UnclearLink key={index} link={part} {...real} />
     return <a key={index} href={part} target="_blank" rel="noopener noreferrer nofollow">{part}</a>
   })
+}
+
+/** The host could be written with letters that look like others, or stand behind something that looks like it. */
+function UnclearLink({ link, host, href }: { link: string; host: string; href: string }) {
+  const [asking, setAsking] = useState(false)
+  return (
+    <>
+      <button type="button" className="unclear-link" onClick={() => setAsking(true)}><bdi>{plainName(link)}</bdi></button>
+      {asking && (
+        <Confirm title="Open this link?" action="Open" onDone={async (yes) => {
+          setAsking(false)
+          if (yes) await attempt(openLink(href))
+        }}>
+          <p>It goes to <b className="mono">{host}</b>. That may not be the place that it looks like.</p>
+        </Confirm>
+      )}
+    </>
+  )
 }
 
 function FileView({ kind, file, sent }: { kind: string; file: FileInfo; sent: boolean }) {
