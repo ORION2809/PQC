@@ -25,20 +25,15 @@ export function useRoomInfo(room: string) {
   return [info, load] as const
 }
 
-type ChangedPerson = { user: string; identity: string }
-/** The identity that someone was first told about. Only that one gets accepted, not one that comes after it. */
-const told = new Map<string, string>()
+/** `again`: it isn't the identity that the user was told about before, and maybe asked them about. */
+type ChangedPerson = { user: string; identity: string; again: boolean }
 
 /** People in the chat whose security identity changed and wasn't looked at yet. */
 function useChanged(room: string) {
   const [changed, setChanged] = useState<ChangedPerson[]>([])
   const seen = useStore(identities)
   useEffect(() => {
-    run<{ people: ChangedPerson[] }>('trust.changed', { room }).then(({ people }) => setChanged((before) => {
-      before.filter(({ user }) => !people.some((one) => one.user === user)).forEach(({ user }) => told.delete(user))
-      people.filter(({ user }) => !told.has(user)).forEach(({ user, identity }) => told.set(user, identity))
-      return people
-    }), () => {})
+    run<{ people: ChangedPerson[] }>('trust.changed', { room }).then(({ people }) => setChanged(people), () => {})
   }, [room, seen])
   return changed
 }
@@ -130,9 +125,8 @@ function OngoingCall({ room, nameOf }: { room: RoomSummary; nameOf: (user: strin
 }
 
 function Changed({ people, nameOf }: { people: ChangedPerson[]; nameOf: (user: string) => string }) {
-  const [, askedAgain] = useState(0)
   const names = people.map(({ user }) => `${nameOf(user)} (${user})`).join(', ')
-  const again = people.some(({ user, identity }) => told.get(user) !== identity)
+  const again = people.some((one) => one.again)
   return (
     <section className="changed" role="alert" data-testid="identity-changed">
       <ShieldAlert size={22} aria-hidden />
@@ -143,8 +137,8 @@ function Changed({ people, nameOf }: { people: ChangedPerson[]; nameOf: (user: s
           : 'That happens when someone starts over with a new account identity. It would also happen if someone got in between you. Nothing is sent until you decide.'}</p>
         <div className="pair">
           {again
-            ? <Button onClick={() => { people.forEach(({ user, identity }) => told.set(user, identity)); askedAgain((n) => n + 1) }}>I’ll ask again</Button>
-            : <Button onClick={() => people.forEach(({ user }) => void attempt(run('trust.accept_identity', { user, identity: told.get(user) })))}>I asked them, it’s fine</Button>}
+            ? <Button onClick={() => people.forEach(({ user, identity }) => void attempt(run('trust.ask_again', { user, identity })))}>I’ll ask again</Button>
+            : <Button onClick={() => people.forEach(({ user, identity }) => void attempt(run('trust.accept_identity', { user, identity })))}>I asked them, it’s fine</Button>}
           <Button look="main" onClick={() => attempt(run('trust.verify', { user: people[0].user }))}>Compare pictures</Button>
         </div>
       </div>

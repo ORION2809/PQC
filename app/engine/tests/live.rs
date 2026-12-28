@@ -1184,7 +1184,30 @@ async fn only_the_identity_that_was_shown_is_accepted() {
         changed["people"][0]["identity"].clone()
     };
     let shown = new_identity(Value::Null).await;
+    let again = async || {
+        let changed = alice.run("trust.changed", json!({ "room": room })).await;
+        changed["people"][0]["again"].clone()
+    };
+    assert_eq!(again().await, false);
     let newer = new_identity(shown.clone()).await;
+    assert_eq!(again().await, true);
+    // Alice may come back to it much later, in an app that started again.
+    alice
+        .run("app.set_passcode", json!({ "passcode": "2718281" }))
+        .await;
+    alice.run("app.lock", json!({})).await;
+    alice
+        .run("app.unlock", json!({ "passcode": "2718281" }))
+        .await;
+    alice.run("timeline.open", json!({ "room": room })).await;
+    assert_eq!(again().await, true);
+    alice
+        .run(
+            "trust.ask_again",
+            json!({ "user": bob_id, "identity": newer }),
+        )
+        .await;
+    assert_eq!(again().await, false);
 
     let refused = alice
         .engine
