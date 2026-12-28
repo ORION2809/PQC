@@ -476,6 +476,7 @@ impl Engine {
     }
 
     async fn open(&self, client: Client) -> Result<()> {
+        self.guard_sending(&client);
         let sync = SyncService::builder(client.clone())
             .with_offline_mode()
             .build()

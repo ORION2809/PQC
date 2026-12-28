@@ -13,7 +13,7 @@ use matrix_sdk::{
         events::{
             StateEventType,
             ignored_user_list::IgnoredUserListEventContent,
-            room::power_levels::UserPowerLevel,
+            room::{member::MembershipState, power_levels::UserPowerLevel},
             tag::{TagInfo, TagName},
         },
         serde::Raw,
@@ -107,6 +107,7 @@ impl Engine {
                     if room.state() == RoomState::Joined
                         && room.encryption_state().is_encrypted()
                         && is_for_two(&room).await
+                        && !has_left(&room, &user).await
                     {
                         existing = Some(room);
                         break;
@@ -482,13 +483,54 @@ fn contact(room: &Room) -> Option<OwnedUserId> {
         .find_map(|target| target.as_user_id().map(ToOwned::to_owned))
 }
 
+const FOR_TWO: &str = "nacre.for_two.";
+
+/// Remember whom this chat is with, now that something is sent to it. Later
+/// the server can't make a group of it, or put someone else in their place.
+pub(crate) async fn remember_contact(room: &Room) -> Result<()> {
+    if let Some(contact) = contact(room)
+        && remembered(room).await.is_none()
+    {
+        let key = format!("{FOR_TWO}{}", room.room_id());
+        room.client()
+            .state_store()
+            .set_custom_value(key.as_bytes(), contact.as_bytes().to_vec())
+            .await?;
+    }
+    Ok(())
+}
+
+async fn remembered(room: &Room) -> Option<OwnedUserId> {
+    let key = format!("{FOR_TWO}{}", room.room_id());
+    let client = room.client();
+    let saved = client.state_store().get_custom_value(key.as_bytes());
+    let saved = saved.await.ok()??;
+    UserId::parse(String::from_utf8(saved).ok()?).ok()
+}
+
+/// The other person of a chat for two.
+pub(crate) async fn other_person(room: &Room) -> Option<OwnedUserId> {
+    remembered(room).await.or_else(|| contact(room))
+}
+
+pub(crate) async fn has_left(room: &Room, user: &UserId) -> bool {
+    let member = room.get_member_no_sync(user).await.ok().flatten();
+    // Right after a chat is made, the list of who is in it may not be here yet.
+    member.is_some_and(|member| {
+        matches!(
+            member.membership(),
+            MembershipState::Leave | MembershipState::Ban
+        )
+    })
+}
+
 /// The people in a chat for two who don't belong there.
 ///
 /// Which chats are for two, and with whom, comes from the server. It could add
 /// someone, or put another chat under a contact's name. Such a chat is shown
 /// as a group with everyone in it, and nothing is sent to it.
 pub(crate) async fn intruders(room: &Room) -> Vec<OwnedUserId> {
-    let Some(contact) = contact(room) else {
+    let Some(contact) = other_person(room).await else {
         return Vec::new();
     };
     let members = room.members_no_sync(RoomMemberships::ACTIVE).await;
@@ -579,7 +621,11 @@ async fn info(room: &Room) -> Result<Value> {
     let people = join_all(members.iter().map(|member| {
         let encryption = encryption.clone();
         async move {
-            let identity = encryption.get_user_identity(member.user_id()).await.ok().flatten();
+            let identity = encryption
+                .get_user_identity(member.user_id())
+                .await
+                .ok()
+                .flatten();
             json!({
                 "user_id": member.user_id(),
                 "name": member.name(),
@@ -589,7 +635,7 @@ async fn info(room: &Room) -> Result<Value> {
                     UserPowerLevel::Int(level) => level >= Int::from(50),
                     _ => false,
                 },
-                "invited": *member.membership() == matrix_sdk::ruma::events::room::member::MembershipState::Invite,
+                "invited": *member.membership() == MembershipState::Invite,
                 "me": member.user_id() == own,
                 "verified": identity.is_some_and(|identity| identity.is_verified()),
             })

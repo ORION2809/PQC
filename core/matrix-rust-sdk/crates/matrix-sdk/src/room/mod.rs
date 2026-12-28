@@ -2548,7 +2548,16 @@ impl Room {
                     self.client.claim_one_time_keys(members.iter().map(Deref::deref)).await?;
                 };
 
+                #[cfg(not(feature = "post-quantum"))]
                 let response = self.share_room_key().await;
+                // Look again afterwards: someone may have come in between.
+                #[cfg(feature = "post-quantum")]
+                let response = async {
+                    self.ask_send_guard().await?;
+                    self.share_room_key().await?;
+                    self.ask_send_guard().await
+                }
+                .await;
 
                 // If one of the responses failed invalidate the group session
                 // as using it would end up in undecryptable messages.
@@ -2586,6 +2595,16 @@ impl Room {
         self.someone_must_have_the_key().await?;
 
         Ok(())
+    }
+
+    /// Whether the app still wants to send to this room.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn ask_send_guard(&self) -> Result<()> {
+        let Some(guard) = self.client.inner.send_guard.get() else { return Ok(()) };
+        guard(self.clone()).await.map_err(|msg| {
+            use matrix_sdk_base::store::QueueWedgeError::GenericApiError;
+            Error::SendQueueWedgeError(Box::new(GenericApiError { msg }))
+        })
     }
 
     /// Don't send a message that nobody else in the room could open.

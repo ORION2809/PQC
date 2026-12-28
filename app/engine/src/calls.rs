@@ -215,7 +215,9 @@ impl Engine {
                     .make_decline_call_event(&event)
                     .await
                     .map_err(|_| Error::not_found("call"))?;
-                room.send(content).await?;
+                if let Err(error) = room.send(content).await {
+                    tracing::warn!("The chat doesn't say that the call was declined: {error}");
+                }
                 // The user's other devices stop ringing as well.
                 let message = Declined {
                     room: room.room_id().to_owned(),

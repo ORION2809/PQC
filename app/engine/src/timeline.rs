@@ -400,9 +400,30 @@ impl Engine {
         });
     }
 
-    /// Nothing is ever queued for a chat without encryption, or for people
-    /// whose identity changed and wasn't looked at.
+    /// Nothing is ever queued for a chat that isn't as it should be, or that
+    /// nobody could read.
     pub(crate) async fn may_send(&self, room: &Room) -> Result<()> {
+        self.is_as_it_should_be(room).await?;
+        self.must_have_keys(room).await?;
+        rooms::remember_contact(room).await
+    }
+
+    /// A message can wait for a connection, and the chat can change meanwhile.
+    /// So the same questions are asked again at the moment it goes out.
+    pub(crate) fn guard_sending(&self, client: &matrix_sdk::Client) {
+        let engine = self.clone();
+        client.set_send_guard(Box::new(move |room| {
+            let engine = engine.clone();
+            Box::pin(async move {
+                let fine = engine.is_as_it_should_be(&room).await;
+                fine.map_err(|error| error.code.to_owned())
+            })
+        }));
+    }
+
+    /// Nothing is sent without encryption, to people whose identity changed
+    /// and wasn't looked at, or to someone else than the chat is with.
+    async fn is_as_it_should_be(&self, room: &Room) -> Result<()> {
         if !room.latest_encryption_state().await?.is_encrypted() {
             return Err(Error::new(
                 "not_protected",
@@ -430,7 +451,21 @@ impl Engine {
                 ),
             ));
         }
-        self.must_have_keys(room).await
+        if let Some(contact) = rooms::other_person(room).await {
+            if rooms::has_left(room, &contact).await {
+                return Err(Error::new(
+                    "contact_left",
+                    format!("Not sent: {contact} isn’t in this chat any more. Start a new one."),
+                ));
+            }
+            if room.client().is_user_ignored(&contact).await {
+                return Err(Error::new(
+                    "contact_blocked",
+                    format!("Not sent: you blocked {contact}."),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Don't send what nobody could open. A server that holds back keys, or
@@ -817,6 +852,17 @@ fn problem(error: &matrix_sdk::Error) -> &'static str {
             Wedge::IdentityViolations { .. } | Wedge::InsecureDevices { .. } => "identity_changed",
             Wedge::CrossVerificationRequired => "device_not_approved",
             Wedge::MissingMediaContent | Wedge::InvalidMimeType { .. } => "file_missing",
+            // What the guard above said.
+            Wedge::GenericApiError { msg } => [
+                "not_protected",
+                "identity_changed",
+                "someone_else",
+                "contact_left",
+                "contact_blocked",
+            ]
+            .into_iter()
+            .find(|code| code == msg)
+            .unwrap_or("other"),
             _ => "other",
         },
         _ => "other",

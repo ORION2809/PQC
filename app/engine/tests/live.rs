@@ -3,7 +3,13 @@
 
 #![recursion_limit = "512"]
 
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use nacre_engine::{
     Engine, Event,
@@ -11,7 +17,12 @@ use nacre_engine::{
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::{sync::broadcast, time::timeout};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::broadcast,
+    time::timeout,
+};
 
 const PASSWORD: &str = "correct horse battery 42";
 
@@ -347,6 +358,126 @@ async fn deleting_a_message_doesnt_depend_on_what_others_wrote_about_it() {
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
     panic!("the message is still on the server");
+}
+
+/// A way to the server on which messages get stuck while it's `stuck`.
+struct Line {
+    address: String,
+    stuck: Arc<AtomicBool>,
+}
+
+impl Line {
+    async fn new(server: &str) -> Self {
+        let server = server.strip_prefix("http://").unwrap().to_owned();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let stuck = Arc::new(AtomicBool::new(false));
+        let state = stuck.clone();
+        tokio::spawn(async move {
+            while let Ok((near, _)) = listener.accept().await {
+                let far = TcpStream::connect(&server).await.unwrap();
+                let (mut from_app, mut to_app) = near.into_split();
+                let (mut from_server, mut to_server) = far.into_split();
+                let state = state.clone();
+                tokio::spawn(async move { tokio::io::copy(&mut from_server, &mut to_app).await });
+                tokio::spawn(async move {
+                    let mut part = vec![0; 65536];
+                    while let Ok(length @ 1..) = from_app.read(&mut part).await {
+                        let message = part[..length].windows(6).any(|word| word == b"/send/");
+                        if message && state.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        if to_server.write_all(&part[..length]).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        Self { address, stuck }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_message_goes_only_to_the_person_it_was_written_to() {
+    let Some(server) = server() else { return };
+    let line = Line::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&line.address, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let room = chat(&alice, &bob, &bob_id).await;
+    alice
+        .run("timeline.send", json!({ "room": room, "text": "Hello" }))
+        .await;
+    bob.sees(&room, "Hello").await;
+
+    line.stuck.store(true, Ordering::SeqCst);
+    let text = "Only for you, Bob";
+    alice
+        .run("timeline.send", json!({ "room": room, "text": text }))
+        .await;
+    let waiting = |items: &[Value]| items.iter().find(|item| item["text"] == text).cloned();
+    alice
+        .messages(&room, "the waiting message", |items| {
+            waiting(items).is_some_and(|m| m["state"] == "waiting")
+        })
+        .await;
+    // Before it gets out, a third person comes in.
+    bob.run("rooms.invite", json!({ "room": room, "user": carol_id }))
+        .await;
+    carol
+        .until("the invite", "rooms.list", json!({}), |list| {
+            !list["rooms"].as_array().unwrap().is_empty()
+        })
+        .await;
+    carol.run("rooms.accept", json!({ "room": room })).await;
+    alice
+        .until(
+            "three people",
+            "rooms.info",
+            json!({ "room": room }),
+            |info| info["people"].as_array().unwrap().len() == 3,
+        )
+        .await;
+    line.stuck.store(false, Ordering::SeqCst);
+
+    let items = alice
+        .messages(&room, "an answer", |items| {
+            waiting(items)
+                .is_some_and(|m| ["sent", "failed"].contains(&m["state"].as_str().unwrap()))
+        })
+        .await;
+    carol.run("timeline.open", json!({ "room": room })).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let carols = carol.run("timeline.open", json!({ "room": room })).await;
+    assert!(
+        find(carols["items"].as_array().unwrap(), text).is_none(),
+        "Carol read it"
+    );
+    let message = waiting(&items).unwrap();
+    assert_eq!(message["state"], "failed", "{message:#}");
+    assert_eq!(message["problem"], "someone_else");
+
+    // It goes out when the two are alone again and Alice says so.
+    bob.run("rooms.remove", json!({ "room": room, "user": carol_id }))
+        .await;
+    alice
+        .until(
+            "two people",
+            "rooms.info",
+            json!({ "room": room }),
+            |info| info["people"].as_array().unwrap().len() == 2,
+        )
+        .await;
+    alice
+        .run(
+            "timeline.retry",
+            json!({ "room": room, "transaction": message["transaction"] }),
+        )
+        .await;
+    bob.sees(&room, text).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

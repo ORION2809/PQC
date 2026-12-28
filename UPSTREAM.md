@@ -76,6 +76,7 @@ Changed:
 - `crates/matrix-sdk-ui/src/timeline/event_handler.rs`
 - `crates/matrix-sdk-ui/src/timeline/event_item/content/reply.rs`
 - `crates/matrix-sdk/Cargo.toml`
+- `crates/matrix-sdk/src/client/mod.rs`
 - `crates/matrix-sdk/src/encryption/backups/mod.rs`
 - `crates/matrix-sdk/src/encryption/identities/users.rs`
 - `crates/matrix-sdk/src/encryption/mod.rs`
