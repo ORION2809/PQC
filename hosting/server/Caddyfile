@@ -59,6 +59,13 @@ https://@NAME@:8443 {
 		root * /var/www/nacre/about
 		file_server
 	}
+	# The app needs neither. One tells anyone which names are taken, the other makes the server call
+	# other computers.
+	@unused path_regexp ^/_matrix/client/.*/(register/available|pushers/set)$
+	handle @unused {
+		header Content-Type application/json
+		respond `{"errcode":"M_UNRECOGNIZED","error":"Not on this server"}` 404
+	}
 	handle /_matrix/client/* {
 		reverse_proxy 127.0.0.1:8008
 	}

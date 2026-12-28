@@ -76,6 +76,11 @@ write(
             "trusted_key_servers": [],
             "suppress_key_server_warning": True,
             "allow_public_rooms_without_auth": False,
+            # A name and picture are for people who share a chat with that person.
+            "require_auth_for_profile_requests": True,
+            "limit_profile_requests_to_users_who_share_rooms": True,
+            # For new passwords. The app asks for as many. Older ones go on working.
+            "password_config": {"policy": {"enabled": True, "minimum_length": 10}},
             "encryption_enabled_by_default_for_room_type": "all",
             # Synapse's own limits, a little wider for people behind one address and for quick chats.
             # A wrong password still counts as Synapse has it: 3 tries, then one every 6 seconds.
