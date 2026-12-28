@@ -226,7 +226,7 @@ impl Engine {
                         let keys = known.get(&device.device_id);
                         json!({
                             "id": device.device_id,
-                            "name": device.display_name,
+                            "name": device.display_name.as_deref().map(tidy),
                             "last_seen": device.last_seen_ts,
                             "this": Some(&*device.device_id) == client.device_id(),
                             "approved": keys.is_some_and(|keys| keys.is_cross_signed_by_owner()),
@@ -806,6 +806,22 @@ async fn is_signed(active: &Weak<Active>, user: &UserId, device: Option<&DeviceI
     false
 }
 
+/// The name of a device as whoever signed in wrote it, without what could turn the text around
+/// or hide in it, and not longer than a line.
+fn tidy(name: &str) -> String {
+    let hidden = |sign: &char| {
+        sign.is_control()
+            || matches!(sign, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    };
+    let mut name: Vec<char> = name.chars().filter(|sign| !hidden(sign)).collect();
+    if name.len() > 60 {
+        name.truncate(59);
+        name.push('…');
+    }
+    name.iter().collect::<String>().trim().to_owned()
+}
+
 /// What tells one security identity of a person from another: the public master key.
 fn fingerprint(identity: &UserIdentity) -> Option<String> {
     let key = identity.master_key().get_first_key()?;
@@ -825,4 +841,17 @@ fn secret_storage(error: impl std::fmt::Display) -> Error {
         "recovery",
         "The recovery key couldn’t be set up. Try again.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tidy;
+
+    #[test]
+    fn names_of_devices_stay_on_one_line() {
+        assert_eq!(tidy("Nacre on Mira’s phone 📱"), "Nacre on Mira’s phone 📱");
+        assert_eq!(tidy("\u{202e}enohp\u{202c}\nApproved"), "enohpApproved");
+        assert_eq!(tidy(&"x".repeat(5000)).chars().count(), 60);
+        assert_eq!(tidy("\u{200b} \u{2066}"), "");
+    }
 }
