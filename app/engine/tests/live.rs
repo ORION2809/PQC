@@ -248,6 +248,7 @@ async fn group(alice: &Device, others: &[(&Device, &str)]) -> String {
 /// Someone's account without the app: what the server lets them write and read.
 struct ByHand {
     server: String,
+    user: String,
     token: String,
 }
 
@@ -255,6 +256,7 @@ impl ByHand {
     async fn new(server: &str, user: &str) -> Self {
         let mut one = Self {
             server: server.to_owned(),
+            user: user.to_owned(),
             token: String::new(),
         };
         let login = json!({
@@ -285,6 +287,24 @@ impl ByHand {
         let path = format!("rooms/{room}/send/{kind}/{id}");
         let answer = self.ask("PUT", &path, content).await;
         answer["event_id"].as_str().unwrap().to_owned()
+    }
+
+    async fn remove_device(&self, device: &str) {
+        let url = format!("{}/_matrix/client/v3/devices/{device}", self.server);
+        let client = matrix_sdk::reqwest::Client::new();
+        let ask = async |auth: Value| {
+            let ask = client.delete(&url).bearer_auth(&self.token);
+            let answer = ask.body(json!({ "auth": auth }).to_string()).send().await;
+            let text = answer.unwrap().text().await.unwrap();
+            serde_json::from_str::<Value>(&text).unwrap()
+        };
+        let session = ask(json!({})).await["session"].clone();
+        let answer = ask(json!({
+            "type": "m.login.password", "password": PASSWORD, "session": session,
+            "identifier": { "type": "m.id.user", "user": self.user },
+        }))
+        .await;
+        assert_eq!(answer, json!({}));
     }
 
     /// What the server still has of the encrypted messages that this person sent.
@@ -784,6 +804,72 @@ async fn call_keys_go_to_the_people_in_the_call_and_change() {
             |call| call["members"].as_array().unwrap().is_empty(),
         )
         .await;
+}
+
+/// Needs `NACRE_CALL_SERVICE` as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_gets_a_new_key_when_someone_leaves_the_chat_or_loses_their_device() {
+    let Some(server) = server() else { return };
+    if std::env::var("NACRE_CALL_SERVICE").is_err() {
+        eprintln!("NACRE_CALL_SERVICE isn't set, so this test is skipped");
+        return;
+    }
+    let ((alice, _, _), (mut bob, bob_id, _), (carol, carol_id, _), (dave, dave_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol"),
+        register(&server, "dave")
+    );
+    let others = [(&bob, &*bob_id), (&carol, &*carol_id), (&dave, &*dave_id)];
+    let room = group(&alice, &others).await;
+    let alices = alice.run("calls.join", json!({ "room": room })).await["identity"].clone();
+    let alices = alices.as_str().unwrap();
+    let mut keys = Vec::new();
+    for person in [&bob, &carol, &dave] {
+        person.run("calls.join", json!({ "room": room })).await;
+        keys.push(person.engine.events());
+    }
+    // Wait until the call is quiet.
+    let mut heard = alice.engine.events();
+    let mut new_key = async |within: Duration| {
+        let next = async {
+            loop {
+                if let Ok(event) = heard.recv().await
+                    && event.event == "calls.key"
+                    && let Some((_, key)) = fresh_key(&event.data, alices)
+                {
+                    return key;
+                }
+            }
+        };
+        timeout(within, next).await.ok()
+    };
+    while new_key(Duration::from_secs(4)).await.is_some() {}
+
+    alice
+        .run("rooms.remove", json!({ "room": room, "user": bob_id }))
+        .await;
+    let first = new_key(Duration::from_secs(6)).await;
+    let first = first.expect("no new key after Bob was removed");
+    bob.event("calls.removed", |e| e["room"] == *room).await;
+
+    // Carol's phone is taken off her account from elsewhere. It can't say goodbye.
+    let elsewhere = ByHand::new(&server, &carol_id).await;
+    let phone = carol.run("app.state", json!({})).await["device_id"].clone();
+    elsewhere.remove_device(phone.as_str().unwrap()).await;
+    let second = new_key(Duration::from_secs(6)).await;
+    let second = second.expect("no new key after Carol's phone was removed");
+
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let got = |events: &mut broadcast::Receiver<Event>, key: &str| {
+        std::iter::from_fn(|| events.try_recv().ok()).any(|event| event.data["key"] == *key)
+    };
+    assert!(!got(&mut keys[0], &first), "Bob got the key after him");
+    assert!(
+        !got(&mut keys[1], &second),
+        "Carol's phone got the key after it"
+    );
+    assert!(got(&mut keys[2], &second), "Dave didn't get the last key");
 }
 
 /// How long a bigger group takes. `NACRE_TEST_GROUP=40 cargo test --release --test live many -- --ignored --nocapture`

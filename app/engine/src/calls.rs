@@ -17,7 +17,7 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::StreamExt;
 use matrix_sdk::{
-    Room,
+    Room, RoomState,
     encryption::identities::Device,
     ruma::{
         MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedEventId, OwnedRoomId, OwnedUserId, UserId,
@@ -56,6 +56,8 @@ const KEY_SLOTS: u8 = 16;
 const SWITCH_AFTER: Duration = Duration::from_millis(1500);
 /// A device that asks for a key again and again gets it this often at most.
 const ANSWER_EVERY: Duration = Duration::from_secs(1);
+/// The server is asked for a device that the app doesn't know this often at most.
+const LOOK_EVERY: Duration = Duration::from_secs(10);
 /// The server takes a device out of the call when it wasn't heard for this long.
 const GONE_AFTER: Duration = Duration::from_secs(30);
 const RING_FOR: Duration = Duration::from_secs(45);
@@ -82,6 +84,8 @@ pub(crate) struct OpenCall {
     me: Member,
     state: Mutex<Keys>,
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
+    /// Devices that the app doesn't know, and when it last asked the server for them.
+    looked_for: std::sync::Mutex<BTreeMap<Member, Instant>>,
     /// The goodbye that the server says for this device when it goes silent.
     goodbye: Arc<std::sync::Mutex<Option<String>>>,
 }
@@ -93,6 +97,21 @@ struct Keys {
     shared_with: BTreeSet<Member>,
     /// Who asked for the key again, and when.
     asked: BTreeMap<Member, Instant>,
+}
+
+impl OpenCall {
+    fn may_look_for(&self, member: &Member) -> bool {
+        let mut looked = self.looked_for.lock().expect("not poisoned");
+        let now = Instant::now();
+        if looked
+            .get(member)
+            .is_some_and(|last| now - *last < LOOK_EVERY)
+        {
+            return false;
+        }
+        looked.insert(member.clone(), now);
+        true
+    }
 }
 
 impl Drop for OpenCall {
@@ -261,6 +280,7 @@ impl Engine {
                 asked: BTreeMap::new(),
             }),
             tasks: Default::default(),
+            looked_for: Default::default(),
             goodbye: Default::default(),
         });
         self.stay_in_call(active, &open).await?;
@@ -268,6 +288,7 @@ impl Engine {
 
         // Everyone who is in already gets this device's key right away.
         let others = others.into_iter().filter(|member| *member != me).collect();
+        let others = self.approved(active, &open, others).await;
         self.share_key(active, &open, others).await;
         self.watch_call(active, &open);
 
@@ -294,9 +315,12 @@ impl Engine {
             task.abort();
         }
         let key = state_key(&open.me);
-        open.room
-            .send_state_event_raw(CALL_MEMBER, &key, json!({}))
-            .await?;
+        // Someone who was removed from the chat can't say goodbye there.
+        if open.room.state() == RoomState::Joined {
+            open.room
+                .send_state_event_raw(CALL_MEMBER, &key, json!({}))
+                .await?;
+        }
         // Otherwise it would take this device out of the next call as well.
         let goodbye = open.goodbye.lock().expect("not poisoned").take();
         if let Some(goodbye) = goodbye {
@@ -412,7 +436,15 @@ impl Engine {
         let (active, call) = (Arc::downgrade(active), Arc::downgrade(open));
         let room = open.room.clone();
         let task = tokio::spawn(async move {
-            let changes = room.subscribe_to_state_events(StateEventType::from(CALL_MEMBER));
+            // Someone leaves the call, is removed from the chat, or loses their device.
+            let calls = room.subscribe_to_state_events(StateEventType::from(CALL_MEMBER));
+            let people = room.subscribe_to_state_events(StateEventType::RoomMember);
+            let changes = futures_util::stream::select(calls.map(drop), people.map(drop));
+            let devices = match room.client().encryption().devices_stream().await {
+                Ok(devices) => devices.map(drop).boxed(),
+                Err(_) => futures_util::stream::pending().boxed(),
+            };
+            let changes = futures_util::stream::select(changes, devices);
             let mut changes = std::pin::pin!(changes);
             loop {
                 {
@@ -434,7 +466,14 @@ impl Engine {
             .push(task.abort_handle());
     }
 
-    async fn follow_members(&self, active: &Active, open: &Arc<OpenCall>) {
+    async fn follow_members(&self, active: &Arc<Active>, open: &Arc<OpenCall>) {
+        if open.room.state() != RoomState::Joined {
+            // Not from this task, which ends with the call.
+            let (engine, active) = (self.clone(), active.clone());
+            self.emit("calls.removed", json!({ "room": open.room.room_id() }));
+            tokio::spawn(async move { engine.leave_call(&active).await });
+            return;
+        }
         let Ok((call, members)) = members(&open.room).await else {
             return;
         };
@@ -454,8 +493,9 @@ impl Engine {
             }),
         );
 
-        let had = open.state.lock().await.shared_with.clone();
-        if others == had {
+        // A device that was removed, or whose owner's identity changed, counts as gone.
+        let others = self.approved(active, open, others).await;
+        if others.keys().eq(&open.state.lock().await.shared_with) {
             return;
         }
         // Someone came or went: a new key for all that are there now.
@@ -512,31 +552,35 @@ impl Engine {
 
     /// Those of these devices that may have a call key: their owner approved
     /// them, and the owner is still who they were.
-    async fn approved(&self, active: &Active, members: &BTreeSet<Member>) -> Vec<Device> {
+    async fn approved(
+        &self,
+        active: &Active,
+        open: &OpenCall,
+        members: BTreeSet<Member>,
+    ) -> BTreeMap<Member, Device> {
         let encryption = active.client.encryption();
-        let mut devices: Vec<Device> = Vec::new();
+        let known = async |member: &Member| {
+            let device = encryption.get_device(&member.user, &member.device).await;
+            device.ok().flatten()
+        };
+        let mut devices = BTreeMap::new();
         for member in members {
             // One changed identity must not keep the key from everyone else.
             if self.is_changed(active, &member.user).await {
                 tracing::warn!("{} gets no key: their identity changed", member.identity());
                 continue;
             }
-            let mut device = encryption
-                .get_device(&member.user, &member.device)
-                .await
-                .ok()
-                .flatten();
-            if device.is_none() {
-                // A device that is newer than our last look.
-                let _ = encryption.request_user_identity(&member.user).await;
-                device = encryption
-                    .get_device(&member.user, &member.device)
-                    .await
-                    .ok()
-                    .flatten();
+            let mut device = known(&member).await;
+            if device.is_none() && open.may_look_for(&member) {
+                // A device that is newer than our last look. The others don't wait long for it.
+                let look = encryption.request_user_identity(&member.user);
+                let _ = tokio::time::timeout(Duration::from_secs(3), look).await;
+                device = known(&member).await;
             }
             match device {
-                Some(device) if device.is_cross_signed_by_owner() => devices.push(device),
+                Some(device) if device.is_cross_signed_by_owner() => {
+                    devices.insert(member, device);
+                }
                 _ => tracing::warn!(
                     "{} isn't an approved device, so it gets no key",
                     member.identity()
@@ -552,9 +596,8 @@ impl Engine {
         active: &Active,
         open: &OpenCall,
         keys: &Keys,
-        to: &BTreeSet<Member>,
+        devices: &BTreeMap<Member, Device>,
     ) -> Result<()> {
-        let devices = self.approved(active, to).await;
         if devices.is_empty() {
             return Ok(());
         }
@@ -570,7 +613,7 @@ impl Engine {
             .client
             .encryption()
             .encrypt_and_send_raw_to_device(
-                devices.iter().collect(),
+                devices.values().collect(),
                 KEY_EVENT,
                 content,
                 CollectStrategy::IdentityBasedStrategy,
@@ -583,11 +626,11 @@ impl Engine {
         Ok(())
     }
 
-    async fn share_key(&self, active: &Active, open: &OpenCall, with: BTreeSet<Member>) {
+    async fn share_key(&self, active: &Active, open: &OpenCall, with: BTreeMap<Member, Device>) {
         let mut state = open.state.lock().await;
         let sent = self.send_key(active, open, &state, &with).await;
-        // Devices without a key count as served: nothing changes for them.
-        state.shared_with = with;
+        // Devices that it didn't reach count as served: they ask when they need it.
+        state.shared_with = with.into_keys().collect();
         if let Err(error) = sent {
             tracing::warn!("The call key wasn't sent: {error:?}");
             // Try again on the next look.
@@ -597,7 +640,7 @@ impl Engine {
 
     /// Ask a device in the call for the key that it uses now.
     async fn ask_key(&self, active: &Active, open: &OpenCall, member: Member) {
-        let devices = self.approved(active, &BTreeSet::from([member])).await;
+        let devices = self.approved(active, open, [member].into()).await;
         if devices.is_empty() {
             return;
         }
@@ -611,7 +654,12 @@ impl Engine {
         let sent = active
             .client
             .encryption()
-            .encrypt_and_send_raw_to_device(devices.iter().collect(), ASK_EVENT, content, strategy)
+            .encrypt_and_send_raw_to_device(
+                devices.values().collect(),
+                ASK_EVENT,
+                content,
+                strategy,
+            )
             .await;
         tracing::warn!(
             "A call key didn't arrive, asked for it again: {}",
@@ -633,9 +681,8 @@ impl Engine {
             return;
         }
         state.asked.insert(sender.clone(), Instant::now());
-        let sent = self
-            .send_key(active, &open, &state, &BTreeSet::from([sender]))
-            .await;
+        let devices = self.approved(active, &open, [sender].into()).await;
+        let sent = self.send_key(active, &open, &state, &devices).await;
         if let Err(error) = sent {
             tracing::warn!("The call key wasn't sent again: {error:?}");
         }
