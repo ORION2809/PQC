@@ -149,7 +149,8 @@ async function line(ports, seed, port = 0) {
   const server = http.createServer((request, answer) => {
     me.counts.asked++
     if (me.mode === 'cut') return request.destroy()
-    if (me.mode === 'hang') return void me.counts.lost++
+    // 'files': only what asks for a file gets no answer, as on a connection that died halfway.
+    if (me.mode === 'hang' || (me.mode === 'files' && /\/media\/.*download/.test(request.url))) return void me.counts.lost++
     const bad = me.mode === 'lossy'
     // The request never arrives.
     if (bad && dice.chance(0.15)) { me.counts.lost++; return request.destroy() }
