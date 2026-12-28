@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the ML-DSA test vectors with a second implementation.
 
-This follows docs/DESIGN.md, not the Rust code, and shares nothing with it. The
+This follows docs/DESIGN.md, section 8a, not the Rust code, and shares nothing with it. The
 primitives come from the `cryptography` package, so ML-DSA is OpenSSL's or
 AWS-LC's and not libcrux's.
 

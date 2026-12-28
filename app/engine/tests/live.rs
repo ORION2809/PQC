@@ -1271,6 +1271,66 @@ async fn only_the_identity_that_was_shown_is_accepted() {
     bob.sees(&room, "for Bob alone").await;
 }
 
+/// What anyone gets from the server about a device.
+async fn certificate(asker: &ByHand, user: &str, device: &str) -> Option<String> {
+    let query = json!({ "device_keys": { user: [device] } });
+    let answer = asker.ask("POST", "keys/query", query).await;
+    let signatures = &answer["device_keys"][user][device]["signatures"][user];
+    let name = format!("io.github.orion2809.certificate:{device}");
+    signatures[name].as_str().map(str::to_owned)
+}
+
+/// Each approved device shows its certificate to everyone, one that isn't approved has none.
+#[tokio::test(flavor = "multi_thread")]
+async fn approved_devices_publish_a_certificate() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, recovery), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let asker = ByHand::new(&server, &bob_id).await;
+    let id = async |device: &Device| {
+        let state = device.run("app.state", json!({})).await;
+        state["device_id"].as_str().unwrap().to_owned()
+    };
+    let published = async |device: &str| {
+        for _ in 0..240 {
+            if let Some(certificate) = certificate(&asker, &alice_id, device).await {
+                return certificate;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        panic!("{device} has no certificate");
+    };
+    let phone = id(&alice).await;
+    let first = published(&phone).await;
+    assert_eq!(first.len(), 16_804);
+
+    let laptop = Device::new().await;
+    laptop
+        .run(
+            "account.login",
+            json!({ "server": server, "username": alice_id, "password": PASSWORD }),
+        )
+        .await;
+    let laptop_id = id(&laptop).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(certificate(&asker, &alice_id, &laptop_id).await, None);
+    laptop
+        .run("trust.unlock_recovery", json!({ "recovery_key": recovery }))
+        .await;
+    published(&laptop_id).await;
+    let state = laptop.run("app.state", json!({})).await;
+    assert_eq!(state["protection"]["device_approved"], true);
+
+    // It doesn't come again and again, and nothing else changed.
+    let room = chat(&alice, &bob, &bob_id).await;
+    for (from, to, text) in [(&alice, &bob, "there"), (&bob, &laptop, "and back")] {
+        from.run("timeline.send", json!({ "room": room, "text": text }))
+            .await;
+        assert_eq!(to.sees(&room, text).await["warning"], Value::Null);
+    }
+    assert_eq!(certificate(&asker, &alice_id, &phone).await, Some(first));
+}
+
 /// An account that the server shows without an identity: the app closed while it was made, or the
 /// server hides it. Signing in changes nothing about it until the user says so.
 #[tokio::test(flavor = "multi_thread")]

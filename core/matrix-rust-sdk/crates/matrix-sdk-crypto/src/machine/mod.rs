@@ -69,6 +69,8 @@ use tracing::{
 };
 use vodozemac::{Curve25519PublicKey, Ed25519Signature, megolm::DecryptionError};
 
+#[cfg(feature = "post-quantum")]
+use self::own_certificate::OwnCertificate;
 #[cfg(feature = "unstable-msc3814")]
 use crate::dehydrated_devices::{DehydratedDevices, DehydrationError};
 #[cfg(feature = "experimental-push-secrets")]
@@ -272,6 +274,9 @@ pub struct OlmMachineInner {
     identity_manager: IdentityManager,
     /// A state machine that handles creating room key backups.
     backup_machine: BackupMachine,
+    /// Whether this device's certificate has to be uploaded.
+    #[cfg(feature = "post-quantum")]
+    own_certificate: Mutex<OwnCertificate>,
 }
 
 #[cfg(not(tarpaulin_include))]
@@ -407,6 +412,8 @@ impl OlmMachine {
             key_request_machine,
             identity_manager,
             backup_machine,
+            #[cfg(feature = "post-quantum")]
+            own_certificate: Default::default(),
         });
 
         Self { inner }
@@ -656,17 +663,28 @@ impl OlmMachine {
     /// [`mark_request_as_sent`]: #method.mark_request_as_sent
     pub async fn outgoing_requests(&self) -> StoreResult<Vec<OutgoingRequest>> {
         let mut requests = Vec::new();
+        #[cfg(feature = "post-quantum")]
+        let shown = self.shown_own_keys().await?;
 
         {
             let store_cache = self.inner.store.cache().await?;
             let account = store_cache.account().await?;
-            if let Some(r) = self.keys_for_upload(&account).await.map(|r| OutgoingRequest {
-                request_id: TransactionId::new(),
-                request: Arc::new(r.into()),
-            }) {
+            let request_id = TransactionId::new();
+            #[cfg_attr(not(feature = "post-quantum"), allow(unused_mut))]
+            let mut request = self.keys_for_upload(&account).await;
+            #[cfg(feature = "post-quantum")]
+            if let Some(shown) = shown {
+                self.add_own_certificate(&account, shown, &request_id, &mut request).await;
+            }
+            if let Some(r) =
+                request.map(|r| OutgoingRequest { request_id, request: Arc::new(r.into()) })
+            {
                 requests.push(r);
             }
         }
+
+        #[cfg(feature = "post-quantum")]
+        self.ask_for_own_keys_once().await?;
 
         for request in self
             .inner
@@ -736,6 +754,8 @@ impl OlmMachine {
         match response.into() {
             AnyIncomingResponse::KeysUpload(response) => {
                 Box::pin(self.receive_keys_upload_response(response)).await?;
+                #[cfg(feature = "post-quantum")]
+                self.uploaded_own_keys(request_id).await;
             }
             AnyIncomingResponse::KeysQuery(response) => {
                 Box::pin(self.receive_keys_query_response(request_id, response)).await?;
@@ -978,7 +998,14 @@ impl OlmMachine {
         request_id: &TransactionId,
         response: &KeysQueryResponse,
     ) -> OlmResult<(DeviceChanges, IdentityChanges)> {
-        self.inner.identity_manager.receive_keys_query_response(request_id, response).await
+        let changes =
+            self.inner.identity_manager.receive_keys_query_response(request_id, response).await?;
+        #[cfg(feature = "post-quantum")]
+        if response.device_keys.contains_key(self.user_id()) {
+            self.received_own_keys().await;
+        }
+
+        Ok(changes)
     }
 
     /// Get a request to upload E2EE keys to the server.
@@ -1010,6 +1037,12 @@ impl OlmMachine {
                     "We should be able to sign our device keys since we confirmed that we \
                      have a complete set of private cross-signing keys",
                 );
+                #[cfg(feature = "post-quantum")]
+                if let Some(key) = account.ml_dsa_65_key()
+                    && let Err(error) = guard.certify_device(device_keys, &key).await
+                {
+                    warn!("Couldn't make this device's certificate: {error}");
+                }
             }
         }
 
@@ -3797,6 +3830,9 @@ impl From<DecryptToDeviceError> for OlmError {
         }
     }
 }
+
+#[cfg(feature = "post-quantum")]
+mod own_certificate;
 
 #[cfg(test)]
 pub(crate) mod test_helpers;

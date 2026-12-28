@@ -240,6 +240,11 @@ impl<'a> HybridSigner<'a> {
         Self { ed25519, ml_dsa: ed25519.ml_dsa_65(role) }
     }
 
+    /// The fingerprint of an identity with this master key.
+    pub(crate) fn fingerprint(&self, user: &UserId) -> [u8; 32] {
+        fingerprint(user, (&self.ed25519.public_key(), self.ml_dsa.public_key()))
+    }
+
     fn sign(&self, message: &LabelledMessage) -> Result<HybridSignature, SignatureError> {
         Ok(HybridSignature {
             ed25519: self.ed25519.sign(message.as_bytes()),

@@ -106,6 +106,8 @@ mod interactive_verification;
 mod megolm_sender_data;
 mod olm_encryption;
 #[cfg(feature = "post-quantum")]
+mod own_certificate;
+#[cfg(feature = "post-quantum")]
 mod remembered;
 mod room_settings;
 mod send_encrypted_to_device;

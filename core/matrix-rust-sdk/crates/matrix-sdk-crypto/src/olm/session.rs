@@ -51,7 +51,8 @@ pub struct Session {
     pub session_id: Arc<str>,
     /// The Key of the sender
     pub sender_key: Curve25519PublicKey,
-    /// Our own signed device keys
+    /// Our own signed device keys, without their certificate. Each message holds
+    /// them.
     pub our_device_keys: DeviceKeys,
     /// Has this been created using the fallback key
     pub created_using_fallback_key: bool,
@@ -323,7 +324,7 @@ impl Session {
             session_id: session_id.into(),
             created_using_fallback_key: pickle.created_using_fallback_key,
             sender_key: pickle.sender_key,
-            our_device_keys,
+            our_device_keys: our_device_keys.without_certificate(),
             creation_time: pickle.creation_time,
             last_use_time: pickle.last_use_time,
         })

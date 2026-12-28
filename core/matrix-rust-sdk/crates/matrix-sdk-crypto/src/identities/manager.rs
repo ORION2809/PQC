@@ -404,6 +404,13 @@ impl IdentityManager {
                     impersonatable_devices.push(device_keys);
                     None
                 } else {
+                    // Nothing looks at the certificates of others yet, and in a big group they
+                    // would be most of what is read for each message.
+                    let device_keys = if user_id == store.user_id() {
+                        device_keys
+                    } else {
+                        device_keys.without_certificate()
+                    };
                     Some(spawn(Self::update_or_create_device(store.clone(), device_keys)))
                 }
             }

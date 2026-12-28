@@ -193,10 +193,43 @@ Calls, two people included, go through LiveKit with its frame encryption on.
 
 Ed25519 device keys and cross-signing stay. A forged signature is only useful at the moment
 of attack, so it cannot open recordings afterwards. ML-DSA alongside Ed25519 is the next
-version's work: it adds roughly 5 KB per signed key and changes verification.
+version's work. The first step is done: approved devices publish a certificate (section 8a).
+**Nothing relies on it yet.** Whether a device or an identity is accepted is still decided by
+Ed25519 alone, so for now the certificate protects nobody.
 
 Only devices signed by their owner's identity receive keys (the SDK's identity-based
 strategy). A changed identity stops sending until the user accepts it.
+
+## 8a. Certificates
+
+Beside each Ed25519 key of an identity or device stands an ML-DSA-65 key (FIPS 204), made from the
+same 32-byte seed, so there is nothing more to store, back up or hand over:
+
+    seed = HKDF-SHA-256(salt = none, ikm = Ed25519 seed,
+                        info = "io.github.orion2809.nacre/ml-dsa-65/seed/1/" || role, 32 bytes)
+    role = "master", "self-signing" or "device"
+
+These keys only sign labelled messages, with the label as ML-DSA's context and fresh randomness in
+each signature. Ed25519 signs the same bytes. Lengths are 4 bytes, big-endian.
+
+    M = "io.github.orion2809.nacre/signature/1" || 0x00 || len(purpose) || purpose
+        || len(field 1) || field 1 || ...
+
+| Purpose | Fields | Signed by |
+|---|---|---|
+| `identity` | user ID, then Ed25519 and ML-DSA key of the master, then of the self-signing key | Master key, both kinds |
+| `device` | user ID, device ID, SHA-256 of the `identity` message, the device's Ed25519, Curve25519 and ML-DSA keys, SHA-256 of what the device signs with Ed25519 (canonical JSON of its keys) | Self-signing key, both kinds |
+| `fingerprint` | user ID, Ed25519 and ML-DSA key of the master | Not signed. Its SHA-256 names the identity |
+
+The certificate is one more entry in the `signatures` of a device's keys, named
+`io.github.orion2809.certificate:<device ID>`. It is unpadded base64 of 12,603 bytes: version `0x01`,
+the ML-DSA keys of the master and the self-signing key, Ed25519 and ML-DSA signature of `identity`,
+the device's ML-DSA key, Ed25519 and ML-DSA signature of `device`. An ordinary Synapse keeps it and shows it to everyone.
+
+A device makes its own certificate as soon as it has the private master and self-signing keys. At
+every start it looks at what the server shows of it, and uploads the certificate again if it's
+missing or wrong, at most three times until the next start. It certifies only what it says of itself, not
+what the server shows. The certificate stays out of encrypted messages, which would grow by 22 KB each.
 
 ## 9. No silent downgrade
 
@@ -258,6 +291,7 @@ whom, when and for how long. The app must not claim otherwise.
 |---|---|---|
 | ML-KEM | `libcrux-ml-kem` | Partly verified by machine proof: most of the portable and AVX2 arithmetic, only some of the shared high-level code, almost none of the ARM NEON code (its own status table). Pre-1.0. A 2025 bug on some ARM chips gave wrong secrets (RUSTSEC-2025-0133, fixed) |
 | ML-KEM cross-check, tests only | RustCrypto `ml-kem` | States it was never independently audited |
+| ML-DSA | `libcrux-ml-dsa` | Machine proofs for the arithmetic, not for the top level of signing and checking. Pre-1.0. Two mistakes in checking signatures were found in 2026 and fixed before the version in use. Checked here against NIST's vectors, RustCrypto and OpenSSL |
 | X25519, Ed25519, AES, HMAC, HKDF | those vodozemac uses | vodozemac had one audit, by Least Authority, of an earlier version; our changes have had none |
 
 Phones are ARM and would by default run the unverified NEON code. Building phones with the

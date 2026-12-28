@@ -558,6 +558,13 @@ impl PrivateCrossSigningIdentity {
         certificate::certify(device_keys, device_key, &master.hybrid(), &self_signing.hybrid())
     }
 
+    /// The fingerprint that a valid certificate has to show for this identity.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn fingerprint(&self) -> Option<[u8; 32]> {
+        let master = self.master_key.lock().await;
+        master.as_ref().map(|master| master.hybrid().fingerprint(&self.user_id))
+    }
+
     pub(crate) async fn sign(&self, message: &str) -> Result<Ed25519Signature, SignatureError> {
         Ok(self
             .master_key
