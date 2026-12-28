@@ -55,6 +55,8 @@ export async function check({ world, book, people, note, shots }) {
   note?.({ passing: looks[0].filter((one) => !again.has(same(one)) && !/^(error|window)/.test(one.check)).map(({ check, device, room, seen }) => ({ check, device, room, seen })).slice(0, 40) })
 
   async function compare(only) {
+  // Whether someone had left a chat, or was removed from it, at a moment.
+  const left = (room, user, at) => at && truth.get(room)?.findLast((event) => event.type === 'm.room.member' && event.key === user && event.at < at + 5000)?.content.membership === 'leave'
   // ------------------------------------------------- what every device shows
   await Promise.all(gadgets.map(async (g) => {
     const mine = shown.get(g) ?? new Map()
@@ -160,12 +162,14 @@ export async function check({ world, book, people, note, shots }) {
     for (const g of devices) {
       for (const message of shown.get(g).get(one.room)) {
         if (!mine.includes(message.event) || message.quiet) continue
-        if (one.gone?.has(message.event)) add('deleted-shows', 'A deleted message can still be read', { room: one.room, device: g.name, seen: { token: one.token, text: message.text.slice(0, 50) } })
+        if (one.gone?.has(message.event) && !left(one.room, g.owner.user, one.deleted?.at)) add('deleted-shows', 'A deleted message can still be read', { room: one.room, device: g.name, seen: { token: one.token, text: message.text.slice(0, 50) } })
         // Its time runs from when the server got it, by the clock of the device that shows it.
         const waited = Math.max(0, (truth.get(one.room)?.find((sent) => sent.id === message.event)?.at ?? 0) - one.at)
         if (fate.kind === 'goes' && (shown.get(g).get(one.room).readAt ?? Date.now()) + Math.min(0, (g.skew ?? 0) * 1000) > fate.by + waited + 90_000) add('expired-shows', 'A message that should have disappeared can still be read', { room: one.room, device: g.name, seen: { token: one.token, event: message.event, shows: message.text.slice(0, 40), late: (shown.get(g).get(one.room).readAt ?? Date.now()) - fate.by - waited } })
         const right = one.texts ? [...one.texts, one.text] : [one.text]
-        if (alive.includes(message.event) && !one.file && one.sent === 1 && !right.some((text) => plain(text) === plain(message.text))) add('text-differs', 'A message doesn’t say what its writer wrote last', { room: one.room, device: g.name, seen: { shows: message.text.slice(0, 90), wrote: one.text.slice(0, 90), edited: one.edited ?? null } })
+        // Whoever wasn't in the chat when it was changed keeps the old words.
+        const outside = left(one.room, g.owner.user, one.edited)
+        if (!outside && alive.includes(message.event) && !one.file && one.sent === 1 && !right.some((text) => plain(text) === plain(message.text))) add('text-differs', 'A message doesn’t say what its writer wrote last', { room: one.room, device: g.name, seen: { shows: message.text.slice(0, 90), wrote: one.text.slice(0, 90), edited: one.edited ?? null } })
       }
       // Nor in a quote.
       if (one.gone?.size && alive.length === 0) for (const message of shown.get(g).get(one.room)) if (message.quote?.includes(`#${one.token}`)) add('deleted-in-quote', 'A deleted message can still be read in the answer to it', { room: one.room, device: g.name, seen: { token: one.token, quote: message.quote.slice(0, 60) } })
