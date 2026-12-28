@@ -970,6 +970,19 @@ const BUGS = {
       return { there, seen: { said, heading: (await g.look()).heading } }
     },
   },
+  B51: {
+    words: 'The answer to a new password gets lost: the app says that nothing happened, and the old password doesn’t work any more',
+    async run(_, c) {
+      const g = (await c.blank('mei')).gadgets[0]
+      const ask = (command, args) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then(() => 'done', (error) => error.message), [command, args])
+      await ask('account.register', { server: g.engine.line.url, username: 'newword', password: 'the old one 123' })
+      g.engine.line.set('unheard')
+      const first = await ask('account.change_password', { old: 'the old one 123', new: 'the new one 123' })
+      g.engine.line.set('good')
+      const again = await ask('account.change_password', { old: 'the new one 123', new: 'the third one 123' })
+      return { there: first !== 'done' || again !== 'done', seen: { first, again } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, offset: { type: 'string', default: '0' } } })

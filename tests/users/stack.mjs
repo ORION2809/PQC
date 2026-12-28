@@ -168,8 +168,9 @@ async function line(ports, seed, port = 0) {
     }
     // It arrives, but the device never hears of it. Doing it again must not do it twice.
     const mute = bad && request.method !== 'GET' && dice.chance(0.2)
-    // 'unheard': once each, the server makes the chat or the account, and its answer gets lost.
-    const what = me.mode === 'unheard' && request.method === 'POST' && request.url.match(/\/(createRoom|register)\b/)?.[1]
+    // 'unheard': once each, the server makes the chat or the account or takes the new password, and its
+    // answer gets lost.
+    const what = me.mode === 'unheard' && request.method === 'POST' && request.url.match(/\/(createRoom|register|password)\b/)?.[1]
     const slow = me.mode === 'slow' ? dice.between(300, 2500) : bad ? dice.between(0, 600) : 0
     const port = request.url.startsWith('/_nacre/call/') ? ports.tickets : ports.synapse
     setTimeout(() => {

@@ -248,11 +248,26 @@ impl Engine {
                     sign_out_others,
                 } = parse(args)?;
                 let client = self.active().await?.client.clone();
-                let request = assign!(change_password::v3::Request::new(new), {
-                    auth: Some(password_auth(&client, &old, None)),
-                    logout_devices: sign_out_others,
-                });
-                client.send(request).await.map_err(wrong_password)?;
+                let change = async |known: &str| {
+                    let request = assign!(change_password::v3::Request::new(new.clone()), {
+                        auth: Some(password_auth(&client, known, None)),
+                        logout_devices: sign_out_others,
+                    });
+                    client.send(request).await.map(drop).map_err(wrong_password)
+                };
+                let mut result = change(&old).await;
+                // Without an answer nobody knows which password counts now. The server takes the
+                // new one from whoever shows the new one, so that is how it says.
+                if result.as_ref().is_err_and(|error| error.code == "offline") {
+                    result = patiently!(change(&new));
+                    if result
+                        .as_ref()
+                        .is_err_and(|error| error.code == "wrong_password")
+                    {
+                        result = change(&old).await;
+                    }
+                }
+                result?;
                 done()
             }
             // The server ended the session, and what this device holds is still here.
