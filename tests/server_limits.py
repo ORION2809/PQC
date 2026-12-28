@@ -156,4 +156,10 @@ try:
     fits(False, "calls over port 443 take TLS 1.3 only")
 except (ssl.SSLError, ConnectionResetError):
     fits(True, "calls over port 443 take TLS 1.3 only")
+for hello in (b"\x16\x03\x01", b""):
+    silent = socket.create_connection(("127.0.0.1", 443), 20)
+    silent.sendall(hello)
+    start = time.time()
+    fits(silent.recv(1) == b"" and time.time() - start < 10, "a visitor who says nothing is shown out")
+
 subprocess.run(["nacre-check"], check=True)
