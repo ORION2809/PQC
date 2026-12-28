@@ -1534,6 +1534,43 @@ mod tests {
         assert_eq!(client.get_room(room_id).unwrap().state(), RoomState::Invited);
     }
 
+    /// Not part of the upstream SDK.
+    #[async_test]
+    async fn test_an_invitation_that_comes_late_does_not_undo_joining() {
+        let client = logged_in_base_client(None).await;
+        let room_id = room_id!("!r:e.uk");
+        let user_id = client.session_meta().unwrap().user_id.to_owned();
+        let sync = async |change: &dyn Fn(&mut http::response::Room)| {
+            let mut room = http::response::Room::new();
+            change(&mut room);
+            let lock = client.state_store_lock().lock().await;
+            client
+                .process_sliding_sync(
+                    &response_with_room(room_id, room),
+                    &RequestedRequiredStates::default(),
+                    &lock,
+                )
+                .await
+                .expect("Failed to process sync")
+        };
+
+        // Someone invites me, and I accept. Then I ask who's in the room.
+        sync(&|room| set_room_invited(room, &user_id, &user_id)).await;
+        let room = client.room_joined(room_id, None).await.unwrap();
+        room.mark_members_synced();
+
+        // The answer that was on its way still has the invitation.
+        sync(&|room| set_room_invited(room, &user_id, &user_id)).await;
+        assert_eq!(room.state(), RoomState::Joined);
+        assert!(room.are_members_synced());
+
+        // Later on a new invitation is one: I was removed in between.
+        sync(&|room| set_room_joined(room, &user_id)).await;
+        sync(&|room| set_room_invited(room, &user_id, &user_id)).await;
+        assert_eq!(room.state(), RoomState::Invited);
+        assert!(!room.are_members_synced());
+    }
+
     #[async_test]
     async fn test_other_person_leaving_a_dm_is_reflected_in_their_membership_and_direct_targets() {
         let room_id = room_id!("!r:e.uk");
