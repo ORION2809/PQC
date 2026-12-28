@@ -1,6 +1,9 @@
 //! Devices, identities, the recovery key and the encrypted backup.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 use futures_util::StreamExt;
 use matrix_sdk::{
@@ -14,7 +17,7 @@ use matrix_sdk::{
         },
     },
     ruma::{
-        OwnedDeviceId, OwnedUserId,
+        DeviceId, OwnedDeviceId, OwnedUserId, UserId,
         api::client::uiaa::AuthData,
         events::AnyToDeviceEventContent,
         events::key::verification::{
@@ -568,7 +571,11 @@ impl Engine {
                             return engine.follow_sas(weak, flow.clone(), sas, tell).await;
                         }
                     }
-                    VerificationRequestState::Done => return tell("done", json!({})),
+                    // Another device of ours did it.
+                    VerificationRequestState::Done => {
+                        let signed = is_signed(&weak, request.other_user_id(), None).await;
+                        return tell(if signed { "done" } else { "unsigned" }, json!({}));
+                    }
                     VerificationRequestState::Cancelled(info) => {
                         return tell("cancelled", json!({ "reason": info.reason() }));
                     }
@@ -593,6 +600,8 @@ impl Engine {
                 .await
                 .insert(flow, Flow::Sas(sas.clone()));
         }
+        // Held only while it's needed, so that closing the account ends this.
+        let account = active;
         let mut states = std::pin::pin!(sas.changes());
         let mut state = Some(sas.state());
         while let Some(now) = state {
@@ -612,7 +621,10 @@ impl Engine {
                 }
                 SasState::Confirmed => tell("confirmed", json!({})),
                 SasState::Done { .. } => {
-                    tell("done", json!({}));
+                    // The pictures matched. What counts later is the signature that says so.
+                    let device = sas.other_device().device_id();
+                    let signed = is_signed(&account, sas.other_user_id(), Some(device)).await;
+                    tell(if signed { "done" } else { "unsigned" }, json!({}));
                     if let Ok(state) = self.state().await {
                         self.emit("app.state", state);
                     }
@@ -764,6 +776,34 @@ impl Engine {
             self.follow_request(&active, request).await;
         }
     }
+}
+
+/// Did comparing pictures leave a signature? It takes a key that this device may
+/// not have, and a server that passes it on.
+async fn is_signed(active: &Weak<Active>, user: &UserId, device: Option<&DeviceId>) -> bool {
+    for _ in 0..30 {
+        let Some(active) = active.upgrade() else {
+            return false;
+        };
+        let encryption = active.client.encryption();
+        let identity = encryption.request_user_identity(user).await.ok().flatten();
+        let signed = if active.client.user_id() == Some(user) {
+            let mut signed = true;
+            for device in active.client.device_id().into_iter().chain(device) {
+                let device = encryption.get_device(user, device).await.ok().flatten();
+                signed &= device.is_some_and(|device| device.is_cross_signed_by_owner());
+            }
+            signed
+        } else {
+            identity.is_some_and(|identity| identity.is_verified())
+        };
+        if signed {
+            return true;
+        }
+        drop(active);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    false
 }
 
 /// What tells one security identity of a person from another: the public master key.

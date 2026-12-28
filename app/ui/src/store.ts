@@ -181,7 +181,7 @@ listen('timeline.typing', ({ room, people }) => typing.set((all) => ({ ...all, [
 listen('trust.verification', (next: Verification) => {
   const now = verification.get()
   // A second request doesn't push away the one on the screen.
-  if (now && now.flow !== next.flow && !['done', 'cancelled'].includes(now.step)) return
+  if (now && now.flow !== next.flow && !['done', 'unsigned', 'cancelled'].includes(now.step)) return
   verification.set(next)
 })
 listen('trust.identities', () => identities.set((n) => n + 1))

@@ -118,7 +118,7 @@ export type Verification = {
   user: string
   own_device: boolean
   incoming: boolean
-  step: 'waiting' | 'asked' | 'starting' | 'compare' | 'confirmed' | 'done' | 'cancelled'
+  step: 'waiting' | 'asked' | 'starting' | 'compare' | 'confirmed' | 'done' | 'unsigned' | 'cancelled'
   emoji?: [string, string][]
   numbers?: [number, number, number]
   reason?: string

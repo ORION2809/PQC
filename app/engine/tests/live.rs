@@ -912,6 +912,51 @@ async fn the_recovery_key_opens_or_says_why_not() {
     laptop.run("trust.unlock_recovery", key).await;
 }
 
+/// This device lacks the key that signs other people, so comparing pictures can't verify anyone.
+#[tokio::test(flavor = "multi_thread")]
+async fn comparing_emoji_without_a_signature_is_no_success() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((phone, user, recovery), (mut bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    chat(&phone, &bob, &bob_id).await;
+    let mut laptop = Device::new().await;
+    let sign_in = json!({ "server": between.address, "username": user, "password": PASSWORD });
+    laptop.run("account.login", sign_in).await;
+    between.set(|request| {
+        let missing = json!({ "errcode": "M_NOT_FOUND", "error": "Not here" });
+        request
+            .contains("m.cross_signing.user_signing")
+            .then_some((404, missing))
+    });
+    laptop
+        .run("trust.unlock_recovery", json!({ "recovery_key": recovery }))
+        .await;
+    between.set(|_| None);
+
+    let flow = laptop.run("trust.verify", json!({ "user": bob_id })).await["flow"].clone();
+    let asked = bob
+        .event("trust.verification", |e| e["step"] == "asked")
+        .await;
+    let theirs = json!({ "flow": asked["flow"] });
+    bob.run("trust.verify_accept", theirs.clone()).await;
+    laptop
+        .event("trust.verification", |e| e["step"] == "compare")
+        .await;
+    bob.event("trust.verification", |e| e["step"] == "compare")
+        .await;
+    laptop
+        .run("trust.verify_match", json!({ "flow": flow }))
+        .await;
+    bob.run("trust.verify_match", theirs).await;
+    let end = laptop
+        .event("trust.verification", |e| {
+            e["step"] == "done" || e["step"] == "unsigned"
+        })
+        .await;
+    assert_eq!(end["step"], "unsigned");
+}
+
 fn fresh_key(event: &Value, identity: &str) -> Option<(u64, String)> {
     (event["identity"] == *identity).then(|| {
         (
