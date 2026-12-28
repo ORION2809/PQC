@@ -9,7 +9,7 @@ Facts, as of 28 December 2026:
 - Chat text is encrypted with Megolm (AES-256), which stays as it is in Matrix. Only the sessions that carry its keys were changed.
 - Calls: every frame is encrypted with AES-GCM and a 256-bit key. Those keys travel through the same post-quantum sessions.
 - There is no older mode to fall back to. The price is that Nacre can't chat with Element or other Matrix apps.
-- Identities and devices are still signed with Ed25519 alone. That can't open a recording, but it doesn't protect against someone who can forge such a signature while a chat is being set up.
+- Identities and devices are still signed with Ed25519 alone. That can't open a recording, but it doesn't protect against someone who can forge such a signature while a chat is being set up. ML-DSA is being added next to it and isn't in the app yet.
 - The server can't read messages, files or calls. It does see accounts, who is in which chat, chat names, when and how much someone sends, who calls whom, and IP addresses.
 - Messages and files are deleted from the server after 30 days.
 - Tested on an Android 15 emulator, iPhone simulators with iOS 18 and 26, and a clean Arm server. Not tested on real phones.

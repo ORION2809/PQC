@@ -85,7 +85,7 @@ R0 || C0 = HKDF-SHA-256(salt = 32 zero bytes,
 <section><h2>What is still classical</h2>
 <p class="warn"><b>Signatures.</b> Who owns which key is still proven with Ed25519 alone. A forged signature can’t open an old recording. But someone who can forge one while you’re setting up a chat could pose as your contact.</p>
 <p>That line got more important in December 2026. On the 2nd, the NSA asked the owners of its most sensitive systems to speed up their move and to look for elliptic curves other than P-384 and P-521, and for the family that Ed25519 belongs to. On the 5th, <a href="https://openai.com/index/joint-statement-recent-advances-cryptography/">OpenAI and Anthropic said</a> that they had found weaknesses in the mathematics of some cryptography in use. They didn’t name it, and said that NIST’s post-quantum standards aren’t affected. Several cryptographers suspect curves of 256 bits, like the ones behind X25519 and Ed25519. Others doubt it, and nothing has been published that proves it.</p>
-<p>For message keys, this is what a hybrid is for: if X25519 fell, ML-KEM would still have to be broken. For signatures, the next step is ML-DSA next to Ed25519. It adds roughly 5 KB to each signed key. It’s planned for Nacre and not done.</p>
+<p>For message keys, this is what a hybrid is for: if X25519 fell, ML-KEM would still have to be broken. For signatures, the next step is ML-DSA next to Ed25519. It adds roughly 5 KB to each signed key. It’s being added to Nacre now, and isn’t in the app yet.</p>
 <p><b>Metadata</b> is the other gap. No new key exchange hides who writes to whom. <a href="{{p:what-a-chat-server-sees}}">Here’s what the server still sees.</a></p>
 </section>
 
