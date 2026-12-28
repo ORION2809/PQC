@@ -30,7 +30,7 @@ grep -q 'interval: 5s' /etc/nacre/synapse/homeserver.yaml
 systemctl start synapse
 for _ in $(seq 60); do
   sleep 5
-  [ "$(sql -c "select count(*) from (select room_id $readable group by room_id having count(*) > 1) r")" = 0 ] && break
+  [ "$(sql -c "select count(*) from (select events.room_id $readable group by 1 having count(*) > 1) r")" = 0 ] && break
 done
 systemctl start nacre-forget
 journalctl -u nacre-forget --no-pager -o cat | grep nacre-forget: | tail -1
