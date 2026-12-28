@@ -148,6 +148,7 @@ async function line(ports, seed, port = 0) {
   const me = { mode: 'good', counts: { asked: 0, lost: 0, unanswered: 0, refused: 0 } }
   const server = http.createServer((request, answer) => {
     me.counts.asked++
+    if (request.socket.stale) return void me.counts.lost++
     // 'unsent': everything works but messages. 'noticket': everything but joining calls. 'nonews': everything but what others do.
     if (me.mode === 'cut' || (me.mode === 'unsent' && /\/send\/m\.room\./.test(request.url)) || (me.mode === 'noticket' && request.url.startsWith('/_nacre/call/')) || (me.mode === 'nonews' && /\/sync(\?|$)/.test(request.url))) return request.destroy()
     // 'files': only what asks for a file gets no answer, as on a connection that died halfway.
@@ -181,6 +182,7 @@ async function line(ports, seed, port = 0) {
         if (mute) { me.counts.unanswered++; from.resume(); return answer.destroy() }
         if (what && from.statusCode === 200 && !(me.unheard ??= new Set()).has(what)) { me.unheard.add(what); from.resume(); return answer.destroy() }
         if (answer.destroyed) return
+        if (request.socket.stale) return void from.resume()
         answer.writeHead(from.statusCode, from.headers)
         from.pipe(answer)
         from.on('error', () => answer.destroy())
@@ -205,6 +207,8 @@ async function line(ports, seed, port = 0) {
     if (mode === 'cut' || mode === 'moved') sockets.forEach((socket) => socket.destroy())
     if (mode === 'moved') me.mode = 'good'
     // What hung goes on hanging until the device gives up, as it does in a tunnel.
+    // 'stale': the same for the connections of now, as after a walk out of the Wi-Fi. New ones work.
+    if (mode === 'stale') { sockets.forEach((socket) => { socket.stale = true }); me.mode = 'good' }
   }
   me.close = () => { sockets.forEach((socket) => socket.destroy()); server.close() }
   return me

@@ -167,6 +167,17 @@ impl Engine {
                 self.wipe().await?;
                 Some(self.state().await?)
             }
+            // The device slept, or is in another network. The old connection can be dead by now, and
+            // nothing would come over it until it's given up.
+            "app.wake" => {
+                let active = self.active().await?;
+                active.client.use_new_connections(crate::http::client());
+                active.sync.stop().await;
+                active.news.missed();
+                active.sync.start().await;
+                active.client.send_queue().set_enabled(true).await;
+                done()
+            }
             "app.lock" => {
                 let _guard = self.0.switching.lock().await;
                 if self.0.vault.has_passcode()? {
@@ -348,7 +359,7 @@ impl Engine {
                         let bytes = STANDARD
                             .decode(picture)
                             .map_err(|_| Error::bad_request("The picture is damaged"))?;
-                        account.upload_avatar(&mime, bytes).await?;
+                        crate::error::soon(account.upload_avatar(&mime, bytes)).await?;
                     }
                     None => (),
                 }
@@ -1099,7 +1110,12 @@ impl Engine {
         let client = active.client.clone();
         active.spawn(async move {
             loop {
-                let now = state.get();
+                let mut now = state.get();
+                if matches!(now, SyncState::Idle) {
+                    // Most of the time it only starts anew.
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    now = state.get();
+                }
                 if matches!(now, SyncState::Running) {
                     client.send_queue().set_enabled(true).await;
                 }

@@ -13,7 +13,10 @@ export function usePeople(query: string) {
   useEffect(() => {
     if (!wanted) {
       // Without a search: people there's a chat with already.
-      setPeople((known ?? []).filter((room) => room.contact && !room.invited).slice(0, 12).map((room) => ({ user_id: room.contact!, name: room.name, avatar: room.avatar })))
+      // Whoever has two chats with someone still knows one person.
+      const people = new Map<string, Person>()
+      for (const { contact, invited, name, avatar } of known ?? []) if (contact && !invited && !people.has(contact)) people.set(contact, { user_id: contact, name, avatar })
+      setPeople([...people.values()].slice(0, 12))
       return
     }
     let current = true

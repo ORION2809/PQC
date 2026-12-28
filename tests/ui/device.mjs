@@ -166,7 +166,10 @@ class Locator {
   async until(timeout, problem, test) {
     for (const end = Date.now() + timeout * (process.env.NACRE_PHONE === 'ios' ? 3 : 1); ; await wait(200)) {
       if (await test().catch(() => false)) return
-      if (Date.now() > end) throw new Error(`${problem}: ${JSON.stringify(this.steps)}`)
+      if (Date.now() > end) {
+        const page = await this.page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ').slice(0, 300)).catch(() => null)
+        throw new Error(`${problem}: ${JSON.stringify(this.steps)} on the page “${page}”`)
+      }
     }
   }
   async act(what, arg) {

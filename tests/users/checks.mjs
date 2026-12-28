@@ -68,8 +68,8 @@ export async function check({ world, book, people, note, shots }) {
         if ((await g.rooms())?.some((one) => one.id === room.id && !one.invited)) add('chat-won’t-open', 'A chat in the list doesn’t open', { device: g.name, room: room.id, seen: await g.look() })
         continue
       }
-      let { whole, list: messages } = await g.all()
-      if (!whole) add('history-won’t-load', 'The beginning of a chat never loads', { device: g.name, room: room.id, seen: { spinners: (await g.look()).spinners, messages: messages.length, asked: await g.askOlder(room.id) } })
+      let { whole, how, list: messages } = await g.all()
+      if (!whole) add('history-won’t-load', 'The beginning of a chat never loads', { device: g.name, room: room.id, seen: { spinners: (await g.look()).spinners, messages: messages.length, asked: await g.askOlder(room.id), how } })
       // What is still on its way gets a minute and a half more.
       if (messages.some((one) => ['sending', 'waiting'].includes(one.state))) { await until(async () => !(await g.messages()).some((one) => ['sending', 'waiting'].includes(one.state)), 90_000, 1000); messages = await g.messages() }
       messages.readAt = Date.now()

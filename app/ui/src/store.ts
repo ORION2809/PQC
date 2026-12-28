@@ -250,6 +250,24 @@ listen('app.state', (state: AppState) => {
   if (state.phase === 'signed_out') ofAccount.forEach((clear) => clear())
 })
 listen('app.connection', connection.set)
+
+/** After a sleep or in another network the old connection can be dead, and nobody would notice for a while. */
+const LONG = 20_000
+let awake = Date.now()
+function wake() {
+  awake = Date.now()
+  if (app.get().phase === 'ready') void run('app.wake').catch(() => {})
+}
+addEventListener('online', wake)
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && Date.now() - awake > LONG) wake()
+  awake = Date.now()
+})
+// A computer that slept shows the same page as before, only that its clock has jumped.
+setInterval(() => {
+  if (Date.now() - awake > LONG && !document.hidden) wake()
+  if (!document.hidden) awake = Date.now()
+}, 5000)
 /** Told once for each chat and person, until the app locks or starts again. */
 const told = new Set<string>()
 listen('trust.unreachable', ({ room, people }: { room: string; people: string[] }) => {

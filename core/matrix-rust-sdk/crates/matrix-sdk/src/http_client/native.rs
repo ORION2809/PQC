@@ -152,7 +152,7 @@ impl HttpClient {
             let observer = observer.clone();
             async {
                 let response = send_request_inner(
-                    &self.inner,
+                    &self.sender(),
                     &request,
                     config.timeout,
                     &retry_count,

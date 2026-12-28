@@ -1275,6 +1275,46 @@ const BUGS = {
       return { there: !right || Object.values(said).some((one) => one !== 'done'), seen: { right: Boolean(right), ...said } }
     },
   },
+  B63: {
+    words: 'After the device slept or changed its network, new messages show only once the dead connection is given up, up to half a minute later',
+    async run({ ann, ben: g }, c) {
+      const room = await c.together(g.owner, [ann.owner], 'Tunnel')
+      await g.enter(room); await wait(3000)
+      const texts = () => g.page.locator('.message').allTextContents()
+      g.engine.line.set('stale')
+      await ann.page.evaluate(async (room) => { await window.ear.run('timeline.open', { room }); await window.ear.run('timeline.send', { room, text: 'out of the tunnel', mentions: [] }) }, room)
+      await wait(1000)
+      const since = Date.now()
+      await g.page.evaluate(() => dispatchEvent(new Event('online')))
+      const shown = await until(async () => (await texts()).some((one) => one.includes('out of the tunnel')), 45_000)
+      const ms = Date.now() - since
+      return { there: !shown || ms > 8000, seen: { shown: Boolean(shown), ms } }
+    },
+  },
+  B64: {
+    words: 'A chat that someone deleted on one device stays for ever on another one that wasn’t used for a while, and nothing in it loads or can be sent',
+    async run({ ann }, c) {
+      const mei = c.people.mei ?? await c.add('mei', ['phone', 'desktop'])
+      const [phone, desktop] = mei.gadgets
+      const [chat, stays] = [await c.together(mei, [ann.owner], 'Deleted soon'), await c.together(mei, [ann.owner], 'Stays')]
+      const has = async (room) => (await desktop.rooms())?.some((one) => one.id === room)
+      if (!(await until(async () => (await has(chat)) && (await has(stays)), 30_000))) return { there: null, seen: 'the other device never saw the chats' }
+      await wait(1000)
+      await desktop.engine.kill()
+      await phone.page.evaluate((room) => window.ear.run('rooms.leave', { room }), chat)
+      // The server forgets after a week without a word how far a device had come.
+      await c.world.stopServer()
+      const db = new DatabaseSync(c.world.db)
+      const gone = db.prepare('DELETE FROM sliding_sync_connections WHERE user_id = ?').run(mei.user).changes
+      db.close()
+      await c.world.startServer()
+      await desktop.engine.up(); await desktop.reload()
+      await until(async () => (await desktop.look()).heading === 'home', 60_000)
+      await until(async () => await has(stays), 20_000)
+      const left = await until(async () => (await has(chat)) === false, 20_000)
+      return { there: !left || !(await has(stays)), seen: { gone, left: Boolean(left), other: await has(stays) } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
