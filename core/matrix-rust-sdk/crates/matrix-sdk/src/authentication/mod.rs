@@ -71,6 +71,12 @@ pub(crate) type SaveSessionCallback =
 pub(crate) type SaveSessionCallback = dyn Fn(Client) -> Result<(), SessionCallbackError>;
 
 #[cfg(not(target_family = "wasm"))]
+pub(crate) type KeepTokensCallback =
+    dyn Fn(&SessionTokens) -> Result<(), SessionCallbackError> + Send + Sync;
+#[cfg(target_family = "wasm")]
+pub(crate) type KeepTokensCallback = dyn Fn(&SessionTokens) -> Result<(), SessionCallbackError>;
+
+#[cfg(not(target_family = "wasm"))]
 pub(crate) type ReloadSessionCallback =
     dyn Fn(Client) -> Result<SessionTokens, SessionCallbackError> + Send + Sync;
 #[cfg(target_family = "wasm")]
@@ -114,6 +120,12 @@ pub(crate) struct AuthCtx {
     /// Internal invariant: this must be called only after `set_session_tokens`
     /// has been called, not before.
     pub(crate) save_session_callback: OnceCell<Box<SaveSessionCallback>>,
+
+    /// A callback that saves new tokens *before* they are used.
+    ///
+    /// The server forgets the old tokens as soon as it sees the new ones. An
+    /// app that ends in between with the new ones unsaved has lost its session.
+    pub(crate) keep_tokens_callback: OnceCell<Box<KeepTokensCallback>>,
 }
 
 impl AuthCtx {
@@ -127,6 +139,7 @@ impl AuthCtx {
             tokens: OnceCell::default(),
             reload_session_callback: OnceCell::default(),
             save_session_callback: OnceCell::default(),
+            keep_tokens_callback: OnceCell::default(),
             oauth: OAuthCtx::new(allow_insecure_oauth),
         }
     }

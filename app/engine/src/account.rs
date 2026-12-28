@@ -10,7 +10,7 @@ use std::{
 
 use matrix_sdk::{
     Client, SessionChange, SqliteStoreConfig,
-    authentication::matrix::MatrixSession,
+    authentication::{SessionTokens, matrix::MatrixSession},
     encryption::CrossSigningResetAuthType,
     encryption::EncryptionSettings,
     ruma::{
@@ -256,22 +256,35 @@ impl Engine {
                 .expect("no panic")?;
             *self.0.key.write().await = Some(key);
         }
-        if self.0.active.read().await.is_none() {
-            let key = self.key().await?;
-            if let Some(saved) = self.0.vault.load::<SavedSession>(&key, "session")? {
-                let _opening = Opening::new(&self.0.opening);
-                let known = saved.homeserver.is_some();
-                let client = self
-                    .client(&saved.server, saved.homeserver.as_ref())
-                    .await?;
-                Box::pin(client.restore_session(saved.session)).await?;
-                Box::pin(self.open(client.clone())).await?;
-                if known {
-                    self.watch_address(&saved.server).await;
-                } else {
-                    self.save_session(&client, &saved.server).await?;
-                }
+        if self.0.active.read().await.is_none()
+            && let Err(error) = self.open_saved().await
+        {
+            // Not half open: the next try asks for the passcode again.
+            if self.0.vault.has_passcode()? {
+                *self.0.key.write().await = None;
             }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    async fn open_saved(&self) -> Result<()> {
+        let key = self.key().await?;
+        let Some(saved) = self.0.vault.load::<SavedSession>(&key, "session")? else {
+            return Ok(());
+        };
+        let _opening = Opening::new(&self.0.opening);
+        let known = saved.homeserver.is_some();
+        let client = self
+            .client(&saved.server, saved.homeserver.as_ref())
+            .await?;
+        Box::pin(client.restore_session(saved.session)).await?;
+        Box::pin(self.open(client.clone())).await?;
+        if known {
+            self.watch_address(&saved.server).await;
+        } else {
+            let found = client.homeserver();
+            self.change_saved(&key, |saved| saved.homeserver = Some(found))?;
         }
         Ok(())
     }
@@ -284,7 +297,11 @@ impl Engine {
         }
         let Ok(active) = self.active().await else {
             let opening = self.0.opening.load(Ordering::Relaxed);
-            let phase = if opening { "starting" } else { "signed_out" };
+            // An account that is saved but couldn't be opened isn't gone. The page tries again.
+            let key = self.key().await?;
+            let saved = self.0.vault.load::<Value>(&key, "session");
+            let there = opening || matches!(saved, Ok(Some(_)));
+            let phase = if there { "starting" } else { "signed_out" };
             return Ok(json!({ "phase": phase, "has_passcode": has_passcode }));
         };
         let client = &active.client;
@@ -355,10 +372,17 @@ impl Engine {
                 sender_device_trust_requirement: TrustRequirement::CrossSigned,
             })
             .build();
-        Box::pin(client).await.map_err(|error| {
+        let client = Box::pin(client).await.map_err(|error| {
             tracing::warn!("Couldn't reach the server: {error}");
             Error::new("bad_server", "No chat server answers at that address.")
-        })
+        })?;
+        let engine = self.clone();
+        client.set_keep_tokens_callback(Box::new(move |tokens| {
+            engine
+                .keep_tokens(tokens)
+                .map_err(|error| error.message.into())
+        }))?;
+        Ok(client)
     }
 
     async fn register(&self, args: Register) -> Result<()> {
@@ -508,6 +532,27 @@ impl Engine {
         Ok(self.0.vault.save(&self.key().await?, "session", &saved)?)
     }
 
+    /// The server hands out new tokens every few minutes and forgets the old ones once it has seen
+    /// the new. So they are saved before they are used: an app that ends in between, or a full
+    /// disk, would cost the sign-in and everything on the device otherwise.
+    fn keep_tokens(&self, tokens: &SessionTokens) -> Result<()> {
+        let key = self.0.key.try_read().ok().and_then(|key| key.clone());
+        let key = key.ok_or_else(|| Error::new("locked", "Unlock the app first."))?;
+        self.change_saved(&key, |saved| saved.session.tokens = tokens.clone())
+    }
+
+    /// Only one at a time, or an older one would come back. Nothing is saved yet while someone
+    /// signs in, and that saves everything.
+    fn change_saved(&self, key: &Secret, change: impl FnOnce(&mut SavedSession)) -> Result<()> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|broken| broken.into_inner());
+        if let Some(mut saved) = self.0.vault.load::<SavedSession>(key, "session")? {
+            change(&mut saved);
+            self.0.vault.save(key, "session", &saved)?;
+        }
+        Ok(())
+    }
+
     /// A server can move. Look where it says that its chats are, for the next start.
     async fn watch_address(&self, server: &str) {
         let Ok(active) = self.active().await else {
@@ -537,16 +582,11 @@ impl Engine {
             }
             tracing::info!("The server moved");
             let _guard = engine.0.switching.lock().await;
-            let (Ok(key), Some(session)) = (engine.key().await, client.matrix_auth().session())
-            else {
+            let Ok(key) = engine.key().await else {
                 return;
             };
-            let saved = SavedSession {
-                server,
-                homeserver: Some(found),
-                session,
-            };
-            if let Err(error) = engine.0.vault.save(&key, "session", &saved) {
+            let moved = engine.change_saved(&key, |saved| saved.homeserver = Some(found));
+            if let Err(error) = moved {
                 tracing::warn!("The new address wasn't saved: {error}");
             }
         });
@@ -611,7 +651,7 @@ impl Engine {
         Ok(())
     }
 
-    /// Keep the saved session current, and notice when the server ends it.
+    /// Notice when the server ends the session.
     fn watch_session(&self, active: &Arc<Active>) {
         let engine = self.clone();
         let client = active.client.clone();
@@ -619,12 +659,8 @@ impl Engine {
         active.spawn(async move {
             while let Ok(change) = changes.recv().await {
                 match change {
-                    SessionChange::TokensRefreshed => {
-                        let server = engine.saved_server().await;
-                        if let Err(error) = engine.save_session(&client, &server).await {
-                            tracing::error!("Couldn't save the session: {error}");
-                        }
-                    }
+                    // They are saved already, see `keep_tokens`.
+                    SessionChange::TokensRefreshed => (),
                     SessionChange::UnknownToken(_) => {
                         // This device was removed elsewhere, or its session ended. What it
                         // holds goes too. Not from this task, which ends with the account.
@@ -640,18 +676,6 @@ impl Engine {
                 }
             }
         });
-    }
-
-    async fn saved_server(&self) -> String {
-        let Ok(key) = self.key().await else {
-            return String::new();
-        };
-        let saved = self.0.vault.load::<SavedSession>(&key, "session");
-        saved
-            .ok()
-            .flatten()
-            .map(|saved| saved.server)
-            .unwrap_or_default()
     }
 
     fn watch_connection(&self, active: &Arc<Active>) {

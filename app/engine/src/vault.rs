@@ -240,7 +240,11 @@ fn open(key: &Secret, label: &[u8], sealed: &Sealed) -> Option<Zeroizing<Vec<u8>
 
 fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
     let temporary = path.with_extension("tmp");
-    fs::write(&temporary, bytes)?;
+    // On the disk before it takes the old one's place: a phone can lose its power at any moment.
+    let mut file = fs::File::create(&temporary)?;
+    io::Write::write_all(&mut file, bytes)?;
+    file.sync_all()?;
+    drop(file);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

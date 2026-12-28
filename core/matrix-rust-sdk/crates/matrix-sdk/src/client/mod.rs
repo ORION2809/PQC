@@ -115,7 +115,7 @@ use crate::{
     Account, AuthApi, AuthSession, Error, HttpError, Media, Pusher, RefreshTokenError, Result,
     Room, SessionTokens,
     authentication::{
-        AuthCtx, AuthData, ReloadSessionCallback, SaveSessionCallback, matrix::MatrixAuth,
+        AuthCtx, AuthData, KeepTokensCallback, ReloadSessionCallback, SaveSessionCallback, matrix::MatrixAuth,
         oauth::OAuth,
     },
     client::{
@@ -4230,6 +4230,21 @@ impl Client {
             .map_err(|_| Error::MultipleSessionCallbacks)?;
 
         Ok(())
+    }
+
+    /// Sets a callback that saves refreshed tokens before they are used.
+    ///
+    /// When it fails, it's called again for a few seconds. If the tokens still
+    /// can't be saved, the client goes on with the ones it had: the server
+    /// takes the old refresh token until it has seen the new tokens.
+    ///
+    /// Only for the native Matrix authentication API.
+    pub fn set_keep_tokens_callback(&self, callback: Box<KeepTokensCallback>) -> Result<()> {
+        self.inner
+            .auth_ctx
+            .keep_tokens_callback
+            .set(callback)
+            .map_err(|_| Error::MultipleSessionCallbacks)
     }
 
     /// Get the notification settings of the current owner of the client.
