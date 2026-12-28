@@ -11,26 +11,27 @@ set -euo pipefail
 
 state=/var/lib/nacre
 say() { echo "nacre-update: $*"; }
+ask() { curl -fsS --retry 3 --max-time 30 -H 'Accept: application/vnd.github+json' "$api/$1"; }
 
 passed() {
-  curl -fsS --retry 3 --max-time 30 -H 'Accept: application/vnd.github+json' \
-    "$api/actions/workflows/server.yml/runs?branch=deployment&event=push&head_sha=$1&per_page=50" |
+  # The number belongs to the repository. Its name could belong to someone else one day.
+  ask "actions/workflows/server.yml/runs?branch=deployment&event=push&head_sha=$1&per_page=50" |
     python3 -c '
 import json, sys
-commit, repository = sys.argv[1:]
+commit, repository = sys.argv[1], int(sys.argv[2])
 for run in json.load(sys.stdin)["workflow_runs"]:
     if (
         run["head_sha"] == commit
         and run["head_branch"] == "deployment"
         and run["event"] == "push"
         and run["path"].split("@")[0] == ".github/workflows/server.yml"
-        and run["repository"]["full_name"] == repository
-        and run["head_repository"]["full_name"] == repository
+        and run["repository"]["id"] == repository
+        and run["head_repository"]["id"] == repository
         and run["status"] == "completed"
         and run["conclusion"] == "success"
     ):
         sys.exit(0)
-sys.exit(1)' "$1" "ORION2809/PQC"
+sys.exit(1)' "$1" 1508565800
 }
 
 unpack() {

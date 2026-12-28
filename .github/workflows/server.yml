@@ -65,15 +65,20 @@ jobs:
           from http.server import BaseHTTPRequestHandler, HTTPServer
           class Answers(BaseHTTPRequestHandler):
               def do_GET(self):
-                  sha = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)["head_sha"][0]
-                  mine = {"full_name": "ORION2809/PQC"}
+                  asked = urllib.parse.urlparse(self.path)
+                  sha = urllib.parse.parse_qs(asked.query)["head_sha"][0]
+                  mine = {"id": 1508565800, "full_name": "ORION2809/PQC"}
                   done = sha in open("/srv/passed").read().split()
                   run = {"head_sha": sha, "head_branch": "deployment", "event": "push", "path": ".github/workflows/server.yml", "repository": mine, "head_repository": mine, "status": "completed", "conclusion": "success" if done else "failure"}
-                  # A copy of the repository says that it passed. That must not count.
-                  copy = run | {"head_repository": {"full_name": "someone/PQC"}, "conclusion": "success"}
-                  asked = run | {"event": "pull_request", "conclusion": "success"}
+                  # A copy of the repository says that it passed, and so does another one under the same
+                  # name. That must not count.
+                  copy = run | {"head_repository": {"id": 1, "full_name": "someone/PQC"}, "conclusion": "success"}
+                  named = run | {"repository": mine | {"id": 2}, "head_repository": mine | {"id": 2}, "conclusion": "success"}
+                  pulled = run | {"event": "pull_request", "conclusion": "success"}
+                  self.answer({"workflow_runs": [copy, named, pulled, run]})
+              def answer(self, words):
                   self.send_response(200); self.end_headers()
-                  self.wfile.write(json.dumps({"workflow_runs": [copy, asked, run]}).encode())
+                  self.wfile.write(json.dumps(words).encode())
           HTTPServer(("127.0.0.1", 9000), Answers).serve_forever()
           PY
           docker exec machine bash -c "echo $GITHUB_SHA > /srv/passed; mkdir -p /etc/nacre; printf 'NACRE_IP=$OUTSIDE\nNACRE_ACME_SERVER=https://localhost:14000/dir\nNACRE_SOURCE=/srv/PQC\nNACRE_API=http://127.0.0.1:9000\nNACRE_PAUSE=5\nNACRE_TRIES=2\n' > /etc/nacre/answers"
