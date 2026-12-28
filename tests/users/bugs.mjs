@@ -729,7 +729,7 @@ const BUGS = {
     async run({ ann: g, ben, cleo, group }) {
       await ben.enter(group); await cleo.home()
       await g.enter(group); await g.button('Voice call').click()
-      const ringing = await until(async () => (await ben.page.locator('.incoming').getByText('Ann calls the group').count()) > 0, 15_000)
+      const ringing = await until(async () => (await ben.page.locator('.incoming').getByText(/Ann.* calls the group/).count()) > 0, 15_000)
       await ben.page.locator('.incoming').getByRole('button', { name: 'Decline' }).click().catch(() => {})
       const bar = await until(async () => (await ben.page.locator('.ongoing').innerText()).includes('Ann is in a call'), 10_000)
       const words = await ben.page.locator('.ongoing').innerText().catch(() => null)
@@ -975,7 +975,8 @@ const BUGS = {
     async run(_, c) {
       const g = (await c.blank('mei')).gadgets[0]
       const ask = (command, args) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then(() => 'done', (error) => error.message), [command, args])
-      await ask('account.register', { server: g.engine.line.url, username: 'newword', password: 'the old one 123' })
+      const made = await ask('account.register', { server: g.engine.line.url, username: 'newword', password: 'the old one 123' })
+      if (made !== 'done') throw new Error(made)
       g.engine.line.set('unheard')
       const first = await ask('account.change_password', { old: 'the old one 123', new: 'the new one 123' })
       g.engine.line.set('good')

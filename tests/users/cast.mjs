@@ -16,7 +16,7 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
   const world = await stack(join(out, 'world'), { offset, many })
   const book = new Book(world)
   const people = {}
-  const context = { world, book, people, lose }
+  const context = { world, book, people, lose, signIn, password: (owner) => owner.password ?? PASSWORD }
   const hear = (g, one) => { book.heard(g, one); heard(g, one) }
   async function gadget(owner, size, name) {
     const one = ['android', 'ios'].includes(size)
@@ -52,7 +52,10 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
   async function blank(id) {
     const { devices, ...habits } = PEOPLE[id]
     const owner = (people[id] = { id, ...habits, user: `@${id}:${DOMAIN}`, gadgets: [], blocked: new Set(), everBlocked: new Set(), ready: false })
-    owner.gadgets.push(await gadget(owner, devices[0], `${id}-${devices[0]}`))
+    const one = await gadget(owner, devices[0], `${id}-${devices[0]}`)
+    owner.gadgets.push(one)
+    // The page can ask its engine something once it shows where to begin.
+    await one.button('Create account').waitFor({ timeout: 30_000 })
     return owner
   }
   /** Shows the recovery key, checks it like the app asks, and says it. */
@@ -70,7 +73,7 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     await g.button('I already have an account').click()
     await page.getByLabel('Server').fill(g.engine.line.url)
     await page.getByLabel('Username').fill(owner.id)
-    await page.getByLabel('Password').fill(PASSWORD)
+    await page.getByLabel('Password').fill(owner.password ?? PASSWORD)
     await g.button('Sign in').click()
     await page.getByRole('heading', { name: 'Approve this device.' }).waitFor({ timeout: 40_000 })
     await page.getByLabel('Recovery key').fill(owner.key)

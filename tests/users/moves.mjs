@@ -384,7 +384,7 @@ export const MOVES = {
   /** Sends, and the app is killed at that very moment. */
   sendandcrash: { often: 0.25, plan: async (g, c) => { const room = await here(g, c); return room && { room, texts: [message(c, g), message(c, g)], after: c.dice.between(0, 400) } }, async go(g, { room, texts, after }) { await at(g, room); for (const text of texts) await write(g, text); await wait(after); await g.crash(500); if (!(await until(async () => ['home', 'Locked.'].includes((await g.look()).heading), 40_000))) throw new Error(`after the app was killed it shows “${(await g.look()).heading}”`); if ((await g.look()).heading === 'Locked.') await unlock(g) } },
   lock: {
-    often: 0.15, plan: async () => ({ code: '2718' }),
+    often: 0.15, plan: async () => ({ code: '271828' }),
     async go(g, { code }) {
       await settings(g, 'App lock')
       await wait(200)
@@ -397,8 +397,64 @@ export const MOVES = {
       if (left) return { finding: 'locked-shows-chats', words: 'Chats can be seen while the app is locked', private: true }
       await settings(g, 'App lock')
       await g.button('Turn app lock off').click()
-      await wait(400)
+      await g.page.getByLabel('Your passcode').fill(code)
+      await g.button('Turn off').click()
+      if (!(await until(async () => (await g.page.getByLabel('Again').count()) > 0, 20_000))) throw new Error('the lock doesn’t turn off')
       await shut(g)
+    },
+  },
+  password: {
+    often: 0.03, plan: async (g, c) => ({ next: `the words of day ${c.dice.between(100, 999)}`, others: c.dice.chance(0.25) }),
+    async go(g, { next, others: rest }, c) {
+      const friends = g.owner.gadgets.filter((one) => one !== g)
+      if (friends.some((one) => one.borrowed)) throw new Skip('the other device is busy')
+      for (const one of friends) one.borrowed = true
+      try {
+        await settings(g, 'Account')
+        await g.page.getByLabel('Password now').fill(c.password(g.owner))
+        await g.page.getByLabel('New password').fill(next)
+        if (rest) await g.page.getByRole('switch', { name: /Sign out my other/ }).click()
+        await g.button('Change password').click()
+        const said = await until(async () => (await g.page.getByText('Your password is changed').count()) ? 'changed' : (await g.page.locator('.settings .field-error, .settings [role=alert]').allTextContents()).join(' ') || null, 60_000)
+        if (said !== 'changed') { await shut(g); return g.engine.line.mode === 'good' ? { finding: 'password-refused', words: 'A new password isn’t taken', seen: { said } } : { note: `no new password: ${said}` } }
+        g.owner.password = next
+        await shut(g)
+        if (rest) for (const one of friends) await again(one, c)
+      } finally { for (const one of friends) one.borrowed = false }
+    },
+  },
+  renamedevice: {
+    often: 0.05, plan: async (g, c) => ({ name: `${c.dice.pick(['Old', 'New', 'Work', 'Kitchen'])} ${c.dice.pick(['phone', 'laptop', 'tablet'])}` }),
+    async go(g, { name }) {
+      await settings(g, 'Devices')
+      const own = g.page.locator('.settings .card', { hasText: 'This device' })
+      await own.getByRole('button', { name: 'Rename' }).click()
+      await g.page.getByLabel('Name', { exact: true }).fill(name)
+      await g.button('Save').click()
+      if (!(await until(async () => (await own.innerText()).includes(name), 30_000))) throw new Error('the device keeps its old name')
+      await shut(g)
+    },
+  },
+  /** One device signs out another one of the same person, who then signs in there again. */
+  kick: {
+    often: 0.03, plan: async (g) => { const other = g.owner.gadgets.find((one) => one !== g && !one.borrowed); return other && { name: other.name } },
+    async go(g, { name }, c) {
+      const other = g.owner.gadgets.find((one) => one.name === name)
+      if (!other || other.borrowed) throw new Skip('the other device is busy')
+      other.borrowed = true
+      try {
+        const id = await other.page.evaluate(() => window.ear.run('trust.devices').then((all) => all.devices.find((one) => one.this).id))
+        const before = await g.page.evaluate(() => window.ear.run('trust.devices').then((all) => all.devices.map((one) => one.id)))
+        if (!before.includes(id)) return { finding: 'device-missing', words: 'The list of devices leaves one out', seen: { id, before } }
+        await settings(g, 'Devices')
+        await g.page.locator('.settings .card').nth(await g.page.evaluate((id) => window.ear.run('trust.devices').then(({ devices }) => devices.toSorted((a, b) => Number(b.this) - Number(a.this)).findIndex((one) => one.id === id)), id)).getByRole('button', { name: 'Remove' }).click()
+        await g.page.getByLabel('Your password').fill(c.password(g.owner))
+        await g.button('Remove').last().click()
+        const gone = await until(async () => g.page.evaluate((id) => window.ear.run('trust.devices').then((all) => !all.devices.some((one) => one.id === id)), id), 30_000, 1000)
+        await shut(g)
+        if (!gone) throw new Error('the removed device stays in the list')
+        await again(other, c)
+      } finally { other.borrowed = false }
     },
   },
   wander: {
@@ -443,6 +499,12 @@ export const MOVES = {
   newphone: { often: 0.02, plan: async (g) => (g.owner.id === 'nils' && g.since < Date.now() - 180_000 ? {} : null), async go(g, _, c) { await c.lose(g) } },
 }
 
+/** A device that was signed out from elsewhere clears itself and says so. Then its owner signs in there again. */
+async function again(g, c) {
+  g.engine.line.set('good')
+  if (!(await until(async () => (await g.button('I already have an account').count()) > 0, 60_000))) throw new Error(`signed out from another device, ${g.name} shows “${(await g.look()).heading}”`)
+  await c.signIn(g)
+}
 async function compare(g, room, there, match) {
   await wait(1500)
   await details(g, room)
