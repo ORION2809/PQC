@@ -66,3 +66,4 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 60 | A call in a chat for two says how it ended: missed, no answer, or how long it took | An unanswered call looked like one that took place. The app works it out from who went into the call; nothing more is sent |
 | 61 | A message whose time ran out leaves nothing behind; one that somebody took back says so until its time is over | Both are the same on the server, so each device remembers when a message ends |
 | 62 | The search takes what is typed as words, not as a query language, needs all of them, and finds the beginnings of words | A bracket made it fail without a word, and any one of the words was enough. In languages without spaces it finds any part |
+| 63 | On Linux the app gives freed memory back at once and keeps two pools instead of eight per core | It stayed at 768 MB after three files of 15 MB, and had never lost any of it. Now 86 MB |
