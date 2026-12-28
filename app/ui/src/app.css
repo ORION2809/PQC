@@ -712,10 +712,11 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .round.go { background: #1f9668; box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.16), 0 8px 20px -8px rgb(31 150 104 / 0.7); } .round.go:hover { background: #27a876; }
 
 .call { position: fixed; inset: 0; z-index: 30; display: flex; flex-direction: column; color: #eef6f4; background: radial-gradient(110% 80% at 50% 110%, #14646a, #0d3b3e 48%, #061d20); animation: show var(--normal); overflow: hidden; isolation: isolate; }
-/* Slow nacre light behind a voice call. */
+/* Slow nacre light behind a voice call. In steps, like the one under everything: smoothly, it kept
+   a processor or the graphics card busy for the whole call. */
 .call::before, .call::after { content: ''; position: absolute; z-index: -1; width: 70vmax; height: 70vmax; border-radius: 50%; pointer-events: none; }
-.call::before { left: -20vmax; top: -30vmax; background: radial-gradient(closest-side, rgb(169 220 211 / 0.34), transparent); animation: float 22s ease-in-out infinite alternate; }
-.call::after { right: -25vmax; bottom: -25vmax; background: radial-gradient(closest-side, rgb(243 195 184 / 0.22), transparent 60%), radial-gradient(closest-side, rgb(185 203 240 / 0.22), transparent); animation: float 26s ease-in-out infinite alternate-reverse; }
+.call::before { left: -20vmax; top: -30vmax; background: radial-gradient(closest-side, rgb(169 220 211 / 0.34), transparent); animation: float 22s steps(44) infinite alternate; }
+.call::after { right: -25vmax; bottom: -25vmax; background: radial-gradient(closest-side, rgb(243 195 184 / 0.22), transparent 60%), radial-gradient(closest-side, rgb(185 203 240 / 0.22), transparent); animation: float 26s steps(52) infinite alternate-reverse; }
 @keyframes float { to { translate: 12vmax 10vmax; } }
 .call[data-pictures='true'] { background: #041213; }
 .call[data-pictures='true']::before, .call[data-pictures='true']::after { display: none; }
