@@ -26,7 +26,7 @@ jobs:
           python3 mobile/prepare_android.py
           ../ui/node_modules/.bin/tauri android build --ci --apk --aab --target aarch64
           mkdir -p ../../out && find gen/android \( -name '*.apk' -o -name '*.aab' \) -exec cp {} ../../out/ \;
-          ! strings ../../out/*.apk | grep -q NACRE_TEST
+          ! strings ../../out/*.apk | grep -qE 'NACRE_(TEST|CALL)'
       - uses: actions/upload-artifact@v4
         with: { name: nacre-android-unsigned, path: out }
   desktop:

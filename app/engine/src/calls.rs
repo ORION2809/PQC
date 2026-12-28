@@ -42,6 +42,7 @@ use matrix_sdk_base::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{sync::Mutex, task::AbortHandle};
+use url::Url;
 
 use crate::{
     Active, Engine, Error, Result, done, parse,
@@ -186,6 +187,30 @@ struct Declined {
 struct Ticket {
     url: String,
     token: String,
+}
+
+impl Ticket {
+    /// Whether this is what we asked for: encrypted on the way, in this
+    /// device's name, and for this call. With another name the media server
+    /// could show one person as someone else.
+    fn fits(&self, server: &Url, identity: &str, name: &str) -> bool {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let Ok(url) = Url::parse(&self.url) else {
+            return false;
+        };
+        // Without TLS only for a chat server on this computer, which has none either.
+        let here = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "10.0.2.2"));
+        let safe = match url.scheme() {
+            "wss" => true,
+            "ws" => here && server.scheme() == "http",
+            _ => false,
+        };
+        let claims = self.token.split('.').nth(1);
+        let claims = claims.and_then(|claims| URL_SAFE_NO_PAD.decode(claims).ok());
+        let claims = claims.and_then(|claims| serde_json::from_slice::<Value>(&claims).ok());
+        safe && claims
+            .is_some_and(|claims| claims["sub"] == *identity && claims["video"]["room"] == *name)
+    }
 }
 
 #[derive(Deserialize)]
@@ -437,15 +462,12 @@ impl Engine {
         me: &Member,
     ) -> Result<Ticket> {
         let unavailable = || Error::new("calls_unavailable", "Calls aren’t set up on this server.");
-        let service = match std::env::var("NACRE_CALL_SERVICE") {
-            Ok(service) => service,
-            Err(_) => active
-                .client
-                .homeserver()
-                .join("/_nacre/call/ticket")
-                .map_err(|_| unavailable())?
-                .to_string(),
-        };
+        let server = active.client.homeserver();
+        let service = server.join("/_nacre/call/ticket");
+        let service = service.map_err(|_| unavailable())?.to_string();
+        // Tests run the service at another address. An app that people get has no such switch.
+        #[cfg(debug_assertions)]
+        let service = std::env::var("NACRE_CALL_SERVICE").unwrap_or(service);
         let proof = active.client.account().request_openid_token().await?;
         let ask = json!({
             "proof": { "access_token": proof.access_token, "server": proof.matrix_server_name },
@@ -465,7 +487,12 @@ impl Engine {
             return Err(unavailable());
         }
         let answer = answer.bytes().await.map_err(|_| unavailable())?;
-        serde_json::from_slice(&answer).map_err(|_| unavailable())
+        let ticket: Ticket = serde_json::from_slice(&answer).map_err(|_| unavailable())?;
+        if !ticket.fits(&server, &me.identity(), &call_name(room, call)) {
+            tracing::warn!("The call service gave a ticket for something else");
+            return Err(unavailable());
+        }
+        Ok(ticket)
     }
 
     /// Follow who is in the call, and change keys when that changes.
@@ -1102,6 +1129,51 @@ mod tests {
             "content": { "device_id": "PHONE", "io.github.orion2809.call": "first" },
         });
         assert!(in_call(&other).is_none());
+    }
+
+    #[test]
+    fn a_ticket_is_for_this_device_and_this_call_only() {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let fits = |server: &str, url: &str, sub: &str, room: &str| {
+            let claims = json!({ "sub": sub, "video": { "room": room, "roomJoin": true } });
+            let claims = URL_SAFE_NO_PAD.encode(claims.to_string());
+            let ticket = Ticket {
+                url: url.to_owned(),
+                token: format!("head.{claims}.signature"),
+            };
+            ticket.fits(
+                &Url::parse(server).unwrap(),
+                "@ann:example.org|PHONE",
+                "name",
+            )
+        };
+        let (server, media, ann) = (
+            "https://matrix.example.org",
+            "wss://calls.example.org/",
+            "@ann:example.org|PHONE",
+        );
+        assert!(fits(server, media, ann, "name"));
+        assert!(!fits(server, media, "@ben:example.org|PHONE", "name"));
+        assert!(!fits(server, media, ann, "another name"));
+        assert!(!fits(server, "ws://calls.example.org/", ann, "name"));
+        assert!(!fits(
+            "http://127.0.0.1:8008",
+            "ws://calls.example.org/",
+            ann,
+            "name"
+        ));
+        assert!(!fits(server, "calls.example.org", ann, "name"));
+        assert!(fits(
+            "http://127.0.0.1:8008",
+            "ws://127.0.0.1:7880",
+            ann,
+            "name"
+        ));
+        let broken = Ticket {
+            url: media.to_owned(),
+            token: "head.nothing.signature".to_owned(),
+        };
+        assert!(!broken.fits(&Url::parse(server).unwrap(), ann, "name"));
     }
 
     #[test]
