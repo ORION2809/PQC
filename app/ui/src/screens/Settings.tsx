@@ -317,6 +317,7 @@ function AccountPage() {
   const [asking, setAsking] = useState<null | 'password' | 'recovery' | 'seen' | 'delete'>(null)
   const [old, setOld] = useState('')
   const [next, setNext] = useState('')
+  const [others, setOthers] = useState(false)
   const [problem, setProblem] = useState<{ code: string; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
   if (asking === 'recovery') return <div className="embedded"><Recovery onDone={() => { say('Your new recovery key is ready'); setAsking(null) }} /></div>
@@ -326,7 +327,7 @@ function AccountPage() {
         event.preventDefault()
         setBusy(true)
         try {
-          await run('account.change_password', { old, new: next })
+          await run('account.change_password', { old, new: next, sign_out_others: others })
           say('Your password is changed')
           setOld('')
           setNext('')
@@ -338,6 +339,7 @@ function AccountPage() {
       }}>
         <Field label="Password now" error={problem?.code === 'wrong_password' ? 'That isn’t your password.' : null}>{(id) => <input id={id} type="password" value={old} onChange={(event) => setOld(event.target.value)} autoComplete="current-password" required />}</Field>
         <Field label="New password" hint="At least 10 characters." error={problem && problem.code !== 'wrong_password' ? problem.text : null}>{(id) => <input id={id} type="password" value={next} onChange={(event) => setNext(event.target.value)} autoComplete="new-password" minLength={10} required />}</Field>
+        <Switch label="Sign out my other devices" hint="Turn this on if someone may know your password. Those devices clear everything they hold." on={others} onChange={setOthers} />
         <Button type="submit" busy={busy}>Change password</Button>
       </form>
       <section className="card">

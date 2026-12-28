@@ -17,7 +17,7 @@ pub mod vault;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::AtomicBool},
 };
 
 use futures_util::future::BoxFuture;
@@ -51,6 +51,8 @@ struct Inner {
     switching: Mutex<()>,
     key: RwLock<Option<Secret>>,
     active: RwLock<Option<Arc<Active>>>,
+    /// The server is being asked whether an ended session is over for good.
+    asking: AtomicBool,
 }
 
 /// An account that is signed in and open.
@@ -93,6 +95,7 @@ impl Engine {
             switching: Mutex::new(()),
             key: RwLock::new(None),
             active: RwLock::new(None),
+            asking: AtomicBool::new(false),
         })))
     }
 

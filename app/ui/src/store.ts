@@ -157,7 +157,7 @@ function applyChanges({ room, session, changes }: Changes) {
 
 listen('app.state', (state: AppState) => {
   app.set(state)
-  if (state.phase === 'locked' || state.phase === 'signed_out') forget()
+  if (['locked', 'signed_out', 'needs_password'].includes(state.phase)) forget()
   else if (state.phase === 'ready' && !rooms.get()) void loadRooms()
 })
 listen('app.connection', connection.set)

@@ -3,7 +3,10 @@
 
 #![recursion_limit = "512"]
 
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use nacre_engine::{
     Engine, Event,
@@ -11,7 +14,12 @@ use nacre_engine::{
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::{sync::broadcast, time::timeout};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::broadcast,
+    time::timeout,
+};
 
 const PASSWORD: &str = "correct horse battery 42";
 
@@ -28,6 +36,85 @@ fn server() -> Option<String> {
         .with_test_writer()
         .try_init();
     server
+}
+
+/// Stands between a device and the server, and answers some requests itself.
+struct Between {
+    address: String,
+    /// For each request, by its method and path: an answer of its own, or nothing to pass it on.
+    answer: Arc<Mutex<Meddle>>,
+}
+type Meddle = Box<dyn Fn(&str) -> Option<(u16, Value)> + Send>;
+
+impl Between {
+    async fn new(server: &str) -> Self {
+        let server = server.strip_prefix("http://").unwrap().to_owned();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let answer: Arc<Mutex<Meddle>> = Arc::new(Mutex::new(Box::new(|_| None)));
+        let meddle = answer.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (server, meddle) = (server.clone(), meddle.clone());
+                tokio::spawn(async move { Self::pass(stream, &server, &meddle).await });
+            }
+        });
+        Self { address, answer }
+    }
+
+    fn set(&self, answer: impl Fn(&str) -> Option<(u16, Value)> + Send + 'static) {
+        *self.answer.lock().unwrap() = Box::new(answer);
+    }
+
+    /// One request for each connection.
+    async fn pass(
+        mut stream: TcpStream,
+        server: &str,
+        meddle: &Mutex<Meddle>,
+    ) -> std::io::Result<()> {
+        let mut bytes = Vec::new();
+        let end = loop {
+            if let Some(end) = bytes.windows(4).position(|four| four == b"\r\n\r\n") {
+                break end + 4;
+            }
+            if stream.read_buf(&mut bytes).await? == 0 {
+                return Ok(());
+            }
+        };
+        let head = String::from_utf8_lossy(&bytes[..end]).to_string();
+        let mut lines: Vec<_> = head.trim_end().split("\r\n").collect();
+        let length = lines
+            .iter()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().unwrap())
+            })
+            .unwrap_or(0);
+        while bytes.len() < end + length {
+            if stream.read_buf(&mut bytes).await? == 0 {
+                return Ok(());
+            }
+        }
+        let own = meddle.lock().unwrap()(lines[0].rsplit_once(' ').unwrap().0);
+        if let Some((status, body)) = own {
+            let body = body.to_string();
+            let answer = format!(
+                "HTTP/1.1 {status} No\r\ncontent-type: application/json\r\n\
+                 content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            return stream.write_all(answer.as_bytes()).await;
+        }
+        lines.retain(|line| !line.to_lowercase().starts_with("connection:"));
+        lines.push("connection: close");
+        let mut to = TcpStream::connect(server).await?;
+        to.write_all(format!("{}\r\n\r\n", lines.join("\r\n")).as_bytes())
+            .await?;
+        to.write_all(&bytes[end..]).await?;
+        tokio::io::copy(&mut to, &mut stream).await?;
+        stream.shutdown().await
+    }
 }
 
 struct Device {
@@ -495,6 +582,119 @@ async fn signing_in_makes_no_new_identity_by_itself() {
     let state = device.run("app.state", json!({})).await;
     assert_eq!(state["phase"], "needs_recovery");
     assert_eq!(state["protection"]["identity"], true);
+}
+
+fn ended(soft_logout: bool) -> Option<(u16, Value)> {
+    let answer = json!({
+        "errcode": "M_UNKNOWN_TOKEN", "error": "Unknown", "soft_logout": soft_logout,
+    });
+    Some((401, answer))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_ends_for_now_keeps_what_the_device_holds() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((mut alice, _, _), (bob, bob_id, _)) = tokio::join!(
+        register(&between.address, "alice"),
+        register(&server, "bob")
+    );
+    let room = chat(&alice, &bob, &bob_id).await;
+    alice
+        .run(
+            "timeline.send",
+            json!({ "room": room, "text": "still here" }),
+        )
+        .await;
+    alice.sees(&room, "still here").await;
+    let device = alice.run("app.state", json!({})).await["device_id"].clone();
+
+    // The server ends the session, but says that the device may sign in again.
+    between.set(|request| {
+        (!request.ends_with("/login"))
+            .then(|| ended(true))
+            .flatten()
+    });
+    alice
+        .event("app.state", |state| state["phase"] == "needs_password")
+        .await;
+    let closed = alice
+        .engine
+        .dispatch("timeline.open", json!({ "room": room }))
+        .await;
+    assert_eq!(closed.unwrap_err().code, "signed_out");
+    // It stays closed when the app starts again.
+    let state = alice.run("app.start", json!({})).await;
+    assert_eq!(state["phase"], "needs_password");
+
+    between.set(|_| None);
+    let wrong = alice
+        .engine
+        .dispatch("account.sign_in_again", json!({ "password": "not this" }))
+        .await;
+    assert_eq!(wrong.unwrap_err().code, "wrong_password");
+    let state = alice
+        .run("account.sign_in_again", json!({ "password": PASSWORD }))
+        .await;
+    assert_eq!(state["phase"], "ready");
+    assert_eq!(state["device_id"], device);
+    alice.sees(&room, "still here").await;
+    alice
+        .run(
+            "timeline.send",
+            json!({ "room": room, "text": "back again" }),
+        )
+        .await;
+    bob.sees(&room, "back again").await;
+
+    // Said once that it's over for good, and once that it isn't.
+    between.set(|request| ended(request.contains("/whoami")));
+    alice
+        .event("app.state", |state| state["phase"] == "needs_password")
+        .await;
+    // Now it's sure.
+    between.set(|_| ended(false));
+    alice.run("app.start", json!({})).await;
+    alice.event("account.signed_out_by_server", |_| true).await;
+    alice
+        .event("app.state", |state| state["phase"] == "signed_out")
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_password_signs_other_devices_out_only_if_asked() {
+    let Some(server) = server() else { return };
+    let (phone, user, recovery) = register(&server, "alice").await;
+    let mut laptop = Device::new().await;
+    laptop
+        .run(
+            "account.login",
+            json!({ "server": server, "username": user, "password": PASSWORD }),
+        )
+        .await;
+    laptop
+        .run("trust.unlock_recovery", json!({ "recovery_key": recovery }))
+        .await;
+
+    let new = "another horse battery 43";
+    phone
+        .run(
+            "account.change_password",
+            json!({ "old": PASSWORD, "new": new }),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    laptop.run("account.profile", json!({})).await;
+    assert_eq!(laptop.run("app.state", json!({})).await["phase"], "ready");
+
+    phone
+        .run(
+            "account.change_password",
+            json!({ "old": new, "new": PASSWORD, "sign_out_others": true }),
+        )
+        .await;
+    laptop.event("account.signed_out_by_server", |_| true).await;
+    phone.run("account.profile", json!({})).await;
 }
 
 fn fresh_key(event: &Value, identity: &str) -> Option<(u64, String)> {

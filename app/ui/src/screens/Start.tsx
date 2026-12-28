@@ -1,6 +1,6 @@
 import { ArrowRight, Check, Copy, Download, Hourglass, KeyRound, LockKeyhole, Smartphone } from 'lucide-react'
 import { type FormEvent, type ReactNode, useEffect, useState } from 'react'
-import { Button, Dialog, Field, Mark } from '../parts/basics'
+import { Button, Confirm, Dialog, Field, Mark } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { app, attempt, kept, recoveryKept, say, useStore } from '../store'
 import { shortName } from '../format'
@@ -312,6 +312,44 @@ export function StartOver({ seen, onClose }: { seen?: boolean; onClose: () => vo
         {(id) => <input id={id} type="password" value={password} onChange={(event) => { setPassword(event.target.value); setProblem(null) }} autoComplete="current-password" autoFocus />}
       </Field>
     </Dialog>
+  )
+}
+
+/** The server ended the session. Everything is still on this device, and closed. */
+export function SignInAgain() {
+  const account = useStore(app).account ?? ''
+  const [password, setPassword] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  const [leaving, setLeaving] = useState(false)
+  return (
+    <Frame title="Sign in again." lead={<>The server ended the session of {shortName(account)}. Your chats are still on this device. They open with your password.</>}>
+      <form className="stack" onSubmit={async (event) => {
+        event.preventDefault()
+        setBusy(true)
+        setProblem(null)
+        try {
+          await run('account.sign_in_again', { password })
+        } catch (error) {
+          setProblem(code(error) === 'wrong_password' ? 'That password isn’t right.' : words(error))
+          setBusy(false)
+        }
+      }}>
+        <Field label="Password" error={problem}>
+          {(id) => <input id={id} type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" autoFocus required />}
+        </Field>
+        <Button type="submit" look="main" wide busy={busy}>Sign in</Button>
+      </form>
+      <button type="button" className="link" onClick={() => setLeaving(true)}>Sign out</button>
+      {leaving && (
+        <Confirm title="Sign out?" action="Sign out" danger onDone={async (yes) => {
+          if (yes) await attempt(run('account.logout'))
+          setLeaving(false)
+        }}>
+          <p>Your chats go from this device. What only this device has is lost.</p>
+        </Confirm>
+      )}
+    </Frame>
   )
 }
 
