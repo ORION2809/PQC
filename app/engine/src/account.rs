@@ -182,8 +182,12 @@ impl Engine {
                 active.sync.stop().await;
                 // The newest keys may not be in the backup yet, and this is the
                 // last chance.
-                let last = active.client.encryption().symmetric_backup();
-                let _ = tokio::time::timeout(Duration::from_secs(15), last.upload()).await;
+                let last = async {
+                    let _turn = active.backup.lock().await;
+                    let backup = active.client.encryption().symmetric_backup();
+                    backup.upload().await.is_ok()
+                };
+                let _ = tokio::time::timeout(Duration::from_secs(15), last).await;
                 // Signing out goes on when the server can't be reached. The
                 // keys leave this device either way.
                 let reached = active.client.matrix_auth().logout().await.is_ok();
@@ -628,6 +632,7 @@ impl Engine {
             verifications: Default::default(),
             call: Default::default(),
             endings: Default::default(),
+            backup: Default::default(),
             tasks: Default::default(),
         });
 

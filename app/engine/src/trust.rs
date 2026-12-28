@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use matrix_sdk::{
-    Client, Room, RoomMemberships,
+    Client, Room, RoomMemberships, ToDeviceMessage,
     encryption::{
         VerificationState,
         identities::UserIdentity,
@@ -15,11 +15,17 @@ use matrix_sdk::{
     ruma::{
         OwnedDeviceId, OwnedUserId,
         api::client::uiaa::AuthData,
+        events::AnyToDeviceEventContent,
         events::key::verification::{
             VerificationMethod, request::ToDeviceKeyVerificationRequestEvent,
         },
         events::room::message::{MessageType, OriginalSyncRoomMessageEvent},
+        serde::Raw,
     },
+};
+use matrix_sdk_base::{
+    crypto::{CollectStrategy, backups::symmetric::SymmetricBackupKey},
+    deserialized_responses::{EncryptionInfo, VerificationState as MessageState},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -51,6 +57,13 @@ impl Protection {
             "ready"
         }
     }
+}
+
+const BACKUP_KEY_EVENT: &str = "io.github.orion2809.backup_key";
+
+#[derive(Serialize, Deserialize)]
+struct BackupKey {
+    key: String,
 }
 
 #[derive(Clone)]
@@ -102,7 +115,8 @@ impl Engine {
                 self.emit("app.state", &state);
                 Some(state)
             }
-            // Makes a new recovery key. An older one stops working.
+            // Makes a new recovery key and a new key for the backup. The older ones open nothing
+            // that is written from then on, not even on a server that kept what they opened.
             "trust.create_recovery" => {
                 self.must_be_approved(client).await?;
                 // Someone who finds the app open can't take the account's key with them.
@@ -111,19 +125,29 @@ impl Engine {
                 {
                     self.must_be_proven()?;
                 }
+                let _turn = active.backup.lock().await;
+                let backup = encryption.symmetric_backup();
+                // The old recovery key still works if this fails.
+                backup.prepare_renewal().await?;
                 let store = encryption
                     .secret_storage()
                     .create_secret_store()
                     .await
                     .map_err(secret_storage)?;
                 store.export_secrets().await.map_err(secret_storage)?;
-                let backup = encryption.symmetric_backup();
-                backup.enable().await?;
-                backup.save_key_to(&store).await?;
-                backup.upload().await?;
+                backup.renew(&store).await.map_err(secret_storage)?;
+                self.share_backup_key(client).await;
+                // The old backup goes when the new one holds everything. If that doesn't work
+                // out now, `watch_trust` goes on with it.
+                if let Err(error) = backup.upload().await {
+                    tracing::warn!("The new backup isn't complete yet: {error}");
+                }
                 let key = store.secret_storage_key();
                 self.set_proven(false);
-                self.emit("app.state", self.state().await?);
+                // From here on nothing may stand between this key and the user.
+                if let Ok(state) = self.state().await {
+                    self.emit("app.state", state);
+                }
                 Some(json!({ "recovery_key": key }))
             }
             // Approves this device and brings the history back.
@@ -327,6 +351,69 @@ impl Engine {
             backup: encryption.symmetric_backup().is_enabled().await?,
             key_exchange: "X25519 with ML-KEM-1024, then ML-KEM-768 at every turn",
         })
+    }
+
+    /// Give the key of a new backup to the user's other approved devices. They
+    /// would have none otherwise until they get the new recovery key.
+    async fn share_backup_key(&self, client: &Client) {
+        let encryption = client.encryption();
+        let user = client.user_id().expect("signed in");
+        let (Ok(Some(key)), Ok(all)) = (
+            encryption.symmetric_backup().key().await,
+            encryption.get_user_devices(user).await,
+        ) else {
+            return;
+        };
+        let devices: Vec<_> = all
+            .devices()
+            .filter(|device| {
+                device.is_cross_signed_by_owner() && Some(device.device_id()) != client.device_id()
+            })
+            .collect();
+        if devices.is_empty() {
+            return;
+        }
+        let message = BackupKey {
+            key: key.to_base64().to_string(),
+        };
+        let content: Raw<AnyToDeviceEventContent> =
+            Raw::new(&message).expect("valid JSON").cast_unchecked();
+        let strategy = CollectStrategy::IdentityBasedStrategy;
+        let sent = encryption
+            .encrypt_and_send_raw_to_device(
+                devices.iter().collect(),
+                BACKUP_KEY_EVENT,
+                content,
+                strategy,
+            )
+            .await;
+        if let Err(error) = sent {
+            tracing::warn!("The other devices didn't get the backup's key: {error}");
+        }
+    }
+
+    /// Another device of ours made a new backup and sends its key.
+    async fn receive_backup_key(&self, active: &Active, message: ToDeviceMessage) -> Result<()> {
+        let own = |info: &EncryptionInfo| {
+            Some(&*info.sender) == active.client.user_id()
+                && info.verification_state == MessageState::Verified
+        };
+        if !message.encryption_info.as_ref().is_some_and(own) {
+            return Err(Error::bad_request("It isn’t from an approved device."));
+        }
+        let BackupKey { key } = message
+            .raw
+            .get_field("content")?
+            .ok_or_else(|| Error::bad_request("It’s empty."))?;
+        let key = SymmetricBackupKey::from_base64(&key)
+            .map_err(|_| Error::bad_request("It isn’t a key."))?;
+        let _turn = active.backup.lock().await;
+        let backup = active.client.encryption().symmetric_backup();
+        // Only if the server's backup was made with this key.
+        backup.enable_with_key(&key).await?;
+        backup.upload().await?;
+        self.emit("app.state", self.state().await?);
+        Ok(())
     }
 
     /// The signature that approves this device goes through the server. Wait
@@ -565,6 +652,7 @@ impl Engine {
 
         // New room keys go to the backup, a little later so that they go together.
         let (engine, encryption) = (self.clone(), client.encryption());
+        let account = weak.clone();
         active.spawn(async move {
             encryption.wait_for_e2ee_initialization_tasks().await;
             let backup = encryption.symmetric_backup();
@@ -573,17 +661,44 @@ impl Engine {
             };
             let mut keys = std::pin::pin!(keys);
             loop {
+                let mut wait = Duration::from_secs(2);
                 if backup.is_enabled().await.unwrap_or(false) {
+                    let Some(active) = account.upgrade() else {
+                        return;
+                    };
+                    let _turn = active.backup.lock().await;
                     match backup.upload().await {
                         Ok(0) => (),
                         Ok(count) => engine.emit("trust.backed_up", json!({ "count": count })),
-                        Err(error) => tracing::warn!("The backup is behind: {error}"),
+                        Err(error) => {
+                            tracing::warn!("The backup is behind: {error}");
+                            wait = Duration::from_secs(60);
+                        }
                     }
+                }
+                // A new key, or another try.
+                if wait.as_secs() > 2 {
+                    tokio::time::sleep(wait).await;
+                    continue;
                 }
                 if keys.next().await.is_none() {
                     return;
                 }
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                tokio::time::sleep(wait).await;
+            }
+        });
+
+        let (engine, account) = (self.clone(), weak.clone());
+        let kinds = vec![BACKUP_KEY_EVENT.into()];
+        let mut messages = Box::pin(client.subscribe_to_custom_to_device_messages(kinds));
+        active.spawn(async move {
+            while let Some(message) = messages.next().await {
+                let Some(active) = account.upgrade() else {
+                    return;
+                };
+                if let Err(error) = engine.receive_backup_key(&active, message).await {
+                    tracing::warn!("Ignored a key for the backup: {error}");
+                }
             }
         });
 

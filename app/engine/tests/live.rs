@@ -756,6 +756,136 @@ async fn the_lock_and_the_recovery_key_need_their_owner() {
     );
 }
 
+/// What the server says to a request of a user, without the engine.
+async fn ask(server: &str, token: &str, path: &str) -> (u16, Value) {
+    let answer = matrix_sdk::reqwest::Client::new()
+        .get(format!("{server}/_matrix/client/v3{path}"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    let status = answer.status().as_u16();
+    (
+        status,
+        serde_json::from_str(&answer.text().await.unwrap()).unwrap(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_recovery_key_makes_a_new_backup() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((alice, alice_id, recovery), (bob, bob_id, _)) = tokio::join!(
+        register(&between.address, "alice"),
+        register(&server, "bob")
+    );
+    let sign_in = json!({ "server": server, "username": alice_id, "password": PASSWORD });
+    let laptop = Device::new().await;
+    laptop.run("account.login", sign_in.clone()).await;
+    laptop
+        .run("trust.unlock_recovery", json!({ "recovery_key": recovery }))
+        .await;
+    let room = chat(&alice, &bob, &bob_id).await;
+    bob.run("timeline.send", json!({ "room": room, "text": "before" }))
+        .await;
+    alice.sees(&room, "before").await;
+
+    let login = json!({
+        "type": "m.login.password", "password": PASSWORD,
+        "identifier": { "type": "m.id.user", "user": alice_id },
+    });
+    let answer = matrix_sdk::reqwest::Client::new()
+        .post(format!("{server}/_matrix/client/v3/login"))
+        .body(login.to_string())
+        .send()
+        .await
+        .unwrap();
+    let answer: Value = serde_json::from_str(&answer.text().await.unwrap()).unwrap();
+    let token = answer["access_token"].as_str().unwrap();
+    let (_, old) = ask(&server, token, "/room_keys/version").await;
+    let old_version = format!("/room_keys/version/{}", old["version"].as_str().unwrap());
+
+    // The upload to the new backup fails. The old one stays as long as that.
+    let refuse = |what: &'static str| {
+        move |request: &str| {
+            request.starts_with(what).then(|| {
+                let answer = json!({ "errcode": "M_FORBIDDEN", "error": "Not now" });
+                (403, answer)
+            })
+        }
+    };
+    let owner = json!({ "password": PASSWORD });
+    alice.run("account.prove", owner.clone()).await;
+    between.set(refuse("PUT /_matrix/client/v3/room_keys/keys"));
+    alice.run("trust.create_recovery", json!({})).await;
+    let (_, new) = ask(&server, token, "/room_keys/version").await;
+    assert_ne!(new["version"], old["version"]);
+    assert_ne!(new["auth_data"], old["auth_data"]);
+    assert_eq!(ask(&server, token, &old_version).await.0, 200);
+
+    // It goes on when the app is opened again, and then the old one goes.
+    alice
+        .run("app.set_passcode", json!({ "passcode": "2718281" }))
+        .await;
+    alice.run("app.lock", json!({})).await;
+    between.set(|_| None);
+    alice
+        .run("app.unlock", json!({ "passcode": "2718281" }))
+        .await;
+    for _ in 0..80 {
+        if ask(&server, token, &old_version).await.0 == 404 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert_eq!(ask(&server, token, &old_version).await.0, 404);
+
+    // The other device has the new key as well, and adds what it gets.
+    laptop
+        .until("the new backup", "trust.protection", json!({}), |now| {
+            now["backup"] == true
+        })
+        .await;
+
+    // Stopped before the new version is there: trying again works.
+    alice.run("account.prove", owner).await;
+    between.set(refuse("POST /_matrix/client/v3/room_keys/version"));
+    let stopped = alice
+        .engine
+        .dispatch("trust.create_recovery", json!({}))
+        .await;
+    assert_eq!(stopped.unwrap_err().code, "recovery");
+    between.set(|_| None);
+    let newest = alice.run("trust.create_recovery", json!({})).await["recovery_key"].clone();
+    let (status, last) = ask(&server, token, "/room_keys/version").await;
+    assert_eq!(status, 200);
+    let last_version = last["version"].clone();
+    assert_ne!(last_version, new["version"]);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(
+        laptop.run("trust.protection", json!({})).await["backup"],
+        true
+    );
+
+    let phone = Device::new().await;
+    phone.run("account.login", sign_in).await;
+    let refused = phone
+        .engine
+        .dispatch("trust.unlock_recovery", json!({ "recovery_key": recovery }))
+        .await;
+    assert_eq!(refused.unwrap_err().code, "wrong_recovery_key");
+    let answer = phone
+        .run("trust.unlock_recovery", json!({ "recovery_key": newest }))
+        .await;
+    assert!(answer["restored"].as_u64().unwrap() >= 1, "{answer}");
+    phone
+        .until("the chat", "rooms.list", json!({}), |list| {
+            !list["rooms"].as_array().unwrap().is_empty()
+        })
+        .await;
+    phone.sees(&room, "before").await;
+}
+
 fn fresh_key(event: &Value, identity: &str) -> Option<(u64, String)> {
     (event["identity"] == *identity).then(|| {
         (

@@ -66,6 +66,8 @@ pub(crate) struct Active {
     pub verifications: Mutex<HashMap<String, trust::Flow>>,
     pub call: Mutex<Option<Arc<calls::OpenCall>>>,
     pub endings: Arc<disappearing::Endings>,
+    /// Whoever changes the backup or uploads to it takes turns.
+    pub backup: Mutex<()>,
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
 }
 

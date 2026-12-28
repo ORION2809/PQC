@@ -155,7 +155,8 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
     try {
       made = (await run<{ recovery_key: string }>('trust.create_recovery')).recovery_key
     } catch (error) {
-      recoveryKept.set(before)
+      // Once it began, the old key may be gone, so a new one has to be made. So it does when the app locked meanwhile.
+      if (!['recovery', 'locked'].includes(code(error))) recoveryKept.set(before)
       if (code(error) === 'needs_proof') setAsking(true)
       else say(words(error), 'error')
     }

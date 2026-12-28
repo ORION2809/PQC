@@ -1,5 +1,6 @@
 //! Errors in the form the interface needs: a stable code, and words for a person.
 
+use matrix_sdk::encryption::symmetric_backup::BackupError;
 use serde::Serialize;
 
 use crate::vault::VaultError;
@@ -81,6 +82,15 @@ fn from_http(error: &matrix_sdk::HttpError) -> Error {
     }
 }
 
+impl From<BackupError> for Error {
+    fn from(error: BackupError) -> Self {
+        match error {
+            BackupError::Sdk(error) => error.into(),
+            other => Self::new("internal", other.to_string()),
+        }
+    }
+}
+
 macro_rules! internal {
     ($($source:ty),* $(,)?) => {$(
         impl From<$source> for Error {
@@ -93,7 +103,6 @@ internal!(
     matrix_sdk_base::StoreError,
     matrix_sdk_base::crypto::CryptoStoreError,
     matrix_sdk_ui::sync_service::Error,
-    matrix_sdk::encryption::symmetric_backup::BackupError,
     matrix_sdk::encryption::identities::RequestVerificationError,
     matrix_sdk::NotificationSettingsError,
     std::io::Error,
