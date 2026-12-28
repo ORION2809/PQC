@@ -183,6 +183,23 @@ takes all of it gets who, when and how much. They get no message, file, call or 
 Whoever controls the server can also refuse service, or add a device to someone's account, which the
 app refuses to send to until that person approves it.
 
+### After a break-in
+
+If someone was on the machine, don't clean it: set up a new one, as at the start. If only a copy of the
+database or of `/etc/nacre` got away, this makes it worthless. Synapse keeps sign-ins in the database in
+clear, so whoever has the copy can act as anyone in it until they're gone.
+
+    sudo systemctl stop caddy synapse livekit nacre-ticket
+    sudo -u postgres psql synapse -c 'delete from access_tokens' -c 'delete from refresh_tokens' -c 'delete from registration_tokens'
+    sudo rm /etc/nacre/macaroon-secret /etc/nacre/form-secret /etc/nacre/livekit-secret /var/backups/nacre/*
+    sudo bash -c 'set -a; . /etc/nacre/answers; NACRE_VERSION=$(cat /var/lib/nacre/version) /var/lib/nacre/releases/$(cat /var/lib/nacre/version)/hosting/server/install.sh'
+    sudo certbot renew --force-renewal
+
+The line before the last makes new secrets and starts everything. Then everyone has to sign in again. The app clears
+a device that the server signed out, so people need their password and recovery key, and only the messages
+of the last 30 days come back. Tell them that before, and ask them to choose a new password. The stolen
+copy holds their old one only as a hash, but a short one can be found from it.
+
 ## Before the first users
 
 - An outside review of the encryption. Until then it isn't for people who depend on it.
