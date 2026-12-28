@@ -40,6 +40,8 @@
 //!
 //! Both identity sets need to regularly fetched from the server using the
 //! `/keys/query` API call.
+#[cfg(feature = "post-quantum")]
+pub(crate) mod certificate;
 pub(crate) mod device;
 #[cfg(feature = "experimental-msc4350")]
 pub(crate) mod impersonation;

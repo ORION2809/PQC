@@ -68,6 +68,7 @@ Changed:
 - `crates/matrix-sdk-crypto/src/gossiping/machine.rs`
 - `crates/matrix-sdk-crypto/src/identities/device.rs`
 - `crates/matrix-sdk-crypto/src/identities/manager.rs`
+- `crates/matrix-sdk-crypto/src/identities/mod.rs`
 - `crates/matrix-sdk-crypto/src/identities/user.rs`
 - `crates/matrix-sdk-crypto/src/lib.rs`
 - `crates/matrix-sdk-crypto/src/machine/mod.rs`
@@ -77,6 +78,8 @@ Changed:
 - `crates/matrix-sdk-crypto/src/olm/group_sessions/outbound.rs`
 - `crates/matrix-sdk-crypto/src/olm/mod.rs`
 - `crates/matrix-sdk-crypto/src/olm/session.rs`
+- `crates/matrix-sdk-crypto/src/olm/signing/mod.rs`
+- `crates/matrix-sdk-crypto/src/olm/signing/pk_signing.rs`
 - `crates/matrix-sdk-crypto/src/secret_storage.rs`
 - `crates/matrix-sdk-crypto/src/session_manager/group_sessions/mod.rs`
 - `crates/matrix-sdk-crypto/src/session_manager/group_sessions/share_strategy.rs`
@@ -86,6 +89,7 @@ Changed:
 - `crates/matrix-sdk-crypto/src/types/events/room/encrypted.rs`
 - `crates/matrix-sdk-crypto/src/types/mod.rs`
 - `crates/matrix-sdk-crypto/src/types/one_time_keys.rs`
+- `crates/matrix-sdk-crypto/src/types/signatures/mod.rs`
 - `crates/matrix-sdk-sqlite/src/media_store.rs`
 - `crates/matrix-sdk-ui/Cargo.toml`
 - `crates/matrix-sdk-ui/src/room_list_service/mod.rs`
@@ -125,7 +129,10 @@ Changed:
 
 Added:
 
+- `crates/matrix-sdk-crypto/contrib/check_certificate.py`
 - `crates/matrix-sdk-crypto/src/backups/symmetric.rs`
+- `crates/matrix-sdk-crypto/src/identities/certificate.rs`
+- `crates/matrix-sdk-crypto/src/identities/testdata/`
 - `crates/matrix-sdk-crypto/src/machine/tests/remembered.rs`
 - `crates/matrix-sdk-crypto/src/store/remembered.rs`
 - `crates/matrix-sdk/src/encryption/symmetric_backup.rs`

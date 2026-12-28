@@ -75,6 +75,14 @@ impl Signatures {
         self.0.get(signer)
     }
 
+    /// Remove a single signature.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn remove(&mut self, signer: &UserId, key_id: &DeviceKeyId) {
+        if let Some(signatures) = self.0.get_mut(signer) {
+            signatures.remove(key_id);
+        }
+    }
+
     /// Remove all the signatures we currently hold.
     pub fn clear(&mut self) {
         self.0.clear()

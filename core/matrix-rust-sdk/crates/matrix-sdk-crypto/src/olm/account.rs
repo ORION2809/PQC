@@ -47,6 +47,8 @@ use serde_json::value::to_raw_value;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 use tracing::{Span, debug, field::debug, info, instrument, trace, warn};
+#[cfg(feature = "post-quantum")]
+use vodozemac::MlDsa65SecretKey;
 use vodozemac::{
     Curve25519PublicKey, Ed25519Signature, KeyId, PickleError, base64_encode,
     olm::{
@@ -833,6 +835,14 @@ impl Account {
             uploaded_signed_key_count: pickle.uploaded_signed_key_count,
             fallback_creation_timestamp: pickle.fallback_key_creation_timestamp,
         })
+    }
+
+    /// The device's ML-DSA key, which stands beside its Ed25519 key.
+    ///
+    /// Accounts that were imported from libolm have none.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn ml_dsa_65_key(&self) -> Option<MlDsa65SecretKey> {
+        self.inner.ml_dsa_65_key()
     }
 
     /// Sign the device keys of the account and return them so they can be

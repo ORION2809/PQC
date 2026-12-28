@@ -34,6 +34,8 @@ use serde_json::Value;
 use tracing::{instrument, trace};
 use vodozemac::{Curve25519PublicKey, Ed25519PublicKey, olm::SessionConfig};
 
+#[cfg(feature = "post-quantum")]
+use super::certificate::{self, HybridDevice, NotHybrid};
 use super::{atomic_bool_deserializer, atomic_bool_serializer};
 #[cfg(any(test, feature = "testing", doc))]
 use crate::OlmMachine;
@@ -306,6 +308,16 @@ impl Device {
         self.device_owner_identity
             .as_ref()
             .is_some_and(|owner_identity| self.inner.is_cross_signed_by_owner(owner_identity))
+    }
+
+    /// Is this device tied to its owner's identity by both kinds of signatures,
+    /// Ed25519 and ML-DSA? If not, why?
+    ///
+    /// Nothing decides by this yet.
+    #[cfg(feature = "post-quantum")]
+    pub fn check_certificate(&self) -> Result<HybridDevice, NotHybrid> {
+        let owner = self.device_owner_identity.as_ref().ok_or(NotHybrid::NoIdentity)?;
+        certificate::check(&self.inner.device_keys, owner.master_key(), owner.self_signing_key())
     }
 
     /// Is the device owner verified by us?

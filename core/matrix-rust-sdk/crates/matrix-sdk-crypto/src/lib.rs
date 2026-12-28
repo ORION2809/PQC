@@ -101,6 +101,8 @@ pub use file_encryption::{
     decrypt_room_key_export, encrypt_room_key_export,
 };
 pub use gossiping::{GossipRequest, GossippedSecret};
+#[cfg(feature = "post-quantum")]
+pub use identities::certificate::{HybridDevice, NotHybrid};
 pub use identities::{
     Device, DeviceData, LocalTrust, OtherUserIdentity, OtherUserIdentityData, OwnUserIdentity,
     OwnUserIdentityData, UserDevices, UserIdentity, UserIdentityData,
