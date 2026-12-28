@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { device } from './device.mjs'
 import { DESKTOP, person, PHONE, SERVER } from './person.mjs'
-import { listenIn, speakAs, switchOn } from './outsider.mjs'
+import { listenIn, speakAs, switchOn, newestRoom, ticket } from './outsider.mjs'
 import { ALGORITHM, proxy } from './proxy.mjs'
 
 // `ONLY=P3 node …` runs the first steps and those for one item.
@@ -447,6 +447,28 @@ await step(['V3', 'P5'], 'In a call, only the person can switch on their microph
   await ask('logout', {}, access_token, 'POST')
   for (const one of [mira, tomas]) if (await one.button('Leave the call').count()) await one.button('Leave the call').click()
   await T.getByTestId('call').waitFor({ state: 'detached' })
+})
+if (!phone && !outside) await step(['P5'], 'Nobody joins a call under someone else’s name', async () => {
+  await until(async () => (await T.locator('.ongoing').count()) === 0, 'the old call still shows')
+  await mira.button('Voice call').click()
+  await T.getByTestId('incoming').waitFor()
+  // The ticket service could give out a ticket in any name.
+  await T.evaluate(() => {
+    const parse = (window.parse = JSON.parse)
+    JSON.parse = (...args) => {
+      const value = parse(...args)
+      if (value?.ok?.token) value.ok.token = window.swap
+      return value
+    }
+  })
+  const room = await newestRoom()
+  await T.evaluate((token) => { window.swap = token }, ticket({ room, roomJoin: true, canPublish: true, canSubscribe: true }, `${address('ines')}|OTHER`))
+  await tomas.button('Answer').click()
+  await T.getByText('someone else’s place').waitFor({ timeout: 40_000 })
+  await T.getByTestId('call').waitFor({ state: 'detached' })
+  await T.evaluate(() => { JSON.parse = window.parse })
+  if (await mira.button('Leave the call').count()) await mira.button('Leave the call').click()
+  tomas.problems.length = 0
 })
 await step(['P5', 'FORGE'], 'Someone in the media room without a key receives the call but can’t open the picture', async () => {
   await until(async () => (await T.locator('.ongoing').count()) === 0, 'the old call still shows')

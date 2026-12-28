@@ -11,7 +11,7 @@ const need = createRequire(join(dirname(fileURLToPath(import.meta.url)), '../../
 const LIVEKIT = process.env.NACRE_TEST_LIVEKIT ?? 'ws://127.0.0.1:7880'
 const ROOMS = process.env.NACRE_TEST_LIVEKIT_ROOMS ?? 'http://127.0.0.1:7880'
 
-function ticket(grant, who = 'the-server') {
+export function ticket(grant, who = 'the-server') {
   const [key, secret] = (process.env.NACRE_TEST_LIVEKIT_KEYS ?? '').split(':').map((part) => part.trim())
   if (!secret) throw new Error('NACRE_TEST_LIVEKIT_KEYS isn’t set')
   const now = Math.floor(Date.now() / 1000)
@@ -20,7 +20,7 @@ function ticket(grant, who = 'the-server') {
   return `${body}.${createHmac('sha256', secret).update(body).digest('base64url')}`
 }
 
-async function newestRoom() {
+export async function newestRoom() {
   const answer = await fetch(`${ROOMS}/twirp/livekit.RoomService/ListRooms`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${ticket({ roomList: true })}` },

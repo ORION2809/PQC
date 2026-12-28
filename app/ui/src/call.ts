@@ -308,6 +308,10 @@ async function connect(ticket: Ticket) {
   // Nothing is sent before encryption is on.
   await room.setE2EEEnabled(true)
   await room.connect(ticket.url, ticket.token)
+  // Under someone else's name, LiveKit would send with their key, and we would be heard as them.
+  if (room.localParticipant.identity !== ticket.identity) {
+    throw { message: 'The server gave this device someone else’s place in the call, so Nacre didn’t join.' }
+  }
 }
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
