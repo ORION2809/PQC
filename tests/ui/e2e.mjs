@@ -266,6 +266,14 @@ await step(['C6'], 'Photo with caption, video, file and voice message', async ()
   await M.getByTestId('files').setInputFiles(file('clip.webm'))
   await send(mira)
   await T.locator('.play').waitFor()
+  // Chromium can't open this kind of photo, so what the camera wrote into it stays in.
+  await M.getByTestId('files').setInputFiles({ name: 'IMG_2041.HEIC', mimeType: 'image/heic', buffer: Buffer.from('\0\0\0\x18ftypheic\0\0\0\0mif1heic') })
+  await send(mira)
+  await M.getByText('may say where').waitFor()
+  await picture('mira', '04-not-clean')
+  await mira.button('Don’t send').click()
+  await until(async () => (await M.getByRole('dialog').count()) === 0, 'the question stays')
+  check((await M.locator('.bubble', { hasText: 'IMG_2041' }).count()) === 0, 'the photo was sent as it was')
   // WebKit on Linux has no recorder.
   if (phone !== 'desktop') {
     await tomas.button('Record a voice message').click()

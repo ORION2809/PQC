@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Avatar, Button, Confirm, Dialog, Field, IconButton, Menu, Row } from '../parts/basics'
 import { run } from '../engine'
 import { people, disappearChoices, disappearWords, shortName } from '../format'
-import { prepare } from '../media'
+import { portrait } from '../media'
 import { attempt, identities, openRoom, say, useStore } from '../store'
 import type { Person, RoomInfo, RoomSummary } from '../types'
 import { PersonRow, usePeople } from './NewChat'
@@ -46,8 +46,8 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
             <input ref={picture} type="file" accept="image/*" hidden onChange={async (event) => {
               const file = event.target.files?.[0]
               if (!file) return
-              const ready = await attempt(prepare(file))
-              if (ready) await change({ picture: ready.thumbnail ?? ready.data, mime: ready.mime })
+              const ready = await attempt(portrait(file))
+              if (ready) await change(ready)
             }} />
           </span>
           <h3>{info.name}{!info.direct && info.can.rename && <IconButton icon={Pencil} label="Rename" size={15} onClick={() => setAsking('rename')} />}</h3>

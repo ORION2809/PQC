@@ -4,7 +4,7 @@ import { Avatar, Button, Confirm, Dialog, Field, IconButton, Row, Switch } from 
 import { code, run, words } from '../engine'
 import { exactly, shortName } from '../format'
 import { lockNow } from '../lock'
-import { prepare } from '../media'
+import { portrait } from '../media'
 import { allowNotifications } from '../notifications'
 import { app, attempt, lockAfter, notify, readReceipts, say, stayConnected, textSize, theme, type Theme, useStore } from '../store'
 import type { Person } from '../types'
@@ -99,8 +99,8 @@ function ProfilePage() {
           <IconButton icon={Camera} label="Change your picture" look="camera" size={16} onClick={() => picker.current?.click()} />
           <input ref={picker} type="file" accept="image/*" hidden onChange={async (event) => {
             const file = event.target.files?.[0]
-            const ready = file && (await attempt(prepare(file)))
-            if (ready) await save({ picture: ready.thumbnail ?? ready.data, mime: ready.mime })
+            const ready = file && (await attempt(portrait(file)))
+            if (ready) await save(ready)
           }} />
         </span>
         <p className="mono selectable">{user}</p>

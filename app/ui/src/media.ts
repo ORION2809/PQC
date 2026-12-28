@@ -1,7 +1,7 @@
 /** Files: opening encrypted ones, and getting ones ready to send. All of it happens on the device. */
 import { useEffect, useState } from 'react'
 import { run } from './engine'
-import { sizeOf } from './pictures'
+import { cleaned, cleanVideo, kindOf, moves, sizeOf } from './pictures'
 import { PHONE } from './system'
 import type { MediaSource } from './types'
 
@@ -165,19 +165,46 @@ async function shrink(source: CanvasImageSource, width: number, height: number, 
   return { blob, width: canvas.width, height: canvas.height }
 }
 
+/** Drawn again. That drops what the camera wrote into it, like the place and the device, and makes it smaller. */
+async function redrawn(file: Blob) {
+  const picture = await createImageBitmap(file).catch(() => null)
+  if (!picture) return null
+  try {
+    return {
+      full: await shrink(picture, picture.width, picture.height, 2560, 0.86),
+      small: await shrink(picture, picture.width, picture.height, 640, 0.72),
+    }
+  } finally {
+    picture.close()
+  }
+}
+
+/** A picture for a profile or a group. Everyone on the server can see it, so nothing else may be in it. */
+export async function portrait(file: File): Promise<{ picture: string; mime: string }> {
+  const drawn = await redrawn(file)
+  if (!drawn) throw { code: 'picture', message: 'Nacre can’t read that picture. Choose a JPEG or a PNG.' }
+  return { picture: await toBase64(drawn.small.blob), mime: 'image/jpeg' }
+}
+
 /**
- * Photos are drawn again before sending. That drops what the camera wrote into
- * them, like the place and the device, and makes them smaller.
+ * Gets a file ready to send. Not clean: a picture or video that may still say where and with what
+ * it was made.
  */
-export async function prepare(file: File, original = false): Promise<Ready> {
+export async function prepare(file: File, original = false): Promise<{ ready: Ready; clean: boolean }> {
   const mime = file.type || 'application/octet-stream'
-  if (/^image\/(jpeg|png|webp|bmp|avif|heic|heif)$/.test(mime) && !original) {
-    const picture = await createImageBitmap(file).catch(() => null)
-    if (picture) {
-      const full = await shrink(picture, picture.width, picture.height, 2560, 0.86)
-      const small = await shrink(picture, picture.width, picture.height, 640, 0.72)
-      picture.close()
-      return {
+  const bytes = new Uint8Array(await file.arrayBuffer().catch(() => { throw { code: 'file', message: 'That file can’t be read.' } }))
+  const kind = kindOf(bytes)
+  const video = mime.startsWith('video/') || ((kind === 'mp4' || kind === 'webm') && !mime.startsWith('audio/'))
+  const picture = !video && (mime.startsWith('image/') || (kind !== null && kind !== 'mp4' && kind !== 'webm'))
+  let clean = original || !(picture || video)
+  if (picture && !original) {
+    // Drawing would leave only the first picture of one that moves.
+    const same = moves(bytes) ? cleaned(bytes) : null
+    if (same) return { ready: { name: file.name, mime: `image/${kind}`, data: await toBase64(new Blob([same])), ...sizeOf(same) }, clean: true }
+    const drawn = moves(bytes) ? null : await redrawn(file)
+    if (drawn) {
+      const { full, small } = drawn
+      const ready = {
         name: file.name.replace(/\.\w+$/, '') + '.jpg',
         mime: 'image/jpeg',
         data: await toBase64(full.blob),
@@ -187,13 +214,12 @@ export async function prepare(file: File, original = false): Promise<Ready> {
         thumbnail_width: small.width,
         thumbnail_height: small.height,
       }
+      return { ready, clean: true }
     }
   }
-  if (mime.startsWith('video/')) {
-    const still = await firstFrame(file).catch(() => null)
-    return { name: file.name, mime, data: await toBase64(file), ...still }
-  }
-  return { name: file.name, mime, data: await toBase64(file) }
+  const still = video ? await firstFrame(file).catch(() => null) : null
+  if (video && !original) clean = cleanVideo(bytes)
+  return { ready: { name: file.name, mime, data: await toBase64(new Blob([bytes])), ...still }, clean }
 }
 
 async function firstFrame(file: File): Promise<Partial<Ready>> {

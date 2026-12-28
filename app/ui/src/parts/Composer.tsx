@@ -3,6 +3,7 @@ import { type ClipboardEvent, type KeyboardEvent, useEffect, useLayoutEffect, us
 import { run } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { prepare, type Ready, VoiceRecorder } from '../media'
+import { fileName } from '../names'
 import { app, attempt, say, useStore } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Avatar, Button, Dialog, IconButton } from './basics'
@@ -235,28 +236,50 @@ function SendFiles({ files, room, replyTo, onClose }: { files: File[]; room: Roo
   const [original, setOriginal] = useState(false)
   const [busy, setBusy] = useState(false)
   const [previews, setPreviews] = useState<string[]>([])
-  const pictures = files.some((file) => file.type.startsWith('image/'))
+  const pictures = files.some((file) => /^(image|video)\//.test(file.type))
+  /** Those that may still say where they were made. The person decides. */
+  const [doubtful, setDoubtful] = useState<File[] | null>(null)
+  const captioned = useRef(false)
   useEffect(() => {
     const urls = files.map((file) => (file.type.startsWith('image/') ? URL.createObjectURL(file) : ''))
     setPreviews(urls)
     return () => urls.forEach((url) => url && URL.revokeObjectURL(url))
   }, [files])
 
-  async function send() {
+  async function send(these = files, anyway = original) {
     setBusy(true)
-    for (const [index, file] of files.entries()) {
-      const sent = await attempt(prepare(file, original).then((ready) =>
-        run('timeline.send_file', { room: room.id, ...ready, caption: index === 0 ? caption : undefined, reply_to: index === 0 ? (replyTo ?? undefined) : undefined }).then(() => true),
-      ))
-      if (!sent) return setBusy(false)
+    const left: File[] = []
+    for (const file of these) {
+      const done = await attempt(prepare(file, anyway).then(async ({ ready, clean }) => {
+        if (!clean) return left.push(file)
+        const first = captioned.current ? {} : { caption, reply_to: replyTo ?? undefined }
+        await run('timeline.send_file', { room: room.id, ...ready, ...first })
+        return (captioned.current = true)
+      }))
+      if (!done) return setBusy(false)
     }
-    onClose()
+    if (!left.length) return onClose()
+    setDoubtful(left)
+    setBusy(false)
+  }
+  if (doubtful) {
+    const one = doubtful.length === 1
+    return (
+      <Dialog title="Send as it is?" onClose={onClose} footer={
+        <>
+          <Button look="plain" busy={busy} onClick={() => send(doubtful, true)}>Send anyway</Button>
+          <Button look="main" onClick={onClose}>Don’t send</Button>
+        </>
+      }>
+        <p>{one ? `“${fileName(doubtful[0].name)}” may say` : `${doubtful.length} of the files may say`} where and with which device {one ? 'it was' : 'they were'} made, and Nacre can’t take that out of {one ? 'this kind of file' : 'them'}.{doubtful.length < files.length && ' The others are on their way.'}</p>
+      </Dialog>
+    )
   }
   return (
     <Dialog title={files.length === 1 ? `Send ${FILE_WORDS[files[0].type.split('/')[0]]?.toLowerCase() ?? 'file'}` : `Send ${files.length} files`} onClose={onClose} footer={
       <>
         <Button look="plain" onClick={onClose}>Cancel</Button>
-        <Button look="main" busy={busy} onClick={send}>Send</Button>
+        <Button look="main" busy={busy} onClick={() => send()}>Send</Button>
       </>
     }>
       <div className={`file-previews ${files.length === 1 ? 'one' : ''}`}>
@@ -270,7 +293,7 @@ function SendFiles({ files, room, replyTo, onClose }: { files: File[]; room: Roo
       <input value={caption} onChange={(event) => setCaption(event.target.value)} placeholder="Add a caption" aria-label="Caption" onKeyDown={(event) => event.key === 'Enter' && send()} autoFocus />
       {pictures && (
         <label className="check"><input type="checkbox" checked={original} onChange={(event) => setOriginal(event.target.checked)} />
-          <span>Send the original<small>It keeps what the camera wrote into it, like the place.</small></span></label>
+          <span>Send the original<small>It keeps what the camera wrote into it, like the place and the device.</small></span></label>
       )}
     </Dialog>
   )
