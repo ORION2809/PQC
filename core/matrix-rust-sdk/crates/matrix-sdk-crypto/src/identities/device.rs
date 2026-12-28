@@ -32,6 +32,8 @@ use ruma::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::{instrument, trace};
+#[cfg(feature = "post-quantum")]
+use vodozemac::MlDsa65PublicKey;
 use vodozemac::{Curve25519PublicKey, Ed25519PublicKey, olm::SessionConfig};
 
 #[cfg(feature = "post-quantum")]
@@ -40,16 +42,14 @@ use super::{atomic_bool_deserializer, atomic_bool_serializer};
 #[cfg(any(test, feature = "testing", doc))]
 use crate::OlmMachine;
 #[cfg(feature = "post-quantum")]
-use crate::types::HYBRID_ONE_TIME_KEY_ALGORITHM;
+use crate::olm::SignedJsonObject;
 #[cfg(feature = "experimental-x509-identity-verification")]
 use crate::x509::X509Verifier;
 use crate::{
     Account, Sas, VerificationRequest,
     error::{MismatchedIdentityKeysError, OlmError, OlmResult, SignatureError},
     identities::{OwnUserIdentityData, UserIdentityData},
-    olm::{
-        InboundGroupSession, OutboundGroupSession, Session, ShareInfo, SignedJsonObject, VerifyJson,
-    },
+    olm::{InboundGroupSession, OutboundGroupSession, Session, ShareInfo, VerifyJson},
     session_manager::{CollectStrategy, withheld_code_for_device_for_share_strategy},
     store::{
         CryptoStoreWrapper, Result as StoreResult,
@@ -67,6 +67,8 @@ use crate::{
     },
     verification::VerificationMachine,
 };
+#[cfg(feature = "post-quantum")]
+use crate::{olm::SessionProof, types::HYBRID_ONE_TIME_KEY_ALGORITHM};
 
 pub enum MaybeEncryptedRoomKey {
     Encrypted {
@@ -805,7 +807,7 @@ impl DeviceData {
     }
 
     /// Find and return the most recently created Olm [`Session`] we are sharing
-    /// with this device.
+    /// with this device and can use to send something.
     pub(crate) async fn get_most_recent_session(
         &self,
         store: &CryptoStoreWrapper,
@@ -815,7 +817,7 @@ impl DeviceData {
                 let mut sessions = sessions.lock().await;
                 sessions.sort_by_key(|s| s.creation_time);
 
-                Ok(sessions.last().cloned())
+                Ok(sessions.iter().rfind(|session| self.can_use(session)).cloned())
             } else {
                 Ok(None)
             }
@@ -954,8 +956,16 @@ impl DeviceData {
         let session = self.get_most_recent_session(store).await?;
 
         if let Some(mut session) = session {
-            let message =
-                session.encrypt(self, event_type, content, Some(message_id.clone())).await?;
+            let message = session
+                .encrypt_and_sign(
+                    self,
+                    event_type,
+                    content,
+                    Some(message_id.clone()),
+                    #[cfg(feature = "post-quantum")]
+                    store.ml_dsa_key.get(),
+                )
+                .await?;
 
             Ok((session, message, message_id))
         } else {
@@ -1063,8 +1073,8 @@ impl DeviceData {
         one_time_key: &SignedKey,
     ) -> Result<(), SignatureError> {
         #[cfg(feature = "post-quantum")]
-        if let Some(hybrid) = self.hybrid.as_ref().filter(|hybrid| hybrid.signs_keys) {
-            one_time_key.verify_with_ml_dsa(&self.device_keys, &hybrid.ml_dsa_key)?;
+        if let Some(key) = self.ml_dsa_signing_key() {
+            one_time_key.verify_with_ml_dsa(&self.device_keys, key)?;
         }
 
         self.device_keys.has_signed(one_time_key)
@@ -1113,6 +1123,25 @@ impl DeviceData {
         self.hybrid.as_ref()
     }
 
+    /// The key that the device signs its one-time keys and its sessions with, if
+    /// its certificate says that it does.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn ml_dsa_signing_key(&self) -> Option<&MlDsa65PublicKey> {
+        self.hybrid.as_ref().filter(|hybrid| hybrid.signs_keys).map(|hybrid| &hybrid.ml_dsa_key)
+    }
+
+    /// Can we send something to the device over this session?
+    ///
+    /// A device that signs its sessions gets nothing over one that has no
+    /// signature.
+    pub(crate) fn can_use(&self, _session: &Session) -> bool {
+        #[cfg(feature = "post-quantum")]
+        return self.ml_dsa_signing_key().is_none() || _session.proof() == SessionProof::MlDsa;
+
+        #[cfg(not(feature = "post-quantum"))]
+        true
+    }
+
     /// The one-time keys that we ask for this device.
     ///
     /// Once its certificate says that it signs them twice, we never take any
@@ -1120,7 +1149,7 @@ impl DeviceData {
     /// one that only Ed25519 vouches for.
     pub(crate) fn one_time_key_algorithm(&self) -> OneTimeKeyAlgorithm {
         #[cfg(feature = "post-quantum")]
-        if self.hybrid.as_ref().is_none_or(|hybrid| !hybrid.signs_keys) {
+        if self.ml_dsa_signing_key().is_none() {
             return HYBRID_ONE_TIME_KEY_ALGORITHM.into();
         }
 

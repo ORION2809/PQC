@@ -26,6 +26,8 @@ use js_option::JsOption;
 use matrix_sdk_common::deserialized_responses::{
     AlgorithmInfo, DeviceLinkProblem, EncryptionInfo, VerificationLevel, VerificationState,
 };
+#[cfg(feature = "post-quantum")]
+use matrix_sdk_common::locks::RwLock;
 #[cfg(feature = "unstable-msc3814")]
 use ruma::api::client::dehydrated_device::{DehydratedDeviceData, DehydratedDeviceV2};
 use ruma::{
@@ -61,6 +63,8 @@ use super::{
     EncryptionSettings, InboundGroupSession, OutboundGroupSession, PrivateCrossSigningIdentity,
     Session, SessionCreationError as MegolmSessionCreationError, utility::SignJson,
 };
+#[cfg(feature = "post-quantum")]
+use super::{SessionProof, SessionTrust, session_signature::without_fields};
 #[cfg(feature = "unstable-msc3814")]
 use crate::dehydrated_devices::DehydrationError;
 #[cfg(feature = "post-quantum")]
@@ -77,10 +81,7 @@ use crate::{
     error::{EventError, OlmResult, SessionCreationError},
     identities::DeviceData,
     olm::SenderData,
-    store::{
-        Store,
-        types::Changes,
-    },
+    store::{Store, types::Changes},
     types::{
         CrossSigningKey, DeviceKeys, EventEncryptionAlgorithm, OneTimeKey, SignedKey,
         events::{
@@ -109,6 +110,13 @@ pub struct InboundCreationResult {
 }
 
 impl SessionType {
+    #[cfg(feature = "post-quantum")]
+    fn get(&self) -> &Session {
+        match self {
+            SessionType::New(session) | SessionType::Existing(session) => session,
+        }
+    }
+
     #[cfg(test)]
     pub fn session(self) -> Session {
         match self {
@@ -129,6 +137,9 @@ pub(crate) struct OlmDecryptionInfo {
     pub message_hash: OlmMessageHash,
     pub inbound_group_session: Option<InboundGroupSession>,
     pub result: DecryptionResult,
+    /// Other sessions with the same device that don't count any more.
+    #[cfg(feature = "post-quantum")]
+    pub closed_sessions: Vec<Session>,
 }
 
 #[derive(Debug)]
@@ -1148,6 +1159,8 @@ impl Account {
             created_using_fallback_key: fallback_used,
             creation_time: now,
             last_use_time: now,
+            #[cfg(feature = "post-quantum")]
+            trust: Default::default(),
         }
     }
 
@@ -1227,12 +1240,21 @@ impl Account {
                 let is_fallback = key.fallback();
 
                 #[cfg(feature = "post-quantum")]
-                return Ok(self.create_outbound_hybrid_session_helper(
-                    identity_key,
-                    &key.hybrid_key().ok_or(vodozemac::olm::SessionCreationError::MissingKemKey)?,
-                    is_fallback,
-                    our_device_keys,
-                )?);
+                {
+                    let session = self.create_outbound_hybrid_session_helper(
+                        identity_key,
+                        &key.hybrid_key()
+                            .ok_or(vodozemac::olm::SessionCreationError::MissingKemKey)?,
+                        is_fallback,
+                        our_device_keys,
+                    )?;
+                    // We've just checked that the key has the device's ML-DSA signature.
+                    if device.ml_dsa_signing_key().is_some() {
+                        session.set_proof(SessionProof::MlDsa);
+                    }
+
+                    Ok(session)
+                }
 
                 #[cfg(not(feature = "post-quantum"))]
                 let one_time_key = key.key();
@@ -1298,6 +1320,9 @@ impl Account {
             created_using_fallback_key: false,
             creation_time: now,
             last_use_time: now,
+            // Until its first message was looked at.
+            #[cfg(feature = "post-quantum")]
+            trust: Arc::new(RwLock::new(SessionTrust::new(SessionProof::Missing))),
         };
 
         let plaintext = String::from_utf8_lossy(&result.plaintext).to_string();
@@ -1384,7 +1409,17 @@ impl Account {
             .await
         {
             Ok((session, result)) => {
-                Ok(OlmDecryptionInfo { session, message_hash, result, inbound_group_session: None })
+                #[cfg(feature = "post-quantum")]
+                let closed_sessions = Self::close_classical_sessions(store, &session).await?;
+
+                Ok(OlmDecryptionInfo {
+                    session,
+                    message_hash,
+                    result,
+                    inbound_group_session: None,
+                    #[cfg(feature = "post-quantum")]
+                    closed_sessions,
+                })
             }
             Err(OlmError::SessionWedged(user_id, sender_key)) => {
                 if store.is_message_known(&message_hash).await? {
@@ -1634,7 +1669,7 @@ impl Account {
 
         trace!("Successfully decrypted an Olm message");
 
-        match self
+        let result = self
             .parse_decrypted_to_device_event(
                 store,
                 sender,
@@ -1642,8 +1677,21 @@ impl Account {
                 plaintext,
                 decryption_settings,
             )
-            .await
-        {
+            .await;
+        #[cfg(feature = "post-quantum")]
+        let result = match result {
+            Ok(mut result) => {
+                let checked = Self::check_session(store, sender, &session, &result).await;
+                // The app sees other kinds of messages as they are.
+                if let AnyDecryptedOlmEvent::Custom(_) = *result.event {
+                    result.raw_event = without_fields(result.raw_event);
+                }
+                checked.map(|_| result)
+            }
+            Err(error) => Err(error),
+        };
+
+        match result {
             Ok(result) => Ok((session, result)),
             Err(e) => {
                 // We might have created a new session but decryption might
@@ -1662,6 +1710,73 @@ impl Account {
                 Err(e)
             }
         }
+    }
+
+    /// Is the session of this message really with the device it seems to be
+    /// with?
+    ///
+    /// A device that signs its sessions has to have signed this one. Sessions
+    /// from before we knew that go on for what may still be on its way: room
+    /// keys, which nobody sends a second time.
+    #[cfg(feature = "post-quantum")]
+    async fn check_session(
+        store: &Store,
+        sender: &UserId,
+        session: &SessionType,
+        result: &DecryptionResult,
+    ) -> OlmResult<()> {
+        let session = session.get();
+        let message = result.raw_event.json().get();
+        session.note_if_other_is_sure(message);
+
+        let device = store.get_device_from_curve_key(sender, result.sender_key).await?;
+        let Some((device, key)) = device
+            .as_ref()
+            .and_then(|device| Some((&device.inner, device.inner.ml_dsa_signing_key()?)))
+        else {
+            // It can't go back to this once it had a certificate.
+            session.set_proof(SessionProof::Classical);
+            return Ok(());
+        };
+
+        if session.proof() != SessionProof::MlDsa && !session.check_signature(message, device, key)
+        {
+            return Err(EventError::UnsignedSession.into());
+        }
+
+        match (session.proof(), &*result.event) {
+            (SessionProof::MlDsa, _)
+            | (
+                SessionProof::Classical,
+                AnyDecryptedOlmEvent::RoomKey(_) | AnyDecryptedOlmEvent::Dummy(_),
+            ) => Ok(()),
+            _ => Err(EventError::UnsignedSession.into()),
+        }
+    }
+
+    /// A device that used a session with a signature has the new app, so
+    /// nothing more comes over its older sessions without one.
+    #[cfg(feature = "post-quantum")]
+    async fn close_classical_sessions(
+        store: &Store,
+        session: &SessionType,
+    ) -> OlmResult<Vec<Session>> {
+        let session = session.get();
+        if session.proof() != SessionProof::MlDsa {
+            return Ok(vec![]);
+        }
+
+        let mut closed = Vec::new();
+        if let Some(sessions) = store.get_sessions(&session.sender_key().to_base64()).await? {
+            for other in sessions.lock().await.iter() {
+                if other.proof() == SessionProof::Classical {
+                    other.set_proof(SessionProof::Missing);
+                    closed.push(other.clone());
+                }
+            }
+        }
+
+        Ok(closed)
     }
 
     /// Parse the decrypted plaintext as JSON and verify that it wasn't

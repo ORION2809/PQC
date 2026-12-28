@@ -1,3 +1,5 @@
+#[cfg(feature = "post-quantum")]
+use std::sync::OnceLock;
 use std::{future, ops::Deref, sync::Arc};
 
 use futures_core::Stream;
@@ -7,6 +9,8 @@ use ruma::{DeviceId, OwnedDeviceId, OwnedUserId, UserId};
 use tokio::sync::{Mutex, broadcast};
 use tokio_stream::wrappers::{BroadcastStream, errors::BroadcastStreamRecvError};
 use tracing::{debug, trace, warn};
+#[cfg(feature = "post-quantum")]
+use vodozemac::MlDsa65SecretKey;
 
 use super::{
     DeviceChanges, IdentityChanges, LockableCryptoStore, caches::SessionStore,
@@ -60,6 +64,10 @@ pub(crate) struct CryptoStoreWrapper {
     /// Held while user identities are read, changed and written back, so that
     /// an answer of the server doesn't get in between.
     pub(crate) identities_lock: Mutex<()>,
+
+    /// This device's ML-DSA key, which signs its Olm sessions.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) ml_dsa_key: OnceLock<MlDsa65SecretKey>,
 }
 
 /// Capacity of the room keys received broadcast channel.
@@ -96,6 +104,8 @@ impl CryptoStoreWrapper {
             identities_broadcaster,
             historic_room_key_bundles_broadcaster,
             identities_lock: Mutex::new(()),
+            #[cfg(feature = "post-quantum")]
+            ml_dsa_key: OnceLock::new(),
         }
     }
 

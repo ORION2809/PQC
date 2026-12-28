@@ -70,7 +70,7 @@ use tracing::{
 use vodozemac::{Curve25519PublicKey, Ed25519Signature, megolm::DecryptionError};
 
 #[cfg(feature = "post-quantum")]
-use self::own_certificate::OwnCertificate;
+use self::{own_certificate::OwnCertificate, waiting_messages::WaitingMessage};
 #[cfg(feature = "unstable-msc3814")]
 use crate::dehydrated_devices::{DehydratedDevices, DehydrationError};
 #[cfg(feature = "experimental-push-secrets")]
@@ -279,6 +279,9 @@ pub struct OlmMachineInner {
     /// Whether this device's certificate has to be uploaded.
     #[cfg(feature = "post-quantum")]
     own_certificate: Mutex<OwnCertificate>,
+    /// Messages that just came, from devices that we can't judge yet.
+    #[cfg(feature = "post-quantum")]
+    new_waiting_messages: Mutex<Vec<WaitingMessage>>,
 }
 
 #[cfg(not(tarpaulin_include))]
@@ -416,6 +419,8 @@ impl OlmMachine {
             backup_machine,
             #[cfg(feature = "post-quantum")]
             own_certificate: Default::default(),
+            #[cfg(feature = "post-quantum")]
+            new_waiting_messages: Default::default(),
         });
 
         Self { inner }
@@ -440,6 +445,8 @@ impl OlmMachine {
 
         let store = store.unwrap_or_else(|| MemoryStore::new().into_crypto_store());
 
+        #[cfg(feature = "post-quantum")]
+        let ml_dsa_key;
         let static_account = match store.load_account().await? {
             Some(account) => {
                 if user_id != account.user_id()
@@ -457,6 +464,8 @@ impl OlmMachine {
                     .record("curve25519_key", display(account.identity_keys().curve25519));
                 debug!("Restored an Olm account");
 
+                #[cfg(feature = "post-quantum")]
+                (ml_dsa_key = account.ml_dsa_65_key());
                 account.static_data().clone()
             }
 
@@ -468,6 +477,8 @@ impl OlmMachine {
                 };
 
                 let static_account = account.static_data().clone();
+                #[cfg(feature = "post-quantum")]
+                (ml_dsa_key = account.ml_dsa_65_key());
 
                 Span::current()
                     .record("ed25519_key", display(account.identity_keys().ed25519))
@@ -525,6 +536,10 @@ impl OlmMachine {
 
         let identity = Arc::new(Mutex::new(identity));
         let store = Arc::new(CryptoStoreWrapper::new(&user_id, &device_id, store));
+        #[cfg(feature = "post-quantum")]
+        if let Some(key) = ml_dsa_key {
+            let _ = store.ml_dsa_key.set(key);
+        }
 
         let (verification_machine, store, identity_manager) = Self::new_helper_prelude(
             store,
@@ -1812,6 +1827,11 @@ impl OlmMachine {
         e: ToDeviceEvent<ToDeviceEncryptedEventContent>,
         decryption_settings: &DecryptionSettings,
     ) -> Option<ProcessedToDeviceEvent> {
+        #[cfg(feature = "post-quantum")]
+        if self.has_to_wait(transaction.cache(), &e, &raw_event).await {
+            return None;
+        }
+
         let decrypted = match self
             .decrypt_to_device_event(transaction, &e, changes, decryption_settings)
             .await
@@ -1849,6 +1869,8 @@ impl OlmMachine {
             error!(?error, "Couldn't look up the device that sent a message");
         }
 
+        #[cfg(feature = "post-quantum")]
+        changes.sessions.extend(decrypted.closed_sessions);
         changes.message_hashes.push(decrypted.message_hash);
 
         if let Some(group_session) = decrypted.inbound_group_session {
@@ -1996,11 +2018,18 @@ impl OlmMachine {
     /// and [`Account::update_key_counts`] for more info.
     async fn receive_sync_changes_impl(
         &self,
-        sync_changes: EncryptionSyncChanges<'_>,
+        #[cfg_attr(not(feature = "post-quantum"), allow(unused_mut))]
+        mut sync_changes: EncryptionSyncChanges<'_>,
         decryption_settings: &DecryptionSettings,
         is_missing_count_zero: bool,
     ) -> OlmResult<(Vec<ProcessedToDeviceEvent>, Vec<RoomKeyInfo>)> {
         let mut store_transaction = self.inner.store.transaction().await;
+
+        // What waited came before everything else.
+        #[cfg(feature = "post-quantum")]
+        let mut waiting = self.waiting_messages().await?;
+        #[cfg(feature = "post-quantum")]
+        sync_changes.to_device_events.splice(0..0, waiting.events());
 
         {
             let account = store_transaction.account().await?;
@@ -2020,8 +2049,12 @@ impl OlmMachine {
         let room_key_updates: Vec<_> =
             changes.inbound_group_sessions.iter().map(RoomKeyInfo::from).collect();
 
+        #[cfg(feature = "post-quantum")]
+        self.store_new_waiting_messages(&mut waiting).await;
         self.save_what_was_received(changes).await;
         store_transaction.commit().await?;
+        #[cfg(feature = "post-quantum")]
+        self.forget_opened_messages(waiting).await;
 
         Ok((events, room_key_updates))
     }
@@ -3855,6 +3888,8 @@ impl From<DecryptToDeviceError> for OlmError {
 
 #[cfg(feature = "post-quantum")]
 mod own_certificate;
+#[cfg(feature = "post-quantum")]
+mod waiting_messages;
 
 #[cfg(test)]
 pub(crate) mod test_helpers;

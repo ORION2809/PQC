@@ -238,7 +238,7 @@ impl SessionManager {
                     let sessions = self.store.get_sessions(&sender_key.to_base64()).await?;
 
                     let is_missing = if let Some(sessions) = sessions {
-                        sessions.lock().await.is_empty()
+                        !sessions.lock().await.iter().any(|session| device.can_use(session))
                     } else {
                         true
                     };
@@ -340,7 +340,7 @@ impl SessionManager {
                     continue;
                 };
                 if let Some(sessions) = self.store.get_sessions(&sender_key.to_base64()).await? {
-                    reached |= !sessions.lock().await.is_empty();
+                    reached |= sessions.lock().await.iter().any(|session| device.can_use(session));
                 }
             }
             if !reached {

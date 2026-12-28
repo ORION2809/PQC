@@ -54,7 +54,8 @@ use crate::{
 
 const ALGORITHM: &str = "io.github.orion2809.certificate";
 
-/// The version of a device that signs its one-time keys twice.
+/// The version of a device that signs its one-time keys twice, and its Olm
+/// sessions with ML-DSA.
 const VERSION: u8 = 2;
 /// The version before, which only ties the device to its identity.
 const FIRST_VERSION: u8 = 1;
@@ -103,8 +104,8 @@ pub struct HybridDevice {
     pub fingerprint: Fingerprint,
     /// The device's own ML-DSA key.
     pub ml_dsa_key: MlDsa65PublicKey,
-    /// Does the device sign its one-time keys with that key? From then on
-    /// others don't count.
+    /// Does the device sign its one-time keys and its sessions with that key?
+    /// From then on others don't count.
     #[serde(default)]
     pub signs_keys: bool,
 }

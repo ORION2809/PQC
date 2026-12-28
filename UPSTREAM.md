@@ -137,10 +137,13 @@ Added:
 - `crates/matrix-sdk-crypto/src/identities/certificate.rs`
 - `crates/matrix-sdk-crypto/src/identities/testdata/`
 - `crates/matrix-sdk-crypto/src/machine/own_certificate.rs`
+- `crates/matrix-sdk-crypto/src/machine/waiting_messages.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/hybrid_identity.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/own_certificate.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/remembered.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/signed_keys.rs`
+- `crates/matrix-sdk-crypto/src/machine/tests/signed_sessions.rs`
+- `crates/matrix-sdk-crypto/src/olm/session_signature.rs`
 - `crates/matrix-sdk-crypto/src/store/remembered.rs`
 - `crates/matrix-sdk/src/encryption/symmetric_backup.rs`
 - `crates/matrix-sdk/src/event_cache/known_events.rs`

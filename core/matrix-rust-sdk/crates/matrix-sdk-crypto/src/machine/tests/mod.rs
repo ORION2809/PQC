@@ -115,6 +115,8 @@ mod room_settings;
 mod send_encrypted_to_device;
 #[cfg(feature = "post-quantum")]
 mod signed_keys;
+#[cfg(feature = "post-quantum")]
+mod signed_sessions;
 
 fn alice_id() -> &'static UserId {
     user_id!("@alice:example.org")

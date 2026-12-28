@@ -193,10 +193,10 @@ Calls, two people included, go through LiveKit with its frame encryption on.
 
 Ed25519 device keys and cross-signing stay. A forged signature is only useful at the moment
 of attack, so it cannot open recordings afterwards. ML-DSA alongside Ed25519 is the next
-version's work. Three steps are done: approved devices publish a certificate, the app wants one
-from new contacts and new devices, and one-time keys have both signatures (section 8a). **Who opened
-a session and comparing pictures still depend on elliptic curves alone**, so someone who can break
-those can still get in between.
+version's work. Four steps are done: approved devices publish a certificate, the app wants one
+from new contacts and new devices, one-time keys have both signatures, and devices sign the sessions
+that they open (section 8a). **Comparing pictures still depends on elliptic curves alone**, so someone
+who can break those can still get a false identity marked as checked.
 
 Only devices signed by their owner's identity receive keys (the SDK's identity-based
 strategy). A changed identity stops sending until the user accepts it.
@@ -222,6 +222,7 @@ each signature. Ed25519 signs the same bytes. Lengths are 4 bytes, big-endian.
 | `device` | user ID, device ID, SHA-256 of the `identity` message, the device's Ed25519, Curve25519 and ML-DSA keys, SHA-256 of what the device signs with Ed25519 (canonical JSON of its keys) | Self-signing key, both kinds |
 | `device that signs its keys` | The same | The same |
 | `one-time key`, `fallback key` | user ID, device ID, the device's Ed25519 key, the Curve25519 and the ML-KEM part of the key | The device's ML-DSA key. Its Ed25519 key signs the JSON as before |
+| `session` | user ID, device ID, Ed25519 and Curve25519 key of the signer, the same of the other device, session ID | The signer's device, ML-DSA only. X25519 proves it inside Olm as before |
 | `fingerprint` | user ID, Ed25519 and ML-DSA key of the master | Not signed. Its SHA-256 names the identity |
 
 The certificate is one more entry in the `signatures` of a device's keys, named
@@ -250,6 +251,25 @@ What the app does with the certificates of others, always on top of the Ed25519 
   Once it has seen that version, it never goes back to the older name for that device. So a server can
   refuse to give a key, and nothing else. A server that shows a device for the first time can still
   show its older certificate, for as long as version `0x01` counts.
+
+- **Sessions:** a device with version `0x02` also signs its Olm sessions. Without its signature nothing
+  that comes over a session counts, and nothing is sent over it.
+
+An Olm session ID is a hash of both devices' keys and all that the first message chose, so a signature
+over it is good for that session only. It travels inside the encrypted messages as
+`io.github.orion2809.session_signature`, in each one until the other side says with
+`io.github.orion2809.session_proven` that it knows. That's when it has checked the signature, or when
+it opened the session itself with a one-time key that had both signatures. The other device then holds a
+lasting proof that the two had a session, though of nothing that was said. The server never sees it.
+
+Sessions from before a device had its certificate aren't used to send it anything; the app opens a new one.
+They may still deliver room keys, which nobody sends a second time, until the first message arrives
+over a signed session. Nothing else is taken from them, neither call keys nor secrets.
+
+Such messages come only once, and often before the server has shown the sender's device. The app then
+keeps them closed and asks for the device. It opens them in their order as soon as the sender's identity
+vouches for it, also after a restart. It keeps up to 100 for one person and 1,000 in all, for 30 days.
+What a new contact's older app sent before the update stays closed, since nothing proves it.
 
 A device publishes its one-time keys under the new name only, and its fallback key also under the
 older one, for the apps that know no other. After the update it makes new keys in the same step as
@@ -291,10 +311,13 @@ There are no old sessions to migrate: a new app starts with new devices.
 | Fixed cost of a normal key message, base64 | under 0.1 KB | about 3.1 KB |
 | Fixed cost of a first message, base64 | about 0.2 KB | about 3.9 KB |
 
+A session's signature adds about 5.9 KB to each message that has it, so the app puts at most 100 such
+messages into one request, and not 250.
+
 Measured before base64: an empty first message is 2,951 bytes and an empty later one 2,365. A
 group key adds about 1.5 KB. All fit below Matrix's 65,536-byte figure. Synapse accepts
 unknown one-time-key algorithms by name, which is how it stays unmodified; the tests run against
-an ordinary Synapse 1.167.1. Sharing one group key with 300 devices is about 1.8 MB.
+an ordinary Synapse 1.167.1. Sharing one group key with 300 devices is about 1.8 MB, and twice that if all the sessions are new.
 
 Speed, on one core of the test computer, with the portable ML-KEM code:
 

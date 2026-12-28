@@ -1,0 +1,234 @@
+// Copyright 2026 The PQC app contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Olm messages from devices that we can't judge yet.
+//!
+//! The server gives each of them to us only once, and often before it has shown
+//! us the sender's device with its certificate. So such a message stays closed
+//! in the store. It's opened as soon as the sender's identity vouches for the
+//! device, before all later messages.
+
+use std::time::Duration;
+
+use matrix_sdk_common::{deserialized_responses::ProcessedToDeviceEvent, sleep::sleep};
+use ruma::{
+    MilliSecondsSinceUnixEpoch, OwnedUserId, UserId, api::client::sync::sync_events::DeviceLists,
+    events::AnyToDeviceEvent, serde::Raw,
+};
+use serde::{Deserialize, Serialize};
+use tracing::{debug, error, warn};
+use vodozemac::Curve25519PublicKey;
+
+use super::{EncryptionSyncChanges, OlmMachine};
+use crate::{
+    DecryptionSettings,
+    error::OlmResult,
+    identities::certificate,
+    store::{Result as StoreResult, caches::StoreCache},
+    types::events::room::encrypted::{EncryptedToDeviceEvent, ToDeviceEncryptedEventContent},
+};
+
+/// Where they are in the store.
+const MESSAGES: &str = "messages-from-unknown-devices";
+
+/// The server can send as many messages in anyone's name as it likes. So there
+/// is a limit for one person, where the oldest ones go, and one for all.
+const MESSAGES_PER_USER: usize = 100;
+const MESSAGES_IN_ALL: usize = 1000;
+
+/// For as long as a server keeps messages.
+const DAYS: u64 = 30;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct WaitingMessage {
+    sender: OwnedUserId,
+    sender_key: Curve25519PublicKey,
+    since: MilliSecondsSinceUnixEpoch,
+    event: Raw<AnyToDeviceEvent>,
+}
+
+impl WaitingMessage {
+    fn is_too_old(&self) -> bool {
+        let age = self.since.to_system_time().and_then(|since| since.elapsed().ok());
+        age.is_some_and(|age| age > Duration::from_secs(DAYS * 24 * 60 * 60))
+    }
+}
+
+/// The messages that waited when the server's next answer came.
+#[derive(Default)]
+pub(super) struct Waiting {
+    /// These can be opened now.
+    pub(super) ready: Vec<WaitingMessage>,
+    pub(super) rest: Vec<WaitingMessage>,
+}
+
+impl Waiting {
+    pub(super) fn events(&self) -> impl Iterator<Item = Raw<AnyToDeviceEvent>> {
+        self.ready.iter().map(|message| message.event.clone())
+    }
+}
+
+impl OlmMachine {
+    /// Open the messages that waited for the sender's device, if there are any
+    /// that can be opened by now. To be called after each answer to a
+    /// `/keys/query`.
+    ///
+    /// The result is like the one of [`OlmMachine::receive_sync_changes`].
+    pub async fn receive_waiting_messages(
+        &self,
+        decryption_settings: &DecryptionSettings,
+    ) -> OlmResult<Vec<ProcessedToDeviceEvent>> {
+        if self.waiting_messages().await?.ready.is_empty() {
+            return Ok(vec![]);
+        }
+
+        // They go the same way as those that come with a sync.
+        let nothing = EncryptionSyncChanges {
+            to_device_events: vec![],
+            changed_devices: &DeviceLists::new(),
+            one_time_keys_counts: &Default::default(),
+            unused_fallback_keys: None,
+            next_batch_token: None,
+        };
+        let (events, _) =
+            self.receive_sync_changes_impl(nothing, decryption_settings, false).await?;
+
+        Ok(events)
+    }
+
+    pub(super) async fn waiting_messages(&self) -> StoreResult<Waiting> {
+        let mut waiting = Waiting::default();
+
+        for message in self.stored_messages().await? {
+            if message.is_too_old() {
+                debug!(sender = ?message.sender, "A message waited too long for its device");
+            } else if self.is_approved(&message.sender, message.sender_key).await? {
+                waiting.ready.push(message);
+            } else {
+                waiting.rest.push(message);
+            }
+        }
+
+        Ok(waiting)
+    }
+
+    async fn stored_messages(&self) -> StoreResult<Vec<WaitingMessage>> {
+        Ok(match self.store().get_custom_value(MESSAGES).await? {
+            Some(value) => serde_json::from_slice(&value)?,
+            None => vec![],
+        })
+    }
+
+    /// Keep the message for later, if we can't judge its sender's device yet.
+    /// Returns `true` if so.
+    pub(super) async fn has_to_wait(
+        &self,
+        cache: &StoreCache,
+        event: &EncryptedToDeviceEvent,
+        raw_event: &Raw<AnyToDeviceEvent>,
+    ) -> bool {
+        let ToDeviceEncryptedEventContent::OlmV3Curve25519MlKemAesSha2(content) = &event.content
+        else {
+            return false;
+        };
+        if !certificate::required() {
+            return false;
+        }
+
+        match self.is_approved(&event.sender, content.sender_key).await {
+            Ok(true) => return false,
+            Ok(false) => {}
+            Err(error) => error!(?error, "Couldn't look up the device that sent a message"),
+        }
+
+        debug!(sender = ?event.sender, "A message has to wait for its sender's device");
+        self.inner.new_waiting_messages.lock().await.push(WaitingMessage {
+            sender: event.sender.clone(),
+            sender_key: content.sender_key,
+            since: MilliSecondsSinceUnixEpoch::now(),
+            event: raw_event.clone(),
+        });
+
+        let key_query_manager = &self.inner.identity_manager.key_query_manager;
+        let asked = async {
+            key_query_manager.synced(cache).await?.mark_user_as_changed(&event.sender).await
+        };
+        if let Err(error) = asked.await {
+            error!(?error, "Couldn't mark the sender of a message for a query");
+        }
+
+        true
+    }
+
+    /// Does the owner's identity vouch for the device with this key?
+    async fn is_approved(
+        &self,
+        user: &UserId,
+        curve25519: Curve25519PublicKey,
+    ) -> StoreResult<bool> {
+        let device = self.store().get_device_from_curve_key(user, curve25519).await?;
+
+        Ok(device.is_some_and(|device| device.is_cross_signed_by_owner() || device.is_verified()))
+    }
+
+    /// Store the messages that came just now and have to wait. This has to
+    /// happen before the server is told that we have them.
+    ///
+    /// The ones that were opened stay for now. They go when what was in them is
+    /// stored. If the app is closed in between, they can't be opened again, and
+    /// that does no harm.
+    pub(super) async fn store_new_waiting_messages(&self, waiting: &mut Waiting) {
+        let new = std::mem::take(&mut *self.inner.new_waiting_messages.lock().await);
+        if new.is_empty() {
+            return;
+        }
+
+        for message in new {
+            let rest = &mut waiting.rest;
+            let of_sender = |other: &WaitingMessage| other.sender == message.sender;
+            if rest.iter().filter(|other| of_sender(other)).count() >= MESSAGES_PER_USER {
+                if let Some(oldest) = rest.iter().position(of_sender) {
+                    rest.remove(oldest);
+                }
+            }
+            if rest.len() >= MESSAGES_IN_ALL {
+                warn!("Too many messages from unknown devices");
+                break;
+            }
+            rest.push(message);
+        }
+
+        let all: Vec<_> = waiting.ready.iter().chain(&waiting.rest).collect();
+        // Like what was received, see `save_what_was_received`.
+        let mut wait = Duration::from_millis(250);
+        while let Err(error) = self.save_waiting_messages(&all).await {
+            error!(?error, "Messages that have to wait couldn't be saved, trying again");
+            sleep(wait).await;
+            wait = (wait * 2).min(Duration::from_secs(10));
+        }
+    }
+
+    /// What was in the opened messages is stored, so they can go.
+    pub(super) async fn forget_opened_messages(&self, waiting: Waiting) {
+        if !waiting.ready.is_empty()
+            && let Err(error) = self.save_waiting_messages(&waiting.rest).await
+        {
+            warn!(?error, "Couldn't remove messages that were opened");
+        }
+    }
+
+    async fn save_waiting_messages<T: Serialize>(&self, messages: &[T]) -> StoreResult<()> {
+        self.store().set_custom_value(MESSAGES, serde_json::to_vec(messages)?).await
+    }
+}

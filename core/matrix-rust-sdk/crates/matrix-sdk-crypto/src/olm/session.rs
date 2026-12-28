@@ -14,16 +14,22 @@
 
 use std::{fmt, sync::Arc};
 
+#[cfg(feature = "post-quantum")]
+use matrix_sdk_common::locks::RwLock;
 use ruma::{SecondsSinceUnixEpoch, serde::Raw};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Mutex;
 use tracing::{Span, debug};
+#[cfg(feature = "post-quantum")]
+use vodozemac::MlDsa65SecretKey;
 use vodozemac::{
     Curve25519PublicKey,
     olm::{DecryptionError, OlmMessage, Session as InnerSession, SessionConfig, SessionPickle},
 };
 
+#[cfg(feature = "post-quantum")]
+use super::SessionTrust;
 #[cfg(feature = "experimental-algorithms")]
 use crate::types::events::room::encrypted::OlmV2Curve25519AesSha2Content;
 #[cfg(feature = "post-quantum")]
@@ -60,6 +66,9 @@ pub struct Session {
     pub creation_time: SecondsSinceUnixEpoch,
     /// When the session was last used
     pub last_use_time: SecondsSinceUnixEpoch,
+    /// Do we and the other side know who we are?
+    #[cfg(feature = "post-quantum")]
+    pub(super) trust: Arc<RwLock<SessionTrust>>,
 }
 
 #[cfg(not(tarpaulin_include))]
@@ -158,6 +167,25 @@ impl Session {
         content: impl Serialize,
         message_id: Option<String>,
     ) -> OlmResult<Raw<ToDeviceEncryptedEventContent>> {
+        #[cfg(feature = "post-quantum")]
+        return self
+            .encrypt_and_sign(recipient_device, event_type, content, message_id, None)
+            .await;
+
+        #[cfg(not(feature = "post-quantum"))]
+        self.encrypt_and_sign(recipient_device, event_type, content, message_id).await
+    }
+
+    /// Like [`Session::encrypt`]. The message also proves with our ML-DSA `key`
+    /// that the session is ours, for as long as the other side needs it.
+    pub(crate) async fn encrypt_and_sign(
+        &mut self,
+        recipient_device: &DeviceData,
+        event_type: &str,
+        content: impl Serialize,
+        message_id: Option<String>,
+        #[cfg(feature = "post-quantum")] key: Option<&MlDsa65SecretKey>,
+    ) -> OlmResult<Raw<ToDeviceEncryptedEventContent>> {
         #[derive(Debug)]
         struct Content<'a> {
             event_type: &'a str,
@@ -209,6 +237,14 @@ impl Session {
                 recipient_keys: OlmV1Keys { ed25519: recipient_signing_key },
                 sender_device_keys: Some(self.our_device_keys.clone()),
                 content,
+            };
+
+            #[cfg(feature = "post-quantum")]
+            let content = {
+                let mut content = serde_json::to_value(&content)?;
+                self.sign(&mut content, recipient_device, key)
+                    .map_err(|_| EventError::MissingSigningKey)?;
+                content
             };
 
             serde_json::to_string(&content)?
@@ -293,6 +329,8 @@ impl Session {
             created_using_fallback_key: self.created_using_fallback_key,
             creation_time: self.creation_time,
             last_use_time: self.last_use_time,
+            #[cfg(feature = "post-quantum")]
+            trust: *self.trust.read(),
         }
     }
 
@@ -327,6 +365,8 @@ impl Session {
             our_device_keys: our_device_keys.without_certificate(),
             creation_time: pickle.creation_time,
             last_use_time: pickle.last_use_time,
+            #[cfg(feature = "post-quantum")]
+            trust: Arc::new(RwLock::new(pickle.trust)),
         })
     }
 }
@@ -355,6 +395,10 @@ pub struct PickledSession {
     pub creation_time: SecondsSinceUnixEpoch,
     /// The Unix timestamp when the session was last used.
     pub last_use_time: SecondsSinceUnixEpoch,
+    /// Do we and the other side know who we are?
+    #[cfg(feature = "post-quantum")]
+    #[serde(default)]
+    pub trust: SessionTrust,
 }
 
 #[cfg(test)]

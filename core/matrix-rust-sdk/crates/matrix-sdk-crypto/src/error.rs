@@ -249,6 +249,12 @@ pub enum EventError {
     /// [MSC4147]: https://github.com/matrix-org/matrix-spec-proposals/pull/4147
     #[error("the event included sender_device_keys which were invalid in some way")]
     InvalidSenderDeviceKeys,
+
+    /// The sender's device signs its Olm sessions with ML-DSA, and the one of
+    /// this message has no right signature.
+    #[cfg(feature = "post-quantum")]
+    #[error("the sender's device didn't sign the session")]
+    UnsignedSession,
 }
 
 /// Error type describing different errors that can happen when we create an Olm
