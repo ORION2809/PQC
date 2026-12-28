@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { gist } from './format'
 import { inApp } from './engine'
+import { unmarked } from './names'
 import { notify, openChat, openRoom, rooms } from './store'
 import { inView, PHONE } from './system'
 import type { AppState, RoomSummary } from './types'
@@ -58,13 +59,16 @@ function post(room: RoomSummary, body: string, tag: string) {
   if (!on || !('Notification' in window) || Notification.permission !== 'granted') return
   // A phone needs a number and a drawing of one color. It gives the chat back when someone taps.
   const phone = { id: number(tag), icon: 'ic_stat_nacre', extra: { room: room.id } }
-  const note = new Notification(show_content ? room.name : 'Nacre', { body, tag, silent: false, ...(PHONE ? phone : { icon: './icon.svg' }) })
+  const note = new Notification(show_content ? room.name : 'Nacre', { body: LINUX ? unmarked(body) : body, tag, silent: false, ...(PHONE ? phone : { icon: './icon.svg' }) })
   note.onclick = () => {
     window.focus()
     void openChat(room.id)
     note.close()
   }
 }
+
+/** Many desktops on Linux read the text of a notification as a little page, with links and pictures. */
+const LINUX = inApp && !PHONE && navigator.userAgent.includes('Linux')
 
 /** The same number for the same words, so that a newer notification takes the place of an older one. */
 const number = (text: string) => [...text].reduce((sum, letter) => (Math.imul(sum, 31) + letter.codePointAt(0)!) | 0, 7)

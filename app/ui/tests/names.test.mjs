@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fileName, fold, plainName, tidy, twins } from '../src/names.ts'
+import { fileName, fold, plainName, tidy, twins, unmarked } from '../src/names.ts'
 
 test('A file’s name is only a name', () => {
   for (const [given, wanted] of [
@@ -58,4 +58,8 @@ test('Everyone whose name isn’t theirs alone is found', () => {
 test('What comes from the engine is cleaned wherever a name stands', () => {
   const given = { rooms: [{ name: 'A\u202enn', inviter: { name: '\u200b' }, preview: { person_name: null, content: { text: 'x\u202ey', file: { name: '../x.pdf', source: { url: 'mxc://x/y' } } } } }], name: '' }
   assert.deepEqual(tidy(given), { rooms: [{ name: 'Ann', inviter: { name: 'No name' }, preview: { person_name: null, content: { text: 'x\u202ey', file: { name: 'x.pdf', source: { url: 'mxc://x/y' } } } } }], name: '' })
+})
+
+test('Markup in a message stays text', () => {
+  assert.equal(unmarked('<a href="https://x.example">Tom & Ann</a>'), '&lt;a href="https://x.example"&gt;Tom &amp; Ann&lt;/a&gt;')
 })

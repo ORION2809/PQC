@@ -21,6 +21,21 @@ export function twins(people: Named[]): Set<string> {
   return new Set(people.filter(({ name }) => by.get(fold(name))!.size > 1 || /^@|@.*:/.test(name)).map(({ user }) => user))
 }
 
+/** Where a link really goes, when its text could make someone think of another place. */
+export function elsewhere(link: string): { host: string; href: string } | null {
+  const plain = link.replace(UNSEEN, '')
+  try {
+    const { host, href, username, password } = new URL(plain)
+    const shown = /^https?:\/\/([^/?#\\]*)/i.exec(plain)?.[1].toLowerCase()
+    return plain !== link || username || password || shown?.replace(/:(80|443)$/, '') !== host ? { host, href } : null
+  } catch {
+    return null
+  }
+}
+
+/** Text that stays text where markup is understood. */
+export const unmarked = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
 // Windows gives these to devices.
 const RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])\s*(\.|$)/i
 const bytes = (text: string) => new TextEncoder().encode(text).length
