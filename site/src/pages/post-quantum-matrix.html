@@ -48,7 +48,7 @@
 <section><h2>The new handshake</h2>
 <p>It has the shape of PQXDH, on top of the three exchanges that Olm always had. Bob publishes one-time keys with two halves, X25519 and ML-KEM-1024, under a single signature. Because one signature covers both, a server can’t drop the new half or pair halves from different keys.</p>
 <p>Alice checks the signature, makes an ephemeral key, and locks one more secret, <code>ss</code>, to Bob’s ML-KEM key. Then:</p>
-<pre tabindex="0"><code>T        = SHA-256(label || IA || IB || EA || EB || KB || ct)
+<pre tabindex="0"><code>T        = SHA-256(label || "_SETUP" || IA || IB || EA || EB || KB || ct)
 R0 || C0 = HKDF-SHA-256(salt = 32 zero bytes,
                         ikm  = 32 × 0xFF || DH1 || DH2 || DH3 || ss,
                         info = label || "_ROOT" || T)</code></pre>
@@ -68,6 +68,7 @@ R0 || C0 = HKDF-SHA-256(salt = 32 zero bytes,
 <tr><td>switches the standard key backup on</td><td>Ignores it</td></tr>
 <tr><td>sets the chat to another algorithm</td><td>Refuses to send</td></tr>
 </tbody></table></div>
+<p>One moment is different. At the very first contact, a server could present keys and an identity of its own, as in any messenger. Comparing seven pictures with the other person, over the phone or face to face, is what rules that out. If their identity changes later, nothing is sent until you’ve accepted the change.</p>
 <p>The price is real: Nacre can’t chat with Element or any other Matrix app. Allowing that would need a chat that isn’t post-quantum and says so.</p>
 </section>
 
@@ -78,7 +79,7 @@ R0 || C0 = HKDF-SHA-256(salt = 32 zero bytes,
 <div><dt><b>2,365 bytes</b> for a later Olm message that carries nothing</dt><dd style="--w:80.1"></dd></div>
 <div><dt><b>2,951 bytes</b> for a first Olm message that carries nothing</dt><dd style="--w:100"></dd></div>
 </dl>
-<p>That sounds like a lot, until you see where it lands. Only Olm messages grow, and Olm carries keys, not chat text. A message in a group is as small as before. Handing a new group key to 300 devices takes about 1.8 MB, once for up to 100 messages or a day.</p>
+<p>That sounds like a lot, until you see where it lands. Only Olm messages grow, and Olm carries keys, not chat text. A message in a group stays about as small as before. Handing a new group key to 300 devices takes about 1.8 MB, once for up to 100 messages or a day.</p>
 <p>Time is no problem. Starting a session takes about 0.3 ms on one core of our test computer. Synapse needs no change either: it stores the new kinds of keys by name, without looking inside.</p>
 </section>
 

@@ -27,7 +27,7 @@
 
 <section><h2>The five steps</h2>
 <ol class="steps">
-<li><b>Get a machine and two names.</b> Any fresh Ubuntu 24.04 server will do. Point one name at it for chats and one for calls, such as <code>chat.example.com</code> and <code>turn.example.com</code>. Everyone’s address ends with the first name and it can’t change later, so choose it with care.</li>
+<li><b>Get a machine and two names.</b> Any fresh Ubuntu 24.04 server will do. Point one name at it for chats and one for calls, such as <code>chat.example.com</code> and <code>turn.example.com</code>. Everyone’s address ends with the first name and it can’t change later, so choose it with care. Without names of your own, the script makes one from the machine’s IP address. That’s fine for a trial, and just as permanent.</li>
 <li><b>Open the ports.</b> TCP 80, 443 and 7881, and UDP 3478 and 7882. People in strict networks can still call, since calls also get through on port 443.</li>
 <li><b>Run the script.</b> Fill in the three lines at its top first. With <code>terms=yes</code> you accept the terms of Let’s Encrypt, who sign the certificate.
 <pre tabindex="0"><code>curl -fsSLO https://raw.githubusercontent.com/ORION2809/PQC/deployment/hosting/oracle-setup.sh
@@ -58,7 +58,7 @@ sudo nacre-invite 10 48    # ten people, two days</code></pre></li>
 
 <section><h2>Backups, and what a break-in means</h2>
 <p>The database is copied every night, and each copy is kept for two days. That’s short on purpose: messages and files are deleted after 30 days, and older copies would keep them alive. You can change the time in <code>/etc/nacre/answers</code>.</p>
-<p>Someone who takes the whole machine gets names, members and times. They get no message, no file, no call, and no key that opens one. They could still shut the server down or refuse service.</p>
+<p>Someone who takes the whole machine gets names, members and times. They get no message, no file, no call, and no key that opens one. They do get the sign-ins that are active at that moment, and could use them to act towards the server in people’s names. The repository has <a href="{{code:docs/HOSTING.md#after-a-break-in}}">the steps that make a stolen copy worthless</a>.</p>
 </section>
 
 <section><h2>How big can it get?</h2>

@@ -2,7 +2,7 @@
 // jsdom has no layout, so each section is given a height here. How things look is for a real browser.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { spawnSync } from 'node:child_process'
+import { fork } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { webcrypto } from 'node:crypto'
 import { JSDOM, VirtualConsole } from 'jsdom'
@@ -42,7 +42,7 @@ const parts = {
   await p.go('server'); const say = d.querySelector('#say'); say.value = '<img src=x onerror=1> “ok”'; say.dispatchEvent(new p.w.Event('input')); const e = JSON.parse(text('#event')); assert.equal(e.content.algorithm, 'm.megolm.v1.aes-sha2'); assert.ok(!text('#event').includes('onerror')); assert.equal(d.querySelectorAll('#event img').length, 0)
   await p.go('group'); await p.click('#leave'); assert.match(text('#groupSays'), /59 devices/); await p.click('#leave'); assert.match(text('#groupSays'), /58 devices/); await p.click('#back'); assert.match(text('#groupSays'), /^60/)
   await p.go('call'); p.w.seen(); await p.wait(300); await p.go('home'); assert.equal(p.gl().getError(), 0); assert.deepEqual(p.errors, [])
-  console.log('page: every control does what its words say, with WebGL2; first script run', p.startup, 'ms'); process.exit(0)
+  console.log('page: every control does what its words say, with WebGL2; first script run', p.startup, 'ms')
   },
   async pictures() {
   const q = await open({ webgl: false }); await q.wait(200); assert.ok(q.d.documentElement.classList.contains('still')); await q.go('mix'); await q.click('#breakX'); assert.match(q.text('#mixSays'), /stays shut/); assert.match(q.d.querySelector('#stage img').src, /mix\.webp/); assert.deepEqual(q.errors, []); console.log('page: works without WebGL, with pictures'); q.w.close()
@@ -54,4 +54,15 @@ const parts = {
   const { default: axe } = await import('axe-core'); const a = await open({ webgl: false }); a.w.eval(axe.source); const res = await a.w.eval(`axe.run(document,{rules:{'color-contrast':{enabled:false}}})`); for (const v of res.violations) console.log('  axe:', v.id, v.impact, v.nodes.map((n) => n.target.join(' ')).slice(0, 4).join(' | ')); assert.equal(res.violations.length, 0, 'accessibility'); console.log('page: axe finds nothing (contrast is checked by hand)'); a.w.close()
   },
 }
-if (import.meta.url === `file://${process.argv[1]}`) { for (const n of process.argv.slice(2).length ? process.argv.slice(2) : ['controls', 'pictures', 'reduced', 'access']) { if (process.argv.length > 3 || !process.argv[2]) { const { status } = spawnSync(process.execPath, [process.argv[1], n], { stdio: 'inherit' }); if (status) process.exit(status) } else await parts[n]() } process.exit(0) }
+// Each part runs in a process of its own and says when all its checks have passed. Then it's stopped from outside, because
+// the WebGL library can hang when a process ends. A part that ends without that word, or takes over a minute, has failed.
+if (import.meta.url === `file://${process.argv[1]}`) {
+  if (process.send) { await parts[process.argv[2]](); process.send('passed') } else {
+    const run = (n) => new Promise((done) => {
+      const c = fork(process.argv[1], [n]); let ok = false; const late = setTimeout(() => { console.log(n, 'took too long'); c.kill('SIGKILL') }, 60000)
+      c.on('message', (m) => { if (m === 'passed') { ok = true; c.kill('SIGKILL') } }); c.on('exit', () => { clearTimeout(late); done(ok) })
+    })
+    let failed = 0; for (const n of process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(parts)) if (!await run(n)) { failed++; console.log('FAILED', n) }
+    process.exit(failed ? 1 : 0)
+  }
+}

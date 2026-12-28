@@ -10,9 +10,9 @@ Facts, as of 28 December 2026:
 - Calls: every frame is encrypted with AES-GCM and a 256-bit key. Those keys travel through the same post-quantum sessions.
 - There is no older mode to fall back to. The price is that Nacre can't chat with Element or other Matrix apps.
 - Identities and devices are still signed with Ed25519 alone. That can't open a recording, but it doesn't protect against someone who can forge such a signature while a chat is being set up. ML-DSA is being added next to it and isn't in the app yet.
-- The server can't read messages, files or calls. It does see accounts, who is in which chat, chat names, when and how much someone sends, who calls whom, and IP addresses.
+- The server can't read messages, files or calls. It does see accounts, who is in which chat, chat names, when and how much someone sends, who calls whom, and IP addresses. It can also hold messages back, delete them, or put someone into a group. At the very first contact, comparing seven pictures is what shows that a contact's keys are really theirs.
 - Messages and files are deleted from the server after 30 days.
-- Tested on an Android 15 emulator, iPhone simulators with iOS 18 and 26, and a clean Arm server. Not tested on real phones.
+- Tested on an Android 15 emulator and a clean Arm server on every change. On iPhone simulators, the newest versions haven't completed the whole test yet. Not tested on real phones.
 - Nacre isn't the only messenger with post-quantum keys: Signal and iMessage have them, and WhatsApp began to add them on 21 December 2026.
 - Nacre isn't made or endorsed by Matrix, Element, LiveKit or Signal.
 

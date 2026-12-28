@@ -31,7 +31,7 @@
 <li><b>Old keys go.</b> When Alice has checked his message, she does the same mix from her side, and deletes the private keys that she no longer needs.</li>
 </ol>
 <pre tabindex="0"><code>(ct, ss)     = ML-KEM-768.Encaps(K_old)
-H            = SHA-256(label || T_old || T_new || K_old || ct || K_new)
+H            = SHA-256(label || "_STEP" || T_old || T_new || K_old || ct || K_new)
 R_new || C   = HKDF-SHA-256(salt = R_old,
                             ikm  = X25519(T_new, T_old) || ss,
                             info = label || "_RATCHET" || H)</code></pre>

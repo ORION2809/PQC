@@ -35,14 +35,16 @@
 
 <section><h2>When people come and go</h2>
 <ul>
-<li><b>Someone joins or leaves:</b> everyone makes a new key. The old one works for a moment longer, so that nothing stutters, and then it’s gone. Whoever left can’t follow the rest of the call.</li>
+<li><b>Someone joins or leaves:</b> everyone makes a new key. The old one works for ten seconds longer, so that nothing stutters, and then it’s gone. Whoever left can’t follow the rest of the call.</li>
 <li><b>A key gets lost on the way:</b> the device asks for it again. The sender gives its current key only to a device that this key was made for, so nobody gets hold of an older one.</li>
+<li><b>A frame arrives twice:</b> it plays once, so the server can’t play again what someone said a minute ago. It can hold a frame back and pass it on late.</li>
+<li><b>Someone is muted:</b> only they can switch their microphone or camera back on. The server and the others can’t.</li>
 <li><b>Someone’s identity has changed:</b> their rings and keys are refused until you’ve accepted the change.</li>
 </ul>
 </section>
 
 <section><h2>What the media server learns</h2>
-<p>Who’s in the call, their addresses, when it starts and ends, how big the frames are, and who’s talking, since silence is smaller than speech. It gets a hash in place of the chat’s name.</p>
+<p>Who’s in the call, by their chat address and device, their IP addresses, when it starts and ends, how big the frames are, and who’s talking, since silence is smaller than speech. It gets a hash in place of the chat’s name.</p>
 <p>It lets people in by a ticket that’s valid for two minutes. A small service hands those out after checking with the chat server who’s asking. It never sees a key.</p>
 </section>
 
@@ -67,8 +69,9 @@
 </ul>
 </section>
 
-<section><h2>What stays classical</h2>
+<section><h2>What stays open</h2>
 <ul>
+<li><b>Who is speaking.</b> Frames aren’t signed, and everyone in a call has everyone’s current key. Someone who is in the call and also controls the media server could speak in another member’s name. Nobody else could.</li>
 <li><b>The outer layer.</b> DTLS-SRTP between device and server still uses elliptic curves. It wraps frames that are already encrypted, so breaking it later shows who called whom and when, but no picture and no sound.</li>
 <li><b>Signatures.</b> They prove who owns a device, with Ed25519 alone. That can’t open a recorded call. Against someone who can forge a signature during the call, it wouldn’t help.</li>
 </ul>

@@ -108,6 +108,7 @@ footer { position: relative; padding: 26px var(--side) max(26px, env(safe-area-i
 .last { height: auto; display: flex; flex-direction: column } .last .stick { position: relative; min-height: 118svh }
 
 /* ---- a phone: the scene above, the words below */
+@media (max-height: 1000px) { #event { max-height: 9rem } }
 @media (max-width: 760px), (max-aspect-ratio: 1/1) {
   body { font-size: 1rem }
   .shade { background: linear-gradient(0deg, rgb(5 16 21 / .5), transparent 34%), linear-gradient(180deg, rgb(5 16 21 / .42), transparent 15%) }
