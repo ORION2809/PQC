@@ -210,7 +210,9 @@ impl Engine {
                 let timeline = self.timeline(&active, &args.room).await?;
                 match args.id()? {
                     TimelineEventItemId::EventId(event) => {
-                        delete_for_everyone(timeline.room(), &event).await?;
+                        if !delete_for_everyone(timeline.room(), &event).await? {
+                            active.finish_deleting(timeline.room(), &event).await;
+                        }
                     }
                     id => timeline.redact(&id, None).await?,
                 }

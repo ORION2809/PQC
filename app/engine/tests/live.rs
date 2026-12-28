@@ -193,6 +193,162 @@ async fn chat(alice: &Device, bob: &Device, bob_id: &str) -> String {
     room
 }
 
+/// A group that Alice starts, with everybody in it.
+async fn group(alice: &Device, others: &[(&Device, &str)]) -> String {
+    let people: Vec<_> = others.iter().map(|(_, id)| id).collect();
+    let room = alice
+        .run(
+            "rooms.start_group",
+            json!({ "name": "Crew", "people": people }),
+        )
+        .await["room"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (person, _) in others {
+        person
+            .until("the invite", "rooms.list", json!({}), |list| {
+                list["rooms"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["id"] == *room)
+            })
+            .await;
+        person.run("rooms.accept", json!({ "room": room })).await;
+    }
+    for person in others.iter().map(|(one, _)| *one).chain([alice]) {
+        person
+            .until("everyone", "rooms.info", json!({ "room": room }), |info| {
+                info["people"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|p| p["invited"] == false)
+                    .count()
+                    == others.len() + 1
+            })
+            .await;
+        person.run("timeline.open", json!({ "room": room })).await;
+    }
+    room
+}
+
+/// Someone's account without the app: what the server lets them write and read.
+struct ByHand {
+    server: String,
+    token: String,
+}
+
+impl ByHand {
+    async fn new(server: &str, user: &str) -> Self {
+        let mut one = Self {
+            server: server.to_owned(),
+            token: String::new(),
+        };
+        let login = json!({
+            "type": "m.login.password", "password": PASSWORD,
+            "identifier": { "type": "m.id.user", "user": user },
+        });
+        let answer = one.ask("POST", "login", login).await;
+        one.token = answer["access_token"].as_str().unwrap().to_owned();
+        one
+    }
+
+    async fn ask(&self, method: &str, path: &str, body: Value) -> Value {
+        let url = format!("{}/_matrix/client/v3/{path}", self.server);
+        let mut ask = matrix_sdk::reqwest::Client::new()
+            .request(method.parse().unwrap(), url)
+            .bearer_auth(&self.token);
+        if !body.is_null() {
+            ask = ask.body(body.to_string());
+        }
+        let answer = ask.send().await.unwrap();
+        let (status, text) = (answer.status(), answer.text().await.unwrap());
+        assert!(status.is_success(), "{method} {path}: {text}");
+        serde_json::from_str(&text).unwrap()
+    }
+
+    async fn send(&self, room: &str, kind: &str, content: Value) -> String {
+        let id = u32::from_be_bytes(random_secret()[..4].try_into().unwrap());
+        let path = format!("rooms/{room}/send/{kind}/{id}");
+        let answer = self.ask("PUT", &path, content).await;
+        answer["event_id"].as_str().unwrap().to_owned()
+    }
+
+    /// What the server still has of the encrypted messages that this person sent.
+    async fn left_of(&self, room: &str, user: &str) -> usize {
+        let path = format!("rooms/{room}/messages?dir=b&limit=100");
+        let page = self.ask("GET", &path, Value::Null).await;
+        let events = page["chunk"].as_array().unwrap();
+        events
+            .iter()
+            .filter(|e| e["sender"] == *user && e["type"] == "m.room.encrypted")
+            .filter(|e| !e["content"].as_object().unwrap().is_empty())
+            .count()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_message_doesnt_depend_on_what_others_wrote_about_it() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    // Bob didn't start the group, so he can delete only what is his.
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    let carols_hand = ByHand::new(&server, &carol_id).await;
+    let claim = async |event: &Value, marker: &str| {
+        let content = json!({
+            "msgtype": "m.text", "body": "* other words",
+            "m.new_content": { "msgtype": "m.text", "body": "other words" },
+            "m.relates_to": { "rel_type": "m.replace", "event_id": event },
+        });
+        carols_hand.send(&room, "m.room.message", content).await;
+        carol
+            .run("timeline.send", json!({ "room": room, "text": marker }))
+            .await;
+        bob.sees(&room, marker).await;
+    };
+
+    bob.run("timeline.send", json!({ "room": room, "text": "first" }))
+        .await;
+    let event = carol.sees(&room, "first").await["event"].clone();
+    bob.run(
+        "timeline.edit",
+        json!({ "room": room, "event": event, "text": "first, corrected" }),
+    )
+    .await;
+    carol.sees(&room, "first, corrected").await;
+    claim(&event, "Carol was here").await;
+    assert_eq!(carols_hand.left_of(&room, &bob_id).await, 2);
+    bob.run("timeline.delete", json!({ "room": room, "event": event }))
+        .await;
+    assert_eq!(carols_hand.left_of(&room, &bob_id).await, 0);
+
+    // The same for a message that deletes itself.
+    alice
+        .run("rooms.change", json!({ "room": room, "disappearing": 5 }))
+        .await;
+    bob.until("the time", "rooms.info", json!({ "room": room }), |info| {
+        info["disappearing"] == 5
+    })
+    .await;
+    bob.run("timeline.send", json!({ "room": room, "text": "second" }))
+        .await;
+    let event = carol.sees(&room, "second").await["event"].clone();
+    claim(&event, "Carol was here again").await;
+    for _ in 0..60 {
+        if carols_hand.left_of(&room, &bob_id).await == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    panic!("the message is still on the server");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn chat_between_two_people() {
     let Some(server) = server() else { return };
@@ -426,46 +582,7 @@ async fn call_keys_go_to_the_people_in_the_call_and_change() {
         register(&server, "bob"),
         register(&server, "carol")
     );
-    let room = alice
-        .run(
-            "rooms.start_group",
-            json!({ "name": "Crew", "people": [bob_id, carol_id] }),
-        )
-        .await["room"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    for person in [&bob, &carol] {
-        person
-            .until("the invite", "rooms.list", json!({}), |list| {
-                list["rooms"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|r| r["id"] == *room)
-            })
-            .await;
-        person.run("rooms.accept", json!({ "room": room })).await;
-    }
-    for person in [&alice, &bob, &carol] {
-        person
-            .until(
-                "three people",
-                "rooms.info",
-                json!({ "room": room }),
-                |info| {
-                    info["people"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .filter(|p| p["invited"] == false)
-                        .count()
-                        == 3
-                },
-            )
-            .await;
-        person.run("timeline.open", json!({ "room": room })).await;
-    }
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
 
     let started = alice
         .run("calls.join", json!({ "room": room, "video": true }))

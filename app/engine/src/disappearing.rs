@@ -22,7 +22,7 @@ use matrix_sdk::{
     },
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::{Active, Engine, Error, Result};
 
@@ -31,6 +31,7 @@ pub(crate) const EXPIRES_IN: &str = "io.github.orion2809.expires_in";
 const STORE_KEY: &[u8] = b"nacre.disappearing";
 /// How long the sender's own device has before others step in.
 const GRACE: u64 = 60 * 60 * 1000;
+const TRY_AGAIN: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Ending {
@@ -97,7 +98,10 @@ fn files(event: &Value) -> Vec<OwnedMxcUri> {
 
 /// Delete a message for everyone, with every earlier version of it. The server
 /// can't tell which events are edits, so this device has to.
-pub(crate) async fn delete_for_everyone(room: &Room, event: &EventId) -> Result<()> {
+///
+/// An error is about the message itself. `false` means that an earlier version
+/// of it is still there and that trying again can help.
+pub(crate) async fn delete_for_everyone(room: &Room, event: &EventId) -> Result<bool> {
     let client = room.client();
     let cache = client
         .event_cache()
@@ -107,13 +111,42 @@ pub(crate) async fn delete_for_everyone(room: &Room, event: &EventId) -> Result<
         .find_event_with_relations(event, Some(vec![RelationType::Replacement]))
         .await
         .map_err(internal)?;
-    for edit in related.into_iter().flat_map(|(_, edits)| edits) {
-        if let Some(edit) = edit.event_id() {
-            room.redact(edit, None, None).await?;
+    let Some((message, edits)) = related else {
+        room.redact(event, None, None).await?;
+        return Ok(true);
+    };
+    // On a second try the message itself may be gone already.
+    if !is_deleted(message.raw()) {
+        room.redact(event, None, None).await?;
+        for file in files(&message.raw().deserialize_as_unchecked().unwrap_or_default()) {
+            let _ = client.media().remove_media_content_for_uri(&file).await;
         }
     }
-    room.redact(event, None, None).await?;
-    Ok(())
+    let mut all = true;
+    for edit in edits {
+        // Anyone can say that they edited it. The sender can't delete what others wrote.
+        if edit.sender() != message.sender() || is_deleted(edit.raw()) {
+            continue;
+        }
+        let Some(id) = edit.event_id() else { continue };
+        if let Err(error) = room.redact(id, None, None).await.map_err(Error::from)
+            && !is_final(&error)
+        {
+            tracing::info!("An earlier version couldn't be deleted yet: {error}");
+            all = false;
+        }
+    }
+    Ok(all)
+}
+
+/// Whether the server will give the same answer next time.
+fn is_final(error: &Error) -> bool {
+    ["forbidden", "not_found"].contains(&error.code)
+}
+
+fn is_deleted<T>(event: &Raw<T>) -> bool {
+    let content = event.get_field::<Value>("content").ok().flatten();
+    content.is_some_and(|content| content.as_object().is_some_and(Map::is_empty))
 }
 
 fn internal(error: impl ToString) -> Error {
@@ -184,13 +217,12 @@ impl Engine {
                 continue;
             }
             match delete_for_everyone(&room, &id).await {
-                Ok(()) => gone.push(id),
-                Err(error) if error.code == "forbidden" || error.code == "not_found" => {
-                    gone.push(id)
-                }
+                Ok(true) => gone.push(id),
+                Ok(false) => wait = wait.min(TRY_AGAIN),
+                Err(error) if is_final(&error) => gone.push(id),
                 Err(error) => {
                     tracing::info!("A message couldn't be deleted yet: {error}");
-                    wait = wait.min(Duration::from_secs(30));
+                    wait = wait.min(TRY_AGAIN);
                 }
             }
         }
@@ -229,6 +261,19 @@ impl Active {
             at: at.min(now().saturating_add(seconds.saturating_mul(1000))),
             own: json["sender"] == json!(room.own_user_id()),
             files: files(&json),
+        };
+        self.change_endings(|all| drop(all.insert(id.to_owned(), ending)))
+            .await;
+        self.endings.changed.notify_one();
+    }
+
+    /// What is left of a message that was deleted by hand goes as soon as possible.
+    pub(crate) async fn finish_deleting(&self, room: &Room, id: &EventId) {
+        let ending = Ending {
+            room: room.room_id().to_owned(),
+            at: now(),
+            own: true,
+            files: Vec::new(),
         };
         self.change_endings(|all| drop(all.insert(id.to_owned(), ending)))
             .await;
