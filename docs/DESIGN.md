@@ -200,6 +200,7 @@ The app speaks v3 only. There is no negotiation to attack.
 | Server lists a made-up device, or none | Only devices that a person's identity approved count as reached |
 | Someone sends an Olm v1 first message | Refused; no session made |
 | Room set to another algorithm | App refuses to send |
+| Server shows a message once more, as another event | Left out: the device remembers which event each message came as |
 | Server switches key backup on | Ignored |
 | Contact uses an ordinary Matrix app | Shown as not reachable securely |
 

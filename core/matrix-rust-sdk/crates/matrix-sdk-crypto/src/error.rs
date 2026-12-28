@@ -139,6 +139,12 @@ pub enum MegolmError {
     #[error("decryption failed because trust requirement not satisfied: {0}")]
     SenderIdentityNotTrusted(VerificationLevel),
 
+    /// The same encrypted message was seen before, as another event.
+    ///
+    /// Only the post-quantum mode checks this.
+    #[error("the same encrypted message was seen before, as another event")]
+    RepeatedMessage,
+
     /// The outer state key could not be verified against the inner encrypted
     /// state key and type.
     #[cfg(feature = "experimental-encrypted-state-events")]

@@ -36,6 +36,8 @@ use matrix_sdk_common::{
     locks::RwLock as StdRwLock,
     timer,
 };
+#[cfg(feature = "post-quantum")]
+use ruma::EventId;
 #[cfg(feature = "experimental-encrypted-state-events")]
 use ruma::events::{AnyStateEventContent, StateEventContent};
 use ruma::{
@@ -2442,6 +2444,42 @@ impl OlmMachine {
         }))
     }
 
+    /// Remember the event that one of our own messages became, so that the
+    /// server can't return it to us as yet another one.
+    ///
+    /// # Arguments
+    ///
+    /// - `room_id` - The room that the message was sent to.
+    /// - `content` - The encrypted content, as it was sent.
+    /// - `event_id` - The event ID that the server gave it.
+    #[cfg(feature = "post-quantum")]
+    pub async fn mark_message_as_sent(
+        &self,
+        room_id: &RoomId,
+        content: &Raw<RoomEncryptedEventContent>,
+        event_id: &EventId,
+    ) -> MegolmResult<()> {
+        let content = content.deserialize()?;
+        let content: SupportedEventEncryptionSchemes<'_> = match &content.scheme {
+            RoomEventEncryptionScheme::MegolmV1AesSha2(c) => c.into(),
+            #[cfg(feature = "experimental-algorithms")]
+            RoomEventEncryptionScheme::MegolmV2AesSha2(c) => c.into(),
+            RoomEventEncryptionScheme::Unknown(_) => return Ok(()),
+        };
+
+        self.store()
+            .is_first_event_of_message(
+                room_id,
+                content.session_id(),
+                content.message_index(),
+                self.user_id(),
+                event_id,
+            )
+            .await?;
+
+        Ok(())
+    }
+
     async fn decrypt_megolm_events(
         &self,
         room_id: &RoomId,
@@ -2469,6 +2507,21 @@ impl OlmMachine {
                     &encryption_info,
                     &decryption_settings.sender_device_trust_requirement,
                 )?;
+
+                #[cfg(feature = "post-quantum")]
+                if !self
+                    .store()
+                    .is_first_event_of_message(
+                        room_id,
+                        content.session_id(),
+                        content.message_index(),
+                        &event.sender,
+                        &event.event_id,
+                    )
+                    .await?
+                {
+                    return Err(MegolmError::RepeatedMessage);
+                }
 
                 Ok((decrypted_event, encryption_info))
             }
@@ -3635,6 +3688,7 @@ fn megolm_error_to_utd_info(
         JsonError(_) => UnableToDecryptReason::PayloadDeserializationFailure,
         MismatchedIdentityKeys(_) => UnableToDecryptReason::MismatchedIdentityKeys,
         SenderIdentityNotTrusted(level) => UnableToDecryptReason::SenderIdentityNotTrusted(level),
+        RepeatedMessage => UnableToDecryptReason::RepeatedMessage,
         #[cfg(feature = "experimental-encrypted-state-events")]
         StateKeyVerificationFailed => UnableToDecryptReason::StateKeyVerificationFailed,
 

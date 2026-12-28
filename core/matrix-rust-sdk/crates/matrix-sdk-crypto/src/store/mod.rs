@@ -93,6 +93,8 @@ pub mod caches;
 mod crypto_store_wrapper;
 mod error;
 mod memorystore;
+#[cfg(feature = "post-quantum")]
+mod remembered;
 mod traits;
 pub mod types;
 
@@ -513,6 +515,10 @@ struct StoreInner {
     /// Static account data that never changes (and thus can be loaded once and
     /// for all when creating the store).
     static_account: StaticAccountData,
+
+    /// Held while looking up and storing which event a message came as.
+    #[cfg(feature = "post-quantum")]
+    remembered_messages_lock: Mutex<()>,
 }
 
 /// Error describing what went wrong when importing private cross signing keys
@@ -598,6 +604,8 @@ impl Store {
         Self {
             inner: Arc::new(StoreInner {
                 static_account: account,
+                #[cfg(feature = "post-quantum")]
+                remembered_messages_lock: Default::default(),
                 identity,
                 store: store.clone(),
                 verification_machine,
