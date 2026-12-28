@@ -289,7 +289,8 @@ function SendFiles({ files, onLeft, room, replyTo, onClose }: { files: File[]; o
   useEffect(() => {
     const urls = files.map((file) => (/^(image|video)\//.test(file.type) ? URL.createObjectURL(file) : ''))
     setPreviews(urls)
-    return () => urls.forEach((url) => url && URL.revokeObjectURL(url))
+    // A moment later, because the ones on the screen may still be loading.
+    return () => void setTimeout(() => urls.forEach((url) => url && URL.revokeObjectURL(url)), 2000)
   }, [files])
 
   const sending = useRef(false)

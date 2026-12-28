@@ -133,10 +133,10 @@ function Changed({ people, nameOf }: { people: string[]; nameOf: (user: string) 
   )
 }
 
-const visible = (item: Item) =>
+const visible = (now: number) => (item: Item) =>
   item.kind !== 'hidden' &&
   !(item.kind === 'state' && !shownState(item.type)) &&
-  !(item.expires_at && item.expires_at < Date.now())
+  !(item.expires_at && item.expires_at <= now)
 
 /** What the app does by itself while a chat is made isn't news to anyone. */
 function withoutSetup(items: Item[], direct: boolean) {
@@ -154,7 +154,10 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
   const covered = useStore(call)?.small === false
   const [missed, setMissed] = useState(0)
   const [, tick] = useState(0)
-  const shown = withoutSetup(items.filter(visible), room.direct)
+  // One time for the whole page. A message is either still shown and has a wake-up ahead, or it's gone:
+  // with two looks at the clock it could be neither, and stayed until something else happened.
+  const now = Date.now()
+  const shown = withoutSetup(items.filter(visible(now)), room.direct)
   // Everything that was loaded stays loaded, but only a part of a long chat is drawn: the newest
   // messages, or for someone who scrolled back, all from `top` on. Each new message would take
   // longer to show otherwise.
@@ -213,7 +216,7 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
   }, [last?.event, atEnd, room.id, covered])
 
   // Messages that disappear go when their time comes, also without news.
-  const nextEnd = Math.min(...shown.flatMap((item) => [item.expires_at, item.reply?.expires_at]).filter((at): at is number => !!at && at > Date.now()))
+  const nextEnd = Math.min(...shown.flatMap((item) => [item.expires_at, item.reply?.expires_at]).filter((at): at is number => !!at && at > now))
   useEffect(() => {
     if (nextEnd === Infinity) return
     const wait = setTimeout(() => tick((n) => n + 1), Math.min(Math.max(nextEnd - Date.now(), 250), 60_000))
@@ -271,7 +274,8 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
     <>
       <div className="timeline" ref={box} onScroll={onScroll} tabIndex={0} role="log" aria-label="Messages">
         <div className="timeline-inner">
-          {atStart && start === 0 ? <Beginning room={room} /> : <span className="spinner older" aria-label="Loading older messages" />}
+          {/* It turns only while someone can see it: an animation costs battery, also out of sight. */}
+          {atStart && start === 0 ? <Beginning room={room} /> : <span className={`older ${atEnd || start > 0 ? 'spinner still' : 'spinner'}`} role="status" aria-label={atEnd || start > 0 ? undefined : 'Loading older messages'} />}
           {drawn.map((item, place) => {
             const index = start + place
             if (item.kind === 'day') return <div key={item.id} className="day"><span>{day(item.at)}</span></div>
@@ -294,7 +298,7 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
                 readBy={item.read_by?.length ? item.read_by : NOBODY}
                 read={index <= readTo}
                 ended={calls.get(item.id)}
-                quoteOver={Boolean(item.reply?.expires_at && item.reply.expires_at < Date.now())}
+                quoteOver={Boolean(item.reply?.expires_at && item.reply.expires_at <= now)}
                 onReply={reply}
                 onEdit={edit}
                 onJump={jump}

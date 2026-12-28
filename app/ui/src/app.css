@@ -323,6 +323,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .invite .pair { margin-top: 0.75rem; }
 .invite .button { min-height: 2.375rem; padding: 0 0.75rem; font-size: 0.875rem; }
 .skeleton > div { display: flex; gap: 0.8125rem; padding: 0.625rem; }
+.spinner.still { animation: none; visibility: hidden; }
 .skeleton i { display: block; border-radius: 0.5rem; background: var(--pressed); animation: fade 1.3s ease-in-out infinite alternate; }
 .skeleton > div > i { width: 2.75rem; height: 2.75rem; border-radius: 50%; }
 .skeleton span { flex: 1; display: grid; gap: 0.5rem; align-content: center; }
