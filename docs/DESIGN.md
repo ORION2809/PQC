@@ -268,12 +268,18 @@ lasting proof that the two had a session, though of nothing that was said. The s
 
 Sessions from before a device had its certificate aren't used to send it anything; the app opens a new one.
 They may still deliver room keys, which nobody sends a second time, until the first message arrives
-over a signed session. Nothing else is taken from them, neither call keys nor secrets.
+over a signed session, and for one day at most after the app learned that the device signs. Nothing else
+is taken from them, neither call keys nor secrets.
 
 Such messages come only once, and often before the server has shown the sender's device. The app then
 keeps them closed and asks for the device. It opens them in their order as soon as the sender's identity
-vouches for it, also after a restart. It keeps up to 100 for one person and 1,000 in all, for 30 days.
+vouches for it, also after a restart. It keeps up to 100 for one person and 1,000 in all, for 30 days, and
+if there are more, the oldest of whoever has the most go.
 What a new contact's older app sent before the update stays closed, since nothing proves it.
+
+While older apps count, a device of one's own that was there before still gets the account's secrets without
+a certificate, as it does today. Someone who can break Ed25519 and X25519 at that very time could take its
+place. This ends together with the older apps.
 
 A device publishes its one-time keys under the new name only, and its fallback key also under the
 older one, for the apps that know no other. After the update it makes new keys in the same step as

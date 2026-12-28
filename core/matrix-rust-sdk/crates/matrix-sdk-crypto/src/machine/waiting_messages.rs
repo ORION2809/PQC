@@ -19,7 +19,7 @@
 //! in the store. It's opened as soon as the sender's identity vouches for the
 //! device, before all later messages.
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use matrix_sdk_common::{deserialized_responses::ProcessedToDeviceEvent, sleep::sleep};
 use ruma::{
@@ -43,12 +43,40 @@ use crate::{
 const MESSAGES: &str = "messages-from-unknown-devices";
 
 /// The server can send as many messages in anyone's name as it likes. So there
-/// is a limit for one person, where the oldest ones go, and one for all.
+/// is a limit for one person, where the oldest ones go, and one for all, where
+/// they go for whoever has the most.
 const MESSAGES_PER_USER: usize = 100;
 const MESSAGES_IN_ALL: usize = 1000;
 
 /// For as long as a server keeps messages.
 const DAYS: u64 = 30;
+
+/// Many names with many messages each don't push out the few of someone else.
+fn make_room(rest: &mut Vec<WaitingMessage>) {
+    if rest.len() <= MESSAGES_IN_ALL {
+        return;
+    }
+    warn!("Too many messages from unknown devices");
+
+    let mut counts = BTreeMap::<OwnedUserId, usize>::new();
+    for message in rest.iter() {
+        *counts.entry(message.sender.clone()).or_default() += 1;
+    }
+    let mut going = BTreeMap::<OwnedUserId, usize>::new();
+    for _ in MESSAGES_IN_ALL..rest.len() {
+        if let Some((user, count)) = counts.iter_mut().max_by_key(|(_, count)| **count) {
+            *count -= 1;
+            *going.entry(user.clone()).or_default() += 1;
+        }
+    }
+    rest.retain(|message| match going.get_mut(&message.sender) {
+        Some(more) if *more > 0 => {
+            *more -= 1;
+            false
+        }
+        _ => true,
+    });
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct WaitingMessage {
@@ -202,12 +230,13 @@ impl OlmMachine {
                     rest.remove(oldest);
                 }
             }
-            if rest.len() >= MESSAGES_IN_ALL {
-                warn!("Too many messages from unknown devices");
-                break;
-            }
             rest.push(message);
+            // Not each time, but before counting takes long.
+            if rest.len() >= 2 * MESSAGES_IN_ALL {
+                make_room(rest);
+            }
         }
+        make_room(&mut waiting.rest);
 
         let all: Vec<_> = waiting.ready.iter().chain(&waiting.rest).collect();
         // Like what was received, see `save_what_was_received`.
@@ -230,5 +259,36 @@ impl OlmMachine {
 
     async fn save_waiting_messages<T: Serialize>(&self, messages: &[T]) -> StoreResult<()> {
         self.store().set_custom_value(MESSAGES, serde_json::to_vec(messages)?).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_many_names_do_not_push_out_someone_else() {
+        let message = |sender: &str, number: usize| WaitingMessage {
+            sender: UserId::parse(format!("@{sender}:localhost")).unwrap(),
+            sender_key: Curve25519PublicKey::from_bytes([1; 32]),
+            since: MilliSecondsSinceUnixEpoch::now(),
+            event: Raw::new(&serde_json::json!({ "number": number })).unwrap().cast_unchecked(),
+        };
+        let mut rest = vec![message("bob", 0), message("bob", 1)];
+        for name in 0..20 {
+            rest.extend((0..MESSAGES_PER_USER).map(|n| message(&format!("junk{name}"), n)));
+        }
+        rest.push(message("carol", 0));
+
+        make_room(&mut rest);
+
+        assert_eq!(rest.len(), MESSAGES_IN_ALL);
+        let of = |name: &str| {
+            let of_name = rest.iter().filter(|one| one.sender.localpart() == name);
+            of_name.map(|one| one.event.get_field("number").unwrap().unwrap()).collect::<Vec<usize>>()
+        };
+        assert_eq!((of("bob"), of("carol")), (vec![0, 1], vec![0]));
+        // The newest ones of the others stay.
+        assert_eq!(of("junk7").last(), Some(&(MESSAGES_PER_USER - 1)));
     }
 }

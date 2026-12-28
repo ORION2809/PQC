@@ -704,6 +704,32 @@ async fn test_sessions_from_before_are_replaced() {
     assert!(bob.read(alice.write(&bob, CALL_KEY, json!({})).await).await.is_some());
 }
 
+/// If nothing signed ever comes, the older sessions end by themselves.
+#[async_test]
+async fn test_sessions_from_before_end_after_a_day() {
+    let (alice, bob) = from_before().await;
+    let mut old = bob.sessions_with(&alice).await.remove(0);
+    let to_alice = bob.device_of(&alice).await;
+    require_certificates();
+    alice.show_to(&bob, true).await;
+    bob.show_to(&alice, true).await;
+
+    for (hours, arrives) in [(23, true), (25, false)] {
+        let mut device = alice.device_of(&bob).await;
+        let ago = std::time::Duration::from_secs(hours * 60 * 60);
+        let since = std::time::SystemTime::now() - ago;
+        device.set_signs_since(ruma::MilliSecondsSinceUnixEpoch::from_system_time(since).unwrap());
+        alice.machine.store().save_device_data(&[device]).await.unwrap();
+
+        let room = room_id!("!room:localhost");
+        let group = bob.account().await.create_group_session_pair_with_defaults(room).await;
+        let room_key = serde_json::to_value(group.0.as_content().await).unwrap();
+        let content = old.encrypt(&to_alice, "m.room_key", &room_key, None).await.unwrap();
+        assert_eq!(alice.read(event(bob.user(), &content)).await.is_some(), arrives);
+        assert_eq!(alice.has_room_key(group.0.session_id()).await, arrives);
+    }
+}
+
 /// Bob's app is new, and he doesn't know yet that Alice's is too. He goes on
 /// with the session from before and signs that one.
 #[async_test]

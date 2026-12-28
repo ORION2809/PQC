@@ -1716,8 +1716,9 @@ impl Account {
     /// with?
     ///
     /// A device that signs its sessions has to have signed this one. Sessions
-    /// from before we knew that go on for what may still be on its way: room
-    /// keys, which nobody sends a second time.
+    /// from before we knew that go on for a day, for what may still be on its
+    /// way: room keys, which nobody sends a second time. The server decides when
+    /// the first signed message gets here, so that alone would be no limit.
     #[cfg(feature = "post-quantum")]
     async fn check_session(
         store: &Store,
@@ -1749,7 +1750,7 @@ impl Account {
             | (
                 SessionProof::Classical,
                 AnyDecryptedOlmEvent::RoomKey(_) | AnyDecryptedOlmEvent::Dummy(_),
-            ) => Ok(()),
+            ) if device.signs_since_today() => Ok(()),
             _ => Err(EventError::UnsignedSession.into()),
         }
     }

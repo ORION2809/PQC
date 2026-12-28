@@ -114,6 +114,11 @@ pub struct DeviceData {
     #[cfg(feature = "post-quantum")]
     #[serde(default)]
     hybrid: Option<HybridDevice>,
+    /// Since when we know that this device signs its keys and sessions, by our
+    /// own clock.
+    #[cfg(feature = "post-quantum")]
+    #[serde(default)]
+    signs_since: Option<MilliSecondsSinceUnixEpoch>,
     /// We knew this device before its owner had a certificate, so it counts
     /// without one. Devices that were stored without this field are older.
     #[cfg(feature = "post-quantum")]
@@ -729,6 +734,8 @@ impl DeviceData {
             #[cfg(feature = "post-quantum")]
             hybrid: None,
             #[cfg(feature = "post-quantum")]
+            signs_since: None,
+            #[cfg(feature = "post-quantum")]
             known_before: !certificate::required(),
         }
     }
@@ -1203,8 +1210,25 @@ impl DeviceData {
         let new = hybrid != self.hybrid && promises(&hybrid) >= promises(&self.hybrid);
         if new {
             self.hybrid = hybrid;
+            if self.ml_dsa_signing_key().is_some() && self.signs_since.is_none() {
+                self.signs_since = Some(MilliSecondsSinceUnixEpoch::now());
+            }
         }
         new
+    }
+
+    /// Did we learn only in the last day that this device signs its sessions?
+    /// What it sent before that arrives within that time.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn signs_since_today(&self) -> bool {
+        const DAY: u64 = 24 * 60 * 60 * 1000;
+        let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
+        self.signs_since.is_some_and(|since| now.saturating_sub(since.get().into()) < DAY)
+    }
+
+    #[cfg(all(test, feature = "post-quantum"))]
+    pub(crate) fn set_signs_since(&mut self, since: MilliSecondsSinceUnixEpoch) {
+        self.signs_since = Some(since);
     }
 
     /// Get the local timestamp of when this device was first persisted, in
@@ -1233,6 +1257,8 @@ impl TryFrom<&DeviceKeys> for DeviceData {
             olm_wedging_index: Default::default(),
             #[cfg(feature = "post-quantum")]
             hybrid: None,
+            #[cfg(feature = "post-quantum")]
+            signs_since: None,
             #[cfg(feature = "post-quantum")]
             known_before: !certificate::required(),
         })
