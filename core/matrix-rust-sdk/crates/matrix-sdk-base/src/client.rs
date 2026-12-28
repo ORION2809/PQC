@@ -23,6 +23,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     fmt,
     ops::Deref,
+    sync::atomic::Ordering,
 };
 
 use eyeball::{SharedObservable, Subscriber};
@@ -566,6 +567,7 @@ impl BaseClient {
         // about this room before. Let's modify the existing state now.
         if room.state() != RoomState::Joined {
             let store_guard = self.state_store_lock().lock().await;
+            let was_invited = room.state() == RoomState::Invited;
 
             #[cfg(feature = "e2e-encryption")]
             {
@@ -602,6 +604,7 @@ impl BaseClient {
                 (info, RoomInfoNotableUpdateReasons::MEMBERSHIP)
             })
             .await?;
+            room.invite_accepted.store(was_invited, Ordering::SeqCst);
         }
 
         Ok(room)

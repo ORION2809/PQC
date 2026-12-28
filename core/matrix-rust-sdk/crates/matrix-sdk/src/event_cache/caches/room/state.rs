@@ -601,7 +601,7 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             all_events: mut events,
             mut in_memory_duplicated_event_ids,
             mut in_store_duplicated_event_ids,
-            non_empty_all_duplicates: all_duplicates,
+            non_empty_all_duplicates: mut all_duplicates,
         } = filter_duplicate_events(
             &self.state.own_user_id,
             &self.store,
@@ -612,6 +612,12 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         .await?;
 
         let from_send_queue = events.iter().any(|event| event.waiting_on_remote_echo);
+
+        all_duplicates = all_duplicates
+            && self.state.room_linked_chunk.stand_in_this_order(
+                events.iter(),
+                &[&in_memory_duplicated_event_ids, &in_store_duplicated_event_ids],
+            );
 
         // Sync was faster than the send response: keep its copy, which is the
         // authoritative one.

@@ -725,6 +725,11 @@ pub enum RefreshTokenError {
     /// An error occurred interacting with the OAuth 2.0 API.
     #[error(transparent)]
     OAuth(#[from] Arc<OAuthError>),
+
+    /// The new tokens couldn't be saved, so they aren't used. The old ones stay
+    /// good for another try.
+    #[error("the new session tokens couldn't be saved")]
+    NotSaved,
 }
 
 impl RefreshTokenError {
@@ -744,6 +749,8 @@ impl RefreshTokenError {
                     _ => None,
                 }
             }
+
+            Self::NotSaved => None,
 
             Self::OAuth(oauth_error) => matches!(
                 &**oauth_error,

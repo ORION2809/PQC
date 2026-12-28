@@ -53,7 +53,7 @@ jobs:
       - name: A round
         run: |
           export NACRE_BIN=$PWD/built PYTHON=~/synapse/bin/python LIVEKIT=/usr/local/bin/livekit-server NACRE_SHIM_LIB=/tmp/shim.so
-          xvfb-run -a -s "-screen 0 1600x1200x24" node --no-warnings tests/users/run.mjs --out ~/round --seed ${{ matrix.seed }} --minutes ${{ needs.plan.outputs.minutes }} --every 8 --people "$(node tests/users/some.mjs ${{ matrix.seed }} 8)"
+          xvfb-run -a -s "-screen 0 1600x1200x24" node --no-warnings tests/users/run.mjs --out ~/round --seed ${{ matrix.seed }} --minutes ${{ needs.plan.outputs.minutes }} --every 8 --people "$(node tests/users/some.mjs ${{ matrix.seed }} 6)"
       - name: What came out
         if: always()
         run: node tests/users/public.mjs ~/round

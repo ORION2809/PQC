@@ -75,7 +75,7 @@ use crate::{
     olm::SenderData,
     store::{
         Store,
-        types::{Changes, DeviceChanges},
+        types::Changes,
     },
     types::{
         CrossSigningKey, DeviceKeys, EventEncryptionAlgorithm, OneTimeKey, SignedKey,
@@ -1515,26 +1515,12 @@ impl Account {
 
                 // We need to add the new session to the session cache,
                 // otherwise we might try to create the same session again.
-                // TODO: separate the session cache from the storage so we only
-                // add it to the cache but don't store it.
-                let mut changes =
-                    Changes { sessions: vec![result.session.clone()], ..Default::default() };
-
-                // Any new Olm session will bump the Olm wedging index for the
-                // sender's device, if we have their device, which will cause us
-                // to re-send existing Megolm sessions to them the next time we
-                // use the session. If we don't have their device, this means
-                // that we haven't tried to send them any Megolm sessions yet,
-                // so we don't need to worry about it.
-                if let Some(device) = store.get_device_from_curve_key(sender, sender_key).await? {
-                    let mut device_data = device.inner;
-                    device_data.olm_wedging_index.increment();
-
-                    changes.devices =
-                        DeviceChanges { changed: vec![device_data], ..Default::default() };
-                }
-
-                store.save_changes(changes).await?;
+                //
+                // Unlike in the upstream SDK it isn't stored here, but together
+                // with what the message holds. If only the session gets to the
+                // disk, because the app is closed or the disk is full, the
+                // message can't be opened when it comes again.
+                store.cache_session(result.session.clone()).await;
 
                 Ok((SessionType::New(result.session), result.plaintext))
             }
@@ -1572,11 +1558,9 @@ impl Account {
                 // We might have created a new session but decryption might
                 // still have failed, store it for the error case here, this is
                 // fine since we don't expect this to happen often or at all.
-                match session {
-                    SessionType::New(s) | SessionType::Existing(s) => {
-                        store.save_sessions(&[s]).await?;
-                    }
-                }
+                let mut changes = Changes::default();
+                note_used_session(store, sender, session, &mut changes).await?;
+                store.save_changes(changes).await?;
 
                 warn!(
                     error = ?e,
@@ -2055,6 +2039,35 @@ fn satisfies_sender_trust_requirement(
             | VerificationLevel::MismatchedSender => false,
         },
     }
+}
+
+/// Adds the session that opened a message to what has to be saved.
+pub(crate) async fn note_used_session(
+    store: &Store,
+    sender: &UserId,
+    session: SessionType,
+    changes: &mut Changes,
+) -> OlmResult<()> {
+    match session {
+        SessionType::Existing(session) => changes.sessions.push(session),
+        SessionType::New(session) => {
+            let sender_key = session.sender_key();
+            changes.sessions.push(session);
+
+            // Any new Olm session will bump the Olm wedging index for the
+            // sender's device, if we have their device, which will cause us
+            // to re-send existing Megolm sessions to them the next time we
+            // use the session. If we don't have their device, this means
+            // that we haven't tried to send them any Megolm sessions yet,
+            // so we don't need to worry about it.
+            if let Some(device) = store.get_device_from_curve_key(sender, sender_key).await? {
+                let mut device_data = device.inner;
+                device_data.olm_wedging_index.increment();
+                changes.devices.changed.push(device_data);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ import { people, day, shortName, shownState } from '../format'
 import { twins } from '../names'
 import { howCallsEnded } from '../notes'
 import { inView } from '../system'
-import { app, attempt, chats, connection, identities, loadOlder, openRoom, readReceipts, typing, useStore, wantedEvent } from '../store'
+import { app, attempt, chats, connection, identities, loadOlder, openRoom, readReceipts, say, typing, useStore, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -272,6 +272,7 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
     if (goTo.current && show(goTo.current, 'instant')) goTo.current = null
   })
   const wanted = useStore(wantedEvent)
+  const [looked, setLooked] = useState(0)
   useEffect(() => {
     if (!wanted) return
     const at = shown.findIndex((item) => item.event === wanted)
@@ -282,8 +283,21 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
       tick((n) => n + 1)
       wantedEvent.set(null)
     } else if (atStart) wantedEvent.set(null)
-    else void loadOlder(room.id)
-  }, [wanted, items, atStart])
+    else {
+      // Look again afterwards. The messages can come before the loading is over, and then nothing
+      // else changes that would start the next part.
+      let current = true
+      void loadOlder(room.id).then((through) => {
+        if (!current) return
+        if (through) setLooked((n) => n + 1)
+        else {
+          wantedEvent.set(null)
+          say('Older messages can’t be loaded right now.', 'error')
+        }
+      })
+      return () => void (current = false)
+    }
+  }, [wanted, items, atStart, looked])
 
   const calls = useMemo(() => howCallsEnded(items, me, room.in_call), [items, me, room.in_call])
 

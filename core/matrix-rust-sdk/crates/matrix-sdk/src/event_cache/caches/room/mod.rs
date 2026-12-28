@@ -1596,6 +1596,52 @@ mod timed_tests {
         assert_eq!(event_ids(&room_event_cache).await, ["$y", "$w", "$v", "$b", "$u"]);
     }
 
+    /// Not part of the upstream SDK.
+    #[async_test]
+    async fn test_a_known_event_in_the_wrong_place_is_moved() {
+        let room_id = TestRoom::Default;
+        let client = MockClientBuilder::new(None).build().await;
+        let own_user_id = client.user_id().unwrap().to_owned();
+
+        let event_cache = client.event_cache().unwrap();
+        client.base_client().get_or_create_room(room_id.into(), RoomState::Joined);
+        let (room_event_cache, _drop_handles) = event_cache.room(room_id.into()).await.unwrap();
+
+        let f = EventFactory::new().room(room_id);
+        let ev_x = f.text_msg("x").sender(User::Alice).event_id(event_id!("$x")).into_event();
+        let ev_y = f.text_msg("y").sender(User::Alice).event_id(event_id!("$y")).into_event();
+        let ev_a = f.text_msg("a").sender(&own_user_id).event_id(event_id!("$a")).into_event();
+
+        sync_events(&room_event_cache, vec![ev_x]).await;
+
+        // `$a` is sent after `$y`, while a gappy sync that ends with `$y` is on its way.
+        room_event_cache.insert_sent_event_from_send_queue(ev_a.clone()).await.unwrap();
+        room_event_cache
+            .handle_joined_room_update(
+                Timeline {
+                    limited: true,
+                    prev_batch: Some("gap".to_owned()),
+                    events: vec![ev_y.clone()],
+                },
+                MaybeReceiptEventContent::none(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(event_ids(&room_event_cache).await, ["$y"]);
+
+        // The connection starts over, and the server tells of the newest events once
+        // more. Both are known, but `$a` stands before the gap.
+        sync_events(&room_event_cache, vec![ev_y.clone(), ev_a.clone()]).await;
+        assert_eq!(event_ids(&room_event_cache).await, ["$y", "$a"]);
+
+        // Once it's in place, it stays there.
+        sync_events(&room_event_cache, vec![ev_y, ev_a]).await;
+        assert_eq!(event_ids(&room_event_cache).await, ["$y", "$a"]);
+    }
+
     #[async_test]
     async fn test_reload_forgets_unsynced_sent_events() {
         let room_id = TestRoom::Default;

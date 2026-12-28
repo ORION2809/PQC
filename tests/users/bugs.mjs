@@ -796,6 +796,111 @@ const BUGS = {
       return { there: !all || !gone, seen }
     },
   },
+  B41: {
+    words: 'A picture whose download dies halfway never shows, even when the connection is good again',
+    async run({ ann: g, ben, pair }, c) {
+      await g.enter(pair); await ben.enter(pair)
+      const before = ben.engine.line.counts.lost
+      ben.engine.line.set('files')
+      await g.page.getByTestId('files').setInputFiles(file(c, 'photo', 'halfway'))
+      await g.page.getByRole('dialog').getByLabel('Caption').fill('the harbour')
+      await g.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click()
+      const arrived = await until(async () => (await texts(ben)).includes('the harbour'), 30_000)
+      const died = await until(async () => ben.engine.line.counts.lost > before, 15_000)
+      ben.engine.line.set('good')
+      const picture = ben.page.locator('.message', { hasText: 'the harbour' }).locator('.picture-button img')
+      const from = Date.now()
+      const there = await until(async () => (await picture.count()) > 0, 90_000, 500)
+      return { there: !arrived || !died || !there, seen: { arrived: Boolean(arrived), died: Boolean(died), shownAfter: there ? Math.round((Date.now() - from) / 1000) : null } }
+    },
+  },
+  B42: {
+    words: 'One message that can’t be sent holds up everything that is written after it in that chat',
+    async run({ ann: g, ben, pair }) {
+      const run = (command, args) => g.page.evaluate(([command, args]) => window.ear.run(command, args), [command, { room: pair, ...args }])
+      await g.enter(pair); await ben.enter(pair)
+      // More than the server takes in one message.
+      await run('timeline.send', { text: `far too long ${'x'.repeat(90_000)}`, mentions: [] })
+      const failed = await until(async () => (await g.messages()).some((one) => one.text.startsWith('far too long') && one.state === 'failed'), 20_000)
+      await post(g, pair, 'does this one go?')
+      const there = await until(async () => (await texts(ben)).includes('does this one go?'), 15_000)
+      const state = (await g.messages()).findLast((one) => one.text === 'does this one go?')?.state
+      return { there: !failed || !there, seen: { failed: Boolean(failed), arrived: Boolean(there), itSays: state } }
+    },
+  },
+  B43: {
+    words: 'Messages that arrive while the disk is full can’t be opened later either',
+    async run({ ann: g, ben, pair }) {
+      const run = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args), [command, { room: pair, ...args }])
+      await ben.enter(pair)
+      const lost = []
+      for (let turn = 0; turn < 2; turn++) {
+        ben.engine.fullDisk(true)
+        // Opened again, the app writes with a new key, and that one has to be kept.
+        await g.crash(100); await until(async () => (await g.look()).heading === 'home', 40_000)
+        await until(() => run(g, 'timeline.open', {}).then(() => true, () => false), 15_000)
+        for (const one of ['a', 'b']) await run(g, 'timeline.send', { text: `full ${turn}${one}`, mentions: [] })
+        await wait(5000)
+        ben.engine.fullDisk(false)
+        for (const one of ['a', 'b']) if (!(await until(async () => (await texts(ben)).includes(`full ${turn}${one}`), 30_000, 500))) lost.push(`${turn}${one}`)
+      }
+      return { there: lost.length > 0, seen: { lost } }
+    },
+  },
+  B44: {
+    words: 'Hanging up without a connection, then calling someone else: the first chat says for hours that a call is going on',
+    async run({ ann: g, ben, pair, second }) {
+      const inCall = async () => Boolean((await ben.rooms())?.find((one) => one.id === pair)?.in_call)
+      await g.enter(pair)
+      await g.button('Voice call').click()
+      const began = await until(inCall, 20_000)
+      await ben.button('Decline').click({ timeout: 4000 }).catch(() => {})
+      g.engine.line.set('cut')
+      await g.button('Leave the call').first().click()
+      await until(async () => !(await g.look()).call, 10_000); await wait(5500)
+      g.engine.line.set('good')
+      await until(async () => (await g.look()).online === 'online', 15_000)
+      await g.enter(second)
+      await g.button('Voice call').click()
+      const ended = await until(async () => !(await inCall()), 45_000, 500)
+      await g.button('Leave the call').first().click({ timeout: 4000 }).catch(() => {})
+      return { there: !began || !ended, seen: { began: Boolean(began), ended: Boolean(ended) } }
+    },
+  },
+  B45: {
+    words: 'The disk is full while the app gets new sign-in tokens, and it’s closed after that: the server refuses this device from then on',
+    async run({ ann, ben, pair }) {
+      // On these test servers a token lasts 45 seconds.
+      await ben.home()
+      ben.engine.fullDisk(true); await wait(62_000)
+      await ben.crash(300); ben.engine.fullDisk(false)
+      const home = await until(async () => (await ben.look()).heading === 'home', 30_000)
+      await ann.enter(pair); await post(ann, pair, 'are you still there?')
+      const got = async () => (await ben.page.evaluate((room) => window.ear.run('timeline.open', { room }), pair)).items.some((one) => one.text === 'are you still there?')
+      const arrived = await until(() => got().catch(() => false), 40_000, 1000)
+      return { there: !home || !arrived, seen: { home: Boolean(home), arrived: Boolean(arrived) } }
+    },
+  },
+  B46: {
+    words: 'For a whole voice call the light behind it is drawn anew sixty times a second, which empties a phone',
+    async run({ ann: g, ben, pair }) {
+      await g.enter(pair)
+      await g.button('Voice call').click()
+      await ben.button('Answer').click({ timeout: 15_000 })
+      await until(async () => (await g.look()).call === 'connected', 20_000); await wait(1500)
+      // What moves without an end and covers much of the window has to move in steps.
+      const smooth = await g.page.evaluate(() => document.getAnimations().filter((one) => {
+        const { target, pseudoElement } = one.effect
+        const box = getComputedStyle(target, pseudoElement)
+        const large = parseFloat(box.width) * parseFloat(box.height) > innerWidth * innerHeight / 4
+        const steps = (value) => value.startsWith('steps(')
+        return one.playState === 'running' && one.effect.getTiming().iterations === Infinity && large
+          && !steps(box.animationTimingFunction) && !steps(one.effect.getTiming().easing)
+      }).map((one) => `${one.effect.target.className}${one.effect.pseudoElement ?? ''} ${one.animationName}`))
+      await g.button('Leave the call').first().click()
+      return { there: smooth.length > 0, seen: { smooth } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, offset: { type: 'string', default: '0' } } })
@@ -819,7 +924,14 @@ for (const [id, bug] of Object.entries(BUGS)) {
   await ann.shot(join(out, 'shots', `${id}.png`))
   results[id] = { words: bug.words, ...result }
   console.log(`${id} ${result.there === null ? 'couldn’t be tried' : result.there ? 'STILL THERE' : 'not there'}  ${bug.words}\n     ${JSON.stringify(result.seen)}`)
-  for (const g of [ann, ben, cleo]) await g.tidy().catch(() => {})
+  // Tests that ask the engine by themselves take the open chat away from the page, and it stops
+  // there. So each test begins with a new page.
+  await Promise.all([ann, ben, cleo].map(async (g) => {
+    g.engine.line.set('good'); g.engine.fullDisk(false)
+    await g.tidy().catch(() => {})
+    await g.reload().catch(() => {})
+    await until(async () => ['home', 'locked'].includes((await g.look()).heading), 20_000).catch(() => {})
+  }))
 }
 writeFileSync(join(out, 'bugs.json'), JSON.stringify(results, null, 1))
 await c.close()

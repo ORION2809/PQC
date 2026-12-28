@@ -252,6 +252,8 @@ pub mod sync {
 
             if new_state != room_info.state() {
                 room_info.set_state(new_state);
+                // Not part of the upstream SDK: others came and went meanwhile.
+                room_info.mark_members_missing();
 
                 // Update an existing notable update entry or create a new one
                 context

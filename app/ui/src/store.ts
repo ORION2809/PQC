@@ -164,27 +164,33 @@ const opening = new Map<string, number>()
 const early = new Map<string, Changes[]>()
 const sessions = new Map<string, number>()
 
-export async function loadOlder(room: string) {
+/** Says whether it got through. Whoever asks while it's loading already waits for the same answer. */
+export function loadOlder(room: string): Promise<boolean> {
   const chat = chats.get()[room]
-  if (!chat || chat.atStart || loadingOlder.has(room)) return
-  loadingOlder.add(room)
+  if (!chat || chat.atStart) return Promise.resolve(true)
+  let loading = loadingOlder.get(room)
+  if (!loading) loadingOlder.set(room, (loading = getOlder(room).finally(() => loadingOlder.delete(room))))
+  return loading
+}
+const loadingOlder = new Map<string, Promise<boolean>>()
+
+async function getOlder(room: string) {
   const messages = () => chats.get()[room]?.items.filter((item) => item.event).length ?? 0
   const before = messages()
   try {
     // A page can hold nothing that is shown, so go on until something came.
     for (let page = 0; page < 10; page++) {
       const { at_start } = await run<{ at_start: boolean }>('timeline.older', { room })
-      if (!chats.get()[room]) return
+      if (!chats.get()[room]) return true
       patch(room, { atStart: at_start })
       if (at_start || messages() >= before + 15) break
     }
+    return true
   } catch {
     // Offline. Scrolling up tries again.
-  } finally {
-    loadingOlder.delete(room)
+    return false
   }
 }
-const loadingOlder = new Set<string>()
 
 function applyChanges({ room, session, changes }: Changes) {
   const chat = chats.get()[room]

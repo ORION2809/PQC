@@ -682,6 +682,7 @@ impl Store {
     }
 
     /// Save the given Sessions to the store
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) async fn save_sessions(&self, sessions: &[Session]) -> Result<()> {
         let changes = Changes { sessions: sessions.to_vec(), ..Default::default() };
 
@@ -697,6 +698,11 @@ impl Store {
 
     pub(crate) async fn save_changes(&self, changes: Changes) -> Result<()> {
         self.inner.store.save_changes(changes).await
+    }
+
+    /// Keep a session in memory only. Whoever calls this has to save it soon.
+    pub(crate) async fn cache_session(&self, session: Session) {
+        self.inner.store.cache_session(session).await;
     }
 
     /// Given an `InboundGroupSession` which we have just received, see if we

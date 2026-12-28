@@ -98,7 +98,7 @@ pub(crate) struct Joining {
     left: AtomicU64,
     /// The server's goodbye for the last call. It stays in place for a moment, because a message
     /// from a bad connection can still arrive and put this device back into the call.
-    goodbye: std::sync::Mutex<Option<String>>,
+    goodbye: std::sync::Mutex<Vec<(OwnedRoomId, String)>>,
 }
 
 /// When each person rang here lately.
@@ -343,7 +343,7 @@ impl Engine {
         let _turn = active.joining.turn.lock().await;
         self.may_send(&room).await?;
         self.leave_open_call(active).await?;
-        self.take_back_goodbye(active).await;
+        self.take_back_goodbye(active, room_id).await;
 
         let me = Member {
             user: active.client.user_id().expect("signed in").to_owned(),
@@ -415,7 +415,11 @@ impl Engine {
             task.abort();
         }
         let goodbye = open.goodbye.lock().expect("not poisoned").take();
-        *active.joining.goodbye.lock().expect("not poisoned") = goodbye;
+        if let Some(goodbye) = goodbye {
+            let mut all = active.joining.goodbye.lock().expect("not poisoned");
+            all.retain(|(room, _)| room != open.room.room_id());
+            all.push((open.room.room_id().to_owned(), goodbye));
+        }
         self.emit("calls.left", json!({ "room": open.room.room_id() }));
         // Nobody answered yet. Their devices stop ringing.
         if let Some(event) = open.rings.lock().await.take() {
@@ -437,9 +441,15 @@ impl Engine {
         }
     }
 
-    /// The server's goodbye for the last call would take this device out of the next one as well.
-    async fn take_back_goodbye(&self, active: &Active) {
-        let goodbye = active.joining.goodbye.lock().expect("not poisoned").take();
+    /// The server's goodbye for the last call would take this device out of the next one in that
+    /// chat as well. The goodbyes in other chats stay: on a bad connection they may be the only
+    /// word that this device left there.
+    async fn take_back_goodbye(&self, active: &Active, room: &OwnedRoomId) {
+        let goodbye = {
+            let mut all = active.joining.goodbye.lock().expect("not poisoned");
+            let at = all.iter().position(|(there, _)| there == room);
+            at.map(|at| all.swap_remove(at).1)
+        };
         let Some(goodbye) = goodbye else { return };
         let cancelled = active
             .client

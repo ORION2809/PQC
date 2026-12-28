@@ -72,7 +72,7 @@ export async function stack(dir, { offset = 0, bin = process.env.NACRE_BIN, pyth
     const file = join(synapse, 'homeserver.yaml')
     writeFileSync(file, readFileSync(file, 'utf8').replace(/port: 8008/, `port: ${ports.synapse}`).replace(/bind_addresses: \[.*\]|- '?::1'?\n\s*/, (found) => (found.startsWith('bind') ? "bind_addresses: ['127.0.0.1']" : '')))
   }
-  writeFileSync(join(synapse, 'more.yaml'), 'user_directory: {search_all_users: true}\nmax_upload_size: 60M\npresence: {enabled: false}\n' + (many ? MANY : ''))
+  writeFileSync(join(synapse, 'more.yaml'), 'user_directory: {search_all_users: true}\nmax_upload_size: 60M\npresence: {enabled: false}\nrefreshable_access_token_lifetime: 45s\n' + (many ? MANY : ''))
   const startSynapse = async () => {
     start('synapse', python, ['-m', 'synapse.app.homeserver', '-c', 'homeserver.yaml', '-c', join(REPO, 'tests/synapse-extra.yaml'), '-c', 'more.yaml'], { cwd: synapse, env: world })
     await answers(`http://127.0.0.1:${ports.synapse}/_matrix/client/versions`, 'synapse')
@@ -149,7 +149,8 @@ async function line(ports, seed, port = 0) {
   const server = http.createServer((request, answer) => {
     me.counts.asked++
     if (me.mode === 'cut') return request.destroy()
-    if (me.mode === 'hang') return void me.counts.lost++
+    // 'files': only what asks for a file gets no answer, as on a connection that died halfway.
+    if (me.mode === 'hang' || (me.mode === 'files' && /\/media\/.*download/.test(request.url))) return void me.counts.lost++
     const bad = me.mode === 'lossy'
     // The request never arrives.
     if (bad && dice.chance(0.15)) { me.counts.lost++; return request.destroy() }

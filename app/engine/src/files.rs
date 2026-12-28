@@ -11,9 +11,13 @@ use std::{
 };
 
 use matrix_sdk::{
-    Client, Room, SharedObservable, TransmissionProgress,
+    BoxFuture, Client, Room, SharedObservable, TransmissionProgress,
+    config::RequestConfig,
     deserialized_responses::EncryptionInfo,
-    media::{MediaFormat, MediaRequestParameters, MediaRetentionPolicy},
+    media::{
+        DefaultMediaFetcher, MediaFetcher, MediaFormat, MediaRequestParameters,
+        MediaRetentionPolicy,
+    },
     ruma::{
         EventId, OwnedMxcUri,
         events::room::{
@@ -28,6 +32,60 @@ use serde_json::json;
 use tokio::sync::{Mutex, Semaphore};
 
 use crate::{Active, Engine, Error, Result, disappearing::now};
+
+/// How long a file may take without a single new byte. A whole file has no limit, since nobody
+/// knows how big it is or how slow the line. But a connection can die without a word, and then a
+/// picture was never there until the app started again.
+const SILENCE: Duration = Duration::from_secs(45);
+/// When a file didn't get here by itself, it's asked for again after these many seconds.
+const AGAIN: [u64; 4] = [0, 20, 120, 900];
+
+#[derive(Debug)]
+pub(crate) struct Fetcher;
+
+impl MediaFetcher for Fetcher {
+    fn fetch_media_content<'a>(
+        &'a self,
+        client: &'a Client,
+        request: &'a MediaRequestParameters,
+        progress: Option<SharedObservable<TransmissionProgress>>,
+    ) -> BoxFuture<'a, Result<Vec<u8>, matrix_sdk::Error>> {
+        let config = client.request_config().timeout(Some(Duration::MAX));
+        self.fetch_media_content_with_config(client, request, config, progress)
+    }
+
+    fn fetch_media_content_with_config<'a>(
+        &'a self,
+        client: &'a Client,
+        request: &'a MediaRequestParameters,
+        config: RequestConfig,
+        progress: Option<SharedObservable<TransmissionProgress>>,
+    ) -> BoxFuture<'a, Result<Vec<u8>, matrix_sdk::Error>> {
+        Box::pin(async move {
+            let progress = progress.unwrap_or_default();
+            let mut news = progress.subscribe();
+            let get = DefaultMediaFetcher.fetch_media_content_with_config(
+                client,
+                request,
+                config,
+                Some(progress),
+            );
+            tokio::pin!(get);
+            loop {
+                tokio::select! {
+                    file = &mut get => return file,
+                    more = tokio::time::timeout(SILENCE, news.next()) => match more {
+                        Ok(Some(_)) => (),
+                        // Everything is here and only has to be opened.
+                        Ok(None) => return get.await,
+                        // The interface hears "offline", and asks again later.
+                        Err(_) => return Err(matrix_sdk::Error::ConcurrentRequestFailed),
+                    },
+                }
+            }
+        })
+    }
+}
 
 const WAITING: &[u8] = b"nacre.files.waiting";
 const FETCHED: &[u8] = b"nacre.files.fetched";
@@ -172,6 +230,7 @@ async fn fetch(client: &Client, source: MediaSource, most: u64) -> Result<(Vec<u
 
 impl Engine {
     pub(crate) async fn watch_files(&self, active: &Arc<Active>) {
+        active.client.set_media_fetcher(Arc::new(Fetcher)).await;
         // The library would forget files that nobody opened for two months, and large ones at once.
         if let Err(error) = active
             .client
@@ -198,10 +257,19 @@ impl Engine {
                     let again = weak.clone();
                     active.spawn(async move {
                         for (source, _) in sources {
-                            let Some(active) = again.upgrade() else {
-                                return;
-                            };
-                            engine.keep(&active, uri(&source)).await;
+                            let file = uri(&source);
+                            for wait in AGAIN {
+                                tokio::time::sleep(Duration::from_secs(wait)).await;
+                                let Some(active) = again.upgrade() else {
+                                    return;
+                                };
+                                engine.keep(&active, file).await;
+                                let waiting = active.waiting().await;
+                                let mut waiting = waiting.iter().filter(|one| !one.later);
+                                if !waiting.any(|one| uri(&one.source) == file) {
+                                    break;
+                                }
+                            }
                         }
                     });
                 }

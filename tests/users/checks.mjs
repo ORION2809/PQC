@@ -70,6 +70,7 @@ export async function check({ world, book, people, note, shots }) {
       if (!whole) add('history-won’t-load', 'The beginning of a chat never loads', { device: g.name, room: room.id, seen: { spinners: (await g.look()).spinners, messages: messages.length } })
       // What is still on its way gets a minute and a half more.
       if (messages.some((one) => ['sending', 'waiting'].includes(one.state))) { await until(async () => !(await g.messages()).some((one) => ['sending', 'waiting'].includes(one.state)), 90_000, 1000); messages = await g.messages() }
+      messages.readAt = Date.now()
       mine.set(room.id, messages)
       book.seen(room.id, messages)
       await g.toEnd()
@@ -96,7 +97,10 @@ export async function check({ world, book, people, note, shots }) {
       if (new Set(ids).size !== ids.length) add('shown-twice', 'The same message is shown twice', { ...where, seen: ids.filter((one, at) => ids.indexOf(one) !== at) })
       const places = ids.map((id) => order.get(id)).filter((at) => at !== undefined)
       const wrong = places.findIndex((at, index) => index > 0 && at < places[index - 1])
-      if (wrong > 0) add('order', 'Messages stand in another order than on the server', { ...where, seen: messages.filter((one) => one.event).slice(Math.max(0, wrong - 2), wrong + 2).map((one) => one.text.slice(0, 40)) })
+      // Written at the same moment, two messages can stand either way round: the server itself has two orders.
+      const depth = new Map(events.map((one) => [one.id, one.depth]))
+      const really = ids.filter((id) => order.has(id)).some((id, index, all) => index > 0 && order.get(id) < order.get(all[index - 1]) && depth.get(id) < depth.get(all[index - 1]))
+      if (wrong > 0 && really) add('order', 'Messages stand in another order than on the server', { ...where, seen: messages.filter((one) => one.event).slice(Math.max(0, wrong - 2), wrong + 2).map((one) => one.text.slice(0, 40)) })
       for (const one of messages) {
         if (['sending', 'waiting'].includes(one.state)) add('never-leaves', 'A message stays on “sending” although the connection is good', { ...where, seen: one })
         if (one.broken) add('picture-broken', 'A picture doesn’t load', { ...where, seen: one.file })
@@ -149,7 +153,7 @@ export async function check({ world, book, people, note, shots }) {
     const fate = book.fate(one.room, one.at)
     if (mine.length > one.sent + one.unsure) add('sent-twice', `One press on “Send” made ${mine.length} messages`, { room: one.room, device: one.device, seen: { token: one.token, sent: one.sent, unsure: one.unsure, file: one.file } })
     const author = devices.find((g) => g.owner.user === one.user)
-    const stuck = author && shown.get(author).get(one.room).some((message) => !message.event && message.text.includes(`#${one.token}`))
+    const stuck = author && shown.get(author).get(one.room).some((message) => !message.event && `${message.text} ${message.file ?? ''}`.includes(`#${one.token}`))
     if (author && mine.length < one.sent && fate.kind === 'stays' && !stuck && !one.deleted && one.at > (author.approved ?? 0)) add('lost', 'The app took a message, and it’s nowhere', { room: one.room, device: one.device, seen: { token: one.token, text: one.text.slice(0, 50), sent: one.sent, there: mine.length } })
     for (const g of devices) {
       for (const message of shown.get(g).get(one.room)) {
@@ -157,7 +161,7 @@ export async function check({ world, book, people, note, shots }) {
         if (one.gone?.has(message.event)) add('deleted-shows', 'A deleted message can still be read', { room: one.room, device: g.name, seen: { token: one.token, text: message.text.slice(0, 50) } })
         // Its time runs from when the server got it, by the clock of the device that shows it.
         const waited = Math.max(0, (truth.get(one.room)?.find((sent) => sent.id === message.event)?.at ?? 0) - one.at)
-        if (fate.kind === 'goes' && Date.now() + Math.min(0, (g.skew ?? 0) * 1000) > fate.by + waited + 90_000) add('expired-shows', 'A message that should have disappeared can still be read', { room: one.room, device: g.name, seen: { token: one.token, late: Date.now() - fate.by } })
+        if (fate.kind === 'goes' && (shown.get(g).get(one.room).readAt ?? Date.now()) + Math.min(0, (g.skew ?? 0) * 1000) > fate.by + waited + 90_000) add('expired-shows', 'A message that should have disappeared can still be read', { room: one.room, device: g.name, seen: { token: one.token, event: message.event, shows: message.text.slice(0, 40), late: (shown.get(g).get(one.room).readAt ?? Date.now()) - fate.by - waited } })
         const right = one.texts ? [...one.texts, one.text] : [one.text]
         if (alive.includes(message.event) && !one.file && one.sent === 1 && !right.some((text) => plain(text) === plain(message.text))) add('text-differs', 'A message doesn’t say what its writer wrote last', { room: one.room, device: g.name, seen: { shows: message.text.slice(0, 90), wrote: one.text.slice(0, 90), edited: one.edited ?? null } })
       }

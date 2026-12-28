@@ -108,6 +108,11 @@ pub struct Room {
     /// A sender that will notify receivers when room member updates happen.
     pub room_member_updates_sender: broadcast::Sender<RoomMembersUpdate>,
 
+    /// Not part of the upstream SDK: an invitation was accepted, and sync
+    /// hasn't shown this room as a joined one yet. An answer that the server
+    /// began before still holds the invitation.
+    pub(crate) invite_accepted: std::sync::Arc<std::sync::atomic::AtomicBool>,
+
     /// The sticky events (MSC4354) of this room.
     ///
     /// Created on first use, so that rooms that never see a sticky
@@ -143,6 +148,7 @@ impl Room {
             room_info_notable_update_sender,
             seen_knock_request_ids_map: SharedObservable::new_async(None),
             room_member_updates_sender,
+            invite_accepted: Default::default(),
             #[cfg(feature = "unstable-msc4354")]
             sticky_events: Default::default(),
         }

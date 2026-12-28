@@ -89,7 +89,7 @@ use crate::{
     olm::{
         Account, CrossSigningStatus, EncryptionSettings, IdentityKeys, InboundGroupSession,
         KnownSenderData, OlmDecryptionInfo, PrivateCrossSigningIdentity, SenderData,
-        SenderDataFinder, SessionType, StaticAccountData,
+        SenderDataFinder, StaticAccountData, note_used_session,
     },
     session_manager::{GroupSessionManager, SessionManager},
     store::{
@@ -1790,10 +1790,10 @@ impl OlmMachine {
         };
 
         // New sessions modify the account so we need to save that one as well.
-        match decrypted.session {
-            SessionType::New(s) | SessionType::Existing(s) => {
-                changes.sessions.push(s);
-            }
+        if let Err(error) =
+            note_used_session(&self.inner.store, &e.sender, decrypted.session, changes).await
+        {
+            error!(?error, "Couldn't look up the device that sent a message");
         }
 
         changes.message_hashes.push(decrypted.message_hash);
@@ -1967,10 +1967,25 @@ impl OlmMachine {
         let room_key_updates: Vec<_> =
             changes.inbound_group_sessions.iter().map(RoomKeyInfo::from).collect();
 
-        self.store().save_changes(changes).await?;
+        self.save_what_was_received(changes).await;
         store_transaction.commit().await?;
 
         Ok((events, room_key_updates))
+    }
+
+    /// Not part of the upstream SDK, which gives up at the first error.
+    ///
+    /// An Olm message can be opened only once. So what was in it must get to the
+    /// disk, or the messages that it's the key for stay closed for good. When
+    /// the disk is full this waits until there's room. If the app is closed
+    /// before that, nothing was saved, and the server sends all of it again.
+    async fn save_what_was_received(&self, changes: Changes) {
+        let mut wait = Duration::from_millis(250);
+        while let Err(error) = self.store().save_changes(changes.clone()).await {
+            error!(?error, "Received keys couldn't be saved, trying again");
+            matrix_sdk_common::sleep::sleep(wait).await;
+            wait = (wait * 2).min(Duration::from_secs(10));
+        }
     }
 
     /// Initial processing of the changes specified within a sync response.

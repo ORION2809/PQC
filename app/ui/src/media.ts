@@ -101,20 +101,36 @@ function useKept(key: string | null, get: () => Kept, picture: boolean) {
   const [state, setState] = useState<{ url: string | null; failed: boolean }>({ url: null, failed: false })
   useEffect(() => {
     let current = true
+    let again = 0
     setState({ url: null, failed: false })
     if (key === null) return
-    const kept = get()
-    kept.uses++
-    kept.url.then(
-      (url) => {
-        const size = kept.file?.size
-        const fits = !picture || (size && size.width * size.height <= DRAWN)
-        if (current) setState(fits ? { url, failed: false } : { url: null, failed: true })
-      },
-      () => current && setState({ url: null, failed: true }),
-    )
+    let kept: Kept
+    // On a bad connection it says that it didn't load, and goes on trying. Only a file that the
+    // server doesn't have any more is gone, or one that isn't what its message says.
+    const load = (tries: number) => {
+      const mine = (kept = get())
+      mine.uses++
+      mine.url.then(
+        (url) => {
+          const size = mine.file?.size
+          const fits = !picture || (size && size.width * size.height <= DRAWN)
+          if (current) setState(fits ? { url, failed: false } : { url: null, failed: true })
+        },
+        (problem) => {
+          if (!current) return
+          setState({ url: null, failed: true })
+          if (['not_found', 'forbidden', 'too_big', 'locked'].includes(problem?.code)) return
+          again = window.setTimeout(() => {
+            mine.uses--
+            load(tries + 1)
+          }, Math.min(60_000, 3000 * 2 ** tries))
+        },
+      )
+    }
+    load(0)
     return () => {
       current = false
+      clearTimeout(again)
       kept.uses--
       trim()
     }
