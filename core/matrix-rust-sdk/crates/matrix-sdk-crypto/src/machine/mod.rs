@@ -1800,6 +1800,8 @@ impl OlmMachine {
                 .await
             }
             e => {
+                #[cfg(feature = "post-quantum")]
+                self.inner.verification_machine.look_for_key(&raw_event);
                 self.handle_to_device_event(changes, &e).await;
                 Some(ProcessedToDeviceEvent::PlainText(raw_event))
             }

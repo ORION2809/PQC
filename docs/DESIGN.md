@@ -39,7 +39,7 @@ keys that leak later open everything they protected.
 | **Server key backup** (`m.megolm_backup.v1.curve25519-aes-sha2`) | **No.** The server holds every message key wrapped to an X25519 key | **Refused.** Replaced by a symmetric backup: section 6a |
 | Secret storage (recovery key) | Symmetric | Keep, for cross-signing keys only |
 | **Sign-in by QR code** (X25519 channel that carries account secrets) | **No** | **Off in v1** |
-| Emoji verification (X25519) | Authenticates, carries no content key | Keep |
+| Emoji verification (X25519) | Authenticates, carries no content key | Keep the exchange, and have the emoji depend on all keys: section 8a |
 | Encrypted files | AES-256 key inside the message | Keep |
 | Reactions, and which message something answers | Ordinary Matrix sends both in the clear | Encrypted like messages; unencrypted ones are ignored |
 | Shared room history bundles | Key travels in Olm | Safe once Olm is v3 |
@@ -193,10 +193,11 @@ Calls, two people included, go through LiveKit with its frame encryption on.
 
 Ed25519 device keys and cross-signing stay. A forged signature is only useful at the moment
 of attack, so it cannot open recordings afterwards. ML-DSA alongside Ed25519 is the next
-version's work. Four steps are done: approved devices publish a certificate, the app wants one
-from new contacts and new devices, one-time keys have both signatures, and devices sign the sessions
-that they open (section 8a). **Comparing pictures still depends on elliptic curves alone**, so someone
-who can break those can still get a false identity marked as checked.
+version's work. Five steps are done: approved devices publish a certificate, the app wants one
+from new contacts and new devices, one-time keys have both signatures, devices sign the sessions
+that they open, and the emoji that people compare depend on all of these keys (section 8a). **What the
+app remembers of a comparison still depends on elliptic curves alone**, so someone who can break those can
+still have a person shown as checked.
 
 Only devices signed by their owner's identity receive keys (the SDK's identity-based
 strategy). A changed identity stops sending until the user accepts it.
@@ -274,6 +275,26 @@ What a new contact's older app sent before the update stays closed, since nothin
 A device publishes its one-time keys under the new name only, and its fallback key also under the
 older one, for the apps that know no other. After the update it makes new keys in the same step as
 the new certificate, which then never promises keys that aren't there.
+
+**Comparing emoji.** In Matrix the emoji depend only on an X25519 exchange, so someone who can break that
+could sit in between and give both sides the same ones. Here two hashes go into the text that the emoji
+and the numbers are made from, one for the device that started and one for the other:
+
+    ... | flow ID | H(starter) | H(other)
+    H = SHA-256 of a labelled message, "compared device", with fingerprint of the owner's identity,
+        user ID, device ID, the device's Ed25519, Curve25519 and ML-DSA keys
+
+- Each side makes both from what it holds when the comparison starts. If the emoji are the same, so are
+  the keys. The other messages stay as they are: one side commits to its X25519 key before it sees the
+  other's, so whoever is in between has one try in 2^42.
+- Only what went into H gets marked as checked. If the server shows other keys meanwhile, nothing is.
+- This way has a name of its own, `io.github.orion2809.curve25519-hkdf-sha256.hybrid.1`, and the app offers
+  and takes no other. With an older app, or a contact who has no certificate, the comparison ends with
+  "unknown method" before any emoji show up.
+- A new device of one's own has no certificate yet. It shows its ML-DSA key in its request for a
+  comparison or in its answer, as `io.github.orion2809.ml_dsa_65`. The key needs no signature, as H covers
+  it. After the comparison the older device treats it like one with a certificate, so the account's
+  secrets reach it over signed sessions only. With these it makes its certificate.
 
 The app stores the result of the check and not the certificate, which would be read for each message.
 After the update it asks the server once for the devices of everyone it knows.

@@ -92,7 +92,13 @@ Changed:
 - `crates/matrix-sdk-crypto/src/types/mod.rs`
 - `crates/matrix-sdk-crypto/src/types/one_time_keys.rs`
 - `crates/matrix-sdk-crypto/src/types/signatures/mod.rs`
+- `crates/matrix-sdk-crypto/src/verification/machine.rs`
 - `crates/matrix-sdk-crypto/src/verification/mod.rs`
+- `crates/matrix-sdk-crypto/src/verification/requests.rs`
+- `crates/matrix-sdk-crypto/src/verification/sas/helpers.rs`
+- `crates/matrix-sdk-crypto/src/verification/sas/inner_sas.rs`
+- `crates/matrix-sdk-crypto/src/verification/sas/mod.rs`
+- `crates/matrix-sdk-crypto/src/verification/sas/sas_state.rs`
 - `crates/matrix-sdk-sqlite/src/media_store.rs`
 - `crates/matrix-sdk-ui/Cargo.toml`
 - `crates/matrix-sdk-ui/src/room_list_service/mod.rs`
@@ -138,6 +144,7 @@ Added:
 - `crates/matrix-sdk-crypto/src/identities/testdata/`
 - `crates/matrix-sdk-crypto/src/machine/own_certificate.rs`
 - `crates/matrix-sdk-crypto/src/machine/waiting_messages.rs`
+- `crates/matrix-sdk-crypto/src/machine/tests/compared_keys.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/hybrid_identity.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/own_certificate.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/remembered.rs`
@@ -145,5 +152,6 @@ Added:
 - `crates/matrix-sdk-crypto/src/machine/tests/signed_sessions.rs`
 - `crates/matrix-sdk-crypto/src/olm/session_signature.rs`
 - `crates/matrix-sdk-crypto/src/store/remembered.rs`
+- `crates/matrix-sdk-crypto/src/verification/compared_keys.rs`
 - `crates/matrix-sdk/src/encryption/symmetric_backup.rs`
 - `crates/matrix-sdk/src/event_cache/known_events.rs`

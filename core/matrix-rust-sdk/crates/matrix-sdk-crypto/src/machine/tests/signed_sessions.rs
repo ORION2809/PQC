@@ -47,54 +47,69 @@ const PROVEN: &str = "io.github.orion2809.session_proven";
 /// Stands for the key of a call: something that only approved devices may send.
 const CALL_KEY: &str = "org.example.call_key";
 
-fn alice() -> &'static UserId {
+pub(super) fn alice() -> &'static UserId {
     user_id!("@alice:localhost")
 }
 
-fn bob() -> &'static UserId {
+pub(super) fn bob() -> &'static UserId {
     user_id!("@bob:localhost")
 }
 
 /// Someone with one device, and what the server has of them.
-struct Person {
-    machine: OlmMachine,
-    store: Arc<MemoryStore>,
-    identity: PrivateCrossSigningIdentity,
+pub(super) struct Person {
+    pub(super) machine: OlmMachine,
+    pub(super) store: Arc<MemoryStore>,
+    pub(super) identity: PrivateCrossSigningIdentity,
 }
 
 impl Person {
-    async fn new(user: &UserId) -> Self {
+    pub(super) async fn new(user: &UserId) -> Self {
         let store = Arc::new(MemoryStore::new());
         let machine = open(user, &store).await;
         machine.bootstrap_cross_signing(false).await.unwrap();
         let identity = machine.store().private_identity().lock().await.clone();
-        {
-            let mut transaction = machine.store().transaction().await;
-            let account = transaction.account().await.unwrap();
-            account.update_key_counts(&BTreeMap::new(), Some(&[]), true);
-            transaction.commit().await.unwrap();
-        }
-        Self { machine, store, identity }
+        let person = Self { machine, store, identity };
+        person.make_keys().await;
+        person
+    }
+
+    /// A few one-time keys. The usual 50 take long to sign in a test.
+    pub(super) async fn make_keys(&self) {
+        let mut transaction = self.machine.store().transaction().await;
+        let account = transaction.account().await.unwrap();
+        account.generate_one_time_keys(2);
+        account.generate_fallback_key_if_needed();
+        transaction.commit().await.unwrap();
+    }
+
+    /// The server has this device's keys, so they needn't be signed for it any
+    /// more. Nobody can claim one then.
+    pub(super) async fn has_uploaded(&self) {
+        let mut transaction = self.machine.store().transaction().await;
+        let account = transaction.account().await.unwrap();
+        account.mark_as_shared();
+        account.mark_keys_as_published();
+        transaction.commit().await.unwrap();
     }
 
     /// The app is closed and opened again.
-    async fn restart(&mut self) {
+    pub(super) async fn restart(&mut self) {
         self.machine = open(self.user(), &self.store).await;
         // The memory store forgets it.
         *self.machine.store().private_identity().lock().await = self.identity.clone();
     }
 
-    fn user(&self) -> &UserId {
+    pub(super) fn user(&self) -> &UserId {
         self.machine.user_id()
     }
 
-    async fn account(&self) -> Account {
+    pub(super) async fn account(&self) -> Account {
         let cache = self.machine.store().cache().await.unwrap();
         let account = cache.account().await.unwrap();
         account.deep_clone()
     }
 
-    async fn device_keys(&self, certificate: bool) -> DeviceKeys {
+    pub(super) async fn device_keys(&self, certificate: bool) -> DeviceKeys {
         let account = self.account().await;
         let mut keys = account.device_keys();
         self.identity.sign_device_keys(&mut keys).await.unwrap();
@@ -106,7 +121,7 @@ impl Person {
     }
 
     /// The server shows this person to someone.
-    async fn show_to(&self, other: &Self, certificate: bool) {
+    pub(super) async fn show_to(&self, other: &Self, certificate: bool) {
         let public = self.identity.to_public_identity().await.unwrap();
         let keys = self.device_keys(certificate).await;
         let response =
@@ -119,13 +134,13 @@ impl Person {
     }
 
     /// The other device as this app knows it.
-    async fn device_of(&self, other: &Self) -> DeviceData {
+    pub(super) async fn device_of(&self, other: &Self) -> DeviceData {
         let device = self.machine.get_device(other.user(), other.machine.device_id(), None).await;
         device.unwrap().unwrap().inner
     }
 
     /// Get a session with the other one, if the app wants one.
-    async fn open_session_with(&self, other: &Self) -> bool {
+    pub(super) async fn open_session_with(&self, other: &Self) -> bool {
         let users = [other.user()];
         let request = self.machine.get_missing_sessions(users.into_iter()).await.unwrap();
         let Some((id, request)) = request else { return false };
@@ -144,8 +159,19 @@ impl Person {
         true
     }
 
+    /// Get a session with a device of our own that has asked for something.
+    pub(super) async fn open_session_with_device(&self, other: &Self) -> bool {
+        self.sync(vec![]).await;
+        self.open_session_with(other).await
+    }
+
     /// Encrypt something like the app does.
-    async fn write(&self, other: &Self, kind: &str, content: Value) -> Raw<AnyToDeviceEvent> {
+    pub(super) async fn write(
+        &self,
+        other: &Self,
+        kind: &str,
+        content: Value,
+    ) -> Raw<AnyToDeviceEvent> {
         self.open_session_with(other).await;
         let device = self.device_of(other).await;
         let store = self.machine.store().crypto_store();
@@ -154,7 +180,7 @@ impl Person {
     }
 
     /// Share the key of a chat like the app does. Returns its session ID too.
-    async fn share_room_key(&self, other: &Self) -> (Raw<AnyToDeviceEvent>, String) {
+    pub(super) async fn share_room_key(&self, other: &Self) -> (Raw<AnyToDeviceEvent>, String) {
         self.open_session_with(other).await;
         let settings = assign!(EncryptionSettings::default(), {
             sharing_strategy: CollectStrategy::IdentityBasedStrategy,
@@ -173,12 +199,15 @@ impl Person {
         (event(self.user(), &content), session.session_id().to_owned())
     }
 
-    async fn has_room_key(&self, session: &str) -> bool {
+    pub(super) async fn has_room_key(&self, session: &str) -> bool {
         let room = room_id!("!room:localhost");
         self.machine.store().get_inbound_group_session(room, session).await.unwrap().is_some()
     }
 
-    async fn sync(&self, events: Vec<Raw<AnyToDeviceEvent>>) -> Vec<ProcessedToDeviceEvent> {
+    pub(super) async fn sync(
+        &self,
+        events: Vec<Raw<AnyToDeviceEvent>>,
+    ) -> Vec<ProcessedToDeviceEvent> {
         let changes = EncryptionSyncChanges {
             to_device_events: events,
             changed_devices: &Default::default(),
@@ -190,14 +219,14 @@ impl Person {
     }
 
     /// Open one message and return it as the app sees it.
-    async fn read(&self, event: Raw<AnyToDeviceEvent>) -> Option<Value> {
+    pub(super) async fn read(&self, event: Raw<AnyToDeviceEvent>) -> Option<Value> {
         let [event] = self.sync(vec![event]).await.try_into().unwrap();
         opened(event)
     }
 
     /// What is in a message, with what the app doesn't get to see. Changes
     /// nothing.
-    async fn look_into(&self, from: &Self, event: &Raw<AnyToDeviceEvent>) -> Value {
+    pub(super) async fn look_into(&self, from: &Self, event: &Raw<AnyToDeviceEvent>) -> Value {
         let event: EncryptedToDeviceEvent = event.deserialize_as_unchecked().unwrap();
         let ToDeviceEncryptedEventContent::OlmV3Curve25519MlKemAesSha2(content) = event.content
         else {
@@ -216,14 +245,14 @@ impl Person {
         serde_json::from_str(&result.plaintext).unwrap()
     }
 
-    async fn sessions_with(&self, other: &Self) -> Vec<Session> {
+    pub(super) async fn sessions_with(&self, other: &Self) -> Vec<Session> {
         let key = other.machine.identity_keys().curve25519.to_base64();
         let sessions = self.machine.store().get_sessions(&key).await.unwrap();
         let sessions = sessions.unwrap().lock().await.clone();
         sessions
     }
 
-    async fn proofs_of(&self, other: &Self) -> Vec<SessionProof> {
+    pub(super) async fn proofs_of(&self, other: &Self) -> Vec<SessionProof> {
         self.sessions_with(other).await.iter().map(Session::proof).collect()
     }
 
@@ -268,12 +297,12 @@ impl Forger {
     }
 }
 
-async fn open(user: &UserId, store: &Arc<MemoryStore>) -> OlmMachine {
+pub(super) async fn open(user: &UserId, store: &Arc<MemoryStore>) -> OlmMachine {
     let builder = OlmMachineBuilder::new(user, device_id!("PHONE"));
     builder.with_crypto_store(store.clone()).build().await.unwrap()
 }
 
-fn settings() -> DecryptionSettings {
+pub(super) fn settings() -> DecryptionSettings {
     DecryptionSettings { sender_device_trust_requirement: TrustRequirement::CrossSigned }
 }
 
@@ -303,7 +332,7 @@ fn opened(event: ProcessedToDeviceEvent) -> Option<Value> {
 }
 
 /// Alice and Bob have the new app, and the server showed them to each other.
-async fn both() -> (Person, Person) {
+pub(super) async fn both() -> (Person, Person) {
     require_certificates();
     let (alice, bob) = (Person::new(alice()).await, Person::new(bob()).await);
     alice.show_to(&bob, true).await;

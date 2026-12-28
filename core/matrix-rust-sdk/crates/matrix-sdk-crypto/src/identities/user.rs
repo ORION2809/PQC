@@ -681,8 +681,9 @@ impl UserIdentityData {
         self.master_key() == other.master_key()
     }
 
+    /// What names the identity with its master keys of both kinds.
     #[cfg(feature = "post-quantum")]
-    fn fingerprint(&self) -> Option<Fingerprint> {
+    pub(crate) fn fingerprint(&self) -> Option<Fingerprint> {
         let hybrid = match self {
             UserIdentityData::Own(i) => i.hybrid(),
             UserIdentityData::Other(i) => i.hybrid(),

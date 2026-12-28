@@ -321,7 +321,8 @@ impl Sas {
         request_handle: Option<RequestHandle>,
         short_auth_strings: Option<Vec<ShortAuthenticationString>>,
     ) -> (Sas, OutgoingContent) {
-        let (inner, content) = InnerSas::start(
+        #[cfg_attr(not(feature = "post-quantum"), allow(unused_mut))]
+        let (mut inner, content) = InnerSas::start(
             identities.store.account.clone(),
             identities.device_being_verified.clone(),
             identities.own_identity.clone(),
@@ -330,6 +331,8 @@ impl Sas {
             request_handle.is_some(),
             short_auth_strings,
         );
+        #[cfg(feature = "post-quantum")]
+        inner.set_compared_keys(identities.compared.clone());
 
         let account = identities.store.account.clone();
 
@@ -403,7 +406,13 @@ impl Sas {
         request_handle: Option<RequestHandle>,
         we_started: bool,
     ) -> Result<Sas, OutgoingContent> {
-        let inner = InnerSas::from_start_event(
+        #[cfg(feature = "post-quantum")]
+        if !identities.can_compare() {
+            return Err(super::Cancelled::new(true, CancelCode::UnknownMethod).as_content(&flow_id));
+        }
+
+        #[cfg_attr(not(feature = "post-quantum"), allow(unused_mut))]
+        let mut inner = InnerSas::from_start_event(
             identities.store.account.clone(),
             identities.device_being_verified.clone(),
             flow_id.clone(),
@@ -412,6 +421,8 @@ impl Sas {
             identities.identity_being_verified.clone(),
             request_handle.is_some(),
         )?;
+        #[cfg(feature = "post-quantum")]
+        inner.set_compared_keys(identities.compared.clone());
 
         let account = identities.store.account.clone();
 

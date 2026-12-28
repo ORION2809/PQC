@@ -39,7 +39,11 @@ use ruma::{
     to_device::DeviceIdOrAllDevices,
 };
 use tracing::{debug, info, instrument, trace, warn};
+#[cfg(feature = "post-quantum")]
+use vodozemac::MlDsa65PublicKey;
 
+#[cfg(feature = "post-quantum")]
+use super::compared_keys::show_our_key;
 #[cfg(feature = "qrcode")]
 use super::qrcode::{QrVerification, QrVerificationState, ScanError};
 use super::{
@@ -155,6 +159,9 @@ pub struct VerificationRequest {
     creation_time: Arc<Instant>,
     we_started: bool,
     recipient_devices: Arc<Vec<OwnedDeviceId>>,
+    /// What we show to our other devices, as ours may have no certificate yet.
+    #[cfg(feature = "post-quantum")]
+    ml_dsa_key: Option<MlDsa65PublicKey>,
 }
 
 /// A handle to a request so child verification flows can cancel the request.
@@ -200,6 +207,8 @@ impl VerificationRequest {
         methods: Option<Vec<VerificationMethod>>,
     ) -> Self {
         let account = store.account.clone();
+        #[cfg(feature = "post-quantum")]
+        let ml_dsa_key = store.ml_dsa_key();
         let inner = SharedObservable::new(InnerRequest::Created(RequestState::new(
             cache.clone(),
             store,
@@ -217,6 +226,8 @@ impl VerificationRequest {
             creation_time: Instant::now().into(),
             we_started: true,
             recipient_devices: recipient_devices.into(),
+            #[cfg(feature = "post-quantum")]
+            ml_dsa_key,
         }
     }
 
@@ -240,12 +251,24 @@ impl VerificationRequest {
             MilliSecondsSinceUnixEpoch::now(),
         );
 
-        ToDeviceRequest::for_recipients(
+        #[cfg_attr(not(feature = "post-quantum"), allow(unused_mut))]
+        let mut request = ToDeviceRequest::for_recipients(
             self.other_user(),
             self.recipient_devices.to_vec(),
             &AnyToDeviceEventContent::KeyVerificationRequest(content),
             TransactionId::new(),
-        )
+        );
+        #[cfg(feature = "post-quantum")]
+        self.show_key_in(&mut request);
+
+        request
+    }
+
+    #[cfg(feature = "post-quantum")]
+    fn show_key_in(&self, request: &mut ToDeviceRequest) {
+        if let Some(key) = self.ml_dsa_key.as_ref().filter(|_| self.is_self_verification()) {
+            show_our_key(request, key);
+        }
     }
 
     /// Create an event content that can be sent as a room event to request
@@ -476,6 +499,8 @@ impl VerificationRequest {
         let account = store.account.clone();
 
         Self {
+            #[cfg(feature = "post-quantum")]
+            ml_dsa_key: store.ml_dsa_key(),
             verification_cache: cache.clone(),
             inner: SharedObservable::new(InnerRequest::Requested(
                 RequestState::from_request_event(
@@ -512,13 +537,19 @@ impl VerificationRequest {
         ObservableWriteGuard::set(&mut guard, updated);
 
         let request = match content {
-            OutgoingContent::ToDevice(content) => ToDeviceRequest::with_id(
-                self.other_user(),
-                guard.other_device_id(),
-                &content,
-                TransactionId::new(),
-            )
-            .into(),
+            OutgoingContent::ToDevice(content) => {
+                #[cfg_attr(not(feature = "post-quantum"), allow(unused_mut))]
+                let mut request = ToDeviceRequest::with_id(
+                    self.other_user(),
+                    guard.other_device_id(),
+                    &content,
+                    TransactionId::new(),
+                );
+                #[cfg(feature = "post-quantum")]
+                self.show_key_in(&mut request);
+
+                request.into()
+            }
             OutgoingContent::Room(room_id, content) => {
                 RoomMessageRequest { room_id, txn_id: TransactionId::new(), content }.into()
             }
@@ -868,6 +899,15 @@ impl VerificationRequest {
         let inner = self.inner.get();
         let other_device_id = inner.other_device_id();
 
+        #[cfg(feature = "post-quantum")]
+        if !inner.can_compare().await? {
+            warn!("There's a key missing, so comparing would say nothing about it");
+            if let Some(request) = self.cancel_with_code(CancelCode::UnknownMethod) {
+                self.verification_cache.add_verification_request(request);
+            }
+            return Ok(None);
+        }
+
         Ok(match &inner {
             InnerRequest::Ready(s) => {
                 if let Some((new_state, sas, content)) =
@@ -921,6 +961,18 @@ enum InnerRequest {
 }
 
 impl InnerRequest {
+    /// Do we have all the keys that the pictures would have to depend on?
+    #[cfg(feature = "post-quantum")]
+    async fn can_compare(&self) -> Result<bool, CryptoStoreError> {
+        let (store, device) = match self {
+            InnerRequest::Ready(s) => (&s.store, &s.state.other_device_data),
+            InnerRequest::Transitioned(s) => (&s.store, &s.state.ready.other_device_data),
+            _ => return Ok(true),
+        };
+
+        Ok(store.get_identities(device.clone()).await?.can_compare())
+    }
+
     fn other_device_id(&self) -> DeviceIdOrAllDevices {
         match self {
             InnerRequest::Created(_) => DeviceIdOrAllDevices::AllDevices,
@@ -1387,6 +1439,8 @@ async fn receive_start<T: Clone>(
     let identities = request_state.store.get_identities(other_device_data.clone()).await?;
     let own_user_id = &request_state.store.account.user_id;
     let own_device_id = &request_state.store.account.device_id;
+    #[cfg(feature = "post-quantum")]
+    let request = request_handle.clone();
 
     match content.method() {
         StartMethod::SasV1(_) => {
@@ -1483,6 +1537,9 @@ async fn receive_start<T: Clone>(
                         c,
                         None,
                     );
+                    // Otherwise the app would go on waiting for the pictures.
+                    #[cfg(feature = "post-quantum")]
+                    request.cancel_with_code(&CancelCode::UnknownMethod);
 
                     Ok(None)
                 }

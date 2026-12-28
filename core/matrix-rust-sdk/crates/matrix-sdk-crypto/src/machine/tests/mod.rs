@@ -101,6 +101,8 @@ use crate::{
     verification::tests::bob_id,
 };
 
+#[cfg(feature = "post-quantum")]
+mod compared_keys;
 mod decryption_verification_state;
 #[cfg(feature = "post-quantum")]
 mod hybrid_identity;

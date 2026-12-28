@@ -23,6 +23,10 @@
 compile_error!(
     "dehydrated devices (`unstable-msc3814`) publish classical keys, don't combine them with `post-quantum`"
 );
+#[cfg(all(feature = "post-quantum", feature = "qrcode"))]
+compile_error!(
+    "comparing by `qrcode` leaves out the ML-DSA keys, don't combine it with `post-quantum`"
+);
 
 pub mod backups;
 mod ciphers;

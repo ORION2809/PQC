@@ -30,6 +30,8 @@ use super::{
         SasState, Started, WaitingForDone, WeAccepted,
     },
 };
+#[cfg(feature = "post-quantum")]
+use crate::verification::compared_keys::ComparedKeys;
 use crate::{
     OwnUserIdentityData,
     identities::{DeviceData, UserIdentityData},
@@ -111,6 +113,17 @@ pub enum InnerSas {
 }
 
 impl InnerSas {
+    /// Have the pictures depend on these keys. To be called before anything
+    /// else happens.
+    #[cfg(feature = "post-quantum")]
+    pub(super) fn set_compared_keys(&mut self, compared: Option<ComparedKeys>) {
+        match self {
+            InnerSas::Created(sas) => sas.set_compared_keys(compared),
+            InnerSas::Started(sas) => sas.set_compared_keys(compared),
+            _ => {}
+        }
+    }
+
     pub fn start(
         account: StaticAccountData,
         other_device: DeviceData,
