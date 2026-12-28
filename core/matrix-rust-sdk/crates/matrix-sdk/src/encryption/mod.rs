@@ -1377,6 +1377,14 @@ impl Encryption {
         self.client.inner.verification_state.subscribe_reset()
     }
 
+    /// Whether the server keeps this device's certificate from others, so that
+    /// new contacts can't write to us. `None` before the user has signed in.
+    #[cfg(feature = "post-quantum")]
+    pub async fn own_certificate_refused(&self) -> Option<Subscriber<bool>> {
+        let olm = self.client.olm_machine().await;
+        olm.as_ref().map(|olm| olm.own_certificate_refused())
+    }
+
     /// Get a verification object with the given flow id.
     pub async fn get_verification(&self, user_id: &UserId, flow_id: &str) -> Option<Verification> {
         let olm = self.client.olm_machine().await;

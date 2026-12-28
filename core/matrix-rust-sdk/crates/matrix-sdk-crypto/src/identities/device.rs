@@ -37,7 +37,7 @@ use vodozemac::MlDsa65PublicKey;
 use vodozemac::{Curve25519PublicKey, Ed25519PublicKey, olm::SessionConfig};
 
 #[cfg(feature = "post-quantum")]
-use super::certificate::{self, HybridDevice};
+use super::certificate::{self, CertificateState, HybridDevice};
 use super::{atomic_bool_deserializer, atomic_bool_serializer};
 #[cfg(any(test, feature = "testing", doc))]
 use crate::OlmMachine;
@@ -644,6 +644,30 @@ impl UserDevices {
                 && d.curve25519_key().is_some()
                 && !d.is_dehydrated()
         })
+    }
+
+    /// What the certificates of these devices mean for sending the user
+    /// something.
+    #[cfg(feature = "post-quantum")]
+    pub fn certificates(&self) -> CertificateState {
+        let Some(owner) = &self.device_owner_identity else {
+            return CertificateState::NoDevice;
+        };
+        let (hybrid, self_signing_key) = match owner {
+            UserIdentityData::Own(identity) => (identity.hybrid(), identity.self_signing_key()),
+            UserIdentityData::Other(identity) => (identity.hybrid(), identity.self_signing_key()),
+        };
+
+        if self.inner.values().any(|device| device.is_cross_signed_by_owner(owner)) {
+            if hybrid.is_classical() { CertificateState::NotYet } else { CertificateState::Valid }
+        } else if !self.inner.values().any(|device| self_signing_key.verify_device(device).is_ok())
+        {
+            CertificateState::NoDevice
+        } else if hybrid.had_certificate() {
+            CertificateState::Gone
+        } else {
+            CertificateState::Missing
+        }
     }
 
     /// Iterator over all the device ids of the user devices.

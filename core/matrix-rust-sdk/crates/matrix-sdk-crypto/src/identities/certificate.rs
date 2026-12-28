@@ -113,6 +113,23 @@ pub struct HybridDevice {
     pub signs_keys: bool,
 }
 
+/// What the certificates of someone's devices mean for sending them something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CertificateState {
+    /// They have certificates, and at least one device that counts.
+    Valid,
+    /// We know them from before there were certificates, and none of their
+    /// devices has one yet. The devices count all the same.
+    NotYet,
+    /// Their identity signed a device, but only with Ed25519. That's not enough
+    /// for someone who we met since. No device counts.
+    Missing,
+    /// The same with someone who had certificates before.
+    Gone,
+    /// They have no device that their identity signed.
+    NoDevice,
+}
+
 /// Is this device tied to this identity by both kinds of signatures?
 ///
 /// This is the only place that decides it. It checks the Ed25519 signatures
@@ -255,6 +272,11 @@ impl HybridIdentity {
     /// Does a new device count, although it has no certificate?
     pub(crate) fn is_classical(&self) -> bool {
         self.classical
+    }
+
+    /// Did we, or another device of ours, ever see a valid certificate?
+    pub(crate) fn had_certificate(&self) -> bool {
+        self.fingerprint.is_some() || self.pinned.is_some()
     }
 
     /// The fingerprint that the devices show now.

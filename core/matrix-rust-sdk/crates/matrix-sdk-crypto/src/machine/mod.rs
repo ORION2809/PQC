@@ -22,6 +22,8 @@ use std::{
     time::Duration,
 };
 
+#[cfg(feature = "post-quantum")]
+use eyeball::SharedObservable;
 use itertools::Itertools;
 #[cfg(feature = "experimental-send-custom-to-device")]
 use matrix_sdk_common::deserialized_responses::WithheldCode;
@@ -279,6 +281,8 @@ pub struct OlmMachineInner {
     /// Whether this device's certificate has to be uploaded.
     #[cfg(feature = "post-quantum")]
     own_certificate: Mutex<OwnCertificate>,
+    #[cfg(feature = "post-quantum")]
+    own_certificate_refused: SharedObservable<bool>,
     /// Messages that just came, from devices that we can't judge yet.
     #[cfg(feature = "post-quantum")]
     new_waiting_messages: Mutex<Vec<WaitingMessage>>,
@@ -422,6 +426,8 @@ impl OlmMachine {
             backup_machine,
             #[cfg(feature = "post-quantum")]
             own_certificate: Default::default(),
+            #[cfg(feature = "post-quantum")]
+            own_certificate_refused: Default::default(),
             #[cfg(feature = "post-quantum")]
             new_waiting_messages: Default::default(),
             #[cfg(feature = "post-quantum")]

@@ -19,8 +19,10 @@
 //! each run, and whenever our own devices changed, the answer to a
 //! `/keys/query` decides whether the certificate has to be uploaded. So it
 //! doesn't matter where the app was stopped, and a server that went back to an
-//! older state gets the certificate again.
+//! older state gets the certificate again. After an upload we look again, also if
+//! the server doesn't tell us of a change.
 
+use eyeball::Subscriber;
 use ruma::{OwnedTransactionId, TransactionId, api::client::keys::upload_keys::v3::Request};
 use tracing::{info, warn};
 
@@ -145,14 +147,19 @@ impl OlmMachine {
             }
         };
 
+        let refused = &self.inner.own_certificate_refused;
         let Err(reason) = check(&shown) else {
             own.look = false;
+            refused.set_if_not_eq(false);
             return;
         };
 
         if own.uploads >= UPLOADS || own.requests >= REQUESTS {
             warn!(%reason, "The server doesn't keep this device's certificate");
             own.look = false;
+            if own.uploads >= UPLOADS {
+                refused.set_if_not_eq(true);
+            }
             return;
         }
 
@@ -162,6 +169,7 @@ impl OlmMachine {
         {
             warn!("The server shows other keys for this device than it has");
             own.look = false;
+            refused.set_if_not_eq(true);
             return;
         }
 
@@ -182,15 +190,23 @@ impl OlmMachine {
         own.last_request = Some(request_id.to_owned());
     }
 
-    /// The server took the keys we uploaded. It'll tell us that our devices
-    /// changed, and then we see whether the certificate is there.
+    /// The server took the keys we uploaded. Now we have to see whether the
+    /// certificate is there.
     pub(super) async fn uploaded_own_keys(&self, request_id: &TransactionId) {
         let mut own = self.inner.own_certificate.lock().await;
 
         if own.last_request.take_if(|request| request == request_id).is_some() {
             own.uploads += 1;
             own.look = false;
+            own.asked = false;
         }
+    }
+
+    /// Whether the server shows no certificate for this device, although it got
+    /// one several times, or shows other keys for it than it has. New contacts
+    /// can't write to us then.
+    pub fn own_certificate_refused(&self) -> Subscriber<bool> {
+        self.inner.own_certificate_refused.subscribe_reset()
     }
 
     async fn can_certify(&self) -> bool {

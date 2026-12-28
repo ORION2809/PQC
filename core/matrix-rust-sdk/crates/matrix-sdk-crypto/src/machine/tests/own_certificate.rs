@@ -68,6 +68,10 @@ struct Server {
     drops: bool,
     /// Doesn't answer uploads, though it keeps what's in them.
     silent: bool,
+    /// Doesn't tell the user that their devices changed.
+    quiet: bool,
+    /// The device's keys as they were sent.
+    uploaded: Option<Value>,
     /// Has to tell the user that their devices changed.
     changed: bool,
     /// How many uploads had a certificate in them.
@@ -94,6 +98,8 @@ impl Server {
             user_signing_key: json!(keys.user_signing_key),
             drops: true,
             silent: false,
+            quiet: false,
+            uploaded: None,
             changed: false,
             certificates: 0,
             keys_with_certificate: 0,
@@ -168,13 +174,14 @@ impl Server {
     }
 
     fn receive(&mut self, mut device: Value) {
+        self.uploaded = Some(device.clone());
         let signatures = device["signatures"][alice().as_str()].as_object_mut().unwrap();
         self.certificates += usize::from(signatures.contains_key(CERTIFICATE));
         if self.drops {
             signatures.remove(CERTIFICATE);
         }
         // It notices only what isn't the same as before.
-        self.changed = self.device.as_ref() != Some(&device) || self.drops;
+        self.changed = !self.quiet && (self.device.as_ref() != Some(&device) || self.drops);
         self.device = Some(device);
     }
 }
@@ -267,6 +274,7 @@ async fn test_a_server_that_drops_it_is_not_asked_forever() {
             server.meet(&machine).await;
         }
         assert_eq!(server.certificates, 3 * run);
+        assert!(machine.own_certificate_refused().get());
         assert!(
             machine
                 .get_device(alice(), phone(), None)
@@ -285,6 +293,34 @@ async fn test_a_server_that_drops_it_is_not_asked_forever() {
         server.meet(&machine).await;
     }
     assert_eq!(server.certificates, 20);
+}
+
+/// The app looks for itself, and says so when others can't see its certificate.
+#[async_test]
+async fn test_a_server_can_not_drop_it_unseen() {
+    let mut server = Server::with_account().await;
+    server.drops = true;
+    server.quiet = true;
+    let machine = server.start().await;
+    let refused = machine.own_certificate_refused();
+
+    while server.certificates < 3 {
+        assert!(!refused.get());
+        server.meet(&machine).await;
+    }
+    // It asks, and looks at the answer.
+    server.meet(&machine).await;
+    server.meet(&machine).await;
+    assert!(refused.get());
+
+    // Another device of ours had more luck, or someone repaired the server.
+    server.device = server.uploaded.clone();
+    server.quiet = false;
+    server.changed = true;
+    server.meet(&machine).await;
+    server.meet(&machine).await;
+    assert!(!refused.get());
+    assert!(has_certificate(&machine).await);
 }
 
 /// The app stops its work with the server often, and starts it again. Then

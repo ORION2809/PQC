@@ -27,7 +27,9 @@ use vodozemac::Ed25519SecretKey;
 
 use crate::{
     Account, DeviceData, OlmMachine, OlmMachineBuilder, OtherUserIdentity, OtherUserIdentityData,
-    identities::certificate::{HybridSigner, certify, testing::require_certificates},
+    identities::certificate::{
+        CertificateState, HybridSigner, certify, testing::require_certificates,
+    },
     olm::PrivateCrossSigningIdentity,
     store::MemoryStore,
     types::{DeviceKeys, requests::AnyOutgoingRequest},
@@ -126,6 +128,11 @@ async fn approved(machine: &OlmMachine, name: &DeviceId) -> bool {
     device.is_cross_signed_by_owner()
 }
 
+/// What do Bob's certificates mean for writing to him?
+async fn state(machine: &OlmMachine) -> CertificateState {
+    machine.get_user_devices(bob(), None).await.unwrap().certificates()
+}
+
 async fn identity(machine: &OlmMachine) -> OtherUserIdentity {
     machine.get_identity(bob(), None).await.unwrap().unwrap().other().unwrap()
 }
@@ -146,12 +153,14 @@ async fn test_a_new_contact_needs_a_certificate() {
     let mut bob = Person::new(bob()).with(device_id!("PHONE"), false).await;
     bob.show_to(&machine).await;
     assert!(!approved(&machine, device_id!("PHONE")).await);
+    assert_eq!(state(&machine).await, CertificateState::Missing);
 
     // As soon as it's there all is well.
     let account = bob.add(device_id!("LAPTOP"), true).await;
     bob.show_to(&machine).await;
     assert!(approved(&machine, device_id!("LAPTOP")).await);
     assert!(!approved(&machine, device_id!("PHONE")).await);
+    assert_eq!(state(&machine).await, CertificateState::Valid);
     assert!(!identity(&machine).await.identity_needs_user_approval());
     let device = machine.get_device(self::bob(), device_id!("LAPTOP"), None).await.unwrap();
     assert_eq!(
@@ -169,6 +178,7 @@ async fn test_a_known_contact_changes_over() {
     bob.add(device_id!("TABLET"), false).await;
     bob.show_to(&machine).await;
     assert!(approved(&machine, device_id!("TABLET")).await);
+    assert_eq!(state(&machine).await, CertificateState::NotYet);
 
     // The first certificate changes what counts for new devices, not for the ones we know.
     bob.add(device_id!("LAPTOP"), true).await;
@@ -200,6 +210,15 @@ async fn test_a_certificate_can_not_be_taken_away() {
     bob.strip(device_id!("LAPTOP"));
     bob.show_to(&machine).await;
     assert!(!approved(&machine, device_id!("LAPTOP")).await);
+    assert_eq!(state(&machine).await, CertificateState::Valid);
+
+    // Without the ones that we have checked there's nobody to write to.
+    bob.devices.retain(|device| device.device_id == "LAPTOP");
+    bob.show_to(&machine).await;
+    assert_eq!(state(&machine).await, CertificateState::Gone);
+    bob.devices.clear();
+    bob.show_to(&machine).await;
+    assert_eq!(state(&machine).await, CertificateState::NoDevice);
 }
 
 /// The device says something else of itself, with Ed25519 signatures that are
