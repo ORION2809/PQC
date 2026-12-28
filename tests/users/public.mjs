@@ -14,7 +14,7 @@ function before(finding) {
   const at = finding.at ?? Infinity
   const about = token ? log.filter((one) => one.t <= at && one.kind !== 'checked' && JSON.stringify(one.args ?? one).includes(token)) : []
   const near = about[0] ? log.filter((one) => one.kind === 'trouble' && one.t > about[0].t - 25 && one.t < about.at(-1).t + 25) : []
-  const own = log.filter((one) => one.t <= at && one.t > at - 400 && one.gadget === finding.device && ['move', 'trouble', 'failed'].includes(one.kind) && (one.kind !== 'move' || !/^(say|react|look|wander|back|emoji)$/.test(one.move))).slice(-14)
+  const own = log.filter((one) => one.t <= at && one.t > at - 400 && one.gadget === (finding.whose ?? finding.device) && ['move', 'trouble', 'failed'].includes(one.kind) && (one.kind !== 'move' || !/^(say|react|look|wander|back|emoji)$/.test(one.move))).slice(-14)
   return [...new Set([...about.slice(-8), ...near.slice(0, 6), ...(about.length ? [] : own)])].sort((a, b) => a.t - b.t).map((one) => JSON.stringify(one).slice(0, 260))
 }
 for (const line of read('findings.jsonl').split('\n').filter(Boolean)) {
@@ -25,4 +25,4 @@ for (const line of read('findings.jsonl').split('\n').filter(Boolean)) {
   if (!one.private) for (const line of before(one)) console.log('  before', line)
 }
 const failed = log.filter((one) => one.kind === 'failed')
-for (const one of failed.slice(0, 25)) console.log('FAILED', JSON.stringify({ t: one.t, gadget: one.gadget, move: one.move, calm: one.calm, words: one.words?.slice(0, 260), heading: one.seen?.heading, call: one.seen?.call, toasts: one.seen?.toasts }))
+for (const one of failed.slice(0, 60)) console.log('FAILED', JSON.stringify({ t: one.t, gadget: one.gadget, move: one.move, calm: one.calm, words: one.words?.slice(0, 260), heading: one.seen?.heading, call: one.seen?.call, toasts: one.seen?.toasts }))

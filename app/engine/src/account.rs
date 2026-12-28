@@ -1062,14 +1062,24 @@ impl Engine {
         let held = weak.clone();
         let mut failures = client.send_queue().subscribe_errors();
         active.spawn(async move {
-            while let Ok(failure) = failures.recv().await {
-                if failure.is_recoverable {
-                    let Some(active) = held.upgrade() else { return };
-                    active.news.missed();
-                    drop(active);
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                    client.send_queue().set_enabled(true).await;
+            loop {
+                // A full disk stops the queue without a word, so it's started again now and then.
+                let next = tokio::time::timeout(Duration::from_secs(60), failures.recv());
+                match next.await {
+                    Ok(Ok(failure)) if !failure.is_recoverable => continue,
+                    Ok(Err(RecvError::Closed)) => return,
+                    // With messages waiting in many chats more fail than are read here.
+                    Ok(Ok(_) | Err(RecvError::Lagged(_))) => {
+                        let Some(active) = held.upgrade() else { return };
+                        active.news.missed();
+                        drop(active);
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    }
+                    Err(_) => (),
                 }
+                // One new start is for all that failed until now.
+                failures = failures.resubscribe();
+                client.send_queue().set_enabled(true).await;
             }
         });
         let client = active.client.clone();

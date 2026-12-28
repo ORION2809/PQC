@@ -112,8 +112,22 @@ const noteLeftOver = (room: string, text: string) =>
 let saving: { room: string; timer: number } | null = null
 /** What was sent, but the engine doesn't have yet. It's saved in front of the draft, for whoever closes the app at that moment. */
 const onItsWay = new Map<string, string[]>()
-const saveDraft = (room: string) =>
-  void run('timeline.save_draft', { room, text: [...(onItsWay.get(room) ?? []), drafts.get(room) ?? ''].filter(Boolean).join('\n') }).catch(() => {})
+const toKeep = (room: string) => [...(onItsWay.get(room) ?? []), drafts.get(room) ?? ''].filter(Boolean).join('\n')
+/** Chats whose draft is being saved. The value says that it changed since. */
+const beingSaved = new Map<string, boolean>()
+/** One at a time, and the next one with the newest words: whoever writes quickly doesn't wait for all that is out of date. */
+function saveDraft(room: string) {
+  if (beingSaved.has(room)) return void beingSaved.set(room, true)
+  beingSaved.set(room, false)
+  const now = life
+  const over = () => {
+    if (life !== now) return
+    const changed = beingSaved.get(room)
+    beingSaved.delete(room)
+    if (changed && !CLOSED.includes(app.get().phase)) saveDraft(room)
+  }
+  run('timeline.save_draft', { room, text: toKeep(room) }).then(over, over)
+}
 /** Gives words to the engine, and says whether it took them. Until then they're kept on this device. */
 export async function handOver(room: string, words: string, send: () => Promise<boolean | undefined>) {
   onItsWay.set(room, [...(onItsWay.get(room) ?? []), words])
@@ -272,6 +286,7 @@ function forget() {
   saving = null
   drafts.clear()
   onItsWay.clear()
+  beingSaved.clear()
   leftOver.set({})
   sessions.clear()
   early.clear()

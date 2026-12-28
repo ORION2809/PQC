@@ -150,7 +150,7 @@ export async function check({ world, book, people, note, shots }) {
         // One that disappears can be gone from the list a moment after the chat was read.
         if (token && lastToken && token !== lastToken && lastAt === last && !last.dies) add('list-behind', 'The list of chats shows an older message than the chat', { ...where, seen: { list: preview.text?.slice(0, 60), chat: last.text.slice(0, 60), tail: messages.slice(-6).map((one) => [TOKEN.exec(one.text || one.file || '')?.[1] ?? one.kind ?? one.text.slice(0, 20), one.state, byId.get(one.event)?.depth, order.get(one.event)]), listed: [...book.events].filter(([, key]) => book.notes.get(key)?.token === token).map(([event]) => [byId.get(event)?.depth, order.get(event), byId.get(event)?.relation]) } })
       }
-      if (line?.in_call) add('call-ghost', 'The chat says that a call is going on, but everyone has left', { ...where, seen: { since: line.in_call, members: calls(events) } })
+      if (line?.in_call) add('call-ghost', 'The chat says that a call is going on, but everyone has left', { ...where, seen: { since: line.in_call, members: calls(events) }, whose: gadgets.find((other) => calls(events).some((one) => one.startsWith(`_${other.owner.user}_`)))?.name })
     }
   }
 

@@ -182,7 +182,8 @@ export class Gadget {
   /** Asks the engine again what is in a chat. This cuts the interface off from its news, so only at the end. */
   diagnose(room, event) {
     return this.page.evaluate(async ([room, event]) => {
-      const all = window.ear.told[room] ?? {}
+      // On a real phone nobody listens in.
+      const all = window.ear?.told[room] ?? {}
       const last = Object.entries(all).at(-1)
       const from = last?.[1].items ?? []
       return { sessions: Object.keys(all), told: from.some((one) => one.event === event), toldCount: from.length, steps: last?.[1].steps.slice(-25), tail: from.slice(-4) }

@@ -148,7 +148,8 @@ async function line(ports, seed, port = 0) {
   const me = { mode: 'good', counts: { asked: 0, lost: 0, unanswered: 0, refused: 0 } }
   const server = http.createServer((request, answer) => {
     me.counts.asked++
-    if (me.mode === 'cut') return request.destroy()
+    // 'unsent': everything works but messages. 'noticket': everything but joining calls.
+    if (me.mode === 'cut' || (me.mode === 'unsent' && /\/send\/m\.room\./.test(request.url)) || (me.mode === 'noticket' && request.url.startsWith('/_nacre/call/'))) return request.destroy()
     // 'files': only what asks for a file gets no answer, as on a connection that died halfway.
     if (me.mode === 'hang' || (me.mode === 'files' && /\/media\/.*download/.test(request.url))) return void me.counts.lost++
     // 'refused': the first two of what the server is to say later come at the moment the sign-in runs out.

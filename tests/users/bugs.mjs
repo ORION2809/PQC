@@ -846,7 +846,9 @@ const BUGS = {
         ben.engine.fullDisk(false)
         for (const one of ['a', 'b']) if (!(await until(async () => (await texts(ben)).includes(`full ${turn}${one}`), 30_000, 500))) lost.push(`${turn}${one}`)
       }
-      return { there: lost.length > 0, seen: { lost } }
+      // For whoever looks into it: what each of the two has in that chat.
+      const has = async (who) => (await run(who, 'timeline.open', {})).items.slice(-6).map((item) => `${item.kind} ${item.text ?? ''} ${item.sending ?? ''}`)
+      return { there: lost.length > 0, seen: { lost, ...(lost.length && { ann: await has(g), ben: await has(ben) }) } }
     },
   },
   B44: {
@@ -1103,15 +1105,19 @@ const BUGS = {
       const room = await c.together(cleo.owner, [eli.owner], 'Closed')
       const wanted = [], gone = []
       let inBox = 0
-      for (let round = 0; round < 5; round++) {
+      for (let round = 0; round < 6; round++) {
         await until(() => eli.enter(room), 20_000, 500)
         await eli.field.waitFor()
         const texts = Array.from({ length: 12 }, (_, at) => `quick ${round}.${at}`)
         wanted.push(...texts)
+        // At last on a device that is too busy to keep up for a moment.
+        const busy = round === 5 ? eli.engine.pid() : null
+        if (busy) process.kill(busy, 'SIGSTOP')
         for (const text of texts) {
           await eli.field.fill(text)
           await eli.button('Send').click()
         }
+        if (busy) { process.kill(busy, 'SIGCONT'); await wait(60) }
         await eli.crash(300)
         await until(async () => (await eli.look()).heading === 'home', 30_000)
         await until(() => eli.enter(room), 20_000, 500)
@@ -1171,6 +1177,51 @@ const BUGS = {
       }
       eli.engine.line.set('good')
       return { there: took[0] > 8 || took[1] > 2.5 || took[2] > 2.5, seen: { seconds: took } }
+    },
+  },
+  B59: {
+    words: 'After a break with messages waiting in many chats, the app stops trying again: what fails later stays on “waiting” although the connection is good',
+    async run({ cleo }, c) {
+      const eli = (c.people.eli ?? await c.add('eli', ['phone'])).gadgets[0]
+      await c.together(eli.owner, [cleo.owner], 'First of many')
+      const run = (command, args) => eli.page.evaluate(([command, args]) => window.ear.run(command, args).catch((error) => ({ error: error.message })), [command, args])
+      const rooms = []
+      for (let at = 0; at < 8; at++) {
+        const { room } = await run('rooms.start_group', { name: `Many ${at}`, people: [cleo.owner.user] })
+        await until(async () => !(await run('timeline.open', { room })).error, 10_000, 300)
+        rooms.push(room)
+      }
+      eli.engine.line.set('cut')
+      for (const room of rooms) await run('timeline.send', { room, text: 'waits for the line', mentions: [] })
+      await wait(32_000)
+      eli.engine.line.set('good')
+      const states = async (text) => (await Promise.all(rooms.map((room) => run('timeline.open', { room })))).flatMap(({ items }) => items ?? []).filter((item) => item.text === text).map((item) => item.state)
+      const first = await until(async () => (await states('waits for the line')).every((state) => state === 'sent'), 30_000, 500)
+      eli.engine.line.set('unsent')
+      await run('timeline.send', { room: rooms[0], text: 'fails once', mentions: [] })
+      await wait(3000)
+      eli.engine.line.set('good')
+      const then = await until(async () => (await states('fails once')).join() === 'sent', 20_000, 500)
+      return { there: !then, seen: { first: Boolean(first), then: Boolean(then), states: await states('fails once') } }
+    },
+  },
+  B60: {
+    words: 'Hanging up on a connection that hangs, then a new call in the same chat that doesn’t come about: the chat says for hours that a call is going on',
+    async run({ ben, cleo }, c) {
+      const eli = (c.people.eli ?? await c.add('eli', ['phone'])).gadgets[0]
+      const room = await c.together(cleo.owner, [eli.owner], 'Again')
+      const run = (one, command, args) => one.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? {}, (error) => ({ error: error.message })), [command, args])
+      const began = await run(eli, 'calls.join', { room, video: false })
+      await wait(1500)
+      eli.engine.line.set('hang')
+      await wait(300)
+      await run(eli, 'calls.leave', {})
+      eli.engine.line.set('noticket')
+      await wait(300)
+      const again = await run(eli, 'calls.join', { room, video: false })
+      eli.engine.line.set('good')
+      const over = await until(async () => !(await run(cleo, 'calls.members', { room })).members?.length, 50_000, 1000)
+      return { there: !over || !again.error?.includes('can’t be reached'), seen: { began: began.error ?? 'joined', again: again.error ?? 'joined', over: Boolean(over) } }
     },
   },
 }

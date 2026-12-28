@@ -23,7 +23,8 @@ use matrix_sdk::{
     Room, RoomState,
     encryption::identities::Device,
     ruma::{
-        MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedEventId, OwnedRoomId, OwnedUserId, UserId,
+        MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
+        UserId,
         api::client::delayed_events::update_delayed_event::UpdateAction,
         events::{
             AnyToDeviceEvent, AnyToDeviceEventContent, Mentions, StateEventType,
@@ -343,7 +344,6 @@ impl Engine {
         let _turn = active.joining.turn.lock().await;
         self.may_send(&room).await?;
         self.leave_open_call(active).await?;
-        self.take_back_goodbye(active, room_id).await;
 
         let me = Member {
             user: active.client.user_id().expect("signed in").to_owned(),
@@ -444,7 +444,7 @@ impl Engine {
     /// The server's goodbye for the last call would take this device out of the next one in that
     /// chat as well. The goodbyes in other chats stay: on a bad connection they may be the only
     /// word that this device left there.
-    async fn take_back_goodbye(&self, active: &Active, room: &OwnedRoomId) {
+    async fn take_back_goodbye(&self, active: &Active, room: &RoomId) {
         let goodbye = {
             let mut all = active.joining.goodbye.lock().expect("not poisoned");
             let at = all.iter().position(|(there, _)| there == room);
@@ -494,6 +494,9 @@ impl Engine {
             .lock()
             .expect("not poisoned")
             .clone_from(&goodbye);
+        // Not any earlier: until now joining could fail, and then the old one may be the only word
+        // that this device isn't in the last call any more.
+        self.take_back_goodbye(active, open.room.room_id()).await;
         open.room
             .send_state_event_raw(CALL_MEMBER, &key, content)
             .await?;
@@ -571,7 +574,8 @@ impl Engine {
             .timeout(Duration::from_secs(10))
             .send()
             .await
-            .map_err(|_| unavailable())?;
+            // The chat server just answered, so this is most likely the connection.
+            .map_err(|_| Error::new("offline", "The server can’t be reached."))?;
         if !answer.status().is_success() {
             tracing::warn!("The call service answered {}", answer.status());
             return Err(unavailable());

@@ -70,11 +70,14 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
   }
   async function signIn(g) {
     const { owner, page } = g
-    await g.button('I already have an account').click()
-    await page.getByLabel('Server').fill(g.engine.line.url)
-    await page.getByLabel('Username').fill(owner.id)
-    await page.getByLabel('Password').fill(owner.password ?? PASSWORD)
-    await g.button('Sign in').click()
+    // Halfway through it can be on the next page already.
+    if (await g.button('I already have an account').count()) await g.button('I already have an account').click()
+    if (!(await page.getByRole('heading', { name: 'Approve this device.' }).count())) {
+      await page.getByLabel('Server').fill(g.engine.line.url)
+      await page.getByLabel('Username').fill(owner.id)
+      await page.getByLabel('Password').fill(owner.password ?? PASSWORD)
+      await g.button('Sign in').click()
+    }
     await page.getByRole('heading', { name: 'Approve this device.' }).waitFor({ timeout: 40_000 })
     await page.getByLabel('Recovery key').fill(owner.key)
     await g.button('Approve with the key').click()
