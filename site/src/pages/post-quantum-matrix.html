@@ -1,0 +1,107 @@
+<!--{
+"title": "Post-quantum encryption for Matrix: what has to change",
+"h1": "What it takes to make Matrix encryption post-quantum",
+"card": "Every path that a Matrix key takes, which of them a quantum computer could open, and what replaces them.",
+"deck": "Olm and Megolm protect Matrix chats well today. One of the two rests on elliptic curves alone. Here is each path that a key takes, what we changed, and what it costs.",
+"description": "Which parts of Olm and Megolm a quantum computer could break, how X25519 with ML-KEM replaces them, what that costs, and what stays classical.",
+"hero": "publish",
+"heroAlt": "A large disc of mother-of-pearl plates, one for each byte of an ML-KEM-1024 public key, passes through a bronze ring that stands for the chat server",
+"about": [["Matrix (protocol)", "https://en.wikipedia.org/wiki/Matrix_(protocol)"], ["Post-quantum cryptography", "https://en.wikipedia.org/wiki/Post-quantum_cryptography"], ["ML-KEM", "https://en.wikipedia.org/wiki/ML-KEM"]]
+}-->
+<p class="answer">Matrix encrypts messages with AES-256, which quantum computers don’t threaten in any practical way. But the keys for those messages travel through Olm, and Olm agrees on its secrets with X25519 alone. Whoever breaks one recorded Olm session gets every message key that went through it.</p>
+<p>As of 28 December 2026, no released version of the Matrix encryption libraries closes that gap. Nacre, the app this site is about, uses changed copies of those libraries that do. This page explains the change, so that you can judge it, or do it differently.</p>
+
+<section><h2>Where Matrix stands today</h2>
+<p>The question has been open as <a href="https://github.com/matrix-org/matrix-spec/issues/975">issue 975</a> of the Matrix specification for years. Its maintainers wrote there that post-quantum encryption was planned, but less urgent than other work.</p>
+<p>That changed this month. In its <a href="https://matrix.org/blog/2026/12/24/metadata-private-matrix/">post of 24 December 2026</a>, the Matrix team says that the people who look after vodozemac, its encryption library, have made PQXDH their priority. PQXDH is Signal’s quantum-safe way to start a session. In October, a team that works on Brazil’s government messenger <a href="https://cfp.2026.matrix.org/matrix-conference-2026/talk/TZ8ZYX/">presented a post-quantum extension of vodozemac</a> that covers both the start of a session and its ratchet.</p>
+<p>So an official answer is on its way. Nacre isn’t it, and nobody at Matrix made or endorsed it.</p>
+</section>
+
+<section><h2>Megolm isn’t the weak part</h2>
+<p>Matrix uses two protocols, one inside the other.</p>
+<p><b>Megolm</b> encrypts what people write. A group shares one key, and each message moves it a step on. It’s built from AES-256 and HMAC-SHA-256. These are symmetric, and the best known quantum attack on them still leaves AES-256 far out of reach.</p>
+<p><b>Olm</b> carries that group key to each device, through a separate session with each one. Olm starts with three X25519 exchanges and renews its keys with more of them. X25519 is what a large quantum computer would break.</p>
+<p>That makes the repair smaller than it sounds. Megolm can stay as it is, as long as everything that ever carries one of its keys is changed. The word that matters is <em>everything</em>.</p>
+</section>
+
+<section><h2>Every path that a key takes</h2>
+<p>This is the list we worked through. One path left on elliptic curves would undo the rest, because a message key that leaks later opens the messages it protected.</p>
+<div class="table"><table>
+<caption>Paths of secrets in the Matrix Rust SDK, and what Nacre does with each</caption>
+<thead><tr><th scope="col">Path</th><th scope="col">Safe from a recorder with a quantum computer?</th><th scope="col">In Nacre</th></tr></thead>
+<tbody>
+<tr><th scope="row">Start of an Olm session</th><td>No, X25519 alone</td><td>Replaced: X25519 and ML-KEM-1024 together</td></tr>
+<tr><th scope="row">Olm’s ratchet</th><td>No, X25519 alone</td><td>Replaced: X25519 and ML-KEM-768 at each change of direction</td></tr>
+<tr><th scope="row">Megolm messages</th><td>Yes, symmetric</td><td>Kept</td></tr>
+<tr><th scope="row">Sharing and forwarding group keys</th><td>As safe as Olm</td><td>Safe once Olm is</td></tr>
+<tr><th scope="row">Key backup on the server</th><td>No. The server holds every message key, wrapped to an X25519 key</td><td>Refused. A symmetric backup takes its place, with XChaCha20-Poly1305</td></tr>
+<tr><th scope="row">Signing in by QR code</th><td>No, X25519 carries the account’s secrets</td><td>Off</td></tr>
+<tr><th scope="row">Files</th><td>Yes, the key is inside the message</td><td>Kept</td></tr>
+<tr><th scope="row">Keys for calls</th><td>As safe as Olm</td><td>Safe once Olm is, see <a href="{{p:post-quantum-calls}}">calls</a></td></tr>
+<tr><th scope="row">Comparing emoji</th><td>Carries no message key</td><td>Kept</td></tr>
+</tbody></table></div>
+<p>The backup is the row that’s easiest to miss. The standard one is asymmetric on purpose, so that a device can add keys without being able to read the others. For a recorder with patience, it’s also a complete set of keys in one place.</p>
+</section>
+
+{{still:mix|Streams of glowing plates run down into a dark whirl, where the secrets from X25519 and ML-KEM are mixed into one root key|The four secrets of a handshake on their way into one hash. In the 3D version you can take one of the two kinds away and watch the message stay shut.}}
+
+<section><h2>The new handshake</h2>
+<p>It has the shape of PQXDH, on top of the three exchanges that Olm always had. Bob publishes one-time keys with two halves, X25519 and ML-KEM-1024, under a single signature. Because one signature covers both, a server can’t drop the new half or pair halves from different keys.</p>
+<p>Alice checks the signature, makes an ephemeral key, and locks one more secret, <code>ss</code>, to Bob’s ML-KEM key. Then:</p>
+<pre tabindex="0"><code>T        = SHA-256(label || IA || IB || EA || EB || KB || ct)
+R0 || C0 = HKDF-SHA-256(salt = 32 zero bytes,
+                        ikm  = 32 × 0xFF || DH1 || DH2 || DH3 || ss,
+                        info = label || "_ROOT" || T)</code></pre>
+<p>An attacker needs every secret in that line. Breaking X25519 gives the three <code>DH</code> values and not <code>ss</code>. Breaking ML-KEM gives <code>ss</code> and none of the others. <code>T</code> is a hash of every public key and of the ciphertext, so changing any of them changes the result.</p>
+<p>After that, each change of direction mixes in a new exchange of both kinds. <a href="{{p:post-quantum-double-ratchet}}">The ratchet has a page of its own.</a></p>
+</section>
+
+<section><h2>No way back to the old one</h2>
+<p>Hybrid keys protect nobody if a server can talk two devices out of using them. Nacre speaks one version only, so there’s nothing to negotiate.</p>
+<div class="table"><table>
+<caption>What a dishonest server might try, and what happens</caption>
+<thead><tr><th scope="col">The server</th><th scope="col">The app</th></tr></thead>
+<tbody>
+<tr><td>hides the new version from a device’s list</td><td>The list is signed, so the signature no longer fits</td></tr>
+<tr><td>hands out an old kind of one-time key</td><td>Refuses it by its type</td></tr>
+<tr><td>hands out no key, or a changed one</td><td>Makes no session, sends nothing there and says so</td></tr>
+<tr><td>switches the standard key backup on</td><td>Ignores it</td></tr>
+<tr><td>sets the chat to another algorithm</td><td>Refuses to send</td></tr>
+</tbody></table></div>
+<p>The price is real: Nacre can’t chat with Element or any other Matrix app. Allowing that would need a chat that isn’t post-quantum and says so.</p>
+</section>
+
+<section><h2>What it costs</h2>
+<dl class="bars">
+<div class="old"><dt><b>32 bytes</b> for an X25519 public key</dt><dd style="--w:1.08"></dd></div>
+<div><dt><b>1,568 bytes</b> for an ML-KEM-1024 public key, and as many for its ciphertext</dt><dd style="--w:53.1"></dd></div>
+<div><dt><b>2,365 bytes</b> for a later Olm message that carries nothing</dt><dd style="--w:80.1"></dd></div>
+<div><dt><b>2,951 bytes</b> for a first Olm message that carries nothing</dt><dd style="--w:100"></dd></div>
+</dl>
+<p>That sounds like a lot, until you see where it lands. Only Olm messages grow, and Olm carries keys, not chat text. A message in a group is as small as before. Handing a new group key to 300 devices takes about 1.8 MB, once for up to 100 messages or a day.</p>
+<p>Time is no problem. Starting a session takes about 0.3 ms on one core of our test computer. Synapse needs no change either: it stores the new kinds of keys by name, without looking inside.</p>
+</section>
+
+<section><h2>What is still classical</h2>
+<p class="warn"><b>Signatures.</b> Who owns which key is still proven with Ed25519 alone. A forged signature can’t open an old recording. But someone who can forge one while you’re setting up a chat could pose as your contact.</p>
+<p>That line got more important in December 2026. On the 2nd, the NSA asked the owners of its most sensitive systems to speed up their move and to look for elliptic curves other than P-384 and P-521, and for the family that Ed25519 belongs to. On the 5th, <a href="https://openai.com/index/joint-statement-recent-advances-cryptography/">OpenAI and Anthropic said</a> that they had found weaknesses in the mathematics of some cryptography in use. They didn’t name it, and said that NIST’s post-quantum standards aren’t affected. Several cryptographers suspect curves of 256 bits, like the ones behind X25519 and Ed25519. Others doubt it, and nothing has been published that proves it.</p>
+<p>For message keys, this is what a hybrid is for: if X25519 fell, ML-KEM would still have to be broken. For signatures, the next step is ML-DSA next to Ed25519. It adds roughly 5 KB to each signed key. It’s planned for Nacre and not done.</p>
+<p><b>Metadata</b> is the other gap. No new key exchange hides who writes to whom. <a href="{{p:what-a-chat-server-sees}}">Here’s what the server still sees.</a></p>
+</section>
+
+<section><h2>Check it yourself</h2>
+<ul>
+<li><a href="{{code:docs/DESIGN.md}}">The design</a>, with every derivation and what isn’t proven. No outside cryptographer has reviewed it yet.</li>
+<li><a href="{{code:core/vodozemac/src/types/mlkem.rs}}">The ML-KEM part of the changed vodozemac</a>, and <a href="{{code:UPSTREAM.md}}">the list of every file we changed</a>.</li>
+<li><a href="{{code:core/vodozemac/contrib/check_olm_v3_vectors.py}}">A second implementation in Python</a> that recomputes the test vectors on its own.</li>
+<li><a href="{{home}}#agree">The same handshake, running in your browser</a>, where you can break either half.</li>
+</ul>
+<h3>Sources</h3>
+<ul class="notes">
+<li>Matrix specification, <a href="https://github.com/matrix-org/matrix-spec/issues/975">issue 975, quantum-resistant crypto</a></li>
+<li>Matrix.org, <a href="https://matrix.org/blog/2026/12/24/metadata-private-matrix/">holiday special, 24 December 2026</a></li>
+<li>The Matrix Conference 2026, <a href="https://cfp.2026.matrix.org/matrix-conference-2026/talk/TZ8ZYX/">Towards a post-quantum Matrix protocol</a></li>
+<li>NIST, <a href="https://csrc.nist.gov/pubs/fips/203/final">FIPS 203, the standard for ML-KEM</a></li>
+<li>Bruce Schneier, <a href="https://schneier.com/blog/archives/2026/12/nsa-urging-transition-to-post-quantum-cryptography.html">on the NSA’s advice of December 2026</a></li>
+</ul>
+</section>

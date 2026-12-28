@@ -1,0 +1,80 @@
+<!--{
+"title": "Harvest now, decrypt later: which chat apps are ready?",
+"h1": "Harvest now, decrypt later: where chat apps stand",
+"card": "What someone can do with a recording of encrypted messages, and which messengers have closed that door.",
+"deck": "Encrypted messages can be recorded today and opened years later. Signal, iMessage and now WhatsApp have started to prevent that. Here is who has done what, with dates and sources.",
+"description": "Which messengers protect against harvest now, decrypt later? Signal, iMessage, WhatsApp, Zoom, SimpleX, Threema and Matrix, with dates and sources.",
+"hero": "storm",
+"heroAlt": "A pearl disc stands calm in a storm of thousands of loose plates, each one a byte of a recorded message",
+"about": [["Harvest now, decrypt later", "https://en.wikipedia.org/wiki/Harvest_now,_decrypt_later"], ["Post-quantum cryptography", "https://en.wikipedia.org/wiki/Post-quantum_cryptography"], ["End-to-end encryption", "https://en.wikipedia.org/wiki/End-to-end_encryption"]]
+}-->
+<p class="answer">“Harvest now, decrypt later” means recording encrypted traffic today, keeping it, and opening it once the means exist. A chat is safe from that only if its keys were agreed in a way that a quantum computer can’t undo, and only from the day that began.</p>
+<p>Nobody has to break into anything for the first half. A copy of what passes through a cable, a data centre or a server is enough. That’s why this is a problem of today, even though no quantum computer is known that could do the second half.</p>
+
+<section><h2>What gets recorded, and what gets broken</h2>
+<p>An encrypted message has two locks. The inner one is a cipher such as AES-256, and quantum computers barely scratch it. The outer one is the step before: how two phones that have never met agreed on the key. In messengers, that has mostly been done with elliptic curves, and a large quantum computer would undo those.</p>
+<p>So the recording that matters is the one of the handshake. Whoever has it, and can break it, gets the key and reads on from there.</p>
+</section>
+
+<section><h2>Where chat apps stand</h2>
+<p>Checked on 28 December 2026. “Yes” means that new messages of that kind get their keys from an ordinary and a post-quantum method together.</p>
+<div class="table"><table>
+<caption>Post-quantum key agreement in messengers and call apps</caption>
+<thead><tr><th scope="col">App</th><th scope="col">State</th><th scope="col">Since</th><th scope="col">Whose server</th></tr></thead>
+<tbody>
+<tr><th scope="row">Signal</th><td><b>Yes.</b> The start of a chat, and <a href="https://signal.org/blog/spqr/">the renewal of its keys</a></td><td>September 2023, renewal from October 2025</td><td>Signal’s</td></tr>
+<tr><th scope="row">iMessage</th><td><b>Yes.</b> Both, with <a href="https://security.apple.com/blog/imessage-pq3/">PQ3</a></td><td>Announced February 2024</td><td>Apple’s</td></tr>
+<tr><th scope="row">WhatsApp</th><td><b>Rolling out.</b> <a href="https://postquantum.com/security-pqc/whatsapp-post-quantum-encryption/">Chats between two people first</a>, more in 2027. Meta hasn’t said whether keys are renewed that way too</td><td>21 December 2026</td><td>Meta’s</td></tr>
+<tr><th scope="row">Zoom</th><td><b>Yes, if switched on.</b> <a href="https://www.zoom.com/en/blog/post-quantum-encryption-zoom-meetings/">Part of its end-to-end encryption</a>, which an admin has to allow</td><td>May 2024</td><td>Zoom’s</td></tr>
+<tr><th scope="row">SimpleX</th><td><b>Yes, between two people,</b> <a href="https://www.github.com/simplex-chat/simplex-chat/blob/stable/blog/20240426-simplex-legally-binding-transparency-v5-7-better-user-experience.md">by default</a>. Groups didn’t have it in that release, and we found nothing newer</td><td>April 2024</td><td>Theirs or your own</td></tr>
+<tr><th scope="row">Linphone</th><td><b>Calls, as a setting.</b> <a href="https://www.linphone.org/en/?p=14723">Its page</a> doesn’t speak of messages</td><td>February 2023</td><td>Theirs or your own</td></tr>
+<tr><th scope="row">Threema</th><td><b>Planned.</b> <a href="https://heise.de/-11190932">Research with IBM</a>, without a date</td><td></td><td>Threema’s, or your own for companies</td></tr>
+<tr><th scope="row">Element and other Matrix apps</th><td><b>Being worked on,</b> <a href="https://matrix.org/blog/2026/12/24/metadata-private-matrix/">now as a priority</a></td><td></td><td>Anyone’s, or your own</td></tr>
+<tr><th scope="row">Nacre, this project</th><td><b>In code, not ready for use.</b> Chats, groups, files and calls. No outside review yet</td><td></td><td>Your own</td></tr>
+</tbody></table></div>
+<p>If you want a private messenger today, use Signal. It has had this the longest, and it has been studied the most.</p>
+</section>
+
+<section><h2>What December 2026 changed</h2>
+<p>Until this month, the whole subject rested on one question: when will there be a large quantum computer? Now there’s a second one.</p>
+<p>On 2 December, the NSA told the owners of sensitive US systems to move faster, and to look in particular for certain elliptic curves. Three days later <a href="https://openai.com/index/joint-statement-recent-advances-cryptography/">OpenAI and Anthropic confirmed</a> that their researchers had found weaknesses in the mathematics of some cryptography that protects the internet. They haven’t named it. They say that it isn’t an immediate threat to the public, and that NIST’s post-quantum standards aren’t affected.</p>
+<p>Many read this as being about elliptic curves of 256 bits. <a href="https://blog.mozilla.org/en/mozilla/post-quantum-transition/">Firefox will prefer a larger curve</a> where no post-quantum exchange is available. <a href="https://postquantum.com/security-pqc/256-bit-elliptic-curves-broken/">Others</a>, among them a former head of cybersecurity at the NSA, say that these curves are still sound. Nothing published so far settles it.</p>
+<p>For a recording it makes little difference who turns out to be right. An exchange that uses both methods stays shut as long as one of the two holds.</p>
+</section>
+
+{{still:mix|Streams of glowing plates, the secrets from X25519 and ML-KEM, run down into one dark whirl|Two kinds of secret go into one key. Whoever has only one kind gets nothing.}}
+
+<section><h2>Why both, and not just the new one?</h2>
+<p>ML-KEM was made to withstand quantum computers and became a standard in August 2024. X25519 has been in wide use for much longer, but wasn’t made for that. One might fall to a machine that doesn’t exist yet, the other to an idea that nobody has had yet.</p>
+<p>A hybrid runs both and mixes the results into one key. It costs some bytes, and it means that a mistake about one of them isn’t a disaster. Signal, Apple and Zoom all do it this way. So does Nacre.</p>
+<a class="go-see" href="{{home}}#mix">Break one of the two halves yourself</a>
+</section>
+
+<section><h2>Does it matter for your messages?</h2>
+<p>Take three numbers, in years:</p>
+<ol>
+<li>How long do your messages have to stay private?</li>
+<li>How long will it take you to change to something better?</li>
+<li>When could someone open today’s recordings?</li>
+</ol>
+<p>If the first two together are more than the third, you’re late already. This is known as Mosca’s inequality, after the cryptographer Michele Mosca. Nobody knows the third number. But for a lunch order it makes no difference, and for health records, contracts, sources of a journalist or anything about a child, the first number alone can be decades.</p>
+</section>
+
+<section><h2>What it doesn’t fix</h2>
+<ul>
+<li><b>What was recorded before.</b> An update protects from the day it arrives. Older recordings stay as weak as they were.</li>
+<li><b>Who writes to whom.</b> No key exchange hides that. <a href="{{p:what-a-chat-server-sees}}">Here’s what a chat server sees.</a></li>
+<li><b>Someone with your unlocked phone,</b> or a backup of it that isn’t encrypted.</li>
+<li><b>Identity.</b> The signatures that prove who owns a key are mostly still elliptic curves, in Nacre too. That can’t open a recording, but it matters against someone who attacks while you connect.</li>
+</ul>
+</section>
+
+<section><h2>What you can do</h2>
+<ul>
+<li>Keep your messenger up to date. The protection arrives with updates, and often both sides need them.</li>
+<li>For what has to stay private for long, pick an app with a “yes” in the table.</li>
+<li>If you run servers, <a href="https://blog.mozilla.org/en/mozilla/post-quantum-transition/">switch on X25519MLKEM768</a> for TLS. Current browsers already offer it.</li>
+<li>Delete what nobody needs any more. What was never kept can’t be opened, although a recording in someone else’s hands stays there.</li>
+</ul>
+<p>If you’d like to see how such an exchange works on the inside, <a href="{{p:post-quantum-double-ratchet}}">here’s one, byte by byte</a>.</p>
+</section>

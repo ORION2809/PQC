@@ -1,0 +1,76 @@
+<!--{
+"title": "Post-quantum encryption for group video calls with LiveKit",
+"h1": "Group calls through a server that can’t watch",
+"card": "How sound and picture stay sealed on their way through a media server, and where the post-quantum part sits.",
+"deck": "A group call needs a server in the middle. This is how each frame is locked before it gets there, where the keys come from, and what the server learns all the same.",
+"description": "Group video calls with end-to-end encryption and post-quantum keys on an unchanged LiveKit server: AES-256-GCM for each frame, ML-KEM for the keys.",
+"hero": "call",
+"heroAlt": "Two ribbons of violet plates twist around each other in front of a pale sun: sound and picture of a call, frame by frame",
+"about": [["Selective forwarding unit", "https://en.wikipedia.org/wiki/Selective_forwarding_unit"], ["End-to-end encryption", "https://en.wikipedia.org/wiki/End-to-end_encryption"], ["LiveKit", "https://github.com/livekit/livekit"]]
+}-->
+<p class="answer">In a group call, a media server passes everyone’s sound and picture on. To keep it from watching, each device encrypts every frame with a key that the server never gets. The frames need nothing new against quantum computers. What does is the way that key travels.</p>
+<p>Nacre does this with LiveKit, an open-source media server, without changing it. Here’s the whole path, with its gaps.</p>
+
+<section><h2>Why there’s a server in the middle</h2>
+<p>Two phones could talk to each other directly. With eight, each would have to send its picture seven times, and few connections can do that. So everyone sends it once, to a media server, and that one sends it on. It’s called a selective forwarding unit, or SFU.</p>
+<p>The usual encryption of video calls, DTLS-SRTP, ends at that server. It protects the way there and the way on. In between, the server has everything in the clear, unless the devices lock it first. LiveKit <a href="https://docs.livekit.io/transport/encryption/">supports that</a>, and leaves the keys to whoever builds the app.</p>
+</section>
+
+<section><h2>Frame by frame</h2>
+<p>A second of video is some 30 pictures, and a second of sound is 50 small pieces. Each one is a frame. Before it leaves the device, it’s encrypted with AES-GCM and a key of 256 bits.</p>
+<ul>
+<li>Each device has a key of its own, 32 random bytes, made for this one call. There’s no shared password for the room.</li>
+<li>A few bytes at the start of each frame stay readable, so that the server can tell what it’s passing on: 1 for sound, 3 to 10 for video in VP8.</li>
+<li>If the encryption of a track isn’t running, the app doesn’t send that track and doesn’t play it. There’s no quiet fallback.</li>
+</ul>
+<a class="go-see" href="{{home}}#call">Draw something and see what the server gets</a>
+</section>
+
+<section><h2>Where the key comes from</h2>
+<p>This is the part that a recorder with a quantum computer would go for. AES-256 isn’t the weak spot. If the key once crossed the network under an elliptic curve alone, the whole call opens with it.</p>
+<p>In Nacre, each device sends its call key to every other device in the call through the same sessions that carry the chat’s keys. Those get their secrets from X25519 and ML-KEM together, and <a href="{{p:post-quantum-double-ratchet}}">renew them as they go</a>. The message names the chat, the call and the number of the key. Whose key it is comes from the session it arrived in, not from what the message says.</p>
+</section>
+
+{{still:call|A twisted ribbon of thousands of violet plates in front of a pink sky, with dark bands between its frames|A call as a ribbon. Each band is one frame, locked on its own.}}
+
+<section><h2>When people come and go</h2>
+<ul>
+<li><b>Someone joins or leaves:</b> everyone makes a new key. The old one works for a moment longer, so that nothing stutters, and then it’s gone. Whoever left can’t follow the rest of the call.</li>
+<li><b>A key gets lost on the way:</b> the device asks for it again. The sender gives its current key only to a device that this key was made for, so nobody gets hold of an older one.</li>
+<li><b>Someone’s identity has changed:</b> their rings and keys are refused until you’ve accepted the change.</li>
+</ul>
+</section>
+
+<section><h2>What the media server learns</h2>
+<p>Who’s in the call, their addresses, when it starts and ends, how big the frames are, and who’s talking, since silence is smaller than speech. It gets a hash in place of the chat’s name.</p>
+<p>It lets people in by a ticket that’s valid for two minutes. A small service hands those out after checking with the chat server who’s asking. It never sees a key.</p>
+</section>
+
+<section><h2>What a listener got</h2>
+<p>In our test, the server itself lets a stranger into the call. They receive everything the others receive. This is <a href="{{code:docs/evidence/interface/outsider.json}}">the record of one run</a>:</p>
+<div class="table"><table>
+<caption>What arrived at someone without the keys, and what they could make of it</caption>
+<thead><tr><th scope="col">Stream</th><th scope="col">Bytes received</th><th scope="col">Pictures decoded</th></tr></thead>
+<tbody>
+<tr><td>Video, first person</td><td class="n">296,987</td><td class="n">0</td></tr>
+<tr><td>Video, second person</td><td class="n">670,104</td><td class="n">0</td></tr>
+<tr><td>Sound, both</td><td class="n">63,531</td><td>Noise at best</td></tr>
+</tbody></table></div>
+<p>We’ve also run a call with eight people, all with cameras, and one where only port 443 was open. Not tested: more than eight, real phones on a mobile network, and calls in the Linux app, which can’t make any.</p>
+</section>
+
+<section><h2>Who else does this</h2>
+<ul>
+<li><b>Zoom</b> has had <a href="https://www.zoom.com/en/blog/post-quantum-encryption-zoom-meetings/">post-quantum end-to-end encryption for meetings</a> since May 2024. It has to be switched on, and some features don’t work with it.</li>
+<li><b>Linphone</b>, open source and possible to host yourself, has had <a href="https://www.linphone.org/en/?p=14723">post-quantum calls</a> since February 2023.</li>
+<li><b>Element Call</b> also runs on LiveKit, with <a href="https://element.io/blog/end-to-end-encrypted-voice-and-video-for-self-hosted-community-users/">end-to-end encryption on your own server</a>. Its keys travel over Matrix’s ordinary sessions, <a href="{{p:post-quantum-matrix}}">which aren’t post-quantum yet</a>.</li>
+</ul>
+</section>
+
+<section><h2>What stays classical</h2>
+<ul>
+<li><b>The outer layer.</b> DTLS-SRTP between device and server still uses elliptic curves. It wraps frames that are already encrypted, so breaking it later shows who called whom and when, but no picture and no sound.</li>
+<li><b>Signatures.</b> They prove who owns a device, with Ed25519 alone. That can’t open a recorded call. Against someone who can forge a signature during the call, it wouldn’t help.</li>
+</ul>
+<p class="warn">No outside expert has reviewed any of this yet. <a href="{{code:docs/DESIGN.md#7-calls}}">Section 7 of the design</a> is the place to start if you’d like to.</p>
+</section>

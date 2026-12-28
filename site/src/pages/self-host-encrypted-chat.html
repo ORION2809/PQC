@@ -1,0 +1,75 @@
+<!--{
+"title": "Self-host encrypted chat and video calls on Ubuntu 24.04",
+"h1": "Self-host encrypted chat and calls on one Ubuntu server",
+"card": "One fresh machine, two names and one script: chats, files, group calls and invites on a server of your own.",
+"deck": "Chats, files and group calls on a machine of your own, from one script. What you need, the five steps, what it costs, and when something else is the better choice.",
+"description": "Your own server for end-to-end encrypted chat and group video calls on Ubuntu 24.04, from one script: Synapse, LiveKit, certificates, invites, costs.",
+"hero": "home",
+"heroAlt": "A closed nautilus shell of mother-of-pearl plates stands alone on a calm sea at first light",
+"about": [["Self-hosting (web services)", "https://en.wikipedia.org/wiki/Self-hosting_(web_services)"], ["Synapse (software)", "https://github.com/element-hq/synapse"], ["LiveKit", "https://github.com/livekit/livekit"]]
+}-->
+<p class="answer">You need one fresh Ubuntu 24.04 machine with a public address, two names that point to it, and one script. It sets up chats, encrypted files, group calls, certificates, updates and invites. A machine with 2 processors and 12 GB of memory will do for a small team.</p>
+<p class="warn"><b>Try it, but don’t trust it yet.</b> Nacre’s encryption is new and no outside expert has reviewed it. Use it with people who know that it’s a test, and keep real secrets somewhere else until that review is done.</p>
+
+<section><h2>What you’re setting up</h2>
+<div class="table"><table>
+<caption>The parts on the machine</caption>
+<thead><tr><th scope="col">Part</th><th scope="col">What it does</th><th scope="col">What it can see</th></tr></thead>
+<tbody>
+<tr><th scope="row">Synapse</th><td>Accounts, chats and encrypted files. The best-known Matrix server, unchanged</td><td>Who talks to whom and when, never what</td></tr>
+<tr><th scope="row">PostgreSQL</th><td>The database behind it</td><td>The same</td></tr>
+<tr><th scope="row">LiveKit</th><td>Passes sound and picture on during calls, unchanged</td><td>Who is in a call, sizes and timing</td></tr>
+<tr><th scope="row">A small ticket service</th><td>Lets signed-in people into a call. The only server part of our own</td><td>User name, device, a random name for the call</td></tr>
+<tr><th scope="row">nginx, with a certificate from Let’s Encrypt</th><td>The door to the internet</td><td>Addresses and timing</td></tr>
+</tbody></table></div>
+<p>The encryption happens in the apps, before anything reaches the machine. <a href="{{p:what-a-chat-server-sees}}">What the server still sees is on a page of its own.</a></p>
+</section>
+
+<section><h2>The five steps</h2>
+<ol class="steps">
+<li><b>Get a machine and two names.</b> Any fresh Ubuntu 24.04 server will do. Point one name at it for chats and one for calls, such as <code>chat.example.com</code> and <code>turn.example.com</code>. Everyone’s address ends with the first name and it can’t change later, so choose it with care.</li>
+<li><b>Open the ports.</b> TCP 80, 443 and 7881, and UDP 3478 and 7882. People in strict networks can still call, since calls also get through on port 443.</li>
+<li><b>Run the script.</b> Fill in the three lines at its top first. With <code>terms=yes</code> you accept the terms of Let’s Encrypt, who sign the certificate.
+<pre tabindex="0"><code>curl -fsSLO https://raw.githubusercontent.com/ORION2809/PQC/deployment/hosting/oracle-setup.sh
+nano oracle-setup.sh     # terms=yes  name=chat.example.com  turn=turn.example.com
+sudo bash oracle-setup.sh</code></pre>
+Despite its name, it isn’t only for Oracle. What it does is written to <code>/var/log/nacre-setup.log</code>.</li>
+<li><b>Invite people.</b> Accounts need an invite code, so strangers stay out.
+<pre tabindex="0"><code>sudo nacre-invite          # one person, one day
+sudo nacre-invite 10 48    # ten people, two days</code></pre></li>
+<li><b>Get the apps.</b> There are no ready-made downloads yet. Fork the repository, run <b>Release build</b> under Actions, and GitHub makes the files for Android, Windows and Linux. iPhone and Mac need a Mac and an Apple developer account. In the app, everyone enters your server’s name, a user name and their code.</li>
+</ol>
+<p>The guide in the repository has <a href="https://github.com/ORION2809/PQC#set-it-up-for-your-business">every step with its details</a>.</p>
+</section>
+
+{{still:group|A flower of light in dark water sends threads of plates to sixty discs around it, one for each device|A group of 60 devices. Each thread is one group key on its way to one device, in an encrypted session of its own.}}
+
+<section><h2>What it costs</h2>
+<p>The software is free, under the Apache License 2.0. Synapse, which it uses, has a licence of its own, the AGPL: running it as it is asks nothing of you.</p>
+<p>The machine can be free as well. Oracle’s always-free offer covers one Arm server with 2 processors and 12 GB of memory, 200 GB of disk and 10 TB of traffic a month, as of December 2026. It isn’t always available in every region. <a href="{{code:docs/HOSTING.md}}">A workflow in the repository</a> can make that machine for you, and stops before anything would cost money. Any paid server of that size works too.</p>
+<p>What remains is your time, and somebody who feels responsible.</p>
+</section>
+
+<section><h2>Who decides what runs on it</h2>
+<p>This question gets skipped in most guides, so here it is. Your server looks for a new version every two minutes and installs it once its tests have passed. That keeps it up to date, and it means that whoever maintains this project decides what runs on your machine.</p>
+<p>If you don’t want that, make a fork with its own <code>deployment</code> branch and put its name into the script. Then nothing arrives that you didn’t push. Nobody has tried that yet.</p>
+<p>If a new version fails its checks on your machine, it goes back to the one before, with the copied database if need be.</p>
+</section>
+
+<section><h2>Backups, and what a break-in means</h2>
+<p>The database is copied every night, and each copy is kept for two days. That’s short on purpose: messages and files are deleted after 30 days, and older copies would keep them alive. You can change the time in <code>/etc/nacre/answers</code>.</p>
+<p>Someone who takes the whole machine gets names, members and times. They get no message, no file, no call, and no key that opens one. They could still shut the server down or refuse service.</p>
+</section>
+
+<section><h2>How big can it get?</h2>
+<p>We’ve tested a group of 60 people and a video call with eight, everyone with a camera. Larger ones may work, but nobody has tried. Calls are what fills a machine first, since every picture passes through it.</p>
+</section>
+
+<section><h2>When something else is the better choice</h2>
+<ul>
+<li><b>You need it to work today, for real conversations:</b> run Synapse with Element. It’s used by governments and large companies, its encryption has been reviewed, and its apps are in the stores. It isn’t post-quantum yet, but <a href="{{p:post-quantum-matrix}}">that’s being worked on</a>.</li>
+<li><b>You don’t want to look after a server:</b> use Signal. It has post-quantum chats already.</li>
+<li><b>You want to talk with people on other servers:</b> that’s ordinary Matrix as well. Nacre talks only to Nacre.</li>
+<li><b>You want to understand and try post-quantum chat on your own machine,</b> and maybe find its mistakes: that’s where Nacre stands now. You can also <a href="https://github.com/ORION2809/PQC#try-it-on-one-computer">run all of it on one computer</a>, without any server.</li>
+</ul>
+</section>

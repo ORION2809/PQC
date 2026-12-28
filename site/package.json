@@ -5,8 +5,9 @@
   "license": "Apache-2.0",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node test/protocol.mjs && node test/page.mjs",
-    "stills": "node test/stills.mjs"
+    "test": "node test/protocol.mjs && node test/page.mjs && node test/pages.mjs",
+    "stills": "node test/stills.mjs",
+    "share": "node test/share.mjs"
   },
   "dependencies": {
     "@noble/ciphers": "^2.5.0",

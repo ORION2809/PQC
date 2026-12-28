@@ -1,0 +1,104 @@
+<!--{
+"title": "A post-quantum double ratchet with ML-KEM, byte by byte",
+"h1": "A double ratchet with ML-KEM, byte by byte",
+"card": "Why ML-KEM doesn’t simply drop into a double ratchet, what one turn looks like, and where its 2,365 bytes go.",
+"deck": "A ratchet gives a chat new keys as it goes, so that a stolen one stops working. This is what changes when those keys have to withstand a quantum computer too.",
+"description": "How a double ratchet mixes X25519 with ML-KEM-768 at every turn: the steps, the formula, every field’s size, and how PQ3 and Signal’s SPQR differ.",
+"hero": "ratchet",
+"heroAlt": "A nautilus shell of dark plates seen in section, with a line of light running from chamber to chamber: each chamber is one turn of the ratchet",
+"about": [["Double Ratchet Algorithm", "https://en.wikipedia.org/wiki/Double_Ratchet_Algorithm"], ["ML-KEM", "https://en.wikipedia.org/wiki/ML-KEM"], ["Forward secrecy", "https://en.wikipedia.org/wiki/Forward_secrecy"]]
+}-->
+<p class="answer">Each time a conversation changes direction, both sides throw their old keys away and agree on new ones. In a post-quantum ratchet, that takes two exchanges at once: X25519, and ML-KEM. In the version described here, each message then carries 2,304 bytes of public keys and ciphertext, where an ordinary one carries 32.</p>
+<p>This is the ratchet in Nacre, version 3 of Matrix’s Olm protocol. It’s one of several ways to do it, and the simplest. Below is how it works, what we gave up for that, and how Apple and Signal chose differently.</p>
+
+<section><h2>Why ML-KEM doesn’t simply drop in</h2>
+<p>With X25519, both sides do the same thing. Each has a private and a public key, each combines its own private key with the other’s public one, and both get the same secret. One public key of 32 bytes per turn is enough, because the new key works with the one that the other side sent last.</p>
+<p>ML-KEM isn’t symmetric like that. It’s a way to <em>send</em> a secret:</p>
+<ol>
+<li>Bob gives Alice a public key.</li>
+<li>Alice locks a fresh random secret to it. What comes out is a ciphertext.</li>
+<li>Bob opens the ciphertext with his private key. Now both have the secret.</li>
+</ol>
+<p>So each turn has to carry two things: a ciphertext made for the key that the other side sent last, and a new public key for their next answer. For ML-KEM-768 that’s 1,088 bytes and 1,184 bytes.</p>
+</section>
+
+<section><h2>One turn, step by step</h2>
+<p>Bob answers a message from Alice. He has her last two public keys, <code>T</code> for X25519 and <code>K</code> for ML-KEM.</p>
+<ol class="steps">
+<li><b>New keys.</b> He makes a new X25519 pair and a new ML-KEM-768 pair.</li>
+<li><b>Two secrets.</b> He combines his new X25519 key with hers. And he locks a new secret, <code>ss</code>, to her ML-KEM key.</li>
+<li><b>One mix.</b> Both secrets go into the old root key. Out come a new root key, and a chain key for the messages he’s about to send.</li>
+<li><b>Old keys go.</b> When Alice has checked his message, she does the same mix from her side, and deletes the private keys that she no longer needs.</li>
+</ol>
+<pre tabindex="0"><code>(ct, ss)     = ML-KEM-768.Encaps(K_old)
+H            = SHA-256(label || T_old || T_new || K_old || ct || K_new)
+R_new || C   = HKDF-SHA-256(salt = R_old,
+                            ikm  = X25519(T_new, T_old) || ss,
+                            info = label || "_RATCHET" || H)</code></pre>
+<p>The old root key is the salt, so everything that came before still counts. The two new secrets stand side by side, so an attacker has to break both. The hash binds the exact keys and the ciphertext that crossed the wire, so nobody can exchange one of them without the result changing.</p>
+<a class="go-see" href="{{home}}#ratchet">Turn this ratchet yourself, and steal a key from it</a>
+</section>
+
+<section><h2>Where the 2,365 bytes go</h2>
+<p>An Olm message that says nothing at all, in version 3:</p>
+<dl class="bars">
+<div><dt><b>1,184 bytes</b>, new ML-KEM-768 public key</dt><dd style="--w:75.5"></dd></div>
+<div><dt><b>1,088 bytes</b>, ML-KEM-768 ciphertext</dt><dd style="--w:69.4"></dd></div>
+<div class="old"><dt><b>32 bytes</b>, new X25519 public key</dt><dd style="--w:2.04"></dd></div>
+<div class="old"><dt><b>32 bytes</b>, HMAC-SHA-256 over all of it</dt><dd style="--w:2.04"></dd></div>
+<div class="old"><dt><b>16 bytes</b>, one block of AES that holds only padding</dt><dd style="--w:1.02"></dd></div>
+<div class="old"><dt><b>13 bytes</b>, version, counter and field lengths</dt><dd style="--w:.83"></dd></div>
+</dl>
+<p>A first message is bigger, 2,951 bytes. It also carries three X25519 keys and an ML-KEM-1024 ciphertext of 1,568 bytes, and it has no ratchet ciphertext yet, since there’s nothing to answer.</p>
+<p>All messages that one side sends in a row repeat the same keys and ciphertext. That looks wasteful, and it’s on purpose: any one of them is enough for the other side to follow. Messages can get lost or arrive in the wrong order, and nothing waits for a missing piece.</p>
+</section>
+
+{{still:scale|A small dark disc of 32 plates beside a huge pearl disc of 1,568 plates, standing in the sea at sunset|An X25519 public key, 32 bytes, next to one for ML-KEM-1024, 1,568 bytes. Each plate is one byte.}}
+
+<section><h2>Why 1024 at the start and 768 after that</h2>
+<p>ML-KEM comes in three sizes. NIST lists them in order of rising strength: 512, 768 and 1024. Nacre uses the strongest for the first handshake and the middle one for every turn after it. Apple’s PQ3 made the same split.</p>
+<p>The first handshake happens once per session, so its size hardly matters, and everything later builds on it. The turns happen all the time, and each adds a secret of its own to those before it.</p>
+</section>
+
+<section><h2>What healing means here</h2>
+<p>Two promises come from a ratchet, and they point in opposite directions.</p>
+<ul>
+<li><b>Backwards:</b> someone who steals a phone’s keys can’t open the messages before that moment, because the keys for those are gone.</li>
+<li><b>Forwards:</b> once both sides have written again, the stolen keys no longer open anything new. Fresh secrets went into the mix that the thief never saw.</li>
+</ul>
+<p>With a hybrid ratchet, both hold even if one of the two methods falls. A start that is quantum-safe with an ordinary ratchet behind it would protect the recording, but would never heal from a stolen key against an attacker who can break X25519.</p>
+<p>A limit of this design: if only one side ever writes, nothing turns, so nothing heals. That’s how Olm has always been.</p>
+</section>
+
+<section><h2>Three ways to pay for it</h2>
+<p>Everyone who built this had to find room for about two kilobytes per turn.</p>
+<div class="table"><table>
+<caption>Post-quantum ratchets in three designs, from their own descriptions</caption>
+<thead><tr><th scope="col">Design</th><th scope="col">When new ML-KEM keys go in</th><th scope="col">How the bytes travel</th><th scope="col">What that means</th></tr></thead>
+<tbody>
+<tr><th scope="row">Nacre, Olm version 3</th><td>At every change of direction</td><td>Whole, in every message</td><td>Simple to follow and to check. About 3 KB more per message once it’s in text form</td></tr>
+<tr><th scope="row"><a href="https://security.apple.com/blog/imessage-pq3/">iMessage, PQ3</a></th><td>About every 50 messages, and at least once in 7 days</td><td>Whole, now and then</td><td>Little data, and longer until it heals</td></tr>
+<tr><th scope="row"><a href="https://signal.org/blog/spqr/">Signal, SPQR</a></th><td>All the time, in the background</td><td>In small pieces spread over many messages, any of which can go missing</td><td>Little data per message, and much more to get right</td></tr>
+</tbody></table></div>
+<p>Why can Nacre afford the simple one? Because in Matrix, these sessions don’t carry the chat. They carry group keys, now and then. The chat itself runs on Megolm, which hasn’t grown by a byte. For a messenger that sends every message through its ratchet, like Signal, 3 KB each time would be a poor trade.</p>
+</section>
+
+<section><h2>What to watch out for if you build one</h2>
+<ul>
+<li><b>ML-KEM never says no.</b> A damaged ciphertext gives a different secret and no error. So nothing may change in the session until the message’s MAC has been checked.</li>
+<li><b>Put the public keys into the hash.</b> A KEM promises less about which key a secret belongs to than X25519 users expect. Hashing keys and ciphertext costs nothing and settles it.</li>
+<li><b>Keep private keys as seeds.</b> 64 bytes instead of 2,400 for ML-KEM-768, and no half-checked keys on disk.</li>
+<li><b>Test it with a half missing.</b> Take <code>ss</code> or the X25519 secret out of the formula. If the two sides still agree, one half was never in it.</li>
+</ul>
+<p class="warn"><b>What isn’t proven.</b> Building a ratchet on a KEM was analysed by Alwen, Coretti and Dodis in 2018, and mixing two secrets is standard practice. But this exact protocol has no published proof, and no outside cryptographer has reviewed it. If that’s your field, please take a look.</p>
+</section>
+
+<section><h2>Read the originals</h2>
+<ul class="notes">
+<li>Nacre, <a href="{{code:docs/DESIGN.md#5-ratchet}}">design, section 5</a>, and <a href="{{code:core/vodozemac/src/olm/session/double_ratchet.rs}}">the ratchet’s code</a></li>
+<li>NIST, <a href="https://csrc.nist.gov/pubs/fips/203/final">FIPS 203, the standard for ML-KEM</a></li>
+<li>Apple, <a href="https://security.apple.com/blog/imessage-pq3/">iMessage with PQ3</a>, February 2024</li>
+<li>Signal, <a href="https://signal.org/blog/spqr/">Signal Protocol and post-quantum ratchets</a>, October 2025</li>
+<li>Alwen, Coretti and Dodis, <a href="https://eprint.iacr.org/2018/1037">The double ratchet: security notions, proofs, and modularization</a></li>
+</ul>
+</section>

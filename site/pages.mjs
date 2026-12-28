@@ -1,0 +1,112 @@
+// Turns src/pages/*.html into whole pages, and says the same things again in the forms that machines read:
+// titles, descriptions, structured data, a sitemap and llms.txt. Everything a page says is in its HTML, no script needed.
+import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
+const at = (p) => new URL(p, import.meta.url).pathname
+export const SITE = (process.env.SITE_URL || 'https://orion2809.github.io/PQC/').replace(/\/*$/, '/')
+export const FLAT = !!process.env.FLAT // one folder without subfolders, for a preview that can't open folders
+export const COMMIT = 'c6e34b8', REPO = 'https://github.com/ORION2809/PQC', CHANGED = '2026-12-28'
+const esc = (s) => s.replace(/&(?!\w+;)/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
+const plain = (s) => s.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim()
+const id = (s) => plain(s).toLowerCase().replace(/[’']/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+
+export function load() {
+  const order = ['post-quantum-matrix', 'post-quantum-double-ratchet', 'harvest-now-decrypt-later', 'what-a-chat-server-sees', 'self-host-encrypted-chat', 'post-quantum-calls']
+  const found = readdirSync(at('src/pages')).map((f) => f.replace('.html', ''))
+  if (found.sort().join() !== [...order].sort().join()) throw new Error('src/pages and the list in pages.mjs differ')
+  return order.map((slug) => { const t = readFileSync(at(`src/pages/${slug}.html`), 'utf8'), m = t.match(/^<!--(\{[\s\S]*?\})-->/); return { slug, ...JSON.parse(m[1]), body: t.slice(m[0].length) } })
+}
+/** On a phone each row of a table becomes a block, so every cell gets its column's name, and roles keep it a table for screen readers. */
+const tables = (html) => html.replace(/<table>[\s\S]*?<\/table>/g, (t) => { const names = [...t.matchAll(/<th scope="col">(.*?)<\/th>/g)].map((m) => plain(m[1])); return t.replace('<table>', '<table role="table">').replace(/<(thead|tbody)>/g, '<$1 role="rowgroup">').replace(/<tr>([\s\S]*?)<\/tr>/g, (_, r) => { let k = 0; return '<tr role="row">' + r.replace(/<(th scope="(col|row)"|td)( class="n")?>/g, (_, tag, kind, c) => `<${tag}${c || ''} role="${kind === 'col' ? 'columnheader' : kind === 'row' ? 'rowheader' : 'cell'}"${kind ? (k++, '') : ` data-l="${esc(names[k++])}"`}>`) + '</tr>' }) })
+export const url = (slug) => SITE + (slug ? slug + '/' : '')
+export const mark = '<svg viewBox="12 8 46 48" width="26" height="27" aria-hidden="true"><path d="M32 13c11.6 0 20 8.300 20 18.600C52 42 43.600 50 33 50c-8.700 0-15.500-6.200-15.500-14.200 0-6.900 5.500-12.300 12.500-12.300 5.900 0 10.300 4.200 10.300 9.600 0 4.600-3.500 8.100-7.900 8.100-3.600 0-6.300-2.400-6.300-5.600" fill="none" stroke="currentColor" stroke-width="5.500" stroke-linecap="round"/></svg>'
+
+const org = { '@type': 'Organization', '@id': SITE + '#project', name: 'Nacre', url: SITE, logo: SITE + 'icon.svg', sameAs: [REPO, 'https://www.instagram.com/building_nacre/'] }
+const site = { '@type': 'WebSite', '@id': SITE + '#site', url: SITE, name: 'Nacre', alternateName: 'Nacre encrypted chat', description: 'Post-quantum encrypted chat and calls on a server of your own, taken apart byte by byte.', inLanguage: 'en', publisher: { '@id': SITE + '#project' } }
+export const software = {
+  '@type': 'SoftwareApplication', '@id': SITE + '#app', name: 'Nacre', url: SITE, image: SITE + 'share/home.jpg', applicationCategory: 'CommunicationApplication',
+  description: 'Open-source app for end-to-end encrypted chats, files and group calls on a server of your own. Every message key comes from X25519 and ML-KEM together. Early work: no outside expert has reviewed it, and there are no ready-made downloads.',
+  operatingSystem: 'Android, iOS, Windows, macOS, Linux', isAccessibleForFree: true, offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' }, license: REPO + '/blob/main/LICENSE', softwareHelp: REPO + '#readme', releaseNotes: REPO + '#what-isnt-ready', creativeWorkStatus: 'In development', author: { '@id': SITE + '#project' },
+  featureList: ['Chats for two and for groups', 'Encrypted files and voice messages', 'Voice and video calls with end-to-end encrypted sound and pictures', 'Your own server: Synapse and LiveKit, unmodified'],
+}
+const code = { '@type': 'SoftwareSourceCode', '@id': REPO + '#code', name: 'Nacre', codeRepository: REPO, license: 'https://www.apache.org/licenses/LICENSE-2.0', programmingLanguage: ['Rust', 'JavaScript'], targetProduct: { '@id': SITE + '#app' } }
+export const ld = (graph) => `<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@graph': graph }).replace(/</g, '\\u003c')}</script>`
+
+/** What both kinds of page have in their head. */
+export const head = ({ slug, title, description, image, alt, type = 'article' }) => `<title>${esc(title)}</title>
+<meta name="description" content="${esc(description)}">
+<link rel="canonical" href="${url(slug)}">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta property="og:type" content="${type}"><meta property="og:site_name" content="Nacre"><meta property="og:url" content="${url(slug)}">
+<meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(description)}">
+<meta property="og:image" content="${SITE}share/${image}.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="${esc(alt)}">
+<meta name="twitter:card" content="summary_large_image">`
+
+/** {{home}}, {{p:slug}}, {{code:path}} and {{still:name|alt|caption}} in the words become links and pictures. */
+export function fill(html, root, pages) {
+  const link = (slug) => { if (!pages.some((p) => p.slug === slug)) throw new Error('no page ' + slug); return FLAT ? slug + '.html' : `${root}${slug}/` }
+  return html.replace(/\{\{home\}\}/g, FLAT ? 'index.html' : root || './').replace(/\{\{p:([\w-]+)\}\}/g, (_, s) => link(s))
+    .replace(/\{\{code:([^}]+)\}\}/g, (_, p) => `${REPO}/blob/${COMMIT}/${p}`)
+    .replace(/\{\{still:([^|]+)\|([^|]+)\|([^}]+)\}\}/g, (_, n, alt, cap) => `<figure class="pic"><img src="${FLAT ? '' : root}stills/${n}.webp" width="1600" height="1000" loading="lazy" decoding="async" alt="${esc(alt)}"><figcaption>${cap}</figcaption></figure>`)
+}
+const card = (p, root) => `<li><a href="{{p:${p.slug}}}"><img src="${root}stills/${p.hero}.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>${p.h1}</b><span>${p.card}</span></a></li>`
+export const cards = (pages, root, not) => `<ul class="cards">${pages.filter((p) => p.slug !== not).map((p) => card(p, root)).join('')}</ul>`
+export const words = (p) => plain(p.body).split(' ').length
+
+function page(p, pages) {
+  const root = FLAT ? '' : '../', heads = []
+  const body = tables(p.body).replace(/<section>\s*<h2>(.*?)<\/h2>/g, (_, h) => { heads.push([id(h), h]); return `<section id="${id(h)}">\n<h2>${h}</h2>` })
+  const about = (p.about || []).map(([name, sameAs]) => ({ '@type': 'Thing', name, sameAs })), n = words(p)
+  const graph = [org, site, { '@type': 'TechArticle', '@id': url(p.slug) + '#article', headline: p.h1, description: p.description, url: url(p.slug), mainEntityOfPage: url(p.slug), image: [`${SITE}share/${p.slug}.jpg`, `${SITE}stills/${p.hero}.webp`], datePublished: p.date || CHANGED, dateModified: CHANGED, inLanguage: 'en', isAccessibleForFree: true, wordCount: n, author: { '@id': SITE + '#project' }, publisher: { '@id': SITE + '#project' }, isPartOf: { '@id': SITE + '#site' }, about },
+    { '@type': 'BreadcrumbList', itemListElement: [{ '@type': 'ListItem', position: 1, name: 'Nacre', item: SITE }, { '@type': 'ListItem', position: 2, name: p.h1, item: url(p.slug) }] }]
+  return fill(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+${head({ ...p, image: p.slug, alt: p.heroAlt })}
+<meta property="article:modified_time" content="${CHANGED}">
+<meta name="theme-color" content="#0a1a20">
+<link rel="icon" href="${root}icon.svg" type="image/svg+xml">
+<link rel="preload" href="${root}grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="${root}read.css">
+${ld(graph)}
+</head>
+<body>
+<a class="skip" href="#words">Skip to the words</a>
+<main>
+<div class="hero">
+<picture><source media="(max-aspect-ratio: 1/1)" srcset="${root}stills/${p.hero}-tall.webp" width="780" height="1400"><img src="${root}stills/${p.hero}.webp" width="1600" height="1000" alt="${esc(p.heroAlt)}" fetchpriority="high"></picture>
+<header><a class="mark" href="{{home}}">${mark}Nacre</a><a class="go" href="${REPO}">Code on GitHub</a></header>
+<div class="title"><p class="crumb"><a href="{{home}}">See it in 3D, byte by byte</a></p><h1>${p.h1.replace(/ML-KEM/g, '<span class="nb">ML-KEM</span>')}</h1><p class="deck">${p.deck}</p><p class="dates">Checked on <time datetime="${CHANGED}">28 December 2026</time>. About ${Math.max(3, Math.round(n / 220))} minutes to read.</p></div>
+</div>
+<div class="sheet" id="words">
+<div class="toc"><nav aria-labelledby="on"><h2 id="on">On this page</h2><ol>${heads.map(([i, h]) => `<li><a href="#${i}">${h}</a></li>`).join('')}</ol></nav></div>
+<article>${body}
+<section id="how-this-page-was-made"><h2>How this page was made</h2><p class="notes">Written with AI for the Nacre project, from the project’s own design, code and test results and the pages linked here, and checked against them on 28 December 2026. Links into the code point at one commit, so they stay right. Something wrong? Please <a href="${REPO}/issues">open an issue</a>.</p></section>
+</article>
+</div>
+</main>
+<section class="next" aria-labelledby="more"><h2 id="more">Read on</h2>${cards(pages, root, p.slug)}</section>
+<footer><p>Nacre is early work, and no outside expert has reviewed it yet. Don’t rely on it for anything sensitive. Free under the <a href="${REPO}/blob/main/LICENSE">Apache License 2.0</a>, without any warranty.</p><p>This page has no cookies, no tracking and no scripts, and loads nothing from anyone else.</p></footer>
+</body>
+</html>
+`, root, pages)
+}
+
+export function writePages(out) {
+  const pages = load(), put = (f, t) => { mkdirSync(at(`${out}/${f}`).replace(/[^/]*$/, ''), { recursive: true }); writeFileSync(at(`${out}/${f}`), t) }
+  for (const p of pages) put(FLAT ? p.slug + '.html' : p.slug + '/index.html', page(p, pages))
+  // the first page: its words stay in src/index.html
+  const home = JSON.parse(readFileSync(at('src/home.json'), 'utf8')); let t = readFileSync(at('src/index.html'), 'utf8')
+  const qa = [...t.matchAll(/<details><summary>(.*?)<\/summary><p>(.*?)<\/p><\/details>/g)].map(([, q, a]) => ({ '@type': 'Question', name: plain(q), acceptedAnswer: { '@type': 'Answer', text: plain(a) } }))
+  t = t.replace('<!--head-->', head({ slug: '', ...home, image: 'home', type: 'website' })).replace('<!--ld-->', ld([org, site, software, code, { '@type': 'FAQPage', '@id': SITE + '#questions', isPartOf: { '@id': SITE + '#site' }, mainEntity: qa }])).replace('<!--cards-->', cards(pages, ''))
+  put('index.html', fill(t, '', pages))
+  put('404.html', `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Nothing here | Nacre</title><meta name="robots" content="noindex"><link rel="icon" href="${SITE}icon.svg"><link rel="stylesheet" href="${SITE}read.css"></head><body><main class="hero" style="min-height:100svh"><picture><img src="${SITE}stills/storm.webp" width="1600" height="1000" alt=""></picture><header><a class="mark" href="${SITE}">${mark}Nacre</a></header><div class="title"><h1>There’s no page at this address.</h1><p class="deck">Try <a href="${SITE}">the start</a>, or one of these: ${pages.map((p) => `<a href="${url(p.slug)}">${p.h1}</a>`).join(', ')}.</p></div></main></body></html>`)
+  // for search engines. A robots.txt only counts at the top of a domain, so it starts working with a name of its own.
+  const pic = (n, c) => `<image:image><image:loc>${SITE}stills/${n}.webp</image:loc></image:image>`
+  const inside = (p) => [...new Set([p.hero, ...[...p.body.matchAll(/\{\{still:([^|]+)\|/g)].map((m) => m[1])])].map(pic).join('')
+  put('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n<url><loc>${SITE}</loc><lastmod>${CHANGED}</lastmod>${pic('open')}</url>\n${pages.map((p) => `<url><loc>${url(p.slug)}</loc><lastmod>${CHANGED}</lastmod>${inside(p)}</url>`).join('\n')}\n</urlset>\n`)
+  put('robots.txt', `User-agent: *\nAllow: /\n\nSitemap: ${SITE}sitemap.xml\n`)
+  put('llms.txt', readFileSync(at('src/llms.md'), 'utf8').replace('{{pages}}', pages.map((p) => `- [${p.h1}](${url(p.slug)}): ${p.description}`).join('\n')).replace(/\{\{site\}\}/g, SITE).replace(/\{\{repo\}\}/g, REPO))
+  return pages
+}
