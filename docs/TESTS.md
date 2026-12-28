@@ -54,7 +54,7 @@ and not an emulator. The Android emulator and iPhone simulator runs are listed a
 | Desktop app on Linux | 33 of 33 steps passed, also closing and reopening the app, [evidence](evidence/desktop/README.md). Calls and voice messages are left out: the web view there has neither |
 | Android emulator | 42 of 42 steps passed: calls, also with another app in front, messages in the background, attacks, back button, keyboard, closing and reopening, [evidence](evidence/android/README.md) |
 | iPhone simulator, iOS 26 | 40 of 40 steps passed, calls and attacks included, [evidence](evidence/iphone-26/README.md) |
-| iPhone simulator, iOS 18 | 38 of 39 steps in its best run, open |
+| iPhone simulator, iOS 18 | 40 of 40 steps passed on 28 December, [the run at GitHub](https://github.com/ORION2809/PQC/actions/runs/52232401941). On an Intel Mac 38 of 40, open |
 
 ## The parts by themselves
 
