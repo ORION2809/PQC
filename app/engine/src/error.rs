@@ -1,5 +1,6 @@
 //! Errors in the form the interface needs: a stable code, and words for a person.
 
+use matrix_sdk::encryption::symmetric_backup::BackupError;
 use serde::Serialize;
 
 use crate::vault::VaultError;
@@ -32,6 +33,24 @@ impl From<VaultError> for Error {
     fn from(error: VaultError) -> Self {
         match error {
             VaultError::WrongPasscode => Self::new("wrong_passcode", "That passcode isn’t right."),
+            VaultError::Damaged => Self::new(
+                "damaged",
+                "What Nacre keeps on this device can’t be opened.",
+            ),
+            VaultError::Wait(left) => {
+                let seconds = left.as_secs() + 1;
+                let left = match seconds.div_ceil(60) {
+                    1 if seconds < 60 => format!("{seconds} seconds"),
+                    1 => "a minute".to_owned(),
+                    minutes => format!("{minutes} minutes"),
+                };
+                Self::new(
+                    "wait",
+                    format!(
+                        "Too many wrong passcodes. Try again in {left}, and leave the app open."
+                    ),
+                )
+            }
             other => Self::new("storage", other.to_string()),
         }
     }
@@ -96,6 +115,15 @@ fn internal(error: &impl std::fmt::Display) -> Error {
     Error::new("internal", words)
 }
 
+impl From<BackupError> for Error {
+    fn from(error: BackupError) -> Self {
+        match error {
+            BackupError::Sdk(error) => error.into(),
+            other => internal(&other),
+        }
+    }
+}
+
 macro_rules! internal {
     ($($source:ty),* $(,)?) => {$(
         impl From<$source> for Error {
@@ -108,7 +136,6 @@ internal!(
     matrix_sdk_base::StoreError,
     matrix_sdk_base::crypto::CryptoStoreError,
     matrix_sdk_ui::sync_service::Error,
-    matrix_sdk::encryption::symmetric_backup::BackupError,
     matrix_sdk::encryption::identities::RequestVerificationError,
     matrix_sdk::NotificationSettingsError,
     std::io::Error,

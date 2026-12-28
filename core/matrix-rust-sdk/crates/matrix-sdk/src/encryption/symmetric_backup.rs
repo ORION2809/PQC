@@ -77,11 +77,21 @@ sdk_error!(
 struct State {
     key: String,
     version: String,
+    /// The key that takes over, while [`SymmetricBackup::renew`] is under way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next: Option<String>,
+    /// Versions with older keys. They go once this one holds everything.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    old: Vec<String>,
+    /// Another device made a newer version, and this one lacks its key.
+    #[serde(default)]
+    replaced: bool,
 }
 
 impl Drop for State {
     fn drop(&mut self) {
         self.key.zeroize();
+        self.next.zeroize();
     }
 }
 
@@ -116,7 +126,7 @@ impl SymmetricBackup {
 
     /// Is the backup set up on this device?
     pub async fn is_enabled(&self) -> Result<bool> {
-        Ok(self.state().await?.is_some())
+        Ok(self.state().await?.is_some_and(|state| !state.replaced))
     }
 
     /// The backup key of this device, if the backup is set up.
@@ -153,6 +163,48 @@ impl SymmetricBackup {
         }
     }
 
+    /// Get ready for [`SymmetricBackup::renew`]: fetch what only the server
+    /// holds, and choose the next key. Nothing on the server changes yet.
+    pub async fn prepare_renewal(&self) -> Result<()> {
+        let Some(mut state) = self.state().await? else { return Ok(()) };
+        if state.next.is_some() {
+            return Ok(());
+        }
+        match self.restore().await {
+            // Another device may have deleted that version.
+            Err(BackupError::Sdk(crate::Error::Http(error))) if is_not_found(&error) => (),
+            restored => drop(restored?),
+        }
+        state.next = Some(SymmetricBackupKey::new().to_base64().to_string());
+        self.save(&state).await
+    }
+
+    /// Go on with a new key and a new version, and keep the key in this new
+    /// secret storage. Whoever has the old key can't open what comes after.
+    ///
+    /// The next [`SymmetricBackup::upload`] fills the new version and then
+    /// deletes the old one. If this stops half way, calling it again goes on
+    /// from there.
+    pub async fn renew(&self, store: &SecretStore) -> Result<()> {
+        self.prepare_renewal().await?;
+        let Some(state) = self.state().await? else {
+            self.enable().await?;
+            return self.save_key_to(store).await;
+        };
+        let next = state.next.as_ref().ok_or(BackupError::NotEnabled)?;
+        store.put_secret(SECRET_NAME, next).await?;
+
+        let key = SymmetricBackupKey::from_base64(next)?;
+        let version = match self.server_backup().await? {
+            // Made before it stopped half way.
+            Some(backup) if backup.fits(&key) => backup.version,
+            _ => self.new_version(&key).await?,
+        };
+        let mut old = state.old.clone();
+        old.push(state.version.clone());
+        self.start_version(&key, version, old).await
+    }
+
     /// Keep the backup key in secret storage, for the user's next device.
     pub async fn save_key_to(&self, store: &SecretStore) -> Result<()> {
         let key = self.key().await?.ok_or(BackupError::NotEnabled)?;
@@ -172,7 +224,7 @@ impl SymmetricBackup {
     /// Encrypt and upload every room key that isn't in the backup yet.
     /// Returns how many there were.
     pub async fn upload(&self) -> Result<usize> {
-        let state = self.state().await?.ok_or(BackupError::NotEnabled)?;
+        let mut state = self.state().await?.ok_or(BackupError::NotEnabled)?;
         let key = SymmetricBackupKey::from_base64(&state.key)?;
         let version = state.version.clone();
         let mut uploaded = 0;
@@ -184,6 +236,9 @@ impl SymmetricBackup {
                 olm.store().inbound_group_sessions_for_backup(&version, BATCH).await?
             };
             if sessions.is_empty() {
+                if !state.old.is_empty() {
+                    self.delete_old(state).await?;
+                }
                 return Ok(uploaded);
             }
 
@@ -203,6 +258,8 @@ impl SymmetricBackup {
             if let Err(error) = self.client.send(request).await {
                 return Err(match error.client_api_error_kind() {
                     Some(ErrorKind::WrongRoomKeysVersion { .. } | ErrorKind::NotFound) => {
+                        state.replaced = true;
+                        self.save(&state).await?;
                         BackupError::Replaced
                     }
                     _ => error.into(),
@@ -251,15 +308,38 @@ impl SymmetricBackup {
 
     /// Delete the backup from the server and forget its key.
     pub async fn delete(&self) -> Result<()> {
+        let mut versions = Vec::new();
         if let Some(state) = self.state().await? {
-            let request = delete_backup_version::v3::Request::new(state.version.clone());
-            match self.client.send(request).await {
-                Err(error) if !is_not_found(&error) => return Err(error.into()),
-                _ => (),
-            }
+            versions.push(state.version.clone());
+            versions.extend(state.old.iter().cloned());
+        }
+        // The one that another device made as well.
+        if let Some(backup) = self.server_backup().await?
+            && !versions.contains(&backup.version)
+        {
+            versions.push(backup.version);
+        }
+        for version in versions {
+            self.delete_version(version).await?;
         }
         self.client.state_store().remove_custom_value(STATE_KEY).await?;
         Ok(())
+    }
+
+    async fn delete_old(&self, mut state: State) -> Result<()> {
+        while let Some(version) = state.old.last().cloned() {
+            self.delete_version(version).await?;
+            state.old.pop();
+            self.save(&state).await?;
+        }
+        Ok(())
+    }
+
+    async fn delete_version(&self, version: String) -> Result<()> {
+        match self.client.send(delete_backup_version::v3::Request::new(version)).await {
+            Err(error) if !is_not_found(&error) => Err(error.into()),
+            _ => Ok(()),
+        }
     }
 
     /// What the server says it holds now.
@@ -276,20 +356,40 @@ impl SymmetricBackup {
     }
 
     async fn create_version(&self, key: &SymmetricBackupKey) -> Result<()> {
-        let description =
-            Raw::new(&json!({ "algorithm": ALGORITHM, "auth_data": key.auth_data() }))?;
-        let request = create_backup_version::v3::Request::new(description.cast_unchecked());
-        let version = self.client.send(request).await?.version;
+        let version = self.new_version(key).await?;
         self.use_version(key, version).await
     }
 
+    async fn new_version(&self, key: &SymmetricBackupKey) -> Result<String> {
+        let description =
+            Raw::new(&json!({ "algorithm": ALGORITHM, "auth_data": key.auth_data() }))?;
+        let request = create_backup_version::v3::Request::new(description.cast_unchecked());
+        Ok(self.client.send(request).await?.version)
+    }
+
     async fn use_version(&self, key: &SymmetricBackupKey, version: String) -> Result<()> {
-        if self.state().await?.is_none_or(|state| state.version != version) {
-            let olm = self.client.olm_machine().await;
-            let olm = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?;
-            olm.store().reset_backup_state().await?;
+        match self.state().await? {
+            // Already in use, maybe with older versions still to delete.
+            Some(state) if state.version == version && !state.replaced => Ok(()),
+            _ => self.start_version(key, version, Vec::new()).await,
         }
-        let state = Zeroizing::new(serde_json::to_vec(&State { key: key.to_base64().to_string(), version })?);
+    }
+
+    async fn start_version(
+        &self,
+        key: &SymmetricBackupKey,
+        version: String,
+        old: Vec<String>,
+    ) -> Result<()> {
+        let olm = self.client.olm_machine().await;
+        let olm = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?;
+        olm.store().reset_backup_state().await?;
+        let key = key.to_base64().to_string();
+        self.save(&State { key, version, next: None, old, replaced: false }).await
+    }
+
+    async fn save(&self, state: &State) -> Result<()> {
+        let state = Zeroizing::new(serde_json::to_vec(state)?);
         self.client.state_store().set_custom_value(STATE_KEY, state.to_vec()).await?;
         Ok(())
     }

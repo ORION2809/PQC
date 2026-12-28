@@ -62,6 +62,8 @@ export const lockAfter = kept<number>('lock-after', 5)
 export const recoveryKept = kept<boolean>('recovery-kept', true)
 /** The settings are showing a new recovery key right now, so the big screen for it isn't needed. */
 export const recoveryInSettings = new Store(false)
+/** Here, and not in the screen that asks for it, so that a new key outlives a closed dialog. */
+export const newRecovery = new Store<{ busy: boolean; key: string | null }>({ busy: false, key: null })
 
 let nextToast = 1
 export function say(text: string, tone: 'info' | 'error' = 'info') {
@@ -199,7 +201,7 @@ function applyChanges({ room, session, changes }: Changes) {
 
 listen('app.state', (state: AppState) => {
   app.set(state)
-  if (state.phase === 'locked' || state.phase === 'signed_out') forget()
+  if (['locked', 'signed_out', 'needs_password'].includes(state.phase)) forget()
   else if (state.phase === 'ready' && !rooms.get()) void loadRooms()
 })
 listen('app.connection', connection.set)
@@ -221,7 +223,7 @@ listen('timeline.typing', ({ room, people }) => typing.set((all) => ({ ...all, [
 listen('trust.verification', (next: Verification) => {
   const now = verification.get()
   // A second request doesn't push away the one on the screen.
-  if (now && now.flow !== next.flow && !['done', 'cancelled'].includes(now.step)) return
+  if (now && now.flow !== next.flow && !['done', 'unsigned', 'cancelled'].includes(now.step)) return
   verification.set(next)
 })
 listen('trust.identities', () => identities.set((n) => n + 1))
@@ -241,6 +243,7 @@ function forget() {
   typing.set({})
   verification.set(null)
   ringing.set(null)
+  newRecovery.set({ busy: false, key: null })
 }
 
 async function loadRooms() {

@@ -62,6 +62,7 @@ Changed:
 - `crates/matrix-sdk-crypto/src/file_encryption/attachments.rs`
 - `crates/matrix-sdk-crypto/src/gossiping/machine.rs`
 - `crates/matrix-sdk-crypto/src/identities/device.rs`
+- `crates/matrix-sdk-crypto/src/identities/manager.rs`
 - `crates/matrix-sdk-crypto/src/identities/user.rs`
 - `crates/matrix-sdk-crypto/src/lib.rs`
 - `crates/matrix-sdk-crypto/src/machine/mod.rs`
@@ -71,9 +72,11 @@ Changed:
 - `crates/matrix-sdk-crypto/src/olm/group_sessions/outbound.rs`
 - `crates/matrix-sdk-crypto/src/olm/mod.rs`
 - `crates/matrix-sdk-crypto/src/olm/session.rs`
+- `crates/matrix-sdk-crypto/src/secret_storage.rs`
 - `crates/matrix-sdk-crypto/src/session_manager/group_sessions/mod.rs`
 - `crates/matrix-sdk-crypto/src/session_manager/group_sessions/share_strategy.rs`
 - `crates/matrix-sdk-crypto/src/session_manager/sessions.rs`
+- `crates/matrix-sdk-crypto/src/store/crypto_store_wrapper.rs`
 - `crates/matrix-sdk-crypto/src/store/mod.rs`
 - `crates/matrix-sdk-crypto/src/types/events/room/encrypted.rs`
 - `crates/matrix-sdk-crypto/src/types/mod.rs`

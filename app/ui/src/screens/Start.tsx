@@ -2,7 +2,7 @@ import { ArrowRight, Check, Copy, Download, Hourglass, KeyRound, LockKeyhole, Sm
 import { type FormEvent, type ReactNode, useEffect, useState } from 'react'
 import { Button, Confirm, Dialog, Field, Mark } from '../parts/basics'
 import { code, run, words } from '../engine'
-import { app, attempt, kept, recoveryInSettings, recoveryKept, say, useStore } from '../store'
+import { app, attempt, kept, newRecovery, recoveryInSettings, recoveryKept, say, useStore } from '../store'
 import { shortName } from '../format'
 import { saveFile } from '../system'
 
@@ -143,14 +143,14 @@ function useKeeps() {
 /** Shows the recovery key once, and goes on only when it was really kept. In the settings with `onDone`. */
 export function Recovery({ onDone }: { onDone?: () => void }) {
   const inSettings = Boolean(onDone)
-  // Whoever closes the settings before the new key was kept makes another one on the big screen.
+  // Whoever closes the settings before the new key was kept sees it again on the big screen.
   useEffect(() => {
     if (!inSettings) return
     recoveryInSettings.set(true)
     return () => recoveryInSettings.set(false)
   }, [inSettings])
-  const [key, setKey] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
+  const { busy, key } = useStore(newRecovery)
+  const [asking, setAsking] = useState(false)
   const [checking, setChecking] = useState(false)
   const [typed, setTyped] = useState('')
   const [wrong, setWrong] = useState(false)
@@ -159,12 +159,19 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
   const last = parts.slice(-1)[0] ?? ''
 
   async function create() {
-    setBusy(true)
+    const before = recoveryKept.get()
+    newRecovery.set({ busy: true, key: null })
     recoveryKept.set(false)
-    const answer = await attempt(run<{ recovery_key: string }>('trust.create_recovery'))
-    if (answer) setKey(answer.recovery_key)
-    else recoveryKept.set(true)
-    setBusy(false)
+    let made: string | null = null
+    try {
+      made = (await run<{ recovery_key: string }>('trust.create_recovery')).recovery_key
+    } catch (error) {
+      // Once it began, the old key may be gone, so a new one has to be made. So it does when the app locked meanwhile.
+      if (!['recovery', 'locked'].includes(code(error))) recoveryKept.set(before)
+      if (code(error) === 'needs_proof') setAsking(true)
+      else say(words(error), 'error')
+    }
+    newRecovery.set({ busy: false, key: made })
   }
 
   if (!key) {
@@ -176,6 +183,7 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
           <li data-testid="server-keeps"><Hourglass size={18} aria-hidden /> {keeps}</li>
         </ul>
         <Button look="main" wide busy={busy} onClick={create}>Create recovery key</Button>
+        {asking && <Prove title="Make a new recovery key" action="Go on" onDone={(proven) => { setAsking(false); if (proven) void create() }} />}
       </Frame>
     )
   }
@@ -201,7 +209,7 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
       <form className="stack" onSubmit={async (event) => {
         event.preventDefault()
         if (typed.trim() !== last) return setWrong(true)
-        setKey(null)
+        newRecovery.set({ busy: false, key: null })
         recoveryKept.set(true)
         onDone?.()
         const state = await attempt(run('app.state'))
@@ -219,6 +227,39 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
   )
 }
 
+/** Before something that only the owner may do: the passcode, or the password without app lock. */
+export function Prove({ title, action, children, onDone }: { title: string; action: string; children?: ReactNode; onDone: (proven: boolean) => void }) {
+  const locks = useStore(app).has_passcode
+  const [value, setValue] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  async function prove(event: FormEvent) {
+    event.preventDefault()
+    setBusy(true)
+    try {
+      await run('account.prove', locks ? { passcode: value } : { password: value })
+      onDone(true)
+    } catch (error) {
+      setProblem(code(error) === 'wrong_password' ? 'That isn’t your password.' : words(error))
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog title={title} onClose={() => onDone(false)}>
+      {children}
+      <form className="stack" onSubmit={prove}>
+        <Field label={locks ? 'Your passcode' : 'Your password'} error={problem}>
+          {(id) => <input id={id} type="password" value={value} onChange={(event) => { setValue(event.target.value); setProblem(null) }} autoComplete="off" autoFocus required />}
+        </Field>
+        <div className="pair">
+          <Button onClick={() => onDone(false)}>Cancel</Button>
+          <Button type="submit" look="main" busy={busy}>{action}</Button>
+        </div>
+      </form>
+    </Dialog>
+  )
+}
+
 export function Approve() {
   const state = useStore(app)
   const [key, setKey] = useState('')
@@ -226,6 +267,7 @@ export function Approve() {
   const [problem, setProblem] = useState<string | null>(null)
   const [waiting, setWaiting] = useState(false)
   const [lost, setLost] = useState(false)
+  if (state.protection && !state.protection.identity) return <NoIdentity />
   return (
     <Frame
       title="Approve this device."
@@ -263,6 +305,33 @@ export function Approve() {
   )
 }
 
+/** The server shows no security identity for the account. It may be hiding one, so the person decides. */
+function NoIdentity() {
+  const me = shortName(useStore(app).user_id ?? '')
+  const [busy, setBusy] = useState(false)
+  const [making, setMaking] = useState(false)
+  return (
+    <Frame
+      title="No security identity."
+      lead={<>The server says that {me} has none. Without it, this device can’t be approved.</>}
+    >
+      <p>If you use this account on another device, it has one, and the server isn’t showing it. Try again, or ask whoever runs the server.</p>
+      <Button look="main" wide busy={busy} onClick={async () => {
+        setBusy(true)
+        const now = await attempt(run('trust.look_again'))
+        if (now && !now.protection.identity) say('The server still shows none.', 'error')
+        setBusy(false)
+      }}>Try again</Button>
+      <p>If you only just made this account and it was never finished, make its identity now.</p>
+      <Button wide onClick={() => setMaking(true)}>Make a new identity</Button>
+      <div className="pair links">
+        <button type="button" className="link" onClick={() => attempt(run('account.logout'))}>Sign out</button>
+      </div>
+      {making && <StartOver onClose={() => setMaking(false)} />}
+    </Frame>
+  )
+}
+
 /** With `seen`, this device keeps its messages: only the keys that someone may have copied go. */
 export function StartOver({ seen, onClose }: { seen?: boolean; onClose: () => void }) {
   const [password, setPassword] = useState('')
@@ -295,6 +364,63 @@ export function StartOver({ seen, onClose }: { seen?: boolean; onClose: () => vo
         {(id) => <input id={id} type="password" value={password} onChange={(event) => { setPassword(event.target.value); setProblem(null) }} autoComplete="current-password" autoFocus />}
       </Field>
     </Dialog>
+  )
+}
+
+/** The key to what's on this device is gone or broken. */
+export function Damaged() {
+  const [sure, setSure] = useState(false)
+  return (
+    <Frame title="This device lost its key." lead="Nacre can’t open what it keeps here. That happens when files of the app were damaged or moved to another device.">
+      <p>If you have a copy of the app’s folder, put it back and start Nacre again. Otherwise clear this device and sign in with your recovery key.</p>
+      <Button look="danger" wide onClick={() => setSure(true)}>Clear this device</Button>
+      {sure && (
+        <Confirm title="Clear this device?" action="Clear" danger onDone={async (yes) => {
+          if (yes) await attempt(run('app.clear'))
+          setSure(false)
+        }}>
+          <p>The chats on this device can’t be brought back after that. Your account and your other devices stay as they are.</p>
+        </Confirm>
+      )}
+    </Frame>
+  )
+}
+
+/** The server ended the session. Everything is still on this device, and closed. */
+export function SignInAgain() {
+  const account = useStore(app).account ?? ''
+  const [password, setPassword] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  const [leaving, setLeaving] = useState(false)
+  return (
+    <Frame title="Sign in again." lead={<>The server ended the session of {shortName(account)}. Your chats are still on this device. They open with your password.</>}>
+      <form className="stack" onSubmit={async (event) => {
+        event.preventDefault()
+        setBusy(true)
+        setProblem(null)
+        try {
+          await run('account.sign_in_again', { password })
+        } catch (error) {
+          setProblem(code(error) === 'wrong_password' ? 'That password isn’t right.' : words(error))
+          setBusy(false)
+        }
+      }}>
+        <Field label="Password" error={problem}>
+          {(id) => <input id={id} type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" autoFocus required />}
+        </Field>
+        <Button type="submit" look="main" wide busy={busy}>Sign in</Button>
+      </form>
+      <button type="button" className="link" onClick={() => setLeaving(true)}>Sign out</button>
+      {leaving && (
+        <Confirm title="Sign out?" action="Sign out" danger onDone={async (yes) => {
+          if (yes) await attempt(run('account.logout'))
+          setLeaving(false)
+        }}>
+          <p>Your chats go from this device. What only this device has is lost.</p>
+        </Confirm>
+      )}
+    </Frame>
   )
 }
 

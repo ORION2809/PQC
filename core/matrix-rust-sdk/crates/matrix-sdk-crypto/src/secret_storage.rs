@@ -229,6 +229,8 @@ impl SecretStorageKey {
     const DEFAULT_PBKDF_ITERATIONS: u32 = 500_000;
     #[cfg(test)]
     const DEFAULT_PBKDF_ITERATIONS: u32 = 10;
+    /// Twice what is usual, a few seconds on a slow phone.
+    const MAX_PBKDF_ITERATIONS: u32 = 1_000_000;
 
     // 35 bytes in total: a 2-byte prefix, 32 bytes for the key material and one
     // parity byte
@@ -372,21 +374,16 @@ impl SecretStorageKey {
         input: &str,
         content: SecretStorageKeyEventContent,
     ) -> Result<Self, DecodeError> {
-        let key = if let Some(passphrase_info) = &content.passphrase {
-            // If the content defines a passphrase, first try treating the input
-            // as a passphrase.
-            match Self::from_passphrase(input, &content, passphrase_info) {
-                Ok(key) => key,
-                // Let us fallback to Base58 now. If that fails as well, return
-                // the original, passphrase-based error.
-                Err(e) => Self::from_base58(input, &content).map_err(|_| e)?,
-            }
-        } else {
+        let Some(passphrase_info) = &content.passphrase else {
             // No passphrase info, so it must be base58-encoded.
-            Self::from_base58(input, &content)?
+            return Self::from_base58(input, &content);
         };
-
-        Ok(key)
+        // An exported key needs nothing of what the server says about a
+        // passphrase, so that is tried first.
+        match Self::from_base58(input, &content) {
+            Ok(key) => Ok(key),
+            Err(_) => Self::from_passphrase(input, &content, passphrase_info),
+        }
     }
 
     fn from_passphrase(
@@ -394,14 +391,17 @@ impl SecretStorageKey {
         key_info: &SecretStorageKeyEventContent,
         passphrase_info: &PassPhrase,
     ) -> Result<Self, DecodeError> {
+        // The number comes from the server. A huge one would keep the device
+        // busy for hours.
+        let iterations = u32::try_from(passphrase_info.iterations)
+            .ok()
+            .filter(|iterations| *iterations <= Self::MAX_PBKDF_ITERATIONS)
+            .ok_or(DecodeError::KdfIterationCount(passphrase_info.iterations))?;
         let mut key = Box::new([0u8; 32]);
         pbkdf2::<Hmac<Sha512>>(
             passphrase.as_bytes(),
             passphrase_info.salt.as_bytes(),
-            passphrase_info
-                .iterations
-                .try_into()
-                .map_err(|_| DecodeError::KdfIterationCount(passphrase_info.iterations))?,
+            iterations,
             key.as_mut_slice(),
         )
         .expect(
@@ -721,6 +721,21 @@ mod test {
 
         SecretStorageKey::from_account_data("It's a secret to everybody", content)
             .expect("We should be able to restore the secret storage key");
+    }
+
+    #[test]
+    fn passphrase_iterations_have_a_limit() {
+        let key = SecretStorageKey::new_from_passphrase("It's a secret to nobody");
+        let mut content = key.event_content().to_owned();
+        content.passphrase.as_mut().unwrap().iterations = u32::MAX.into();
+
+        // The exported key doesn't need the passphrase, so it still opens.
+        SecretStorageKey::from_account_data(&key.to_base58(), content.clone())
+            .expect("the exported key fits, whatever is said about a passphrase");
+        assert_matches!(
+            SecretStorageKey::from_account_data("It's a secret to nobody", content),
+            Err(DecodeError::KdfIterationCount(_))
+        );
     }
 
     #[test]

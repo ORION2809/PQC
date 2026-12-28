@@ -3,7 +3,10 @@
 
 #![recursion_limit = "512"]
 
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use nacre_engine::{
     Engine, Event,
@@ -11,7 +14,12 @@ use nacre_engine::{
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::{sync::broadcast, time::timeout};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::broadcast,
+    time::timeout,
+};
 
 const PASSWORD: &str = "correct horse battery 42";
 
@@ -28,6 +36,85 @@ fn server() -> Option<String> {
         .with_test_writer()
         .try_init();
     server
+}
+
+/// Stands between a device and the server, and answers some requests itself.
+struct Between {
+    address: String,
+    /// For each request, by its method and path: an answer of its own, or nothing to pass it on.
+    answer: Arc<Mutex<Meddle>>,
+}
+type Meddle = Box<dyn Fn(&str) -> Option<(u16, Value)> + Send>;
+
+impl Between {
+    async fn new(server: &str) -> Self {
+        let server = server.strip_prefix("http://").unwrap().to_owned();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let answer: Arc<Mutex<Meddle>> = Arc::new(Mutex::new(Box::new(|_| None)));
+        let meddle = answer.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (server, meddle) = (server.clone(), meddle.clone());
+                tokio::spawn(async move { Self::pass(stream, &server, &meddle).await });
+            }
+        });
+        Self { address, answer }
+    }
+
+    fn set(&self, answer: impl Fn(&str) -> Option<(u16, Value)> + Send + 'static) {
+        *self.answer.lock().unwrap() = Box::new(answer);
+    }
+
+    /// One request for each connection.
+    async fn pass(
+        mut stream: TcpStream,
+        server: &str,
+        meddle: &Mutex<Meddle>,
+    ) -> std::io::Result<()> {
+        let mut bytes = Vec::new();
+        let end = loop {
+            if let Some(end) = bytes.windows(4).position(|four| four == b"\r\n\r\n") {
+                break end + 4;
+            }
+            if stream.read_buf(&mut bytes).await? == 0 {
+                return Ok(());
+            }
+        };
+        let head = String::from_utf8_lossy(&bytes[..end]).to_string();
+        let mut lines: Vec<_> = head.trim_end().split("\r\n").collect();
+        let length = lines
+            .iter()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().unwrap())
+            })
+            .unwrap_or(0);
+        while bytes.len() < end + length {
+            if stream.read_buf(&mut bytes).await? == 0 {
+                return Ok(());
+            }
+        }
+        let own = meddle.lock().unwrap()(lines[0].rsplit_once(' ').unwrap().0);
+        if let Some((status, body)) = own {
+            let body = body.to_string();
+            let answer = format!(
+                "HTTP/1.1 {status} No\r\ncontent-type: application/json\r\n\
+                 content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            return stream.write_all(answer.as_bytes()).await;
+        }
+        lines.retain(|line| !line.to_lowercase().starts_with("connection:"));
+        lines.push("connection: close");
+        let mut to = TcpStream::connect(server).await?;
+        to.write_all(format!("{}\r\n\r\n", lines.join("\r\n")).as_bytes())
+            .await?;
+        to.write_all(&bytes[end..]).await?;
+        tokio::io::copy(&mut to, &mut stream).await?;
+        stream.shutdown().await
+    }
 }
 
 struct Device {
@@ -406,6 +493,494 @@ async fn comparing_emoji_verifies_a_contact() {
         |c| c["verified"] == true,
     )
     .await;
+}
+
+/// Bob gets a new identity while Alice still looks at the one before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_identity_that_was_shown_is_accepted() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let room = chat(&alice, &bob, &bob_id).await;
+    let new_identity = async |before: Value| {
+        bob.run("trust.start_over", json!({ "password": PASSWORD }))
+            .await;
+        let changed = alice
+            .until(
+                "the change",
+                "trust.changed",
+                json!({ "room": room }),
+                |changed| {
+                    changed["people"][0]["user"] == *bob_id
+                        && changed["people"][0]["identity"] != before
+                },
+            )
+            .await;
+        changed["people"][0]["identity"].clone()
+    };
+    let shown = new_identity(Value::Null).await;
+    let newer = new_identity(shown.clone()).await;
+
+    let refused = alice
+        .engine
+        .dispatch(
+            "trust.accept_identity",
+            json!({ "user": bob_id, "identity": shown }),
+        )
+        .await;
+    assert_eq!(refused.unwrap_err().code, "changed_again");
+    let message = json!({ "room": room, "text": "for Bob alone" });
+    let unsent = alice
+        .engine
+        .dispatch("timeline.send", message.clone())
+        .await;
+    assert_eq!(unsent.unwrap_err().code, "identity_changed");
+
+    alice
+        .run(
+            "trust.accept_identity",
+            json!({ "user": bob_id, "identity": newer }),
+        )
+        .await;
+    alice.run("timeline.send", message).await;
+    bob.sees(&room, "for Bob alone").await;
+}
+
+/// An account that the server shows without an identity: the app closed while it was made, or the
+/// server hides it. Signing in changes nothing about it until the user says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_in_makes_no_new_identity_by_itself() {
+    let Some(server) = server() else { return };
+    let username = format!(
+        "unfinished{:x}",
+        u32::from_be_bytes(random_secret()[..4].try_into().unwrap())
+    );
+    let made = matrix_sdk::reqwest::Client::new()
+        .post(format!("{server}/_matrix/client/v3/register"))
+        .body(
+            json!({
+                "username": username, "password": PASSWORD, "auth": { "type": "m.login.dummy" },
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert!(made.status().is_success());
+
+    let device = Device::new().await;
+    let state = device
+        .run(
+            "account.login",
+            json!({ "server": server, "username": username, "password": PASSWORD }),
+        )
+        .await;
+    assert_eq!(state["phase"], "needs_approval");
+    assert_eq!(state["protection"]["identity"], false);
+    let state = device.run("trust.look_again", json!({})).await;
+    assert_eq!(state["protection"]["identity"], false);
+
+    device
+        .run("trust.start_over", json!({ "password": PASSWORD }))
+        .await;
+    let state = device.run("app.state", json!({})).await;
+    assert_eq!(state["phase"], "needs_recovery");
+    assert_eq!(state["protection"]["identity"], true);
+}
+
+fn ended(soft_logout: bool) -> Option<(u16, Value)> {
+    let answer = json!({
+        "errcode": "M_UNKNOWN_TOKEN", "error": "Unknown", "soft_logout": soft_logout,
+    });
+    Some((401, answer))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_ends_for_now_keeps_what_the_device_holds() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((mut alice, _, _), (bob, bob_id, _)) = tokio::join!(
+        register(&between.address, "alice"),
+        register(&server, "bob")
+    );
+    let room = chat(&alice, &bob, &bob_id).await;
+    alice
+        .run(
+            "timeline.send",
+            json!({ "room": room, "text": "still here" }),
+        )
+        .await;
+    alice.sees(&room, "still here").await;
+    let device = alice.run("app.state", json!({})).await["device_id"].clone();
+
+    // The server ends the session, but says that the device may sign in again.
+    between.set(|request| {
+        (!request.ends_with("/login"))
+            .then(|| ended(true))
+            .flatten()
+    });
+    alice
+        .event("app.state", |state| state["phase"] == "needs_password")
+        .await;
+    let closed = alice
+        .engine
+        .dispatch("timeline.open", json!({ "room": room }))
+        .await;
+    assert_eq!(closed.unwrap_err().code, "signed_out");
+    // It stays closed when the app starts again.
+    let state = alice.run("app.start", json!({})).await;
+    assert_eq!(state["phase"], "needs_password");
+
+    between.set(|_| None);
+    let wrong = alice
+        .engine
+        .dispatch("account.sign_in_again", json!({ "password": "not this" }))
+        .await;
+    assert_eq!(wrong.unwrap_err().code, "wrong_password");
+    let state = alice
+        .run("account.sign_in_again", json!({ "password": PASSWORD }))
+        .await;
+    assert_eq!(state["phase"], "ready");
+    assert_eq!(state["device_id"], device);
+    alice.sees(&room, "still here").await;
+    alice
+        .run(
+            "timeline.send",
+            json!({ "room": room, "text": "back again" }),
+        )
+        .await;
+    bob.sees(&room, "back again").await;
+
+    // Said once that it's over for good, and once that it isn't.
+    between.set(|request| ended(request.contains("/whoami")));
+    alice
+        .event("app.state", |state| state["phase"] == "needs_password")
+        .await;
+    // Now it's sure.
+    between.set(|_| ended(false));
+    alice.run("app.start", json!({})).await;
+    alice.event("account.signed_out_by_server", |_| true).await;
+    alice
+        .event("app.state", |state| state["phase"] == "signed_out")
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_password_signs_other_devices_out_only_if_asked() {
+    let Some(server) = server() else { return };
+    let (phone, user, recovery) = register(&server, "alice").await;
+    let mut laptop = Device::new().await;
+    laptop
+        .run(
+            "account.login",
+            json!({ "server": server, "username": user, "password": PASSWORD }),
+        )
+        .await;
+    laptop
+        .run("trust.unlock_recovery", json!({ "recovery_key": recovery }))
+        .await;
+
+    let new = "another horse battery 43";
+    phone
+        .run(
+            "account.change_password",
+            json!({ "old": PASSWORD, "new": new }),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    laptop.run("account.profile", json!({})).await;
+    assert_eq!(laptop.run("app.state", json!({})).await["phase"], "ready");
+
+    phone
+        .run(
+            "account.change_password",
+            json!({ "old": new, "new": PASSWORD, "sign_out_others": true }),
+        )
+        .await;
+    laptop.event("account.signed_out_by_server", |_| true).await;
+    phone.run("account.profile", json!({})).await;
+}
+
+/// Someone who finds the app open can't turn its lock off or take a recovery key with them.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_lock_and_the_recovery_key_need_their_owner() {
+    let Some(server) = server() else { return };
+    let (alice, _, first) = register(&server, "alice").await;
+    let refused = async |command: &str, args: Value| {
+        let answer = alice.engine.dispatch(command, args).await;
+        answer.unwrap_err().code
+    };
+    let nothing = || json!({});
+
+    assert_eq!(
+        refused("trust.create_recovery", nothing()).await,
+        "needs_proof"
+    );
+    assert_eq!(
+        refused("account.prove", json!({ "password": "not this" })).await,
+        "wrong_password"
+    );
+    assert_eq!(
+        refused("trust.create_recovery", nothing()).await,
+        "needs_proof"
+    );
+    alice
+        .run("account.prove", json!({ "password": PASSWORD }))
+        .await;
+    let second = alice.run("trust.create_recovery", nothing()).await["recovery_key"].clone();
+    assert_ne!(second, *first);
+    // Once for each key.
+    assert_eq!(
+        refused("trust.create_recovery", nothing()).await,
+        "needs_proof"
+    );
+
+    alice
+        .run("app.set_passcode", json!({ "passcode": "2718281" }))
+        .await;
+    for passcode in [Value::Null, json!("3141592")] {
+        let without = json!({ "passcode": passcode });
+        assert_eq!(refused("app.set_passcode", without).await, "wrong_passcode");
+        let wrong = json!({ "passcode": passcode, "current": "1111111" });
+        assert_eq!(refused("app.set_passcode", wrong).await, "wrong_passcode");
+    }
+    assert_eq!(
+        refused("account.prove", json!({ "passcode": "1111111" })).await,
+        "wrong_passcode"
+    );
+    alice
+        .run("account.prove", json!({ "passcode": "2718281" }))
+        .await;
+    alice.run("trust.create_recovery", nothing()).await;
+    let off = json!({ "passcode": null, "current": "2718281" });
+    alice.run("app.set_passcode", off).await;
+    assert_eq!(
+        alice.run("app.state", nothing()).await["has_passcode"],
+        false
+    );
+}
+
+/// What the server says to a request of a user, without the engine.
+async fn ask(server: &str, token: &str, path: &str) -> (u16, Value) {
+    let answer = matrix_sdk::reqwest::Client::new()
+        .get(format!("{server}/_matrix/client/v3{path}"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    let status = answer.status().as_u16();
+    (
+        status,
+        serde_json::from_str(&answer.text().await.unwrap()).unwrap(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_recovery_key_makes_a_new_backup() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((alice, alice_id, recovery), (bob, bob_id, _)) = tokio::join!(
+        register(&between.address, "alice"),
+        register(&server, "bob")
+    );
+    let sign_in = json!({ "server": server, "username": alice_id, "password": PASSWORD });
+    let laptop = Device::new().await;
+    laptop.run("account.login", sign_in.clone()).await;
+    laptop
+        .run("trust.unlock_recovery", json!({ "recovery_key": recovery }))
+        .await;
+    let room = chat(&alice, &bob, &bob_id).await;
+    bob.run("timeline.send", json!({ "room": room, "text": "before" }))
+        .await;
+    alice.sees(&room, "before").await;
+
+    let login = json!({
+        "type": "m.login.password", "password": PASSWORD,
+        "identifier": { "type": "m.id.user", "user": alice_id },
+    });
+    let answer = matrix_sdk::reqwest::Client::new()
+        .post(format!("{server}/_matrix/client/v3/login"))
+        .body(login.to_string())
+        .send()
+        .await
+        .unwrap();
+    let answer: Value = serde_json::from_str(&answer.text().await.unwrap()).unwrap();
+    let token = answer["access_token"].as_str().unwrap();
+    let (_, old) = ask(&server, token, "/room_keys/version").await;
+    let old_version = format!("/room_keys/version/{}", old["version"].as_str().unwrap());
+
+    // The upload to the new backup fails. The old one stays as long as that.
+    let refuse = |what: &'static str| {
+        move |request: &str| {
+            request.starts_with(what).then(|| {
+                let answer = json!({ "errcode": "M_FORBIDDEN", "error": "Not now" });
+                (403, answer)
+            })
+        }
+    };
+    let owner = json!({ "password": PASSWORD });
+    alice.run("account.prove", owner.clone()).await;
+    between.set(refuse("PUT /_matrix/client/v3/room_keys/keys"));
+    alice.run("trust.create_recovery", json!({})).await;
+    let (_, new) = ask(&server, token, "/room_keys/version").await;
+    assert_ne!(new["version"], old["version"]);
+    assert_ne!(new["auth_data"], old["auth_data"]);
+    assert_eq!(ask(&server, token, &old_version).await.0, 200);
+
+    // It goes on when the app is opened again, and then the old one goes.
+    alice
+        .run("app.set_passcode", json!({ "passcode": "2718281" }))
+        .await;
+    alice.run("app.lock", json!({})).await;
+    between.set(|_| None);
+    alice
+        .run("app.unlock", json!({ "passcode": "2718281" }))
+        .await;
+    for _ in 0..80 {
+        if ask(&server, token, &old_version).await.0 == 404 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert_eq!(ask(&server, token, &old_version).await.0, 404);
+
+    // The other device has the new key as well, and adds what it gets.
+    laptop
+        .until("the new backup", "trust.protection", json!({}), |now| {
+            now["backup"] == true
+        })
+        .await;
+
+    // Stopped before the new version is there: trying again works.
+    alice.run("account.prove", owner).await;
+    between.set(refuse("POST /_matrix/client/v3/room_keys/version"));
+    let stopped = alice
+        .engine
+        .dispatch("trust.create_recovery", json!({}))
+        .await;
+    assert_eq!(stopped.unwrap_err().code, "recovery");
+    between.set(|_| None);
+    let newest = alice.run("trust.create_recovery", json!({})).await["recovery_key"].clone();
+    let (status, last) = ask(&server, token, "/room_keys/version").await;
+    assert_eq!(status, 200);
+    let last_version = last["version"].clone();
+    assert_ne!(last_version, new["version"]);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(
+        laptop.run("trust.protection", json!({})).await["backup"],
+        true
+    );
+
+    let phone = Device::new().await;
+    phone.run("account.login", sign_in).await;
+    let refused = phone
+        .engine
+        .dispatch("trust.unlock_recovery", json!({ "recovery_key": recovery }))
+        .await;
+    assert_eq!(refused.unwrap_err().code, "wrong_recovery_key");
+    let answer = phone
+        .run("trust.unlock_recovery", json!({ "recovery_key": newest }))
+        .await;
+    assert!(answer["restored"].as_u64().unwrap() >= 1, "{answer}");
+    phone
+        .until("the chat", "rooms.list", json!({}), |list| {
+            !list["rooms"].as_array().unwrap().is_empty()
+        })
+        .await;
+    phone.sees(&room, "before").await;
+}
+
+/// Whatever the server does with what it keeps, the screen for the recovery key gives an answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_recovery_key_opens_or_says_why_not() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let (_alice, user, recovery) = register(&server, "alice").await;
+    let laptop = Device::new().await;
+    let sign_in = json!({ "server": between.address, "username": user, "password": PASSWORD });
+    laptop.run("account.login", sign_in).await;
+
+    let key = json!({ "recovery_key": recovery });
+    between.set(|request| {
+        let broken = json!({ "errcode": "M_UNKNOWN", "error": "Broken" });
+        request
+            .contains("/account_data/m.secret_storage")
+            .then_some((500, broken))
+    });
+    let unanswered = laptop
+        .engine
+        .dispatch("trust.unlock_recovery", key.clone())
+        .await;
+    assert_eq!(unanswered.unwrap_err().code, "offline");
+    between.set(|_| None);
+    laptop.run("trust.unlock_recovery", key).await;
+}
+
+/// This device lacks the key that signs other people, so comparing pictures can't verify anyone.
+#[tokio::test(flavor = "multi_thread")]
+async fn comparing_emoji_without_a_signature_is_no_success() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((phone, user, recovery), (mut bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    chat(&phone, &bob, &bob_id).await;
+    let mut laptop = Device::new().await;
+    let sign_in = json!({ "server": between.address, "username": user, "password": PASSWORD });
+    laptop.run("account.login", sign_in).await;
+    between.set(|request| {
+        let missing = json!({ "errcode": "M_NOT_FOUND", "error": "Not here" });
+        request
+            .contains("m.cross_signing.user_signing")
+            .then_some((404, missing))
+    });
+    laptop
+        .run("trust.unlock_recovery", json!({ "recovery_key": recovery }))
+        .await;
+    between.set(|_| None);
+
+    let flow = laptop.run("trust.verify", json!({ "user": bob_id })).await["flow"].clone();
+    let asked = bob
+        .event("trust.verification", |e| e["step"] == "asked")
+        .await;
+    let theirs = json!({ "flow": asked["flow"] });
+    bob.run("trust.verify_accept", theirs.clone()).await;
+    laptop
+        .event("trust.verification", |e| e["step"] == "compare")
+        .await;
+    bob.event("trust.verification", |e| e["step"] == "compare")
+        .await;
+    laptop
+        .run("trust.verify_match", json!({ "flow": flow }))
+        .await;
+    bob.run("trust.verify_match", theirs).await;
+    let end = laptop
+        .event("trust.verification", |e| {
+            e["step"] == "done" || e["step"] == "unsigned"
+        })
+        .await;
+    assert_eq!(end["step"], "unsigned");
+}
+
+/// A command that is still busy when the app is locked says nothing about what it found.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_answers_after_the_lock() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let (alice, _, _) = register(&between.address, "alice").await;
+    alice
+        .run("app.set_passcode", json!({ "passcode": "2718281" }))
+        .await;
+    between.set(|request| {
+        if request.ends_with("/devices") {
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        None
+    });
+    let engine = alice.engine.clone();
+    let busy = tokio::spawn(async move { engine.dispatch("trust.devices", json!({})).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    alice.run("app.lock", json!({})).await;
+    assert_eq!(busy.await.unwrap().unwrap_err().code, "locked");
 }
 
 fn fresh_key(event: &Value, identity: &str) -> Option<(u64, String)> {

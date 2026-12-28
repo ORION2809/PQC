@@ -130,9 +130,11 @@ passed on. A quoted message is held to the same rules as the message itself.
 ## 6a. History backup
 
 One random 32-byte key per account, made on the device and kept in secret storage, which the
-recovery key opens. Making a new recovery key removes what the old one opened. A server that kept an
-old copy could still use a stolen old key on it, so "Someone saw my recovery key" also makes a new
-identity and a new backup key. Each Megolm key is sealed with XChaCha20-Poly1305, a fresh 24-byte nonce, and
+recovery key opens. Making a new recovery key removes what the old one opened and makes a new backup
+key: everything on the device is uploaded again, and then the old backup is deleted. The user's other
+approved devices get the new key in an encrypted message. A server that kept an old copy could still
+use a stolen old key on it to be a device of the user, so "Someone saw my recovery key" also makes a
+new identity. Each Megolm key is sealed with XChaCha20-Poly1305, a fresh 24-byte nonce, and
 room and session as associated data, after padding to a multiple of 512
 bytes. The server can't add keys, because it can't make a valid box. What the device knew about
 the key's sender is inside, so an imported key doesn't look better checked than it was.

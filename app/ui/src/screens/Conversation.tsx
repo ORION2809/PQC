@@ -23,12 +23,20 @@ export function useRoomInfo(room: string) {
   return [info, load] as const
 }
 
+type ChangedPerson = { user: string; identity: string }
+/** The identity that someone was first told about. Only that one gets accepted, not one that comes after it. */
+const told = new Map<string, string>()
+
 /** People in the chat whose security identity changed and wasn't looked at yet. */
 function useChanged(room: string) {
-  const [changed, setChanged] = useState<string[]>([])
+  const [changed, setChanged] = useState<ChangedPerson[]>([])
   const seen = useStore(identities)
   useEffect(() => {
-    run<{ people: string[] }>('trust.changed', { room }).then(({ people }) => setChanged(people), () => {})
+    run<{ people: ChangedPerson[] }>('trust.changed', { room }).then(({ people }) => setChanged((before) => {
+      before.filter(({ user }) => !people.some((one) => one.user === user)).forEach(({ user }) => told.delete(user))
+      people.filter(({ user }) => !told.has(user)).forEach(({ user, identity }) => told.set(user, identity))
+      return people
+    }), () => {})
   }, [room, seen])
   return changed
 }
@@ -108,17 +116,23 @@ function OngoingCall({ room }: { room: RoomSummary }) {
   )
 }
 
-function Changed({ people, nameOf }: { people: string[]; nameOf: (user: string) => string }) {
-  const names = people.map(nameOf).join(', ')
+function Changed({ people, nameOf }: { people: ChangedPerson[]; nameOf: (user: string) => string }) {
+  const [, askedAgain] = useState(0)
+  const names = people.map(({ user }) => nameOf(user)).join(', ')
+  const again = people.some(({ user, identity }) => told.get(user) !== identity)
   return (
     <section className="changed" role="alert" data-testid="identity-changed">
       <ShieldAlert size={22} aria-hidden />
       <div>
-        <b>The security identity of {names} changed.</b>
-        <p>That happens when someone starts over with a new account identity. It would also happen if someone got in between you. Nothing is sent until you decide.</p>
+        <b>The security identity of {names} changed{again && ' again'}.</b>
+        <p>{again
+          ? 'It isn’t the one that you were told about before. Ask them once more, or better, compare pictures.'
+          : 'That happens when someone starts over with a new account identity. It would also happen if someone got in between you. Nothing is sent until you decide.'}</p>
         <div className="pair">
-          <Button onClick={() => people.forEach((user) => void attempt(run('trust.accept_identity', { user })))}>I asked them, it’s fine</Button>
-          <Button look="main" onClick={() => attempt(run('trust.verify', { user: people[0] }))}>Compare pictures</Button>
+          {again
+            ? <Button onClick={() => { people.forEach(({ user, identity }) => told.set(user, identity)); askedAgain((n) => n + 1) }}>I’ll ask again</Button>
+            : <Button onClick={() => people.forEach(({ user }) => void attempt(run('trust.accept_identity', { user, identity: told.get(user) })))}>I asked them, it’s fine</Button>}
+          <Button look="main" onClick={() => attempt(run('trust.verify', { user: people[0].user }))}>Compare pictures</Button>
         </div>
       </div>
     </section>

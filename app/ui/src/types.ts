@@ -1,4 +1,5 @@
 export type Protection = {
+  identity: boolean
   device_approved: boolean
   recovery: boolean
   backup: boolean
@@ -6,9 +7,12 @@ export type Protection = {
 }
 
 export type AppState = {
-  phase: 'starting' | 'locked' | 'signed_out' | 'needs_approval' | 'needs_recovery' | 'ready'
+  phase: 'starting' | 'damaged' | 'locked' | 'signed_out' | 'needs_password' | 'needs_approval' | 'needs_recovery' | 'ready'
   has_passcode: boolean
+  short_passcode?: boolean
   user_id?: string
+  /** Whose password is needed, with `needs_password`. */
+  account?: string
   device_id?: string
   server?: string
   protection?: Protection
@@ -118,7 +122,7 @@ export type Verification = {
   user: string
   own_device: boolean
   incoming: boolean
-  step: 'waiting' | 'asked' | 'starting' | 'compare' | 'confirmed' | 'done' | 'cancelled'
+  step: 'waiting' | 'asked' | 'starting' | 'compare' | 'confirmed' | 'done' | 'unsigned' | 'cancelled'
   emoji?: [string, string][]
   numbers?: [number, number, number]
   reason?: string
