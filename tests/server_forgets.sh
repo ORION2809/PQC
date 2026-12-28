@@ -12,7 +12,7 @@ files=/var/lib/synapse/media/local_content
 echo "Before: $(sql -c "select count(*) $readable") encrypted messages, $(find $files -type f | wc -l) files, $(sql -c 'select count(*) from device_inbox') waiting for a device"
 samples=$(mktemp)
 sql -c "select substr(json::json->'content'->>'ciphertext', 40, 60) $readable limit 200" | grep . > "$samples"
-sql -c "select substr(message_json, 200, 60) from device_inbox limit 100" >> "$samples"
+sql -c "select substr(message_json, 200, 60) from device_inbox where length(message_json) >= 260 limit 100" >> "$samples"
 is "$(find $files -type f | grep -q . && echo yes)" yes "there are files to forget"
 
 age=$((31 * 86400000))
