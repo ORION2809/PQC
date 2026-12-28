@@ -4,7 +4,7 @@ import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { prepare, type Ready, VoiceRecorder } from '../media'
 import { fileName } from '../names'
-import { app, attempt, draftOf, keepDraft, say, useStore } from '../store'
+import { app, attempt, draftOf, handOver, keepDraft, say, useStore } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Avatar, Button, Dialog, IconButton } from './basics'
 import { EmojiPicker } from './Emoji'
@@ -142,11 +142,9 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     const reply_to = editing?.item.event
     const names = new Map(mentions.current)
     setText('')
-    // Not a moment later: whoever closes the app now doesn't find it here again.
-    keepDraft(room.id, '', 0)
     onEditing(null)
     mentions.current.clear()
-    const sent = await attempt(run('timeline.send', { room: room.id, text: words, reply_to, mentions: mentioned, disappearing }).then(() => true))
+    const sent = await handOver(room.id, words, () => attempt(run('timeline.send', { room: room.id, text: words, reply_to, mentions: mentioned, disappearing }).then(() => true)))
     if (sent) return
     // It goes back into the box, before what was typed since.
     names.forEach((user, name) => mentions.current.set(name, user))

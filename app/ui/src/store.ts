@@ -110,6 +110,27 @@ export const leftOver = new Store<Record<string, string>>({})
 const noteLeftOver = (room: string, text: string) =>
   (leftOver.get()[room] ?? '') !== text && leftOver.set((all) => ({ ...all, [room]: text }))
 let saving: { room: string; timer: number } | null = null
+/** What was sent, but the engine doesn't have yet. It's saved in front of the draft, for whoever closes the app at that moment. */
+const onItsWay = new Map<string, string[]>()
+const saveDraft = (room: string) =>
+  void run('timeline.save_draft', { room, text: [...(onItsWay.get(room) ?? []), drafts.get(room) ?? ''].filter(Boolean).join('\n') }).catch(() => {})
+/** Gives words to the engine, and says whether it took them. Until then they're kept on this device. */
+export async function handOver(room: string, words: string, send: () => Promise<boolean | undefined>) {
+  onItsWay.set(room, [...(onItsWay.get(room) ?? []), words])
+  drafts.set(room, '')
+  noteLeftOver(room, '')
+  if (saving?.room === room) {
+    clearTimeout(saving.timer)
+    saving = null
+  }
+  saveDraft(room)
+  const sent = await send()
+  const left = onItsWay.get(room) ?? []
+  const at = left.indexOf(words)
+  if (at >= 0) onItsWay.set(room, left.filter((_, index) => index !== at))
+  if (sent && !CLOSED.includes(app.get().phase)) saveDraft(room)
+  return sent
+}
 export function keepDraft(room: string, text: string, wait = 600) {
   // The text box goes a moment after everything else.
   if (CLOSED.includes(app.get().phase)) return
@@ -118,12 +139,12 @@ export function keepDraft(room: string, text: string, wait = 600) {
   drafts.set(room, text)
   const save = () => {
     saving = null
-    run('timeline.save_draft', { room, text: drafts.get(room) ?? '' }).catch(() => {})
+    saveDraft(room)
   }
   if (saving) {
     clearTimeout(saving.timer)
     // Someone went to another chat in the meantime.
-    if (saving.room !== room) run('timeline.save_draft', { room: saving.room, text: drafts.get(saving.room) ?? '' }).catch(() => {})
+    if (saving.room !== room) saveDraft(saving.room)
   }
   saving = null
   if (wait) saving = { room, timer: window.setTimeout(save, wait) }
@@ -250,6 +271,7 @@ function forget() {
   if (saving) clearTimeout(saving.timer)
   saving = null
   drafts.clear()
+  onItsWay.clear()
   leftOver.set({})
   sessions.clear()
   early.clear()

@@ -99,16 +99,19 @@ const transport: Transport = inApp
 const IN_ORDER = new Set(['timeline.send', 'timeline.send_file', 'timeline.edit', 'timeline.react'])
 const before = new Map<string, Promise<unknown>>()
 
-function inOrder(room: string, go: () => Promise<any>): Promise<any> {
-  const turn = (before.get(room) ?? Promise.resolve()).then(go)
-  const over = turn.catch(() => {}).then(() => void (before.get(room) === over && before.delete(room)))
-  before.set(room, over)
+function inOrder(queue: string, go: () => Promise<any>): Promise<any> {
+  const turn = (before.get(queue) ?? Promise.resolve()).then(go)
+  const over = turn.catch(() => {}).then(() => void (before.get(queue) === over && before.delete(queue)))
+  before.set(queue, over)
   return turn
 }
 
 export const run = <T = any>(command: string, args: object = {}): Promise<T> => {
   const go = () => transport.run(command, args)
-  return (IN_ORDER.has(command) && 'room' in args ? inOrder(args.room as string, go) : go()).then(tidy)
+  if (!('room' in args)) return go().then(tidy)
+  // Drafts have a queue of their own: they're saved while a message is still on its way.
+  const queue = IN_ORDER.has(command) ? `${args.room}` : command === 'timeline.save_draft' ? `draft ${args.room}` : null
+  return (queue ? inOrder(queue, go) : go()).then(tidy)
 }
 
 export const words = (error: unknown): string =>

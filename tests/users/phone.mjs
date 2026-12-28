@@ -84,13 +84,18 @@ async function at(g, room) {
   if (!(await g.enter(room))) throw new Error('the chat doesn’t open')
   await until(async () => (await g.look()).draft !== null, 15_000)
 }
-async function send(g, room, words) {
+async function send(g, room, words, then = null) {
   await g.field.fill(words)
   await wait(150)
   await g.button('Send').click()
   const done = await until(async () => (await g.look()).draft === '', 8000)
+  // The engine takes it a moment later, or the words come back into the box.
+  const first = words.split('\n')[0].trim()
+  // Closed at that moment: afterwards it's in the chat, or still in the box.
+  await then?.()
+  const taken = await until(async () => (await g.messages()).some((one) => one.own && one.text.includes(first)) || ((await g.look()).draft ? 'back' : false), 8000, 200)
   const { toasts } = await g.look()
-  g.tell('timeline.send', { room, text: words }, done && !toasts.some((one) => /Not sent/.test(one.text)) ? null : { code: 'gone', message: 'unsure' })
+  g.tell('timeline.send', { room, text: words }, done && taken !== 'back' && !toasts.some((one) => /Not sent/.test(one.text)) ? null : { code: 'gone', message: toasts.map((one) => one.text).join(' ') || 'unsure' })
 }
 async function one(g, c, test) {
   const room = await some(g, c)
@@ -144,7 +149,7 @@ export const PHONE_MOVES = {
     async go(g, { away }) { await g.crash(away); if (!(await until(async () => (await g.look()).heading === 'home', 60_000))) throw new Error(`after being closed the app shows “${(await g.look()).heading}”`) },
   },
   /** Sends, and the system closes the app at that moment. */
-  sendandclose: { often: 0.7, plan: async (g, c) => { const room = await some(g, c); return room && { room, text: text(c, g) } }, async go(g, { room, text }) { await at(g, room); await send(g, room, text); await g.crash(500); await until(async () => (await g.look()).heading === 'home', 60_000) } },
+  sendandclose: { often: 0.7, plan: async (g, c) => { const room = await some(g, c); return room && { room, text: text(c, g) } }, async go(g, { room, text }) { await at(g, room); await send(g, room, text, async () => { await g.crash(500); await until(async () => (await g.look()).heading === 'home', 60_000); await at(g, room); await wait(1500) }) } },
   otherapp: {
     often: 1, only: 'android', plan: async (g, c) => ({ ms: c.dice.pick([2000, 10_000, 30_000]) }),
     async go(g, { ms }) { adb('input', 'keyevent', 'HOME'); await wait(ms); await inFront(); if (!(await until(async () => ['home'].includes((await g.look()).heading), 20_000))) throw new Error(`back from another app it shows “${(await g.look()).heading}”`) },

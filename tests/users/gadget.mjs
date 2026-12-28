@@ -188,6 +188,18 @@ export class Gadget {
       return { sessions: Object.keys(all), told: from.some((one) => one.event === event), toldCount: from.length, steps: last?.[1].steps.slice(-25), tail: from.slice(-4) }
     }, [room, event])
   }
+  /** Asks the engine itself for older messages, and tells what it says and how long that takes. */
+  askOlder(room) {
+    return this.page.evaluate(async (room) => {
+      const said = []
+      for (let time = 0; time < 3; time++) {
+        const from = Date.now()
+        const answer = await Promise.race([window.ear.run('timeline.older', { room }).catch((error) => error.code ?? error.message), new Promise((done) => setTimeout(() => done('nothing for 20 s'), 20_000))])
+        said.push([answer?.at_start ?? answer, Date.now() - from])
+      }
+      return said
+    }, room).catch(() => null)
+  }
   shot(path) { return this.page.screenshot({ path, timeout: 10_000 }).catch(() => {}) }
   button(name, within = this.page) { return within.getByRole('button', { name, exact: true }) }
   get field() { return this.page.getByRole('textbox', { name: 'Message', exact: true }) }

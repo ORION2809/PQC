@@ -69,7 +69,7 @@ export async function check({ world, book, people, note, shots }) {
         continue
       }
       let { whole, list: messages } = await g.all()
-      if (!whole) add('history-won’t-load', 'The beginning of a chat never loads', { device: g.name, room: room.id, seen: { spinners: (await g.look()).spinners, messages: messages.length } })
+      if (!whole) add('history-won’t-load', 'The beginning of a chat never loads', { device: g.name, room: room.id, seen: { spinners: (await g.look()).spinners, messages: messages.length, asked: await g.askOlder(room.id) } })
       // What is still on its way gets a minute and a half more.
       if (messages.some((one) => ['sending', 'waiting'].includes(one.state))) { await until(async () => !(await g.messages()).some((one) => ['sending', 'waiting'].includes(one.state)), 90_000, 1000); messages = await g.messages() }
       messages.readAt = Date.now()
@@ -134,7 +134,9 @@ export async function check({ world, book, people, note, shots }) {
         const fate = book.fate(room, text.at)
         if (fate.kind !== 'stays') continue
         const blocked = g.owner.everBlocked.has(one.sender)
-        if (!blocked) add('missing', 'A message that others see isn’t there', { ...where, seen: { event: one.id, token: text.token, at: one.at, afterJoining: right.since, invited: right.invited, engine: await g.diagnose(room, one.id) } })
+        // What shows nowhere went by a timer that its sender's phone still had.
+        const others = gadgets.some((other) => other !== g && shown.get(other).get(room)?.some((shows) => shows.event === one.id))
+        if (!blocked && others) add('missing', 'A message that others see isn’t there', { ...where, seen: { event: one.id, token: text.token, at: one.at, afterJoining: right.since, invited: right.invited, engine: await g.diagnose(room, one.id) } })
       }
       // The list says the same as the chat.
       const line = list.get(room)
@@ -168,7 +170,7 @@ export async function check({ world, book, people, note, shots }) {
         if (one.gone?.has(message.event) && !left(one.room, g.owner.user, one.deleted?.at)) add('deleted-shows', 'A deleted message can still be read', { room: one.room, device: g.name, seen: { token: one.token, text: message.text.slice(0, 50) } })
         // Its time runs from when the server got it, by the clock of the device that shows it.
         const waited = Math.max(0, (truth.get(one.room)?.find((sent) => sent.id === message.event)?.at ?? 0) - one.at)
-        if (fate.kind === 'goes' && (shown.get(g).get(one.room).readAt ?? Date.now()) + Math.min(0, (g.skew ?? 0) * 1000) > fate.by + waited + 90_000) add('expired-shows', 'A message that should have disappeared can still be read', { room: one.room, device: g.name, seen: { token: one.token, event: message.event, shows: message.text.slice(0, 40), late: (shown.get(g).get(one.room).readAt ?? Date.now()) - fate.by - waited } })
+        if (fate.kind === 'goes' && message.dies && (shown.get(g).get(one.room).readAt ?? Date.now()) + Math.min(0, (g.skew ?? 0) * 1000) > fate.by + waited + 90_000) add('expired-shows', 'A message that should have disappeared can still be read', { room: one.room, device: g.name, seen: { token: one.token, event: message.event, shows: message.text.slice(0, 40), late: (shown.get(g).get(one.room).readAt ?? Date.now()) - fate.by - waited } })
         const right = one.texts ? [...one.texts, one.text] : [one.text]
         // Whoever wasn't in the chat when it was changed keeps the old words.
         const outside = left(one.room, g.owner.user, one.edited)
