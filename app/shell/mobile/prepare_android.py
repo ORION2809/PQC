@@ -23,6 +23,13 @@ if "android:allowBackup" not in text:
 # Android 9 and 10 let another app put its own screen into the same task otherwise.
 if "android:taskAffinity" not in text:
     text = text.replace("<activity", '<activity\n            android:taskAffinity=""', 1)
+# Android starts the screen anew when one of these changes, and the page and its engine don't survive
+# that: the app stood still until it was closed. The app takes them as they come instead.
+changes = re.search(r'android:configChanges="([^"]*)"', text)
+kept = changes[1].split("|") if changes else []
+kept += [one for one in ("orientation", "screenSize", "smallestScreenSize", "screenLayout", "keyboard", "keyboardHidden", "navigation", "touchscreen", "uiMode", "locale", "layoutDirection", "density", "fontScale", "fontWeightAdjustment", "colorMode", "mcc", "mnc") if one not in kept]
+line = f'android:configChanges="{"|".join(kept)}"'
+text = text.replace(changes[0], line, 1) if changes else text.replace("<activity", f"<activity\n            {line}", 1)
 if ".CallService" not in text:
     why = "Receives end-to-end encrypted messages and calls from the person's own server, without a push service that would learn when they come."
     service = (

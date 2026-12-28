@@ -161,6 +161,10 @@ export const PHONE_MOVES = {
       if (before !== now.draft) return { finding: 'draft-lost-turned', words: 'Turning the phone loses what was being written', seen: { before, now: now.draft } }
     },
   },
+  sweep: {
+    often: 0.3, only: 'android', plan: async (g, c) => ({ ms: c.dice.int(300, 8000) }),
+    async go(g, { ms }) { await g.app.reopen(() => wait(ms), g.app.sweep); await g.look_in(); if ((await g.look()).heading !== 'home') throw new Error('swept away, the app doesn’t open again') },
+  },
   darker: { often: 0.4, only: 'android', plan: async (g, c) => ({ on: c.dice.chance(0.5) }), async go(g, { on }) { adb('cmd', 'uimode', 'night', on ? 'yes' : 'no'); await wait(1500); if ((await g.look()).heading !== 'home') throw new Error('changing to dark or light breaks the app') } },
   bigletters: { often: 0.3, only: 'android', plan: async (g, c) => ({ scale: c.dice.pick(['1.0', '1.3', '2.0']) }), async go(g, { scale }) { adb('settings', 'put', 'system', 'font_scale', scale); await wait(2500); const now = await g.look(); adb('settings', 'put', 'system', 'font_scale', '1.0'); await wait(1500); if (now.wide) return { finding: 'too-wide-letters', words: `The page is wider than the screen with the phone’s letters at ${scale}`, seen: now.size } } },
 }

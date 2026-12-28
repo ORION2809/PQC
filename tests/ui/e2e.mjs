@@ -250,6 +250,35 @@ if (phone === 'android') {
     await until(async () => front() && (await T.evaluate(() => window.sameApp === true)), 'the app started over')
     await tomas.chat('Mira').click()
   })
+  await step(['U5'], 'Larger letters, larger things and dark colours in Android’s settings leave the app open, and it follows', async () => {
+    const adb = (...args) => execFileSync('adb', ['shell', ...args]).toString()
+    const height = () => T.evaluate(() => {
+      const line = document.createElement('p')
+      line.textContent = 'x'
+      document.body.append(line)
+      const { height } = line.getBoundingClientRect()
+      line.remove()
+      return height
+    })
+    const box = T.getByRole('textbox', { name: 'Message', exact: true })
+    await box.fill('Half a sentence')
+    await T.evaluate(() => void (window.sameApp = true))
+    const before = await height()
+    adb('settings', 'put', 'system', 'font_scale', '1.5')
+    try {
+      await until(async () => (await height()) > before * 1.2, 'the letters stay as they were')
+      adb('wm', 'density', '480')
+      await wait(3000)
+      adb('cmd', 'uimode', 'night', 'yes')
+      await wait(3000)
+      check(await T.evaluate(() => window.sameApp === true), 'the app started over')
+      check((await box.inputValue()) === 'Half a sentence', 'what was being written is gone')
+    } finally {
+      adb('settings', 'put', 'system', 'font_scale', '1.0'); adb('wm', 'density', 'reset'); adb('cmd', 'uimode', 'night', 'no')
+    }
+    await until(async () => (await height()) === before, 'the letters stay large')
+    await box.fill('')
+  })
 }
 await step(['C6'], 'Photo with caption, video, file and voice message', async () => {
   const send = (one) => one.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click()
@@ -367,6 +396,13 @@ if (phone === 'android') {
     adb('am', 'start', '-n', `${app}/.MainActivity`)
     await tomas.sees('Are you still there?')
     await until(async () => !notices().some((one) => /New message/.test(one)), 'the notice stays after the message was read')
+  })
+  await step(['U5'], 'Swept out of the list of open apps, the app opens again', async () => {
+    await tomas.app.reopen(async () => {}, tomas.app.sweep)
+    await tomas.chat('Mira').click()
+    await tomas.sees('Are you still there?')
+    await tomas.say('Here again')
+    await mira.sees('Here again')
   })
 }
 await step(['A4'], 'Comparing emoji verifies the contact on both sides', async () => {
