@@ -264,9 +264,8 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
   )
 }
 
-/** Before something that only the owner may do: the passcode, or the password without app lock. */
+/** Before something that only the owner may do. Not the passcode, which belongs to this device alone. */
 export function Prove({ title, action, children, onDone }: { title: string; action: string; children?: ReactNode; onDone: (proven: boolean) => void }) {
-  const locks = useStore(app).has_passcode
   const [value, setValue] = useState('')
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
@@ -274,7 +273,7 @@ export function Prove({ title, action, children, onDone }: { title: string; acti
     event.preventDefault()
     setBusy(true)
     try {
-      await run('account.prove', locks ? { passcode: value } : { password: value })
+      await run('account.prove', { password: value })
       onDone(true)
     } catch (error) {
       setProblem(code(error) === 'wrong_password' ? 'That isn’t your password.' : words(error))
@@ -285,7 +284,7 @@ export function Prove({ title, action, children, onDone }: { title: string; acti
     <Dialog title={title} onClose={() => onDone(false)}>
       {children}
       <form className="stack" onSubmit={prove}>
-        <Field label={locks ? 'Your passcode' : 'Your password'} error={problem}>
+        <Field label="Your password" error={problem}>
           {(id) => <input id={id} type="password" value={value} onChange={(event) => { setValue(event.target.value); setProblem(null) }} autoComplete="off" autoFocus required />}
         </Field>
         <div className="pair">

@@ -1339,12 +1339,17 @@ async fn the_lock_and_the_recovery_key_need_their_owner() {
         let wrong = json!({ "passcode": passcode, "current": "1111111" });
         assert_eq!(refused("app.set_passcode", wrong).await, "wrong_passcode");
     }
+    // The passcode belongs to this device and not to the account.
     assert_eq!(
-        refused("account.prove", json!({ "passcode": "1111111" })).await,
-        "wrong_passcode"
+        refused("account.prove", json!({ "passcode": "2718281" })).await,
+        "needs_proof"
+    );
+    assert_eq!(
+        refused("trust.create_recovery", nothing()).await,
+        "needs_proof"
     );
     alice
-        .run("account.prove", json!({ "passcode": "2718281" }))
+        .run("account.prove", json!({ "password": PASSWORD }))
         .await;
     alice.run("trust.create_recovery", nothing()).await;
     let off = json!({ "passcode": null, "current": "2718281" });

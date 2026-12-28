@@ -103,11 +103,11 @@ struct NewPasscode {
     current: Option<String>,
 }
 
-/// What shows that the owner holds the device, and not someone who found it open.
+/// What shows that the owner holds the device, and not someone who found it open. Not the passcode,
+/// which belongs to this device alone and can be changed on it.
 #[derive(Deserialize)]
 struct Prove {
     password: Option<String>,
-    passcode: Option<String>,
 }
 
 /// How long the owner has after that.
@@ -283,22 +283,10 @@ impl Engine {
             }
             // Before something that only the owner may do.
             "account.prove" => {
-                match parse(args)? {
-                    Prove {
-                        passcode: Some(passcode),
-                        ..
-                    } if self.0.vault.has_passcode()? => {
-                        self.check_passcode(Some(passcode)).await?;
-                    }
-                    Prove {
-                        password: Some(password),
-                        ..
-                    } => {
-                        let client = self.active().await?.client.clone();
-                        check_password(&client, &password).await?;
-                    }
-                    _ => return Err(not_proven()),
-                }
+                let Prove { password } = parse(args)?;
+                let password = password.ok_or_else(not_proven)?;
+                let client = self.active().await?.client.clone();
+                check_password(&client, &password).await?;
                 self.set_proven(true);
                 done()
             }

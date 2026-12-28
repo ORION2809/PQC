@@ -897,6 +897,12 @@ await step(['P7', 'U6'], 'The protection screen follows the live state, and the 
   await M.locator('.settings .row', { hasText: 'Licences' }).click()
   await until(async () => (await M.locator('.licences').textContent()).includes('vodozemac'), 'the licence list is empty')
   await mira.button('Back to settings').click()
+  // A new recovery key takes the account's password, also with app lock on.
+  await M.locator('.settings .row', { hasText: 'Account' }).click()
+  await M.locator('.settings .row', { hasText: 'Make a new recovery key' }).click()
+  await M.getByLabel('Your password').waitFor()
+  await mira.button('Cancel').click()
+  await mira.button('Back to settings').click()
   // A window that a busy computer leaves in the background for a while would lock itself.
   await M.locator('.settings .row', { hasText: 'App lock' }).click()
   await mira.button('Turn app lock off').click()

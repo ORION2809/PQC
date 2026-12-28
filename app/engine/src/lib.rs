@@ -70,7 +70,7 @@ struct Inner {
     /// How often the account was closed since the app started.
     closed: AtomicU64,
     short_passcode: AtomicBool,
-    /// When the user last gave their password or passcode for something that only they may do.
+    /// When the user last gave their password for something that only they may do.
     proven: std::sync::Mutex<Option<Instant>>,
     /// The server is being asked whether an ended session is over for good.
     asking: AtomicBool,
