@@ -841,6 +841,26 @@ const BUGS = {
       return { there: lost.length > 0, seen: { lost } }
     },
   },
+  B44: {
+    words: 'Hanging up without a connection, then calling someone else: the first chat says for hours that a call is going on',
+    async run({ ann: g, ben, pair, second }) {
+      const inCall = async () => Boolean((await ben.rooms())?.find((one) => one.id === pair)?.in_call)
+      await g.enter(pair)
+      await g.button('Voice call').click()
+      const began = await until(inCall, 20_000)
+      await ben.button('Decline').click({ timeout: 4000 }).catch(() => {})
+      g.engine.line.set('cut')
+      await g.button('Leave the call').first().click()
+      await until(async () => !(await g.look()).call, 10_000); await wait(5500)
+      g.engine.line.set('good')
+      await until(async () => (await g.look()).online === 'online', 15_000)
+      await g.enter(second)
+      await g.button('Voice call').click()
+      const ended = await until(async () => !(await inCall()), 45_000, 500)
+      await g.button('Leave the call').first().click({ timeout: 4000 }).catch(() => {})
+      return { there: !began || !ended, seen: { began: Boolean(began), ended: Boolean(ended) } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, offset: { type: 'string', default: '0' } } })
