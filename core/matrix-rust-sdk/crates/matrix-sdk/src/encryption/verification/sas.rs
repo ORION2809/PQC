@@ -86,7 +86,8 @@ impl SasVerification {
         }
 
         if let Some(s) = signature {
-            self.client.send(s).await?;
+            let config = self.client.patient_request_config();
+            self.client.send(s).with_request_config(config).await?;
         }
 
         Ok(())

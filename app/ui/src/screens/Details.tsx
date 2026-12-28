@@ -18,6 +18,7 @@ export function useContact(user: string | undefined) {
 }
 
 export function Details({ room, info, onChange, onClose }: { room: RoomSummary; info: RoomInfo | null; onChange: () => Promise<void>; onClose: () => void }) {
+  const [asked, setAsked] = useState(false)
   const [asking, setAsking] = useState<null | 'leave' | Person | 'block' | 'rename' | 'invite' | 'timer'>(null)
   const [menu, setMenu] = useState<{ person: Person; x: number; y: number } | null>(null)
   const picture = useRef<HTMLInputElement>(null)
@@ -69,7 +70,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
               icon={contact?.verified ? ShieldCheck : ShieldQuestion}
               title={contact?.verified ? 'Verified' : 'Not verified yet'}
               hint={contact?.verified ? 'You compared pictures with this person.' : 'Compare seven pictures, in person or on a call, to be sure nobody is in between.'}
-              end={!contact?.verified && <Button onClick={() => attempt(run('trust.verify', { user: other.user_id }))}>Verify</Button>}
+              end={!contact?.verified && <Button busy={asked} onClick={async () => { setAsked(true); await attempt(run('trust.verify', { user: other.user_id })); setAsked(false) }}>Verify</Button>}
             />
           </section>
         )}

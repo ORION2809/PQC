@@ -900,6 +900,16 @@ impl Client {
         self.send(request).await
     }
 
+    /// For what two people wait for in front of their screens. One answer that
+    /// gets lost would end their verification, or leave one of them waiting,
+    /// although the server takes a repeated request for what it is.
+    pub(crate) fn patient_request_config(&self) -> RequestConfig {
+        self.request_config()
+            .timeout(Duration::from_secs(8))
+            .max_retry_time(Duration::from_secs(4))
+            .retry_limit(6)
+    }
+
     pub(crate) async fn send_verification_request(
         &self,
         request: OutgoingVerificationRequest,
@@ -908,7 +918,8 @@ impl Client {
 
         match request {
             ToDevice(t) => {
-                self.send_to_device(&t).await?;
+                let request = RumaToDeviceRequest::new_raw(t.event_type, t.txn_id, t.messages);
+                self.send(request).with_request_config(self.patient_request_config()).await?;
             }
             InRoom(r) => {
                 self.room_send_helper(&r).await?;

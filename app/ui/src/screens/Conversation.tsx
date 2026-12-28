@@ -265,7 +265,10 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
   // As soon as it's drawn, before the browser tells of a place at the end of the chat.
   const goTo = useRef<string | null>(null)
   useLayoutEffect(() => {
-    if (goTo.current && show(goTo.current, 'instant')) goTo.current = null
+    if (!goTo.current || !show(goTo.current, 'instant')) return
+    goTo.current = null
+    // The browser tells of the new place only later. More messages above can come before that.
+    anchor.current = { ...anchor.current, height: box.current!.scrollHeight, top: box.current!.scrollTop }
   })
   const wanted = useStore(wantedEvent)
   const [looked, setLooked] = useState(0)

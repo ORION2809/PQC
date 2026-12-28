@@ -369,10 +369,13 @@ impl Engine {
                 let methods = vec![VerificationMethod::SasV1];
                 let own = client.user_id().expect("signed in").to_owned();
                 let user = user.unwrap_or(own);
-                let identity = encryption
-                    .request_user_identity(&user)
-                    .await?
-                    .ok_or_else(|| Error::not_found("person"))?;
+                // What is known here is nearly always the newest, so nobody waits long for the server.
+                let newest = encryption.request_user_identity(&user);
+                let identity = match timeout(Duration::from_secs(4), newest).await {
+                    Ok(Ok(identity)) => identity,
+                    _ => encryption.get_user_identity(&user).await?,
+                };
+                let identity = identity.ok_or_else(|| Error::not_found("person"))?;
                 let request = identity.request_verification_to_devices(methods).await?;
                 Some(json!({ "flow": self.follow_request(&active, request).await }))
             }
@@ -700,10 +703,18 @@ impl Engine {
                     VerificationRequestState::Requested { .. } => tell("asked", json!({})),
                     VerificationRequestState::Ready { .. } => {
                         // Both sides may start. The SDK settles who goes first.
-                        if request.we_started()
-                            && let Ok(Some(sas)) = request.start_sas().await
-                        {
-                            return engine.follow_sas(weak, flow.clone(), sas, tell).await;
+                        if request.we_started() {
+                            match request.start_sas().await {
+                                Ok(Some(sas)) => {
+                                    return engine.follow_sas(weak, flow.clone(), sas, tell).await;
+                                }
+                                Ok(None) => (),
+                                // Nobody waits for pictures that can't come any more.
+                                Err(error) => {
+                                    tracing::warn!("Couldn't start the check: {error}");
+                                    let _ = request.cancel().await;
+                                }
+                            }
                         }
                         tell("starting", json!({}));
                     }
@@ -750,6 +761,7 @@ impl Engine {
                 SasState::Started { .. } if !sas.we_started() => {
                     if let Err(error) = sas.accept().await {
                         tracing::warn!("Couldn't accept the check: {error}");
+                        let _ = sas.cancel().await;
                     }
                 }
                 SasState::KeysExchanged { emojis, decimals } => {

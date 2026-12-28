@@ -1318,6 +1318,26 @@ const BUGS = {
       return { there: !left || !(await has(stays)), seen: { gone, left: Boolean(left), other: await has(stays) } }
     },
   },
+  B65: {
+    words: 'One lost answer while two people compare emoji: one of them waits for ever or reads “Not confirmed”, and the other is told that it worked',
+    async run({ ann: g }, c) {
+      const omar = (c.people.omar ?? await c.add('omar', ['phone'])).gadgets[0]
+      const room = await c.together(g.owner, [omar.owner])
+      await g.enter(room); await wait(1000)
+      await g.page.locator('.conversation-title').click(); await g.button('Verify').waitFor()
+      const press = (one, name, ms) => until(async () => (await one.button(name).count()) && one.button(name).click({ timeout: 2000 }).then(() => true, () => false), ms)
+      for (const one of [g, omar]) one.engine.line.set('lost')
+      await g.button('Verify').click()
+      await press(omar, 'Start', 20_000)
+      await until(async () => (await g.page.getByTestId('emoji').count()) && (await omar.page.getByTestId('emoji').count()), 30_000)
+      await Promise.all([press(g, 'They match', 5000), press(omar, 'They match', 5000)])
+      const verified = (one, other) => one.page.evaluate((user) => window.ear.run('trust.contact', { user }).then(({ verified }) => verified), other.owner.user)
+      const both = await until(async () => (await g.button('Done').count()) && (await omar.button('Done').count()) && (await verified(g, omar)) && (await verified(omar, g)), 30_000)
+      const seen = { ann: await verified(g, omar), omar: await verified(omar, g), says: await Promise.all([g, omar].map((one) => one.page.locator('dialog[open], [role=dialog]').first().innerText({ timeout: 1000 }).then((text) => text.replace(/\s+/g, ' ').slice(0, 90), () => ''))) }
+      for (const one of [g, omar]) one.engine.line.set('good')
+      return { there: !both, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
