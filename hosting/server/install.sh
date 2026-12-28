@@ -139,7 +139,15 @@ if [ ! -x "$programs/nacre-call-token" ]; then
       ${cargo:+RUSTC=${cargo/cargo/rustc}} ${CARGO_HTTP_CAINFO:+CARGO_HTTP_CAINFO=$CARGO_HTTP_CAINFO} ${HTTPS_PROXY:+HTTPS_PROXY=$HTTPS_PROXY} \
       "${cargo:-cargo}" "$@")
   }
-  in_build build -q --release -p nacre-call-token
+  # For one member cargo makes the list of libraries shorter. What stays on it has to be what the
+  # repository's list says, down to the check sums.
+  in_build fetch -q
+  python3 - "$repo/app/Cargo.lock" "$build/Cargo.lock" <<'PY'
+import sys, tomllib
+named, used = ({(one["name"], one["version"], one.get("checksum")) for one in tomllib.load(open(file, "rb"))["package"]} for file in sys.argv[1:])
+sys.exit(f"Not in app/Cargo.lock: {sorted(map(str, used - named))}" if used - named else 0)
+PY
+  in_build build -q --locked --release -p nacre-call-token
   install -m 755 "$build/target/release/nacre-call-token" "$programs/"
 fi
 [ "$only" != get ] || exit 0
