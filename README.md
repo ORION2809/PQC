@@ -130,17 +130,19 @@ other copy: whoever loses their only phone loses what was older. More in [docs/P
 ```mermaid
 flowchart TB
     subgraph device["On each phone or computer"]
-        ui["Interface<br/>React"] --- engine["Engine<br/>Rust"]
-        engine --- sdk["Matrix SDK<br/>our fork, post-quantum only"]
-        sdk --- crypto["vodozemac<br/>our fork, X25519 + ML-KEM"]
+        ui["App and engine"] --- sdk["Our Matrix SDK"] --- crypto["Our vodozemac<br/>X25519 + ML‑KEM"]
     end
     subgraph server["Your server"]
-        web["Caddy and nginx<br/>https with ML-KEM"] --> synapse["Synapse<br/>accounts, chats, files"]
-        web --> ticket["Ticket service<br/>lets people into calls"]
+        web["Caddy and nginx<br/>https with ML‑KEM"] --> synapse["Synapse<br/>accounts and chats"]
+        web --> ticket["Ticket service<br/>opens calls"]
         web --> livekit["LiveKit<br/>passes calls on"]
         synapse --- db[("PostgreSQL")]
     end
     device -- "only encrypted content" --> server
+    classDef part fill:#0d5a5c,stroke:#7ed0c5,color:#ffffff
+    class ui,sdk,crypto,web,synapse,ticket,livekit,db part
+    style device fill:#7ed0c522,stroke:#3c8c87
+    style server fill:#7ed0c522,stroke:#3c8c87
 ```
 
 | Folder | What's in it |
