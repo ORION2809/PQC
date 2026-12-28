@@ -81,6 +81,12 @@ starts `nacre-update`, which does the first setup the same way as every later up
 - **Messages and files go after 30 days**, see [PRIVACY.md](PRIVACY.md). Synapse deletes them, and
   `nacre-forget` looks every night after what it leaves behind. `NACRE_KEEP_DAYS` in
   `/etc/nacre/answers` changes the time.
+- **The disk:** each person can send files up to a fiftieth of the disk in a day, and a tenth of it in
+  30 days. `nacre-guard` looks every minute: with the disk 90% full nobody can send files any more, at
+  96% nobody can write, and it goes on by itself once there's room. `NACRE_NO_FILES_AT` and
+  `NACRE_NO_WRITING_AT` in `/etc/nacre/answers` change the two. `journalctl -u nacre-guard` says when
+  that was. This shows who takes the most room:
+  `sudo -u postgres psql synapse -c 'select user_id, pg_size_pretty(sum(media_length)) from local_media_repository group by 1 order by sum(media_length) desc limit 5'`
 - **Backups:** a copy of the database every night in `/var/backups/nacre`, kept for two days. Older ones
   would keep old messages alive.
 - **Tried:** the workflow [Server](../.github/workflows/server.yml) runs the file on a clean Arm

@@ -42,9 +42,6 @@ https://@NAME@:8443 {
 		-Via
 	}
 	encode gzip
-	request_body {
-		max_size 101MB
-	}
 
 	handle / {
 		respond "A Nacre server. Open the app and enter @NAME@ as the server."
@@ -66,13 +63,63 @@ https://@NAME@:8443 {
 		header Content-Type application/json
 		respond `{"errcode":"M_UNRECOGNIZED","error":"Not on this server"}` 404
 	}
+	# What people send goes through nginx, which looks after how much of it one person or one address
+	# sends. nacre-guard puts up the signs that the disk is nearly full.
+	@files {
+		path /_matrix/media/*
+		method POST PUT
+	}
+	handle @files {
+		request_body {
+			max_size 101MB
+		}
+		@full file {
+			root /run/nacre
+			try_files /no-files
+		}
+		handle @full {
+			header Content-Type application/json
+			respond `{"errcode":"M_RESOURCE_LIMIT_EXCEEDED","error":"This server has no room for files right now","admin_contact":""}` 403
+		}
+		reverse_proxy 127.0.0.1:8009
+	}
+	@writing {
+		path /_matrix/client/*
+		method POST PUT DELETE
+		# Waits for news, and takes nothing with it.
+		not path /_matrix/client/unstable/org.matrix.simplified_msc3575/sync /_matrix/client/v4/sync
+	}
+	handle @writing {
+		request_body {
+			max_size 4MB
+		}
+		@full {
+			method PUT
+			not path_regexp ^/_matrix/client/[^/]+/rooms/[^/]+/redact/
+			file {
+				root /run/nacre
+				try_files /no-writing
+			}
+		}
+		handle @full {
+			header Content-Type application/json
+			respond `{"errcode":"M_RESOURCE_LIMIT_EXCEEDED","error":"This server has no room right now","admin_contact":""}` 403
+		}
+		reverse_proxy 127.0.0.1:8009
+	}
 	handle /_matrix/client/* {
+		request_body {
+			max_size 1MB
+		}
 		reverse_proxy 127.0.0.1:8008
 	}
 	handle /_matrix/media/* {
 		reverse_proxy 127.0.0.1:8008
 	}
 	handle /_nacre/call/ticket {
+		request_body {
+			max_size 8KB
+		}
 		reverse_proxy 127.0.0.1:8090
 	}
 	# Only what a person in a call needs. LiveKit's way to look after rooms stays inside.

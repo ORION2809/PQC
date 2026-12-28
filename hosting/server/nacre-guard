@@ -1,0 +1,37 @@
+#!/bin/bash
+# Keeps the disk from running full, which would stop everything for everyone. Runs every minute, as synapse.
+set -euo pipefail
+say() { echo "nacre-guard: $*"; }
+
+# Caddy looks for these two files, see the Caddyfile. mark FILE PERCENT WORDS
+used=$(df --output=pcent /var/lib/synapse /var/lib/postgresql | tr -dc '0-9\n' | sort -n | tail -1)
+mark() {
+  local file=/run/nacre/$1
+  if [ "$used" -ge "$2" ] && [ ! -e "$file" ]; then
+    touch "$file"
+    say "The disk is $used% full. $3"
+  elif [ "$used" -lt $(($2 - 2)) ] && [ -e "$file" ]; then
+    rm "$file"
+    say "There's room again, the disk is $used% full"
+  fi
+}
+mark no-files "${NACRE_NO_FILES_AT:-90}" "Until there's room, nobody can send files"
+mark no-writing "${NACRE_NO_WRITING_AT:-96}" "Until there's room, nobody can write"
+
+# Messages from device to device wait until the other device fetches them, up to a month. Nobody who
+# only chats and calls gets near this much from one person.
+limit=${NACRE_WAITING_MB:-200}
+sql() { psql -qAtX -v ON_ERROR_STOP=1 -d synapse "$@"; }
+if [ "$(sql -c "select pg_total_relation_size('device_inbox') / 1000000")" -ge "$limit" ]; then
+  # Who sent it stands at the end of each.
+  sql -c "
+    with waiting as (
+      select ctid as place, octet_length(message_json) + 200 as size,
+        substring(right(message_json, 400) from '\"sender\": ?\"(@[^\"]+)\"}\$') as who
+      from device_inbox
+    ), too_many as (select who from waiting group by who having sum(size) > $limit * 1000000::bigint),
+    gone as (
+      delete from device_inbox using waiting join too_many using (who) where device_inbox.ctid = place returning who
+    )
+    select 'nacre-guard: dropped ' || count(*) || ' waiting messages of ' || who from gone group by who"
+fi

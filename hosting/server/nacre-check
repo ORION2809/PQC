@@ -14,6 +14,7 @@ done
 before=$(systemctl show -p NRestarts synapse livekit nacre-ticket caddy)
 [ "$(ask "https://$name/_matrix/client/versions")" = 200 ] || wrong "no chats"
 [ "$(ask "https://$name/_matrix/client/v3/login")" = 200 ] || wrong "no sign-in"
+[ "$(ask -X POST -d '{}' "https://$name/_matrix/client/v3/login")" = 400 ] || wrong "nobody can sign in"
 [ "$(ask "https://$name/livekit/rtc/validate")" = 401 ] || wrong "no calls"
 answer=$(ask -X POST -H 'content-type: application/json' -d '{}' "https://$name/_nacre/call/ticket")
 [[ $answer =~ ^4 ]] || wrong "no call tickets ($answer)"

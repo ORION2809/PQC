@@ -2,6 +2,7 @@
 
 import grp
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -9,6 +10,7 @@ import yaml
 
 name, turn, ip, memory = sys.argv[1:]
 keep = os.environ.get("NACRE_KEEP_DAYS", "30") + "d"
+disk = shutil.disk_usage("/var/lib").total
 here = Path(__file__).parent
 kept = Path("/etc/nacre")
 secret = {one: (kept / one).read_text().strip() for one in ("macaroon-secret", "form-secret", "livekit-secret")}
@@ -114,6 +116,14 @@ write(
             "url_preview_enabled": False,
             "presence": {"enabled": False},
             "max_upload_size": "100M",
+            # So much of the disk may one person fill in a day, and in the time that files stay.
+            "media_upload_limits": [
+                {"time_period": "1d", "max_size": max(disk // 50, 10**9)},
+                {"time_period": keep, "max_size": max(disk // 10, 3 * 10**9)},
+            ],
+            # The app never asks for small versions of pictures, and to make them Synapse would have to
+            # open what people upload.
+            "thumbnail_sizes": [],
             "experimental_features": {"msc3266_enabled": True, "msc4222_enabled": True},
         },
         sort_keys=False,

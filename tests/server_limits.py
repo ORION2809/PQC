@@ -3,16 +3,25 @@
 
 Runs as root on the clean machine of .github/workflows/server.yml, and comes in the way the app does."""
 
+import base64
+import collections
+import concurrent.futures
 import http.client
 import json
+import os
+import pwd
 import secrets
 import socket
 import ssl
+import struct
 import subprocess
 import sys
+import time
+import zlib
 
 NAME = open("/etc/nacre/name").read().strip()
 CLIENT = "/_matrix/client/v3"
+UPLOAD = "/_matrix/media/v3/upload"
 TLS = ssl.create_default_context()
 
 
@@ -39,6 +48,11 @@ def ask(method, path, body=None, token=None):
         return answer.status, text
 
 
+def often(times, what):
+    with concurrent.futures.ThreadPoolExecutor(16) as pool:
+        return collections.Counter(status for status, _ in pool.map(what, range(times)))
+
+
 def fits(truth, words, found=""):
     print("ok  " if truth else "FAIL", words, "" if truth else found)
     if not truth:
@@ -56,6 +70,18 @@ def person(name, password="a long pass phrase"):
     return status, answer
 
 
+def picture():
+    part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    head = struct.pack(">IIBBBBB", 64, 64, 8, 0, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", head) + part(b"IDAT", zlib.compress(bytes(65 * 64))) + part(b"IEND", b"")
+
+
+def guard(**changed):
+    who = pwd.getpwnam("synapse")
+    words = subprocess.run(["nacre-guard"], check=True, capture_output=True, text=True, user=who.pw_uid, group=who.pw_gid, cwd="/", env=os.environ | changed)
+    print("    ", words.stdout.strip() or "nothing to say")
+
+
 (_, ann), (_, ben) = person("ann"), person("ben")
 fits("access_token" in ann and "access_token" in ben, "two people have accounts", [ann, ben])
 status, answer = person("short", "too short")
@@ -69,5 +95,37 @@ ask("POST", f"{CLIENT}/join/{room['room_id'].replace('!', '%21')}", {}, ben["acc
 fits(ask("GET", profile, token=ann["access_token"])[0] == 200, "but for people who share one")
 fits(ask("GET", f"{CLIENT}/register/available?username=ann")[0] == 404, "nobody is told which names are taken")
 fits(ask("POST", f"{CLIENT}/pushers/set", {}, ann["access_token"])[0] == 404, "the server calls no other computer")
+
+device = f"{CLIENT}/sendToDevice/m.room.encrypted/"
+text = base64.b64encode(os.urandom(20_000)).decode()
+to_ben = lambda i: ask("PUT", f"{device}{i}", {"messages": {ben["user_id"]: {ben["device_id"]: {"text": f"{i}{text}"}}}}, ann["access_token"])
+start = time.time()
+found = often(110, to_ben)
+fits(found[200] == 110 and time.time() - start > 7, "many messages to a device at once have to wait", [found, time.time() - start])
+to_ann = {"messages": {ann["user_id"]: {ann["device_id"]: {"text": "hello"}}}}
+fits(ask("PUT", f"{device}one", to_ann, ben["access_token"])[0] == 200, "which nobody else notices")
+many = {"messages": {ben["user_id"]: {f"D{i}": {"text": "x" * 7_000} for i in range(250)}}}
+fits(ask("PUT", f"{device}two", many, ben["access_token"])[0] == 200, "keys for 250 devices fit into one request")
+fits(ask("PUT", f"{device}three", b" " * 5_000_000, ben["access_token"])[0] == 413, "five megabytes don't")
+
+waiting = lambda: subprocess.run(["runuser", "-u", "synapse", "--", "psql", "-qAtX", "-d", "synapse", "-c", f"select user_id, count(*) from device_inbox where user_id in ('{ann['user_id']}', '{ben['user_id']}') and message_json like '%{ann['user_id']}\"}}' or user_id = '{ann['user_id']}' group by 1 order by 1"], check=True, capture_output=True, text=True, cwd="/").stdout.split()
+before = waiting()
+guard(NACRE_WAITING_MB="2")
+fits(len(before) == 2 and waiting() == [f"{ann['user_id']}|1"], "what one person left waiting for others has an end", [before, waiting()])
+
+status, file = ask("POST", UPLOAD, picture(), ann["access_token"])
+fits(status == 200, "files go in", file)
+small = ask("GET", f"/_matrix/client/v1/media/thumbnail/{file['content_uri'][6:]}?width=32&height=32", token=ann["access_token"])
+fits(small[0] in (400, 404), "the server doesn't open pictures", small)
+guard(NACRE_NO_FILES_AT="0")
+status, answer = ask("POST", UPLOAD, picture(), ann["access_token"])
+fits(status == 403 and answer["errcode"] == "M_RESOURCE_LIMIT_EXCEEDED", "with a disk that's nearly full they don't", answer)
+fits(ask("PUT", f"{device}four", to_ann, ben["access_token"])[0] == 200, "but people can still write")
+guard(NACRE_NO_FILES_AT="0", NACRE_NO_WRITING_AT="0")
+fits(ask("PUT", f"{device}five", to_ann, ben["access_token"])[0] == 403, "until it's fuller still")
+subprocess.run(["systemctl", "start", "nacre-guard"], check=True)
+fits(ask("POST", UPLOAD, picture(), ann["access_token"])[0] == 200, "with room on the disk everything goes on")
+found = often(120, lambda i: ask("POST", f"{CLIENT}/register", {"username": f"name{i}", "password": "a long pass phrase"}))
+fits(found[429] >= 40, "asking for one name after the other comes to an end", found)
 
 subprocess.run(["nacre-check"], check=True)
