@@ -569,7 +569,9 @@ if (!phone && !outside) await step(['P5'], 'Nobody joins a call under someone el
   await T.getByText('someone else’s place').waitFor({ timeout: 40_000 })
   await T.getByTestId('call').waitFor({ state: 'detached' })
   await T.evaluate(() => { JSON.parse = window.parse })
-  if (await mira.button('Leave the call').count()) await mira.button('Leave the call').click()
+  // Her call can end by itself before the button is found.
+  await mira.button('Leave the call').click({ timeout: 5000 }).catch(() => {})
+  await M.getByTestId('call').waitFor({ state: 'detached' })
   tomas.problems.length = 0
 })
 await step(['P5', 'FORGE'], 'Someone in the media room without a key receives the call but can’t open the picture', async () => {
