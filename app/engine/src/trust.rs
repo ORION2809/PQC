@@ -23,7 +23,6 @@ use matrix_sdk::{
         events::key::verification::{
             VerificationMethod, request::ToDeviceKeyVerificationRequestEvent,
         },
-        events::room::message::{MessageType, OriginalSyncRoomMessageEvent},
         serde::Raw,
     },
 };
@@ -647,7 +646,8 @@ impl Engine {
         let client = active.client.clone();
         let weak = Arc::downgrade(active);
 
-        // Someone asks to compare emoji: another device of ours, or a contact.
+        // Someone asks to compare emoji: another device of ours, or a contact. The app only asks
+        // devices directly, so a request in a chat isn't from it.
         let (engine, account) = (self.clone(), weak.clone());
         client.add_event_handler(
             move |event: ToDeviceKeyVerificationRequestEvent, client: Client| {
@@ -664,20 +664,6 @@ impl Engine {
                 }
             },
         );
-        let (engine, account) = (self.clone(), weak.clone());
-        client.add_event_handler(move |event: OriginalSyncRoomMessageEvent, client: Client| {
-            let (engine, account) = (engine.clone(), account.clone());
-            async move {
-                if matches!(event.content.msgtype, MessageType::VerificationRequest(_))
-                    && Some(&*event.sender) != client.user_id()
-                {
-                    engine
-                        .incoming(&client, account, &event.sender, event.event_id.as_str())
-                        .await;
-                }
-            }
-        });
-
         // New room keys go to the backup, a little later so that they go together.
         let (engine, encryption) = (self.clone(), client.encryption());
         let account = weak.clone();
