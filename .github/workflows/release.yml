@@ -26,7 +26,7 @@ jobs:
           python3 mobile/prepare_android.py
           ../ui/node_modules/.bin/tauri android build --ci --apk --aab --target aarch64
           mkdir -p ../../out && find gen/android \( -name '*.apk' -o -name '*.aab' \) -exec cp {} ../../out/ \;
-          ! strings ../../out/*.apk | grep -q NACRE_TEST
+          ../../tests/release_is_clean.sh ../../out/*
       - uses: actions/upload-artifact@v4
         with: { name: nacre-android-unsigned, path: out }
   desktop:
@@ -43,7 +43,10 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -qy libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - run: npm ci && python3 ../licences.py && npm run build
         working-directory: app/ui
-      - run: ../ui/node_modules/.bin/tauri build --ci
+      - run: |
+          ../ui/node_modules/.bin/tauri build --ci
+          shopt -s nullglob globstar
+          ../../tests/release_is_clean.sh ../target/release/bundle/**/*.{deb,AppImage,msi} ../target/release/bundle/**/*-setup.exe
         working-directory: app/shell
       - uses: actions/upload-artifact@v4
         with:
