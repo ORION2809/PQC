@@ -477,7 +477,7 @@ const BUGS = {
         await wait(250)
       }
       await ben.shot(join(out, 'shots', 'B26-ben.png'))
-      const { told } = await ben.page.evaluate((room) => { const all = Object.values(window.ear.told[room]); return { told: all.at(-1).items.length } }, pair)
+      const { told } = await ben.page.evaluate((room) => { const all = Object.values(window.ear.told[room]); return { told: all.at(-1)?.items?.length ?? null } }, pair)
       return { there: seen.size < 70 || !heart, seen: { before: before.list.length, away: seen.size, heart, engineTold: told } }
     },
   },

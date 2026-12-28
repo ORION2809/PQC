@@ -7,6 +7,13 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App'
 
+// The light under everything drifts only while someone looks. In a window that lies behind others,
+// it would be drawn again all day for nobody.
+const looked = () => document.documentElement.toggleAttribute('data-behind', !document.hasFocus())
+addEventListener('focus', looked)
+addEventListener('blur', looked)
+looked()
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />

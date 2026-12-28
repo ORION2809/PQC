@@ -125,7 +125,8 @@ body::before {
     radial-gradient(36% 40% at 92% 18%, rgb(245 205 194 / 0.38), transparent 70%),
     radial-gradient(48% 48% at 72% 98%, rgb(192 209 242 / 0.42), transparent 70%),
     radial-gradient(30% 36% at 30% 90%, rgb(255 245 232 / 0.5), transparent 70%);
-  animation: drift 48s ease-in-out infinite alternate;
+  /* In half-second steps of half a pixel. Smoothly, it kept a processor busy all the time. */
+  animation: drift 48s steps(96) infinite alternate;
 }
 :root[data-theme='dark'] body::before {
   background:
@@ -141,6 +142,8 @@ body::after {
 :root[data-theme='dark'] body::after { opacity: 0.05; }
 /* A phone keeps the light still: a drift that nobody looks at costs battery. */
 @media (pointer: coarse) { body::before { animation: none; } }
+/* So does a window that isn't in use, see main.tsx. It stays as it was at that moment. */
+:root[data-behind] :is(body, .call)::before, :root[data-behind] .call::after, :root[data-behind] :is(.shell ellipse, .shell-light) { animation-play-state: paused; }
 
 h1, h2, h3, h4, p, ul, ol, figure { margin: 0; padding: 0; }
 ul, ol { list-style: none; }

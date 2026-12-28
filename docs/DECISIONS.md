@@ -66,3 +66,5 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 60 | A call in a chat for two says how it ended: missed, no answer, or how long it took | An unanswered call looked like one that took place. The app works it out from who went into the call; nothing more is sent |
 | 61 | A message whose time ran out leaves nothing behind; one that somebody took back says so until its time is over | Both are the same on the server, so each device remembers when a message ends |
 | 62 | The search takes what is typed as words, not as a query language, needs all of them, and finds the beginnings of words | A bracket made it fail without a word, and any one of the words was enough. In languages without spaces it finds any part |
+| 63 | The new look is frozen as it stands at `925d264`, with a second typeface, Instrument Serif, shipped inside the app | The owner approved it on 28 December 2026. Fixes keep it; how it works is in [LOOK.md](LOOK.md) |
+| 64 | The light under everything moves in small steps, and rests while the window isn't in use | Moving smoothly it kept a processor busy all the time, also for a window that nobody looked at |
