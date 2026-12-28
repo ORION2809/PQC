@@ -20,6 +20,7 @@ import time
 import zlib
 
 NAME = open("/etc/nacre/name").read().strip()
+TURN = open("/etc/nacre/turn-name").read().strip()
 CLIENT = "/_matrix/client/v3"
 UPLOAD = "/_matrix/media/v3/upload"
 TLS = ssl.create_default_context()
@@ -148,4 +149,11 @@ fits(found[401] >= 60 and found[429] >= 60, "nor does the server look up any num
 found = often(120, lambda i: ask("POST", f"{CLIENT}/register", {"username": f"name{i}", "password": "a long pass phrase"}))
 fits(found[429] >= 40, "asking for one name after the other comes to an end", found)
 
+old = ssl.create_default_context()
+old.maximum_version = ssl.TLSVersion.TLSv1_2
+try:
+    old.wrap_socket(socket.create_connection(("127.0.0.1", 443), 20), server_hostname=TURN)
+    fits(False, "calls over port 443 take TLS 1.3 only")
+except (ssl.SSLError, ConnectionResetError):
+    fits(True, "calls over port 443 take TLS 1.3 only")
 subprocess.run(["nacre-check"], check=True)

@@ -1,6 +1,7 @@
 """Writes the settings of all parts. install.sh runs it as root."""
 
 import grp
+import ipaddress
 import os
 import shutil
 import sys
@@ -148,6 +149,11 @@ write(
                 "external_tls": True,
                 "relay_range_start": 30000,
                 "relay_range_end": 39999,
+                # It passes calls on to this server and to no other address.
+                "deny_peer_cidrs": [
+                    *map(str, ipaddress.ip_network("0.0.0.0/0").address_exclude(ipaddress.ip_network(ip))),
+                    "::/0",
+                ],
             },
             "room": {"empty_timeout": 60, "departure_timeout": 20},
             "logging": {"level": "warn"},
