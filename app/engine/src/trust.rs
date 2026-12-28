@@ -188,6 +188,9 @@ impl Engine {
                 }
                 let key = store.secret_storage_key();
                 self.set_proven(false);
+                if let Err(error) = encryption.forget_cross_signing_reset().await {
+                    tracing::warn!("The new identity still counts as unfinished: {error}");
+                }
                 // From here on nothing may stand between this key and the user.
                 if let Ok(state) = self.state().await {
                     self.emit("app.state", state);
@@ -243,13 +246,16 @@ impl Engine {
                     password: String,
                 }
                 let StartOver { password } = parse(args)?;
-                self.new_identity(client, &password)
-                    .await
-                    .map_err(account::wrong_password)?;
-                // The new recovery key comes next.
-                self.set_proven(true);
-                encryption.symmetric_backup().delete().await?;
-                self.see_own_approval(client).await?;
+                {
+                    let _turn = active.backup.lock().await;
+                    if let Err(error) = self.start_over(client, &password).await {
+                        // The server may have the new identity all the same.
+                        if error.code != "wrong_password" {
+                            self.go_on_starting_over(&active, true);
+                        }
+                        return Err(error);
+                    }
+                }
                 self.emit("app.state", self.state().await?);
                 done()
             }
@@ -412,6 +418,9 @@ impl Engine {
         let backup = encryption.symmetric_backup().is_enabled().await?;
         // Without an answer: the backup is only set up together with a recovery key.
         let recovery = has_recovery(client).await.or(backup.then_some(true));
+        // The recovery key from before opens nothing of a new identity.
+        let unfinished = encryption.has_unfinished_cross_signing_reset().await?;
+        let recovery = if unfinished { Some(false) } else { recovery };
         Ok(Protection {
             identity: encryption.get_user_identity(user).await?.is_some(),
             device_approved: device.is_some_and(|device| device.is_cross_signed_by_owner())
@@ -491,6 +500,71 @@ impl Engine {
 
     /// The signature that approves this device goes through the server. Wait
     /// until it's back, so that the interface doesn't show the old state.
+    async fn start_over(&self, client: &Client, password: &str) -> Result<()> {
+        // An earlier try may have got through without an answer. One more identity would alarm
+        // everyone once more.
+        if client.encryption().resume_cross_signing_reset().await? {
+            account::check_password(client, password).await?;
+        } else {
+            let made = self.new_identity(client, password).await;
+            made.map_err(account::wrong_password)?;
+        }
+        // The new recovery key comes next.
+        self.set_proven(true);
+        self.leave_old_identity(client).await
+    }
+
+    async fn leave_old_identity(&self, client: &Client) -> Result<()> {
+        client.encryption().symmetric_backup().delete().await?;
+        self.see_own_approval(client).await
+    }
+
+    /// The answer to a new identity got lost, or the app ended before it came. If the server has
+    /// it, this device goes on from there. Otherwise nobody could use it, not even its owner.
+    fn go_on_starting_over(&self, active: &Arc<Active>, proven: bool) {
+        let (engine, account) = (self.clone(), Arc::downgrade(active));
+        active.spawn(async move {
+            // An upload that hangs somewhere can still get there a little later.
+            let mut tries = 0;
+            while tries < 40 {
+                if tries > 0 {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
+                tries += 1;
+                let Some(active) = account.upgrade() else {
+                    return;
+                };
+                let _turn = active.backup.lock().await;
+                let client = &active.client;
+                let kept = client.encryption().has_kept_cross_signing_reset().await;
+                if !kept.unwrap_or(false) {
+                    return;
+                }
+                let resumed = match client.encryption().resume_cross_signing_reset().await {
+                    Ok(true) => engine.leave_old_identity(client).await.map(|()| true),
+                    result => result.map_err(Into::into),
+                };
+                match resumed {
+                    Ok(true) => {
+                        if proven {
+                            engine.set_proven(true);
+                        }
+                        if let Ok(state) = engine.state().await {
+                            engine.emit("app.state", state);
+                        }
+                        return;
+                    }
+                    Ok(false) => (),
+                    Err(error) => {
+                        // That says nothing about what the server has.
+                        tries = 1;
+                        tracing::warn!("The new identity isn't in use yet: {error}");
+                    }
+                }
+            }
+        });
+    }
+
     async fn see_own_approval(&self, client: &Client) -> Result<()> {
         let user = client.user_id().expect("signed in").to_owned();
         let encryption = client.encryption();
@@ -735,6 +809,7 @@ impl Engine {
                 }
             },
         );
+        self.go_on_starting_over(active, false);
         // New room keys go to the backup, a little later so that they go together.
         let (engine, encryption) = (self.clone(), client.encryption());
         let account = weak.clone();

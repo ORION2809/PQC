@@ -96,6 +96,7 @@ function toolbox() {
   }
   return {
     count: (steps) => find(steps).length,
+    one: (steps) => find(steps)[0],
     shows: (steps) => find(steps).some(visible),
     texts: (steps) => find(steps).map((one) => one.textContent),
     value: (steps) => find(steps)[0].value,
@@ -153,6 +154,8 @@ class Locator {
   nth(at) { return this.with({ at }) }
   or(other) { return new Locator(this.page, [{ either: [this.steps, other.steps] }]) }
   ask(what, ...args) { return this.page.tool(what, this.steps, ...args) }
+  /** Works on the one element, as in a window. */
+  async evaluate(work, arg) { await this.waitFor(); return this.page.evaluate(`([steps, arg]) => (${work})(window.nacreTools.one(steps), arg)`, [this.steps, arg]) }
   count() { return this.ask('count') }
   allTextContents() { return this.ask('texts') }
   async textContent() { await this.waitFor(); return (await this.ask('texts'))[0] }

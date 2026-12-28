@@ -213,7 +213,8 @@ export async function check({ world, book, people, note, shots }) {
     const g = gadgets.find((other) => other.name === one.device)
     if (!g) continue
     if (one.room) await g.enter(one.room).catch(() => {})
-    if (one.seen?.event) await g.bubble(one.seen.event).scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {})
+    // A real phone can't be asked to scroll there.
+    if (one.seen?.event && !g.kind) await g.bubble(one.seen.event).scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {})
     one.picture = `${one.check}-${g.name}.png`
     await g.shot(`${shots}/${one.picture}`)
     await g.home().catch(() => {})

@@ -1069,6 +1069,9 @@ impl Engine {
         let held = weak.clone();
         let mut failures = client.send_queue().subscribe_errors();
         active.spawn(async move {
+            // Short at first: most breaks are over in a moment.
+            let (shortest, longest) = (Duration::from_secs(1), Duration::from_secs(5));
+            let (mut pause, mut last) = (shortest, Instant::now());
             loop {
                 // A full disk stops the queue without a word, so it's started again now and then.
                 let next = tokio::time::timeout(Duration::from_secs(60), failures.recv());
@@ -1080,7 +1083,11 @@ impl Engine {
                         let Some(active) = held.upgrade() else { return };
                         active.news.missed();
                         drop(active);
-                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        if last.elapsed() > 4 * longest {
+                            pause = shortest;
+                        }
+                        tokio::time::sleep(pause).await;
+                        (pause, last) = (longest.min(2 * pause), Instant::now());
                     }
                     Err(_) => (),
                 }
@@ -1174,7 +1181,7 @@ pub(crate) fn password_auth(client: &Client, password: &str, session: Option<Str
 
 /// Ask the server whether this is the password. It checks one before it removes
 /// devices, also when there are none to remove.
-async fn check_password(client: &Client, password: &str) -> Result<()> {
+pub(crate) async fn check_password(client: &Client, password: &str) -> Result<()> {
     let auth = password_auth(client, password, None);
     client
         .delete_devices(&[], Some(auth))

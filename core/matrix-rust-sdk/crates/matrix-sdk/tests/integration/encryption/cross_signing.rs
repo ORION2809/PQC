@@ -17,11 +17,14 @@ use std::{sync::Arc, time::Duration};
 use matrix_sdk::{encryption::CrossSigningResetAuthType, test_utils::mocks::MatrixMockServer};
 use matrix_sdk_test::async_test;
 use ruma::api::{
-    client::uiaa,
+    client::{keys::upload_signing_keys, uiaa},
     error::{ErrorKind, StandardErrorBody},
 };
+use ruma::{device_id, user_id};
+use serde_json::Value;
 use similar_asserts::assert_eq;
 use strass::assert_let;
+use wiremock::ResponseTemplate;
 
 #[async_test]
 async fn test_reset_legacy_auth() {
@@ -68,6 +71,72 @@ async fn test_reset_legacy_auth() {
     );
 }
 
+/// The server takes the new identity, but the answer never comes. The device has
+/// to go on with that identity, because nobody else has its private keys.
+#[async_test]
+async fn test_a_reset_goes_on_when_the_answer_got_lost() {
+    let server = MatrixMockServer::new().await;
+    server.mock_crypto_endpoints_preset().await;
+    let alice = user_id!("@alice:localhost");
+    let client =
+        server.client_builder_for_crypto_end_to_end(alice, device_id!("PHONE")).build().await;
+    let user_id = client.user_id().unwrap();
+    let encryption = client.encryption();
+    server.mock_sync().ok_and_run(&client, |_| {}).await;
+    encryption.bootstrap_cross_signing(None).await.unwrap();
+    let identity = async || {
+        encryption.request_user_identity(user_id).await.unwrap();
+        encryption.get_user_identity(user_id).await.unwrap().unwrap().master_key().clone()
+    };
+    let before = identity().await;
+    assert!(!encryption.resume_cross_signing_reset().await.unwrap());
+
+    server
+        .mock_upload_cross_signing_keys()
+        .expect_any_access_token()
+        .error_uiaa_password()
+        .with_priority(1)
+        .mock_once()
+        .mount()
+        .await;
+    let reset = encryption.reset_cross_signing().await.unwrap().unwrap();
+    server
+        .mock_upload_cross_signing_keys()
+        .expect_any_access_token()
+        .respond_with(ResponseTemplate::new(400))
+        .with_priority(1)
+        .mock_once()
+        .mount()
+        .await;
+    assert_let!(CrossSigningResetAuthType::Uiaa(info) = reset.auth_type());
+    let auth = info.as_password_auth_data(user_id.to_owned().into(), "1234".to_owned());
+    reset.auth(auth).await.unwrap_err();
+
+    // The server still has the old identity.
+    assert!(!encryption.resume_cross_signing_reset().await.unwrap());
+    assert!(!encryption.has_unfinished_cross_signing_reset().await.unwrap());
+    assert_eq!(identity().await, before);
+
+    // Now it has the new one.
+    let uploads = server.received_requests().await.unwrap();
+    let upload = uploads.iter().rfind(|one| one.url.path().ends_with("device_signing/upload"));
+    let keys: Value = upload.unwrap().body_json().unwrap();
+    let mut again = upload_signing_keys::v3::Request::new();
+    again.master_key = serde_json::from_value(keys["master_key"].clone()).unwrap();
+    again.self_signing_key = serde_json::from_value(keys["self_signing_key"].clone()).unwrap();
+    again.user_signing_key = serde_json::from_value(keys["user_signing_key"].clone()).unwrap();
+    client.send(again).await.unwrap();
+
+    assert!(encryption.resume_cross_signing_reset().await.unwrap());
+    assert!(encryption.has_unfinished_cross_signing_reset().await.unwrap());
+    assert_ne!(identity().await, before);
+    assert!(encryption.cross_signing_status().await.unwrap().is_complete());
+    assert!(encryption.get_own_device().await.unwrap().unwrap().is_cross_signed_by_owner());
+
+    encryption.forget_cross_signing_reset().await.unwrap();
+    assert!(!encryption.resume_cross_signing_reset().await.unwrap());
+}
+
 #[async_test]
 async fn test_reset_legacy_auth_invalid_password() {
     let server = MatrixMockServer::new().await;
@@ -107,6 +176,8 @@ async fn test_reset_legacy_auth_invalid_password() {
         )
         .await
         .expect_err("Resetting with the wrong password should return the error");
+
+    assert!(!client.encryption().has_kept_cross_signing_reset().await.unwrap());
 }
 
 #[async_test]

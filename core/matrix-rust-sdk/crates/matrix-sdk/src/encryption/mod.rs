@@ -416,6 +416,7 @@ impl CrossSigningResetHandle {
                             if !matches!(self.auth_type, CrossSigningResetAuthType::OAuth(_))
                                 && uiaa_info.auth_error.is_some()
                             {
+                                self.forget().await;
                                 return Err(e.into());
                             }
                         }
@@ -476,8 +477,18 @@ impl CrossSigningResetHandle {
         Ok(true)
     }
 
+    /// The server refused the new identity, or nobody wants it any more.
+    async fn forget(&self) {
+        if let Some(olm) = self.client.olm_machine().await.as_ref()
+            && let Err(error) = olm.forget_cross_signing_reset().await
+        {
+            warn!("Couldn't forget a cross-signing reset: {error}");
+        }
+    }
+
     /// Cancel the ongoing identity reset process
     pub async fn cancel(&self) {
+        self.forget().await;
         *self.is_cancelled.lock().await = true;
     }
 }
@@ -1820,6 +1831,7 @@ impl Encryption {
         let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
 
         let handle = olm.reset_cross_signing().await?;
+        handle.remember().await?;
 
         // Upload the signing keys first, since if the user bails out of the
         // reset flow, we don't want to have overwritten our identity in
@@ -1851,6 +1863,55 @@ impl Encryption {
 
             Ok(None)
         }
+    }
+
+    /// Go on with a cross-signing reset whose upload got to the server, but
+    /// whose answer never came here. Asks the server first which identity it
+    /// has.
+    ///
+    /// Returns whether the new identity is in use on this device now. Until
+    /// [`Self::forget_cross_signing_reset`] is called, this can be repeated.
+    pub async fn resume_cross_signing_reset(&self) -> Result<bool> {
+        let olm = self.client.olm_machine().await;
+        let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+        if !olm.has_kept_cross_signing_reset().await? {
+            return Ok(false);
+        }
+
+        let (request_id, request) = olm.query_keys_for_users([olm.user_id()]);
+        self.client.keys_query(&request_id, request.device_keys).await?;
+        let Some(handle) = olm.unfinished_cross_signing_reset().await? else {
+            return Ok(false);
+        };
+
+        let upload_signatures_req = handle.commit().await?;
+        self.client.send(upload_signatures_req).await?;
+        self.query_own_keys(olm).await;
+
+        Ok(true)
+    }
+
+    /// Whether the identity of this user comes from a cross-signing reset that
+    /// wasn't finished with [`Self::forget_cross_signing_reset`] yet.
+    pub async fn has_unfinished_cross_signing_reset(&self) -> Result<bool> {
+        let olm = self.client.olm_machine().await;
+        let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+        Ok(olm.unfinished_cross_signing_reset().await?.is_some())
+    }
+
+    /// Whether a cross-signing reset was begun and neither finished nor given
+    /// up, wherever it stands.
+    pub async fn has_kept_cross_signing_reset(&self) -> Result<bool> {
+        let olm = self.client.olm_machine().await;
+        let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+        Ok(olm.has_kept_cross_signing_reset().await?)
+    }
+
+    /// Everything that belongs to a cross-signing reset is done.
+    pub async fn forget_cross_signing_reset(&self) -> Result<()> {
+        let olm = self.client.olm_machine().await;
+        let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+        Ok(olm.forget_cross_signing_reset().await?)
     }
 
     /// Query the user's own device keys, so that the signatures we just

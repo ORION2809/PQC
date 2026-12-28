@@ -81,15 +81,16 @@ use crate::session_manager::split_devices_for_share_strategy;
 use crate::x509::{RawX509Signer, RawX509Verifier, X509Signer, X509Verifier};
 use crate::{
     CollectStrategy, CryptoStoreError, DecryptionSettings, DeviceData, LocalTrust,
-    OwnUserIdentityData, RoomEventDecryptionResult, SignatureError, TrustRequirement,
+    OwnUserIdentityData, RoomEventDecryptionResult, SignatureError, TrustRequirement, UserIdentityData,
     backups::{BackupMachine, MegolmV1BackupKey},
     error::{EventError, MegolmError, MegolmResult, OlmError, OlmResult, SetRoomSettingsError},
     gossiping::GossipMachine,
     identities::{Device, IdentityManager, UserDevices, user::UserIdentity},
     olm::{
         Account, CrossSigningStatus, EncryptionSettings, IdentityKeys, InboundGroupSession,
-        KnownSenderData, OlmDecryptionInfo, PrivateCrossSigningIdentity, SenderData,
-        SenderDataFinder, StaticAccountData, note_used_session,
+        KnownSenderData, OlmDecryptionInfo, PickledCrossSigningIdentity,
+        PrivateCrossSigningIdentity, SenderData, SenderDataFinder, StaticAccountData,
+        note_used_session,
     },
     session_manager::{GroupSessionManager, SessionManager},
     store::{
@@ -134,6 +135,9 @@ pub struct RawEncryptionResult {
     /// Information about the encryption that was performed.
     pub encryption_info: EncryptionInfo,
 }
+
+/// Where a new cross-signing identity is kept until its reset is finished.
+const UNFINISHED_RESET: &str = "unfinished_cross_signing_reset";
 
 /// A builder object to help creating an [`OlmMachine`] instance.
 pub struct OlmMachineBuilder {
@@ -876,6 +880,53 @@ impl OlmMachine {
             upload_signatures_req,
             olm_machine: self.clone(),
         })
+    }
+
+    /// The cross-signing reset that was kept with
+    /// [`UncommittedCrossSigningReset::remember`], if the identity that we know
+    /// for this user is the one from that reset.
+    ///
+    /// The answer to the upload can get lost, or the app can end before it
+    /// comes. The server has the new identity then, and only this device has
+    /// its private keys.
+    pub async fn unfinished_cross_signing_reset(
+        &self,
+    ) -> Result<Option<UncommittedCrossSigningReset>, BootstrapCrossSigningError> {
+        let kept: Option<PickledCrossSigningIdentity> =
+            self.store().get_value(UNFINISHED_RESET).await?;
+        let Some(identity) =
+            kept.and_then(|kept| PrivateCrossSigningIdentity::from_pickle(kept).ok())
+        else {
+            return Ok(None);
+        };
+        let (Ok(public), Some(UserIdentityData::Own(known))) = (
+            identity.to_public_identity().await,
+            self.inner.store.get_user_identity(self.user_id()).await?,
+        ) else {
+            return Ok(None);
+        };
+        if known.master_key().get_first_key() != public.master_key().get_first_key() {
+            return Ok(None);
+        }
+
+        Ok(Some(UncommittedCrossSigningReset {
+            upload_signing_keys_req: identity.as_upload_request().await,
+            upload_signatures_req: identity.sign_account(self.inner.store.static_account()).await?,
+            identity,
+            public,
+            olm_machine: self.clone(),
+        }))
+    }
+
+    /// Whether a cross-signing reset was kept, wherever it stands.
+    pub async fn has_kept_cross_signing_reset(&self) -> StoreResult<bool> {
+        Ok(self.store().get_custom_value(UNFINISHED_RESET).await?.is_some())
+    }
+
+    /// Forget the cross-signing reset that was kept: everything that belongs to
+    /// it is done, or it was given up.
+    pub async fn forget_cross_signing_reset(&self) -> StoreResult<()> {
+        Ok(self.store().remove_custom_value(UNFINISHED_RESET).await?)
     }
 
     /// Upload the device keys for this [`OlmMachine`].
@@ -3647,6 +3698,13 @@ pub struct UncommittedCrossSigningReset {
 }
 
 impl UncommittedCrossSigningReset {
+    /// Keep the new identity on this device from before its keys are uploaded.
+    /// See [`OlmMachine::unfinished_cross_signing_reset`].
+    pub async fn remember(&self) -> Result<(), CryptoStoreError> {
+        let kept = self.identity.pickle().await;
+        self.olm_machine.store().set_value(UNFINISHED_RESET, &kept).await
+    }
+
     /// Get a reference to the request to upload the new cross-signing keys.
     pub fn upload_signing_keys_req(&self) -> &UploadSigningKeysRequest {
         &self.upload_signing_keys_req

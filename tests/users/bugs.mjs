@@ -1057,10 +1057,12 @@ const BUGS = {
       await run(ben, 'rooms.accept', {})
       await until(async () => (await ben.rooms())?.some((one) => one.id === room && !one.invited), 15_000)
       await wait(1000)
-      fay.engine.line.set('good')
+      // Now and then a message gets through long before the news do.
+      fay.engine.line.set('nonews')
       const texts = async (one) => (await run(one, 'timeline.open', {})).items?.map((item) => item.text ?? item.kind) ?? []
       const arrived = await until(async () => (await texts(cleo)).includes('written without a connection'), 60_000)
       const open = await until(async () => (await texts(ben)).includes('written without a connection'), 8000)
+      fay.engine.line.set('good')
       return { there: !open, seen: { arrived: Boolean(arrived), ben: (await texts(ben)).slice(-3) } }
     },
   },
@@ -1123,10 +1125,11 @@ const BUGS = {
         await until(async () => (await eli.look()).heading === 'home', 30_000)
         await until(() => eli.enter(room), 20_000, 500)
         await wait(3000)
-        const box = (await eli.look()).draft ?? ''
+        let box = ''
         const there = () => cleo.page.evaluate((room) => window.ear.run('timeline.open', { room }).then(({ items }) => items.map((item) => item.text)), room)
-        const left = async () => { const all = await there(); return texts.filter((text) => !all.includes(text) && !box.includes(text)) }
-        await until(async () => !(await left()).length, 6000, 500)
+        // On a slow computer the box fills a little later.
+        const left = async () => { box = (await eli.look()).draft || box; const all = await there(); return texts.filter((text) => !all.includes(text) && !box.includes(text)) }
+        await until(async () => !(await left()).length, 15_000, 500)
         gone.push(...await left())
         inBox += texts.filter((text) => box.includes(text)).length
         await eli.field.fill('')
@@ -1223,6 +1226,53 @@ const BUGS = {
       eli.engine.line.set('good')
       const over = await until(async () => !(await run(cleo, 'calls.members', { room })).members?.length, 50_000, 1000)
       return { there: !over || !again.error?.includes('can’t be reached'), seen: { began: began.error ?? 'joined', again: again.error ?? 'joined', over: Boolean(over) } }
+    },
+  },
+  B61: {
+    words: 'New keys, because someone saw the recovery key: the answer gets lost, and the app asks for a recovery key that nobody was ever shown',
+    async run(_, c) {
+      const g = (await c.add('jonas', ['phone'])).gadgets[0]
+      const password = c.context.password(g.owner)
+      const seen = {}
+      for (const how of ['unheard', 'closed']) {
+        await g.home(); await g.button('Settings').last().click()
+        await g.page.locator('.settings .row', { hasText: 'Account' }).first().click()
+        await g.page.locator('.settings .row', { hasText: 'Someone saw my recovery key' }).click()
+        await g.page.getByLabel('Your password').fill(password)
+        if (how === 'unheard') { g.engine.line.set('unheard'); await g.button('Get new keys').click(); await wait(4000); g.engine.line.set('good') }
+        else { await g.button('Get new keys').click(); await wait(200); await g.crash(300) }
+        const make = g.button('Create recovery key')
+        seen[how] = await until(async () => (await make.count()) > 0, 25_000) ? 'goes on' : await g.page.locator('h1').first().textContent()
+        if (seen[how] !== 'goes on') return { there: true, seen }
+        await make.click()
+        // After a new start the password is asked for once more.
+        const again = g.button('Go on')
+        await until(async () => (await again.count()) || (await g.page.getByTestId('recovery-key').count()), 20_000)
+        if (await again.count()) { await g.page.getByLabel('Your password').fill(password); await again.click() }
+        g.owner.key = await c.keep(g)
+      }
+      return { there: false, seen }
+    },
+  },
+  B62: {
+    words: 'The connection breaks for a moment while someone pins, renames, mutes or deletes: the app says that it failed, although it only had to try again',
+    async run({ ann: g, ben }, c) {
+      const room = await c.together(g.owner, [ben.owner], 'Blink')
+      const run = (command, args) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then(() => 'done', (error) => error.message), [command, { room, ...args }])
+      const items = (one) => one.page.evaluate((room) => window.ear.run('timeline.open', { room }).then(({ items }) => items), room)
+      await items(g); await run('timeline.send', { text: 'a slip', mentions: [] })
+      const slip = await until(async () => (await items(ben)).find((one) => one.text === 'a slip')?.event, 15_000)
+      if (!slip) return { there: null, seen: { ann: (await items(g)).slice(-3).map((one) => `${one.kind} ${one.text ?? ''} ${one.sending ?? ''}`), ben: (await items(ben)).slice(-3).map((one) => `${one.kind} ${one.text ?? ''}`) } }
+      const said = {}
+      for (const [command, args] of [['rooms.pin', { on: true }], ['rooms.archive', { on: true }], ['rooms.change', { name: 'Blinked' }], ['rooms.change', { topic: 'short' }], ['timeline.delete', { event: slip }], ['people.block', { user: ben.owner.user, on: true }], ['people.block', { user: ben.owner.user, on: false }]]) {
+        g.engine.line.set('lost')
+        said[`${command} ${Object.keys(args)[0]}`] = await run(command, args)
+        g.engine.line.set('good')
+      }
+      await wait(2000)
+      const row = (await g.rooms()).find((one) => one.id === room)
+      const right = row.pinned && row.archived && row.name === 'Blinked' && !(await items(ben)).some((one) => one.text === 'a slip')
+      return { there: !right || Object.values(said).some((one) => one !== 'done'), seen: { right: Boolean(right), ...said } }
     },
   },
 }

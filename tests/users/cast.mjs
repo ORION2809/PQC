@@ -112,8 +112,12 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     for (const one of others) {
       const [phone] = one.gadgets
       if (!(await until(async () => (await phone.look()).invites, 20_000))) throw new Error(`${one.id} got no invitation`)
-      await move(phone, 'accept')
-      await until(async () => (await phone.rooms())?.some((other) => other.id === room && !other.invited), 15_000)
+      // Someone else's invitation can wait there as well.
+      const there = async () => (await phone.rooms())?.some((other) => other.id === room && !other.invited)
+      for (let tries = 0; tries < 5 && !(await there()); tries++) {
+        await move(phone, 'accept')
+        await until(there, 8000) || await until(async () => (await phone.look()).invites, 15_000)
+      }
     }
     return room
   }

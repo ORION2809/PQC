@@ -89,13 +89,14 @@ impl News {
         *self.since.lock().expect("not poisoned") = Some(Instant::now());
     }
 
-    async fn wait(&self, client: &matrix_sdk::Client) {
+    /// Says whether this device knows what happened meanwhile.
+    async fn wait(&self, client: &matrix_sdk::Client) -> bool {
         let since = *self.since.lock().expect("not poisoned");
         let in_vain = *self.in_vain.lock().expect("not poisoned");
-        let Some(break_at) = since.filter(|_| in_vain.is_none_or(|at| at.elapsed() > NEWS_AGAIN))
-        else {
-            return;
-        };
+        let Some(break_at) = since else { return true };
+        if in_vain.is_some_and(|at| at.elapsed() < NEWS_AGAIN) {
+            return false;
+        }
         let heard = tokio::time::timeout(NEWS_WAIT, client.heard_after(break_at)).await;
         if heard.is_err() {
             *self.in_vain.lock().expect("not poisoned") = Some(Instant::now());
@@ -106,6 +107,7 @@ impl News {
                 *since = None;
             }
         }
+        heard.is_ok()
     }
 }
 
@@ -566,8 +568,12 @@ impl Engine {
         client.set_send_guard(Box::new(move |room| {
             let engine = engine.clone();
             Box::pin(async move {
-                if let Ok(active) = engine.active().await {
-                    active.news.wait(&active.client).await;
+                if let Ok(active) = engine.active().await
+                    && !active.news.wait(&active.client).await
+                {
+                    // The news can take longer than the message. Then the server is asked who is in
+                    // this chat, because someone new couldn't open it otherwise.
+                    room.mark_members_missing();
                 }
                 let fine = async {
                     let members = rooms::members(&room).await?;

@@ -1250,10 +1250,17 @@ impl RoomSendQueue {
                     .map_err(|err| crate::Error::UnknownError(Box::new(err)))?
                     .into_raw();
 
+                // In the post-quantum mode, each try begins from the start: someone can have
+                // joined since the last one, and couldn't open what was encrypted then.
+                let config = if cfg!(feature = "post-quantum") {
+                    RequestConfig::new().disable_retry()
+                } else {
+                    RequestConfig::short_retry()
+                };
                 let future = room
                     .send_raw(&event_type, &event)
                     .with_transaction_id(&request.transaction_id)
-                    .with_request_config(RequestConfig::short_retry());
+                    .with_request_config(config);
 
                 #[cfg(feature = "unstable-msc4354")]
                 let future = match sticky_duration {
