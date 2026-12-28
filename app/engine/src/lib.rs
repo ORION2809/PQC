@@ -3,6 +3,14 @@
 
 #![recursion_limit = "512"]
 
+// ML-KEM is to run in libcrux's portable code only, so the rest of it stays out of the build. Cargo reads
+// that from app/.cargo/config.toml, and only when it's started in app/ or below.
+const _: () = assert!(
+    option_env!("LIBCRUX_DISABLE_SIMD128").is_some()
+        && option_env!("LIBCRUX_DISABLE_SIMD256").is_some(),
+    "Run cargo inside app/, so that it finds .cargo/config.toml"
+);
+
 mod account;
 mod calls;
 mod disappearing;

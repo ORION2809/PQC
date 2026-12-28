@@ -247,7 +247,7 @@ whom, when and for how long. The app must not claim otherwise.
 | X25519, Ed25519, AES, HMAC, HKDF | those vodozemac uses | vodozemac had one audit, by Least Authority, of an earlier version; our changes have had none |
 
 Phones are ARM and would by default run the unverified NEON code. Building phones with the
-portable code instead is slower but better checked, so the app always uses that. Two implementations
+portable code instead is slower but better checked, so the app always uses that, and leaves the other code out. Two implementations
 must agree on NIST's vectors, on ARM as well as x86.
 
 Upstream floor: vodozemac 0.12.0 and matrix-sdk-crypto 0.21.0 carry the fixes for every
