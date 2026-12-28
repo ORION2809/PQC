@@ -1,0 +1,25 @@
+{
+  "name": "nacre-site",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node test/protocol.mjs && node test/page.mjs",
+    "stills": "node test/stills.mjs"
+  },
+  "dependencies": {
+    "@noble/ciphers": "^2.5.0",
+    "@noble/curves": "^2.5.2",
+    "@noble/hashes": "^2.5.1",
+    "@noble/post-quantum": "^0.8.1"
+  },
+  "devDependencies": {
+    "@fontsource-variable/schibsted-grotesk": "^6.0.1",
+    "@napi-rs/canvas": "^1.2.1",
+    "axe-core": "^4.14.1",
+    "esbuild": "^0.28.2",
+    "gl": "^10.0.0-rc.4",
+    "jsdom": "^31.3.0"
+  }
+}

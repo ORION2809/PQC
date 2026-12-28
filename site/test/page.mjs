@@ -1,0 +1,57 @@
+// Runs the built page in jsdom, with real WebGL2 behind its canvas, and uses it like a visitor would.
+// jsdom has no layout, so each section is given a height here. How things look is for a real browser.
+import { readFileSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { spawnSync } from 'node:child_process'
+import assert from 'node:assert/strict'
+import { webcrypto } from 'node:crypto'
+import { JSDOM, VirtualConsole } from 'jsdom'
+import { createCanvas, ImageData } from '@napi-rs/canvas'
+const require = createRequire(import.meta.url), createGL = require('gl'), at = (p) => new URL(p, import.meta.url)
+export async function open({ webgl = true, reduced = false, width = 1280, height = 800, phone = false } = {}) {
+  const errors = [], vc = new VirtualConsole(); vc.on('jsdomError', (e) => { if (!/Not implemented/.test(e.message)) errors.push(e.message) }); vc.on('error', (e) => errors.push(String(e)))
+  const html = readFileSync(at('../dist/index.html'), 'utf8').replace(/<script src[^>]*><\/script>/, '').replace(/<link rel="(stylesheet|preload)"[^>]*>/g, '')
+  const dom = new JSDOM(html, { url: 'http://localhost/', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: vc }), w = dom.window, d = w.document
+  Object.defineProperty(w, 'innerWidth', { value: width }); Object.defineProperty(w, 'innerHeight', { value: height }); Object.defineProperty(w, 'crypto', { value: webcrypto })
+  let y = 0; Object.defineProperty(w, 'scrollY', { get: () => y })
+  const order = [...d.querySelectorAll('.scene, .paper')], tall = new Map(order.map((s) => [s, s.matches('.paper') ? 4000 : s.matches('.first') ? 1.7 * height : 2.4 * height])); const top = (s) => order.slice(0, order.indexOf(s)).reduce((n, x) => n + tall.get(x), 0)
+  w.HTMLElement.prototype.getBoundingClientRect = function () { if (!tall.has(this)) return { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }; const t = top(this) - y; return { top: t, bottom: t + tall.get(this), height: tall.get(this), width } }
+  Object.defineProperty(d.getElementById('stage'), 'clientWidth', { value: width }); Object.defineProperty(d.getElementById('stage'), 'clientHeight', { value: height })
+  w.matchMedia = (q) => ({ matches: /reduced-motion/.test(q) ? reduced : /max-width/.test(q) ? phone : false, addEventListener() {} })
+  w.ResizeObserver = class { observe() {} }; w.IntersectionObserver = class { constructor(f) { this.f = f } observe() { w.seen = () => this.f([{ isIntersecting: true }]) } }
+  w.TextEncoder = TextEncoder; w.TextDecoder = TextDecoder; w.ImageData = ImageData; w.Uint8Array = Uint8Array
+  let gl = null; const flat = new WeakMap()
+  w.HTMLCanvasElement.prototype.getContext = function (kind) { if (kind === 'webgl2') return webgl ? (gl ??= createGL(width, height, { antialias: false, alpha: false, preserveDrawingBuffer: true }, { contextType: 'webgl2' })) : null; if (!flat.has(this)) flat.set(this, createCanvas(this.width, this.height).getContext('2d')); return flat.get(this) }
+  const t = Date.now(); w.eval(`(function(){${readFileSync(at('../dist/main.js'), 'utf8').replace(/export\{([^}]*)\};?/, (_, x) => 'window.page={' + x.split(',').map((p) => { const [a, b] = p.split(' as '); return `${b ?? a}:${a}` }).join(',') + '};')}})()`)
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms)), go = async (id, ms = 300, into = .5) => { const s = d.getElementById(id); y = top(s) + into * (tall.get(s) - height); w.dispatchEvent(new w.Event('scroll')); await wait(ms) }
+  const click = async (sel, ms = 150) => { d.querySelector(sel).click(); await wait(ms) }
+  const shot = (file) => { const px = new Uint8Array(width * height * 4); gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, px); const c = createCanvas(width, height), g = c.getContext('2d'), im = g.createImageData(width, height); for (let r = 0; r < height; r++) im.data.set(px.subarray((height - 1 - r) * width * 4, (height - r) * width * 4), r * width * 4); g.putImageData(im, 0, 0); writeFileSync(file, c.toBuffer('image/png')) }
+  return { w, d, go, click, wait, errors, shot, startup: Date.now() - t, text: (s) => d.querySelector(s).textContent, gl: () => gl, scroll: (v) => { y = v; w.dispatchEvent(new w.Event('scroll')) } }
+}
+const parts = {
+  async controls() {
+  const p = await open({ width: 240, height: 160, phone: true }), { d, text } = p; await p.wait(1500)
+  assert.ok(d.documentElement.classList.contains('live'), 'the scenes run'); assert.equal(p.gl().getError(), 0)
+  assert.equal(text('[data-hex=alice]'), text('[data-hex=bob]')); assert.match(text('[data-hex=alice]'), /^[0-9a-f]{64}$/); assert.equal(text('[data-v=wire]').length, 5)
+  await p.go('mix'); await p.click('#breakX'); assert.match(text('#mixSays'), /stays shut/); assert.notEqual(text('#guess').slice(0, 64), text('[data-hex=root]'))
+  await p.click('#breakX'); await p.click('#breakK'); assert.match(text('#mixSays'), /stays shut/); await p.click('#breakX'); assert.match(text('#mixSays'), /opens: “Did you check the certificate\?”/); assert.equal(text('#guess'), text('[data-hex=root]'))
+  await p.go('ratchet'); await p.click('#stealChain'); assert.match(text('#turnSays'), /opens message 4 and nothing else/); await p.click('#stealAll'); assert.match(text('#turnSays'), /message 4 and the answer, 5/)
+  const s = d.querySelector('#turn'); s.value = 7; s.dispatchEvent(new p.w.Event('input')); assert.match(text('#turnLine'), /Bob: 9f2c/); await p.click('#stealAll'); assert.match(text('#turnSays'), /only message 7/)
+  await p.go('storm'); for (let i = 0; i < 20; i++) { await p.click('#flip', 5); assert.match(text('#stormSays'), /Refused/) }
+  await p.click('#flood', 6000); for (let i = 0; i < 40 && !/None opened/.test(text('#stormSays')); i++) await p.wait(500); assert.match(text('#stormSays'), /1,000 broken copies .* None opened/); console.log(' ', text('#stormSays'))
+  await p.go('server'); const say = d.querySelector('#say'); say.value = '<img src=x onerror=1> “ok”'; say.dispatchEvent(new p.w.Event('input')); const e = JSON.parse(text('#event')); assert.equal(e.content.algorithm, 'm.megolm.v1.aes-sha2'); assert.ok(!text('#event').includes('onerror')); assert.equal(d.querySelectorAll('#event img').length, 0)
+  await p.go('group'); await p.click('#leave'); assert.match(text('#groupSays'), /59 devices/); await p.click('#leave'); assert.match(text('#groupSays'), /58 devices/); await p.click('#back'); assert.match(text('#groupSays'), /^60/)
+  await p.go('call'); p.w.seen(); await p.wait(300); await p.go('home'); assert.equal(p.gl().getError(), 0); assert.deepEqual(p.errors, [])
+  console.log('page: every control does what its words say, with WebGL2; first script run', p.startup, 'ms'); process.exit(0)
+  },
+  async pictures() {
+  const q = await open({ webgl: false }); await q.wait(200); assert.ok(q.d.documentElement.classList.contains('still')); await q.go('mix'); await q.click('#breakX'); assert.match(q.text('#mixSays'), /stays shut/); assert.match(q.d.querySelector('#stage img').src, /mix\.webp/); assert.deepEqual(q.errors, []); console.log('page: works without WebGL, with pictures'); q.w.close()
+  },
+  async reduced() {
+  const r = await open({ reduced: true, width: 240, height: 160, phone: true }); await r.wait(500); await r.go('ratchet', 800); await r.click('#stealAll'); assert.deepEqual(r.errors, []); console.log('page: works with reduced motion'); r.w.close()
+  },
+  async access() {
+  const { default: axe } = await import('axe-core'); const a = await open({ webgl: false }); a.w.eval(axe.source); const res = await a.w.eval(`axe.run(document,{rules:{'color-contrast':{enabled:false}}})`); for (const v of res.violations) console.log('  axe:', v.id, v.impact, v.nodes.map((n) => n.target.join(' ')).slice(0, 4).join(' | ')); assert.equal(res.violations.length, 0, 'accessibility'); console.log('page: axe finds nothing (contrast is checked by hand)'); a.w.close()
+  },
+}
+if (import.meta.url === `file://${process.argv[1]}`) { for (const n of process.argv.slice(2).length ? process.argv.slice(2) : ['controls', 'pictures', 'reduced', 'access']) { if (process.argv.length > 3 || !process.argv[2]) { const { status } = spawnSync(process.execPath, [process.argv[1], n], { stdio: 'inherit' }); if (status) process.exit(status) } else await parts[n]() } process.exit(0) }
