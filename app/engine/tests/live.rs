@@ -1207,6 +1207,8 @@ async fn only_the_identity_that_was_shown_is_accepted() {
     let new_identity = async |before: Value| {
         bob.run("trust.start_over", json!({ "password": PASSWORD }))
             .await;
+        // Without this it isn't finished, and starting over goes on with the same one.
+        bob.run("trust.create_recovery", json!({})).await;
         let changed = alice
             .until(
                 "the change",
