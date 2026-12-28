@@ -1,6 +1,10 @@
 //! The chat list, making and changing chats, and people.
 
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use futures_util::future::join_all;
 use matrix_sdk::{
@@ -281,11 +285,14 @@ impl Engine {
                         }
                         // The server keeps names to people who share a chat. Whether there's
                         // someone at that address shows when a chat with them starts.
-                        Err(error) => {
-                            if Error::from(error).code == "forbidden" {
+                        Err(error) => match Error::from(error) {
+                            error if error.code == "forbidden" => {
                                 people.push(json!({ "user_id": user }));
                             }
-                        }
+                            // Without an answer nobody can say that there's no such person.
+                            error if error.code == "offline" => return Err(error),
+                            _ => (),
+                        },
                     }
                 } else if !query.is_empty() {
                     for user in client.search_users(query, 20).await?.results {
@@ -573,17 +580,54 @@ fn contact(room: &Room) -> Option<OwnedUserId> {
         .find_map(|target| target.as_user_id().map(ToOwned::to_owned))
 }
 
+/// Chats whose list of people didn't come in time, and when that was.
+static LATE: std::sync::Mutex<BTreeMap<OwnedRoomId, Instant>> =
+    std::sync::Mutex::new(BTreeMap::new());
+/// For how long nobody waits for that list a second time.
+const LATE_AGAIN: Duration = Duration::from_secs(30);
+
 /// Who is in the chat or invited to it. The first look asks the server for the whole list. Without a
 /// connection it's those who are known here, so that writing works and waits for the connection.
 pub(crate) async fn members(room: &Room) -> Result<Vec<RoomMember>> {
-    let asked = room.members(RoomMemberships::ACTIVE);
-    let error = match tokio::time::timeout(Duration::from_secs(10), asked).await {
-        Ok(Ok(members)) => return Ok(members),
-        Ok(Err(error)) => Error::from(error),
-        Err(_) => Error::new("offline", "The server can’t be reached."),
+    members_within(room, Duration::from_secs(10)).await
+}
+
+/// The same with less patience. The list is asked for all the same, for the next look.
+pub(crate) async fn members_soon(room: &Room) -> Result<Vec<RoomMember>> {
+    let late = |at: &Instant| at.elapsed() < LATE_AGAIN;
+    let late = LATE
+        .lock()
+        .expect("not poisoned")
+        .get(room.room_id())
+        .is_some_and(late);
+    let wait = if late {
+        Duration::ZERO
+    } else {
+        Duration::from_secs(3)
     };
-    if error.code != "offline" {
-        return Err(error);
+    members_within(room, wait).await
+}
+
+async fn members_within(room: &Room, wait: Duration) -> Result<Vec<RoomMember>> {
+    if !room.are_members_synced() {
+        let asking = tokio::spawn({
+            let room = room.clone();
+            async move { room.sync_members().await }
+        });
+        let answer = tokio::time::timeout(wait, asking).await;
+        let mut late = LATE.lock().expect("not poisoned");
+        match answer {
+            Ok(Ok(Ok(()))) => drop(late.remove(room.room_id())),
+            Ok(Ok(Err(error))) => {
+                let error = Error::from(error);
+                if error.code != "offline" {
+                    return Err(error);
+                }
+            }
+            Ok(Err(_)) => return Err(Error::new("internal", "Something went wrong. Try again.")),
+            Err(_) if wait.is_zero() => (),
+            Err(_) => drop(late.insert(room.room_id().to_owned(), Instant::now())),
+        }
     }
     Ok(room.members_no_sync(RoomMemberships::ACTIVE).await?)
 }

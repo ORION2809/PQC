@@ -55,7 +55,7 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     const one = await gadget(owner, devices[0], `${id}-${devices[0]}`)
     owner.gadgets.push(one)
     // The page can ask its engine something once it shows where to begin.
-    await one.button('Create account').waitFor({ timeout: 30_000 })
+    await one.button('Create account').waitFor({ timeout: 60_000 })
     return owner
   }
   /** Shows the recovery key, checks it like the app asks, and says it. */

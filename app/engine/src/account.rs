@@ -45,10 +45,13 @@ pub(crate) struct Unfinished {
 macro_rules! patiently {
     ($work:expr) => {{
         let mut pauses = [500, 1500, 4000].into_iter();
+        let from = Instant::now();
         loop {
             let result: Result<_> = $work.await.map_err(Error::from);
             let offline = result.as_ref().is_err_and(|error| error.code == "offline");
-            match pauses.next().filter(|_| offline) {
+            // On a line that swallows answers one try takes long enough.
+            let again = offline && from.elapsed() < Duration::from_secs(15);
+            match pauses.next().filter(|_| again) {
                 Some(pause) => tokio::time::sleep(Duration::from_millis(pause)).await,
                 None => break result,
             }
@@ -236,7 +239,9 @@ impl Engine {
                 let _ = tokio::time::timeout(Duration::from_secs(15), last).await;
                 // Signing out goes on when the server can't be reached. The
                 // keys leave this device either way.
-                let reached = active.client.matrix_auth().logout().await.is_ok();
+                let auth = active.client.matrix_auth();
+                let last = tokio::time::timeout(Duration::from_secs(8), auth.logout()).await;
+                let reached = last.is_ok_and(|answer| answer.is_ok());
                 drop(active);
                 self.wipe().await?;
                 Some(json!({ "reached_server": reached }))
@@ -302,12 +307,17 @@ impl Engine {
                 let _guard = self.0.switching.lock().await;
                 let active = self.active().await?;
                 let auth = password_auth(&active.client, &password, None);
-                active
-                    .client
-                    .account()
-                    .deactivate(None, Some(auth), true)
-                    .await
-                    .map_err(wrong_password)?;
+                let account = active.client.account();
+                let deleted = account.deactivate(None, Some(auth), true).await;
+                if let Err(error) = deleted.map_err(wrong_password) {
+                    // The answer can get lost. With the account, its session is gone too.
+                    let known = patiently!(active.client.whoami());
+                    if error.code != "offline"
+                        || !known.is_err_and(|error| error.code == "signed_out")
+                    {
+                        return Err(error);
+                    }
+                }
                 active.sync.stop().await;
                 drop(active);
                 self.wipe().await?;
@@ -315,11 +325,11 @@ impl Engine {
             }
             "account.profile" => {
                 let client = self.active().await?.client.clone();
-                let account = client.account();
+                let profile = client.account().fetch_user_profile().await?;
                 Some(json!({
                     "user_id": client.user_id(),
-                    "name": account.get_display_name().await?,
-                    "avatar": account.get_avatar_url().await?,
+                    "name": profile.get("displayname"),
+                    "avatar": profile.get("avatar_url"),
                 }))
             }
             "account.set_profile" => {

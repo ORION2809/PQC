@@ -39,7 +39,13 @@ export async function switchOn(who) {
     body: JSON.stringify({ room, identity: who, ...body }),
   })).json()
   const { tracks } = await ask('GetParticipant')
-  return Promise.all(tracks.map(async ({ sid }) => (await ask('MutePublishedTrack', { track_sid: sid, muted: false })).track?.muted === false))
+  // On a slow phone the news that something is off can arrive at that very moment, so it tries a few times.
+  return Promise.all(tracks.map(async ({ sid }) => {
+    for (let time = 0; time < 5; time++, await new Promise((done) => setTimeout(done, 400))) {
+      if ((await ask('MutePublishedTrack', { track_sid: sid, muted: false })).track?.muted === false) return true
+    }
+    return false
+  }))
 }
 
 async function visitor(profile) {

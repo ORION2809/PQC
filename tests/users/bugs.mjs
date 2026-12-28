@@ -904,7 +904,7 @@ const BUGS = {
     },
   },
   B47: {
-    words: 'On a line that loses answers: accepting a chat again says “wrong room state”, and mute says “Unable to add push rule”',
+    words: 'On a line that loses answers: accepting a chat again says “wrong room state”, mute says “Unable to add push rule”, and looking up a person’s address finds nobody',
     async run({ ann: g, ben, cleo, pair }) {
       const ask = (one, command, args) => one.page.evaluate(([command, args]) => window.ear.run(command, args).then(() => 'done', (error) => `${error.code}: ${error.message}`), [command, args])
       await cleo.page.evaluate((user) => window.ear.run('rooms.start_group', { name: 'Twice', people: [user] }), ben.owner.user)
@@ -915,8 +915,9 @@ const BUGS = {
       const again = await ask(ben, 'rooms.accept', { room })
       g.engine.line.set('cut'); await wait(300)
       const mute = await ask(g, 'rooms.mute', { room: pair, on: true })
+      const find = await ask(g, 'people.search', { query: cleo.owner.user })
       g.engine.line.set('good')
-      return { there: !both.includes('done') || again !== 'done' || !mute.includes('can’t be reached'), seen: { both, again, mute } }
+      return { there: !both.includes('done') || again !== 'done' || !mute.includes('can’t be reached') || !find.includes('can’t be reached'), seen: { both, again, mute, find } }
     },
   },
   B48: {
@@ -1015,6 +1016,7 @@ const BUGS = {
       await g.enter(pair); await ben.home()
       await g.field.waitFor({ timeout: 20_000 })
       const mark = `n${Date.now() % 10_000}.`
+      const from = Date.now()
       await g.page.evaluate(async (mark) => {
         const box = document.querySelector('.composer textarea')
         const put = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set
@@ -1027,11 +1029,12 @@ const BUGS = {
           await next()
         }
       }, mark)
+      const written = Math.round((Date.now() - from) / 1000)
       const got = () => ben.page.evaluate(([room, mark]) => window.ear.run('timeline.open', { room }).then(({ items }) => items.map((one) => one.text ?? '').filter((one) => one.startsWith(mark)).map((one) => Number(one.slice(mark.length)))), [pair, mark])
       let all = []
       await until(async () => { all = await got(); if (all.length < 50) await ben.page.evaluate((room) => window.ear.run('timeline.older', { room }).catch(() => {}), pair); return all.length === 50 }, 40_000, 500)
       const swapped = all.filter((one, at) => at && one < all[at - 1])
-      return { there: all.length !== 50 || swapped.length > 0, seen: { arrived: all.length, swapped } }
+      return { there: all.length !== 50 || swapped.length > 0, seen: { arrived: all.length, swapped, written, seconds: Math.round((Date.now() - from) / 1000) } }
     },
   },
   B54: {
@@ -1101,7 +1104,8 @@ const BUGS = {
       const wanted = [], gone = []
       let inBox = 0
       for (let round = 0; round < 5; round++) {
-        await eli.enter(room)
+        await until(() => eli.enter(room), 20_000, 500)
+        await eli.field.waitFor()
         const texts = Array.from({ length: 12 }, (_, at) => `quick ${round}.${at}`)
         wanted.push(...texts)
         for (const text of texts) {
@@ -1110,7 +1114,7 @@ const BUGS = {
         }
         await eli.crash(300)
         await until(async () => (await eli.look()).heading === 'home', 30_000)
-        await eli.enter(room)
+        await until(() => eli.enter(room), 20_000, 500)
         await wait(3000)
         const box = (await eli.look()).draft ?? ''
         const there = () => cleo.page.evaluate((room) => window.ear.run('timeline.open', { room }).then(({ items }) => items.map((item) => item.text)), room)
@@ -1122,6 +1126,51 @@ const BUGS = {
         await wait(900)
       }
       return { there: gone.length > 0, seen: { sent: wanted.length, gone, inBox } }
+    },
+  },
+  B57: {
+    words: 'The answer to “Delete account” gets lost: the app says it couldn’t reach the server, but the account is gone; and signing out takes half a minute when the connection hangs',
+    async run(_, c) {
+      const [hana, ivo] = [await c.add('hana', ['phone']), await c.add('ivo', ['phone'])]
+      const run = (g, command, args = {}) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const [h] = hana.gadgets, [i] = ivo.gadgets
+      h.engine.line.set('unheard')
+      const deleted = await run(h, 'account.delete', { password: c.context.password(hana) })
+      const state = await run(h, 'app.state')
+      i.engine.line.set('hang')
+      const from = Date.now()
+      await run(i, 'account.logout')
+      const seconds = Math.round((Date.now() - from) / 1000)
+      return { there: Boolean(deleted.error) || state.phase !== 'signed_out' || seconds > 25, seen: { deleted, phase: state.phase, seconds } }
+    },
+  },
+  B58: {
+    words: 'On a connection that hangs, a sent message leaves the text box and shows nowhere for ten seconds and more',
+    async run({ cleo }, c) {
+      const eli = (c.people.eli ?? await c.add('eli', ['phone'])).gadgets[0]
+      const room = await c.together(eli.owner, [cleo.owner], 'At once')
+      // After a break with a lot of news the list of people counts as old, and is asked for again.
+      await eli.home()
+      eli.engine.line.set('cut')
+      const run = (command, args) => cleo.page.evaluate(([command, args]) => window.ear.run(command, args), [command, args])
+      await run('timeline.open', { room })
+      for (let at = 0; at < 40; at++) await run('timeline.send', { room, text: `news ${at}`, mentions: [] })
+      await wait(1500)
+      eli.engine.line.set('good')
+      await until(async () => (await eli.rooms())?.some((one) => one.id === room && one.preview?.content?.text === 'news 39'), 30_000, 50)
+      eli.engine.line.set('hang')
+      await wait(300)
+      await eli.enter(room)
+      const took = []
+      for (let at = 0; at < 3; at++) {
+        await eli.field.fill(`at once ${at}`)
+        const from = Date.now()
+        await eli.button('Send').click()
+        await until(async () => (await eli.messages()).some((one) => one.text === `at once ${at}`), 30_000, 50)
+        took.push(Math.round((Date.now() - from) / 100) / 10)
+      }
+      eli.engine.line.set('good')
+      return { there: took[0] > 8 || took[1] > 2.5 || took[2] > 2.5, seen: { seconds: took } }
     },
   },
 }
@@ -1144,12 +1193,20 @@ for (const [id, bug] of Object.entries(BUGS)) {
   if (options.only && !options.only.split(',').includes(id)) continue
   let result
   try { result = await bug.run(cast_, c) } catch (error) { result = { there: null, seen: error.message.split('\n').slice(0, 3).join(' | ') } }
+  const everyone = Object.values(c.people).flatMap((one) => one.gadgets)
   await ann.shot(join(out, 'shots', `${id}.png`))
+  if (result.there !== false) {
+    for (const g of everyone) {
+      await g.shot(join(out, 'shots', `${id}-${g.name}.png`))
+      const { heading, title, state, dialogs, spinners, problems, toasts } = await g.look().catch(() => ({}))
+      result.seen = { said: result.seen, ...(typeof result.seen === 'object' && result.seen), [g.name]: { heading, title, state, dialogs, spinners, problems, toasts } }
+    }
+  }
   results[id] = { words: bug.words, ...result }
   console.log(`${id} ${result.there === null ? 'couldn’t be tried' : result.there ? 'STILL THERE' : 'not there'}  ${bug.words}\n     ${JSON.stringify(result.seen)}`)
   // Tests that ask the engine by themselves take the open chat away from the page, and it stops
   // there. So each test begins with a new page.
-  await Promise.all([ann, ben, cleo].map(async (g) => {
+  await Promise.all(everyone.map(async (g) => {
     g.engine.line.set('good'); g.engine.fullDisk(false)
     await g.tidy().catch(() => {})
     await g.reload().catch(() => {})

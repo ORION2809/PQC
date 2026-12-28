@@ -17,7 +17,10 @@ use matrix_sdk::{
     attachment::{
         AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo, Thumbnail,
     },
-    room::reply::{EnforceThread, Reply},
+    room::{
+        RoomMember,
+        reply::{EnforceThread, Reply},
+    },
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, UInt, UserId,
         api::client::receipt::create_receipt::v3::ReceiptType,
@@ -248,7 +251,7 @@ impl Engine {
                     disappearing,
                 } = parse(args)?;
                 let timeline = self.timeline(&active, &room).await?;
-                self.may_send(timeline.room()).await?;
+                self.may_queue(timeline.room()).await?;
                 let text = text.trim_end();
                 if text.trim().is_empty() {
                     return Err(Error::bad_request("There’s nothing to send."));
@@ -280,14 +283,14 @@ impl Engine {
             "timeline.send_file" => {
                 let args: SendFile = parse(args)?;
                 let timeline = self.timeline(&active, &args.room).await?;
-                self.may_send(timeline.room()).await?;
+                self.may_queue(timeline.room()).await?;
                 Box::pin(self.send_file(&timeline, args)).await?;
                 done()
             }
             "timeline.edit" => {
                 let args: MessageArg = parse(args)?;
                 let timeline = self.timeline(&active, &args.room).await?;
-                self.may_send(timeline.room()).await?;
+                self.may_queue(timeline.room()).await?;
                 let text = args.text.as_deref().unwrap_or_default().trim();
                 if text.is_empty() {
                     return Err(Error::bad_request("An edited message can’t be empty."));
@@ -300,7 +303,7 @@ impl Engine {
             "timeline.react" => {
                 let args: MessageArg = parse(args)?;
                 let timeline = self.timeline(&active, &args.room).await?;
-                self.may_send(timeline.room()).await?;
+                self.may_queue(timeline.room()).await?;
                 let key = args.key.as_deref().unwrap_or_default();
                 if key.is_empty() || key.chars().count() > 12 {
                     return Err(Error::bad_request("Pick an emoji."));
@@ -324,7 +327,7 @@ impl Engine {
             "timeline.retry" => {
                 let args: MessageArg = parse(args)?;
                 let timeline = self.timeline(&active, &args.room).await?;
-                self.may_send(timeline.room()).await?;
+                self.may_queue(timeline.room()).await?;
                 timeline.room().send_queue().set_enabled(true);
                 self.send_handle(&timeline, &args)
                     .await?
@@ -527,8 +530,24 @@ impl Engine {
     /// Nothing is ever queued for a chat that isn't as it should be, or that
     /// nobody could read.
     pub(crate) async fn may_send(&self, room: &Room) -> Result<()> {
-        self.is_as_it_should_be(room).await?;
-        self.must_have_keys(room).await?;
+        self.may_send_to(room, rooms::members(room)).await
+    }
+
+    /// The same for what waits in the queue, where it's asked once more before it goes out. On a bad
+    /// line nobody should wait long until their message stands in the chat.
+    async fn may_queue(&self, room: &Room) -> Result<()> {
+        self.may_send_to(room, rooms::members_soon(room)).await
+    }
+
+    async fn may_send_to(
+        &self,
+        room: &Room,
+        members: impl Future<Output = Result<Vec<RoomMember>>>,
+    ) -> Result<()> {
+        let fine = async { self.is_as_it_should_be(room, members.await?).await };
+        let (fine, keys) = tokio::join!(fine, self.must_have_keys(room));
+        fine?;
+        keys?;
         rooms::remember_contact(room).await
     }
 
@@ -542,7 +561,11 @@ impl Engine {
                 if let Ok(active) = engine.active().await {
                     active.news.wait(&active.client).await;
                 }
-                let fine = engine.is_as_it_should_be(&room).await;
+                let fine = async {
+                    let members = rooms::members(&room).await?;
+                    engine.is_as_it_should_be(&room, members).await
+                };
+                let fine: Result<()> = fine.await;
                 fine.map_err(|error| error.code.to_owned())
             })
         }));
@@ -550,14 +573,14 @@ impl Engine {
 
     /// Nothing is sent without encryption, to people whose identity changed
     /// and wasn't looked at, or to someone else than the chat is with.
-    async fn is_as_it_should_be(&self, room: &Room) -> Result<()> {
+    async fn is_as_it_should_be(&self, room: &Room, members: Vec<RoomMember>) -> Result<()> {
         if !room.latest_encryption_state().await?.is_encrypted() {
             return Err(Error::new(
                 "not_protected",
                 "This chat isn’t encrypted, so nothing is sent to it.",
             ));
         }
-        let changed = self.changed_identities(room).await?;
+        let changed = self.changed_identities(room, members).await?;
         if !changed.is_empty() {
             let names: Vec<_> = changed.iter().map(ToString::to_string).collect();
             return Err(Error::new(

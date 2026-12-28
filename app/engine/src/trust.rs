@@ -16,6 +16,7 @@ use matrix_sdk::{
             SasState, SasVerification, Verification, VerificationRequest, VerificationRequestState,
         },
     },
+    room::RoomMember,
     ruma::{
         DeviceId, OwnedDeviceId, OwnedUserId, UserId,
         api::client::uiaa::AuthData,
@@ -294,7 +295,8 @@ impl Engine {
                 let RoomArg { room } = parse(args)?;
                 let room = self.room(&active, &room)?;
                 let mut people = Vec::new();
-                for user in self.changed_identities(&room).await? {
+                let members = crate::rooms::members(&room).await?;
+                for user in self.changed_identities(&room, members).await? {
                     let identity = encryption.get_user_identity(&user).await?;
                     let identity = identity.as_ref().and_then(fingerprint);
                     people.push(json!({ "user": user, "identity": identity }));
@@ -502,9 +504,13 @@ impl Engine {
     }
 
     /// The people in a chat whose identity changed and wasn't accepted yet.
-    pub(crate) async fn changed_identities(&self, room: &Room) -> Result<Vec<OwnedUserId>> {
+    pub(crate) async fn changed_identities(
+        &self,
+        room: &Room,
+        members: Vec<RoomMember>,
+    ) -> Result<Vec<OwnedUserId>> {
         let mut changed = Vec::new();
-        for member in crate::rooms::members(room).await? {
+        for member in members {
             if member.user_id() != room.own_user_id()
                 && self
                     .identity_changed(&room.client(), member.user_id())

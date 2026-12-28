@@ -75,13 +75,27 @@ impl From<matrix_sdk::HttpError> for Error {
     }
 }
 
+fn signed_out() -> Error {
+    Error::new("signed_out", "The server has signed this device out.")
+}
+
 fn from_http(error: &matrix_sdk::HttpError) -> Error {
     use matrix_sdk::ruma::api::error::ErrorKind;
     if error.as_uiaa_response().is_some() {
         return Error::new("wrong_password", "That password isn’t right.");
     }
+    // The sign-in couldn't be renewed first. Did the server refuse, or was there no answer?
+    if let matrix_sdk::HttpError::RefreshToken(matrix_sdk::RefreshTokenError::MatrixAuth(why)) =
+        error
+    {
+        return match why.client_api_error_kind() {
+            Some(ErrorKind::LimitExceeded { .. }) | None => from_http(why),
+            Some(_) => signed_out(),
+        };
+    }
     match error.client_api_error_kind() {
         Some(ErrorKind::Forbidden) => Error::new("forbidden", "The server didn’t allow that."),
+        Some(ErrorKind::UnknownToken { .. }) => signed_out(),
         Some(ErrorKind::UserInUse) => Error::new("name_taken", "That username is taken."),
         Some(ErrorKind::InvalidUsername) => Error::new(
             "bad_name",
