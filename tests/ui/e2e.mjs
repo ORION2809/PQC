@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { device } from './device.mjs'
 import { DESKTOP, person, PHONE, SERVER } from './person.mjs'
-import { listenIn, speakAs } from './outsider.mjs'
+import { listenIn, speakAs, switchOn } from './outsider.mjs'
 import { ALGORITHM, proxy } from './proxy.mjs'
 
 // `ONLY=P3 node …` runs the first steps and those for one item.
@@ -414,6 +414,38 @@ await step(['V1', 'V3', 'P5'], 'A voice call rings, is answered, becomes a video
   await mira.button('Make the call small').click()
   await picture('mira', '12-call-small')
   await mira.button('Leave the call').click()
+  await T.getByTestId('call').waitFor({ state: 'detached' })
+})
+await step(['V3', 'P5'], 'In a call, only the person can switch on their microphone and camera', async () => {
+  await until(async () => (await T.locator('.ongoing').count()) === 0, 'the old call still shows')
+  await mira.button('Video call').click()
+  await tomas.button('Answer').click()
+  await M.getByTestId('call-protected').waitFor()
+  await T.locator('.tile').nth(1).waitFor()
+  await mira.button('Mute').click()
+  await mira.button('Turn the camera off').click()
+  const own = await T.evaluate(() => [...document.querySelectorAll('.tile')].map((one) => one.dataset.identity).find((one) => one?.includes('mira')))
+  const off = async (when) => {
+    for (let look = 0; look < 12; look++, await wait(500)) {
+      if ((await M.locator('[data-testid=call][data-status=on]').count()) === 0) continue
+      check(await mira.button('Unmute').count() && await mira.button('Turn the camera on').count(), `microphone or camera went on by itself ${when}`)
+    }
+  }
+  if (!outside) {
+    const told = await switchOn(own)
+    check(told.length === 2 && told.every(Boolean), `the media server didn’t try, so this proves nothing: ${told}`)
+    await off('when the media server said so')
+  }
+  // Someone in the chat says that there's an older call. The app goes there by itself.
+  const ask = (path, body, token, method = 'PUT') => fetch(`${FRONT}/_matrix/client/v3/${path}`, { method, headers: token ? { authorization: `Bearer ${token}` } : {}, body: JSON.stringify(body) }).then((answer) => answer.json())
+  const { access_token, user_id, device_id } = await ask('login', { type: 'm.login.password', identifier: { type: 'm.id.user', user: `tomas${id}` }, password: PASS }, null, 'POST')
+  const place = `rooms/${encodeURIComponent(await M.evaluate(() => history.state.chat))}/state/org.matrix.msc3401.call.member/${encodeURIComponent(`_${user_id}_${device_id}_m.call`)}`
+  await ask(place, { application: 'm.call', call_id: '', scope: 'm.room', device_id, expires: 14_400_000, created_ts: Date.now() - 60_000, 'io.github.orion2809.call': 'another' }, access_token)
+  await wait(3000)
+  await off('when the call moved')
+  await ask(place, {}, access_token)
+  await ask('logout', {}, access_token, 'POST')
+  for (const one of [mira, tomas]) if (await one.button('Leave the call').count()) await one.button('Leave the call').click()
   await T.getByTestId('call').waitFor({ state: 'detached' })
 })
 await step(['P5', 'FORGE'], 'Someone in the media room without a key receives the call but can’t open the picture', async () => {

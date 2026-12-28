@@ -30,6 +30,18 @@ async function newestRoom() {
   return rooms.toSorted((a, b) => Number(b.creation_time) - Number(a.creation_time))[0].name
 }
 
+/** What a media server could do: tell the app of someone who muted themselves to send again. */
+export async function switchOn(who) {
+  const room = await newestRoom()
+  const ask = async (method, body) => (await fetch(`${ROOMS}/twirp/livekit.RoomService/${method}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${ticket({ roomAdmin: true, room })}` },
+    body: JSON.stringify({ room, identity: who, ...body }),
+  })).json()
+  const { tracks } = await ask('GetParticipant')
+  return Promise.all(tracks.map(async ({ sid }) => (await ask('MutePublishedTrack', { track_sid: sid, muted: false })).track?.muted === false))
+}
+
 async function visitor(profile) {
   const spy = await person(profile, '640x480')
   await spy.page.goto('about:blank')

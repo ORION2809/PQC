@@ -129,7 +129,7 @@ listen('calls.members', ({ room, call: running, members: all }: Members) => {
   }
   // Two people started at the same moment. Everyone goes to the older call.
   if (now && now.room === room && running && running !== now.call && now.status !== 'connecting') {
-    void joinCall({ ...now, id: now.room }, now.camera)
+    void joinCall({ ...now, id: now.room }, wanted.camera, wanted.mic)
   }
 })
 listen('calls.declined', ({ room }: { room: string }) => {
@@ -198,12 +198,12 @@ function look() {
 
 type Chat = Pick<RoomSummary, 'id' | 'name' | 'avatar' | 'direct' | 'contact'>
 
-export async function joinCall(chat: Chat, video: boolean) {
+export async function joinCall(chat: Chat, video: boolean, mic = true) {
   if (!isE2EESupported()) {
     throw { code: 'no_media_encryption', message: 'This system can’t encrypt calls, so Nacre doesn’t start one. Update it and try again.' }
   }
   if (call.get()) await leaveCall()
-  Object.assign(wanted, { mic: true, camera: false })
+  Object.assign(wanted, { mic, camera: video })
   call.set({ room: chat.id, name: chat.name, avatar: chat.avatar, direct: chat.direct, contact: chat.contact, names: {}, call: '', status: 'connecting', since: null, mic: false, camera: false, screen: false, seats: [], small: false })
   try {
     const ticket = await run<Ticket>('calls.join', { room: chat.id, video })
@@ -224,10 +224,10 @@ export async function joinCall(chat: Chat, video: boolean) {
       }
     }
     look()
-    await attempt(live!.room.localParticipant.setMicrophoneEnabled(true).catch(() => {
+    await attempt(live!.room.localParticipant.setMicrophoneEnabled(wanted.mic).catch(() => {
       throw { message: 'Allow the microphone, so that the others can hear you.' }
     }))
-    if (video) await setCamera(true)
+    if (wanted.camera) await setCamera(true)
     look()
   } catch (error) {
     await hangUp()
@@ -263,6 +263,16 @@ async function connect(ticket: Ticket) {
     RoomEvent.ActiveSpeakersChanged, RoomEvent.ConnectionQualityChanged, RoomEvent.ParticipantEncryptionStatusChanged,
   ] as const
   changes.forEach((event) => room.on(event, look))
+  // The media server can mute us, and LiveKit lets it take that back. Here only the person can.
+  room.on(RoomEvent.TrackMuted, (track, person) => {
+    if (person.isLocal && track.source === Track.Source.Microphone) wanted.mic = false
+    if (person.isLocal && track.source === Track.Source.Camera) wanted.camera = false
+  })
+  room.on(RoomEvent.LocalTrackPublished, (track) => {
+    const unmute = track.unmute.bind(track)
+    const on = () => (track.source === Track.Source.Microphone ? wanted.mic : track.source === Track.Source.Camera && wanted.camera)
+    track.unmute = async () => (on() ? unmute() : track.track)
+  })
   room.on(RoomEvent.ParticipantDisconnected, () => void endWhenAlone(room))
   // A lost server connection that comes back whole needs a look at the pictures. One that was
   // rebuilt gets a new start: the media server can mix up the old and the new connection.
