@@ -7,7 +7,8 @@
 //! worthless without the device, and with app lock on also without the passcode.
 
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant},
@@ -110,6 +111,10 @@ impl Vault {
         // One try at a time.
         let mut waiting_since = self.waiting_since.lock().expect("not poisoned");
         let Some(mut file) = self.read()? else {
+            // A new key would open nothing of what is here.
+            if self.is_used()? {
+                return Err(VaultError::Damaged);
+            }
             let key = random_secret();
             self.write(&key, None)?;
             return Ok(key);
@@ -136,6 +141,17 @@ impl Vault {
         file.wrong_tries = 0;
         self.store(&file)?;
         Ok(key)
+    }
+
+    /// Is there anything in the folder that was encrypted with the key?
+    fn is_used(&self) -> Result<bool, VaultError> {
+        for entry in fs::read_dir(&self.dir)? {
+            let path = entry?.path();
+            if path.ends_with("store") || path.extension().is_some_and(|end| end == "sealed") {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Drop the key, and app lock with it. What was encrypted with it is lost.
@@ -278,13 +294,21 @@ fn open(key: &Secret, label: &[u8], sealed: &Sealed) -> Option<Zeroizing<Vec<u8>
 
 fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
     let temporary = path.with_extension("tmp");
-    fs::write(&temporary, bytes)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))?;
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&temporary)?;
+    file.write_all(bytes)?;
+    // On the disk before it takes the place of the old one. A power cut would leave neither.
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&temporary, path)?;
+    #[cfg(unix)]
+    if let Some(folder) = path.parent() {
+        fs::File::open(folder)?.sync_all()?;
     }
-    Ok(fs::rename(temporary, path)?)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -373,6 +397,23 @@ mod tests {
         assert_eq!(*vault.open(Some("271828")).unwrap(), *key);
         assert_eq!(pause(4), Duration::ZERO);
         assert_eq!(pause(u32::MAX), Duration::from_secs(15 * 60));
+    }
+
+    #[test]
+    fn a_missing_key_file_is_noticed() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::new(dir.path(), random_secret()).unwrap();
+        let key = vault.open(None).unwrap();
+        vault.save(&key, "session", &"token").unwrap();
+        fs::remove_file(vault.key_file()).unwrap();
+        assert!(matches!(vault.open(None), Err(VaultError::Damaged)));
+        assert!(!vault.key_file().exists());
+
+        vault.remove("session").unwrap();
+        fs::create_dir(dir.path().join("store")).unwrap();
+        assert!(matches!(vault.open(None), Err(VaultError::Damaged)));
+        fs::remove_dir(dir.path().join("store")).unwrap();
+        vault.open(None).unwrap();
     }
 
     #[test]

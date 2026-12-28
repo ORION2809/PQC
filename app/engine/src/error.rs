@@ -33,6 +33,10 @@ impl From<VaultError> for Error {
     fn from(error: VaultError) -> Self {
         match error {
             VaultError::WrongPasscode => Self::new("wrong_passcode", "That passcode isn’t right."),
+            VaultError::Damaged => Self::new(
+                "damaged",
+                "What Nacre keeps on this device can’t be opened.",
+            ),
             VaultError::Wait(left) => {
                 let seconds = left.as_secs() + 1;
                 let left = match seconds.div_ceil(60) {

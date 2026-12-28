@@ -117,6 +117,16 @@ impl Engine {
                 Box::pin(self.unlock(passcode.as_deref())).await?;
                 Some(self.state().await?)
             }
+            // What's on the device can't be opened any more. The user gives it up.
+            "app.clear" => {
+                match self.start().await? {
+                    state if state["phase"] == "damaged" => (),
+                    _ => return Err(Error::bad_request("Nothing is damaged")),
+                }
+                let _guard = self.0.switching.lock().await;
+                self.wipe().await?;
+                Some(self.state().await?)
+            }
             "app.lock" => {
                 let _guard = self.0.switching.lock().await;
                 if self.0.vault.has_passcode()? {
@@ -319,10 +329,18 @@ impl Engine {
     }
 
     async fn start(&self) -> Result<Value> {
-        if !self.0.vault.has_passcode()? {
-            Box::pin(self.unlock(None)).await?;
+        let start = async {
+            if !self.0.vault.has_passcode()? {
+                Box::pin(self.unlock(None)).await?;
+            }
+            self.state().await
+        };
+        match start.await {
+            Err(error) if error.code == "damaged" => {
+                Ok(json!({ "phase": "damaged", "has_passcode": false }))
+            }
+            started => started,
         }
-        self.state().await
     }
 
     async fn unlock(&self, passcode: Option<&str>) -> Result<()> {
@@ -948,6 +966,26 @@ fn next_step<'a>(flows: &[Vec<&str>], done: &[&str], code: Option<&'a str>) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_device_without_its_key_starts_again_only_when_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = crate::vault::random_secret();
+        let engine = Engine::new(dir.path(), secret.clone()).unwrap();
+        engine.dispatch("app.start", json!({})).await.unwrap();
+        let untouched = engine.dispatch("app.clear", json!({})).await;
+        assert_eq!(untouched.unwrap_err().code, "bad_request");
+        drop(engine);
+        std::fs::remove_file(dir.path().join("vault.json")).unwrap();
+        std::fs::create_dir(dir.path().join("store")).unwrap();
+
+        let engine = Engine::new(dir.path(), secret).unwrap();
+        let state = engine.dispatch("app.start", json!({})).await.unwrap();
+        assert_eq!(state["phase"], "damaged");
+        let state = engine.dispatch("app.clear", json!({})).await.unwrap();
+        assert_eq!(state["phase"], "signed_out");
+        assert!(!dir.path().join("store").exists());
+    }
 
     #[tokio::test]
     async fn signing_out_changes_the_key_of_this_device() {

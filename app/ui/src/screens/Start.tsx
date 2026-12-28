@@ -356,6 +356,25 @@ export function StartOver({ seen, onClose }: { seen?: boolean; onClose: () => vo
   )
 }
 
+/** The key to what's on this device is gone or broken. */
+export function Damaged() {
+  const [sure, setSure] = useState(false)
+  return (
+    <Frame title="This device lost its key." lead="Nacre can’t open what it keeps here. That happens when files of the app were damaged or moved to another device.">
+      <p>If you have a copy of the app’s folder, put it back and start Nacre again. Otherwise clear this device and sign in with your recovery key.</p>
+      <Button look="danger" wide onClick={() => setSure(true)}>Clear this device</Button>
+      {sure && (
+        <Confirm title="Clear this device?" action="Clear" danger onDone={async (yes) => {
+          if (yes) await attempt(run('app.clear'))
+          setSure(false)
+        }}>
+          <p>The chats on this device can’t be brought back after that. Your account and your other devices stay as they are.</p>
+        </Confirm>
+      )}
+    </Frame>
+  )
+}
+
 /** The server ended the session. Everything is still on this device, and closed. */
 export function SignInAgain() {
   const account = useStore(app).account ?? ''

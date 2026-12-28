@@ -7,7 +7,7 @@ export type Protection = {
 }
 
 export type AppState = {
-  phase: 'starting' | 'locked' | 'signed_out' | 'needs_password' | 'needs_approval' | 'needs_recovery' | 'ready'
+  phase: 'starting' | 'damaged' | 'locked' | 'signed_out' | 'needs_password' | 'needs_approval' | 'needs_recovery' | 'ready'
   has_passcode: boolean
   short_passcode?: boolean
   user_id?: string

@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { CallLayer } from './screens/Call'
 import { Home } from './screens/Home'
-import { Approve, Lock, Recovery, SignInAgain, Welcome } from './screens/Start'
+import { Approve, Damaged, Lock, Recovery, SignInAgain, Welcome } from './screens/Start'
 import { VerificationDialog } from './screens/Verify'
 import { Mark, Toasts } from './parts/basics'
 import { useAutoLock } from './lock'
@@ -47,6 +47,8 @@ function Screen({ phase }: { phase: string }) {
           <Mark size={72} />
         </main>
       )
+    case 'damaged':
+      return <Damaged />
     case 'locked':
       return <Lock />
     case 'signed_out':
