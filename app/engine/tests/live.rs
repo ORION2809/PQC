@@ -931,6 +931,50 @@ async fn only_a_real_call_from_someone_welcome_rings() {
     assert_eq!(rings(&mut events), 3, "it rang too often");
 }
 
+/// Needs `NACRE_CALL_SERVICE` as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_that_starts_later_calls_nobody_away() {
+    let Some(server) = server() else { return };
+    if std::env::var("NACRE_CALL_SERVICE").is_err() {
+        eprintln!("NACRE_CALL_SERVICE isn't set, so this test is skipped");
+        return;
+    }
+    let ((alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let room = chat(&alice, &bob, &bob_id).await;
+    let started = alice.run("calls.join", json!({ "room": room })).await;
+    tokio::time::sleep(Duration::from_secs(12)).await;
+
+    // Another device of Bob's says that it has been in another call for an hour.
+    let hour_ago = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        - 3_600_000;
+    let hand = ByHand::new(&server, &bob_id).await;
+    let mut events = alice.engine.events();
+    hand.ask(
+        "PUT",
+        &format!("rooms/{room}/state/org.matrix.msc3401.call.member/_{bob_id}_OTHER_m.call"),
+        json!({
+            "device_id": "OTHER", "created_ts": hour_ago, "io.github.orion2809.call": "another",
+        }),
+    )
+    .await;
+    let look = async {
+        loop {
+            if let Ok(event) = events.recv().await
+                && event.event == "calls.members"
+            {
+                return event.data;
+            }
+        }
+    };
+    let seen = timeout(Duration::from_secs(10), look).await.unwrap();
+    assert_eq!(seen["call"], started["call"]);
+    assert_eq!(seen["members"].as_array().unwrap().len(), 1);
+}
+
 /// How long a bigger group takes. `NACRE_TEST_GROUP=40 cargo test --release --test live many -- --ignored --nocapture`
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "takes a minute or more"]

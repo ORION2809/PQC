@@ -10,7 +10,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -65,6 +68,8 @@ const RING_FOR: Duration = Duration::from_secs(45);
 const RING_WAITS: Duration = Duration::from_secs(8);
 /// So many calls of one person ring within a minute.
 const RINGS_A_MINUTE: usize = 5;
+/// Calls that start within this many milliseconds become one.
+const SAME_MOMENT: u64 = 10_000;
 /// For servers without delayed events: ignore memberships older than this.
 const STALE_AFTER: u64 = 4 * 60 * 60 * 1000;
 
@@ -103,6 +108,8 @@ pub(crate) struct OpenCall {
     room: Room,
     call: String,
     me: Member,
+    /// The earliest time that the server gave for someone in this call.
+    started: AtomicU64,
     state: Mutex<Keys>,
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
     /// Devices that the app doesn't know, and when it last asked the server for them.
@@ -228,7 +235,8 @@ impl Engine {
                 let Ask { identity } = parse(args)?;
                 let open = active.call.lock().await.clone();
                 let open = open.ok_or_else(|| Error::not_found("call"))?;
-                let (_, members) = members(&open.room).await?;
+                let all = everyone_in_calls(&open.room).await?;
+                let members = of_call(&all, &open.call);
                 let member = members.into_iter().find(|one| one.identity() == identity);
                 let member = member.ok_or_else(|| Error::not_found("device"))?;
                 self.ask_key(&active, &open, member).await;
@@ -240,7 +248,15 @@ impl Engine {
             }
             "calls.members" => {
                 let RoomArg { room } = parse(args)?;
-                let (call, members) = members(&self.room(&active, &room)?).await?;
+                let open = active.call.lock().await.clone();
+                let (call, members) = match open.filter(|open| open.room.room_id() == room) {
+                    // The one this device is in, whatever else starts beside it.
+                    Some(open) => {
+                        let all = everyone_in_calls(&open.room).await?;
+                        (Some(open.call.clone()), of_call(&all, &open.call))
+                    }
+                    None => members(&self.room(&active, &room)?).await?,
+                };
                 Some(json!({ "call": call, "members": members }))
             }
             "calls.decline" => {
@@ -294,6 +310,7 @@ impl Engine {
             room: room.clone(),
             call: call.clone(),
             me: me.clone(),
+            started: AtomicU64::new(u64::MAX),
             state: Mutex::new(Keys {
                 index: 0,
                 key: random_secret(),
@@ -495,9 +512,15 @@ impl Engine {
             tokio::spawn(async move { engine.leave_call(&active).await });
             return;
         }
-        let Ok((call, members)) = members(&open.room).await else {
+        let Ok(all) = everyone_in_calls(&open.room).await else {
             return;
         };
+        // Kept, because the one who started it may leave first.
+        let started = all.iter().find(|one| one.call == open.call);
+        let started = started.map_or(u64::MAX, |one| one.since);
+        let started = started.min(open.started.fetch_min(started, Ordering::Relaxed));
+        let call = right_call(&all, &open.call, started);
+        let members = of_call(&all, call);
         let others: BTreeSet<_> = members
             .iter()
             .filter(|member| **member != open.me)
@@ -882,10 +905,8 @@ impl Engine {
     /// Ring for a call that its caller is really in.
     async fn ring_here(&self, room: &Room, ring: Ring, caller: &Member) {
         let start = Instant::now();
-        while !members(room)
-            .await
-            .is_ok_and(|(_, all)| all.contains(caller))
-        {
+        let is_in = |all: Vec<InCall>| all.iter().any(|one| one.member == *caller);
+        while !everyone_in_calls(room).await.is_ok_and(is_in) {
             if start.elapsed() > RING_WAITS {
                 tracing::warn!("Someone rang without a call");
                 return;
@@ -926,50 +947,75 @@ impl Engine {
     }
 }
 
+/// A device that says in the chat that it's in a call.
+#[derive(Clone, Debug)]
+struct InCall {
+    /// When the server got to know it, in milliseconds since 1970. What the
+    /// device itself says about the time could be anything.
+    since: u64,
+    member: Member,
+    call: String,
+}
+
 /// Who is in the call in this chat, oldest first, and which call it is.
 async fn members(room: &Room) -> Result<(Option<String>, Vec<Member>)> {
-    let mut found: BTreeMap<(u64, Member), String> = BTreeMap::new();
-    let joined: HashSet<_> = room.joined_user_ids().await?.into_iter().collect();
-    for event in room
-        .get_state_events(StateEventType::from(CALL_MEMBER))
-        .await?
-    {
-        let RawAnySyncOrStrippedState::Sync(event) = event else {
-            continue;
-        };
-        let Ok(event) = event.deserialize_as_unchecked::<Value>() else {
-            continue;
-        };
-        let content = &event["content"];
-        let (Some(call), Some(device), Some(created), Ok(user)) = (
-            content["io.github.orion2809.call"].as_str(),
-            content["device_id"].as_str(),
-            content["created_ts"].as_u64(),
-            serde_json::from_value::<OwnedUserId>(event["sender"].clone()),
-        ) else {
-            continue;
-        };
-        let member = Member {
-            user,
-            device: device.into(),
-        };
-        // Nobody can put someone else into a call.
-        if event["state_key"].as_str() != Some(&*state_key(&member))
-            || !joined.contains(&member.user)
-            || created + STALE_AFTER < now()
-        {
-            continue;
-        }
-        found.insert((created, member), call.to_owned());
-    }
+    let all = everyone_in_calls(room).await?;
     // If two calls start at the same moment, everyone picks the older one.
-    let call = found.values().next().cloned();
-    let members = found
+    let call = all.first().map(|one| one.call.clone());
+    let members = call.as_deref().map(|call| of_call(&all, call));
+    Ok((call, members.unwrap_or_default()))
+}
+
+fn of_call(all: &[InCall], call: &str) -> Vec<Member> {
+    let here = all.iter().filter(|one| one.call == call);
+    here.map(|one| one.member.clone()).collect()
+}
+
+/// The call that a device in `mine`, which started at `started`, belongs in. It
+/// goes to an older one only if both started at the same moment. Nobody can
+/// call it away later.
+fn right_call<'a>(all: &'a [InCall], mine: &'a str, started: u64) -> &'a str {
+    match all.first() {
+        Some(oldest) if oldest.since <= started && started - oldest.since <= SAME_MOMENT => {
+            &oldest.call
+        }
+        _ => mine,
+    }
+}
+
+async fn everyone_in_calls(room: &Room) -> Result<Vec<InCall>> {
+    let joined: HashSet<_> = room.joined_user_ids().await?.into_iter().collect();
+    let intruders = crate::rooms::intruders(room).await;
+    let events = room
+        .get_state_events(StateEventType::from(CALL_MEMBER))
+        .await?;
+    let mut all: Vec<_> = events
         .into_iter()
-        .filter(|(_, one)| Some(one) == call.as_ref())
-        .map(|((_, member), _)| member)
+        .filter_map(|event| match event {
+            RawAnySyncOrStrippedState::Sync(event) => {
+                in_call(&event.deserialize_as_unchecked().ok()?)
+            }
+            _ => None,
+        })
+        .filter(|one| joined.contains(&one.member.user) && !intruders.contains(&one.member.user))
+        .filter(|one| one.since.saturating_add(STALE_AFTER) >= now())
         .collect();
-    Ok((call, members))
+    all.sort_by(|a, b| (a.since, &a.member).cmp(&(b.since, &b.member)));
+    Ok(all)
+}
+
+fn in_call(event: &Value) -> Option<InCall> {
+    let content = &event["content"];
+    let member = Member {
+        user: serde_json::from_value(event["sender"].clone()).ok()?,
+        device: content["device_id"].as_str()?.into(),
+    };
+    // Nobody can put someone else into a call.
+    (event["state_key"].as_str() == Some(&*state_key(&member))).then_some(InCall {
+        since: event["origin_server_ts"].as_u64()?,
+        member,
+        call: content["io.github.orion2809.call"].as_str()?.to_owned(),
+    })
 }
 
 fn membership(me: &Member, call: &str) -> Value {
@@ -1019,6 +1065,44 @@ mod tests {
     use matrix_sdk::ruma::user_id;
 
     use super::*;
+
+    #[test]
+    fn a_call_gives_way_only_to_one_that_started_at_the_same_moment() {
+        let one = |user: &str, since, call: &str, own_time: Value| {
+            let state_key = format!("_@{user}:example.org_PHONE_m.call");
+            in_call(&json!({
+                "sender": format!("@{user}:example.org"), "state_key": state_key,
+                "origin_server_ts": since,
+                "content": {
+                    "device_id": "PHONE", "created_ts": own_time, "io.github.orion2809.call": call,
+                },
+            }))
+            .unwrap()
+        };
+        // Whatever a device says about its own time, the server's counts.
+        let all = [
+            one("ann", 100_000, "first", json!(100_000)),
+            one("ben", 103_000, "second", json!(1)),
+            one("cat", 160_000, "third", json!(u64::MAX)),
+        ];
+        assert_eq!(right_call(&all, "first", 100_000), "first");
+        assert_eq!(right_call(&all, "second", 103_000), "first");
+        assert_eq!(right_call(&all, "third", 160_000), "third");
+        // Ann, who started the first call, left. Dan goes on in it.
+        assert_eq!(right_call(&all[1..], "first", 100_000), "first");
+        assert_eq!(
+            right_call(&all, "not in the chat yet", u64::MAX),
+            "not in the chat yet"
+        );
+        assert_eq!(of_call(&all, "third"), [all[2].member.clone()]);
+
+        let other = json!({
+            "sender": "@ann:example.org", "state_key": "_@ben:example.org_PHONE_m.call",
+            "origin_server_ts": 1,
+            "content": { "device_id": "PHONE", "io.github.orion2809.call": "first" },
+        });
+        assert!(in_call(&other).is_none());
+    }
 
     #[test]
     fn a_person_rings_a_few_times_a_minute() {
