@@ -1160,6 +1160,43 @@ async fn comparing_emoji_verifies_a_contact() {
     .await;
 }
 
+/// The question covers the whole app, so not everyone can ask it as often as they like.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_few_requests_to_compare_get_through_and_none_from_blocked_people() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    chat(&alice, &bob, &bob_id).await;
+    let alice_id = alice.run("app.state", json!({})).await["user_id"].clone();
+    let block = async |on: bool| {
+        bob.run("people.block", json!({ "user": alice_id, "on": on }))
+            .await;
+        bob.until("the list", "people.blocked", json!({}), |list| {
+            list["people"].as_array().unwrap().contains(&alice_id) == on
+        })
+        .await;
+    };
+    block(true).await;
+    let mut events = bob.engine.events();
+    let ask = async || {
+        let asked = alice.run("trust.verify", json!({ "user": bob_id })).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        alice.run("trust.verify_cancel", asked).await;
+    };
+    ask().await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    block(false).await;
+    for _ in 0..7 {
+        ask().await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let mut asked = 0;
+    while let Ok(event) = events.try_recv() {
+        asked += usize::from(event.event == "trust.verification" && event.data["step"] == "asked");
+    }
+    assert_eq!(asked, 5);
+}
+
 /// Bob gets a new identity while Alice still looks at the one before it.
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_identity_that_was_shown_is_accepted() {

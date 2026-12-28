@@ -2,7 +2,7 @@
 
 use std::{
     sync::{Arc, Weak},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use futures_util::StreamExt;
@@ -67,6 +67,10 @@ impl Protection {
         }
     }
 }
+
+/// How often one person can ask to compare pictures.
+const COMPARISONS_AN_HOUR: usize = 5;
+const HOUR: Duration = Duration::from_secs(60 * 60);
 
 /// Followed by a person: the changed identity that this device told its user about first. What they
 /// ask that person counts for this one, and not for another that the server shows afterwards.
@@ -825,7 +829,20 @@ impl Engine {
             .encryption()
             .get_verification_request(sender, flow)
             .await;
-        if let (Some(request), Some(active)) = (request, active.upgrade()) {
+        let Some(active) = active.upgrade() else {
+            return;
+        };
+        // The question covers the whole app.
+        if client.user_id() != Some(sender) {
+            let (now, most) = (Instant::now(), COMPARISONS_AN_HOUR);
+            if client.is_user_ignored(sender).await
+                || !active.comparisons.may(sender, now, most, HOUR)
+            {
+                tracing::info!("Ignored a request to compare pictures");
+                return;
+            }
+        }
+        if let Some(request) = request {
             self.follow_request(&active, request).await;
         }
     }

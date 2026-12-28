@@ -899,6 +899,7 @@ impl Engine {
             call: Default::default(),
             joining: Default::default(),
             rings: Default::default(),
+            comparisons: Default::default(),
             news: Default::default(),
             key_check: Default::default(),
             endings: Default::default(),
