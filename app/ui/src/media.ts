@@ -1,62 +1,131 @@
 /** Files: opening encrypted ones, and getting ones ready to send. All of it happens on the device. */
 import { useEffect, useState } from 'react'
 import { run } from './engine'
+import { sizeOf } from './pictures'
+import { PHONE } from './system'
 import type { MediaSource } from './types'
 
-const open = new Map<string, Promise<string>>()
-const order: string[] = []
+type Opened = { blob: Blob; size: ReturnType<typeof sizeOf> }
+type Kept = { url: Promise<string>; file: Opened | null; uses: number }
+const open = new Map<string, Kept>()
+/** Goes up when everything is forgotten, so that an answer that comes later isn't kept. */
+let life = 0
+
+/** Decrypted files stay in memory up to this many bytes. Chromium writes more than that to the disk, unencrypted. */
+const ROOM = PHONE ? 32e6 : 256e6
+/** A picture of a few kilobytes can take gigabytes when it's drawn. A phone's best camera makes 50 million points. */
+const DRAWN = 64e6
+const FACE = 16e6
 
 const keyOf = (source: MediaSource) => ('file' in source ? source.file.url : source.url)
 
-/** Decrypted files are kept as object URLs, the last hundred of them. */
-export function mediaUrl(source: MediaSource, mime?: string): Promise<string> {
-  const key = keyOf(source)
-  let url = open.get(key)
-  if (!url) {
-    url = run<{ data: string }>('media.get', { source }).then(({ data }) => {
-      const bytes = Uint8Array.from(atob(data), (letter) => letter.charCodeAt(0))
-      return URL.createObjectURL(new Blob([bytes], { type: safeType(mime) }))
-    })
-    open.set(key, url)
-    url.catch(() => open.delete(key))
-    order.push(key)
-    if (order.length > 100) {
-      const old = order.shift()!
-      open.get(old)?.then(URL.revokeObjectURL, () => {})
-      open.delete(old)
-    }
+function keep(key: string, get: () => Promise<Opened>): Kept {
+  const known = open.get(key)
+  if (known) {
+    // The newest stand last.
+    open.delete(key)
+    open.set(key, known)
+    return known
   }
-  return url
+  const mine = life
+  const kept: Kept = { url: Promise.resolve(''), file: null, uses: 0 }
+  kept.url = get().then((file) => {
+    if (mine !== life) throw { code: 'locked', message: 'Nacre was locked.' }
+    kept.file = file
+    trim(kept)
+    return URL.createObjectURL(file.blob)
+  })
+  open.set(key, kept)
+  kept.url.catch(() => open.get(key) === kept && open.delete(key))
+  return kept
+}
+
+function trim(newest?: Kept) {
+  let bytes = [...open.values()].reduce((sum, { file }) => sum + (file?.blob.size ?? 0), 0)
+  for (const [key, kept] of open) {
+    if (bytes <= ROOM) return
+    if (kept.uses || !kept.file || kept === newest) continue
+    bytes -= kept.file.blob.size
+    drop(key, kept)
+  }
+}
+
+function drop(key: string, { url }: Kept) {
+  open.delete(key)
+  url.then(URL.revokeObjectURL, () => {})
 }
 
 export function forgetMedia() {
-  open.forEach((url) => url.then(URL.revokeObjectURL, () => {}))
-  open.clear()
-  order.length = 0
+  life++
+  open.forEach((kept, key) => drop(key, kept))
+}
+
+async function fetched(source: MediaSource, mime?: string): Promise<Opened> {
+  const { data } = await run<{ data: string }>('media.get', { source })
+  const bytes = Uint8Array.from(atob(data), (letter) => letter.charCodeAt(0))
+  return { blob: new Blob([bytes], { type: safeType(mime) }), size: sizeOf(bytes) }
+}
+const file = (source: MediaSource, mime?: string) => keep(keyOf(source), () => fetched(source, mime))
+export const mediaUrl = (source: MediaSource, mime?: string): Promise<string> => file(source, mime).url
+
+/** Keeps a file while something plays it. */
+export function hold(source: MediaSource): () => void {
+  const kept = open.get(keyOf(source))
+  if (!kept) return () => {}
+  kept.uses++
+  return () => { kept.uses-- }
 }
 
 /** A sender picks the type. Only types that can't run as a page are used. */
 const safeType = (mime = 'image/jpeg') =>
   /^(image\/(jpeg|png|gif|webp|avif|bmp)|video\/(mp4|webm|quicktime|ogg)|audio\/[\w.+-]+)$/.test(mime) ? mime : 'application/octet-stream'
 
-export function useMedia(source: MediaSource | null | undefined, mime?: string) {
+/** Something to show for as long as it's on the screen. A picture that claims an absurd size isn't drawn. */
+function useKept(key: string | null, get: () => Kept, picture: boolean) {
   const [state, setState] = useState<{ url: string | null; failed: boolean }>({ url: null, failed: false })
-  const key = source ? keyOf(source) : null
   useEffect(() => {
     let current = true
     setState({ url: null, failed: false })
-    if (source) {
-      mediaUrl(source, mime).then(
-        (url) => current && setState({ url, failed: false }),
-        () => current && setState({ url: null, failed: true }),
-      )
+    if (key === null) return
+    const kept = get()
+    kept.uses++
+    kept.url.then(
+      (url) => {
+        const size = kept.file?.size
+        const fits = !picture || (size && size.width * size.height <= DRAWN)
+        if (current) setState(fits ? { url, failed: false } : { url: null, failed: true })
+      },
+      () => current && setState({ url: null, failed: true }),
+    )
+    return () => {
+      current = false
+      kept.uses--
+      trim()
     }
-    return () => void (current = false)
     // The key names the source.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, mime])
+  }, [key, picture])
   return state
 }
+
+export const useMedia = (source: MediaSource | null | undefined, mime: string | undefined, picture: boolean) =>
+  useKept(source ? keyOf(source) : null, () => file(source!, mime), picture)
+
+/** Profile pictures come from anyone, at any size. They are drawn small, one after the other. */
+let turn: Promise<unknown> = Promise.resolve()
+export const useFace = (url: string | null | undefined) =>
+  useKept(url ? `face ${url}` : null, () => keep(`face ${url}`, async () => {
+    const { blob, size } = await fetched({ url: url! })
+    if (!size || size.width * size.height > FACE) throw { message: 'That picture is too large.' }
+    const mine = turn.then(async () => {
+      const picture = await createImageBitmap(blob)
+      const small = await shrink(picture, picture.width, picture.height, Math.min(1024, 256 * (Math.max(size.width, size.height) / Math.min(size.width, size.height))), 0.86)
+      picture.close()
+      return { blob: small.blob, size: { width: small.width, height: small.height } }
+    })
+    turn = mine.catch(() => {})
+    return mine
+  }), true)
 
 export async function toBase64(blob: Blob): Promise<string> {
   const url = await new Promise<string>((resolve, reject) => {

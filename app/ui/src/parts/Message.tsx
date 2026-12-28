@@ -2,7 +2,7 @@ import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, FileText, Forward, 
 import { type ReactNode, memo, useEffect, useRef, useState } from 'react'
 import { run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, length, machine, membership, profileChange, size, state, thumbnail } from '../format'
-import { mediaUrl, useMedia } from '../media'
+import { hold, mediaUrl, useMedia } from '../media'
 import { attempt, say } from '../store'
 import { saveFile } from '../system'
 import type { FileInfo, Item, Quote, RoomSummary } from '../types'
@@ -232,13 +232,15 @@ export async function save(file: FileInfo) {
 function Picture({ kind, file }: { kind: string; file: FileInfo }) {
   const [open, setOpen] = useState(false)
   const small = thumbnail(file)
-  const { url, failed } = useMedia(small ?? (kind === 'image' ? file.source : null), small ? 'image/jpeg' : file.info?.mimetype)
+  // Without a small picture the whole one is fetched. A large one only when someone asks for it.
+  const waits = !small && kind === 'image' && !((file.info?.size ?? Infinity) <= 2e6)
+  const { url, failed } = useMedia(small ?? (kind === 'image' && !waits ? file.source : null), small ? 'image/jpeg' : file.info?.mimetype, true)
   const { w = 4, h = 3 } = file.info ?? {}
   const width = Math.min(320, Math.max(150, (w / h) * 340))
   return (
     <>
       <button type="button" className="picture-button" style={{ width, aspectRatio: `${w} / ${h}` }} onClick={() => setOpen(true)} aria-label={`Open ${FILE_WORDS[kind].toLowerCase()} ${file.name}${kind === 'video' && file.info?.duration ? `, ${length(file.info.duration)}` : ''}`}>
-        {url ? <img src={url} alt="" /> : failed ? <span className="picture-gone">Not loaded</span> : <span className="picture-wait" />}
+        {url ? <img src={url} alt="" /> : failed ? <span className="picture-gone">Not shown</span> : waits ? <span className="picture-gone">Photo{file.info?.size ? `, ${size(file.info.size)}` : ''}</span> : <span className="picture-wait" />}
         {kind === 'video' && <span className="play"><Play size={24} fill="currentColor" aria-hidden /></span>}
         {kind === 'video' && file.info?.duration && <span className="duration">{length(file.info.duration)}</span>}
       </button>
@@ -248,7 +250,7 @@ function Picture({ kind, file }: { kind: string; file: FileInfo }) {
 }
 
 function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose: () => void }) {
-  const { url, failed } = useMedia(file.source, file.info?.mimetype)
+  const { url, failed } = useMedia(file.source, file.info?.mimetype, kind === 'image')
   const box = useRef<HTMLDialogElement>(null)
   useEffect(() => box.current!.showModal(), [])
   return (
@@ -258,7 +260,7 @@ function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose
         <button type="button" onClick={() => save(file)}>Save</button>
         <button type="button" onClick={onClose}>Close</button>
       </header>
-      {url ? kind === 'image' ? <img src={url} alt={file.name} /> : <video src={url} controls autoPlay playsInline /> : failed ? <p>This file couldn’t be opened.</p> : <span className="spinner" />}
+      {url ? kind === 'image' ? <img src={url} alt={file.name} /> : <video src={url} controls autoPlay playsInline /> : failed ? <p>Nacre can’t show this file. You can still save it.</p> : <span className="spinner" />}
     </dialog>
   )
 }
@@ -270,11 +272,13 @@ function Sound({ file, voice }: { file: FileInfo; voice: boolean }) {
   const total = file.info?.duration ?? 0
   const bars = file.waveform?.length ? file.waveform.slice(0, 120).map((level) => (level > 1 ? level / 1024 : level)) : Array.from({ length: 40 }, (_, index) => 0.25 + 0.2 * Math.sin(index))
   const loudest = Math.max(0.15, ...bars)
-  useEffect(() => () => audio.current?.pause(), [])
+  const release = useRef(() => {})
+  useEffect(() => () => { audio.current?.pause(); release.current() }, [])
   async function toggle() {
     if (!audio.current) {
       const url = await attempt(mediaUrl(file.source, file.info?.mimetype ?? 'audio/webm'))
       if (!url) return
+      release.current = hold(file.source)
       const player = (audio.current = new Audio(url))
       player.ontimeupdate = () => setAt(player.currentTime * 1000)
       player.onplay = () => setPlaying(true)
