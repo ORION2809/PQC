@@ -57,7 +57,8 @@ export class Book {
   }
   /** 'stays', 'goes' at a time, or 'unsure', for a message sent at a moment. */
   fate(room, at) {
-    const all = [{ at: 0, seconds: 0 }, ...(this.timers.get(room) ?? [])]
+    // What was asked for may never have got there, so the server's own list counts when there is one.
+    const all = [{ at: 0, seconds: 0 }, ...(this.held?.get(room) ?? this.timers.get(room) ?? [])]
     const now = all.filter((one, index) => one.at <= at + 4000 && (all[index + 1]?.at ?? Infinity) > at - 20_000).map((one) => one.seconds)
     if (now.every((one) => one === 0)) return { kind: 'stays' }
     if (now.every((one) => one > 0)) return { kind: 'goes', by: at + Math.max(...now) * 1000 }
@@ -76,6 +77,7 @@ export class Book {
         const one = { ...row, json: undefined, content, redacted: redacted.has(row.id), relation: content['m.relates_to']?.rel_type }
         rooms.set(row.room, [...(rooms.get(row.room) ?? []), one])
       }
+      this.held = new Map([...rooms].map(([room, all]) => [room, all.filter((one) => one.type === 'io.github.orion2809.disappearing').map((one) => ({ at: one.at, seconds: one.content.seconds ?? 0 }))]))
       return rooms
     } finally {
       db.close()

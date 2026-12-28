@@ -2543,6 +2543,11 @@ impl Room {
             .locks()
             .group_session_deduplicated_handler
             .run(self.room_id().to_owned(), async move {
+                // Before the members are read: after a break the app waits here for the news of who
+                // has joined, because someone it doesn't know about would never get the key.
+                #[cfg(feature = "post-quantum")]
+                self.ask_send_guard().await?;
+
                 {
                     let members = self
                         .client

@@ -415,6 +415,10 @@ pub(crate) struct ClientInner {
     /// store.
     pub(crate) sync_beat: event_listener::Event,
 
+    /// When the server last told this client about its rooms, see
+    /// [`Client::heard_after()`].
+    pub(crate) heard: std::sync::Mutex<Option<Instant>>,
+
     /// A central cache for events.
     pub(crate) event_cache: OnceCell<EventCache>,
 
@@ -547,6 +551,7 @@ impl ClientInner {
             respect_login_well_known,
             well_known_lookup_disabled: StdRwLock::new(well_known_lookup_disabled),
             sync_beat: event_listener::Event::new(),
+            heard: Default::default(),
             event_cache: OnceCell::new(),
             send_queue_data: send_queue,
             latest_events: OnceCell::new(),
@@ -4664,6 +4669,21 @@ impl Client {
             media_store: media_store_size,
             search_index: search_index_size,
         })
+    }
+
+    /// Wait until the server has told this client about its rooms at some point
+    /// after the given one.
+    ///
+    /// After a break the client doesn't know who has joined a room meanwhile.
+    /// A message that goes out before that can never be opened by them.
+    pub async fn heard_after(&self, moment: Instant) {
+        loop {
+            let beat = self.inner.sync_beat.listen();
+            if self.inner.heard.lock().unwrap().is_some_and(|heard| heard > moment) {
+                return;
+            }
+            beat.await;
+        }
     }
 
     /// Ask this before every message, right where the room key is shared.

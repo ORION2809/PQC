@@ -1031,6 +1031,30 @@ const BUGS = {
       return { there: all.length !== 50 || swapped.length > 0, seen: { arrived: all.length, swapped } }
     },
   },
+  B54: {
+    words: 'Someone writes without a connection, and meanwhile a new person joins the group: the new person can never open that message',
+    async run({ ben, cleo }, c) {
+      // Someone whose app has never met the new person.
+      const fay = (c.people.fay ?? await c.add('fay', ['phone'])).gadgets[0]
+      const room = await c.together(cleo.owner, [fay.owner], 'Late')
+      const run = (one, command, args) => one.page.evaluate(([command, args]) => window.ear.run(command, args).catch((error) => ({ error: error.message })), [command, { room, ...args }])
+      await run(fay, 'timeline.send', { text: 'everything is fine', mentions: [] })
+      await wait(1500)
+      fay.engine.line.set('cut')
+      await wait(300)
+      void run(fay, 'timeline.send', { text: 'written without a connection', mentions: [] })
+      await run(cleo, 'rooms.invite', { user: ben.owner.user })
+      await until(async () => (await ben.rooms())?.some((one) => one.id === room), 15_000)
+      await run(ben, 'rooms.accept', {})
+      await until(async () => (await ben.rooms())?.some((one) => one.id === room && !one.invited), 15_000)
+      await wait(1000)
+      fay.engine.line.set('good')
+      const texts = async (one) => (await run(one, 'timeline.open', {})).items?.map((item) => item.text ?? item.kind) ?? []
+      const arrived = await until(async () => (await texts(cleo)).includes('written without a connection'), 60_000)
+      const open = await until(async () => (await texts(ben)).includes('written without a connection'), 8000)
+      return { there: !open, seen: { arrived: Boolean(arrived), ben: (await texts(ben)).slice(-3) } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, offset: { type: 'string', default: '0' } } })

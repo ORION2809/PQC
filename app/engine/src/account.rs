@@ -884,6 +884,7 @@ impl Engine {
             call: Default::default(),
             joining: Default::default(),
             rings: Default::default(),
+            news: Default::default(),
             key_check: Default::default(),
             endings: Default::default(),
             backup: Default::default(),
@@ -1042,10 +1043,14 @@ impl Engine {
         // Sending pauses after a failure. It goes on by itself a little later,
         // and at once when the connection is back.
         let client = active.client.clone();
+        let held = weak.clone();
         let mut failures = client.send_queue().subscribe_errors();
         active.spawn(async move {
             while let Ok(failure) = failures.recv().await {
                 if failure.is_recoverable {
+                    let Some(active) = held.upgrade() else { return };
+                    active.news.missed();
+                    drop(active);
                     tokio::time::sleep(Duration::from_secs(5)).await;
                     client.send_queue().set_enabled(true).await;
                 }
@@ -1062,6 +1067,7 @@ impl Engine {
                 if matches!(now, SyncState::Error(_) | SyncState::Terminated) {
                     tokio::time::sleep(Duration::from_secs(3)).await;
                     let Some(active) = weak.upgrade() else { return };
+                    active.news.missed();
                     active.sync.start().await;
                 }
                 if state.next().await.is_none() {

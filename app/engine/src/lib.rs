@@ -87,6 +87,7 @@ pub(crate) struct Active {
     pub call: Mutex<Option<Arc<calls::OpenCall>>>,
     pub joining: calls::Joining,
     pub rings: calls::Rings,
+    pub news: timeline::News,
     /// When a check of people's keys last took too long.
     pub key_check: std::sync::Mutex<Option<Instant>>,
     pub endings: Arc<disappearing::Endings>,

@@ -57,6 +57,55 @@ use crate::{
 const KEYS_WAIT: Duration = Duration::from_secs(4);
 const KEYS_AGAIN: Duration = Duration::from_secs(30);
 
+/// How long a message waits, after a break, for what happened meanwhile, and how soon the next one
+/// waits again when nothing came.
+const NEWS_WAIT: Duration = Duration::from_secs(6);
+const NEWS_AGAIN: Duration = Duration::from_secs(30);
+
+/// Whether this device has heard from the server since the connection last broke.
+///
+/// A message that goes out before that can never be opened by someone who joined meanwhile.
+pub(crate) struct News {
+    /// There was a break, and nothing came since.
+    since: std::sync::Mutex<Option<Instant>>,
+    in_vain: std::sync::Mutex<Option<Instant>>,
+}
+
+/// It starts with a break: nobody knows for how long the app was closed.
+impl Default for News {
+    fn default() -> Self {
+        Self {
+            since: std::sync::Mutex::new(Some(Instant::now())),
+            in_vain: Default::default(),
+        }
+    }
+}
+
+impl News {
+    pub(crate) fn missed(&self) {
+        *self.since.lock().expect("not poisoned") = Some(Instant::now());
+    }
+
+    async fn wait(&self, client: &matrix_sdk::Client) {
+        let since = *self.since.lock().expect("not poisoned");
+        let in_vain = *self.in_vain.lock().expect("not poisoned");
+        let Some(break_at) = since.filter(|_| in_vain.is_none_or(|at| at.elapsed() > NEWS_AGAIN))
+        else {
+            return;
+        };
+        let heard = tokio::time::timeout(NEWS_WAIT, client.heard_after(break_at)).await;
+        if heard.is_err() {
+            *self.in_vain.lock().expect("not poisoned") = Some(Instant::now());
+        } else {
+            let mut since = self.since.lock().expect("not poisoned");
+            // There can have been another break by now.
+            if *since == Some(break_at) {
+                *since = None;
+            }
+        }
+    }
+}
+
 /// Who looks at a chat, and whose messages they don't want to see.
 ///
 /// The server says who is blocked, so blocking only hides. The messages stay on the device.
@@ -490,6 +539,9 @@ impl Engine {
         client.set_send_guard(Box::new(move |room| {
             let engine = engine.clone();
             Box::pin(async move {
+                if let Ok(active) = engine.active().await {
+                    active.news.wait(&active.client).await;
+                }
                 let fine = engine.is_as_it_should_be(&room).await;
                 fine.map_err(|error| error.code.to_owned())
             })
