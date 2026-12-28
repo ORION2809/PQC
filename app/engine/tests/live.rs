@@ -688,15 +688,18 @@ async fn files_come_by_themselves_but_not_without_end() {
     }
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     let line = Line::new(&server).await;
-    let ((alice, _, _), (bob, bob_id, _)) =
-        tokio::join!(register(&server, "alice"), register(&line.address, "bob"));
-    let room = chat(&alice, &bob, &bob_id).await;
-    let send = async |name: &str, length: usize| {
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&line.address, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    let send = async |who: &Device, name: &str, length: usize| {
         let file = json!({
             "room": room, "name": "file.pdf", "mime": "application/pdf", "caption": name,
             "data": STANDARD.encode(name.as_bytes()[..1].repeat(length)),
         });
-        alice.run("timeline.send_file", file).await;
+        who.run("timeline.send_file", file).await;
         let message = bob.sees(&room, name).await;
         let file = message["file"].clone();
         // It comes by itself a moment later.
@@ -710,11 +713,12 @@ async fn files_come_by_themselves_but_not_without_end() {
         })
         .await;
     };
-    let (_, large) = send("large", 60_000).await;
+    let (_, large) = send(&alice, "large", 60_000).await;
     waiting(&[&large]).await;
-    let (message, first) = send("a", 45_000).await;
-    let (_, second) = send("b", 45_000).await;
-    let (_, third) = send("c", 45_000).await;
+    let (message, first) = send(&alice, "a", 45_000).await;
+    // One person's files take half of the day at most.
+    let (_, third) = send(&alice, "b", 45_000).await;
+    let (_, second) = send(&carol, "c", 45_000).await;
     waiting(&[&large, &third]).await;
     // Alice has them: she sent them.
     assert_eq!(alice.run("media.waiting", json!({})).await, json!([]));
@@ -734,7 +738,7 @@ async fn files_come_by_themselves_but_not_without_end() {
     waiting(&[&third]).await;
 
     // What arrives has to be about as large as the message says.
-    let (_, huge) = send("huge", 100_000).await;
+    let (_, huge) = send(&alice, "huge", 100_000).await;
     let refused = get(&huge, &json!(1_000));
     let refused = bob.engine.dispatch("media.get", refused).await;
     assert_eq!(refused.unwrap_err().code, "too_big");
@@ -755,7 +759,73 @@ async fn files_come_by_themselves_but_not_without_end() {
     .await;
     *line.stuck.lock().unwrap() = Some("/media/download/");
     assert!(from_here(&second).await, "the other file went as well");
-    assert!(!from_here(&first).await, "the file is still on the device");
+    for _ in 0..10 {
+        if !from_here(&first).await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    panic!("the file is still on the device");
+}
+
+/// Needs `NACRE_TEST_FILES` as above.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_that_cant_be_opened_count_as_well() {
+    let Some(server) = server() else { return };
+    if std::env::var("NACRE_TEST_FILES").as_deref() != Ok("50000,120000") {
+        eprintln!("NACRE_TEST_FILES isn't set, so this test is skipped");
+        return;
+    }
+    let ((bob, _, _), carol) = tokio::join!(register(&server, "bob"), Anyone::new(&server));
+    let people = json!({ "name": "Crew", "people": [carol.user] });
+    let room = bob.run("rooms.start_group", people).await["room"].clone();
+    let room = room.as_str().unwrap();
+    carol.join(room).await;
+    bob.until("everyone", "rooms.info", json!({ "room": room }), |info| {
+        let people = info["people"].as_array().unwrap();
+        people.iter().filter(|one| one["invited"] == false).count() == 2
+    })
+    .await;
+    bob.run("timeline.open", json!({ "room": room })).await;
+    let upload = async |length: usize| {
+        let bytes = matrix_sdk::reqwest::Client::new()
+            .post(format!("{server}/_matrix/media/v3/upload"))
+            .bearer_auth(carol.client.access_token().unwrap())
+            .body(vec![7; length]);
+        let answer = bytes.send().await.unwrap().text().await.unwrap();
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        json!({
+            "url": answer["content_uri"], "v": "v2", "iv": "AAAAAAAAAAAAAAAAAAAAAA",
+            "hashes": { "sha256": "A".repeat(43) },
+            "key": { "kty": "oct", "key_ops": ["encrypt", "decrypt"], "alg": "A256CTR",
+                     "ext": true, "k": "A".repeat(43) },
+        })
+    };
+    let mut last = Value::Null;
+    for _ in 0..2 {
+        last = upload(45_000).await;
+        let content = json!({
+            "msgtype": "m.file", "body": "a file", "filename": "a file", "file": last,
+            "info": { "size": 45_000 },
+        });
+        carol.send(room, "m.room.message", content).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    let is_last = |one: &Value| one["file"]["url"] == last["url"];
+    bob.until("what waits", "media.waiting", json!({}), |list| {
+        list.as_array().unwrap().iter().any(is_last)
+    })
+    .await;
+
+    // The same for the small pictures that a chat shows by itself.
+    let refused = async |file: &Value, size: Value| {
+        let args = json!({ "source": { "file": file }, "size": size, "unasked": true });
+        let answer = bob.engine.dispatch("media.get", args).await;
+        answer.unwrap_err().code
+    };
+    assert_eq!(refused(&last, json!(45_000)).await, "later");
+    let large = upload(3_000_000).await;
+    assert_eq!(refused(&large, json!(null)).await, "too_big");
 }
 
 /// Everyone in a chat can write the address of its files into a message of their own.

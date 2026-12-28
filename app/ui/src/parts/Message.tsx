@@ -283,15 +283,17 @@ export async function save(file: FileInfo) {
 function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boolean }) {
   const [open, setOpen] = useState(false)
   const small = thumbnail(file)
+  const smallAway = useNotHere(small ?? file.source)
   // Without a small picture the whole one is fetched. A large one only when someone asks for it.
-  const waits = !small && kind === 'image' && (away || !((file.info?.size ?? Infinity) <= 2e6))
-  const { url, failed } = useMedia(small ?? (kind === 'image' && !waits ? file.source : null), small ? 'image/jpeg' : file.info?.mimetype, true, small ? file.info?.thumbnail_info?.size : file.info?.size)
+  const waits = small ? smallAway : kind === 'image' && (away || !((file.info?.size ?? Infinity) <= 2e6))
+  const shown = small ?? (kind === 'image' ? file.source : null)
+  const { url, failed } = useMedia(waits ? null : shown, small ? 'image/jpeg' : file.info?.mimetype, true, small ? file.info?.thumbnail_info?.size : file.info?.size, true)
   const { w = 4, h = 3 } = file.info ?? {}
   const width = Math.min(320, Math.max(150, (w / h) * 340))
   return (
     <>
       <button type="button" className="picture-button" style={{ width, aspectRatio: `${w} / ${h}` }} onClick={() => setOpen(true)} aria-label={`Open ${FILE_WORDS[kind].toLowerCase()} ${file.name}${kind === 'video' && file.info?.duration ? `, ${length(file.info.duration)}` : ''}`}>
-        {url ? <img src={url} alt="" /> : failed ? <span className="picture-gone">Not shown</span> : waits ? <span className="picture-gone">Photo{file.info?.size ? `, ${size(file.info.size)}` : ''}</span> : !away && <span className="picture-wait" />}
+        {url ? <img src={url} alt="" /> : failed ? <span className="picture-gone">Not shown</span> : waits ? <span className="picture-gone">{FILE_WORDS[kind]}{file.info?.size ? `, ${size(file.info.size)}` : ''}</span> : !away && <span className="picture-wait" />}
         {kind === 'video' && <span className="play"><Play size={24} fill="currentColor" aria-hidden /></span>}
         {kind === 'video' && file.info?.duration && <span className="duration">{length(file.info.duration)}</span>}
       </button>

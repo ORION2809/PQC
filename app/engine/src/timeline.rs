@@ -400,9 +400,15 @@ impl Engine {
                 struct Get {
                     source: MediaSource,
                     size: Option<u64>,
+                    #[serde(default)]
+                    unasked: bool,
                 }
-                let Get { source, size } = parse(args)?;
-                let bytes = self.file(&active, source, size).await?;
+                let Get {
+                    source,
+                    size,
+                    unasked,
+                } = parse(args)?;
+                let bytes = self.file(&active, source, size, unasked).await?;
                 Some(json!({ "data": STANDARD.encode(bytes) }))
             }
             // Which files aren't on this device and only come when someone asks.

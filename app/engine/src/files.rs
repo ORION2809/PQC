@@ -6,6 +6,7 @@
 //! could fill the device. The interface says so next to them.
 
 use std::{
+    collections::BTreeMap,
     sync::{Arc, LazyLock},
     time::Duration,
 };
@@ -19,7 +20,7 @@ use matrix_sdk::{
         MediaRetentionPolicy,
     },
     ruma::{
-        EventId, OwnedEventId, OwnedMxcUri,
+        EventId, OwnedEventId, OwnedMxcUri, OwnedUserId, UserId,
         events::room::{
             MediaSource,
             message::{MessageType, OriginalSyncRoomMessageEvent, RoomMessageEventContent},
@@ -103,7 +104,11 @@ const PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 /// Nothing larger is taken in, also when someone asks for it: it has to fit in memory.
 const LARGEST: u64 = if PHONE { 200 * MB } else { 500 * MB };
 /// Pictures of people and chats are small and have no message that says how large.
-const LARGEST_PICTURE: u64 = 20 * MB;
+const LARGEST_PICTURE: u64 = 5 * MB;
+/// The small picture that stands for a photo or a video, whatever its message says.
+const LARGEST_SMALL: u64 = 2 * MB;
+/// After so many tries a file waits for someone who opens it.
+const TRIES: u8 = 3;
 
 /// What is fetched without being asked for.
 struct Limits {
@@ -141,6 +146,20 @@ struct Waiting {
     /// Only when someone asks for it, or on another day.
     later: bool,
     tries: u8,
+    #[serde(default)]
+    small: bool,
+    /// Who sent it, unless it was this user.
+    #[serde(default)]
+    from: Option<OwnedUserId>,
+}
+
+impl Waiting {
+    /// Whether it doesn't come by itself now.
+    fn is_too_much(&self, today: &Fetched) -> bool {
+        self.tries >= TRIES
+            || self.size.is_some_and(|size| size > LIMITS.file)
+            || today.is_full(self.from.as_deref(), self.size.unwrap_or(0))
+    }
 }
 
 /// Everyone in a chat knows where its files are and can name them again in a message of their own.
@@ -160,10 +179,31 @@ enum OfMessage {
     Addresses(Vec<OwnedMxcUri>),
 }
 
-#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+/// What came on one day without being asked for, also of files that couldn't be opened.
+#[derive(Default, Serialize, Deserialize)]
 struct Fetched {
     day: u64,
     bytes: u64,
+    #[serde(default)]
+    from: BTreeMap<OwnedUserId, u64>,
+}
+
+impl Fetched {
+    /// Is there no room for this much more? One person's files take half of a day at most, so that
+    /// those of the others still come.
+    fn is_full(&self, from: Option<&UserId>, more: u64) -> bool {
+        let theirs = from.and_then(|from| self.from.get(from)).copied();
+        self.bytes.saturating_add(more) > LIMITS.day
+            || from.is_some() && theirs.unwrap_or(0).saturating_add(more) > LIMITS.day / 2
+    }
+
+    fn add(&mut self, from: Option<OwnedUserId>, more: u64) {
+        self.bytes = self.bytes.saturating_add(more);
+        if let Some(from) = from {
+            let theirs = self.from.entry(from).or_default();
+            *theirs = theirs.saturating_add(more);
+        }
+    }
 }
 
 pub(crate) struct Files {
@@ -184,19 +224,29 @@ impl Default for Files {
     }
 }
 
-fn everything_in(message: &MessageType) -> Vec<(MediaSource, Option<u64>)> {
+/// A file that a message names.
+struct Named {
+    source: MediaSource,
+    size: Option<u64>,
+    small: bool,
+}
+
+fn everything_in(message: &MessageType) -> Vec<Named> {
     // The interface gets the same description, so read it the same way.
     let file = crate::timeline::message_json(message)["file"].take();
     let info = &file["info"];
     let thumbnail = json!({ "file": info["thumbnail_file"] });
     [
-        (&thumbnail, &info["thumbnail_info"]["size"]),
-        (&file["source"], &info["size"]),
+        (&thumbnail, &info["thumbnail_info"]["size"], true),
+        (&file["source"], &info["size"], false),
     ]
     .into_iter()
-    .filter_map(|(source, size)| {
-        let source = serde_json::from_value(source.clone()).ok()?;
-        Some((source, size.as_u64()))
+    .filter_map(|(source, size, small)| {
+        Some(Named {
+            source: serde_json::from_value(source.clone()).ok()?,
+            size: size.as_u64(),
+            small,
+        })
     })
     .collect()
 }
@@ -218,12 +268,16 @@ fn is(one: &MediaSource, other: &MediaSource) -> bool {
 }
 
 /// How much to take in for a file whose message says this size.
-fn at_most(source: &MediaSource, size: Option<u64>) -> u64 {
-    match (size, source) {
-        (Some(size), _) => size.saturating_add(size / 10 + 64 * 1024).min(LARGEST),
-        (None, MediaSource::Encrypted(_)) => LARGEST,
-        (None, MediaSource::Plain(_)) => LARGEST_PICTURE,
-    }
+fn at_most(source: &MediaSource, size: Option<u64>, small: bool) -> u64 {
+    let most = match source {
+        MediaSource::Encrypted(_) if small => LARGEST_SMALL,
+        MediaSource::Encrypted(_) => LARGEST,
+        MediaSource::Plain(_) if small || size.is_none() => LARGEST_PICTURE,
+        MediaSource::Plain(_) => LARGEST,
+    };
+    size.map_or(most, |size| {
+        size.saturating_add(size / 10 + 64 * 1024).min(most)
+    })
 }
 
 /// Take a file off this device, but nothing else that has the same address.
@@ -250,8 +304,8 @@ async fn is_cached(client: &Client, source: &MediaSource) -> bool {
 }
 
 /// Get a file from here or from the server, but not more than `most` bytes of
-/// it. Also says how much came from the server.
-async fn fetch(client: &Client, source: MediaSource, most: u64) -> Result<(Vec<u8>, u64)> {
+/// it. Also says how much came from the server, whether or not it was the file.
+async fn fetch(client: &Client, source: MediaSource, most: u64) -> (Result<Vec<u8>>, u64) {
     let request = MediaRequestParameters {
         source,
         format: MediaFormat::File,
@@ -270,10 +324,11 @@ async fn fetch(client: &Client, source: MediaSource, most: u64) -> Result<(Vec<u
         }
         std::future::pending().await
     };
-    tokio::select! {
-        bytes = bytes => Ok((bytes?, progress.get().current as u64)),
+    let result = tokio::select! {
+        bytes = bytes => bytes.map_err(Error::from),
         () = too_big => Err(Error::new("too_big", "This file is larger than its message says.")),
-    }
+    };
+    (result, progress.get().current as u64)
 }
 
 impl Engine {
@@ -302,13 +357,14 @@ impl Engine {
                     }
                     let own = event.sender == room.own_user_id();
                     let at = event.origin_server_ts.get().into();
-                    let files: Vec<_> = sources.iter().map(|(source, _)| source.clone()).collect();
+                    let files: Vec<_> = sources.iter().map(|one| one.source.clone()).collect();
                     active.claim_files(&event.event_id, at, own, files).await;
-                    active.wait_for_files(&sources).await;
+                    let from = (!own).then_some(event.sender);
+                    active.wait_for_files(&sources, from).await;
                     // Not here: messages wait until this function is through.
                     let again = weak.clone();
                     active.spawn(async move {
-                        for (file, _) in &sources {
+                        for Named { source: file, .. } in &sources {
                             for wait in AGAIN {
                                 tokio::time::sleep(Duration::from_secs(wait)).await;
                                 let Some(active) = again.upgrade() else {
@@ -377,23 +433,17 @@ impl Engine {
         let Some(mut one) = find(active.waiting().await) else {
             return;
         };
-        let most = at_most(&one.source, one.size).min(LIMITS.file);
-        let enough = one.size.is_some_and(|size| size > LIMITS.file)
-            || active
-                .fetched_today(0)
-                .await
-                .saturating_add(one.size.unwrap_or(0))
-                > LIMITS.day;
+        let most = at_most(&one.source, one.size, one.small).min(LIMITS.file);
+        let enough = one.is_too_much(&active.fetched_today().await);
         if enough && is_cached(&active.client, &one.source).await {
             // Sent from this device, for example.
             return self.is_here(active, file).await;
         }
         if !enough {
-            match fetch(&active.client, one.source.clone(), most).await {
-                Ok((_, fetched)) => {
-                    active.fetched_today(fetched).await;
-                    return self.is_here(active, file).await;
-                }
+            let (result, fetched) = fetch(&active.client, one.source.clone(), most).await;
+            active.add_to_today(one.from.clone(), fetched).await;
+            match result {
+                Ok(_) => return self.is_here(active, file).await,
                 Err(error) => {
                     tracing::warn!("A file didn't get here: {error}");
                     if error.code == "not_found" {
@@ -403,7 +453,7 @@ impl Engine {
                 }
             }
         }
-        let later = enough || one.tries > 2;
+        let later = enough || one.tries >= TRIES;
         let changed = later != one.later;
         active
             .change_waiting(|all| {
@@ -429,15 +479,32 @@ impl Engine {
         }
     }
 
-    /// A file that someone wants to see. `size` is what its message says.
+    /// A file for the screen. `size` is what its message says. `unasked` is one that nobody opened:
+    /// a small picture in a chat, or someone's face.
     pub(crate) async fn file(
         &self,
         active: &Active,
         source: MediaSource,
         size: Option<u64>,
+        unasked: bool,
     ) -> Result<Vec<u8>> {
-        let most = at_most(&source, size);
-        let (bytes, _) = fetch(&active.client, source.clone(), most).await?;
+        let mut from = None;
+        if unasked {
+            let all = active.waiting().await;
+            from = all.into_iter().find(|one| is(&one.source, &source));
+            let from = from.as_ref().and_then(|one| one.from.as_deref());
+            let today = active.fetched_today().await;
+            if today.is_full(from, size.unwrap_or(0)) && !is_cached(&active.client, &source).await {
+                return Err(Error::new("later", "That was enough for one day."));
+            }
+        }
+        let most = at_most(&source, size, unasked);
+        let (bytes, fetched) = fetch(&active.client, source.clone(), most).await;
+        if unasked {
+            let from = from.and_then(|one| one.from);
+            active.add_to_today(from, fetched).await;
+        }
+        let bytes = bytes?;
         self.is_here(active, &source).await;
         Ok(bytes)
     }
@@ -480,26 +547,33 @@ impl Active {
         later.map(|one| one.source).collect()
     }
 
-    /// Adds to what was fetched today, and says how much that is.
-    async fn fetched_today(&self, more: u64) -> u64 {
-        let _guard = self.files.fetched.lock().await;
-        let mut fetched: Fetched = self.saved(FETCHED).await.unwrap_or_default();
-        if fetched.day != now() / DAY {
-            fetched = Fetched {
-                day: now() / DAY,
-                bytes: 0,
-            };
-        }
-        if more > 0 {
-            fetched.bytes = fetched.bytes.saturating_add(more);
-            self.save(FETCHED, &fetched).await;
-        }
-        fetched.bytes
+    async fn fetched_today(&self) -> Fetched {
+        let day = now() / DAY;
+        let fetched: Option<Fetched> = self.saved(FETCHED).await;
+        let today = fetched.filter(|fetched| fetched.day == day);
+        today.unwrap_or_else(|| Fetched {
+            day,
+            ..Default::default()
+        })
     }
 
-    async fn wait_for_files(&self, files: &[(MediaSource, Option<u64>)]) {
+    async fn add_to_today(&self, from: Option<OwnedUserId>, more: u64) {
+        if more > 0 {
+            let _guard = self.files.fetched.lock().await;
+            let mut fetched = self.fetched_today().await;
+            fetched.add(from, more);
+            self.save(FETCHED, &fetched).await;
+        }
+    }
+
+    async fn wait_for_files(&self, files: &[Named], from: Option<OwnedUserId>) {
         self.change_waiting(|all| {
-            for (source, size) in files {
+            for Named {
+                source,
+                size,
+                small,
+            } in files
+            {
                 // What the first message says about it stays.
                 if !all.iter().any(|one| is(&one.source, source)) {
                     all.push(Waiting {
@@ -507,6 +581,8 @@ impl Active {
                         size: *size,
                         later: false,
                         tries: 0,
+                        small: *small,
+                        from: from.clone(),
                     });
                 }
             }
@@ -550,7 +626,7 @@ impl Active {
         };
         let files = everything_in(&message.msgtype);
         if !files.is_empty() {
-            let files = files.into_iter().map(|(source, _)| source).collect();
+            let files = files.into_iter().map(|one| one.source).collect();
             let at = event.timestamp().get().into();
             self.claim_files(id, at, event.is_own(), files).await;
         }
@@ -589,16 +665,64 @@ impl Active {
 
 #[cfg(test)]
 mod tests {
-    use matrix_sdk::ruma::owned_mxc_uri;
+    use matrix_sdk::ruma::{owned_mxc_uri, owned_user_id};
 
     use super::*;
 
     #[test]
     fn a_file_may_be_a_little_larger_than_its_message_says() {
         let picture = MediaSource::Plain(owned_mxc_uri!("mxc://example.org/picture"));
-        assert_eq!(at_most(&picture, None), LARGEST_PICTURE);
-        assert_eq!(at_most(&picture, Some(0)), 64 * 1024);
-        assert_eq!(at_most(&picture, Some(10 * MB)), 11 * MB + 64 * 1024);
-        assert_eq!(at_most(&picture, Some(u64::MAX)), LARGEST);
+        assert_eq!(at_most(&picture, None, false), LARGEST_PICTURE);
+        assert_eq!(at_most(&picture, Some(0), false), 64 * 1024);
+        assert_eq!(at_most(&picture, Some(10 * MB), false), 11 * MB + 64 * 1024);
+        assert_eq!(at_most(&picture, Some(u64::MAX), false), LARGEST);
+        // What nobody asked for is small, whatever its message says.
+        assert_eq!(at_most(&picture, Some(u64::MAX), true), LARGEST_PICTURE);
+        assert_eq!(at_most(&encrypted(), Some(1000), true), 1100 + 64 * 1024);
+        assert_eq!(at_most(&encrypted(), Some(u64::MAX), true), LARGEST_SMALL);
+        assert_eq!(at_most(&encrypted(), None, true), LARGEST_SMALL);
+    }
+
+    fn encrypted() -> MediaSource {
+        let file = json!({ "file": {
+            "url": "mxc://example.org/file", "v": "v2", "iv": "AAAAAAAAAAAAAAAAAAAAAA",
+            "hashes": { "sha256": "A".repeat(43) },
+            "key": { "kty": "oct", "key_ops": ["encrypt", "decrypt"], "alg": "A256CTR", "ext": true,
+                     "k": "A".repeat(43) },
+        } });
+        serde_json::from_value(file).unwrap()
+    }
+
+    #[test]
+    fn what_earlier_versions_knew_about_files_is_still_read() {
+        let before: OfMessage = serde_json::from_value(json!(["mxc://example.org/file"])).unwrap();
+        assert!(matches!(before, OfMessage::Addresses(files) if files.len() == 1));
+        let now = serde_json::to_value(OfMessage::Files(vec![encrypted()])).unwrap();
+        let now: OfMessage = serde_json::from_value(now).unwrap();
+        assert!(matches!(now, OfMessage::Files(files) if is(&files[0], &encrypted())));
+    }
+
+    #[test]
+    fn files_wait_after_a_few_tries_or_enough_from_one_person() {
+        // As earlier versions saved it.
+        let saved = json!({ "source": encrypted(), "size": 1000, "later": true, "tries": 2 });
+        let mut file: Waiting = serde_json::from_value(saved).unwrap();
+        let mut today: Fetched = serde_json::from_value(json!({ "day": 1, "bytes": 0 })).unwrap();
+        assert!(!file.is_too_much(&today));
+        file.tries = TRIES;
+        assert!(file.is_too_much(&today));
+        file.tries = 0;
+
+        let (ann, bob) = (owned_user_id!("@ann:x"), owned_user_id!("@bob:x"));
+        file.from = Some(ann.clone());
+        today.add(Some(ann), LIMITS.day / 2 - 999);
+        assert!(file.is_too_much(&today));
+        file.from = Some(bob.clone());
+        assert!(!file.is_too_much(&today));
+        today.add(Some(bob), LIMITS.day / 2 - 999);
+        file.from = None;
+        assert!(!file.is_too_much(&today));
+        today.add(None, 999);
+        assert!(file.is_too_much(&today));
     }
 }
