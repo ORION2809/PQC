@@ -102,7 +102,7 @@ pub use file_encryption::{
 };
 pub use gossiping::{GossipRequest, GossippedSecret};
 #[cfg(feature = "post-quantum")]
-pub use identities::certificate::{HybridDevice, NotHybrid};
+pub use identities::certificate::{Fingerprint, HybridDevice};
 pub use identities::{
     Device, DeviceData, LocalTrust, OtherUserIdentity, OtherUserIdentityData, OwnUserIdentity,
     OwnUserIdentityData, UserDevices, UserIdentity, UserIdentityData,

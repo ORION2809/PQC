@@ -473,6 +473,10 @@ impl PrivateCrossSigningIdentity {
 
         let identity = OwnUserIdentityData::new(master, self_signing, user_signing)?;
         identity.mark_as_verified();
+        #[cfg(feature = "post-quantum")]
+        if let Some(fingerprint) = self.fingerprint().await {
+            identity.set_fingerprint(fingerprint);
+        }
 
         Ok(identity)
     }

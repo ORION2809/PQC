@@ -14,7 +14,7 @@
 
 //! Tests for how a device gets its own certificate to the server.
 
-use std::{assert_matches, pin::pin, sync::Arc};
+use std::{pin::pin, sync::Arc};
 
 use futures_util::FutureExt;
 use matrix_sdk_test::{async_test, ruma_response_from_json};
@@ -32,8 +32,8 @@ use strass::assert_let;
 use vodozemac::olm::OlmMessage;
 
 use crate::{
-    Account, DecryptionSettings, DeviceData, EncryptionSyncChanges, NotHybrid, OlmMachine,
-    OlmMachineBuilder, TrustRequirement,
+    Account, DecryptionSettings, DeviceData, EncryptionSyncChanges, OlmMachine, OlmMachineBuilder,
+    TrustRequirement,
     identities::certificate::check,
     machine::test_helpers::bootstrap_requests_to_keys_query_response,
     olm::{PrivateCrossSigningIdentity, SenderData, Session},
@@ -98,7 +98,7 @@ impl Server {
         };
         server.meet(&machine).await;
         server.meet(&machine).await;
-        assert_matches!(certificate_of(&machine).await, Err(NotHybrid::NoCertificate));
+        assert!(!has_certificate(&machine).await);
         (server.drops, server.certificates, server.queries) = (false, 0, 0);
 
         server
@@ -179,9 +179,10 @@ async fn open(store: &Arc<MemoryStore>) -> OlmMachine {
     OlmMachineBuilder::new(alice(), phone()).with_crypto_store(store.clone()).build().await.unwrap()
 }
 
-async fn certificate_of(machine: &OlmMachine) -> Result<(), NotHybrid> {
+async fn has_certificate(machine: &OlmMachine) -> bool {
     let device = machine.get_device(alice(), phone(), None).await.unwrap().unwrap();
-    device.check_certificate().map(|_| ())
+    let owner = machine.get_identity(alice(), None).await.unwrap().unwrap().own().unwrap();
+    check(device.as_device_keys(), owner.master_key(), owner.self_signing_key()).is_ok()
 }
 
 #[async_test]
@@ -213,7 +214,7 @@ async fn test_a_known_account_gets_a_certificate_once() {
     for _ in 0..6 {
         server.meet(&machine).await;
     }
-    certificate_of(&machine).await.unwrap();
+    assert!(has_certificate(&machine).await);
     assert_eq!((server.certificates, server.queries), (1, 2));
 
     // All else in the device's keys is as it was, or it would lose its approval.
@@ -306,7 +307,7 @@ async fn test_requests_that_were_not_sent_are_made_again() {
     }
     assert_eq!(server.certificates, 1);
     assert_eq!(server.device.as_ref(), Some(&same[0]));
-    certificate_of(&machine).await.unwrap();
+    assert!(has_certificate(&machine).await);
 }
 
 /// Several tasks of the app ask for requests at the same time. One of them
@@ -348,7 +349,7 @@ async fn test_it_does_not_matter_when_the_app_stops() {
     for _ in 0..4 {
         server.meet(&machine).await;
     }
-    certificate_of(&machine).await.unwrap();
+    assert!(has_certificate(&machine).await);
     assert_eq!(server.certificates, 1);
 }
 
@@ -364,13 +365,13 @@ async fn test_a_certificate_with_other_keys_is_replaced() {
 
     let machine = server.start().await;
     server.meet(&machine).await;
-    certificate_of(&machine).await.unwrap();
+    assert!(has_certificate(&machine).await);
     for _ in 0..3 {
         server.meet(&machine).await;
     }
     assert_eq!(server.certificates, 1);
     assert_ne!(server.device, Some(json!(device)));
-    certificate_of(&machine).await.unwrap();
+    assert!(has_certificate(&machine).await);
 }
 
 /// The certificate vouches for all the device says of itself. So the device
@@ -421,7 +422,7 @@ async fn test_without_the_master_key_there_is_no_certificate() {
         server.meet(&machine).await;
     }
     assert_eq!(server.certificates, 1);
-    certificate_of(&machine).await.unwrap();
+    assert!(has_certificate(&machine).await);
 }
 
 /// Private keys of an identity that others don't see are no use.

@@ -30,9 +30,14 @@
 //! the first statement. The Ed25519 and Curve25519 keys are in the same answer
 //! of the server and aren't repeated.
 //!
-//! Nothing decides by a certificate yet.
+//! A certificate is checked once, when the server shows it. What is stored is the
+//! result, with the device ([`HybridDevice`]) and with the identity
+//! ([`HybridIdentity`]).
+
+use std::collections::BTreeSet;
 
 use ruma::{DeviceId, DeviceKeyAlgorithm, DeviceKeyId, OwnedDeviceKeyId, UserId};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use vodozemac::{
@@ -41,6 +46,7 @@ use vodozemac::{
 };
 
 use crate::{
+    DeviceData,
     error::SignatureError,
     olm::SignedJsonObject,
     types::{DeviceKeys, MasterPubkey, SelfSigningPubkey, Signature},
@@ -51,11 +57,7 @@ const VERSION: u8 = 1;
 
 /// Why a device isn't hybrid.
 #[derive(Debug, Error)]
-pub enum NotHybrid {
-    /// The device's owner has no identity, or none that we know.
-    #[error("the owner of the device has no identity")]
-    NoIdentity,
-
+pub(crate) enum NotHybrid {
     /// The device has no certificate.
     #[error("the device has no certificate")]
     NoCertificate,
@@ -82,11 +84,14 @@ pub enum NotHybrid {
     WrongDevice,
 }
 
+/// Names an identity: a hash of the user ID and both master keys.
+pub type Fingerprint = [u8; 32];
+
 /// What a valid certificate adds to a device.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HybridDevice {
-    /// Names the owner's identity: a hash of both master keys.
-    pub fingerprint: [u8; 32],
+    /// The identity that the certificate ties the device to.
+    pub fingerprint: Fingerprint,
     /// The device's own ML-DSA key.
     pub ml_dsa_key: MlDsa65PublicKey,
 }
@@ -134,6 +139,132 @@ pub(crate) fn check(
         fingerprint: fingerprint(user, (&master_ed25519, &certificate.master)),
         ml_dsa_key: certificate.device_key,
     })
+}
+
+/// The ML-DSA side of an identity, as far as we have seen it.
+///
+/// It works like the Ed25519 master key and its pin. The first fingerprint that
+/// we see is pinned. If another one comes, someone has to accept it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct HybridIdentity {
+    /// What the certificates of the devices say.
+    fingerprint: Option<Fingerprint>,
+    /// What we have accepted.
+    pinned: Option<Fingerprint>,
+    /// We knew this identity before there were certificates and haven't seen
+    /// one yet. Only then does a device without a certificate count.
+    classical: bool,
+}
+
+impl HybridIdentity {
+    /// An identity that we meet now.
+    pub(crate) fn new() -> Self {
+        Self { fingerprint: None, pinned: None, classical: !required() }
+    }
+
+    /// An identity that was stored before there were certificates.
+    pub(crate) fn known_before() -> Self {
+        Self { fingerprint: None, pinned: None, classical: true }
+    }
+
+    /// Our own identity, whose private keys we have.
+    pub(crate) fn ours(fingerprint: Fingerprint) -> Self {
+        Self { fingerprint: Some(fingerprint), pinned: Some(fingerprint), classical: false }
+    }
+
+    /// Does a new device count, although it has no certificate?
+    pub(crate) fn is_classical(&self) -> bool {
+        self.classical
+    }
+
+    /// The fingerprint that the devices show now.
+    pub(crate) fn fingerprint(&self) -> Option<&Fingerprint> {
+        self.fingerprint.as_ref()
+    }
+
+    /// Does the identity vouch for the device? The Ed25519 signatures have to
+    /// be checked as well.
+    ///
+    /// A device that was there before the first certificate still counts. Its
+    /// other keys can't change any more.
+    pub(crate) fn vouches_for(&self, device: &DeviceData) -> bool {
+        match device.hybrid() {
+            Some(hybrid) => self.fingerprint == Some(hybrid.fingerprint),
+            None => device.is_known_before(),
+        }
+    }
+
+    /// Have the identity's keys changed since we accepted them?
+    pub(crate) fn has_pin_violation(&self) -> bool {
+        self.pinned.is_some() && self.pinned != self.fingerprint
+    }
+
+    /// The Ed25519 master key is another one, so what we saw of the last one's
+    /// devices is no longer true.
+    pub(crate) fn master_key_changed(&mut self) {
+        self.fingerprint = None;
+    }
+
+    /// Take in what the certificates of all the user's devices say.
+    pub(crate) fn see(&mut self, fingerprints: &BTreeSet<Fingerprint>) {
+        let known = [self.fingerprint, self.pinned].into_iter().flatten();
+        let shown = known.into_iter().find(|known| fingerprints.contains(known)).or_else(|| {
+            // Two new ones at once tell nothing, so neither is taken.
+            fingerprints.first().copied().filter(|_| fingerprints.len() == 1)
+        });
+
+        if shown.is_some() {
+            self.fingerprint = shown;
+        }
+    }
+
+    /// Accept what the devices show now. From the first certificate on nothing
+    /// less will do.
+    pub(crate) fn pin(&mut self) {
+        self.classical &= self.pinned.is_none() && self.fingerprint.is_none();
+        self.pinned = self.fingerprint;
+    }
+
+    /// Accept the first certificate without asking.
+    pub(crate) fn pin_first(&mut self) {
+        if self.pinned.is_none() && self.fingerprint.is_some() {
+            self.pin();
+        }
+    }
+}
+
+impl Default for HybridIdentity {
+    /// For what was stored without this field.
+    fn default() -> Self {
+        Self::known_before()
+    }
+}
+
+/// Do people and devices that we meet now need a certificate?
+///
+/// Only tests can say no, as most of them use keys that were made long before
+/// there were certificates.
+pub(crate) fn required() -> bool {
+    #[cfg(any(test, feature = "testing"))]
+    return testing::REQUIRED.get();
+
+    #[cfg(not(any(test, feature = "testing")))]
+    true
+}
+
+#[cfg(any(test, feature = "testing"))]
+pub(crate) mod testing {
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static REQUIRED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// From now on this test's thread works like the app.
+    #[cfg(test)]
+    pub(crate) fn require_certificates() {
+        REQUIRED.set(true);
+    }
 }
 
 /// Give the device a certificate, in place of one it may have.
@@ -221,7 +352,7 @@ fn device_statement(
     ))
 }
 
-fn fingerprint(user: &UserId, master: HybridKey<'_>) -> [u8; 32] {
+fn fingerprint(user: &UserId, master: HybridKey<'_>) -> Fingerprint {
     LabelledMessage::new(
         "fingerprint",
         &[user.as_bytes(), master.0.as_bytes(), master.1.as_bytes()],
@@ -240,8 +371,14 @@ impl<'a> HybridSigner<'a> {
         Self { ed25519, ml_dsa: ed25519.ml_dsa_65(role) }
     }
 
+    /// An Ed25519 key with an ML-DSA key that isn't its own.
+    #[cfg(test)]
+    pub(crate) fn with_other_key(ed25519: &'a Ed25519SecretKey, other: &Ed25519SecretKey) -> Self {
+        Self { ed25519, ml_dsa: other.ml_dsa_65(MlDsaRole::Master) }
+    }
+
     /// The fingerprint of an identity with this master key.
-    pub(crate) fn fingerprint(&self, user: &UserId) -> [u8; 32] {
+    pub(crate) fn fingerprint(&self, user: &UserId) -> Fingerprint {
         fingerprint(user, (&self.ed25519.public_key(), self.ml_dsa.public_key()))
     }
 
@@ -364,7 +501,6 @@ mod tests {
     use matrix_sdk_test::async_test;
     use proptest::prelude::*;
     use ruma::{canonical_json::to_canonical_value, device_id, user_id};
-    use serde::{Deserialize, Serialize};
     use serde_json::json;
     use vodozemac::Curve25519PublicKey;
 
@@ -662,8 +798,8 @@ mod tests {
         )
         .unwrap();
         let mallory = Ed25519SecretKey::new();
-        let [their_master, their_self_signing] = [&master, &self_signing]
-            .map(|ed25519| HybridSigner { ed25519, ml_dsa: mallory.ml_dsa_65(MlDsaRole::Master) });
+        let [their_master, their_self_signing] =
+            [&master, &self_signing].map(|ed25519| HybridSigner::with_other_key(ed25519, &mallory));
         let mut device_keys = alice.signed_again(other_curve25519).await;
         certify(
             &mut device_keys,

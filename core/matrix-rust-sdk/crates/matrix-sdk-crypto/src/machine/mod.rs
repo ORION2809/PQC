@@ -75,6 +75,8 @@ use self::own_certificate::OwnCertificate;
 use crate::dehydrated_devices::{DehydratedDevices, DehydrationError};
 #[cfg(feature = "experimental-push-secrets")]
 use crate::error::SecretPushError;
+#[cfg(feature = "post-quantum")]
+use crate::identities::certificate;
 #[cfg(feature = "experimental-msc4350")]
 use crate::identities::impersonation::{MembershipCheck, is_validly_impersonated_by};
 #[cfg(feature = "experimental-send-custom-to-device")]
@@ -537,6 +539,8 @@ impl OlmMachine {
         // FIXME: We might want in the future a more generic high-level data
         // migration mechanism (at the store wrapper layer).
         Self::migration_post_verified_latch_support(&store, &identity_manager).await?;
+        #[cfg(feature = "post-quantum")]
+        Self::ask_for_certificates_once(&store, &identity_manager).await?;
 
         Ok(Self::new_helper(
             &device_id,
@@ -566,6 +570,23 @@ impl OlmMachine {
 
             store.set_custom_value(Self::HAS_MIGRATED_VERIFICATION_LATCH, vec![0]).await?
         }
+        Ok(())
+    }
+
+    /// Have the server show us the devices of everyone we know again, as
+    /// certificates used to be thrown away.
+    #[cfg(feature = "post-quantum")]
+    async fn ask_for_certificates_once(
+        store: &Store,
+        identity_manager: &IdentityManager,
+    ) -> Result<(), CryptoStoreError> {
+        const ASKED: &str = "ASKED_FOR_CERTIFICATES";
+
+        if certificate::required() && store.get_custom_value(ASKED).await?.is_none() {
+            identity_manager.mark_all_tracked_users_as_dirty(store.cache().await?).await?;
+            store.set_custom_value(ASKED, vec![0]).await?;
+        }
+
         Ok(())
     }
 

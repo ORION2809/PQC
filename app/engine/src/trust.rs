@@ -313,7 +313,7 @@ impl Engine {
                 let members = crate::rooms::members(&room).await?;
                 for user in self.changed_identities(&room, members).await? {
                     let identity = encryption.get_user_identity(&user).await?;
-                    let identity = identity.as_ref().and_then(fingerprint);
+                    let identity = identity.as_ref().and_then(UserIdentity::name);
                     let told = match told(client, &user).await? {
                         Some(told) => Some(told),
                         None => {
@@ -344,7 +344,7 @@ impl Engine {
                     .get_user_identity(&user)
                     .await?
                     .ok_or_else(|| Error::not_found("person"))?
-                    .pin_if_master_key(&identity)
+                    .pin_if_shown(&identity)
                     .await?;
                 if accepted {
                     forget_told(client, &user).await;
@@ -916,12 +916,6 @@ fn tidy(name: &str) -> String {
         name.push('…');
     }
     name.iter().collect::<String>().trim().to_owned()
-}
-
-/// What tells one security identity of a person from another: the public master key.
-fn fingerprint(identity: &UserIdentity) -> Option<String> {
-    let key = identity.master_key().get_first_key()?;
-    Some(key.to_base64())
 }
 
 /// The library asks a failing server again and again for a quarter of an hour.

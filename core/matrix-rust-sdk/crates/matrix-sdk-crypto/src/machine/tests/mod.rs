@@ -102,6 +102,8 @@ use crate::{
 };
 
 mod decryption_verification_state;
+#[cfg(feature = "post-quantum")]
+mod hybrid_identity;
 mod interactive_verification;
 mod megolm_sender_data;
 mod olm_encryption;

@@ -675,10 +675,7 @@ impl IdentitiesBeingVerified {
         let identity = self.store.get_user_identity(self.other_user_id()).await?;
 
         Ok(if let Some(identity) = identity {
-            if self
-                .identity_being_verified
-                .as_ref()
-                .is_some_and(|i| i.master_key() == identity.master_key())
+            if self.identity_being_verified.as_ref().is_some_and(|i| i.is_same_identity(&identity))
             {
                 if verified_identities.is_some_and(|i| {
                     i.iter().any(|verified| verified.user_id() == identity.user_id())
@@ -689,11 +686,16 @@ impl IdentitiesBeingVerified {
                         the remote user: marking as verified."
                     );
 
-                    let should_request_secrets = if let UserIdentityData::Own(i) = &identity {
-                        i.mark_as_verified();
-                        true
-                    } else {
-                        false
+                    let should_request_secrets = match &identity {
+                        UserIdentityData::Own(i) => {
+                            i.mark_as_verified();
+                            true
+                        }
+                        UserIdentityData::Other(_i) => {
+                            #[cfg(feature = "post-quantum")]
+                            _i.pin_fingerprint();
+                            false
+                        }
                     };
 
                     (Some(identity), should_request_secrets)

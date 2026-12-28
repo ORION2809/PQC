@@ -35,7 +35,7 @@ use tracing::{instrument, trace};
 use vodozemac::{Curve25519PublicKey, Ed25519PublicKey, olm::SessionConfig};
 
 #[cfg(feature = "post-quantum")]
-use super::certificate::{self, HybridDevice, NotHybrid};
+use super::certificate::{self, HybridDevice};
 use super::{atomic_bool_deserializer, atomic_bool_serializer};
 #[cfg(any(test, feature = "testing", doc))]
 use crate::OlmMachine;
@@ -45,7 +45,9 @@ use crate::{
     Account, Sas, VerificationRequest,
     error::{MismatchedIdentityKeysError, OlmError, OlmResult, SignatureError},
     identities::{OwnUserIdentityData, UserIdentityData},
-    olm::{InboundGroupSession, OutboundGroupSession, Session, ShareInfo, VerifyJson},
+    olm::{
+        InboundGroupSession, OutboundGroupSession, Session, ShareInfo, SignedJsonObject, VerifyJson,
+    },
     session_manager::{CollectStrategy, withheld_code_for_device_for_share_strategy},
     store::{
         CryptoStoreWrapper, Result as StoreResult,
@@ -103,6 +105,20 @@ pub struct DeviceData {
     /// us.
     #[serde(default)]
     pub(crate) olm_wedging_index: SequenceNumber,
+    /// What a valid certificate says about these device keys.
+    #[cfg(feature = "post-quantum")]
+    #[serde(default)]
+    hybrid: Option<HybridDevice>,
+    /// We knew this device before its owner had a certificate, so it counts
+    /// without one. Devices that were stored without this field are older.
+    #[cfg(feature = "post-quantum")]
+    #[serde(default = "yes")]
+    known_before: bool,
+}
+
+#[cfg(feature = "post-quantum")]
+fn yes() -> bool {
+    true
 }
 
 fn default_timestamp() -> MilliSecondsSinceUnixEpoch {
@@ -308,16 +324,6 @@ impl Device {
         self.device_owner_identity
             .as_ref()
             .is_some_and(|owner_identity| self.inner.is_cross_signed_by_owner(owner_identity))
-    }
-
-    /// Is this device tied to its owner's identity by both kinds of signatures,
-    /// Ed25519 and ML-DSA? If not, why?
-    ///
-    /// Nothing decides by this yet.
-    #[cfg(feature = "post-quantum")]
-    pub fn check_certificate(&self) -> Result<HybridDevice, NotHybrid> {
-        let owner = self.device_owner_identity.as_ref().ok_or(NotHybrid::NoIdentity)?;
-        certificate::check(&self.inner.device_keys, owner.master_key(), owner.self_signing_key())
     }
 
     /// Is the device owner verified by us?
@@ -691,6 +697,10 @@ impl DeviceData {
             withheld_code_sent: Arc::new(AtomicBool::new(false)),
             first_time_seen_ts: MilliSecondsSinceUnixEpoch::now(),
             olm_wedging_index: Default::default(),
+            #[cfg(feature = "post-quantum")]
+            hybrid: None,
+            #[cfg(feature = "post-quantum")]
+            known_before: !certificate::required(),
         }
     }
 
@@ -1005,6 +1015,11 @@ impl DeviceData {
                 "Updated a device",
             );
 
+            #[cfg(feature = "post-quantum")]
+            if self.device_keys.to_canonical_json()? != device_keys.to_canonical_json()? {
+                // The certificate was for what the device said before.
+                self.hybrid = None;
+            }
             self.device_keys = device_keys.clone().into();
 
             Ok(true)
@@ -1078,8 +1093,41 @@ impl DeviceData {
         let mut device = DeviceData::try_from(&device_keys)
             .expect("Creating a device from our own account should always succeed");
         device.first_time_seen_ts = account.creation_local_time();
+        #[cfg(feature = "post-quantum")]
+        device.mark_as_known_before();
 
         device
+    }
+
+    /// What the device's certificate says, if it had a valid one.
+    #[cfg(feature = "post-quantum")]
+    pub fn hybrid(&self) -> Option<&HybridDevice> {
+        self.hybrid.as_ref()
+    }
+
+    /// Does the device count without a certificate?
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn is_known_before(&self) -> bool {
+        self.known_before
+    }
+
+    /// Our own device, or one of someone who doesn't have certificates yet.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn mark_as_known_before(&mut self) {
+        self.known_before = true;
+    }
+
+    /// Remember what the certificate says that came with these device keys.
+    ///
+    /// Returns `true` if it's something new. A device that had a certificate
+    /// for the same keys keeps it when the server no longer shows it.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn set_hybrid(&mut self, hybrid: Option<HybridDevice>) -> bool {
+        let new = hybrid.is_some() && hybrid != self.hybrid;
+        if new {
+            self.hybrid = hybrid;
+        }
+        new
     }
 
     /// Get the local timestamp of when this device was first persisted, in
@@ -1106,6 +1154,10 @@ impl TryFrom<&DeviceKeys> for DeviceData {
             withheld_code_sent: Arc::new(AtomicBool::new(false)),
             first_time_seen_ts: MilliSecondsSinceUnixEpoch::now(),
             olm_wedging_index: Default::default(),
+            #[cfg(feature = "post-quantum")]
+            hybrid: None,
+            #[cfg(feature = "post-quantum")]
+            known_before: !certificate::required(),
         })
     }
 }
@@ -1161,8 +1213,8 @@ pub(crate) mod testing {
 pub(crate) mod tests {
     use assert_matches::assert_matches;
     use ruma::{
-        DeviceKeyAlgorithm, DeviceKeyId, MilliSecondsSinceUnixEpoch, canonical_json::to_canonical_value,
-        device_id, user_id,
+        DeviceKeyAlgorithm, DeviceKeyId, MilliSecondsSinceUnixEpoch,
+        canonical_json::to_canonical_value, device_id, user_id,
     };
     use serde_json::json;
     use vodozemac::{Curve25519PublicKey, Ed25519PublicKey};

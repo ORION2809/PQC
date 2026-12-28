@@ -31,6 +31,7 @@ use libcrux_ml_dsa::{
     ml_dsa_65::{MLDSA65Signature, MLDSA65SigningKey, MLDSA65VerificationKey, portable},
 };
 use rand::{Rng, rng};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -175,6 +176,19 @@ impl Debug for MlDsa65PublicKey {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         // The full key is two kilobytes, a digest identifies it.
         write!(f, "MlDsa65PublicKey(sha256:{})", base64_encode(Sha256::digest(self.as_bytes())))
+    }
+}
+
+impl Serialize for MlDsa65PublicKey {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_base64())
+    }
+}
+
+impl<'de> Deserialize<'de> for MlDsa65PublicKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let key = String::deserialize(deserializer)?;
+        Self::from_base64(&key).map_err(serde::de::Error::custom)
     }
 }
 
@@ -545,6 +559,8 @@ mod test {
         let key = Ed25519SecretKey::new().ml_dsa_65(MlDsaRole::Master);
         let public_key = key.public_key();
         assert_eq!(&MlDsa65PublicKey::from_base64(&public_key.to_base64()).unwrap(), public_key);
+        let json = serde_json::to_string(public_key).unwrap();
+        assert_eq!(&serde_json::from_str::<MlDsa65PublicKey>(&json).unwrap(), public_key);
 
         let signature = key.sign(&LabelledMessage::new("test", &[])).unwrap();
         assert_eq!(MlDsa65Signature::from_base64(&signature.to_base64()).unwrap(), signature);

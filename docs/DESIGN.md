@@ -193,9 +193,9 @@ Calls, two people included, go through LiveKit with its frame encryption on.
 
 Ed25519 device keys and cross-signing stay. A forged signature is only useful at the moment
 of attack, so it cannot open recordings afterwards. ML-DSA alongside Ed25519 is the next
-version's work. The first step is done: approved devices publish a certificate (section 8a).
-**Nothing relies on it yet.** Whether a device or an identity is accepted is still decided by
-Ed25519 alone, so for now the certificate protects nobody.
+version's work. Two steps are done: approved devices publish a certificate, and the app wants one
+from new contacts and new devices (section 8a). **One-time keys, sessions and comparing pictures
+still depend on Ed25519 alone**, so someone who can forge that can still get in between.
 
 Only devices signed by their owner's identity receive keys (the SDK's identity-based
 strategy). A changed identity stops sending until the user accepts it.
@@ -230,6 +230,19 @@ A device makes its own certificate as soon as it has the private master and self
 every start it looks at what the server shows of it, and uploads the certificate again if it's
 missing or wrong, at most three times until the next start. It certifies only what it says of itself, not
 what the server shows. The certificate stays out of encrypted messages, which would grow by 22 KB each.
+
+What the app does with the certificates of others, always on top of the Ed25519 checks:
+
+- **New contact:** only devices with a valid certificate count, from the first day.
+- **Contact from before:** goes on as before until the first certificate comes. That one is accepted
+  without asking, like the first master key, and its fingerprint is pinned. Later devices need one
+  too. Devices that were there before still count without one, as their keys can't change any more.
+- **Another fingerprint** counts as a new identity: sending stops until the user accepts it, and an
+  earlier comparison no longer counts.
+- **A certificate that is gone:** what was checked once still holds for the same device keys.
+
+The app stores the result of the check and not the certificate, which would be read for each message.
+After the update it asks the server once for the devices of everyone it knows.
 
 ## 9. No silent downgrade
 
