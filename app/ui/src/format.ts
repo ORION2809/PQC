@@ -66,6 +66,9 @@ export const FILE_WORDS: Record<string, string> = {
   file: 'File',
 }
 
+/** Someone else took the user out of a chat. */
+export const OVER = 'You’re no longer in this chat.'
+
 export const disappearChoices: [number, string][] = [
   [0, 'Off'],
   [30, '30 seconds'],

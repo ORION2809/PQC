@@ -13,7 +13,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use eyeball_im::VectorDiff;
 use futures_util::StreamExt;
 use matrix_sdk::{
-    Room, RoomMemberships,
+    Room, RoomMemberships, RoomState,
     attachment::{
         AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo, Thumbnail,
     },
@@ -582,6 +582,9 @@ impl Engine {
     /// Nothing is sent without encryption, to people whose identity changed
     /// and wasn't looked at, or to someone else than the chat is with.
     async fn is_as_it_should_be(&self, room: &Room, members: Vec<RoomMember>) -> Result<()> {
+        if matches!(room.state(), RoomState::Left | RoomState::Banned) {
+            return Err(Error::new("removed", "You’re no longer in this chat."));
+        }
         if !room.latest_encryption_state().await?.is_encrypted() {
             return Err(Error::new(
                 "not_protected",
@@ -798,7 +801,15 @@ impl Engine {
         }
         let rooms = match only {
             Some(room) => vec![self.room(active, &room)?],
-            None => active.client.joined_rooms(),
+            None => {
+                let mut rooms = active.client.joined_rooms();
+                for room in active.client.rooms() {
+                    if rooms::is_over(&room).await {
+                        rooms.push(room);
+                    }
+                }
+                rooms
+            }
         };
         let mut results = Vec::new();
         for room in rooms {

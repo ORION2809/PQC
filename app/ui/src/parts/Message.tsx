@@ -47,6 +47,8 @@ type Props = {
   /** The chat's id, and whether it's for two. The summary itself changes with every message in it. */
   room: string
   direct: boolean
+  /** The chat can only be read. */
+  over: boolean
   me: string
   nameOf: (user: string) => string
   firstOfGroup: boolean
@@ -66,7 +68,7 @@ type Props = {
 
 /** In a long chat only the rows that changed are drawn again, so every prop has to stay the same
  *  thing for as long as it says the same. */
-export const MessageRow = memo(function MessageRow({ item, room, direct, me, nameOf, firstOfGroup, lastOfGroup, twin, readBy, read, quoteOver, ended, onReply, onEdit, onJump }: Props) {
+export const MessageRow = memo(function MessageRow({ item, room, direct, over, me, nameOf, firstOfGroup, lastOfGroup, twin, readBy, read, quoteOver, ended, onReply, onEdit, onJump }: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [forwarding, setForwarding] = useState(false)
@@ -80,7 +82,8 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, me, nam
   const isMessage = item.kind === 'message'
   const bare = isMessage && item.type === 'text' && /^(\p{Extended_Pictographic}(\p{Emoji_Modifier}|\uFE0F|\u200D\p{Extended_Pictographic})*\s*){1,3}$/u.test(item.text ?? '') && !item.reply
   const picture = isMessage && (item.type === 'image' || item.type === 'video')
-  const canAct = isMessage && Boolean(item.event)
+  const canForward = isMessage && Boolean(item.event)
+  const canAct = canForward && !over
 
   return (
     <div className="message" role="article" aria-label={`${item.own ? 'You' : name}, ${clock(item.at)}`} data-own={item.own} data-first={firstOfGroup} data-last={lastOfGroup} data-event={item.event ?? undefined} data-state={item.state}>
@@ -123,7 +126,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, me, nam
         {item.reactions?.length > 0 && (
           <div className="reactions">
             {item.reactions.slice(0, MOST).map(({ key, mine, people }) => (
-              <button key={key} type="button" aria-pressed={mine} onClick={() => react(key)} title={people.slice(0, MOST).map((one) => (one === me ? 'You' : nameOf(one))).join(', ')} aria-label={`${[...key].slice(0, 16).join('')}, ${people.slice(0, MOST).map((one) => (one === me ? 'you' : nameOf(one))).join(', ')}`}>
+              <button key={key} type="button" aria-pressed={mine} onClick={() => react(key)} disabled={over} title={people.slice(0, MOST).map((one) => (one === me ? 'You' : nameOf(one))).join(', ')} aria-label={`${[...key].slice(0, 16).join('')}, ${people.slice(0, MOST).map((one) => (one === me ? 'you' : nameOf(one))).join(', ')}`}>
                 {[...key].slice(0, 16).join('')}{people.length > 1 && <small>{people.length}</small>}
               </button>
             ))}
@@ -156,9 +159,9 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, me, nam
           entries={[
             canAct ? { icon: CornerUpLeft, label: 'Reply', run: () => onReply(item) } : null,
             item.text ? { icon: Copy, label: 'Copy text', run: () => navigator.clipboard.writeText(item.text!).then(() => say('Copied')) } : null,
-            canAct ? { icon: Forward, label: 'Forward', run: () => setForwarding(true) } : null,
+            canForward ? { icon: Forward, label: 'Forward', run: () => setForwarding(true) } : null,
             item.editable && item.type === 'text' && canAct ? { icon: Pencil, label: 'Edit', run: () => onEdit(item) } : null,
-            item.own && item.event ? { icon: Trash2, label: 'Delete for everyone', danger: true, run: () => setDeleting(true) } : null,
+            item.own && item.event && !over ? { icon: Trash2, label: 'Delete for everyone', danger: true, run: () => setDeleting(true) } : null,
             !item.event ? { icon: Trash2, label: 'Don’t send', danger: true, run: () => void attempt(run('timeline.cancel', which)) } : null,
           ]}
         />

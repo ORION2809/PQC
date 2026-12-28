@@ -6,7 +6,7 @@ import { Composer, type Editing } from '../parts/Composer'
 import { MessageRow, Note } from '../parts/Message'
 import { call, joinCall } from '../call'
 import { run, words } from '../engine'
-import { people, day, shortName, shownState } from '../format'
+import { people, day, OVER, shortName, shownState } from '../format'
 import { twins } from '../names'
 import { howCallsEnded } from '../notes'
 import { inView } from '../system'
@@ -81,8 +81,8 @@ export function Conversation({ room }: { room: RoomSummary }) {
               </small>
             </span>
           </button></h1>
-          <IconButton icon={Phone} label="Voice call" onClick={() => attempt(joinCall(room, false))} />
-          <IconButton icon={Video} label="Video call" onClick={() => attempt(joinCall(room, true))} />
+          {!room.over && <IconButton icon={Phone} label="Voice call" onClick={() => attempt(joinCall(room, false))} />}
+          {!room.over && <IconButton icon={Video} label="Video call" onClick={() => attempt(joinCall(room, true))} />}
           <IconButton icon={Info} label="Chat details" aria-pressed={details} onClick={() => setDetails(!details)} />
         </header>
         {online === 'offline' && <p className="offline in-chat"><WifiOff size={15} aria-hidden /> Offline. Messages are sent when you’re back.</p>}
@@ -94,7 +94,9 @@ export function Conversation({ room }: { room: RoomSummary }) {
         ) : (
           <Timeline room={room} items={chat.items} atStart={chat.atStart} me={me} nameOf={nameOf} same={same} onEdit={setEditing} />
         )}
-        {changed.length > 0 ? (
+        {room.over ? (
+          <p className="blocked">{OVER} You can read it until you delete it.</p>
+        ) : changed.length > 0 ? (
           <Changed people={changed} nameOf={nameOf} />
         ) : !room.encrypted ? (
           <p className="blocked">This chat isn’t encrypted, so Nacre doesn’t send anything to it.</p>
@@ -319,6 +321,7 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
                 item={item}
                 room={room.id}
                 direct={room.direct}
+                over={Boolean(room.over)}
                 me={me}
                 nameOf={nameOf}
                 firstOfGroup={!together(before)}

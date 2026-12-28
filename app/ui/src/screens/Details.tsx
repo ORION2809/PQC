@@ -32,6 +32,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
   }, [Boolean(info)])
   if (!info) return <aside className="details"><span className="spinner" /></aside>
 
+  const gone = info.direct || room.over
   const change = async (args: object) => {
     await attempt(run('rooms.change', { room: room.id, ...args }))
     await onChange()
@@ -95,7 +96,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
         )}
         <section className="card">
           {other && <Row icon={Ban} title={`Block ${other.name ?? shortName(other.user_id)}`} danger onClick={() => setAsking('block')} />}
-          <Row icon={LogOut} title={info.direct ? 'Delete chat' : 'Leave group'} danger onClick={() => setAsking('leave')} />
+          <Row icon={LogOut} title={gone ? 'Delete chat' : 'Leave group'} danger onClick={() => setAsking('leave')} />
         </section>
       </div>
 
@@ -107,8 +108,8 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
         ]} />
       )}
       {asking === 'leave' && (
-        <Confirm title={info.direct ? 'Delete this chat?' : 'Leave this group?'} action={info.direct ? 'Delete' : 'Leave'} danger onDone={(yes) => (yes ? leave() : setAsking(null))}>
-          <p>{info.direct ? 'It goes from your devices. The other person keeps their copy.' : 'You won’t get new messages from it, and it goes from your devices.'}</p>
+        <Confirm title={gone ? 'Delete this chat?' : 'Leave this group?'} action={gone ? 'Delete' : 'Leave'} danger onDone={(yes) => (yes ? leave() : setAsking(null))}>
+          <p>{room.over ? 'It goes from your devices.' : info.direct ? 'It goes from your devices. The other person keeps their copy.' : 'You won’t get new messages from it, and it goes from your devices.'}</p>
         </Confirm>
       )}
       {asking === 'block' && other && (

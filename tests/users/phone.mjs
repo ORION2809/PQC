@@ -77,7 +77,7 @@ export class Phone extends Gadget {
 }
 
 /** The same shape as in moves.mjs. */
-const chats = async (g) => ((await g.rooms()) ?? []).filter((one) => !one.invited)
+const chats = async (g) => ((await g.rooms()) ?? []).filter((one) => !one.invited && !one.over)
 const some = async (g, c) => { const all = await chats(g); return all.length ? c.dice.pick(all).id : null }
 const text = (c, g) => `${words(g.owner.words, c.dice)} #${c.book.token(c.dice)}`.trim()
 async function at(g, room) {

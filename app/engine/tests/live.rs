@@ -2244,6 +2244,62 @@ async fn blocking_someone_hides_their_messages_and_keeps_everything() {
     assert!(found(&alice.run("timeline.search", query).await));
 }
 
+/// Whoever is taken out of a group keeps what was said there until then, and can find it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_stays_to_be_read_when_someone_else_ends_it() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    let promise = json!({ "room": room, "text": "I promise" });
+    alice.run("timeline.send", promise).await;
+    bob.sees(&room, "I promise").await;
+    // An invitation that is taken back leaves nothing.
+    let other = json!({ "name": "Other crew", "people": [bob_id] });
+    let other = alice.run("rooms.start_group", other).await["room"].clone();
+    bob.until("the invite", "rooms.list", json!({}), |list| {
+        list["rooms"].as_array().unwrap().len() == 2
+    })
+    .await;
+    for room in [&json!(room), &other] {
+        alice
+            .run("rooms.remove", json!({ "room": room, "user": bob_id }))
+            .await;
+    }
+
+    let list = bob
+        .until("the end", "rooms.list", json!({}), |list| {
+            let rooms = list["rooms"].as_array().unwrap();
+            rooms.len() == 1 && rooms[0]["over"] == true
+        })
+        .await;
+    assert_eq!(list["rooms"][0]["id"], *room);
+    assert_eq!(list["rooms"][0]["unread"], 0);
+    let query = json!({ "query": "promise" });
+    let found = bob
+        .until("the words", "timeline.search", query, |found| {
+            !found["results"].as_array().unwrap().is_empty()
+        })
+        .await;
+    assert_eq!(found["results"][0]["room"], *room);
+    bob.sees(&room, "I promise").await;
+    let answer = json!({ "room": room, "text": "Really?" });
+    let refused = bob.engine.dispatch("timeline.send", answer).await;
+    assert_eq!(refused.unwrap_err().code, "removed");
+
+    // Until Bob deletes it. A chat that someone leaves by themselves goes at once.
+    for (one, id) in [(&bob, &room), (&carol, &room)] {
+        one.run("rooms.leave", json!({ "room": id })).await;
+        one.until("nothing", "rooms.list", json!({}), |list| {
+            list["rooms"].as_array().unwrap().is_empty()
+        })
+        .await;
+    }
+}
+
 /// The server deletes messages after a while. The phone's own copy has to stay, also for someone who
 /// was away in between and never got some of them.
 ///

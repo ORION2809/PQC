@@ -838,6 +838,11 @@ await step(['C7', 'P5'], 'Someone removed from the group gets nothing that is wr
   await ines.sees('A surprise for Tomás')
   await wait(1500)
   check((await T.getByText('A surprise for Tomás').count()) === 0, 'the removed person got the message')
+  // What was said until then stays, to be read.
+  await T.locator('.blocked', { hasText: 'You’re no longer in this chat.' }).waitFor()
+  await tomas.sees('blue pot')
+  check((await T.getByRole('textbox', { name: 'Message', exact: true }).count()) === 0, 'the removed person can still write')
+  await tomas.button('Back to chats').click()
 })
 await step(['C9'], 'Disappearing messages go for everyone', async () => {
   await mira.button('Chat details').click()
