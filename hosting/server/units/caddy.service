@@ -12,6 +12,9 @@ ExecStart=/usr/local/bin/caddy run --config /etc/nacre/Caddyfile --adapter caddy
 ExecReload=/usr/local/bin/caddy reload --config /etc/nacre/Caddyfile --adapter caddyfile --address unix//run/caddy/admin.sock --force
 Restart=always
 RestartSec=3
+# It waits for open requests to end, and lets nobody in meanwhile. An app that waits for news has one
+# open for up to 30 seconds, and asks again when it's cut off.
+TimeoutStopSec=5
 LimitNOFILE=65536
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE

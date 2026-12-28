@@ -8,6 +8,8 @@ User=livekit
 ExecStart=/usr/local/bin/livekit-server --config /etc/nacre/livekit.yaml
 Restart=always
 RestartSec=3
+# It waits for calls to end, 90 seconds unless told otherwise. They go on by themselves after it's back.
+TimeoutStopSec=5
 LimitNOFILE=65536
 NoNewPrivileges=yes
 ProtectSystem=strict
