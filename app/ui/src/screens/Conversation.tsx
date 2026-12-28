@@ -6,6 +6,7 @@ import { MessageRow, Note } from '../parts/Message'
 import { call, joinCall } from '../call'
 import { run, words } from '../engine'
 import { people, day, shortName, shownState } from '../format'
+import { howCallsEnded } from '../notes'
 import { inView } from '../system'
 import { app, attempt, chats, connection, identities, loadOlder, openRoom, readReceipts, typing, useStore, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
@@ -249,6 +250,8 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
     else void loadOlder(room.id)
   }, [wanted, items, atStart])
 
+  const calls = useMemo(() => howCallsEnded(items, me, room.in_call), [items, me, room.in_call])
+
   // Whoever has read a message, or written one, has read those before it. Without the second,
   // the marks would go away as soon as someone answers: a mark stands at one message only.
   const readTo = shown.findLastIndex((item) => item.read_by?.length || (item.own === false && !!item.event && !['membership', 'state'].includes(item.kind)))
@@ -279,6 +282,7 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
                 lastOfGroup={!together(after)}
                 readBy={item.read_by?.length ? item.read_by : NOBODY}
                 read={index <= readTo}
+                ended={calls.get(item.id)}
                 quoteOver={Boolean(item.reply?.expires_at && item.reply.expires_at < Date.now())}
                 onReply={reply}
                 onEdit={edit}

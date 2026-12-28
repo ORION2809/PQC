@@ -27,7 +27,7 @@ use matrix_sdk_ui::timeline::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Active, Engine, Error, Result, done, parse, timeline};
+use crate::{Active, Engine, Error, Result, done, ended, parse, timeline};
 
 const ARCHIVED: &str = "u.nacre.archived";
 /// How long messages are kept, in seconds. Everyone in the chat sees it.
@@ -528,6 +528,18 @@ async fn avatar(room: &Room, contact: Option<&UserId>) -> Option<String> {
     member.avatar_url().map(ToString::to_string)
 }
 
+/// The newest message was deleted because its time was over.
+async fn has_ended(room: &Room) -> bool {
+    let BaseLatest::Remote(event) = std::ops::Deref::deref(room).latest_event() else {
+        return false;
+    };
+    let Some(id) = event.event_id() else {
+        return false;
+    };
+    let end = ended::end_of(&room.client(), id).await;
+    end.is_some_and(|end| end <= crate::disappearing::now())
+}
+
 async fn preview(room: &Room) -> (Value, Option<u64>) {
     let recency = room.latest_event_timestamp().map(|at| at.get().into());
     let (unprotected, over) = match std::ops::Deref::deref(room).latest_event() {
@@ -549,6 +561,7 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
         } => {
             let content = timeline::content(&content, own);
             // Words that reached us without encryption are never shown.
+            let over = over || content["kind"] == "deleted" && has_ended(room).await;
             let content = if unprotected && content["kind"] == "message" {
                 json!({ "kind": "unprotected" })
             } else if over {

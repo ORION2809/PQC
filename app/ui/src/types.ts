@@ -67,6 +67,8 @@ export type Item = Content & {
   editable: boolean
   warning: string | null
   expires_at: number | null
+  /** What a change to the chat's settings says. */
+  detail?: { name?: string | null; seconds?: number; admins?: string[]; not_admins?: string[] } | null
 }
 
 export type RoomSummary = {

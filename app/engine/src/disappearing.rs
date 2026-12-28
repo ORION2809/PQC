@@ -168,6 +168,7 @@ impl Engine {
                 wait = wait.min(Duration::from_millis(due - now()));
                 continue;
             }
+            crate::ended::remember(&active.client, &id, ending.at).await;
             for file in &ending.files {
                 let _ = active
                     .client
@@ -230,6 +231,7 @@ impl Active {
             own: json["sender"] == json!(room.own_user_id()),
             files: files(&json),
         };
+        crate::ended::remember(&self.client, id, ending.at).await;
         self.change_endings(|all| drop(all.insert(id.to_owned(), ending)))
             .await;
         self.endings.changed.notify_one();
