@@ -203,6 +203,7 @@ The app speaks v3 only. There is no negotiation to attack.
 | Server shows a message once more, as another event | Left out: the device remembers which event each message came as |
 | Someone passes a group session's key on as their own | Changes nothing for its real owner: each person's messages are held to the device that sent us the key in their name |
 | Server deletes a message that the device has, or sends it with other content | It stays as it is, unless the deletion comes in the name of its sender or of a member who may delete messages |
+| Server answers with another message when the app asks for a quoted one | Refused if it has another ID. An encrypted reply also carries a fingerprint of the message it answers, and one that doesn't fit isn't shown |
 | Server switches key backup on | Ignored |
 | Contact uses an ordinary Matrix app | Shown as not reachable securely |
 

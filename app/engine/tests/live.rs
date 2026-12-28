@@ -218,6 +218,10 @@ async fn chat_between_two_people() {
     .await;
     let reply = alice.sees(&room, "MARKER on my way").await;
     assert_eq!(reply["reply"]["event"], first["event"]);
+    assert_eq!(
+        reply["reply"]["content"]["text"],
+        "MARKER meet at the harbour"
+    );
 
     alice
         .run(

@@ -19,7 +19,7 @@ use matrix_sdk::{
     media::{MediaFormat, MediaRequestParameters},
     room::reply::{EnforceThread, Reply},
     ruma::{
-        OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, UInt, UserId,
+        EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, UInt, UserId,
         api::client::receipt::create_receipt::v3::ReceiptType,
         events::{
             Mentions,
@@ -31,6 +31,7 @@ use matrix_sdk::{
                 },
             },
         },
+        serde::Raw,
     },
     send_queue::SendHandle,
 };
@@ -43,6 +44,7 @@ use matrix_sdk_ui::timeline::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use tokio::task::AbortHandle;
 
 use crate::{
@@ -187,7 +189,7 @@ impl Engine {
                 }
                 let content = RoomMessageEventContentWithoutRelation::text_plain(text)
                     .add_mentions(Mentions::with_user_ids(mentions));
-                let extra = extra_content(timeline.room()).await;
+                let extra = extra_content(timeline.room(), reply_to.as_deref()).await;
                 let content = match reply_to {
                     Some(event_id) => {
                         let reply = Reply {
@@ -595,8 +597,8 @@ impl Engine {
             info: Some(info),
             thumbnail,
             caption: caption.map(|caption| TextMessageEventContent::plain(caption.trim())),
+            extra_content: extra_content(timeline.room(), args.reply_to.as_deref()).await,
             in_reply_to: args.reply_to,
-            extra_content: extra_content(timeline.room()).await,
             ..Default::default()
         };
         let source = AttachmentSource::Data {
@@ -665,9 +667,43 @@ impl Engine {
     }
 }
 
-async fn extra_content(room: &Room) -> Option<Map<String, Value>> {
-    let seconds = rooms::disappearing(room).await?;
-    Some(Map::from_iter([(EXPIRES_IN.to_owned(), seconds.into())]))
+async fn extra_content(room: &Room, reply_to: Option<&EventId>) -> Option<Map<String, Value>> {
+    let mut extra = Map::new();
+    if let Some(seconds) = rooms::disappearing(room).await {
+        extra.insert(EXPIRES_IN.to_owned(), seconds.into());
+    }
+    if let Some(event) = reply_to
+        && let Ok(event) = room.load_or_fetch_event(event, None).await
+        && let Some(fingerprint) = fingerprint(event.raw())
+    {
+        extra.insert(ANSWERS.to_owned(), fingerprint.into());
+    }
+    (!extra.is_empty()).then_some(extra)
+}
+
+/// Inside the encrypted reply: a fingerprint of the message that it answers.
+///
+/// Whoever doesn't have that message asks the server for it, and the server could pick another one.
+const ANSWERS: &str = "io.github.orion2809.answers";
+
+/// Who wrote a message and what it says, before any edit.
+fn fingerprint<T>(event: &Raw<T>) -> Option<String> {
+    let event: Value = event.deserialize_as_unchecked().ok()?;
+    let content = &event["content"];
+    let kind = content["msgtype"].as_str()?;
+    let file = &content["file"]["hashes"]["sha256"];
+    let message = json!([event["sender"], kind, content["body"], file]).to_string();
+    Some(STANDARD.encode(Sha256::digest(message)))
+}
+
+/// Whether the message that is shown with a reply is the one that it answers. Replies from before
+/// this was sent along don't say.
+fn is_answered_by<T, U>(quoted: &Raw<T>, reply: &Raw<U>) -> bool {
+    let reply: Value = reply.deserialize_as_unchecked().unwrap_or_default();
+    match reply["content"][ANSWERS].as_str() {
+        Some(expected) => fingerprint(quoted).as_deref() == Some(expected),
+        None => true,
+    }
 }
 
 async fn remember_endings(
@@ -767,6 +803,15 @@ fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
     if in_clear && (value["kind"] == "message" || value["kind"] == "call") {
         // The server could have written this itself. Never show it as a message.
         value = json!({ "kind": "unprotected" });
+    }
+    if let TimelineItemContent::MsgLike(message) = event.content()
+        && let Some(reply) = &message.in_reply_to
+        && let TimelineDetails::Ready(quoted) = &reply.event
+        && let (Some(quoted), Some(reply)) = (&quoted.original_json, event.original_json())
+        && value["reply"]["content"]["kind"] == "message"
+        && !is_answered_by(quoted, reply)
+    {
+        value["reply"]["content"] = json!({ "kind": "another" });
     }
     if reader.hides(event.sender(), &value) {
         value = json!({ "kind": "hidden" });
@@ -1009,5 +1054,45 @@ fn message_json(message: &MessageType) -> Value {
             json!(document.info),
         ),
         other => json!({ "type": "text", "text": other.body() }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reply_only_fits_the_message_that_it_answers() {
+        let raw = |event: &Value| Raw::new(event).unwrap();
+        let text =
+            json!({ "sender": "@ann:x", "content": { "msgtype": "m.text", "body": "At noon?" } });
+        let reply = |content: Value| raw(&json!({ "content": content }));
+        let good = reply(json!({ "body": "Yes", ANSWERS: fingerprint(&raw(&text)) }));
+
+        assert!(is_answered_by(&raw(&text), &good));
+        // Where and when it arrived, and to whom, can differ.
+        let mut same = text.clone();
+        same["origin_server_ts"] = json!(5);
+        same["content"]["m.mentions"] = json!({});
+        assert!(is_answered_by(&raw(&same), &good));
+
+        for (place, value) in [
+            ("/sender", "@bob:x"),
+            ("/content/body", "Pay now?"),
+            ("/content/msgtype", "m.notice"),
+        ] {
+            let mut other = text.clone();
+            *other.pointer_mut(place).unwrap() = json!(value);
+            assert!(!is_answered_by(&raw(&other), &good), "{place}");
+        }
+        let mut other = text.clone();
+        other["content"]["file"] = json!({ "hashes": { "sha256": "abc" } });
+        assert!(!is_answered_by(&raw(&other), &good));
+
+        // An older reply doesn't say what it answers.
+        assert!(is_answered_by(
+            &raw(&text),
+            &reply(json!({ "body": "Yes" }))
+        ));
     }
 }

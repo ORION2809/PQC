@@ -789,3 +789,20 @@ async fn test_is_dm_using_at_most_two_members_definition() {
         server.sync_room(&client, JoinedRoomBuilder::default().set_joined_members_count(3)).await;
     assert!(!room.compute_is_dm().await.unwrap());
 }
+
+#[async_test]
+async fn test_a_fetched_event_has_the_requested_id() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room = server.sync_default_joined_room(&client).await;
+
+    let f = EventFactory::new().default_room();
+    let event = f.text_msg("hello").sender(User::Alice).event_id(event_id!("$one")).into_event();
+    server.mock_room_event().ok(event).mount().await;
+
+    let event = room.event(event_id!("$one"), None).await.unwrap();
+    assert_eq!(event.event_id(), Some(event_id!("$one")));
+    // The server has the same answer for everything.
+    room.event(event_id!("$another"), None).await.unwrap_err();
+    room.load_or_fetch_event(event_id!("$another"), None).await.unwrap_err();
+}
