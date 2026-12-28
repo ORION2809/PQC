@@ -131,6 +131,11 @@ pub enum MegolmError {
     #[error(transparent)]
     Store(#[from] CryptoStoreError),
 
+    /// There is no room key to encrypt with, or it was used up. Share a new one
+    /// and try again.
+    #[error("there is no room key to encrypt with, or it was used up")]
+    NoRoomKeyToEncrypt,
+
     /// An encrypted message wasn't decrypted, because the sender's
     /// cross-signing identity did not satisfy the requested
     /// [`crate::TrustRequirement`].

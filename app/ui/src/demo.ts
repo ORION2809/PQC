@@ -186,7 +186,7 @@ export function demo(deliver: Deliver, scene: string) {
         case 'timeline.open': return settle({ items: shown(args.room), draft: args.room === '!olaf' ? 'Thanks, I’ll look at the comments ton' : null, session: 1 }, 250)
         case 'timeline.older': return { at_start: true }
         case 'timeline.search': return settle({ results: Object.values(timelines).flat().filter((one) => one.text?.toLowerCase().includes(String(args.query).toLowerCase())).map((one) => ({ room: one.sender === who('ines').user_id ? '!club' : '!tomas', room_name: one.sender === who('ines').user_id ? 'Boat club' : 'Tomás Reyes', event: one.event, sender: one.sender, at: one.at, content: one })) })
-        case 'trust.changed': return { people: scene === 'changed' && args.room === '!tomas' ? [who('tomas').user_id] : [] }
+        case 'trust.changed': return { people: scene === 'changed' && args.room === '!tomas' ? [{ user: who('tomas').user_id, identity: '', again: false }] : [] }
         case 'trust.contact': return { known: true, verified: args.user !== who('olaf').user_id && args.user !== who('jonas').user_id, changed: false }
         case 'trust.devices': return settle({ devices: [
           { id: 'NACREDEMO1', name: 'MacBook Air', last_seen: now, this: true, approved: true },

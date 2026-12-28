@@ -84,6 +84,8 @@ export type RoomSummary = {
   direct: boolean
   contact: string | null
   invited: boolean
+  /** Someone else took the user out of it. It can only be read. */
+  over?: boolean
   inviter: { user_id?: string; name?: string } | null
   encrypted: boolean
   unread: number

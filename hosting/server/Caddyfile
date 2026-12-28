@@ -54,7 +54,8 @@ https://@NAME@:8443 {
 		header Content-Type application/json
 		respond `{"m.homeserver":{"base_url":"https://@NAME@"}}`
 	}
-	# Which version of this repository runs here, and for how many days messages stay.
+	# Which version of this repository runs here, for how many days messages stay, and when the
+	# database was last put back to a copy.
 	handle_path /.well-known/nacre/* {
 		root * /var/www/nacre/about
 		file_server

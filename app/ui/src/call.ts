@@ -18,6 +18,7 @@ import MediaWorker from './media-worker?worker'
 import { code, listen, run, words } from './engine'
 import { attempt, say, Store } from './store'
 import { shortName } from './format'
+import { type Key, userOf, withKey } from './keys'
 import { twins } from './names'
 import type { RoomInfo, RoomSummary } from './types'
 
@@ -81,13 +82,12 @@ class Keys extends BaseKeyProvider {
 let members = new Set<string>()
 const belongs = (participant: RemoteParticipant) => members.has(participant.identity)
 
-type Key = { call: string; identity: string; index: number; key: string }
 let live: { room: Room; keys: Keys; worker: Worker; undecodable: Set<string> } | null = null
 /** The keys of this call. They can arrive before the connection stands, and a new connection needs them again. */
 let known: Key[] = []
 
 listen('calls.key', (key: Key) => {
-  known = [...known.filter((one) => one.identity !== key.identity || one.index !== key.index).slice(-127), key]
+  known = withKey(known, key)
   if (missing.delete(key.identity)) look()
   if (live && call.get()?.call === key.call) void live.keys.set(key.identity, key.index, key.key)
   setTimeout(() => retire(key), OVERLAP)
@@ -144,8 +144,6 @@ listen('calls.removed', ({ room }: { room: string }) => {
 listen('app.state', ({ phase }: { phase: string }) => {
   if (phase === 'locked' || phase === 'signed_out') void hangUp()
 })
-
-const userOf = (identity: string) => identity.split('|')[0]
 
 function seat(participant: Participant): Seat {
   const track = (source: Track.Source) => {

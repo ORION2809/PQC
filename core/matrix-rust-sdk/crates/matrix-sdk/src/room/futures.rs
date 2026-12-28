@@ -21,6 +21,8 @@ use std::borrow::Borrow;
 use std::{future::IntoFuture, time::Duration};
 
 use eyeball::SharedObservable;
+#[cfg(feature = "e2e-encryption")]
+use matrix_sdk_base::crypto::MegolmError;
 use matrix_sdk_base::deserialized_responses::EncryptionInfo;
 use matrix_sdk_common::boxed_into_future;
 use mime::Mime;
@@ -431,12 +433,23 @@ async fn prepare_message_like_event<'a>(
                 "Sending encrypted event because the room is encrypted.",
             );
 
-            ensure_room_encryption_ready(room).await?;
+            // One after the other: a message in between could use up the room key.
+            let turn = room.client.locks().encrypting.of(room.room_id());
+            let _turn = turn.lock().await;
+            let mut tries = 0;
 
-            let olm = room.client.olm_machine().await;
-            let olm = olm.as_ref().expect("Olm machine wasn't started");
+            let result = loop {
+                ensure_room_encryption_ready(room).await?;
 
-            let result = olm.encrypt_room_event_raw(room.room_id(), event_type, &content).await?;
+                let olm = room.client.olm_machine().await;
+                let olm = olm.as_ref().expect("Olm machine wasn't started");
+
+                match olm.encrypt_room_event_raw(room.room_id(), event_type, &content).await {
+                    // Its time was over just now.
+                    Err(MegolmError::NoRoomKeyToEncrypt) if tries < 3 => tries += 1,
+                    result => break result?,
+                }
+            };
             content = result.content.cast();
             encryption_info = Some(result.encryption_info);
             event_type = "m.room.encrypted";

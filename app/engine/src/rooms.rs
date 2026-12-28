@@ -510,22 +510,38 @@ fn new_room(
 }
 
 async fn room_list(active: &Active) -> Result<Value> {
-    let rooms: Vec<_> = active
-        .client
-        .rooms()
-        .into_iter()
-        .filter(|room| {
-            matches!(room.state(), RoomState::Joined | RoomState::Invited) && !room.is_space()
-        })
-        .collect();
+    let mut rooms = active.client.rooms();
+    rooms.retain(|room| !room.is_space());
+    let shown = join_all(rooms.iter().map(async |room| {
+        matches!(room.state(), RoomState::Joined | RoomState::Invited) || is_over(room).await
+    }));
+    let mut shown = shown.await.into_iter();
+    rooms.retain(|_| shown.next().unwrap_or(false));
     let mut rooms = join_all(rooms.iter().map(summary)).await;
     rooms.retain(|room| !room.is_null());
     rooms.sort_by_key(|room| std::cmp::Reverse(room["at"].as_u64().unwrap_or(0)));
     Ok(json!({ "rooms": rooms }))
 }
 
+/// Whether someone else took this user out of a chat. What was said until then is on this device,
+/// perhaps nowhere else, so the chat stays to be read until the user deletes it.
+pub(crate) async fn is_over(room: &Room) -> bool {
+    if !matches!(room.state(), RoomState::Left | RoomState::Banned) {
+        return false;
+    }
+    let last = std::ops::Deref::deref(room).latest_event();
+    if matches!(last, BaseLatest::None | BaseLatest::RemoteInvite { .. }) {
+        // An invitation that was taken back. There's nothing to read.
+        return false;
+    }
+    let me = room.get_member_no_sync(room.own_user_id()).await;
+    let me = me.ok().flatten();
+    me.is_none_or(|me| me.event().sender() != room.own_user_id())
+}
+
 async fn summary(room: &Room) -> Value {
     let invited = room.state() == RoomState::Invited;
+    let over = !invited && room.state() != RoomState::Joined;
     let (preview, at) = preview(room).await;
     let tags = room.tags().await.ok().flatten().unwrap_or_default();
     let is_dm = room.is_direct().await.unwrap_or(false) && is_for_two(room).await;
@@ -549,15 +565,17 @@ async fn summary(room: &Room) -> Value {
         "direct": is_dm,
         "contact": contact,
         "invited": invited,
+        "over": over,
         "inviter": inviter,
         "encrypted": room.encryption_state().is_encrypted(),
-        "unread": room.num_unread_messages(),
-        "mentions": room.num_unread_mentions(),
-        "marked_unread": room.is_marked_unread(),
+        // The server takes no word any more on what was read in a chat that is over.
+        "unread": if over { 0 } else { room.num_unread_messages() },
+        "mentions": if over { 0 } else { room.num_unread_mentions() },
+        "marked_unread": !over && room.is_marked_unread(),
         "pinned": tags.contains_key(&TagName::Favorite),
         "archived": tags.contains_key(&archived()),
         "muted": muted,
-        "in_call": room.has_active_room_call(),
+        "in_call": !over && room.has_active_room_call(),
         "people": room.active_members_count(),
         "preview": preview,
         "at": at.map(crate::disappearing::sane),

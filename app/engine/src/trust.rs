@@ -2,7 +2,7 @@
 
 use std::{
     sync::{Arc, Weak},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use futures_util::StreamExt;
@@ -68,6 +68,14 @@ impl Protection {
     }
 }
 
+/// How often one person can ask to compare pictures.
+const COMPARISONS_AN_HOUR: usize = 5;
+const HOUR: Duration = Duration::from_secs(60 * 60);
+
+/// Followed by a person: the changed identity that this device told its user about first. What they
+/// ask that person counts for this one, and not for another that the server shows afterwards.
+const TOLD: &str = "nacre.told.";
+
 const BACKUP_KEY_EVENT: &str = "io.github.orion2809.backup_key";
 
 #[derive(Serialize, Deserialize)]
@@ -89,6 +97,13 @@ struct Unlock {
 #[derive(Deserialize)]
 struct UserArg {
     user: OwnedUserId,
+}
+
+/// Someone's security identity as `trust.changed` showed it.
+#[derive(Deserialize)]
+struct Shown {
+    user: OwnedUserId,
+    identity: String,
 }
 
 #[derive(Deserialize)]
@@ -299,25 +314,41 @@ impl Engine {
                 for user in self.changed_identities(&room, members).await? {
                     let identity = encryption.get_user_identity(&user).await?;
                     let identity = identity.as_ref().and_then(fingerprint);
-                    people.push(json!({ "user": user, "identity": identity }));
+                    let told = match told(client, &user).await? {
+                        Some(told) => Some(told),
+                        None => {
+                            if let Some(identity) = &identity {
+                                remember_told(client, &user, identity).await?;
+                            }
+                            identity.clone()
+                        }
+                    };
+                    people.push(json!({
+                        "user": user, "identity": identity, "again": told != identity,
+                    }));
                 }
                 Some(json!({ "people": people }))
+            }
+            // It changed again, and the user goes and asks about the one that `trust.changed` shows now.
+            "trust.ask_again" => {
+                let Shown { user, identity } = parse(args)?;
+                remember_told(client, &user, &identity).await?;
+                self.emit("trust.identities", json!({ "people": [user] }));
+                done()
             }
             // The user looked at a changed identity and wants to go on. `identity` is what
             // `trust.changed` said about it, so that nothing newer gets accepted with it.
             "trust.accept_identity" => {
-                #[derive(Deserialize)]
-                struct Accept {
-                    user: OwnedUserId,
-                    identity: String,
-                }
-                let Accept { user, identity } = parse(args)?;
+                let Shown { user, identity } = parse(args)?;
                 let accepted = encryption
                     .get_user_identity(&user)
                     .await?
                     .ok_or_else(|| Error::not_found("person"))?
                     .pin_if_master_key(&identity)
                     .await?;
+                if accepted {
+                    forget_told(client, &user).await;
+                }
                 self.emit("trust.identities", json!({ "people": [user] }));
                 if !accepted {
                     return Err(Error::new(
@@ -660,6 +691,9 @@ impl Engine {
                     // The pictures matched. What counts later is the signature that says so.
                     let device = sas.other_device().device_id();
                     let signed = is_signed(&account, sas.other_user_id(), Some(device)).await;
+                    if signed && let Some(active) = account.upgrade() {
+                        forget_told(&active.client, sas.other_user_id()).await;
+                    }
                     tell(if signed { "done" } else { "unsigned" }, json!({}));
                     if let Ok(state) = self.state().await {
                         self.emit("app.state", state);
@@ -795,10 +829,49 @@ impl Engine {
             .encryption()
             .get_verification_request(sender, flow)
             .await;
-        if let (Some(request), Some(active)) = (request, active.upgrade()) {
+        let Some(active) = active.upgrade() else {
+            return;
+        };
+        // The question covers the whole app.
+        if client.user_id() != Some(sender) {
+            let (now, most) = (Instant::now(), COMPARISONS_AN_HOUR);
+            if client.is_user_ignored(sender).await
+                || !active.comparisons.may(sender, now, most, HOUR)
+            {
+                tracing::info!("Ignored a request to compare pictures");
+                return;
+            }
+        }
+        if let Some(request) = request {
             self.follow_request(&active, request).await;
         }
     }
+}
+
+async fn told(client: &Client, user: &UserId) -> Result<Option<String>> {
+    let key = format!("{TOLD}{user}");
+    let saved = client
+        .state_store()
+        .get_custom_value(key.as_bytes())
+        .await?;
+    Ok(saved.and_then(|saved| String::from_utf8(saved).ok()))
+}
+
+async fn remember_told(client: &Client, user: &UserId, identity: &str) -> Result<()> {
+    let key = format!("{TOLD}{user}");
+    let store = client.state_store();
+    store
+        .set_custom_value(key.as_bytes(), identity.into())
+        .await?;
+    Ok(())
+}
+
+async fn forget_told(client: &Client, user: &UserId) {
+    let key = format!("{TOLD}{user}");
+    let _ = client
+        .state_store()
+        .remove_custom_value(key.as_bytes())
+        .await;
 }
 
 /// Did comparing pictures leave a signature? It takes a key that this device may

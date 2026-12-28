@@ -175,6 +175,17 @@ await step(['C4'], 'Reply, react, edit, delete, copy', async () => {
   await mira.button('Save').click()
   await tomas.sees('Which color?')
   await T.locator('.meta', { hasText: 'edited' }).waitFor()
+  // Nothing that stands before a link turns it around.
+  await mira.say('The map \u202ehttps://example.org/pier')
+  const link = T.locator('.bubble a', { hasText: 'example.org' })
+  await link.waitFor()
+  const [start, end] = await link.evaluate((link) => [0, 23].map((at) => {
+    const letter = new Range()
+    letter.setStart(link.firstChild, at)
+    letter.setEnd(link.firstChild, at + 1)
+    return letter.getBoundingClientRect().left
+  }))
+  if (!(start < end)) throw new Error('the link reads from right to left')
   await mira.say('oops, wrong chat')
   await tomas.sees('oops, wrong chat')
   await menu(mira, 'oops', 'Delete for everyone')
@@ -558,7 +569,9 @@ if (!phone && !outside) await step(['P5'], 'Nobody joins a call under someone el
   await T.getByText('someone else’s place').waitFor({ timeout: 40_000 })
   await T.getByTestId('call').waitFor({ state: 'detached' })
   await T.evaluate(() => { JSON.parse = window.parse })
-  if (await mira.button('Leave the call').count()) await mira.button('Leave the call').click()
+  // Her call can end by itself before the button is found.
+  await mira.button('Leave the call').click({ timeout: 5000 }).catch(() => {})
+  await M.getByTestId('call').waitFor({ state: 'detached' })
   tomas.problems.length = 0
 })
 await step(['P5', 'FORGE'], 'Someone in the media room without a key receives the call but can’t open the picture', async () => {
@@ -827,6 +840,11 @@ await step(['C7', 'P5'], 'Someone removed from the group gets nothing that is wr
   await ines.sees('A surprise for Tomás')
   await wait(1500)
   check((await T.getByText('A surprise for Tomás').count()) === 0, 'the removed person got the message')
+  // What was said until then stays, to be read.
+  await T.locator('.blocked', { hasText: 'You’re no longer in this chat.' }).waitFor()
+  await tomas.sees('blue pot')
+  check((await T.getByRole('textbox', { name: 'Message', exact: true }).count()) === 0, 'the removed person can still write')
+  await tomas.button('Back to chats').click()
 })
 await step(['C9'], 'Disappearing messages go for everyone', async () => {
   await mira.button('Chat details').click()
@@ -896,6 +914,12 @@ await step(['P7', 'U6'], 'The protection screen follows the live state, and the 
   await picture('mira', '21-settings')
   await M.locator('.settings .row', { hasText: 'Licences' }).click()
   await until(async () => (await M.locator('.licences').textContent()).includes('vodozemac'), 'the licence list is empty')
+  await mira.button('Back to settings').click()
+  // A new recovery key takes the account's password, also with app lock on.
+  await M.locator('.settings .row', { hasText: 'Account' }).click()
+  await M.locator('.settings .row', { hasText: 'Make a new recovery key' }).click()
+  await M.getByLabel('Your password').waitFor()
+  await mira.button('Cancel').click()
   await mira.button('Back to settings').click()
   // A window that a busy computer leaves in the background for a while would lock itself.
   await M.locator('.settings .row', { hasText: 'App lock' }).click()

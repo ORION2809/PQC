@@ -2,7 +2,7 @@ import { Archive, ArchiveRestore, BellOff, Bell, Check, Mail, MailOpen, Phone, P
 import { type KeyboardEvent, useDeferredValue, useEffect, useMemo, useState } from 'react'
 import { Avatar, Button, Dots, Empty, IconButton, Mark, Menu, spot } from '../parts/basics'
 import { run } from '../engine'
-import { gist, people, shortName, when } from '../format'
+import { gist, OVER, people, shortName, when } from '../format'
 import { twins } from '../names'
 import { missedCall } from '../notes'
 import { app, attempt, connection, leftOver, openChat, openRoom, rooms, typing, useStore } from '../store'
@@ -168,6 +168,7 @@ function ChatRow({ room, twin, me, index, onMenu }: { room: RoomSummary; twin: b
         }}
         onContextMenu={(event) => {
           event.preventDefault()
+          if (room.over) return
           const { x, y } = spot(event)
           onMenu(x, y)
         }}
@@ -181,7 +182,7 @@ function ChatRow({ room, twin, me, index, onMenu }: { room: RoomSummary; twin: b
           </span>
           <span className="chat-bottom">
             <span className="preview">
-              {writing ? <i className="writing">{room.direct ? 'typing' : 'someone is typing'}<Dots /></i> : draft && !open ? <><i className="draft">Draft:</i> {draft}</> : preview ? <>{['message', 'deleted'].includes(preview.content.kind) ? who : ''}{missedCall(room) ?? gist(preview.content, me, preview.sender, preview.name)}</> : room.at ? '' : 'No messages yet'}
+              {room.over ? OVER : writing ? <i className="writing">{room.direct ? 'typing' : 'someone is typing'}<Dots /></i> : draft && !open ? <><i className="draft">Draft:</i> {draft}</> : preview ? <>{['message', 'deleted'].includes(preview.content.kind) ? who : ''}{missedCall(room) ?? gist(preview.content, me, preview.sender, preview.name)}</> : room.at ? '' : 'No messages yet'}
             </span>
             {preview?.state === 'failed' && <span className="failed-dot" title="Not sent">!</span>}
             {room.in_call && <Phone size={14} className="in-call" aria-label="Call going on" />}

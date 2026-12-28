@@ -156,6 +156,8 @@ small { font-size: 0.8125rem; }
 time { font-variant-numeric: tabular-nums; }
 a { color: inherit; text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px; }
 .unclear-link { font: inherit; color: inherit; text-align: start; text-decoration: underline wavy; text-underline-offset: 2px; text-decoration-thickness: 1px; overflow-wrap: anywhere; }
+/* Whatever is written around a link, it reads from left to right. */
+.body a, .unclear-link bdi { unicode-bidi: isolate; direction: ltr; }
 button, input, textarea, select { font: inherit; color: inherit; letter-spacing: inherit; }
 button { background: none; border: 0; padding: 0; cursor: pointer; text-align: inherit; touch-action: manipulation; }
 button:disabled { cursor: default; opacity: 0.5; }

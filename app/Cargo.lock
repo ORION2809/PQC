@@ -4137,6 +4137,7 @@ dependencies = [
  "eyeball-im",
  "futures-util",
  "hkdf 0.13.0",
+ "httpdate",
  "matrix-sdk",
  "matrix-sdk-base",
  "matrix-sdk-ui",

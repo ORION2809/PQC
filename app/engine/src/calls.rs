@@ -72,6 +72,7 @@ const RING_FOR: Duration = Duration::from_secs(45);
 const RING_WAITS: Duration = Duration::from_secs(8);
 /// So many calls of one person ring within a minute.
 const RINGS_A_MINUTE: usize = 5;
+const MINUTE: Duration = Duration::from_secs(60);
 /// Calls that start within this many milliseconds become one.
 const SAME_MOMENT: u64 = 10_000;
 /// For servers without delayed events: ignore memberships older than this.
@@ -102,16 +103,17 @@ pub(crate) struct Joining {
     goodbye: std::sync::Mutex<Vec<(OwnedRoomId, String)>>,
 }
 
-/// When each person rang here lately.
+/// When each person asked for something lately that covers the screen.
 #[derive(Default)]
-pub(crate) struct Rings(std::sync::Mutex<BTreeMap<OwnedUserId, Vec<Instant>>>);
+pub(crate) struct Lately(std::sync::Mutex<BTreeMap<OwnedUserId, Vec<Instant>>>);
 
-impl Rings {
-    fn may_ring(&self, user: &UserId, now: Instant) -> bool {
+impl Lately {
+    /// Whether they may once more: `most` times `within` this long.
+    pub(crate) fn may(&self, user: &UserId, now: Instant, most: usize, within: Duration) -> bool {
         let mut all = self.0.lock().expect("not poisoned");
         let lately = all.entry(user.to_owned()).or_default();
-        lately.retain(|at| now - *at < Duration::from_secs(60));
-        if lately.len() >= RINGS_A_MINUTE {
+        lately.retain(|at| now - *at < within);
+        if lately.len() >= most {
             return false;
         }
         lately.push(now);
@@ -1003,7 +1005,8 @@ impl Engine {
                 if active.client.is_user_ignored(&sender.user).await {
                     return Err("its sender is blocked");
                 }
-                if !active.rings.may_ring(&sender.user, Instant::now()) {
+                let rings = &active.rings;
+                if !rings.may(&sender.user, Instant::now(), RINGS_A_MINUTE, MINUTE) {
                     return Err("its sender rings too often");
                 }
                 // Without waiting here: the next message may be a key.
@@ -1285,14 +1288,15 @@ mod tests {
 
     #[test]
     fn a_person_rings_a_few_times_a_minute() {
-        let (rings, start) = (Rings::default(), Instant::now());
+        let (rings, start) = (Lately::default(), Instant::now());
+        let may_ring = |user, at| rings.may(user, at, RINGS_A_MINUTE, MINUTE);
         let (ann, ben) = (user_id!("@ann:example.org"), user_id!("@ben:example.org"));
         let after = |seconds| start + Duration::from_secs(seconds);
-        assert!((0..5).all(|at| rings.may_ring(ann, after(at))));
-        assert!(!rings.may_ring(ann, after(30)));
-        assert!(rings.may_ring(ben, after(30)));
+        assert!((0..5).all(|at| may_ring(ann, after(at))));
+        assert!(!may_ring(ann, after(30)));
+        assert!(may_ring(ben, after(30)));
         // The first two are more than a minute ago by then.
-        assert!((0..2).all(|_| rings.may_ring(ann, after(61))));
-        assert!(!rings.may_ring(ann, after(61)));
+        assert!((0..2).all(|_| may_ring(ann, after(61))));
+        assert!(!may_ring(ann, after(61)));
     }
 }
