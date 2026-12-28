@@ -13,11 +13,17 @@ const here = dirname(fileURLToPath(import.meta.url))
 export const REPO = resolve(here, '../..')
 export const DOMAIN = 'pqc.localhost'
 
+// For a world with many chats: nobody has to wait for the server's limits.
+const HIGH = '{per_second: 1000, burst_count: 10000}'
+const MANY = `rc_room_creation: ${HIGH}\nrc_invites: {per_room: ${HIGH}, per_user: ${HIGH}, per_issuer: ${HIGH}}\nrc_joins: {local: ${HIGH}, remote: ${HIGH}}\nrc_joins_per_room: ${HIGH}\n`
+
+process.setMaxListeners(200)
+
 /**
  * @param dir a new folder for this world
  * @param offset added to every port, so that several worlds can run side by side
  */
-export async function stack(dir, { offset = 0, bin = process.env.NACRE_BIN, python = process.env.PYTHON ?? 'python3', shim = process.env.NACRE_SHIM_LIB } = {}) {
+export async function stack(dir, { offset = 0, bin = process.env.NACRE_BIN, python = process.env.PYTHON ?? 'python3', shim = process.env.NACRE_SHIM_LIB, many = false } = {}) {
   mkdirSync(join(dir, 'logs'), { recursive: true })
   mkdirSync(join(dir, 'synapse'), { recursive: true })
   mkdirSync(join(dir, 'shim'), { recursive: true })
@@ -30,6 +36,8 @@ export async function stack(dir, { offset = 0, bin = process.env.NACRE_BIN, pyth
   const start = (name, command, args, { cwd = dir, env = {} } = {}) => {
     const log = openSync(join(dir, 'logs', `${name}.log`), 'a')
     const child = spawn(command, args, { cwd, env: { ...process.env, ...env }, stdio: ['ignore', log, log] })
+    // Also when the test itself breaks off, nothing keeps running.
+    process.once('exit', () => child.kill('SIGKILL'))
     closeSync(log)
     child.on('exit', (code, signal) => {
       if (running.get(name) === child) {
@@ -64,7 +72,7 @@ export async function stack(dir, { offset = 0, bin = process.env.NACRE_BIN, pyth
     const file = join(synapse, 'homeserver.yaml')
     writeFileSync(file, readFileSync(file, 'utf8').replace(/port: 8008/, `port: ${ports.synapse}`).replace(/bind_addresses: \[.*\]|- '?::1'?\n\s*/, (found) => (found.startsWith('bind') ? "bind_addresses: ['127.0.0.1']" : '')))
   }
-  writeFileSync(join(synapse, 'more.yaml'), 'user_directory: {search_all_users: true}\nmax_upload_size: 60M\npresence: {enabled: false}\n')
+  writeFileSync(join(synapse, 'more.yaml'), `user_directory: {search_all_users: true}\nmax_upload_size: 60M\npresence: {enabled: false}\nrefreshable_access_token_lifetime: ${process.env.NACRE_TOKEN_LIFE ?? '45s'}\n` + (many ? MANY : ''))
   const startSynapse = async () => {
     start('synapse', python, ['-m', 'synapse.app.homeserver', '-c', 'homeserver.yaml', '-c', join(REPO, 'tests/synapse-extra.yaml'), '-c', 'more.yaml'], { cwd: synapse, env: world })
     await answers(`http://127.0.0.1:${ports.synapse}/_matrix/client/versions`, 'synapse')
@@ -141,7 +149,13 @@ async function line(ports, seed, port = 0) {
   const server = http.createServer((request, answer) => {
     me.counts.asked++
     if (me.mode === 'cut') return request.destroy()
-    if (me.mode === 'hang') return void me.counts.lost++
+    // 'files': only what asks for a file gets no answer, as on a connection that died halfway.
+    if (me.mode === 'hang' || (me.mode === 'files' && /\/media\/.*download/.test(request.url))) return void me.counts.lost++
+    // 'refused': the first two of what the server is to say later come at the moment the sign-in runs out.
+    if (me.mode === 'refused' && /\/delayed_event\//.test(request.url) && (me.counts.expired = (me.counts.expired ?? 0) + 1) <= 2) {
+      request.resume()
+      return void answer.writeHead(401, { 'content-type': 'application/json' }).end('{"errcode":"M_UNKNOWN_TOKEN","error":"Access token has expired","soft_logout":true}')
+    }
     const bad = me.mode === 'lossy'
     // The request never arrives.
     if (bad && dice.chance(0.15)) { me.counts.lost++; return request.destroy() }
@@ -154,11 +168,15 @@ async function line(ports, seed, port = 0) {
     }
     // It arrives, but the device never hears of it. Doing it again must not do it twice.
     const mute = bad && request.method !== 'GET' && dice.chance(0.2)
+    // 'unheard': once each, the server makes the chat or the account or takes the new password, and its
+    // answer gets lost.
+    const what = me.mode === 'unheard' && request.method === 'POST' && request.url.match(/\/(createRoom|register|password|deactivate|logout|device_signing\/upload|signatures\/upload)\b/)?.[1]
     const slow = me.mode === 'slow' ? dice.between(300, 2500) : bad ? dice.between(0, 600) : 0
     const port = request.url.startsWith('/_nacre/call/') ? ports.tickets : ports.synapse
     setTimeout(() => {
       const forward = http.request({ host: '127.0.0.1', port, path: request.url, method: request.method, headers: request.headers }, (from) => {
         if (mute) { me.counts.unanswered++; from.resume(); return answer.destroy() }
+        if (what && from.statusCode === 200 && !(me.unheard ??= new Set()).has(what)) { me.unheard.add(what); from.resume(); return answer.destroy() }
         if (answer.destroyed) return
         answer.writeHead(from.statusCode, from.headers)
         from.pipe(answer)
@@ -179,7 +197,7 @@ async function line(ports, seed, port = 0) {
   await new Promise((done) => server.listen(port, '127.0.0.1', done))
   me.url = `http://127.0.0.1:${server.address().port}`
   me.set = (mode) => {
-    me.mode = mode
+    me.mode = mode; me.unheard = null
     // What is on its way breaks off. A new network also means new connections.
     if (mode === 'cut' || mode === 'moved') sockets.forEach((socket) => socket.destroy())
     if (mode === 'moved') me.mode = 'good'

@@ -5,6 +5,7 @@ import {
   ConnectionQuality,
   DisconnectReason,
   isE2EESupported,
+  KeyProviderEvent,
   type Participant,
   type RemoteParticipant,
   RemoteVideoTrack,
@@ -13,10 +14,11 @@ import {
   Track,
   VideoPresets,
 } from 'livekit-client'
-import E2EEWorker from 'livekit-client/e2ee-worker?worker'
+import MediaWorker from './media-worker?worker'
 import { code, listen, run, words } from './engine'
 import { attempt, say, Store } from './store'
 import { shortName } from './format'
+import { twins } from './names'
 import type { RoomInfo, RoomSummary } from './types'
 
 export type Seat = {
@@ -52,6 +54,12 @@ export type Call = {
 export const call = new Store<Call | null>(null)
 export const inCall = () => call.get() !== null
 
+async function material(bytes: Uint8Array<ArrayBuffer>) {
+  const key = await crypto.subtle.importKey('raw', bytes, 'HKDF', false, ['deriveBits', 'deriveKey'])
+  bytes.fill(0)
+  return key
+}
+
 /** Each device has a key of its own for what it sends. */
 class Keys extends BaseKeyProvider {
   constructor() {
@@ -60,35 +68,13 @@ class Keys extends BaseKeyProvider {
     super({ sharedKey: false, keySize: 256, keyringSize: 16, ratchetWindowSize: 0, failureTolerance: -1 })
   }
   async set(identity: string, index: number, key: string) {
-    const bytes = Uint8Array.from(atob(key), (letter) => letter.charCodeAt(0))
-    const material = await crypto.subtle.importKey('raw', bytes, 'HKDF', false, ['deriveBits', 'deriveKey'])
-    bytes.fill(0)
-    this.onSetEncryptionKey(material, identity, index)
+    this.onSetEncryptionKey(await material(Uint8Array.from(atob(key), (letter) => letter.charCodeAt(0))), identity, index)
   }
-}
-
-/**
- * The media server says which tracks are encrypted, and livekit-client plays the others as they
- * come. It could put its own sound under a contact's name that way. So the part that decrypts is
- * told that every track is encrypted: what doesn't open with the sender's key is never played.
- */
-function sealed(worker: Worker): Worker {
-  const post = worker.postMessage.bind(worker) as (message: unknown, transfer?: Transferable[]) => void
-  worker.postMessage = (message: { kind?: string; data?: object }, transfer?: Transferable[] | StructuredSerializeOptions) => {
-    const incoming = message.kind === 'decode' || message.kind === 'setEncrypted'
-    post(incoming ? { ...message, data: { ...message.data, encrypted: true } } : message, Array.isArray(transfer) ? transfer : [])
+  /** The ring of keys can't forget one, so a key that nobody has takes its place. */
+  async drop(identity: string, index: number) {
+    const key = await material(crypto.getRandomValues(new Uint8Array(32)))
+    this.emit(KeyProviderEvent.SetKey, { key, participantIdentity: identity, keyIndex: index }, false)
   }
-  return worker
-}
-const Transform = (window as { RTCRtpScriptTransform?: new (worker: Worker, options?: object, transfer?: Transferable[]) => object }).RTCRtpScriptTransform
-if (Transform) {
-  Object.assign(window, {
-    RTCRtpScriptTransform: class extends Transform {
-      constructor(worker: Worker, options?: { kind?: string }, transfer?: Transferable[]) {
-        super(worker, options?.kind === 'decode' ? { ...options, encrypted: true } : options, transfer)
-      }
-    },
-  })
 }
 
 /** Who is in the call, as the chat says. The media server's own word isn't enough. */
@@ -104,7 +90,17 @@ listen('calls.key', (key: Key) => {
   known = [...known.filter((one) => one.identity !== key.identity || one.index !== key.index).slice(-127), key]
   if (missing.delete(key.identity)) look()
   if (live && call.get()?.call === key.call) void live.keys.set(key.identity, key.index, key.key)
+  setTimeout(() => retire(key), OVERLAP)
 })
+/** The sender uses a new key after a moment, and what was sent before needs a little time to arrive. */
+const OVERLAP = 10_000
+/** Once someone has a new key, nobody can speak in their name with an older one. */
+function retire(newest: Key) {
+  const all = known.filter((one) => one.identity === newest.identity && one.call === newest.call)
+  if (all.pop() !== newest) return
+  known = known.filter((one) => !all.includes(one))
+  if (live && call.get()?.call === newest.call) for (const { index } of all) void live.keys.drop(newest.identity, index)
+}
 /** Whose key didn't arrive. Messages can get lost, and then we ask for the key again. */
 const missing = new Map<string, object>()
 async function askFor(identity: string) {
@@ -139,6 +135,11 @@ listen('calls.declined', ({ room }: { room: string }) => {
     say(started ? `${now.name} declined.` : 'The call ended.')
     void leaveCall()
   }
+})
+listen('calls.removed', ({ room }: { room: string }) => {
+  if (call.get()?.room !== room) return
+  say('The call ended: you aren’t in this chat any more.')
+  void leaveCall()
 })
 listen('app.state', ({ phase }: { phase: string }) => {
   if (phase === 'locked' || phase === 'signed_out') void hangUp()
@@ -228,8 +229,10 @@ export async function joinCall(chat: Chat, video: boolean, mic = true) {
     if (over()) return
     started = ticket.started ?? false
     void run<RoomInfo>('rooms.info', { room: chat.id }).then(({ people }) => {
-      const names = Object.fromEntries(people.map((person) => [person.user_id, person.name ?? shortName(person.user_id)]))
       if (over()) return
+      const all = people.map((person) => ({ user: person.user_id, name: person.name ?? shortName(person.user_id) }))
+      const same = twins(all)
+      const names = Object.fromEntries(all.map(({ user, name }) => [user, same.has(user) ? `${name} (${user})` : name]))
       call.set((now) => now && { ...now, names })
       const other = chat.direct && people.find((person) => !person.me)
       if (!other || !other.invited) return
@@ -273,13 +276,13 @@ export async function joinCall(chat: Chat, video: boolean, mic = true) {
 async function switchOn(room: Room) {
   const me = room.localParticipant
   const without = { mic: false, camera: false }
-  for (let on = false; live?.room === room && on !== wanted.mic; ) {
-    on = wanted.mic
-    if (await me.setMicrophoneEnabled(on).then(() => false, () => true)) wanted.mic = on = !(without.mic = true)
-  }
-  for (let on = false; live?.room === room && on !== wanted.camera; ) {
-    on = wanted.camera
-    if (await me.setCameraEnabled(on).then(() => false, () => true)) wanted.camera = on = !(without.camera = true)
+  const failed = () => true
+  for (let tries = 0; live?.room === room && tries < 10; tries++) {
+    if (me.isMicrophoneEnabled !== wanted.mic) {
+      if (await me.setMicrophoneEnabled(wanted.mic).then(() => false, failed)) wanted.mic = !(without.mic = true)
+    } else if (me.isCameraEnabled !== wanted.camera) {
+      if (await me.setCameraEnabled(wanted.camera).then(() => false, failed)) wanted.camera = !(without.camera = true)
+    } else break
   }
   return without
 }
@@ -297,7 +300,7 @@ type Ticket = { call: string; url: string; token: string; identity: string; inde
 
 async function connect(ticket: Ticket) {
   const keys = new Keys()
-  const worker = sealed(new E2EEWorker())
+  const worker = new MediaWorker()
   const room = new Room({
     encryption: { keyProvider: keys, worker },
     adaptiveStream: true,
@@ -327,6 +330,16 @@ async function connect(ticket: Ticket) {
     RoomEvent.ActiveSpeakersChanged, RoomEvent.ConnectionQualityChanged, RoomEvent.ParticipantEncryptionStatusChanged,
   ] as const
   changes.forEach((event) => room.on(event, look))
+  // The media server can mute us, and LiveKit lets it take that back. Here only the person can.
+  room.on(RoomEvent.TrackMuted, (track, person) => {
+    if (person.isLocal && track.source === Track.Source.Microphone) wanted.mic = false
+    if (person.isLocal && track.source === Track.Source.Camera) wanted.camera = false
+  })
+  room.on(RoomEvent.LocalTrackPublished, (track) => {
+    const unmute = track.unmute.bind(track)
+    const on = () => (track.source === Track.Source.Microphone ? wanted.mic : track.source === Track.Source.Camera && wanted.camera)
+    track.unmute = async () => (on() ? unmute() : track.track)
+  })
   room.on(RoomEvent.ParticipantDisconnected, () => void endWhenAlone(room))
   // A lost server connection that comes back whole needs a look at the pictures. One that was
   // rebuilt gets a new start: the media server can mix up the old and the new connection.
@@ -365,6 +378,10 @@ async function connect(ticket: Ticket) {
   await room.connect(ticket.url, ticket.token)
   if (live?.room !== room) await room.disconnect().catch(() => {})
   gone()
+  // Under someone else's name, LiveKit would send with their key, and we would be heard as them.
+  if (room.localParticipant.identity !== ticket.identity) {
+    throw { message: 'The server gave this device someone else’s place in the call, so Nacre didn’t join.' }
+  }
 }
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
@@ -398,9 +415,9 @@ async function joinAgain(now: Call) {
       await connect(await run<Ticket>('calls.ticket'))
       if (call.get()?.call !== now.call) return void drop()
       // The devices were allowed before, so a problem here isn't one of the connection.
-      const wish = { ...wanted }
       const without = await switchOn(live!.room)
-      if (without.mic || without.camera) Object.assign(wanted, wish)
+      if (without.mic) wanted.mic = true
+      if (without.camera) wanted.camera = true
       if (call.get()?.call !== now.call || !live) return
       void checkPictures(live.room, [])
       return
@@ -491,7 +508,7 @@ export async function leaveCall() {
   await leaving
 }
 
-/** While a call is still being made, a button only says what the person wants. */
+/** While a call is still being made, a button only says what the person wants. Off counts at once. */
 const later = (change: Partial<Call>) => {
   if (live && !starting && !recovering) return false
   call.set((now) => now && { ...now, ...change })
@@ -500,7 +517,7 @@ const later = (change: Partial<Call>) => {
 
 export async function setMic(on: boolean) {
   wanted.mic = on
-  if (later({ mic: on })) return
+  if (later({ mic: on }) && (on || !live)) return
   await attempt(live!.room.localParticipant.setMicrophoneEnabled(on).catch(() => {
     throw { message: 'Allow the microphone for Nacre in your system’s settings.' }
   }))
@@ -509,7 +526,7 @@ export async function setMic(on: boolean) {
 
 export async function setCamera(on: boolean) {
   wanted.camera = on
-  if (later({ camera: on })) return
+  if (later({ camera: on }) && (on || !live)) return
   await attempt(live!.room.localParticipant.setCameraEnabled(on).catch(() => {
     throw { message: 'Allow the camera for Nacre in your system’s settings.' }
   }))

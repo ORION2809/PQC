@@ -1,31 +1,39 @@
 import { useEffect } from 'react'
 import { run } from './engine'
-import { forgetMedia } from './media'
 import { inCall } from './call'
-import { lockAfter } from './store'
+import { app, lockAfter, refresh } from './store'
 import type { AppState } from './types'
 
 export async function lockNow() {
-  await run('app.lock')
-  forgetMedia()
+  // What is on the screen goes at once. The engine forgets its keys a moment later.
+  app.set((now) => ({ ...now, phase: 'locked' }))
+  try {
+    await run('app.lock')
+  } catch (error) {
+    await refresh()
+    throw error
+  }
 }
 
 /** With app lock on, lock after a while without use, or in the background. */
 export function useAutoLock(state: AppState) {
-  const on = state.has_passcode && Boolean(state.user_id)
+  const on = state.has_passcode && Boolean(state.user_id) && state.phase !== 'locked'
   useEffect(() => {
     if (!on) return
     let last = Date.now()
-    const used = () => void (last = Date.now())
     const check = () => {
-      if (!inCall() && Date.now() - last > lockAfter.get() * 60_000) void lockNow()
+      const over = !inCall() && Date.now() - last > lockAfter.get() * 60_000
+      if (over) void lockNow().catch(() => {})
+      return over
     }
+    // Timers stand still while a computer sleeps, so the first press can come before the next check.
+    const used = () => void (check() || (last = Date.now()))
     const events = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const
-    events.forEach((name) => addEventListener(name, used, { passive: true }))
+    events.forEach((name) => addEventListener(name, used, { passive: true, capture: true }))
     document.addEventListener('visibilitychange', check)
-    const timer = setInterval(check, 5_000)
+    const timer = setInterval(check, 1_000)
     return () => {
-      events.forEach((name) => removeEventListener(name, used))
+      events.forEach((name) => removeEventListener(name, used, { capture: true }))
       document.removeEventListener('visibilitychange', check)
       clearInterval(timer)
     }

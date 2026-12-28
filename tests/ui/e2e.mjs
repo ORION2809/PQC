@@ -10,11 +10,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { device } from './device.mjs'
 import { DESKTOP, person, PHONE, SERVER } from './person.mjs'
-import { listenIn, speakAs } from './outsider.mjs'
+import { listenIn, speakAs, switchOn, newestRoom, ticket } from './outsider.mjs'
 import { ALGORITHM, proxy } from './proxy.mjs'
 
-// `ONLY=P3 node …` runs the first steps and those for one item.
-const only = process.env.ONLY
+// `ONLY=P3,C7 node …` runs the first steps and those for these items.
+const only = process.env.ONLY?.split(',')
 const out = process.argv[2] ?? mkdtempSync(join(tmpdir(), 'nacre-e2e-'))
 mkdirSync(out, { recursive: true })
 const id = Date.now().toString(36)
@@ -41,7 +41,7 @@ async function step(items, name, work) {
   // WebKit on Linux comes without calls.
   if (process.env.NACRE_PHONE === 'desktop' && /call|screen'|media room|Sharing/i.test(name) && items.some((item) => /^[VP]/.test(item)) && !/removed/.test(name)) return
   if (outside && /without a key|stops answering/.test(name)) return console.log('not here', name)
-  if (only && !items.includes(only) && !/create accounts|chat starts|third person/.test(name)) return
+  if (only && !only.some((item) => items.includes(item)) && !/create accounts|chat starts|third person/.test(name)) return
   // On a phone each failure takes a minute. After this many the rest would say nothing new.
   // Without accounts nothing else can work.
   if (phone && (results[0]?.passed === false || results.filter((one) => !one.passed).length >= 8)) return console.log('not tried', name)
@@ -250,6 +250,35 @@ if (phone === 'android') {
     await until(async () => front() && (await T.evaluate(() => window.sameApp === true)), 'the app started over')
     await tomas.chat('Mira').click()
   })
+  await step(['U5'], 'Larger letters, larger things and dark colours in Android’s settings leave the app open, and it follows', async () => {
+    const adb = (...args) => execFileSync('adb', ['shell', ...args]).toString()
+    const height = () => T.evaluate(() => {
+      const line = document.createElement('p')
+      line.textContent = 'x'
+      document.body.append(line)
+      const { height } = line.getBoundingClientRect()
+      line.remove()
+      return height
+    })
+    const box = T.getByRole('textbox', { name: 'Message', exact: true })
+    await box.fill('Half a sentence')
+    await T.evaluate(() => void (window.sameApp = true))
+    const before = await height()
+    adb('settings', 'put', 'system', 'font_scale', '1.5')
+    try {
+      await until(async () => (await height()) > before * 1.2, 'the letters stay as they were')
+      adb('wm', 'density', '480')
+      await wait(3000)
+      adb('cmd', 'uimode', 'night', 'yes')
+      await wait(3000)
+      check(await T.evaluate(() => window.sameApp === true), 'the app started over')
+      check((await box.inputValue()) === 'Half a sentence', 'what was being written is gone')
+    } finally {
+      adb('settings', 'put', 'system', 'font_scale', '1.0'); adb('wm', 'density', 'reset'); adb('cmd', 'uimode', 'night', 'no')
+    }
+    await until(async () => (await height()) === before, 'the letters stay large')
+    await box.fill('')
+  })
 }
 await step(['C6'], 'Photo with caption, video, file and voice message', async () => {
   const send = (one) => one.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click()
@@ -266,6 +295,31 @@ await step(['C6'], 'Photo with caption, video, file and voice message', async ()
   await M.getByTestId('files').setInputFiles(file('clip.webm'))
   await send(mira)
   await T.locator('.play').waitFor()
+  // Chromium can't open this kind of photo, so what the camera wrote into it stays in.
+  await M.getByTestId('files').setInputFiles({ name: 'IMG_2041.HEIC', mimeType: 'image/heic', buffer: Buffer.from('\0\0\0\x18ftypheic\0\0\0\0mif1heic') })
+  await send(mira)
+  await M.getByText('may say where').waitFor()
+  await picture('mira', '04-not-clean')
+  await mira.button('Don’t send').click()
+  await until(async () => (await M.getByRole('dialog').count()) === 0, 'the question stays')
+  check((await M.locator('.bubble', { hasText: 'IMG_2041' }).count()) === 0, 'the photo was sent as it was')
+  // Several at once: what's fine goes, the question is about the photo alone, and the window keeps what's too big.
+  if (!outside) {
+    const folder = mkdtempSync(join(tmpdir(), 'nacre-files-'))
+    writeFileSync(join(folder, 'IMG_2042.HEIC'), '\0\0\0\x18ftypheic\0\0\0\0mif1heic')
+    // Each server has its own limit.
+    writeFileSync(join(folder, 'large.bin'), Buffer.alloc((process.env.NACRE_TEST_REAL_SERVER ? 101 : 51) * 1024 * 1024))
+    writeFileSync(join(folder, 'three.txt'), 'three')
+    await M.getByTestId('files').setInputFiles(['IMG_2042.HEIC', 'large.bin', 'three.txt'].map((name) => join(folder, name)))
+    await send(mira)
+    await M.getByText('“IMG_2042.HEIC” may say where').waitFor()
+    await T.locator('.file', { hasText: 'three.txt' }).waitFor()
+    await mira.button('Send anyway').click()
+    await T.locator('.bubble', { hasText: 'IMG_2042' }).or(T.locator('.picture-button[aria-label*="IMG_2042"]')).first().waitFor()
+    const kept = await M.getByRole('dialog').locator('figcaption b').allInnerTexts()
+    check(kept.join() === 'large.bin', `the window keeps ${kept}`)
+    await mira.button('Cancel').click()
+  }
   // WebKit on Linux has no recorder.
   if (phone !== 'desktop') {
     await tomas.button('Record a voice message').click()
@@ -344,6 +398,13 @@ if (phone === 'android') {
     await tomas.sees('Are you still there?')
     await until(async () => !notices().some((one) => /New message/.test(one)), 'the notice stays after the message was read')
   })
+  await step(['U5'], 'Swept out of the list of open apps, the app opens again', async () => {
+    await tomas.app.reopen(async () => {}, tomas.app.sweep)
+    await tomas.chat('Mira').click()
+    await tomas.sees('Are you still there?')
+    await tomas.say('Here again')
+    await mira.sees('Here again')
+  })
 }
 await step(['A4'], 'Comparing emoji verifies the contact on both sides', async () => {
   await mira.chat('Tomás').click()
@@ -416,6 +477,90 @@ await step(['V1', 'V3', 'P5'], 'A voice call rings, is answered, becomes a video
   await mira.button('Leave the call').click()
   await T.getByTestId('call').waitFor({ state: 'detached' })
 })
+await step(['V3', 'P5'], 'In a call, only the person can switch on their microphone and camera', async () => {
+  await until(async () => (await T.locator('.ongoing').count()) === 0, 'the old call still shows')
+  await mira.button('Video call').click()
+  await tomas.button('Answer').click()
+  await M.getByTestId('call-protected').waitFor()
+  await T.locator('.tile').nth(1).waitFor()
+  await mira.button('Mute').click()
+  await mira.button('Turn the camera off').click()
+  const own = await T.evaluate(() => [...document.querySelectorAll('.tile')].map((one) => one.dataset.identity).find((one) => one?.includes('mira')))
+  const off = async (when) => {
+    for (let look = 0; look < 12; look++, await wait(500)) {
+      if ((await M.locator('[data-testid=call][data-status=on]').count()) === 0) continue
+      check(await mira.button('Unmute').count() && await mira.button('Turn the camera on').count(), `microphone or camera went on by itself ${when}`)
+    }
+  }
+  if (!outside) {
+    const told = await switchOn(own)
+    // The server for real use refuses to do it at all. The one for tests tries.
+    check(told.length === 2 && (process.env.NACRE_TEST_REAL_SERVER || told.every(Boolean)), `the media server didn’t try, so this proves nothing: ${told}`)
+    await off('when the media server said so')
+  }
+  // Someone in the chat says that there's an older call. The app goes there by itself.
+  const ask = (path, body, token, method = 'PUT') => fetch(`${FRONT}/_matrix/client/v3/${path}`, { method, headers: token ? { authorization: `Bearer ${token}` } : {}, body: JSON.stringify(body) }).then((answer) => answer.json())
+  const { access_token, user_id, device_id } = await ask('login', { type: 'm.login.password', identifier: { type: 'm.id.user', user: `tomas${id}` }, password: PASS }, null, 'POST')
+  const place = `rooms/${encodeURIComponent(await M.evaluate(() => history.state.chat))}/state/org.matrix.msc3401.call.member/${encodeURIComponent(`_${user_id}_${device_id}_m.call`)}`
+  await ask(place, { application: 'm.call', call_id: '', scope: 'm.room', device_id, expires: 14_400_000, created_ts: Date.now() - 60_000, 'io.github.orion2809.call': 'another' }, access_token)
+  await wait(3000)
+  await off('when the call moved')
+  await ask(place, {}, access_token)
+  await ask('logout', {}, access_token, 'POST')
+  // When one of the two leaves, the other's call can end by itself before the button is found.
+  for (const one of [mira, tomas]) await one.button('Leave the call').click({ timeout: 5000 }).catch(() => {})
+  for (const page of [M, T]) await page.getByTestId('call').waitFor({ state: 'detached' })
+})
+if (!phone) await step(['V3'], 'Mute counts at once, also while the camera of a new call is still going on', async () => {
+  await until(async () => (await M.locator('.ongoing').count()) === 0, 'the old call still shows')
+  await T.evaluate(() => {
+    const ask = (window.ask = MediaDevices.prototype.getUserMedia)
+    window.sound = []
+    MediaDevices.prototype.getUserMedia = async function (want) {
+      if (want?.video) await new Promise((done) => setTimeout(done, 5000))
+      const stream = await ask.call(this, want)
+      window.sound.push(...stream.getAudioTracks())
+      return stream
+    }
+  })
+  const on = () => T.evaluate(() => window.sound.some((one) => one.enabled && one.readyState === 'live'))
+  // Not Mira, whose calls would stop ringing here: five in a minute are enough.
+  await tomas.button('Video call').click()
+  await until(on, 'the microphone isn’t on')
+  await wait(700)
+  check(await on(), 'the microphone went off by itself')
+  await tomas.button('Mute').click()
+  await wait(1500)
+  check(!(await on()), 'the microphone is still on after Mute')
+  await T.locator('.tile[data-identity*="tomas"] video').first().waitFor({ state: 'attached' })
+  await wait(1000)
+  check(!(await on()) && await tomas.button('Unmute').count(), 'the microphone went on again')
+  await T.evaluate(() => { MediaDevices.prototype.getUserMedia = window.ask })
+  await tomas.button('Leave the call').click()
+  await M.getByTestId('incoming').waitFor({ state: 'detached' })
+})
+if (!phone && !outside) await step(['P5'], 'Nobody joins a call under someone else’s name', async () => {
+  await until(async () => (await T.locator('.ongoing').count()) === 0, 'the old call still shows')
+  await mira.button('Voice call').click()
+  await T.getByTestId('incoming').waitFor()
+  // The ticket service could give out a ticket in any name.
+  await T.evaluate(() => {
+    const parse = (window.parse = JSON.parse)
+    JSON.parse = (...args) => {
+      const value = parse(...args)
+      if (value?.ok?.token) value.ok.token = window.swap
+      return value
+    }
+  })
+  const room = await newestRoom()
+  await T.evaluate((token) => { window.swap = token }, ticket({ room, roomJoin: true, canPublish: true, canSubscribe: true }, `${address('ines')}|OTHER`))
+  await tomas.button('Answer').click()
+  await T.getByText('someone else’s place').waitFor({ timeout: 40_000 })
+  await T.getByTestId('call').waitFor({ state: 'detached' })
+  await T.evaluate(() => { JSON.parse = window.parse })
+  if (await mira.button('Leave the call').count()) await mira.button('Leave the call').click()
+  tomas.problems.length = 0
+})
 await step(['P5', 'FORGE'], 'Someone in the media room without a key receives the call but can’t open the picture', async () => {
   await until(async () => (await T.locator('.ongoing').count()) === 0, 'the old call still shows')
   await mira.button('Video call').click()
@@ -475,7 +620,7 @@ await step(['P5', 'FORGE'], 'Someone in the media room without a key receives th
     // His own app would come back at once, so it's kept away for as long as his double speaks.
     await T.evaluate(() => {
       window.away = true
-      window.WebSocket = class extends WebSocket { constructor(url, ...rest) { super(window.away && /:7880/.test(url) ? 'ws://127.0.0.1:9' : url, ...rest) } }
+      window.WebSocket = class extends WebSocket { constructor(url, ...rest) { super(window.away && /:7880|\/livekit\//.test(url) ? 'ws://127.0.0.1:9' : url, ...rest) } }
     })
     const double = await speakAs(`double${id}`, real, watch).finally(() => T.evaluate(() => { window.away = false }))
     check(double.sent === 2 && double.seen.looks > 20 && double.seen.red === 0, `the media server spoke as Tomás: ${JSON.stringify(double)}`)
@@ -490,6 +635,8 @@ await step(['P5', 'FORGE'], 'Someone in the media room without a key receives th
 })
 await step(['V1'], 'A call can be declined, and a call nobody answers is over when the caller leaves', async () => {
   await until(async () => (await T.locator('.ongoing').count()) === 0, 'the old call still shows')
+  // One person's calls ring five times a minute at most, and on a fast computer Mira has used them up.
+  await wait(60_000)
   await mira.button('Voice call').click()
   await T.getByTestId('incoming').getByRole('button', { name: 'Decline' }).click()
   await M.getByText('declined.').waitFor()
@@ -563,6 +710,15 @@ await step(['C4'], 'Mention and forward', async () => {
   await M.getByText('Forwarded to').waitFor()
 })
 await step(['V2', 'P5'], 'A group call with three people, in grid and speaker view', async () => {
+  // Which keys Mira's app gives to the part that decrypts.
+  await M.evaluate(() => {
+    const post = Worker.prototype.postMessage
+    window.keys = []
+    Worker.prototype.postMessage = function (message, ...rest) {
+      if (message.kind === 'setKey') window.keys.push({ who: message.data.participantIdentity, index: message.data.keyIndex, use: message.data.updateCurrentKeyIndex })
+      return post.call(this, message, ...rest)
+    }
+  })
   await mira.button('Video call').click()
   await tomas.button('Answer').click()
   await ines.button('Answer').click()
@@ -578,6 +734,13 @@ await step(['V2', 'P5'], 'A group call with three people, in grid and speaker vi
   await until(() => M.evaluate(() => document.querySelectorAll('.tile').length === 2), 'the one who left is still there')
   await until(async () => (await M.getByTestId('call-protected').count()) === 1, 'the call isn’t protected after someone left')
   await wait(2500)
+  const own = await M.evaluate(() => window.keys.filter(({ who }) => who.includes('tomas')))
+  const newest = own.findLast(({ use }) => use).index
+  check(newest > 0, `Tomás has no new key: ${JSON.stringify(own)}`)
+  await until(() => M.evaluate((newest) => {
+    const his = window.keys.filter(({ who }) => who.includes('tomas'))
+    return Array.from({ length: newest }, (_, index) => his.findLast((one) => one.index === index)).every((last) => !last || last.use === false)
+  }, newest), 'an older key of Tomás still opens something')
   check(await M.evaluate(() => new Promise((done) => { const video = document.querySelector('.tile.large video, .tile video'); const start = video.currentTime; setTimeout(() => done(video.currentTime > start), 1200) })), 'the picture stopped after the keys changed')
   await mira.button('Leave the call').click()
   await tomas.button('Leave the call').click()
@@ -639,12 +802,27 @@ await step(['U4'], 'Notifications hide what was written, unless they’re allowe
   await I.evaluate(() => { delete document.hasFocus })
 })
 await step(['C7', 'P5'], 'Someone removed from the group gets nothing that is written later', async () => {
+  // Also in the middle of a call.
+  const talking = !outside && process.env.NACRE_PHONE !== 'desktop'
+  if (talking) {
+    await mira.button('Voice call').click()
+    for (const one of [tomas, ines]) await one.button('Answer').click()
+    await until(() => M.evaluate(() => document.querySelectorAll('.tile').length === 3), 'not everyone is in the call')
+    await mira.button('Make the call small').click()
+  }
   await mira.button('Chat details').click()
   await M.locator('.details .person', { hasText: 'Tomás' }).click()
   await M.getByRole('menuitem', { name: 'Remove from group' }).click()
   await M.getByRole('dialog').getByRole('button', { name: 'Remove' }).click()
   await until(async () => (await M.locator('.details .person', { hasText: 'Tomás' }).count()) === 0, 'still in the group')
   await mira.button('Close details').click()
+  if (talking) {
+    await until(async () => (await T.getByTestId('call').count()) === 0, 'the removed person is still in the call')
+    await until(() => I.evaluate(() => document.querySelectorAll('.tile').length < 3), 'the removed person is still shown in the call')
+    await until(async () => (await I.getByTestId('call-protected').count()) === 1, 'the call isn’t protected after someone was removed')
+    await M.getByTestId('small-call').getByRole('button', { name: 'Leave the call' }).click()
+    await ines.button('Leave the call').click()
+  }
   await mira.say('A surprise for Tomás')
   await ines.sees('A surprise for Tomás')
   await wait(1500)
@@ -661,7 +839,9 @@ await step(['C9'], 'Disappearing messages go for everyone', async () => {
   await picture('ines', '18-disappearing-dark')
   await I.locator('.bubble', { hasText: '4711' }).waitFor({ state: 'detached', timeout: 45_000 })
   await until(async () => (await M.getByText('4711').count()) === 0, 'the sender still sees it', 10_000)
-  await until(async () => (await I.locator('.bubble', { hasText: 'Message deleted' }).count()) > 0, 'it wasn’t deleted on the server')
+  // That the server deletes it too is B33 in tests/users/bugs.mjs.
+  await wait(4000)
+  check((await I.getByText('Message deleted').count()) + (await M.getByText('Message deleted').count()) === 0, 'it says that somebody deleted it')
 })
 await step(['A6'], 'App lock hides everything and opens with the passcode', async () => {
   await settings(mira, 'App lock')
@@ -676,6 +856,31 @@ await step(['A6'], 'App lock hides everything and opens with the passcode', asyn
   await M.getByLabel('Passcode').fill('1111111')
   await mira.button('Unlock').click()
   await M.locator('.field-error').waitFor()
+  await M.getByLabel('Passcode').fill('2718281')
+  await mira.button('Unlock').click()
+  await mira.chat('Tomás').waitFor({ timeout: 40_000 })
+  // The computer sleeps for a night while a voice message is being recorded. Its clock goes on, its timers don't.
+  await mira.chat('Tomás').click()
+  await M.evaluate(() => {
+    const ask = MediaDevices.prototype.getUserMedia
+    window.tracks = []
+    MediaDevices.prototype.getUserMedia = async function (want) {
+      const stream = await ask.call(this, want)
+      window.tracks.push(...stream.getTracks())
+      return stream
+    }
+  })
+  await mira.button('Record a voice message').click()
+  await M.getByText('Recording', { exact: true }).waitFor()
+  const seen = await M.evaluate(() => {
+    const now = Date.now
+    Date.now = () => now() + 8 * 3_600_000
+    dispatchEvent(new PointerEvent('pointerdown'))
+    return new Promise((done) => requestAnimationFrame(() => { Date.now = now; done(document.querySelectorAll('.bubble, .chat-row').length) }))
+  })
+  check(seen === 0, 'the first press after a long sleep shows the chats')
+  await M.getByRole('heading', { name: 'Locked.' }).waitFor()
+  await until(() => M.evaluate(() => window.tracks.length > 0 && window.tracks.every((one) => one.readyState === 'ended')), 'the microphone stays on behind the lock')
   await M.getByLabel('Passcode').fill('2718281')
   await mira.button('Unlock').click()
   await mira.chat('Tomás').waitFor({ timeout: 40_000 })
@@ -695,6 +900,12 @@ await step(['P7', 'U6'], 'The protection screen follows the live state, and the 
   // A window that a busy computer leaves in the background for a while would lock itself.
   await M.locator('.settings .row', { hasText: 'App lock' }).click()
   await mira.button('Turn app lock off').click()
+  // Someone who finds the app open can't.
+  await M.getByLabel('Your passcode').fill('1111111')
+  await mira.button('Turn off').click()
+  await M.locator('.toast', { hasText: 'That passcode isn’t right.' }).waitFor()
+  await M.getByLabel('Your passcode').fill('2718281')
+  await mira.button('Turn off').click()
   await M.locator('.toast', { hasText: 'App lock is off' }).waitFor()
   await close(mira)
 })
@@ -1022,6 +1233,31 @@ await step(['U2'], 'The keyboard alone opens a chat, writes and leaves', async (
   const unnamed = await M.evaluate(() => [...document.querySelectorAll('button, input, textarea, select')].filter((one) => !(one.textContent.trim() || one.getAttribute('aria-label') || one.labels?.length || one.hidden)).map((one) => one.outerHTML.slice(0, 120)))
   check(unnamed.length === 0, `controls without a name: ${unnamed}`)
 })
+await step(['C2', 'P5'], 'Someone who takes another contact’s name is told apart', async () => {
+  await invite(mira, 'ines', 'Ines')
+  await M.locator('.conversation-title small', { hasText: address('ines') }).waitFor()
+  await ines.button('Accept').click()
+  await I.locator('.conversation-title', { hasText: address('mira') }).waitFor()
+  await ines.say('It’s me')
+  await mira.sees('It’s me')
+  const name = async (now) => {
+    await settings(ines)
+    await I.locator('.profile-row').click()
+    // The name so far arrives a moment later, and would take the place of the new one.
+    await until(async () => (await I.getByLabel('Name', { exact: true }).inputValue()) !== '', 'the name so far isn’t there')
+    await I.getByLabel('Name', { exact: true }).fill(now)
+    await ines.button('Save').click()
+    await I.getByText('Saved').last().waitFor()
+    await close(ines)
+  }
+  await name('tomás  Reyes')
+  await M.locator('.note', { hasText: `is now called tomás Reyes (${address('ines')})` }).waitFor()
+  for (const who of ['ines', 'tomas']) await M.locator('.chat-row .address', { hasText: address(who) }).waitFor()
+  await M.locator('.conversation-title small', { hasText: address('ines') }).waitFor()
+  await picture('mira', '30-same-name')
+  await name('Ines Okafor')
+  await until(async () => (await M.locator('.chat-row .address').count()) === 0, 'the addresses stay')
+})
 await step(['A1'], 'Change the password, sign out, sign in with it, delete the account', async () => {
   await settings(ines, 'Account')
   await I.getByLabel('Password now').fill('wrong wrong wrong')
@@ -1034,6 +1270,8 @@ await step(['A1'], 'Change the password, sign out, sign in with it, delete the a
   await ines.button('Back to settings').click()
   await I.locator('.settings .row', { hasText: 'Sign out' }).click()
   await ines.button('Sign out').last().click()
+  await ines.button('Create account').waitFor()
+  check((await I.getByLabel('Server').inputValue()) === '' && await I.evaluate(() => !localStorage['recent-emoji']), 'something of the account stays after signing out')
   await ines.signIn(`ines${id}`, 'another long phrase')
   await ines.button('Sign out').click()
   await ines.button('Create account').waitFor()
@@ -1047,8 +1285,9 @@ await step(['U2'], 'Every screen above can be read with weak eyes and with a scr
   check(unfair.size === 0, [...unfair].map(([what, where]) => `${where}: ${what}`).join(' | '))
 })
 await step(['U3'], 'Nothing went wrong in the background', async () => {
-  // A frame can arrive a moment before its key. That is expected.
-  const problems = Object.entries(people).flatMap(([who, one]) => one.problems.filter((line) => !/missing key at index|InvalidKey: Decryption failed|ERR_CONNECTION|ERR_EMPTY|leave request while trying to/.test(line)).map((line) => `${who}: ${line}`))
+  // A frame can arrive a moment before its key. That is expected, and so is a line that ends because
+  // someone hung up.
+  const problems = Object.entries(people).flatMap(([who, one]) => one.problems.filter((line) => !/missing key at index|InvalidKey: Decryption failed|ERR_CONNECTION|ERR_EMPTY|leave request while trying to|User-Initiated Abort/.test(line)).map((line) => `${who}: ${line}`))
   check(problems.length === 0, problems.join(' | '))
 })
 

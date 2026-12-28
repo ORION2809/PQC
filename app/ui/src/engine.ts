@@ -1,4 +1,5 @@
 /** How the interface reaches the engine: inside the app, or over the development bridge. */
+import { tidy } from './names'
 
 export type EngineError = { code: string; message: string }
 type Listener = (data: any) => void
@@ -12,6 +13,7 @@ export function listen(event: string, listener: Listener): () => void {
 }
 
 function deliver(event: string, data: unknown) {
+  tidy(data)
   listeners.get(event)?.forEach((listener) => listener(data))
 }
 
@@ -78,10 +80,39 @@ class BridgeTransport implements Transport {
   }
 }
 
-const transport: Transport = inApp ? new AppTransport() : new BridgeTransport()
+/** `?demo` in a development build: made-up people, no server. See demo.ts. */
+class DemoTransport implements Transport {
+  private ready = import('./demo').then(({ demo }) => demo(deliver, new URLSearchParams(location.search).get('demo') || 'chats'))
+  async run(command: string, args: object) {
+    return (await this.ready).run(command, args)
+  }
+}
+
+const transport: Transport = inApp
+  ? new AppTransport()
+  : import.meta.env.DEV && new URLSearchParams(location.search).has('demo')
+    ? new DemoTransport()
+    : new BridgeTransport()
 
 /** Run an engine command. Failures reject with an `EngineError`. */
-export const run = <T = any>(command: string, args: object = {}): Promise<T> => transport.run(command, args)
+/** What someone does in a chat arrives there in the order in which they did it. */
+const IN_ORDER = new Set(['timeline.send', 'timeline.send_file', 'timeline.edit', 'timeline.react'])
+const before = new Map<string, Promise<unknown>>()
+
+function inOrder(queue: string, go: () => Promise<any>): Promise<any> {
+  const turn = (before.get(queue) ?? Promise.resolve()).then(go)
+  const over = turn.catch(() => {}).then(() => void (before.get(queue) === over && before.delete(queue)))
+  before.set(queue, over)
+  return turn
+}
+
+export const run = <T = any>(command: string, args: object = {}): Promise<T> => {
+  const go = () => transport.run(command, args)
+  if (!('room' in args)) return go().then(tidy)
+  // Drafts have a queue of their own: they're saved while a message is still on its way.
+  const queue = IN_ORDER.has(command) ? `${args.room}` : command === 'timeline.save_draft' ? `draft ${args.room}` : null
+  return (queue ? inOrder(queue, go) : go()).then(tidy)
+}
 
 export const words = (error: unknown): string =>
   (error as EngineError)?.message ?? 'Something went wrong. Try again.'

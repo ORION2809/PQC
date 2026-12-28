@@ -19,6 +19,11 @@
 #![cfg_attr(target_family = "wasm", allow(clippy::arc_with_non_send_sync))]
 #![recursion_limit = "256"]
 
+#[cfg(all(feature = "post-quantum", feature = "unstable-msc3814"))]
+compile_error!(
+    "dehydrated devices (`unstable-msc3814`) publish classical keys, don't combine them with `post-quantum`"
+);
+
 pub mod backups;
 mod ciphers;
 #[cfg(feature = "unstable-msc3814")]

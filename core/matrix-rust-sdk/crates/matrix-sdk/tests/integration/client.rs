@@ -55,6 +55,33 @@ use tempfile::tempdir;
 #[cfg(feature = "sqlite")]
 use tokio::time::timeout;
 use tokio_stream::wrappers::BroadcastStream;
+use wiremock::{
+    Mock, ResponseTemplate,
+    matchers::{method, path},
+};
+
+#[async_test]
+async fn test_an_ended_client_waits_for_no_answer() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    Mock::given(method("GET"))
+        .and(path("/_matrix/client/v3/account/whoami"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(60)))
+        .mount(server.server())
+        .await;
+
+    let asking = spawn({
+        let client = client.clone();
+        async move { client.whoami().await }
+    });
+    sleep(Duration::from_millis(200)).await;
+    assert!(!asking.is_finished());
+
+    // It's gone at once, though the server never answered.
+    assert!(client.end().await);
+    let error = asking.await.unwrap().unwrap_err();
+    assert_matches!(error, matrix_sdk::HttpError::Ended);
+}
 
 #[async_test]
 async fn test_sync() {

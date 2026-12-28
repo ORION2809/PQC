@@ -1244,6 +1244,9 @@ pub enum UnableToDecryptReason {
     /// cross-signing identity did not satisfy the requested `TrustRequirement`.
     SenderIdentityNotTrusted(VerificationLevel),
 
+    /// The same encrypted message was seen before, as another event.
+    RepeatedMessage,
+
     /// The outer state key could not be verified against the inner encrypted
     /// state key and type.
     #[cfg(feature = "experimental-encrypted-state-events")]

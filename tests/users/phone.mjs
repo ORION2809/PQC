@@ -84,13 +84,18 @@ async function at(g, room) {
   if (!(await g.enter(room))) throw new Error('the chat doesn’t open')
   await until(async () => (await g.look()).draft !== null, 15_000)
 }
-async function send(g, room, words) {
+async function send(g, room, words, then = null) {
   await g.field.fill(words)
   await wait(150)
   await g.button('Send').click()
   const done = await until(async () => (await g.look()).draft === '', 8000)
+  // The engine takes it a moment later, or the words come back into the box.
+  const first = words.split('\n')[0].trim()
+  // Closed at that moment: afterwards it's in the chat, or still in the box.
+  await then?.()
+  const taken = await until(async () => (await g.messages()).some((one) => one.own && one.text.includes(first)) || ((await g.look()).draft ? 'back' : false), 8000, 200)
   const { toasts } = await g.look()
-  g.tell('timeline.send', { room, text: words }, done && !toasts.some((one) => /Not sent/.test(one.text)) ? null : { code: 'gone', message: 'unsure' })
+  g.tell('timeline.send', { room, text: words }, done && taken !== 'back' && !toasts.some((one) => /Not sent/.test(one.text)) ? null : { code: 'gone', message: toasts.map((one) => one.text).join(' ') || 'unsure' })
 }
 async function one(g, c, test) {
   const room = await some(g, c)
@@ -144,7 +149,7 @@ export const PHONE_MOVES = {
     async go(g, { away }) { await g.crash(away); if (!(await until(async () => (await g.look()).heading === 'home', 60_000))) throw new Error(`after being closed the app shows “${(await g.look()).heading}”`) },
   },
   /** Sends, and the system closes the app at that moment. */
-  sendandclose: { often: 0.7, plan: async (g, c) => { const room = await some(g, c); return room && { room, text: text(c, g) } }, async go(g, { room, text }) { await at(g, room); await send(g, room, text); await g.crash(500); await until(async () => (await g.look()).heading === 'home', 60_000) } },
+  sendandclose: { often: 0.7, plan: async (g, c) => { const room = await some(g, c); return room && { room, text: text(c, g) } }, async go(g, { room, text }) { await at(g, room); await send(g, room, text, async () => { await g.crash(500); await until(async () => (await g.look()).heading === 'home', 60_000); await at(g, room); await wait(1500) }) } },
   otherapp: {
     often: 1, only: 'android', plan: async (g, c) => ({ ms: c.dice.pick([2000, 10_000, 30_000]) }),
     async go(g, { ms }) { adb('input', 'keyevent', 'HOME'); await wait(ms); await inFront(); if (!(await until(async () => ['home'].includes((await g.look()).heading), 20_000))) throw new Error(`back from another app it shows “${(await g.look()).heading}”`) },
@@ -160,6 +165,10 @@ export const PHONE_MOVES = {
       if (now.wide) return { finding: 'too-wide-turned', words: 'The page is wider than the screen when the phone lies on its side', seen: now.size }
       if (before !== now.draft) return { finding: 'draft-lost-turned', words: 'Turning the phone loses what was being written', seen: { before, now: now.draft } }
     },
+  },
+  sweep: {
+    often: 0.3, only: 'android', plan: async (g, c) => ({ ms: c.dice.int(300, 8000) }),
+    async go(g, { ms }) { await g.app.reopen(() => wait(ms), g.app.sweep); await g.look_in(); if ((await g.look()).heading !== 'home') throw new Error('swept away, the app doesn’t open again') },
   },
   darker: { often: 0.4, only: 'android', plan: async (g, c) => ({ on: c.dice.chance(0.5) }), async go(g, { on }) { adb('cmd', 'uimode', 'night', on ? 'yes' : 'no'); await wait(1500); if ((await g.look()).heading !== 'home') throw new Error('changing to dark or light breaks the app') } },
   bigletters: { often: 0.3, only: 'android', plan: async (g, c) => ({ scale: c.dice.pick(['1.0', '1.3', '2.0']) }), async go(g, { scale }) { adb('settings', 'put', 'system', 'font_scale', scale); await wait(2500); const now = await g.look(); adb('settings', 'put', 'system', 'font_scale', '1.0'); await wait(1500); if (now.wide) return { finding: 'too-wide-letters', words: `The page is wider than the screen with the phone’s letters at ${scale}`, seen: now.size } } },

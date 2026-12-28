@@ -12,7 +12,7 @@ files=/var/lib/synapse/media/local_content
 echo "Before: $(sql -c "select count(*) $readable") encrypted messages, $(find $files -type f | wc -l) files, $(sql -c 'select count(*) from device_inbox') waiting for a device"
 samples=$(mktemp)
 sql -c "select substr(json::json->'content'->>'ciphertext', 40, 60) $readable limit 200" | grep . > "$samples"
-sql -c "select substr(message_json, 200, 60) from device_inbox limit 100" >> "$samples"
+sql -c "select substr(message_json, 200, 60) from device_inbox where length(message_json) >= 260 limit 100" >> "$samples"
 is "$(find $files -type f | grep -q . && echo yes)" yes "there are files to forget"
 
 age=$((31 * 86400000))
@@ -20,6 +20,7 @@ systemctl stop synapse
 sql <<SQL
 update events set received_ts = received_ts - $age, origin_server_ts = origin_server_ts - $age;
 update local_media_repository set created_ts = created_ts - $age;
+update open_id_tokens set ts_valid_until_ms = ts_valid_until_ms - $age;
 create table if not exists nacre_nights (ts bigint primary key, stream_id bigint not null);
 insert into nacre_nights select (extract(epoch from now()) * 1000)::bigint - $age, max(stream_id) from device_inbox having count(*) > 0;
 SQL
@@ -29,7 +30,7 @@ grep -q 'interval: 5s' /etc/nacre/synapse/homeserver.yaml
 systemctl start synapse
 for _ in $(seq 60); do
   sleep 5
-  [ "$(sql -c "select count(*) from (select room_id $readable group by room_id having count(*) > 1) r")" = 0 ] && break
+  [ "$(sql -c "select count(*) from (select events.room_id $readable group by 1 having count(*) > 1) r")" = 0 ] && break
 done
 systemctl start nacre-forget
 journalctl -u nacre-forget --no-pager -o cat | grep nacre-forget: | tail -1
@@ -46,6 +47,7 @@ ask "_synapse/admin/v1/media/delete?before_ts=$(($(date +%s%3N) - 30 * 86400000)
 
 is "$(sql -c "select count(*) $readable")" 0 "no message is left, not even the last of a chat"
 is "$(sql -c 'select count(*) from device_inbox')" 0 "nothing waits for a device any more"
+is "$(sql -c 'select count(*) from open_id_tokens')" 0 "nothing says who asked for a call when"
 is "$(find $files -type f | wc -l)" "$(sql -c "select count(*) from local_media_repository m where exists (select 1 from profiles p where p.avatar_url like '%/' || m.media_id) or exists (select 1 from room_memberships r where r.avatar_url like '%/' || m.media_id) or exists (select 1 from room_stats_state r where r.avatar like '%/' || m.media_id)")" "only pictures of people and groups are left"
 runuser -u postgres -- psql -qX -c checkpoint
 is "$(grep -raFlf "$samples" /var/lib/postgresql/*/main/base | wc -l)" 0 "PostgreSQL's files on the disk don't hold them either"

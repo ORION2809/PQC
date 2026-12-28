@@ -28,7 +28,7 @@ def fits(expression: str) -> bool:
 
 
 def texts(folder: pathlib.Path) -> list[str]:
-    found = sorted(p for p in folder.glob("*") if p.is_file() and re.match(r"(?i)(licen[cs]e|copying|notice|copyright)", p.name))
+    found = sorted(p for p in folder.glob("*") if p.is_file() and p.suffix != ".py" and re.match(r"(?i)(licen[cs]e|copying|notice|copyright)", p.name))
     return [p.read_text(errors="replace").strip() for p in found]
 
 
@@ -66,13 +66,35 @@ def npm() -> list[tuple[str, str, list[str]]]:
     return parts
 
 
+def with_usual_texts(parts: list[tuple[str, str, list[str]]]) -> list[tuple[str, str, list[str]]]:
+    """Some parts name their licence but come without its text. They get the usual one."""
+    usual = {"Apache-2.0": (HERE.parent / "LICENSE").read_text().strip()}
+    for _, licence, found in parts:
+        if licence in FINE and len(found) == 1:
+            # Without the lines that say whose the other part is.
+            usual.setdefault(licence, re.sub(r"(?im)^.*(copyright (\(c\)|©|\d)|all rights reserved).*\n+", "", found[0]))
+
+    def texts_for(name: str, licence: str) -> list[str]:
+        names = [one for one in re.split(r"[\s/()]+", licence) if one in FINE]
+        if " AND " not in licence:
+            names = ["Apache-2.0"] if "Apache-2.0" in names else names[:1]
+        lines = {
+            one: "This part came without a copy of its licence. This is the usual text"
+            + (".\n\n" if one in ("Apache-2.0", "MPL-2.0") else f", copyright by the authors of {name}.\n\n")
+            for one in names
+        }
+        return [lines[one] + usual[one] for one in names]
+
+    return [(name, licence, found or texts_for(name, licence)) for name, licence, found in parts]
+
+
 def main() -> None:
     parts = sorted({part[0]: part for part in cargo() + npm()}.values(), key=lambda part: part[0].lower())
     bad = [f"{name}: {licence or 'none given'}" for name, licence, _ in parts if not licence or not fits(licence)]
     if bad:
         sys.exit("These licences need a look:\n  " + "\n  ".join(bad))
     by_text = collections.defaultdict(list)
-    for name, _, found in parts:
+    for name, _, found in with_usual_texts(parts):
         for text in found:
             by_text[text].append(name)
     lines = [f"{len(parts)} open source parts\n"]

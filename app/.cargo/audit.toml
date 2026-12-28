@@ -1,0 +1,7 @@
+[advisories]
+ignore = [
+  # zbus: a program on the user's own session bus could cut Nacre off from it: no notifications, and no
+  # key store until the next start. Nothing leaks. zbus 6.9.0 and 5.19.1 have the fix, which the list only
+  # says of the first. Version 4, which the key store library brings along on Linux, will not get one.
+  "RUSTSEC-2026-0724",
+]

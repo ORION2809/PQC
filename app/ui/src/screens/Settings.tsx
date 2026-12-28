@@ -4,12 +4,12 @@ import { Avatar, Button, Confirm, Dialog, Field, onEnter, IconButton, Row, Switc
 import { code, run, words } from '../engine'
 import { exactly, shortName } from '../format'
 import { lockNow } from '../lock'
-import { prepare } from '../media'
+import { portrait } from '../media'
 import { allowNotifications } from '../notifications'
-import { app, attempt, lockAfter, notify, readReceipts, say, stayConnected, textSize, theme, type Theme, useStore } from '../store'
+import { app, attempt, lockAfter, notify, readReceipts, say, shieldScreen, stayConnected, textSize, theme, type Theme, useStore } from '../store'
 import type { Person } from '../types'
 import { PersonRow } from './NewChat'
-import { Recovery, StartOver } from './Start'
+import { Prove, Recovery, StartOver } from './Start'
 
 type Page = 'main' | 'profile' | 'protection' | 'devices' | 'lock' | 'notifications' | 'look' | 'blocked' | 'licences' | 'account'
 const TITLES: Record<Page, string> = {
@@ -33,7 +33,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
         {([
           ['protection', ShieldCheck, 'Protection', 'What is encrypted, and what isn’t'],
           ['devices', Laptop, 'Devices', 'Where you’re signed in'],
-          ['lock', LockKeyhole, 'App lock', state.has_passcode ? 'On' : 'Off'],
+          ['lock', LockKeyhole, 'App lock', state.has_passcode ? (state.short_passcode ? 'On, with a short passcode' : 'On') : 'Off'],
           ['notifications', Bell, 'Notifications', null],
           ['look', Palette, 'Appearance', null],
           ['blocked', UserX, 'Blocked people', null],
@@ -47,7 +47,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
     ),
     profile: () => <ProfilePage />,
     protection: () => <ProtectionPage />,
-    devices: () => <DevicesPage />,
+    devices: () => <DevicesPage onAccount={() => setPage('account')} />,
     lock: () => <LockPage />,
     notifications: () => <NotificationsPage />,
     look: () => <LookPage />,
@@ -65,6 +65,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
           setLeaving(false)
         }}>
           <p>Your chats go from this device. You need your recovery key or another device to read them again.</p>
+          {state.has_passcode && <p>App lock goes off as well. Turn it on again after you sign in.</p>}
         </Confirm>
       )}
     </Dialog>
@@ -99,8 +100,8 @@ function ProfilePage() {
           <IconButton icon={Camera} label="Change your picture" look="camera" size={16} onClick={() => picker.current?.click()} />
           <input ref={picker} type="file" accept="image/*" hidden onChange={async (event) => {
             const file = event.target.files?.[0]
-            const ready = file && (await attempt(prepare(file)))
-            if (ready) await save({ picture: ready.thumbnail ?? ready.data, mime: ready.mime })
+            const ready = file && (await attempt(portrait(file)))
+            if (ready) await save(ready)
           }} />
         </span>
         <p className="mono selectable">{user}</p>
@@ -122,11 +123,19 @@ function ProtectionPage() {
     [protection.device_approved, 'This device is approved', 'Only approved devices get keys.'],
     [protection.recovery, 'You have a recovery key', 'It brings your messages to a new device.'],
     [protection.backup, 'Your message keys are backed up', 'The backup is locked with a key that only your devices and your recovery key hold.'],
-    [state.has_passcode, 'App lock is on', 'Without the passcode, nobody can open Nacre on this device.'],
+    [state.has_passcode, 'App lock is on', 'Nacre asks for your passcode, and makes whoever guesses wait. Against someone who copies the device, only a long one helps.'],
     [https, 'The way to the server is encrypted', 'This hides from the network who you talk to. Messages are encrypted on top of it.'],
   ]
+  const on = checks.filter(([yes]) => yes).length
   return (
     <div className="stack">
+      <div className={`shield-head ${on < checks.length ? 'wary' : ''}`}>
+        {on < checks.length ? <ShieldAlert size={36} strokeWidth={1.6} aria-hidden /> : <ShieldCheck size={36} strokeWidth={1.6} aria-hidden />}
+        <span>
+          <b>{on === checks.length ? 'Everything is in place' : `${on} of ${checks.length} in place`}</b>
+          <small>{on === checks.length ? 'Your messages are protected against the computers of today and of tomorrow.' : 'Turn on what’s missing below for the full protection.'}</small>
+        </span>
+      </div>
       <section className="card">
         {checks.map(([on, title, hint]) => <Row key={title} icon={on ? ShieldCheck : ShieldAlert} title={title} hint={hint} end={<small className={on ? 'good' : 'bad'}>{on ? 'Yes' : 'No'}</small>} />)}
       </section>
@@ -160,7 +169,7 @@ function ProtectionPage() {
 
 type Device = { id: string; name: string | null; last_seen: number | null; this: boolean; approved: boolean }
 
-function DevicesPage() {
+function DevicesPage({ onAccount }: { onAccount: () => void }) {
   const [list, setList] = useState<Device[] | null>(null)
   const [removing, setRemoving] = useState<Device | null>(null)
   const [renaming, setRenaming] = useState<Device | null>(null)
@@ -196,7 +205,10 @@ function DevicesPage() {
         }
         setRemoving(null)
         await load()
-      }} />}
+      }}>
+        <p>It’s signed out and clears its chats when it’s next online.</p>
+        {removing.approved && <p>If it was lost or stolen, that isn’t enough, because its keys could be copied before. Also change your password, and choose “Someone saw my recovery key”. Both are in <button type="button" className="link" onClick={onAccount}>Settings, Account</button>.</p>}
+      </OneField>}
     </div>
   )
 }
@@ -223,46 +235,81 @@ function OneField({ title, label, now = '', action, secret, danger, onDone, chil
   )
 }
 
+/** Without a choice it goes with the app lock. */
+function ShieldSwitch() {
+  const locked = useStore(app).has_passcode
+  const on = useStore(shieldScreen) ?? locked
+  if (!window.NacreScreen) return null
+  return (
+    <section className="card">
+      <Switch label="Shield the screen" hint="No screenshots, nothing to see in the list of open apps, and no presses through what another app lays over it." on={on} onChange={shieldScreen.set} />
+    </section>
+  )
+}
+
 function LockPage() {
-  const on = useStore(app).has_passcode
+  const { has_passcode: on, short_passcode: short } = useStore(app)
   const after = useStore(lockAfter)
-  const [first, setFirst] = useState('')
-  const [second, setSecond] = useState('')
-  const [problem, setProblem] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
-  if (on) {
+  const [asking, setAsking] = useState<null | 'change' | 'off'>(null)
+  if (!on) {
     return (
       <div className="stack">
-        <p>Everything on this device is encrypted with your passcode. If you forget it, sign in again with your recovery key.</p>
-        <Field label="Lock after">{(id) => (
-          <select id={id} value={after} onChange={(event) => lockAfter.set(Number(event.target.value))}>
-            {[[1, '1 minute'], [5, '5 minutes'], [15, '15 minutes'], [60, '1 hour']].map(([minutes, label]) => <option key={minutes} value={minutes}>{label}</option>)}
-          </select>
-        )}</Field>
-        <Button onClick={() => attempt(lockNow())}><LockKeyhole size={17} aria-hidden /> Lock now</Button>
-        <Button look="plain" className="danger-text" onClick={() => attempt(run('app.set_passcode', { passcode: null }).then(() => say('App lock is off')))}>Turn app lock off</Button>
+        <p>Nacre then asks for a passcode after a while without use, and encrypts what’s on this device with it.</p>
+        <PasscodeForm onDone={() => say('App lock is on')} />
+        <ShieldSwitch />
       </div>
     )
   }
   return (
+    <div className="stack">
+      <p>Everything on this device is encrypted with your passcode. If you forget it, sign in again with your recovery key.</p>
+      {short && <p className="notice"><ShieldAlert size={18} aria-hidden /> Your passcode is short, so it’s quickly guessed. Change it to one with at least 6 characters.</p>}
+      <Field label="Lock after">{(id) => (
+        <select id={id} value={after} onChange={(event) => lockAfter.set(Number(event.target.value))}>
+          {[[1, '1 minute'], [5, '5 minutes'], [15, '15 minutes'], [60, '1 hour']].map(([minutes, label]) => <option key={minutes} value={minutes}>{label}</option>)}
+        </select>
+      )}</Field>
+      <ShieldSwitch />
+      <Button onClick={() => attempt(lockNow())}><LockKeyhole size={17} aria-hidden /> Lock now</Button>
+      {asking === 'change'
+        ? <PasscodeForm changing onDone={() => { say('Your passcode is changed'); setAsking(null) }} />
+        : <Button look="plain" onClick={() => setAsking('change')}>Change passcode</Button>}
+      <Button look="plain" className="danger-text" onClick={() => setAsking('off')}>Turn app lock off</Button>
+      {asking === 'off' && <OneField title="Turn app lock off?" label="Your passcode" action="Turn off" secret danger onDone={async (current) => {
+        if (current !== null) {
+          if (!(await attempt(run('app.set_passcode', { passcode: null, current }).then(() => true)))) return
+          say('App lock is off')
+        }
+        setAsking(null)
+      }} />}
+    </div>
+  )
+}
+
+function PasscodeForm({ changing, onDone }: { changing?: boolean; onDone: () => void }) {
+  const [current, setCurrent] = useState('')
+  const [first, setFirst] = useState('')
+  const [second, setSecond] = useState('')
+  const [problem, setProblem] = useState<{ code: string; text: string } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const old = ['wrong_passcode', 'wait'].includes(problem?.code ?? '')
+  return (
     <form className="stack" onSubmit={async (event) => {
       event.preventDefault()
-      if (first !== second) return setProblem('The two passcodes aren’t the same.')
+      if (first !== second) return setProblem({ code: 'different', text: 'The two passcodes aren’t the same.' })
       setBusy(true)
       try {
-        await run('app.set_passcode', { passcode: first })
-        say('App lock is on')
-        setFirst('')
-        setSecond('')
+        await run('app.set_passcode', { passcode: first, ...(changing && { current }) })
+        onDone()
       } catch (error) {
-        setProblem(words(error))
+        setProblem({ code: code(error), text: words(error) })
+        setBusy(false)
       }
-      setBusy(false)
     }}>
-      <p>Nacre then asks for a passcode after a while without use, and encrypts what’s on this device with it.</p>
-      <Field label="Passcode" hint="Digits or words. Longer is safer.">{(id) => <input id={id} type="password" value={first} onChange={(event) => { setFirst(event.target.value); setProblem(null) }} autoComplete="new-password" minLength={4} required />}</Field>
-      <Field label="Again" error={problem}>{(id) => <input id={id} type="password" value={second} onChange={(event) => { setSecond(event.target.value); setProblem(null) }} autoComplete="new-password" required />}</Field>
-      <Button type="submit" look="main" busy={busy}>Turn on</Button>
+      {changing && <Field label="Passcode now" error={old ? problem!.text : null}>{(id) => <input id={id} type="password" value={current} onChange={(event) => { setCurrent(event.target.value); setProblem(null) }} autoComplete="off" autoFocus required />}</Field>}
+      <Field label={changing ? 'New passcode' : 'Passcode'} hint="At least 6 characters. Several words are the safest.">{(id) => <input id={id} type="password" value={first} onChange={(event) => { setFirst(event.target.value); setProblem(null) }} autoComplete="new-password" minLength={6} required />}</Field>
+      <Field label="Again" error={problem && !old ? problem.text : null}>{(id) => <input id={id} type="password" value={second} onChange={(event) => { setSecond(event.target.value); setProblem(null) }} autoComplete="new-password" required />}</Field>
+      <Button type="submit" look="main" busy={busy}>{changing ? 'Change' : 'Turn on'}</Button>
     </form>
   )
 }
@@ -320,9 +367,10 @@ function BlockedPage() {
 }
 
 function AccountPage() {
-  const [asking, setAsking] = useState<null | 'password' | 'recovery' | 'seen' | 'delete'>(null)
+  const [asking, setAsking] = useState<null | 'proof' | 'recovery' | 'seen' | 'delete'>(null)
   const [old, setOld] = useState('')
   const [next, setNext] = useState('')
+  const [others, setOthers] = useState(false)
   const [problem, setProblem] = useState<{ code: string; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
   if (asking === 'recovery') return <div className="embedded"><Recovery onDone={() => { say('Your new recovery key is ready'); setAsking(null) }} /></div>
@@ -332,7 +380,7 @@ function AccountPage() {
         event.preventDefault()
         setBusy(true)
         try {
-          await run('account.change_password', { old, new: next })
+          await run('account.change_password', { old, new: next, sign_out_others: others })
           say('Your password is changed')
           setOld('')
           setNext('')
@@ -344,13 +392,15 @@ function AccountPage() {
       }}>
         <Field label="Password now" error={problem?.code === 'wrong_password' ? 'That isn’t your password.' : null}>{(id) => <input id={id} type="password" value={old} onChange={(event) => setOld(event.target.value)} autoComplete="current-password" required />}</Field>
         <Field label="New password" hint="At least 10 characters." error={problem && problem.code !== 'wrong_password' ? problem.text : null}>{(id) => <input id={id} type="password" value={next} onChange={(event) => setNext(event.target.value)} autoComplete="new-password" minLength={10} required />}</Field>
+        <Switch label="Sign out my other devices" hint="Turn this on if someone may know your password. Those devices clear everything they hold." on={others} onChange={setOthers} />
         <Button type="submit" busy={busy}>Change password</Button>
       </form>
       <section className="card">
-        <Row icon={KeyRound} title="Make a new recovery key" hint="The old one stops working." onClick={() => setAsking('recovery')} />
+        <Row icon={KeyRound} title="Make a new recovery key" hint="The old one stops working." onClick={() => setAsking('proof')} />
         <Row icon={KeyRound} title="Someone saw my recovery key" hint="Get a new security identity as well. Your contacts are told." onClick={() => setAsking('seen')} />
         <Row icon={Trash2} title="Delete account" danger onClick={() => setAsking('delete')} />
       </section>
+      {asking === 'proof' && <Prove title="Make a new recovery key" action="Go on" onDone={(proven) => setAsking(proven ? 'recovery' : null)}><p>The old one stops working. Have somewhere safe ready for the new one.</p></Prove>}
       {asking === 'seen' && <StartOver seen onClose={() => setAsking(null)} />}
       {asking === 'delete' && (
         <OneField title="Delete your account?" label="Your password" action="Delete for good" secret danger onDone={async (password) => {

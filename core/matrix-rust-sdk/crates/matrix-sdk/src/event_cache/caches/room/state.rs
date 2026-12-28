@@ -37,6 +37,8 @@ use ruma::{
 };
 use tracing::{debug, error, instrument, trace};
 
+#[cfg(feature = "post-quantum")]
+use super::super::super::known_events::keep_known_events;
 #[cfg(feature = "e2e-encryption")]
 use super::super::super::redecryptor::MaybeResolvedEvent;
 use super::{
@@ -599,7 +601,7 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             all_events: mut events,
             mut in_memory_duplicated_event_ids,
             mut in_store_duplicated_event_ids,
-            non_empty_all_duplicates: all_duplicates,
+            non_empty_all_duplicates: mut all_duplicates,
         } = filter_duplicate_events(
             &self.state.own_user_id,
             &self.store,
@@ -610,6 +612,12 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         .await?;
 
         let from_send_queue = events.iter().any(|event| event.waiting_on_remote_echo);
+
+        all_duplicates = all_duplicates
+            && self.state.room_linked_chunk.stand_in_this_order(
+                events.iter(),
+                &[&in_memory_duplicated_event_ids, &in_store_duplicated_event_ids],
+            );
 
         // Sync was faster than the send response: keep its copy, which is the
         // authoritative one.
@@ -701,7 +709,15 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             // Post-process the ephemeral events.
             self.post_process_upserted_events(empty(), read_receipt_event.as_ref()).await?;
 
-            return Ok((false, Vec::new()));
+            // Not part of the upstream SDK: the app can be closed after new
+            // events were stored and before their redactions were applied.
+            // Then they arrive once more, and this is the last chance.
+            for event in &events {
+                self.maybe_apply_new_redaction(event).await?;
+            }
+            let timeline_event_diffs = self.room_linked_chunk.updates_as_vector_diffs();
+
+            return Ok((false, timeline_event_diffs));
         }
 
         // If we've never waited for an initial previous-batch token, and we've
@@ -858,6 +874,16 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
                 // can't be decrypted.
                 #[cfg(feature = "e2e-encryption")]
                 redecryptor::try_decrypt_in_place(&mut bundled_thread, room.as_ref()).await;
+                #[cfg(feature = "post-quantum")]
+                let Some(bundled_thread) = (match &room {
+                    Some(room) => {
+                        let bundled_thread = vec![bundled_thread];
+                        keep_known_events(room, &self.store, bundled_thread).await?.pop()
+                    }
+                    None => None,
+                }) else {
+                    continue;
+                };
                 self.save_events([bundled_thread]).await?;
             }
         }

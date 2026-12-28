@@ -1,11 +1,11 @@
 /** What a phone does around the page: its bars, its keyboard and its back button. */
 import { call } from './call'
-import { app, notify, openRoom, stayConnected } from './store'
+import { app, notify, openRoom, shieldScreen, stayConnected } from './store'
 
 declare global {
   interface Window {
     /** Made by MainActivity.kt. */
-    NacreScreen?: { ready(): void; dark(on: boolean): void; keep(call: boolean, connected: boolean): void }
+    NacreScreen?: { ready(): void; dark(on: boolean): void; keep(call: boolean, connected: boolean): void; shield(on: boolean): void }
     nacreBars?: (top: number, bottom: number) => void
     nacreBack?: () => boolean
   }
@@ -60,6 +60,13 @@ if (window.NacreScreen) {
   }
   for (const store of [call, app, notify, stayConnected]) store.subscribe(keep)
   keep()
+  let shielded = false
+  const shield = () => {
+    const on = shieldScreen.get() ?? app.get().has_passcode
+    if (on !== shielded) screen.shield((shielded = on))
+  }
+  for (const store of [app, shieldScreen]) store.subscribe(shield)
+  shield()
   screen.ready()
 }
 

@@ -96,6 +96,10 @@ pub enum DecryptionError {
     /// The message starts a new ratchet step but has no ML-KEM ciphertext.
     #[error("The message advances the ratchet without an ML-KEM ciphertext")]
     MissingKemCiphertext,
+    /// The keys around a pre-key message aren't those of this session. Only
+    /// checked in Olm version 3 sessions.
+    #[error("The pre-key message starts another session than this one")]
+    MismatchedSessionKeys,
 }
 
 /// Error type for Olm-based encryption failures.
@@ -533,7 +537,16 @@ impl Session {
     pub fn decrypt(&mut self, message: &OlmMessage) -> Result<Vec<u8>, DecryptionError> {
         let decrypted = match message {
             OlmMessage::Normal(m) => self.decrypt_decoded(m)?,
-            OlmMessage::PreKey(m) => self.decrypt_decoded(&m.message)?,
+            OlmMessage::PreKey(m) => {
+                // The MAC covers the inner message only.
+                if self.is_post_quantum()
+                    && m.message.kem.is_some()
+                    && m.session_keys() != self.session_keys
+                {
+                    return Err(DecryptionError::MismatchedSessionKeys);
+                }
+                self.decrypt_decoded(&m.message)?
+            }
         };
 
         Ok(decrypted)

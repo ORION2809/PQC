@@ -22,4 +22,5 @@ them. All are fixed; the last column says how that is checked.
 | On iPhone the device secret could move with a backup | "This device only" | Reading only |
 
 Known and accepted: the server sees who writes to whom and when; the page's own rules allow connections to
-any https address, because people choose their server; libcrux's expanded ML-KEM keys aren't wiped from memory.
+any https address, because people choose their server; copies of an ML-KEM key's seed can stay in memory that isn't
+in use any more. (libcrux itself wipes its keys since version 0.0.13, which the app uses.)

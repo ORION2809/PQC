@@ -69,7 +69,7 @@ have to break both.
 | **Your control** | Messages that disappear, an app lock, and notifications that hide the text |
 | **Trust** | Compare seven emoji to be sure who you're talking to. If someone's identity changes, nothing is sent to them until you accept it |
 | **Devices** | Several devices on one account. A new one needs your recovery key or another device before it can read anything |
-| **Looks** | Light and dark, phone and computer, larger text, and use by keyboard alone |
+| **Looks** | Light and dark, phone and computer, larger text, and use by keyboard alone. [How it looks, and why](docs/LOOK.md) |
 
 Each item with its state: [docs/FEATURES.md](docs/FEATURES.md).
 

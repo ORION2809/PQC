@@ -23,6 +23,8 @@ use std::{fs::File, path::Path};
 
 use eyeball::{SharedObservable, Subscriber};
 use futures_util::future::try_join;
+#[cfg(feature = "e2e-encryption")]
+use matrix_sdk_base::crypto::MediaEncryptionInfo;
 use matrix_sdk_base::media::store::IgnoreMediaRetentionPolicy;
 pub use matrix_sdk_base::media::{store::MediaRetentionPolicy, *};
 use matrix_sdk_common::{BoxFuture, SendOutsideWasm, SyncOutsideWasm, boxed_into_future};
@@ -442,12 +444,39 @@ impl Media {
         // file itself or its thumbnail (see `RoomSendQueue::cache_media`), so
         // ignore the requested format.
         let request = if Self::is_local_uri(&request.source) {
-            &MediaRequestParameters { source: request.source.clone(), format: MediaFormat::File }
+            &MediaRequestParameters {
+                source: MediaSource::Plain(request.uri().to_owned()),
+                format: MediaFormat::File,
+            }
         } else {
             request
         };
 
-        Ok(self.client.media_store().lock().await?.get_media_content(request).await?)
+        let store = self.client.media_store().lock().await?;
+        let content = store.get_media_content(request).await?;
+
+        #[cfg(feature = "e2e-encryption")]
+        if content.is_none()
+            && let MediaSource::Encrypted(file) = &request.source
+        {
+            // Earlier versions kept a decrypted file under its address alone,
+            // which is also where unencrypted media with the same address is
+            // kept. The hash tells which of them it is, and the server may no
+            // longer have the file.
+            let address_only = MediaRequestParameters {
+                source: MediaSource::Plain(file.url.clone()),
+                format: request.format.clone(),
+            };
+
+            if let Some(content) = store.get_media_content(&address_only).await?
+                && MediaEncryptionInfo::from(file.as_ref().clone()).is_for_content(&content)
+            {
+                store.replace_media_key(&address_only, request).await?;
+                return Ok(Some(content));
+            }
+        }
+
+        Ok(content)
     }
 
     /// Remove a media file's content from the store.

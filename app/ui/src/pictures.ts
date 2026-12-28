@@ -1,0 +1,242 @@
+/** Reads what pictures and videos say about themselves, without drawing them. */
+
+type Size = { width: number; height: number }
+const view = (bytes: Uint8Array) => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+const letters = (bytes: Uint8Array, at: number, count = 4) => String.fromCharCode(...bytes.subarray(at, at + count))
+
+export type Kind = 'jpeg' | 'png' | 'gif' | 'webp' | 'bmp' | 'heif' | 'tiff' | 'svg' | 'mp4' | 'webm' | null
+
+/** By its first bytes, because a name or a type can say anything. */
+export function kindOf(bytes: Uint8Array): Kind {
+  const start = letters(bytes, 0, 12)
+  if (start.startsWith('\xff\xd8\xff')) return 'jpeg'
+  if (start.startsWith('\x89PNG\r\n\x1a\n')) return 'png'
+  if (/^GIF8[79]a/.test(start)) return 'gif'
+  if (/^RIFF....WEBP/s.test(start)) return 'webp'
+  if (/^BM....\0\0\0\0/s.test(start)) return 'bmp'
+  if (/^(II\*\0|MM\0\*|II\+\0|MM\0\+)/.test(start)) return 'tiff'
+  if (start.startsWith('\x1aE\xdf\xa3')) return 'webm'
+  if (/^....(ftyp|moov|mdat|wide|free|skip)/s.test(start)) return /^(avi[fs]|he[iv]\w|mif1|msf1)/.test(letters(bytes, 8)) ? 'heif' : 'mp4'
+  return /^(\xef\xbb\xbf)?\s*((<\?xml|<!DOCTYPE svg)[^>]*>\s*|<!--[^]*?-->\s*)*<svg\b/i.test(letters(bytes, 0, 1024)) ? 'svg' : null
+}
+
+/** How large a picture gets when it's drawn. Null when that isn't clear before drawing it. */
+export function sizeOf(bytes: Uint8Array): Size | null {
+  try {
+    const sizes = measured(bytes).filter(({ width, height }) => width > 0 && height > 0)
+    return sizes.length ? { width: Math.max(...sizes.map((one) => one.width)), height: Math.max(...sizes.map((one) => one.height)) } : null
+  } catch {
+    // It ends too early.
+    return null
+  }
+}
+
+function measured(bytes: Uint8Array): Size[] {
+  const data = view(bytes)
+  switch (kindOf(bytes)) {
+    case 'png':
+      return letters(bytes, 12) === 'IHDR' ? [{ width: data.getUint32(16), height: data.getUint32(20) }] : []
+    case 'gif':
+      return [{ width: data.getUint16(6, true), height: data.getUint16(8, true) }]
+    case 'bmp':
+      return [data.getUint32(14, true) === 12 ? { width: data.getUint16(18, true), height: data.getUint16(20, true) } : { width: Math.abs(data.getInt32(18, true)), height: Math.abs(data.getInt32(22, true)) }]
+    case 'jpeg':
+      for (let at = 2; ; ) {
+        if (bytes[at] !== 0xff) return []
+        while (bytes[at] === 0xff) at++
+        const mark = bytes[at++]
+        if (mark >= 0xc0 && mark <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(mark)) return [{ width: data.getUint16(at + 5), height: data.getUint16(at + 3) }]
+        if (mark === 0xd9 || mark === 0xda) return []
+        if (!(mark === 0x01 || (mark >= 0xd0 && mark <= 0xd7))) at += Math.max(2, data.getUint16(at))
+      }
+    case 'webp': {
+      const sizes: Size[] = []
+      for (let at = 12; at + 8 <= bytes.length && sizes.length < 3; at += 8 + data.getUint32(at + 4, true) + (data.getUint32(at + 4, true) & 1)) {
+        const [name, body] = [letters(bytes, at), at + 8]
+        if (name === 'VP8X') sizes.push({ width: 1 + (data.getUint32(body + 4, true) & 0xffffff), height: 1 + (data.getUint32(body + 6, true) >>> 8) })
+        if (name === 'VP8 ') sizes.push({ width: data.getUint16(body + 6, true) & 0x3fff, height: data.getUint16(body + 8, true) & 0x3fff })
+        if (name === 'VP8L') sizes.push({ width: 1 + (data.getUint32(body + 1, true) & 0x3fff), height: 1 + ((data.getUint32(body + 1, true) >>> 14) & 0x3fff) })
+      }
+      return sizes
+    }
+    case 'heif': {
+      // Every picture in the file has a box with its size, the parts and the whole.
+      const sizes: Size[] = []
+      const meta = boxes(bytes, 0, bytes.length).find((box) => box.name === 'meta')
+      for (let at = meta?.start ?? bytes.length; at + 16 <= (meta?.end ?? 0); at++) {
+        if (bytes[at] === 0x69 && letters(bytes, at) === 'ispe') sizes.push({ width: data.getUint32(at + 8), height: data.getUint32(at + 12) })
+      }
+      return sizes
+    }
+    default:
+      return []
+  }
+}
+
+/** The same picture without what a camera or a program wrote about it. Null when that can't be done here. Only for kinds that move, since the others are drawn again. */
+export function cleaned(bytes: Uint8Array): Uint8Array<ArrayBuffer> | null {
+  try {
+    const kind = kindOf(bytes)
+    const parts = kind === 'gif' ? gifParts(bytes) : kind === 'png' ? pngParts(bytes) : kind === 'webp' ? webpParts(bytes) : null
+    if (!parts) return null
+    const all = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0))
+    parts.reduce((at, part) => (all.set(part, at), at + part.length), 0)
+    if (kind === 'webp') {
+      view(all).setUint32(4, all.length - 8, true)
+      if (letters(all, 12) === 'VP8X') all[20] &= ~0x0c
+    }
+    return all
+  } catch {
+    return null
+  }
+}
+
+/** Redrawing one of these would leave its first picture only. */
+export function moves(bytes: Uint8Array): boolean {
+  const kind = kindOf(bytes)
+  if (kind === 'webp') return letters(bytes, 12) === 'VP8X' && Boolean(bytes[20] & 0x02)
+  return kind === 'gif' || (kind === 'png' && (pngParts(bytes) ?? []).some((part) => letters(part, 4) === 'acTL'))
+}
+
+function gifParts(bytes: Uint8Array) {
+  const colors = (flags: number) => (flags & 0x80 ? 3 << ((flags & 7) + 1) : 0)
+  const blocks = (at: number) => {
+    while (bytes[at]) at += bytes[at] + 1
+    return at + 1
+  }
+  let at = 13 + colors(bytes[10])
+  const parts = [bytes.subarray(0, at)]
+  while (at < bytes.length) {
+    const start = at
+    if (bytes[at] === 0x3b) return [...parts, bytes.subarray(at, at + 1)]
+    if (bytes[at] === 0x2c) at = blocks(at + 11 + colors(bytes[at + 9]))
+    else if (bytes[at] === 0x21) at = blocks(at + 2)
+    else return null
+    // How long each picture stays, and how often it all repeats. The rest is comments and what programs add.
+    if (bytes[start] === 0x2c || bytes[start + 1] === 0xf9 || /^(NETSCAPE2\.0|ANIMEXTS1\.0)$/.test(letters(bytes, start + 3, 11))) parts.push(bytes.subarray(start, at))
+  }
+  return null
+}
+
+const PNG_PARTS = ['IHDR', 'PLTE', 'tRNS', 'IDAT', 'IEND', 'acTL', 'fcTL', 'fdAT', 'gAMA', 'cHRM', 'sRGB', 'iCCP', 'cICP', 'sBIT', 'bKGD', 'pHYs']
+function pngParts(bytes: Uint8Array) {
+  const parts = [bytes.subarray(0, 8)]
+  for (let at = 8; at + 12 <= bytes.length; ) {
+    const end = at + 12 + view(bytes).getUint32(at)
+    if (end > bytes.length) return null
+    const name = letters(bytes, at + 4)
+    if (PNG_PARTS.includes(name)) parts.push(bytes.subarray(at, end))
+    if (name === 'IEND') return parts
+    at = end
+  }
+  return null
+}
+
+function webpParts(bytes: Uint8Array) {
+  const parts = [bytes.subarray(0, 12)]
+  for (let at = 12; at + 8 <= bytes.length; ) {
+    const size = view(bytes).getUint32(at + 4, true)
+    const end = at + 8 + size + (size & 1)
+    if (at + 8 + size > bytes.length) return null
+    if (['VP8X', 'VP8 ', 'VP8L', 'ALPH', 'ANIM', 'ANMF', 'ICCP'].includes(letters(bytes, at))) parts.push(bytes.subarray(at, end))
+    at = end
+  }
+  return parts
+}
+
+type Box = { name: string; at: number; start: number; end: number }
+function boxes(bytes: Uint8Array, from: number, to: number): Box[] {
+  const found: Box[] = []
+  for (let at = from; at + 8 <= to; ) {
+    const data = view(bytes)
+    let [size, head] = [data.getUint32(at), 8]
+    if (size === 1) [size, head] = [Number(data.getBigUint64(at + 8)), 16]
+    const end = size === 0 ? to : at + size
+    if (size !== 0 && size < head) throw new Error('not a box')
+    if (end > to) throw new Error('a box ends outside')
+    found.push({ name: letters(bytes, at + 4), at, start: at + head, end })
+    at = end
+  }
+  return found
+}
+
+/**
+ * Empties the parts of a video that say where and with what it was made. Nothing moves, so that it
+ * still plays. False when something like that can stand elsewhere, or when it isn't clear.
+ */
+export function cleanVideo(bytes: Uint8Array): boolean {
+  try {
+    const kind = kindOf(bytes)
+    return kind === 'mp4' ? cleanMp4(bytes) : kind === 'webm' && cleanWebm(bytes)
+  } catch {
+    return false
+  }
+}
+
+function cleanMp4(bytes: Uint8Array): boolean {
+  const empty = ({ at, start, end }: Box) => {
+    bytes.set([...'free'].map((letter) => letter.charCodeAt(0)), at + 4)
+    bytes.fill(0, start, end)
+  }
+  const about = (all: Box[]) => all.filter(({ name }) => ['udta', 'meta', 'uuid', 'free', 'skip'].includes(name)).forEach(empty)
+  const top = boxes(bytes, 0, bytes.length)
+  const film = top.find(({ name }) => name === 'moov')
+  if (!film || top.filter(({ name }) => name === 'moov').length > 1) return false
+  const inside = boxes(bytes, film.start, film.end)
+  // An old way to pack this part, which hides what is in it.
+  if (inside.some(({ name }) => name === 'cmov')) return false
+  for (const track of inside.filter(({ name }) => name === 'trak')) {
+    const parts = boxes(bytes, track.start, track.end)
+    about(parts)
+    // Some cameras write the place into a track of its own, next to picture and sound.
+    const media = parts.find(({ name }) => name === 'mdia')
+    const kind = media && boxes(bytes, media.start, media.end).find(({ name }) => name === 'hdlr')
+    if (!media || !kind) return false
+    const holds = letters(bytes, kind.start + 8)
+    const says = new TextDecoder('latin1').decode(bytes.subarray(media.start, media.end))
+    if (!['vide', 'soun', 'tmcd'].includes(holds) && !(holds === 'meta' && /mebx/.test(says) && !/location|gps/i.test(says))) return false
+  }
+  about(inside)
+  about(top)
+  return true
+}
+
+function cleanWebm(bytes: Uint8Array): boolean {
+  const number = (at: number, keep: boolean) => {
+    const length = Math.clz32(bytes[at]) - 23
+    if (length > 8) throw new Error('not a number')
+    let value = keep ? bytes[at] : bytes[at] & (0xff >> length)
+    let open = (bytes[at] & (0xff >> length)) === 0xff >> length
+    for (let next = 1; next < length; next++) {
+      value = value * 256 + bytes[at + next]
+      open &&= bytes[at + next] === 0xff
+    }
+    return { value, next: at + length, open }
+  }
+  const [SEGMENT, CLUSTER, TAGS, ATTACHMENTS] = [0x18538067, 0x1f43b675, 0x1254c367, 0x1941a469]
+  for (let at = 0; at < bytes.length; ) {
+    const id = number(at, true)
+    const size = number(id.next, false)
+    if (id.value === SEGMENT) {
+      at = size.next
+      continue
+    }
+    if (size.open) {
+      // Recorded while it was sent, so nobody knew the length. Then nothing may follow that we would miss.
+      const rest = new TextDecoder('latin1').decode(bytes.subarray(at))
+      return id.value === CLUSTER && !rest.includes('\x12\x54\xc3\x67') && !rest.includes('\x19\x41\xa4\x69')
+    }
+    const end = size.next + size.value
+    if (end > bytes.length) return false
+    if (id.value === TAGS || id.value === ATTACHMENTS) {
+      // One byte of name, and seven less one for the length: an empty space as long as before.
+      const room = end - at
+      if (room < 9) return false
+      bytes.fill(0, at, end)
+      bytes[at] = 0xec
+      new DataView(bytes.buffer, bytes.byteOffset).setBigUint64(at + 1, (1n << 56n) | BigInt(room - 9))
+    }
+    at = end
+  }
+  return true
+}

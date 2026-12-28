@@ -1,13 +1,18 @@
-import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, FileText, Forward, Hourglass, LockKeyholeOpen, Pause, Pencil, Phone, Play, RotateCcw, ShieldAlert, SmilePlus, Trash2, TriangleAlert, Video } from 'lucide-react'
+import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, FileText, Forward, Hourglass, LockKeyholeOpen, Pause, Pencil, Phone, PhoneMissed, Play, RotateCcw, ShieldAlert, SmilePlus, Trash2, TriangleAlert, Video } from 'lucide-react'
 import { type ReactNode, memo, useEffect, useRef, useState } from 'react'
 import { run } from '../engine'
-import { clock, exactly, FILE_WORDS, gist, length, membership, size, state, thumbnail } from '../format'
-import { mediaUrl, useMedia } from '../media'
+import { clock, exactly, FILE_WORDS, gist, length, machine, membership, profileChange, size, thumbnail } from '../format'
+import { callWords, setting } from '../notes'
+import { hold, mediaUrl, useMedia, useNotHere } from '../media'
+import { elsewhere, plainName } from '../names'
 import { attempt, say } from '../store'
-import { saveFile } from '../system'
-import type { FileInfo, Item, Quote, RoomSummary } from '../types'
+import { openLink, saveFile } from '../system'
+import type { FileInfo, Item, Quote } from '../types'
 import { Avatar, Confirm, IconButton, Menu, spot } from './basics'
 import { ForwardDialog } from './Forward'
+
+/** Others decide how many reactions, readers and bars there are. More than this helps nobody. */
+const MOST = 30
 
 export const QUICK = ['👍', '❤️', '😂', '😮', '😢', '🙏']
 
@@ -23,39 +28,54 @@ const PROBLEMS: Record<string, string> = {
   identity_changed: 'Not sent: someone’s security identity changed.',
   device_not_approved: 'Not sent: approve this device first.',
   file_missing: 'Not sent: the file isn’t there any more.',
+  not_protected: 'Not sent: this chat isn’t encrypted.',
+  someone_else: 'Not sent: this chat is for two, and someone else is in it now.',
+  contact_left: 'Not sent: they aren’t in this chat any more.',
+  contact_blocked: 'Not sent: you blocked them.',
   other: 'Not sent.',
 }
 
 export function Note({ item, me, nameOf }: { item: Item; me: string; nameOf: (user: string) => string }) {
+  if (item.kind === 'profile') return <div className="note">{item.change === 'picture' ? `${nameOf(item.sender)} changed their picture` : profileChange(item)}</div>
   const by = item.sender === me ? 'You' : (item.name ?? nameOf(item.sender))
   const who = item.person === me ? 'You' : (item.person_name ?? nameOf(item.person ?? ''))
-  return <div className="note">{item.kind === 'state' ? state(item.type, by) : membership(item.change, who, by)}</div>
+  return <div className="note">{item.kind === 'state' ? setting(item, by, (user) => (user === me ? 'you' : nameOf(user))) : membership(item.change, who, by)}</div>
 }
 
 type Props = {
   item: Item
-  room: RoomSummary
+  /** The chat's id, and whether it's for two. The summary itself changes with every message in it. */
+  room: string
+  direct: boolean
   me: string
   nameOf: (user: string) => string
   firstOfGroup: boolean
   lastOfGroup: boolean
+  /** Someone else here has the same name. */
+  twin: boolean
   readBy: string[]
   read: boolean
-  onReply: () => void
-  onEdit: () => void
+  /** The message that this one answers has disappeared. */
+  quoteOver: boolean
+  /** How a call ended, see notes.ts. */
+  ended?: string
+  onReply: (item: Item) => void
+  onEdit: (item: Item) => void
   onJump: (event: string) => void
 }
 
-export const MessageRow = memo(function MessageRow({ item, room, me, nameOf, firstOfGroup, lastOfGroup, readBy, read, onReply, onEdit, onJump }: Props) {
+/** In a long chat only the rows that changed are drawn again, so every prop has to stay the same
+ *  thing for as long as it says the same. */
+export const MessageRow = memo(function MessageRow({ item, room, direct, me, nameOf, firstOfGroup, lastOfGroup, twin, readBy, read, quoteOver, ended, onReply, onEdit, onJump }: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [forwarding, setForwarding] = useState(false)
   const hold = useRef(0)
-  const which = { room: room.id, event: item.event ?? undefined, transaction: item.transaction ?? undefined }
+  const which = { room, event: item.event ?? undefined, transaction: item.transaction ?? undefined }
   const react = (key: string) => void attempt(run('timeline.react', { ...which, key }))
   const name = item.name ?? nameOf(item.sender)
 
-  if (item.kind === 'call') return <CallNote item={item} name={name} />
+  if (item.kind === 'call') return <CallNote item={item} words={callWords(item, name, direct, ended)} missed={direct && ended === 'missed'} />
 
   const isMessage = item.kind === 'message'
   const bare = isMessage && item.type === 'text' && /^(\p{Extended_Pictographic}(\p{Emoji_Modifier}|\uFE0F|\u200D\p{Extended_Pictographic})*\s*){1,3}$/u.test(item.text ?? '') && !item.reply
@@ -63,10 +83,10 @@ export const MessageRow = memo(function MessageRow({ item, room, me, nameOf, fir
   const canAct = isMessage && Boolean(item.event)
 
   return (
-    <div className="message" data-own={item.own} data-first={firstOfGroup} data-last={lastOfGroup} data-event={item.event ?? undefined} data-state={item.state}>
-      {!item.own && !room.direct && <span className="message-avatar">{lastOfGroup && <Avatar name={name} seed={item.sender} url={item.avatar} size={30} />}</span>}
+    <div className="message" role="article" aria-label={`${item.own ? 'You' : name}, ${clock(item.at)}`} data-own={item.own} data-first={firstOfGroup} data-last={lastOfGroup} data-event={item.event ?? undefined} data-state={item.state}>
+      {!item.own && !direct && <span className="message-avatar">{lastOfGroup && <Avatar name={name} seed={item.sender} url={item.avatar} size={30} />}</span>}
       <div className="message-column">
-        {firstOfGroup && !item.own && !room.direct && <span className="message-name">{name}</span>}
+        {firstOfGroup && !item.own && !direct && <span className="message-name">{name}{twin && <small> {item.sender}</small>}</span>}
         <div className="bubble-line">
           <div
             className={`bubble ${bare ? 'bare' : ''} ${picture ? 'picture' : ''} ${isMessage ? '' : 'quiet'}`}
@@ -81,32 +101,33 @@ export const MessageRow = memo(function MessageRow({ item, room, me, nameOf, fir
             }}
             onTouchMove={() => clearTimeout(hold.current)}
             onTouchEnd={() => clearTimeout(hold.current)}
-            onDoubleClick={() => canAct && onReply()}
+            onDoubleClick={() => canAct && onReply(item)}
           >
             {item.forwarded && isMessage && <span className="forwarded"><Forward size={13} aria-hidden /> Forwarded</span>}
-            {item.reply && <Quoted quote={item.reply} me={me} nameOf={nameOf} onJump={onJump} />}
+            {item.reply && <Quoted quote={item.reply} over={quoteOver} me={me} nameOf={nameOf} onJump={onJump} />}
             <Body item={item} nameOf={nameOf} />
             <span className="meta" title={exactly(item.at)}>
               {item.expires_at && <Hourglass size={11} aria-label="Disappears" />}
               {item.edited && isMessage && <span>edited</span>}
-              <time dateTime={new Date(item.at).toISOString()}>{clock(item.at)}</time>
+              <time dateTime={machine(item.at)}>{clock(item.at)}</time>
               {item.own && isMessage && <Delivery item={item} read={read} />}
             </span>
           </div>
           {canAct && (
             <span className="message-tools">
               <IconButton icon={SmilePlus} label="React" size={17} onClick={(event) => setMenu(spot(event))} />
-              <IconButton icon={CornerUpLeft} label="Reply" size={17} onClick={onReply} />
+              <IconButton icon={CornerUpLeft} label="Reply" size={17} onClick={() => onReply(item)} />
             </span>
           )}
         </div>
         {item.reactions?.length > 0 && (
           <div className="reactions">
-            {item.reactions.map(({ key, mine, people }) => (
-              <button key={key} type="button" aria-pressed={mine} onClick={() => react(key)} title={people.map((one) => (one === me ? 'You' : nameOf(one))).join(', ')}>
-                {key}{people.length > 1 && <small>{people.length}</small>}
+            {item.reactions.slice(0, MOST).map(({ key, mine, people }) => (
+              <button key={key} type="button" aria-pressed={mine} onClick={() => react(key)} title={people.slice(0, MOST).map((one) => (one === me ? 'You' : nameOf(one))).join(', ')} aria-label={`${[...key].slice(0, 16).join('')}, ${people.slice(0, MOST).map((one) => (one === me ? 'you' : nameOf(one))).join(', ')}`}>
+                {[...key].slice(0, 16).join('')}{people.length > 1 && <small>{people.length}</small>}
               </button>
             ))}
+            {item.reactions.length > MOST && <small>+{item.reactions.length - MOST}</small>}
           </div>
         )}
         {item.warning && isMessage && <p className="warning"><ShieldAlert size={13} aria-hidden /> {WARNINGS[item.warning] ?? 'Something about this message couldn’t be checked.'}</p>}
@@ -117,8 +138,8 @@ export const MessageRow = memo(function MessageRow({ item, room, me, nameOf, fir
             <button type="button" onClick={() => attempt(run('timeline.cancel', which))}>Remove</button>
           </p>
         )}
-        {readBy.length > 0 && !room.direct && (
-          <span className="readers" title={`Read by ${readBy.map(nameOf).join(', ')}`}>
+        {readBy.length > 0 && !direct && (
+          <span className="readers" title={`Read by ${readBy.slice(0, MOST).map(nameOf).join(', ')}${readBy.length > MOST ? ` and ${readBy.length - MOST} more` : ''}`}>
             {readBy.slice(0, 5).map((user) => <Avatar key={user} name={nameOf(user)} seed={user} size={16} />)}
           </span>
         )}
@@ -133,10 +154,10 @@ export const MessageRow = memo(function MessageRow({ item, room, me, nameOf, fir
             </div>
           )}
           entries={[
-            canAct ? { icon: CornerUpLeft, label: 'Reply', run: onReply } : null,
+            canAct ? { icon: CornerUpLeft, label: 'Reply', run: () => onReply(item) } : null,
             item.text ? { icon: Copy, label: 'Copy text', run: () => navigator.clipboard.writeText(item.text!).then(() => say('Copied')) } : null,
             canAct ? { icon: Forward, label: 'Forward', run: () => setForwarding(true) } : null,
-            item.editable && item.type === 'text' && canAct ? { icon: Pencil, label: 'Edit', run: onEdit } : null,
+            item.editable && item.type === 'text' && canAct ? { icon: Pencil, label: 'Edit', run: () => onEdit(item) } : null,
             item.own && item.event ? { icon: Trash2, label: 'Delete for everyone', danger: true, run: () => setDeleting(true) } : null,
             !item.event ? { icon: Trash2, label: 'Don’t send', danger: true, run: () => void attempt(run('timeline.cancel', which)) } : null,
           ]}
@@ -161,8 +182,7 @@ function Delivery({ item, read }: { item: Item; read: boolean }) {
   return read ? <CheckCheck size={14} className="read" aria-label="Read" /> : <Check size={14} aria-label="Sent" />
 }
 
-function Quoted({ quote, me, nameOf, onJump }: { quote: Quote; me: string; nameOf: (user: string) => string; onJump: (event: string) => void }) {
-  const over = quote.expires_at && quote.expires_at < Date.now()
+function Quoted({ quote, over, me, nameOf, onJump }: { quote: Quote; over: boolean; me: string; nameOf: (user: string) => string; onJump: (event: string) => void }) {
   return (
     <button type="button" className="quoted" onClick={() => onJump(quote.event)}>
       <b>{quote.own ? 'You' : (quote.name ?? (quote.sender ? nameOf(quote.sender) : 'Earlier message'))}</b>
@@ -196,18 +216,55 @@ function Body({ item, nameOf }: { item: Item; nameOf: (user: string) => string }
 
 /** Links are made here from plain text. Messages never carry markup. */
 function linked(text: string, mentions: string[] | undefined, nameOf: (user: string) => string): ReactNode[] {
-  const names = (mentions ?? []).map((user) => `@${nameOf(user)}`).filter((name) => name.length > 1)
+  const names = (mentions ?? []).slice(0, 100).map((user) => `@${nameOf(user)}`).filter((name) => name.length > 1)
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const pattern = new RegExp(`(https?://[^\\s<>"]+[^\\s<>".,;:!?)\\]}'’]${names.length ? `|${names.map(escape).join('|')}` : ''})`, 'g')
   return text.split(pattern).map((part, index) => {
     if (index % 2 === 0) return part
     if (!part.startsWith('http')) return <span key={index} className="mention">{part}</span>
+    const real = elsewhere(part)
+    if (real) return <UnclearLink key={index} link={part} {...real} />
     return <a key={index} href={part} target="_blank" rel="noopener noreferrer nofollow">{part}</a>
   })
 }
 
+/** The host could be written with letters that look like others, or stand behind something that looks like it. */
+function UnclearLink({ link, host, href }: { link: string; host: string; href: string }) {
+  const [asking, setAsking] = useState(false)
+  return (
+    <>
+      <button type="button" className="unclear-link" onClick={() => setAsking(true)}><bdi>{plainName(link)}</bdi></button>
+      {asking && (
+        <Confirm title="Open this link?" action="Open" onDone={async (yes) => {
+          setAsking(false)
+          if (yes) await attempt(openLink(href))
+        }}>
+          <p>It goes to <b className="mono">{host}</b>. That may not be the place that it looks like.</p>
+        </Confirm>
+      )}
+    </>
+  )
+}
+
 function FileView({ kind, file, sent }: { kind: string; file: FileInfo; sent: boolean }) {
-  if (kind === 'image' || kind === 'video') return <Picture kind={kind} file={file} />
+  const away = useNotHere(file.source)
+  return (
+    <>
+      <FileBox kind={kind} file={file} sent={sent} away={away} />
+      {away && <Away />}
+    </>
+  )
+}
+
+/** The server forgets files. One that didn't come by itself would be gone then. */
+function Away() {
+  const [days, setDays] = useState<number | null>(null)
+  useEffect(() => { run<{ days: number | null }>('account.server_keeps').then((answer) => setDays(answer.days), () => {}) }, [])
+  return <small className="away">Not on this device yet.{days ? ` The server deletes it ${days} days after it was sent, so open it before that.` : ' It comes when you open it.'}</small>
+}
+
+function FileBox({ kind, file, sent, away }: { kind: string; file: FileInfo; sent: boolean; away: boolean }) {
+  if (kind === 'image' || kind === 'video') return <Picture kind={kind} file={file} away={away} />
   if (kind === 'voice' || kind === 'audio') return <Sound file={file} voice={kind === 'voice'} />
   return (
     <button type="button" className="file" disabled={!sent} onClick={() => save(file)}>
@@ -218,21 +275,23 @@ function FileView({ kind, file, sent }: { kind: string; file: FileInfo; sent: bo
 }
 
 export async function save(file: FileInfo) {
-  const url = await attempt(mediaUrl(file.source, 'application/octet-stream'))
+  const url = await attempt(mediaUrl(file.source, 'application/octet-stream', file.info?.size))
   if (!url) return
   await attempt(fetch(url).then((answer) => answer.blob()).then((bytes) => saveFile(file.name, bytes)))
 }
 
-function Picture({ kind, file }: { kind: string; file: FileInfo }) {
+function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boolean }) {
   const [open, setOpen] = useState(false)
   const small = thumbnail(file)
-  const { url, failed } = useMedia(small ?? (kind === 'image' ? file.source : null), small ? 'image/jpeg' : file.info?.mimetype)
+  // Without a small picture the whole one is fetched. A large one only when someone asks for it.
+  const waits = !small && kind === 'image' && (away || !((file.info?.size ?? Infinity) <= 2e6))
+  const { url, failed } = useMedia(small ?? (kind === 'image' && !waits ? file.source : null), small ? 'image/jpeg' : file.info?.mimetype, true, small ? file.info?.thumbnail_info?.size : file.info?.size)
   const { w = 4, h = 3 } = file.info ?? {}
   const width = Math.min(320, Math.max(150, (w / h) * 340))
   return (
     <>
       <button type="button" className="picture-button" style={{ width, aspectRatio: `${w} / ${h}` }} onClick={() => setOpen(true)} aria-label={`Open ${FILE_WORDS[kind].toLowerCase()} ${file.name}${kind === 'video' && file.info?.duration ? `, ${length(file.info.duration)}` : ''}`}>
-        {url ? <img src={url} alt="" /> : failed ? <span className="picture-gone">Not loaded</span> : <span className="picture-wait" />}
+        {url ? <img src={url} alt="" /> : failed ? <span className="picture-gone">Not shown</span> : waits ? <span className="picture-gone">Photo{file.info?.size ? `, ${size(file.info.size)}` : ''}</span> : !away && <span className="picture-wait" />}
         {kind === 'video' && <span className="play"><Play size={24} fill="currentColor" aria-hidden /></span>}
         {kind === 'video' && file.info?.duration && <span className="duration">{length(file.info.duration)}</span>}
       </button>
@@ -242,7 +301,7 @@ function Picture({ kind, file }: { kind: string; file: FileInfo }) {
 }
 
 function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose: () => void }) {
-  const { url, failed } = useMedia(file.source, file.info?.mimetype)
+  const { url, failed } = useMedia(file.source, file.info?.mimetype, kind === 'image', file.info?.size)
   const box = useRef<HTMLDialogElement>(null)
   useEffect(() => box.current!.showModal(), [])
   return (
@@ -252,7 +311,7 @@ function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose
         <button type="button" onClick={() => save(file)}>Save</button>
         <button type="button" onClick={onClose}>Close</button>
       </header>
-      {url ? kind === 'image' ? <img src={url} alt={file.name} /> : <video src={url} controls autoPlay playsInline /> : failed ? <p>This file couldn’t be opened.</p> : <span className="spinner" />}
+      {url ? kind === 'image' ? <img src={url} alt={file.name} /> : <video src={url} controls autoPlay playsInline /> : failed ? <p>Nacre can’t show this file. You can still save it.</p> : <span className="spinner" />}
     </dialog>
   )
 }
@@ -262,13 +321,15 @@ function Sound({ file, voice }: { file: FileInfo; voice: boolean }) {
   const [playing, setPlaying] = useState(false)
   const [at, setAt] = useState(0)
   const total = file.info?.duration ?? 0
-  const bars = file.waveform?.length ? file.waveform.map((level) => (level > 1 ? level / 1024 : level)) : Array.from({ length: 40 }, (_, index) => 0.25 + 0.2 * Math.sin(index))
+  const bars = file.waveform?.length ? file.waveform.slice(0, 120).map((level) => (level > 1 ? level / 1024 : level)) : Array.from({ length: 40 }, (_, index) => 0.25 + 0.2 * Math.sin(index))
   const loudest = Math.max(0.15, ...bars)
-  useEffect(() => () => audio.current?.pause(), [])
+  const release = useRef(() => {})
+  useEffect(() => () => { audio.current?.pause(); release.current() }, [])
   async function toggle() {
     if (!audio.current) {
-      const url = await attempt(mediaUrl(file.source, file.info?.mimetype ?? 'audio/webm'))
+      const url = await attempt(mediaUrl(file.source, file.info?.mimetype ?? 'audio/webm', file.info?.size))
       if (!url) return
+      release.current = hold(file.source)
       const player = (audio.current = new Audio(url))
       player.ontimeupdate = () => setAt(player.currentTime * 1000)
       player.onplay = () => setPlaying(true)
@@ -295,13 +356,11 @@ function Sound({ file, voice }: { file: FileInfo; voice: boolean }) {
   )
 }
 
-function CallNote({ item, name }: { item: Item; name: string }) {
-  const Icon = item.video ? Video : Phone
-  const kind = item.video ? 'video call' : 'voice call'
-  const declined = item.declined_by?.length
+function CallNote({ item, words, missed }: { item: Item; words: string; missed: boolean }) {
+  const Icon = missed ? PhoneMissed : item.video ? Video : Phone
   return (
-    <div className="note call-note">
-      <Icon size={14} aria-hidden /> {item.own ? `You started a ${kind}` : `${name} started a ${kind}`}{declined ? ', declined' : ''} <time>{clock(item.at)}</time>
+    <div className="note call-note" data-missed={missed}>
+      <Icon size={14} aria-hidden /> {words} <time>{clock(item.at)}</time>
     </div>
   )
 }

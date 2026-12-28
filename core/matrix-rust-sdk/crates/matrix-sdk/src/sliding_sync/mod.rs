@@ -779,6 +779,11 @@ impl SlidingSync {
         // Send the request.
         let summaries = self.send_sync_request(request, request_config, position_guard).await?;
 
+        // The connection for encryption alone has no lists, and says nothing about rooms.
+        if !self.inner.lists.read().await.is_empty() {
+            *self.inner.client.inner.heard.lock().unwrap() = Some(ruma::time::Instant::now());
+        }
+
         // Notify a new sync was received.
         self.inner.client.inner.sync_beat.notify(usize::MAX);
 
@@ -3049,6 +3054,38 @@ mod tests {
 
         // The sync beat listener should be notified shortly after
         assert!(sync_beat_listener.wait_timeout(Duration::from_secs(1)).is_some());
+        Ok(())
+    }
+
+    #[async_test]
+    async fn test_only_a_sync_with_lists_brings_news_about_rooms() -> Result<()> {
+        let server = MockServer::start().await;
+        let client = logged_in_client(Some(server.uri())).await;
+        let _mock_guard = Mock::given(SlidingSyncMatcher)
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "pos": "0",
+                "lists": {},
+                "rooms": {}
+            })))
+            .mount_as_scoped(&server)
+            .await;
+        let start = ruma::time::Instant::now();
+        let wait = Duration::from_millis(100);
+
+        let e2ee = assign!(http::request::E2EE::default(), { enabled: true });
+        let keys = client.sliding_sync("keys")?.with_e2ee_extension(e2ee).build().await?;
+        keys.sync_once().await?;
+        assert!(tokio::time::timeout(wait, client.heard_after(start)).await.is_err());
+
+        let all = SlidingSyncList::builder("all")
+            .sync_mode(SlidingSyncMode::new_growing(10));
+        let rooms = client.sliding_sync("rooms")?.add_list(all).build().await?;
+        rooms.sync_once().await?;
+        client.heard_after(start).await;
+
+        // That was before the next break.
+        let later = ruma::time::Instant::now();
+        assert!(tokio::time::timeout(wait, client.heard_after(later)).await.is_err());
         Ok(())
     }
 

@@ -97,16 +97,21 @@ A push to that branch is all it takes:
    a clean machine, tries updates on it, and runs the whole test against it.
 2. The real server looks every two minutes. It takes the version only if GitHub says that this very
    workflow passed for a push to `deployment` in this repository. Pull requests and copies of the
-   repository don't count.
-3. It copies the database, puts the new version in place, and checks chats, calls, tickets and the
+   repository don't count, nor does another repository under the same name. A version older than the
+   one that runs isn't taken either: that needs `sudo nacre-update allow` on the machine.
+3. It fetches and builds everything first, while the server goes on as it is. If that doesn't work,
+   because the network, the disk or another installation is in the way, it tries again ten minutes later.
+4. It copies the database, puts the new version in place, and checks chats, calls, tickets and the
    database from where the app comes in. Only what changed gets restarted.
-4. If a check fails it goes back to the version before, with the copied database if need be, and never
-   tries that version again.
-5. The workflow [Live](../.github/workflows/live.yml) turns red if the version doesn't arrive.
+5. If a check fails it goes back to the version before, with the copied database if need be. The
+   version gets a second try an hour later, then it's refused. If the version before doesn't come up
+   either, it's the machine's trouble: it tries that one again every two minutes, and refuses nothing.
+6. The workflow [Live](../.github/workflows/live.yml) turns red if the version doesn't arrive.
 
 So GitHub holds no key to the server, and no port is open for updates. Whoever may push to this
 repository decides what runs on the server. `https://…/.well-known/nacre/version` says which version
-that is, and `sudo nacre-update status` which ones were refused.
+that is, and `sudo nacre-update status` which ones were refused or wait for another try.
+`sudo nacre-update allow` takes what the branch holds now, also if it was refused before.
 
 ### Oracle's always-free services
 
@@ -177,6 +182,23 @@ Back up PostgreSQL for as long as messages may live, and keep `/etc/nacre` safe.
 takes all of it gets who, when and how much. They get no message, file, call or key that opens one.
 Whoever controls the server can also refuse service, or add a device to someone's account, which the
 app refuses to send to until that person approves it.
+
+### After a break-in
+
+If someone was on the machine, don't clean it: set up a new one, as at the start. If only a copy of the
+database or of `/etc/nacre` got away, this makes it worthless. Synapse keeps sign-ins in the database in
+clear, so whoever has the copy can act as anyone in it until they're gone.
+
+    sudo systemctl stop caddy synapse livekit nacre-ticket
+    sudo -u postgres psql synapse -c 'delete from access_tokens' -c 'delete from refresh_tokens' -c 'delete from registration_tokens'
+    sudo rm /etc/nacre/macaroon-secret /etc/nacre/form-secret /etc/nacre/livekit-secret /var/backups/nacre/*
+    sudo bash -c 'set -a; . /etc/nacre/answers; NACRE_VERSION=$(cat /var/lib/nacre/version) /var/lib/nacre/releases/$(cat /var/lib/nacre/version)/hosting/server/install.sh'
+    sudo certbot renew --force-renewal
+
+The line before the last makes new secrets and starts everything. Then everyone has to sign in again. The app clears
+a device that the server signed out, so people need their password and recovery key, and only the messages
+of the last 30 days come back. Tell them that before, and ask them to choose a new password. The stolen
+copy holds their old one only as a hash, but a short one can be found from it.
 
 ## Before the first users
 

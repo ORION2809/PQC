@@ -262,6 +262,35 @@ pub struct MediaEncryptionInfo {
     pub hashes: EncryptedFileHashes,
 }
 
+impl MediaEncryptionInfo {
+    /// Whether this is the encryption info of a file with the given decrypted
+    /// content.
+    ///
+    /// The hash covers the encrypted file, so the content is encrypted once
+    /// more to compare it.
+    pub fn is_for_content(&self, content: &[u8]) -> bool {
+        let EncryptedFileInfo::V2(info) = &self.encryption_info else { return false };
+        let Some(EncryptedFileHash::Sha256(hash)) =
+            self.hashes.get(&EncryptedFileHashAlgorithm::Sha256)
+        else {
+            return false;
+        };
+
+        let mut aes = Aes256Ctr::new(info.k.as_inner().into(), info.iv.as_inner().into());
+        let mut sha = Sha256::default();
+        let mut buffer = [0u8; 8192];
+
+        for chunk in content.chunks(buffer.len()) {
+            let encrypted = &mut buffer[..chunk.len()];
+            encrypted.copy_from_slice(chunk);
+            aes.apply_keystream(encrypted);
+            sha.update(&*encrypted);
+        }
+
+        sha.finalize().as_slice() == hash.as_bytes()
+    }
+}
+
 impl From<EncryptedFile> for MediaEncryptionInfo {
     fn from(file: EncryptedFile) -> Self {
         Self { encryption_info: file.info, hashes: file.hashes }
@@ -310,6 +339,30 @@ mod tests {
 
         let serialized_info = serde_json::to_value(&info).unwrap();
         assert_eq!(serialized_info, json);
+    }
+
+    #[test]
+    fn test_encryption_info_belongs_to_one_content() {
+        // Longer than one chunk.
+        let content = vec![7; 20_000];
+        let encrypt = |content: &[u8]| {
+            let mut cursor = Cursor::new(content.to_vec());
+            let mut encryptor = AttachmentEncryptor::new(&mut cursor);
+            let mut encrypted = Vec::new();
+            encryptor.read_to_end(&mut encrypted).unwrap();
+            (encrypted, encryptor.finish())
+        };
+        let (encrypted, info) = encrypt(&content);
+
+        assert!(info.is_for_content(&content));
+        assert!(!info.is_for_content(&content[1..]));
+        assert!(!info.is_for_content(b"something else"));
+        assert!(!info.is_for_content(&encrypted));
+        assert!(!example_key().is_for_content(&content));
+
+        let mut without_hash = example_key();
+        without_hash.hashes = Default::default();
+        assert!(!without_hash.is_for_content(b""));
     }
 
     #[test]

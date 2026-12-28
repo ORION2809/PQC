@@ -1,7 +1,10 @@
 package io.github.orion2809.nacre
 
+import android.content.Intent
+import android.content.res.Configuration
 import android.os.Bundle
 import android.view.View
+import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
@@ -28,6 +31,13 @@ class MainActivity : TauriActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Android took the screen away while the app went on in the background, and now wants a new
+        // one. The page and its engine can't move into it, so the whole app starts again.
+        if (opened) {
+            startActivity(Intent.makeRestartActivityTask(componentName))
+            Runtime.getRuntime().exit(0)
+        }
+        opened = true
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         // The page draws behind the bars and keeps its content clear of them. The keyboard makes it smaller.
@@ -49,6 +59,21 @@ class MainActivity : TauriActivity() {
         super.onDestroy()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        sizeText(newConfig)
+    }
+
+    /** As large as the person has set it for the whole phone. */
+    private fun sizeText(now: Configuration) {
+        web?.settings?.textZoom = (now.fontScale * 100).toInt()
+    }
+
+    private companion object {
+        /** Whether this process has had a screen before. */
+        var opened = false
+    }
+
     private fun tell() {
         web?.evaluateJavascript("window.nacreBars && window.nacreBars($top, $bottom)", null)
     }
@@ -56,6 +81,7 @@ class MainActivity : TauriActivity() {
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
         web = webView
+        sizeText(resources.configuration)
         webView.addJavascriptInterface(Screen(), "NacreScreen")
     }
 
@@ -72,6 +98,13 @@ class MainActivity : TauriActivity() {
         /** What goes on while another app is in front. Called again when the camera is turned on. */
         @JavascriptInterface
         fun keep(call: Boolean, connected: Boolean) = runOnUiThread { CallService.set(this@MainActivity, call, connected) }
+
+        /** No pictures of the screen, also not in the list of open apps, and no presses through what another app lays over it. */
+        @JavascriptInterface
+        fun shield(on: Boolean) = runOnUiThread {
+            if (on) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            web?.filterTouchesWhenObscured = on
+        }
 
         /** The clock and the signs in the bars have to stand out from the app's own colors. */
         @JavascriptInterface

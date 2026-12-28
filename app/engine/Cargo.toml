@@ -33,4 +33,5 @@ webpki-root-certs = "1"
 [dev-dependencies]
 anyhow.workspace = true
 tempfile = "3"
+tokio = { workspace = true, features = ["io-util", "net"] }
 tracing-subscriber.workspace = true

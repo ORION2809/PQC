@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Avatar, Button, Confirm, Dialog, Field, IconButton, Menu, onEnter, Row } from '../parts/basics'
 import { run } from '../engine'
 import { people, disappearChoices, disappearWords, shortName } from '../format'
-import { prepare } from '../media'
+import { portrait } from '../media'
 import { attempt, identities, openRoom, say, useStore } from '../store'
 import type { Person, RoomInfo, RoomSummary } from '../types'
 import { PersonRow, usePeople } from './NewChat'
@@ -23,6 +23,13 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
   const picture = useRef<HTMLInputElement>(null)
   const other = info?.direct ? info.people.find((person) => !person.me) : undefined
   const contact = useContact(other?.user_id)
+  // The keyboard goes where the eyes go, and back again.
+  const panel = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null
+    panel.current?.focus()
+    return () => void (before?.isConnected && document.activeElement === document.body && before.focus())
+  }, [Boolean(info)])
   if (!info) return <aside className="details"><span className="spinner" /></aside>
 
   const change = async (args: object) => {
@@ -36,18 +43,18 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
   }
 
   return (
-    <aside className="details" aria-label="Chat details">
+    <aside ref={panel} tabIndex={-1} className="details" aria-label="Chat details" onKeyDown={(event) => event.key === 'Escape' && !asking && !menu && onClose()}>
       <header><h2>{info.direct ? 'Contact' : 'Group'}</h2><IconButton icon={X} label="Close details" onClick={onClose} /></header>
       <div className="details-scroll">
         <div className="details-head">
-          <span className="with-camera">
+          <span className="with-camera" data-verified={Boolean(other && contact?.verified)}>
             <Avatar name={info.name} seed={room.contact ?? room.id} url={room.avatar} size={96} />
             {!info.direct && info.can.rename && <IconButton icon={Camera} label="Change the picture" look="camera" size={16} onClick={() => picture.current?.click()} />}
             <input ref={picture} type="file" accept="image/*" hidden onChange={async (event) => {
               const file = event.target.files?.[0]
               if (!file) return
-              const ready = await attempt(prepare(file))
-              if (ready) await change({ picture: ready.thumbnail ?? ready.data, mime: ready.mime })
+              const ready = await attempt(portrait(file))
+              if (ready) await change(ready)
             }} />
           </span>
           <h3>{info.name}{!info.direct && info.can.rename && <IconButton icon={Pencil} label="Rename" size={15} onClick={() => setAsking('rename')} />}</h3>
@@ -121,7 +128,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           }
           setAsking(null)
         }}>
-          <p>They get no new messages from {info.name}, and everyone in it sees that you removed them.</p>
+          <p><span className="mono">{asking.user_id}</span> gets no new messages from {info.name}, and everyone in it sees that you removed them.</p>
         </Confirm>
       )}
       {asking === 'rename' && <Rename now={info.name} onDone={async (name) => { if (name) await change({ name }); setAsking(null) }} />}

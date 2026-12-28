@@ -20,7 +20,7 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::StreamExt;
 use matrix_sdk::{
-    Room,
+    Room, RoomState,
     encryption::identities::Device,
     ruma::{
         MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedEventId, OwnedRoomId, OwnedUserId, UserId,
@@ -42,6 +42,7 @@ use matrix_sdk_base::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{sync::Mutex, task::AbortHandle};
+use url::Url;
 
 use crate::{
     Active, Engine, Error, Result, done, parse,
@@ -59,11 +60,19 @@ const KEY_SLOTS: u8 = 16;
 const SWITCH_AFTER: Duration = Duration::from_millis(1500);
 /// A device that asks for a key again and again gets it this often at most.
 const ANSWER_EVERY: Duration = Duration::from_secs(1);
+/// The server is asked for a device that the app doesn't know this often at most.
+const LOOK_EVERY: Duration = Duration::from_secs(10);
 /// The server takes a device out of the call when it wasn't heard for this long.
 const GONE_AFTER: Duration = Duration::from_secs(30);
 /// A call that is over must not hold up the next one.
 const LEAVE_WITHIN: Duration = Duration::from_secs(5);
 const RING_FOR: Duration = Duration::from_secs(45);
+/// The ring can arrive before the chat says that there is a call.
+const RING_WAITS: Duration = Duration::from_secs(8);
+/// So many calls of one person ring within a minute.
+const RINGS_A_MINUTE: usize = 5;
+/// Calls that start within this many milliseconds become one.
+const SAME_MOMENT: u64 = 10_000;
 /// For servers without delayed events: ignore memberships older than this.
 const STALE_AFTER: u64 = 4 * 60 * 60 * 1000;
 
@@ -89,7 +98,24 @@ pub(crate) struct Joining {
     left: AtomicU64,
     /// The server's goodbye for the last call. It stays in place for a moment, because a message
     /// from a bad connection can still arrive and put this device back into the call.
-    goodbye: std::sync::Mutex<Option<String>>,
+    goodbye: std::sync::Mutex<Vec<(OwnedRoomId, String)>>,
+}
+
+/// When each person rang here lately.
+#[derive(Default)]
+pub(crate) struct Rings(std::sync::Mutex<BTreeMap<OwnedUserId, Vec<Instant>>>);
+
+impl Rings {
+    fn may_ring(&self, user: &UserId, now: Instant) -> bool {
+        let mut all = self.0.lock().expect("not poisoned");
+        let lately = all.entry(user.to_owned()).or_default();
+        lately.retain(|at| now - *at < Duration::from_secs(60));
+        if lately.len() >= RINGS_A_MINUTE {
+            return false;
+        }
+        lately.push(now);
+        true
+    }
 }
 
 /// The call this device is in.
@@ -97,8 +123,12 @@ pub(crate) struct OpenCall {
     room: Room,
     call: String,
     me: Member,
+    /// The earliest time that the server gave for someone in this call.
+    started: AtomicU64,
     state: Mutex<Keys>,
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
+    /// Devices that the app doesn't know, and when it last asked the server for them.
+    looked_for: std::sync::Mutex<BTreeMap<Member, Instant>>,
     /// The goodbye that the server says for this device when it goes silent.
     goodbye: Arc<std::sync::Mutex<Option<String>>>,
     /// The ringing that this device started, until someone else was in the call.
@@ -112,6 +142,21 @@ struct Keys {
     shared_with: BTreeSet<Member>,
     /// Who asked for the key again, and when.
     asked: BTreeMap<Member, Instant>,
+}
+
+impl OpenCall {
+    fn may_look_for(&self, member: &Member) -> bool {
+        let mut looked = self.looked_for.lock().expect("not poisoned");
+        let now = Instant::now();
+        if looked
+            .get(member)
+            .is_some_and(|last| now - *last < LOOK_EVERY)
+        {
+            return false;
+        }
+        looked.insert(member.clone(), now);
+        true
+    }
 }
 
 impl Drop for OpenCall {
@@ -158,6 +203,30 @@ struct Declined {
 struct Ticket {
     url: String,
     token: String,
+}
+
+impl Ticket {
+    /// Whether this is what we asked for: encrypted on the way, in this
+    /// device's name, and for this call. With another name the media server
+    /// could show one person as someone else.
+    fn fits(&self, server: &Url, identity: &str, name: &str) -> bool {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let Ok(url) = Url::parse(&self.url) else {
+            return false;
+        };
+        // Without TLS only for a chat server on this computer, which has none either.
+        let here = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "10.0.2.2"));
+        let safe = match url.scheme() {
+            "wss" => true,
+            "ws" => here && server.scheme() == "http",
+            _ => false,
+        };
+        let claims = self.token.split('.').nth(1);
+        let claims = claims.and_then(|claims| URL_SAFE_NO_PAD.decode(claims).ok());
+        let claims = claims.and_then(|claims| serde_json::from_slice::<Value>(&claims).ok());
+        safe && claims
+            .is_some_and(|claims| claims["sub"] == *identity && claims["video"]["room"] == *name)
+    }
 }
 
 #[derive(Deserialize)]
@@ -207,7 +276,8 @@ impl Engine {
                 let Ask { identity } = parse(args)?;
                 let open = active.call.lock().await.clone();
                 let open = open.ok_or_else(|| Error::not_found("call"))?;
-                let (_, members) = members(&open.room).await?;
+                let all = everyone_in_calls(&open.room).await?;
+                let members = of_call(&all, &open.call);
                 let member = members.into_iter().find(|one| one.identity() == identity);
                 let member = member.ok_or_else(|| Error::not_found("device"))?;
                 self.ask_key(&active, &open, member).await;
@@ -219,7 +289,15 @@ impl Engine {
             }
             "calls.members" => {
                 let RoomArg { room } = parse(args)?;
-                let (call, members) = members(&self.room(&active, &room)?).await?;
+                let open = active.call.lock().await.clone();
+                let (call, members) = match open.filter(|open| open.room.room_id() == room) {
+                    // The one this device is in, whatever else starts beside it.
+                    Some(open) => {
+                        let all = everyone_in_calls(&open.room).await?;
+                        (Some(open.call.clone()), of_call(&all, &open.call))
+                    }
+                    None => members(&self.room(&active, &room)?).await?,
+                };
                 Some(json!({ "call": call, "members": members }))
             }
             "calls.decline" => {
@@ -234,7 +312,9 @@ impl Engine {
                     .make_decline_call_event(&event)
                     .await
                     .map_err(|_| Error::not_found("call"))?;
-                room.send(content).await?;
+                if let Err(error) = room.send(content).await {
+                    tracing::warn!("The chat doesn't say that the call was declined: {error}");
+                }
                 // The user's other devices stop ringing as well.
                 let message = Declined {
                     room: room.room_id().to_owned(),
@@ -263,13 +343,17 @@ impl Engine {
         let _turn = active.joining.turn.lock().await;
         self.may_send(&room).await?;
         self.leave_open_call(active).await?;
-        self.take_back_goodbye(active).await;
+        self.take_back_goodbye(active, room_id).await;
 
         let me = Member {
             user: active.client.user_id().expect("signed in").to_owned(),
             device: active.client.device_id().expect("signed in").to_owned(),
         };
-        let (running, others) = members(&room).await?;
+        // Right after hanging up, this device may still be listed in the last call.
+        let mut all = everyone_in_calls(&room).await?;
+        all.retain(|one| one.member != me);
+        let running = all.first().map(|one| one.call.clone());
+        let others = running.as_deref().map(|call| of_call(&all, call));
         let starts = running.is_none();
         let call = running.unwrap_or_else(random_name);
         let ticket = self.ticket(active, &room, &call, &me).await?;
@@ -278,6 +362,7 @@ impl Engine {
             room: room.clone(),
             call: call.clone(),
             me: me.clone(),
+            started: AtomicU64::new(u64::MAX),
             state: Mutex::new(Keys {
                 index: 0,
                 key: random_secret(),
@@ -285,6 +370,7 @@ impl Engine {
                 asked: BTreeMap::new(),
             }),
             tasks: Default::default(),
+            looked_for: Default::default(),
             goodbye: Default::default(),
             rings: Default::default(),
         });
@@ -293,7 +379,8 @@ impl Engine {
         self.stay_in_call(active, &open).await?;
 
         // Everyone who is in already gets this device's key right away.
-        let others = others.into_iter().filter(|member| *member != me).collect();
+        let others = others.into_iter().flatten().collect();
+        let others = self.approved(active, &open, others).await;
         self.share_key(active, &open, others).await;
         self.watch_call(active, &open);
 
@@ -328,7 +415,11 @@ impl Engine {
             task.abort();
         }
         let goodbye = open.goodbye.lock().expect("not poisoned").take();
-        *active.joining.goodbye.lock().expect("not poisoned") = goodbye;
+        if let Some(goodbye) = goodbye {
+            let mut all = active.joining.goodbye.lock().expect("not poisoned");
+            all.retain(|(room, _)| room != open.room.room_id());
+            all.push((open.room.room_id().to_owned(), goodbye));
+        }
         self.emit("calls.left", json!({ "room": open.room.room_id() }));
         // Nobody answered yet. Their devices stop ringing.
         if let Some(event) = open.rings.lock().await.take() {
@@ -336,6 +427,10 @@ impl Engine {
             let message = Declined { room, event };
             let tell = self.tell_devices(active, &open.room, DECLINE_EVENT, &message);
             let _ = tokio::time::timeout(LEAVE_WITHIN, tell).await;
+        }
+        // Someone who was removed from the chat can't say goodbye there.
+        if open.room.state() != RoomState::Joined {
+            return Ok(());
         }
         let key = state_key(&open.me);
         let leave = open.room.send_state_event_raw(CALL_MEMBER, &key, json!({}));
@@ -346,9 +441,15 @@ impl Engine {
         }
     }
 
-    /// The server's goodbye for the last call would take this device out of the next one as well.
-    async fn take_back_goodbye(&self, active: &Active) {
-        let goodbye = active.joining.goodbye.lock().expect("not poisoned").take();
+    /// The server's goodbye for the last call would take this device out of the next one in that
+    /// chat as well. The goodbyes in other chats stay: on a bad connection they may be the only
+    /// word that this device left there.
+    async fn take_back_goodbye(&self, active: &Active, room: &OwnedRoomId) {
+        let goodbye = {
+            let mut all = active.joining.goodbye.lock().expect("not poisoned");
+            let at = all.iter().position(|(there, _)| there == room);
+            at.map(|at| all.swap_remove(at).1)
+        };
         let Some(goodbye) = goodbye else { return };
         let cancelled = active
             .client
@@ -364,24 +465,30 @@ impl Engine {
     async fn stay_in_call(&self, active: &Arc<Active>, open: &Arc<OpenCall>) -> Result<()> {
         let key = state_key(&open.me);
         let content = membership(&open.me, &open.call);
-        let goodbye = open
-            .room
-            .send_state_event_raw(CALL_MEMBER, &key, json!({}))
-            .into_delayed(GONE_AFTER)
-            .await;
-        let goodbye = match goodbye {
-            Ok(goodbye) => Some(goodbye.delay_id),
-            Err(error) => {
-                let error = Error::from(error);
-                // Without a goodbye, a device that is lost now would stay in the call for hours.
-                if error.code == "offline" {
-                    return Err(error);
-                }
-                tracing::warn!(
-                    "This server has no delayed events, so a lost device stays in the call"
-                );
-                None
+        // Without a goodbye, a device that is lost now would stay in the call for hours. Only a server
+        // that really doesn't know them gets by without: others can refuse once, for example when the
+        // sign-in ran out at this very moment.
+        let mut tries = 0;
+        let goodbye = loop {
+            let goodbye = open
+                .room
+                .send_state_event_raw(CALL_MEMBER, &key, json!({}))
+                .into_delayed(GONE_AFTER)
+                .await;
+            let error = match goodbye {
+                Ok(goodbye) => break Some(goodbye.delay_id),
+                Err(error) => error,
+            };
+            tracing::warn!("The server didn't take the goodbye for a call: {error:?}");
+            if unknown_to_the_server(&error) {
+                break None;
             }
+            tries += 1;
+            let error = Error::from(error);
+            if error.code == "offline" || tries == 3 {
+                return Err(error);
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
         };
         open.goodbye
             .lock()
@@ -445,15 +552,12 @@ impl Engine {
         me: &Member,
     ) -> Result<Ticket> {
         let unavailable = || Error::new("calls_unavailable", "Calls aren’t set up on this server.");
-        let service = match std::env::var("NACRE_CALL_SERVICE") {
-            Ok(service) => service,
-            Err(_) => active
-                .client
-                .homeserver()
-                .join("/_nacre/call/ticket")
-                .map_err(|_| unavailable())?
-                .to_string(),
-        };
+        let server = active.client.homeserver();
+        let service = server.join("/_nacre/call/ticket");
+        let service = service.map_err(|_| unavailable())?.to_string();
+        // Tests run the service at another address. An app that people get has no such switch.
+        #[cfg(debug_assertions)]
+        let service = std::env::var("NACRE_CALL_SERVICE").unwrap_or(service);
         let proof = active.client.account().request_openid_token().await?;
         let ask = json!({
             "proof": { "access_token": proof.access_token, "server": proof.matrix_server_name },
@@ -473,7 +577,12 @@ impl Engine {
             return Err(unavailable());
         }
         let answer = answer.bytes().await.map_err(|_| unavailable())?;
-        serde_json::from_slice(&answer).map_err(|_| unavailable())
+        let ticket: Ticket = serde_json::from_slice(&answer).map_err(|_| unavailable())?;
+        if !ticket.fits(&server, &me.identity(), &call_name(room, call)) {
+            tracing::warn!("The call service gave a ticket for something else");
+            return Err(unavailable());
+        }
+        Ok(ticket)
     }
 
     /// Follow who is in the call, and change keys when that changes.
@@ -482,7 +591,15 @@ impl Engine {
         let (active, call) = (Arc::downgrade(active), Arc::downgrade(open));
         let room = open.room.clone();
         let task = tokio::spawn(async move {
-            let changes = room.subscribe_to_state_events(StateEventType::from(CALL_MEMBER));
+            // Someone leaves the call, is removed from the chat, or loses their device.
+            let calls = room.subscribe_to_state_events(StateEventType::from(CALL_MEMBER));
+            let people = room.subscribe_to_state_events(StateEventType::RoomMember);
+            let changes = futures_util::stream::select(calls.map(drop), people.map(drop));
+            let devices = match room.client().encryption().devices_stream().await {
+                Ok(devices) => devices.map(drop).boxed(),
+                Err(_) => futures_util::stream::pending().boxed(),
+            };
+            let changes = futures_util::stream::select(changes, devices);
             let mut changes = std::pin::pin!(changes);
             loop {
                 {
@@ -504,10 +621,23 @@ impl Engine {
             .push(task.abort_handle());
     }
 
-    async fn follow_members(&self, active: &Active, open: &Arc<OpenCall>) {
-        let Ok((call, members)) = members(&open.room).await else {
+    async fn follow_members(&self, active: &Arc<Active>, open: &Arc<OpenCall>) {
+        if open.room.state() != RoomState::Joined {
+            // Not from this task, which ends with the call.
+            let (engine, active) = (self.clone(), active.clone());
+            self.emit("calls.removed", json!({ "room": open.room.room_id() }));
+            tokio::spawn(async move { engine.leave_call(&active).await });
+            return;
+        }
+        let Ok(all) = everyone_in_calls(&open.room).await else {
             return;
         };
+        // Kept, because the one who started it may leave first.
+        let started = all.iter().find(|one| one.call == open.call);
+        let started = started.map_or(u64::MAX, |one| one.since);
+        let started = started.min(open.started.fetch_min(started, Ordering::Relaxed));
+        let call = right_call(&all, &open.call, started);
+        let members = of_call(&all, call);
         let others: BTreeSet<_> = members
             .iter()
             .filter(|member| **member != open.me)
@@ -527,8 +657,9 @@ impl Engine {
         if !others.is_empty() {
             open.rings.lock().await.take();
         }
-        let had = open.state.lock().await.shared_with.clone();
-        if others == had {
+        // A device that was removed, or whose owner's identity changed, counts as gone.
+        let others = self.approved(active, open, others).await;
+        if others.keys().eq(&open.state.lock().await.shared_with) {
             return;
         }
         // Someone came or went: a new key for all that are there now.
@@ -585,31 +716,35 @@ impl Engine {
 
     /// Those of these devices that may have a call key: their owner approved
     /// them, and the owner is still who they were.
-    async fn approved(&self, active: &Active, members: &BTreeSet<Member>) -> Vec<Device> {
+    async fn approved(
+        &self,
+        active: &Active,
+        open: &OpenCall,
+        members: BTreeSet<Member>,
+    ) -> BTreeMap<Member, Device> {
         let encryption = active.client.encryption();
-        let mut devices: Vec<Device> = Vec::new();
+        let known = async |member: &Member| {
+            let device = encryption.get_device(&member.user, &member.device).await;
+            device.ok().flatten()
+        };
+        let mut devices = BTreeMap::new();
         for member in members {
             // One changed identity must not keep the key from everyone else.
             if self.is_changed(active, &member.user).await {
                 tracing::warn!("{} gets no key: their identity changed", member.identity());
                 continue;
             }
-            let mut device = encryption
-                .get_device(&member.user, &member.device)
-                .await
-                .ok()
-                .flatten();
-            if device.is_none() {
-                // A device that is newer than our last look.
-                let _ = encryption.request_user_identity(&member.user).await;
-                device = encryption
-                    .get_device(&member.user, &member.device)
-                    .await
-                    .ok()
-                    .flatten();
+            let mut device = known(&member).await;
+            if device.is_none() && open.may_look_for(&member) {
+                // A device that is newer than our last look. The others don't wait long for it.
+                let look = encryption.request_user_identity(&member.user);
+                let _ = tokio::time::timeout(Duration::from_secs(3), look).await;
+                device = known(&member).await;
             }
             match device {
-                Some(device) if device.is_cross_signed_by_owner() => devices.push(device),
+                Some(device) if device.is_cross_signed_by_owner() => {
+                    devices.insert(member, device);
+                }
                 _ => tracing::warn!(
                     "{} isn't an approved device, so it gets no key",
                     member.identity()
@@ -625,9 +760,8 @@ impl Engine {
         active: &Active,
         open: &OpenCall,
         keys: &Keys,
-        to: &BTreeSet<Member>,
+        devices: &BTreeMap<Member, Device>,
     ) -> Result<()> {
-        let devices = self.approved(active, to).await;
         if devices.is_empty() {
             return Ok(());
         }
@@ -643,7 +777,7 @@ impl Engine {
             .client
             .encryption()
             .encrypt_and_send_raw_to_device(
-                devices.iter().collect(),
+                devices.values().collect(),
                 KEY_EVENT,
                 content,
                 CollectStrategy::IdentityBasedStrategy,
@@ -656,11 +790,11 @@ impl Engine {
         Ok(())
     }
 
-    async fn share_key(&self, active: &Active, open: &OpenCall, with: BTreeSet<Member>) {
+    async fn share_key(&self, active: &Active, open: &OpenCall, with: BTreeMap<Member, Device>) {
         let mut state = open.state.lock().await;
         let sent = self.send_key(active, open, &state, &with).await;
-        // Devices without a key count as served: nothing changes for them.
-        state.shared_with = with;
+        // Devices that it didn't reach count as served: they ask when they need it.
+        state.shared_with = with.into_keys().collect();
         if let Err(error) = sent {
             tracing::warn!("The call key wasn't sent: {error:?}");
             // Try again on the next look.
@@ -670,7 +804,7 @@ impl Engine {
 
     /// Ask a device in the call for the key that it uses now.
     async fn ask_key(&self, active: &Active, open: &OpenCall, member: Member) {
-        let devices = self.approved(active, &BTreeSet::from([member])).await;
+        let devices = self.approved(active, open, [member].into()).await;
         if devices.is_empty() {
             return;
         }
@@ -684,7 +818,12 @@ impl Engine {
         let sent = active
             .client
             .encryption()
-            .encrypt_and_send_raw_to_device(devices.iter().collect(), ASK_EVENT, content, strategy)
+            .encrypt_and_send_raw_to_device(
+                devices.values().collect(),
+                ASK_EVENT,
+                content,
+                strategy,
+            )
             .await;
         tracing::warn!(
             "A call key didn't arrive, asked for it again: {}",
@@ -706,9 +845,8 @@ impl Engine {
             return;
         }
         state.asked.insert(sender.clone(), Instant::now());
-        let sent = self
-            .send_key(active, &open, &state, &BTreeSet::from([sender]))
-            .await;
+        let devices = self.approved(active, &open, [sender].into()).await;
+        let sent = self.send_key(active, &open, &state, &devices).await;
         if let Err(error) = sent {
             tracing::warn!("The call key wasn't sent again: {error:?}");
         }
@@ -829,6 +967,9 @@ impl Engine {
             .client
             .get_room(&room)
             .ok_or("the chat isn’t known")?;
+        if room.state() != RoomState::Joined {
+            return Err("this person isn’t in the chat");
+        }
         let joined = room.get_member_no_sync(&sender.user).await.ok().flatten();
         if joined.is_none_or(|member| *member.membership() != MembershipState::Join) {
             return Err("its sender isn’t in the chat");
@@ -852,23 +993,18 @@ impl Engine {
             }
             Some(RING_EVENT) => {
                 let ring: Ring = raw.get_field("content").ok().flatten().ok_or(malformed)?;
-                // Don't trust a far-off end, or ring for something that's over.
-                let latest = now() + RING_FOR.as_millis() as u64;
                 if ring.until <= now() || sender.user == room.own_user_id() {
                     return Ok(());
                 }
-                self.emit(
-                    "calls.ringing",
-                    json!({
-                        "room": room.room_id(),
-                        "room_name": crate::rooms::name(&room).await,
-                        "event": ring.event,
-                        "from": sender.user,
-                        "me": active.client.user_id(),
-                        "video": ring.video,
-                        "until": ring.until.min(latest),
-                    }),
-                );
+                if active.client.is_user_ignored(&sender.user).await {
+                    return Err("its sender is blocked");
+                }
+                if !active.rings.may_ring(&sender.user, Instant::now()) {
+                    return Err("its sender rings too often");
+                }
+                // Without waiting here: the next message may be a key.
+                let engine = self.clone();
+                active.spawn(async move { engine.ring_here(&room, ring, &sender).await });
                 Ok(())
             }
             Some(DECLINE_EVENT) => {
@@ -884,6 +1020,33 @@ impl Engine {
             }
             _ => Err(malformed),
         }
+    }
+
+    /// Ring for a call that its caller is really in.
+    async fn ring_here(&self, room: &Room, ring: Ring, caller: &Member) {
+        let start = Instant::now();
+        let is_in = |all: Vec<InCall>| all.iter().any(|one| one.member == *caller);
+        while !everyone_in_calls(room).await.is_ok_and(is_in) {
+            if start.elapsed() > RING_WAITS {
+                tracing::warn!("Someone rang without a call");
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        // Don't trust a far-off end.
+        let latest = now() + RING_FOR.as_millis() as u64;
+        self.emit(
+            "calls.ringing",
+            json!({
+                "room": room.room_id(),
+                "room_name": crate::rooms::name(room).await,
+                "event": ring.event,
+                "from": caller.user,
+                "me": room.own_user_id(),
+                "video": ring.video,
+                "until": ring.until.min(latest),
+            }),
+        );
     }
 
     fn receive_key(
@@ -904,50 +1067,75 @@ impl Engine {
     }
 }
 
+/// A device that says in the chat that it's in a call.
+#[derive(Clone, Debug)]
+struct InCall {
+    /// When the server got to know it, in milliseconds since 1970. What the
+    /// device itself says about the time could be anything.
+    since: u64,
+    member: Member,
+    call: String,
+}
+
 /// Who is in the call in this chat, oldest first, and which call it is.
 async fn members(room: &Room) -> Result<(Option<String>, Vec<Member>)> {
-    let mut found: BTreeMap<(u64, Member), String> = BTreeMap::new();
-    let joined: HashSet<_> = room.joined_user_ids().await?.into_iter().collect();
-    for event in room
-        .get_state_events(StateEventType::from(CALL_MEMBER))
-        .await?
-    {
-        let RawAnySyncOrStrippedState::Sync(event) = event else {
-            continue;
-        };
-        let Ok(event) = event.deserialize_as_unchecked::<Value>() else {
-            continue;
-        };
-        let content = &event["content"];
-        let (Some(call), Some(device), Some(created), Ok(user)) = (
-            content["io.github.orion2809.call"].as_str(),
-            content["device_id"].as_str(),
-            content["created_ts"].as_u64(),
-            serde_json::from_value::<OwnedUserId>(event["sender"].clone()),
-        ) else {
-            continue;
-        };
-        let member = Member {
-            user,
-            device: device.into(),
-        };
-        // Nobody can put someone else into a call.
-        if event["state_key"].as_str() != Some(&*state_key(&member))
-            || !joined.contains(&member.user)
-            || created + STALE_AFTER < now()
-        {
-            continue;
-        }
-        found.insert((created, member), call.to_owned());
-    }
+    let all = everyone_in_calls(room).await?;
     // If two calls start at the same moment, everyone picks the older one.
-    let call = found.values().next().cloned();
-    let members = found
+    let call = all.first().map(|one| one.call.clone());
+    let members = call.as_deref().map(|call| of_call(&all, call));
+    Ok((call, members.unwrap_or_default()))
+}
+
+fn of_call(all: &[InCall], call: &str) -> Vec<Member> {
+    let here = all.iter().filter(|one| one.call == call);
+    here.map(|one| one.member.clone()).collect()
+}
+
+/// The call that a device in `mine`, which started at `started`, belongs in. It
+/// goes to an older one only if both started at the same moment. Nobody can
+/// call it away later.
+fn right_call<'a>(all: &'a [InCall], mine: &'a str, started: u64) -> &'a str {
+    match all.first() {
+        Some(oldest) if oldest.since <= started && started - oldest.since <= SAME_MOMENT => {
+            &oldest.call
+        }
+        _ => mine,
+    }
+}
+
+async fn everyone_in_calls(room: &Room) -> Result<Vec<InCall>> {
+    let joined: HashSet<_> = room.joined_user_ids().await?.into_iter().collect();
+    let intruders = crate::rooms::intruders(room).await;
+    let events = room
+        .get_state_events(StateEventType::from(CALL_MEMBER))
+        .await?;
+    let mut all: Vec<_> = events
         .into_iter()
-        .filter(|(_, one)| Some(one) == call.as_ref())
-        .map(|((_, member), _)| member)
+        .filter_map(|event| match event {
+            RawAnySyncOrStrippedState::Sync(event) => {
+                in_call(&event.deserialize_as_unchecked().ok()?)
+            }
+            _ => None,
+        })
+        .filter(|one| joined.contains(&one.member.user) && !intruders.contains(&one.member.user))
+        .filter(|one| one.since.saturating_add(STALE_AFTER) >= now())
         .collect();
-    Ok((call, members))
+    all.sort_by(|a, b| (a.since, &a.member).cmp(&(b.since, &b.member)));
+    Ok(all)
+}
+
+fn in_call(event: &Value) -> Option<InCall> {
+    let content = &event["content"];
+    let member = Member {
+        user: serde_json::from_value(event["sender"].clone()).ok()?,
+        device: content["device_id"].as_str()?.into(),
+    };
+    // Nobody can put someone else into a call.
+    (event["state_key"].as_str() == Some(&*state_key(&member))).then_some(InCall {
+        since: event["origin_server_ts"].as_u64()?,
+        member,
+        call: content["io.github.orion2809.call"].as_str()?.to_owned(),
+    })
 }
 
 fn membership(me: &Member, call: &str) -> Value {
@@ -962,6 +1150,16 @@ fn membership(me: &Member, call: &str) -> Value {
         "foci_preferred": [],
         "io.github.orion2809.call": call,
     })
+}
+
+/// Whether a server says that it has no delayed events, or allows none as long as ours.
+fn unknown_to_the_server(error: &matrix_sdk::Error) -> bool {
+    let matrix_sdk::Error::Http(error) = error else {
+        return false;
+    };
+    error
+        .as_client_api_error()
+        .is_some_and(|error| matches!(error.status_code.as_u16(), 400 | 404 | 405 | 501))
 }
 
 fn state_key(member: &Member) -> String {
@@ -990,4 +1188,107 @@ fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::ruma::user_id;
+
+    use super::*;
+
+    #[test]
+    fn a_call_gives_way_only_to_one_that_started_at_the_same_moment() {
+        let one = |user: &str, since, call: &str, own_time: Value| {
+            let state_key = format!("_@{user}:example.org_PHONE_m.call");
+            in_call(&json!({
+                "sender": format!("@{user}:example.org"), "state_key": state_key,
+                "origin_server_ts": since,
+                "content": {
+                    "device_id": "PHONE", "created_ts": own_time, "io.github.orion2809.call": call,
+                },
+            }))
+            .unwrap()
+        };
+        // Whatever a device says about its own time, the server's counts.
+        let all = [
+            one("ann", 100_000, "first", json!(100_000)),
+            one("ben", 103_000, "second", json!(1)),
+            one("cat", 160_000, "third", json!(u64::MAX)),
+        ];
+        assert_eq!(right_call(&all, "first", 100_000), "first");
+        assert_eq!(right_call(&all, "second", 103_000), "first");
+        assert_eq!(right_call(&all, "third", 160_000), "third");
+        // Ann, who started the first call, left. Dan goes on in it.
+        assert_eq!(right_call(&all[1..], "first", 100_000), "first");
+        assert_eq!(
+            right_call(&all, "not in the chat yet", u64::MAX),
+            "not in the chat yet"
+        );
+        assert_eq!(of_call(&all, "third"), [all[2].member.clone()]);
+
+        let other = json!({
+            "sender": "@ann:example.org", "state_key": "_@ben:example.org_PHONE_m.call",
+            "origin_server_ts": 1,
+            "content": { "device_id": "PHONE", "io.github.orion2809.call": "first" },
+        });
+        assert!(in_call(&other).is_none());
+    }
+
+    #[test]
+    fn a_ticket_is_for_this_device_and_this_call_only() {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let fits = |server: &str, url: &str, sub: &str, room: &str| {
+            let claims = json!({ "sub": sub, "video": { "room": room, "roomJoin": true } });
+            let claims = URL_SAFE_NO_PAD.encode(claims.to_string());
+            let ticket = Ticket {
+                url: url.to_owned(),
+                token: format!("head.{claims}.signature"),
+            };
+            ticket.fits(
+                &Url::parse(server).unwrap(),
+                "@ann:example.org|PHONE",
+                "name",
+            )
+        };
+        let (server, media, ann) = (
+            "https://matrix.example.org",
+            "wss://calls.example.org/",
+            "@ann:example.org|PHONE",
+        );
+        assert!(fits(server, media, ann, "name"));
+        assert!(!fits(server, media, "@ben:example.org|PHONE", "name"));
+        assert!(!fits(server, media, ann, "another name"));
+        assert!(!fits(server, "ws://calls.example.org/", ann, "name"));
+        assert!(!fits(
+            "http://127.0.0.1:8008",
+            "ws://calls.example.org/",
+            ann,
+            "name"
+        ));
+        assert!(!fits(server, "calls.example.org", ann, "name"));
+        assert!(fits(
+            "http://127.0.0.1:8008",
+            "ws://127.0.0.1:7880",
+            ann,
+            "name"
+        ));
+        let broken = Ticket {
+            url: media.to_owned(),
+            token: "head.nothing.signature".to_owned(),
+        };
+        assert!(!broken.fits(&Url::parse(server).unwrap(), ann, "name"));
+    }
+
+    #[test]
+    fn a_person_rings_a_few_times_a_minute() {
+        let (rings, start) = (Rings::default(), Instant::now());
+        let (ann, ben) = (user_id!("@ann:example.org"), user_id!("@ben:example.org"));
+        let after = |seconds| start + Duration::from_secs(seconds);
+        assert!((0..5).all(|at| rings.may_ring(ann, after(at))));
+        assert!(!rings.may_ring(ann, after(30)));
+        assert!(rings.may_ring(ben, after(30)));
+        // The first two are more than a minute ago by then.
+        assert!((0..2).all(|_| rings.may_ring(ann, after(61))));
+        assert!(!rings.may_ring(ann, after(61)));
+    }
 }

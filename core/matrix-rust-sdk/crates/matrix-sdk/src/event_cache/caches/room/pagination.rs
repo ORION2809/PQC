@@ -35,6 +35,8 @@ use pin_project_lite::pin_project;
 use ruma::api::Direction;
 use tracing::{error, trace};
 
+#[cfg(feature = "post-quantum")]
+use super::super::super::known_events::keep_known_events;
 pub use super::super::pagination::PaginationStatus;
 use super::{
     super::{
@@ -345,6 +347,15 @@ impl PaginatedCache for Arc<RoomEventCacheInner> {
     ) -> Result<Option<BackPaginationOutcome>> {
         let mut state = self.state.write().await?;
 
+        #[cfg(feature = "post-quantum")]
+        let events = {
+            let Some(room) = self.weak_room.get() else {
+                // The client is shutting down.
+                return Ok(None);
+            };
+            keep_known_events(&room, &state.store, events).await?
+        };
+
         // Check that the previous token still exists; otherwise it's a sign
         // that the room's timeline has been cleared.
         let prev_gap_id = if let Some(token) = prev_token {
@@ -395,6 +406,12 @@ impl PaginatedCache for Arc<RoomEventCacheInner> {
         // Only inserting the new events when replacing PB1 would result in a
         // timeline ordering of [D, E, F, A, B, C], which is incorrect. So we do
         // have to remove all the events, in case this happens (see also #4746).
+
+        let all_duplicates = all_duplicates
+            && state.room_linked_chunk().stand_in_this_order(
+                events.iter().rev(),
+                &[&in_memory_duplicated_event_ids, &in_store_duplicated_event_ids],
+            );
 
         if !all_duplicates {
             // Let's forget all the previous events.

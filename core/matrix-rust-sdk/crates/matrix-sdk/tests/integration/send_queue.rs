@@ -1228,6 +1228,7 @@ async fn test_edit() {
         .room(TestRoom::Default)
         .ok(EventFactory::new()
             .text_msg("msg1")
+            .event_id(event_id!("$1"))
             .sender(client.user_id().unwrap())
             .default_room()
             .into_event())
@@ -1400,6 +1401,7 @@ async fn test_edit_with_poll_start() {
     mock.mock_room_event()
         .ok(EventFactory::new()
             .poll_start("poll_start", "question", vec!["Answer A"])
+            .event_id(event_id!("$1"))
             .sender(client.user_id().unwrap())
             .default_room()
             .into_event())
@@ -1887,11 +1889,10 @@ async fn test_unrecoverable_errors() {
 
     mock.mock_room_state_encryption().plain().mount().await;
 
-    // Respond to the first /send with an unrecoverable error. The success mock
-    // for the second message is only mounted after the wedged message gets
-    // cancelled, so a request sneaking past the wedge fails loudly regardless
-    // of timing.
+    // Respond to the first /send with an unrecoverable error, and take the
+    // second one.
     mock.mock_room_send().error_too_large().mock_once().mount().await;
+    mock.mock_room_send().ok(event_id!("$42")).mock_once().mount().await;
 
     // Queue two messages.
     let handle1 =
@@ -1915,21 +1916,12 @@ async fn test_unrecoverable_errors() {
     // unrecoverable too.
     assert_update!((global_watch, watch) => error { recoverable=false, txn=txn1 });
 
-    // The queue stays enabled: the wedged request alone blocks it, which
-    // preserves ordering without stopping the room from ever sending again.
-    assert!(room.send_queue().is_enabled());
+    // Not as in the upstream SDK: the second message is sent all the same.
+    assert_update!((global_watch, watch) => sent { txn=txn2, event_id=event_id!("$42") });
 
-    // The second message is NOT sent: the wedged first message blocks the
-    // queue, so messages aren't sent out of order. Its success mock is only
-    // mounted below, so a request sneaking past the wedge fails loudly.
-    //
-    // Cancelling the wedged message unblocks the queue.
-    mock.mock_room_send().ok(event_id!("$42")).mock_once().mount().await;
+    // The first one is still there, and can be cancelled.
     assert!(handle1.abort().await.unwrap());
     assert_update!((global_watch, watch) => cancelled { txn = txn1 });
-
-    // The second message will be properly sent.
-    assert_update!((global_watch, watch) => sent { txn=txn2, event_id=event_id!("$42") });
 
     assert!(room.send_queue().is_enabled());
     assert!(client.send_queue().is_enabled());
@@ -1988,7 +1980,7 @@ async fn test_unwedge_unrecoverable_errors() {
     // unrecoverable too.
     assert_update!((global_watch, watch) => error { recoverable=false, txn=txn1 });
 
-    // The queue stays enabled; only the wedged request blocks it.
+    // The queue stays enabled.
     assert!(room.send_queue().is_enabled());
     assert!(client.send_queue().is_enabled());
     assert!(watch.is_empty());
@@ -2094,7 +2086,7 @@ async fn test_unwedge_reaction() {
     assert_update!((global_watch, watch) => sent { txn = msg_txn, event_id = event_id!("$1") });
     assert_update!((global_watch, watch) => error { recoverable = false, txn = reaction_txn });
 
-    // The queue stays enabled; only the wedged reaction blocks it.
+    // The queue stays enabled.
     assert!(room.send_queue().is_enabled());
     assert!(watch.is_empty());
 
@@ -2177,7 +2169,7 @@ async fn test_unwedge_redaction() {
     let txn = assert_update!((global_watch, watch) => local echo redaction { redacts = redacts, reason = None });
     assert_update!((global_watch, watch) => error { recoverable = false, txn = txn });
 
-    // The queue stays enabled; only the wedged redaction blocks it.
+    // The queue stays enabled.
     assert!(room.send_queue().is_enabled());
     assert!(watch.is_empty());
 
@@ -4611,6 +4603,7 @@ async fn test_update_caption_while_sending_media_event() {
         .room(room_id)
         .ok(EventFactory::new()
             .image("surprise.jpeg.exe".to_owned(), owned_mxc_uri!("mxc://sdk.rs/media"))
+            .event_id(event_id!("$1"))
             .sender(client.user_id().unwrap())
             .room(room_id)
             .into_event())

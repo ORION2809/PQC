@@ -488,6 +488,13 @@ impl UserIdentity {
         self.inner.pin().await
     }
 
+    /// Accept this user's identity if its master key is still the given one,
+    /// in unpadded base64. Returns `false`, and changes nothing, if the
+    /// identity is another one by now.
+    pub async fn pin_if_master_key(&self, shown: &str) -> Result<bool, CryptoStoreError> {
+        self.inner.pin_if_master_key(shown).await
+    }
+
     /// Get the public part of the Master key of this user identity.
     ///
     /// The public part of the Master key is usually used to uniquely identify

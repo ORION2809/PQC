@@ -129,7 +129,7 @@ function look() {
     toasts: [...document.querySelectorAll('.toast')].map((one) => ({ text: text(one), error: one.classList.contains('error') })),
     problems: [...document.querySelectorAll('.field-error')].map(text),
     waiting: [...(window.ear?.pending.values() ?? [])].map((one) => ({ command: one.command, ms: Math.round(performance.now() - one.at) })),
-    spinners: [...document.querySelectorAll('.spinner')].filter((one) => one.getClientRects().length).map((one) => one.getAttribute('aria-label') ?? one.parentElement?.className ?? ''),
+    spinners: [...document.querySelectorAll('.spinner:not(.still)')].filter((one) => one.getClientRects().length).map((one) => one.getAttribute('aria-label') ?? one.parentElement?.className ?? ''),
     size: [innerWidth, innerHeight], wide: document.documentElement.scrollWidth > innerWidth + 1,
   }
 }
@@ -187,6 +187,18 @@ export class Gadget {
       const from = last?.[1].items ?? []
       return { sessions: Object.keys(all), told: from.some((one) => one.event === event), toldCount: from.length, steps: last?.[1].steps.slice(-25), tail: from.slice(-4) }
     }, [room, event])
+  }
+  /** Asks the engine itself for older messages, and tells what it says and how long that takes. */
+  askOlder(room) {
+    return this.page.evaluate(async (room) => {
+      const said = []
+      for (let time = 0; time < 3; time++) {
+        const from = Date.now()
+        const answer = await Promise.race([window.ear.run('timeline.older', { room }).catch((error) => error.code ?? error.message), new Promise((done) => setTimeout(() => done('nothing for 20 s'), 20_000))])
+        said.push([answer?.at_start ?? answer, Date.now() - from])
+      }
+      return said
+    }, room).catch(() => null)
   }
   shot(path) { return this.page.screenshot({ path, timeout: 10_000 }).catch(() => {}) }
   button(name, within = this.page) { return within.getByRole('button', { name, exact: true }) }
@@ -259,7 +271,10 @@ export class Gadget {
       view.dispatchEvent(new Event('scroll'))
       return false
     }), limit, 150)
-    return { whole: Boolean(whole), list: await this.messages() }
+    // The beginning can be on the screen a moment before the last messages under it.
+    let list = await this.messages()
+    await until(async () => { const before = list.length; await wait(400); list = await this.messages(); return list.length === before }, 10_000, 0)
+    return { whole: Boolean(whole), list }
   }
   async toEnd() {
     await this.page.evaluate(() => { const view = document.querySelector('.timeline'); if (view) { view.scrollTop = view.scrollHeight; view.dispatchEvent(new Event('scroll')) } })

@@ -19,7 +19,8 @@ export function usePeople(query: string) {
     let current = true
     const wait = setTimeout(async () => {
       const answer = await attempt(run<{ people: Person[] }>('people.search', { query: wanted }))
-      if (current) setPeople(answer?.people ?? [])
+      // Without an answer nobody can say that nobody was found.
+      if (current) setPeople(answer ? answer.people : null)
     }, 250)
     return () => {
       current = false

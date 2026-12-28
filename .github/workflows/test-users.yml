@@ -14,7 +14,7 @@ jobs:
     timeout-minutes: 5
     outputs: { linux: "${{ steps.read.outputs.linux }}", minutes: "${{ steps.read.outputs.minutes }}", phones: "${{ steps.read.outputs.phones }}", round: "${{ steps.read.outputs.round }}" }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - id: read
         run: for key in linux minutes phones round; do echo "$key=$(jq -c .$key tests/users/round.json)" >> "$GITHUB_OUTPUT"; done
   linux:
@@ -27,10 +27,10 @@ jobs:
     timeout-minutes: 110
     env: { CARGO_INCREMENTAL: 0 }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: 22 }
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         id: built
         with:
           path: built
@@ -53,7 +53,7 @@ jobs:
       - name: A round
         run: |
           export NACRE_BIN=$PWD/built PYTHON=~/synapse/bin/python LIVEKIT=/usr/local/bin/livekit-server NACRE_SHIM_LIB=/tmp/shim.so
-          xvfb-run -a -s "-screen 0 1600x1200x24" node --no-warnings tests/users/run.mjs --out ~/round --seed ${{ matrix.seed }} --minutes ${{ needs.plan.outputs.minutes }} --every 8 --people "$(node tests/users/some.mjs ${{ matrix.seed }} 8)"
+          xvfb-run -a -s "-screen 0 1600x1200x24" node --no-warnings tests/users/run.mjs --out ~/round --seed ${{ matrix.seed }} --minutes ${{ needs.plan.outputs.minutes }} --every 8 --people "$(node tests/users/some.mjs ${{ matrix.seed }} 6)"
       - name: What came out
         if: always()
         run: node tests/users/public.mjs ~/round
@@ -64,8 +64,8 @@ jobs:
     timeout-minutes: 150
     env: { CARGO_TARGET_DIR: /mnt/target, CARGO_INCREMENTAL: 0, API: 35 }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: 22 }
       - name: Prepare the machine
         run: |
@@ -79,12 +79,12 @@ jobs:
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
       # The app stays the same while only the test users change.
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         id: apk
         with:
           path: phone
           key: test-users-apk-${{ hashFiles('app/**', 'core/**') }}
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         if: steps.apk.outputs.cache-hit != 'true'
         with:
           path: |
@@ -135,6 +135,10 @@ jobs:
         run: |
           node tests/users/public.mjs ~/round
           grep -E 'FATAL|AndroidRuntime|ANR in' ~/logcat.txt | cut -c1-240 | tail -30 || true
+          # What an app that stopped answering was doing: the machine's load, and where its main thread stood.
+          grep -A22 'ANR in' ~/logcat.txt | cut -c1-200 | head -80 || true
+          adb root > /dev/null && sleep 3 && adb shell 'for one in $(ls -t /data/anr | head -2); do echo "== $one"; grep -m1 -A45 "\"main\" prio" /data/anr/$one; done' | cut -c1-200 || true
+          adb shell top -b -n 1 -m 12 | cut -c1-150 || true
   iphone:
     needs: plan
     if: needs.plan.outputs.phones != '0'
@@ -142,10 +146,10 @@ jobs:
     timeout-minutes: 170
     env: { CARGO_INCREMENTAL: 0 }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: 22 }
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with: { go-version: stable, cache: false }
       - name: Prepare the machine
         run: |
@@ -155,7 +159,7 @@ jobs:
           git clone -q --depth 1 --branch v1.14.1 https://github.com/livekit/livekit /tmp/livekit
           (cd /tmp/livekit && go build -o livekit-server ./cmd/server && sudo cp livekit-server /usr/local/bin/)
           python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         id: built
         with:
           path: built

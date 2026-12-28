@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Prepare the machine
         run: |
           rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
@@ -26,8 +26,8 @@ jobs:
           python3 mobile/prepare_android.py
           ../ui/node_modules/.bin/tauri android build --ci --apk --aab --target aarch64
           mkdir -p ../../out && find gen/android \( -name '*.apk' -o -name '*.aab' \) -exec cp {} ../../out/ \;
-          ! strings ../../out/*.apk | grep -q NACRE_TEST
-      - uses: actions/upload-artifact@v4
+          ../../tests/release_is_clean.sh ../../out/*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: nacre-android-unsigned, path: out }
   desktop:
     strategy:
@@ -37,15 +37,18 @@ jobs:
     timeout-minutes: 120
     defaults: { run: { shell: bash } }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -qy libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - run: npm ci && python3 ../licences.py && npm run build
         working-directory: app/ui
-      - run: ../ui/node_modules/.bin/tauri build --ci
+      - run: |
+          ../ui/node_modules/.bin/tauri build --ci
+          shopt -s nullglob globstar
+          ../../tests/release_is_clean.sh ../target/release/bundle/**/*.{deb,AppImage,msi} ../target/release/bundle/**/*-setup.exe
         working-directory: app/shell
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nacre-${{ matrix.os }}-unsigned
           path: |

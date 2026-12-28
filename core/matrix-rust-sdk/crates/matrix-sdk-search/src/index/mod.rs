@@ -14,6 +14,7 @@
 
 /// A module for building a [`RoomIndex`]
 pub mod builder;
+mod words;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -25,12 +26,12 @@ use ruma::{
     EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UInt,
 };
 use tantivy::{
-    DateTime, Index, IndexReader, Order, ReloadPolicy, TantivyDocument,
+    DateTime, Index, IndexReader, Order, ReloadPolicy, TantivyDocument, Term,
     collector::{Count, MultiCollector, TopDocs},
     directory::error::OpenDirectoryError,
     merge_policy::LogMergePolicy,
-    query::QueryParser,
-    schema::Value,
+    query::{Query, TermQuery},
+    schema::{Field, IndexRecordOption, Value},
 };
 use tracing::{debug, error, warn};
 
@@ -146,7 +147,6 @@ pub enum RoomIndexOperation {
 pub struct RoomIndex {
     index: Index,
     schema: RoomMessageSchema,
-    query_parser: QueryParser,
     room_id: OwnedRoomId,
     /// Events added but not yet committed, mapping each document's primary key
     /// (event id) to its deletion key (original event id). The deletion key is
@@ -170,13 +170,17 @@ impl fmt::Debug for RoomIndex {
     }
 }
 
+/// Finds documents by an ID, which isn't something that a person types.
+fn with_id(field: Field, id: &EventId) -> TermQuery {
+    TermQuery::new(Term::from_field_text(field, id.as_str()), IndexRecordOption::Basic)
+}
+
 impl RoomIndex {
     pub(crate) fn new_with(index: Index, schema: RoomMessageSchema, room_id: &RoomId) -> RoomIndex {
-        let query_parser = QueryParser::for_index(&index, schema.default_search_fields());
+        words::prepare(&index);
         Self {
             index,
             schema,
-            query_parser,
             room_id: room_id.to_owned(),
             uncommitted_adds: HashMap::new(),
             uncommitted_removes: HashSet::new(),
@@ -249,7 +253,9 @@ impl RoomIndex {
         Ok(last_commit_opstamp)
     }
 
-    /// Search the [`RoomIndex`] for some query. Returns a list of results with
+    /// Search the [`RoomIndex`] for messages that hold every word of the query, or
+    /// a word that starts with it. The query is what a person typed, so no sign
+    /// in it has a special meaning. Returns a list of results with
     /// a maximum given length. If `pagination_offset` is set then the results
     /// will start there, i.e.
     ///
@@ -261,7 +267,19 @@ impl RoomIndex {
         max_number_of_results: usize,
         pagination_offset: Option<usize>,
     ) -> Result<SearchResult, IndexError> {
-        let query = self.query_parser.parse_query(query)?;
+        let Some(query) = words::query(&self.index, &self.schema.default_search_fields(), query)?
+        else {
+            return Ok(SearchResult { total_count: 0, events: Vec::new() });
+        };
+        self.find(&*query, max_number_of_results, pagination_offset)
+    }
+
+    fn find(
+        &self,
+        query: &dyn Query,
+        max_number_of_results: usize,
+        pagination_offset: Option<usize>,
+    ) -> Result<SearchResult, IndexError> {
         let searcher = self.reader()?.searcher();
 
         let offset = pagination_offset.unwrap_or(0);
@@ -274,7 +292,7 @@ impl RoomIndex {
         let count_handle = multi.add_collector(Count);
         let top_docs_handle = multi.add_collector(top_docs);
 
-        let mut results = searcher.search(&query, &multi)?;
+        let mut results = searcher.search(query, &multi)?;
         let mut ret: Vec<(MilliSecondsSinceUnixEpoch, OwnedEventId)> = Vec::new();
         let pk = self.schema.primary_key();
 
@@ -301,15 +319,7 @@ impl RoomIndex {
 
     fn events_to_be_removed(&self, event_id: &EventId) -> Result<Vec<OwnedEventId>, IndexError> {
         Ok(self
-            .search(
-                format!(
-                    "{}:\"{event_id}\"",
-                    self.schema.get_field_name(self.schema.deletion_key())
-                )
-                .as_str(),
-                10000,
-                None,
-            )?
+            .find(&with_id(self.schema.deletion_key(), event_id), 10000, None)?
             .events
             .into_iter()
             .map(|(_, id)| id)
@@ -468,12 +478,8 @@ impl RoomIndex {
     }
 
     fn contains(&self, event_id: &EventId) -> bool {
-        let search_result = self.search(
-            format!("{}:\"{event_id}\"", self.schema.get_field_name(self.schema.primary_key()))
-                .as_str(),
-            1,
-            None,
-        );
+        let search_result =
+            self.find(&with_id(self.schema.primary_key(), event_id), 1, None);
         match search_result {
             Ok(results) => {
                 !self.uncommitted_removes.contains(event_id)
@@ -754,6 +760,61 @@ mod tests {
 
         assert_eq!(result, true_value, "search result not correct: {result:?}");
 
+        Ok(())
+    }
+
+    /// Not part of the upstream SDK, see words.rs.
+    #[test]
+    fn test_search_finds_what_people_type() -> Result<(), Box<dyn Error>> {
+        let room_id = room_id!("!room_id:localhost");
+        let mut index = RoomIndexBuilder::new_in_memory(room_id).build();
+        let f = EventFactory::new().room(room_id).sender(user_id!("@user_id:localhost"));
+        let long = "x".repeat(100);
+        let texts = [
+            "The garden gate (north) is open",
+            "See you at the station: 7:30",
+            "Tomás has the key",
+            "ఆపరేషన్‌కుసంబంధించినవివరాలు రేపు",
+            "明天下午三点在图书馆门口见面好吗我会带上那本书",
+            &long,
+        ];
+        let ids: Vec<_> = (0..texts.len())
+            .map(|n| ruma::OwnedEventId::try_from(format!("$event_{n}:localhost")).unwrap())
+            .collect();
+        for (text, id) in texts.iter().zip(&ids) {
+            index_message(&mut index, f.text_msg(*text).event_id(id).into_any_sync_message_like_event())?;
+        }
+        let found = |typed: &str| -> Vec<usize> {
+            let result = index.search(typed, 10, None).expect("a search never fails");
+            let mut found: Vec<_> = result
+                .events
+                .iter()
+                .map(|(_, id)| ids.iter().position(|one| one == id).unwrap())
+                .collect();
+            found.sort_unstable();
+            found
+        };
+        // The start of a word is enough, and every word has to be there.
+        assert_eq!(found("gard"), [0]);
+        assert_eq!(found("the key"), [2]);
+        assert_eq!(found("STATION see"), [1]);
+        // Signs have no meaning.
+        for typed in ["(north", "gate (", "\"garden", "+gate", "gate AND", "station:", "7:30", "[garden TO", "gate^", "-gate"] {
+            let wanted: &[usize] = match typed {
+                "station:" | "7:30" => &[1],
+                "gate AND" | "[garden TO" => &[],
+                _ => &[0],
+            };
+            assert_eq!(found(typed), wanted, "{typed}");
+        }
+        // With and without accents, and in scripts with long words or without spaces.
+        assert_eq!(found("tomas"), [2]);
+        assert_eq!(found("Tomás"), [2]);
+        assert_eq!(found("రేపు"), [3]);
+        assert_eq!(found("ఆపరేషన్"), [3]);
+        assert_eq!(found("图书馆"), [4]);
+        assert_eq!(found(&long), [5]);
+        assert_eq!(found("🙂"), Vec::<usize>::new());
         Ok(())
     }
 

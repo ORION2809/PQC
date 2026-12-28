@@ -1,7 +1,9 @@
 /** What the interface knows, kept current by the engine's events. */
 import { shortName } from './format'
 import { useSyncExternalStore } from 'react'
+import { type Change, changed } from './changes'
 import { listen, run, words } from './engine'
+import { forgetMedia } from './media'
 import type { AppState, Item, Ringing, RoomSummary, Verification } from './types'
 
 export class Store<T> {
@@ -24,8 +26,9 @@ export function useStore<T>(store: Store<T>): T {
   return useSyncExternalStore(store.subscribe, store.get)
 }
 
-/** A setting that stays on this device. Never anything from a chat. */
-export function kept<T>(name: string, initial: T): Store<T> {
+const ofAccount: (() => void)[] = []
+/** A setting that stays on this device. Never anything from a chat. With `account`, it goes when that signs out. */
+export function kept<T>(name: string, initial: T, account = false): Store<T> {
   let value = initial
   try {
     value = JSON.parse(localStorage.getItem(name) ?? '') as T
@@ -34,6 +37,10 @@ export function kept<T>(name: string, initial: T): Store<T> {
   }
   const store = new Store(value)
   store.subscribe(() => localStorage.setItem(name, JSON.stringify(store.get())))
+  if (account) ofAccount.push(() => {
+    store.set(initial)
+    localStorage.removeItem(name)
+  })
   return store
 }
 
@@ -56,12 +63,18 @@ export const textSize = kept<number>('text-size', 1)
 export const notify = kept<{ on: boolean; show_content: boolean }>('notifications', { on: true, show_content: false })
 /** Android: keep a connection to the server while another app is in front. */
 export const stayConnected = kept<boolean>('stay-connected', true)
+/** Android: no pictures of the screen. Until someone chooses, it goes with the app lock. */
+export const shieldScreen = kept<boolean | null>('shield-screen', null)
 export const readReceipts = kept<boolean>('read-receipts', true)
 export const lockAfter = kept<number>('lock-after', 5)
 /** False from the moment a recovery key is made until the person showed that they kept it. */
 export const recoveryKept = kept<boolean>('recovery-kept', true)
 /** The settings are showing a new recovery key right now, so the big screen for it isn't needed. */
 export const recoveryInSettings = new Store(false)
+/** Here, and not in the screen that asks for it, so that a new key outlives a closed dialog. */
+export const newRecovery = new Store<{ busy: boolean; key: string | null }>({ busy: false, key: null })
+/** Files that only come when someone opens them: very large ones, and more than enough in one day. */
+export const notHere = new Store<string[]>([])
 
 let nextToast = 1
 export function say(text: string, tone: 'info' | 'error' = 'info') {
@@ -92,18 +105,46 @@ const patch = (room: string, change: Partial<OpenChat>) =>
 /** What stands in the text box of each chat, as of now. The engine saves it a moment later. */
 const drafts = new Map<string, string>()
 export const draftOf = (room: string) => drafts.get(room) ?? chats.get()[room]?.draft ?? ''
+/** The same for the list of chats, as of when each chat was left. */
+export const leftOver = new Store<Record<string, string>>({})
+const noteLeftOver = (room: string, text: string) =>
+  (leftOver.get()[room] ?? '') !== text && leftOver.set((all) => ({ ...all, [room]: text }))
 let saving: { room: string; timer: number } | null = null
+/** What was sent, but the engine doesn't have yet. It's saved in front of the draft, for whoever closes the app at that moment. */
+const onItsWay = new Map<string, string[]>()
+const saveDraft = (room: string) =>
+  void run('timeline.save_draft', { room, text: [...(onItsWay.get(room) ?? []), drafts.get(room) ?? ''].filter(Boolean).join('\n') }).catch(() => {})
+/** Gives words to the engine, and says whether it took them. Until then they're kept on this device. */
+export async function handOver(room: string, words: string, send: () => Promise<boolean | undefined>) {
+  onItsWay.set(room, [...(onItsWay.get(room) ?? []), words])
+  drafts.set(room, '')
+  noteLeftOver(room, '')
+  if (saving?.room === room) {
+    clearTimeout(saving.timer)
+    saving = null
+  }
+  saveDraft(room)
+  const sent = await send()
+  const left = onItsWay.get(room) ?? []
+  const at = left.indexOf(words)
+  if (at >= 0) onItsWay.set(room, left.filter((_, index) => index !== at))
+  if (sent && !CLOSED.includes(app.get().phase)) saveDraft(room)
+  return sent
+}
 export function keepDraft(room: string, text: string, wait = 600) {
+  // The text box goes a moment after everything else.
+  if (CLOSED.includes(app.get().phase)) return
+  if (!wait) noteLeftOver(room, text)
   if (draftOf(room) === text && !saving) return
   drafts.set(room, text)
   const save = () => {
     saving = null
-    run('timeline.save_draft', { room, text: drafts.get(room) ?? '' }).catch(() => {})
+    saveDraft(room)
   }
   if (saving) {
     clearTimeout(saving.timer)
     // Someone went to another chat in the meantime.
-    if (saving.room !== room) run('timeline.save_draft', { room: saving.room, text: drafts.get(saving.room) ?? '' }).catch(() => {})
+    if (saving.room !== room) saveDraft(saving.room)
   }
   saving = null
   if (wait) saving = { room, timer: window.setTimeout(save, wait) }
@@ -115,18 +156,19 @@ export async function openChat(room: string, event: string | null = null) {
   wantedEvent.set(event)
   if (!chats.get()[room]) patch(room, {})
   opening.set(room, (opening.get(room) ?? 0) + 1)
+  const mine = life
   try {
     // Changes to the new snapshot can arrive before the snapshot itself.
     if (!early.has(room)) early.set(room, [])
     const { items, draft, session } = await run<{ items: Item[]; draft: string | null; session: number }>('timeline.open', { room })
     // Opened twice in a row: the engine goes on with the newer one, whichever answer comes first.
-    if (session < (sessions.get(room) ?? 0)) return
+    if (mine !== life || session < (sessions.get(room) ?? 0)) return
     sessions.set(room, session)
     patch(room, { items, loading: false, draft: draft ?? '', problem: null, atStart: items.some((item) => item.kind === 'start') })
     if (items.filter((item) => item.event).length < 25) void loadOlder(room)
   } catch (error) {
     // What was read before stays readable.
-    patch(room, chats.get()[room]?.items.length ? { loading: false } : { loading: false, problem: words(error) })
+    if (mine === life) patch(room, chats.get()[room]?.items.length ? { loading: false } : { loading: false, problem: words(error) })
   } finally {
     const others = opening.get(room)! - 1
     opening.set(room, others)
@@ -143,57 +185,58 @@ const opening = new Map<string, number>()
 const early = new Map<string, Changes[]>()
 const sessions = new Map<string, number>()
 
-export async function loadOlder(room: string) {
+/** Says whether it got through. Whoever asks while it's loading already waits for the same answer. */
+export function loadOlder(room: string): Promise<boolean> {
   const chat = chats.get()[room]
-  if (!chat || chat.atStart || loadingOlder.has(room)) return
-  loadingOlder.add(room)
+  if (!chat || chat.atStart) return Promise.resolve(true)
+  let loading = loadingOlder.get(room)
+  if (!loading) loadingOlder.set(room, (loading = getOlder(room).finally(() => loadingOlder.delete(room))))
+  return loading
+}
+const loadingOlder = new Map<string, Promise<boolean>>()
+
+async function getOlder(room: string) {
   const messages = () => chats.get()[room]?.items.filter((item) => item.event).length ?? 0
   const before = messages()
   try {
     // A page can hold nothing that is shown, so go on until something came.
     for (let page = 0; page < 10; page++) {
       const { at_start } = await run<{ at_start: boolean }>('timeline.older', { room })
+      if (!chats.get()[room]) return true
       patch(room, { atStart: at_start })
       if (at_start || messages() >= before + 15) break
     }
+    return true
   } catch {
     // Offline. Scrolling up tries again.
-  } finally {
-    loadingOlder.delete(room)
+    return false
   }
 }
-const loadingOlder = new Set<string>()
-
-type Change =
-  | { op: 'append' | 'reset'; items: Item[] }
-  | { op: 'insert' | 'set'; at: number; item: Item }
-  | { op: 'remove'; at: number }
-  | { op: 'truncate'; length: number }
 
 function applyChanges({ room, session, changes }: Changes) {
   const chat = chats.get()[room]
   if (!chat || sessions.get(room) !== session) return
-  let items = chat.items.slice()
-  for (const change of changes) {
-    if (change.op === 'reset') items = change.items.slice()
-    else if (change.op === 'append') items.push(...change.items)
-    else if (change.op === 'insert') items.splice(change.at, 0, change.item)
-    else if (change.op === 'set') items[change.at] = change.item
-    else if (change.op === 'remove') items.splice(change.at, 1)
-    else if (change.op === 'truncate') items.length = Math.min(items.length, change.length)
-  }
-  patch(room, { items })
+  const items = changed(chat.items, changes)
+  // After a long time away the engine starts again with the newest messages, and the rest has to be
+  // loaded once more. The mark for the beginning is gone then.
+  const again = changes.some(({ op }) => op === 'reset' || op === 'truncate' || op === 'remove')
+  const atStart = items.some((item) => item.kind === 'start') || (chat.atStart && !again)
+  patch(room, { items, atStart })
+  if (again && !atStart && items.filter((item) => item.event).length < 25) void loadOlder(room)
 }
 
 // ----------------------------------------------------------------- events
 
+/** Then nothing of a chat stays in memory here. */
+const CLOSED = ['locked', 'signed_out', 'needs_password']
 listen('app.state', (state: AppState) => {
   app.set(state)
-  if (state.phase === 'locked' || state.phase === 'signed_out') forget()
+  if (CLOSED.includes(state.phase)) forget()
   else if (state.phase === 'ready' && !rooms.get()) void loadRooms()
+  if (state.phase === 'signed_out') ofAccount.forEach((clear) => clear())
 })
 listen('app.connection', connection.set)
-/** Told once for each chat and person, until the app starts again. */
+/** Told once for each chat and person, until the app locks or starts again. */
 const told = new Set<string>()
 listen('trust.unreachable', ({ room, people }: { room: string; people: string[] }) => {
   const news = people.filter((user) => !told.has(`${room} ${user}`))
@@ -207,34 +250,46 @@ listen('timeline.changes', (changes: Changes) => {
   if (waiting) waiting.push(changes)
   else applyChanges(changes)
 })
+listen('media.waiting', notHere.set)
 listen('timeline.typing', ({ room, people }) => typing.set((all) => ({ ...all, [room]: people })))
 listen('trust.verification', (next: Verification) => {
   const now = verification.get()
   // A second request doesn't push away the one on the screen.
-  if (now && now.flow !== next.flow && !['done', 'cancelled'].includes(now.step)) return
+  if (now && now.flow !== next.flow && !['done', 'unsigned', 'cancelled'].includes(now.step)) return
   verification.set(next)
 })
 listen('trust.identities', () => identities.set((n) => n + 1))
 listen('calls.ringing', (ring: Ringing) => ringing.set(ring))
 listen('account.signed_out_by_server', () => say('The server signed this device out. Sign in again.', 'error'))
 
+/** Goes up then, so that an answer to an earlier question isn't kept. */
+let life = 0
 /** After locking or signing out, nothing of a chat stays in memory here. */
 function forget() {
+  life++
+  forgetMedia()
   if (saving) clearTimeout(saving.timer)
   saving = null
   drafts.clear()
+  onItsWay.clear()
+  leftOver.set({})
   sessions.clear()
+  early.clear()
+  told.clear()
   rooms.set(null)
   chats.set({})
   openRoom.set(null)
+  wantedEvent.set(null)
   typing.set({})
   verification.set(null)
   ringing.set(null)
+  newRecovery.set({ busy: false, key: null })
 }
 
 async function loadRooms() {
+  const mine = life
   const list = await attempt(run<{ rooms: RoomSummary[] }>('rooms.list'))
-  if (list) rooms.set(list.rooms)
+  if (list && mine === life) rooms.set(list.rooms)
 }
 
 export async function refresh() {

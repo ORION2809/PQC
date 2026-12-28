@@ -18,8 +18,8 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: 22 }
       # A machine with an inner address only, as in the cloud. Its public address belongs to nobody
       # (RFC 5737) and works from here alone: from the inside it leads nowhere.
@@ -61,19 +61,28 @@ jobs:
           git push -q ./PQC HEAD:refs/heads/deployment
           docker cp PQC machine:/srv/PQC
           docker exec -i machine bash -c 'cat > /srv/answers.py' <<'PY'
-          import json, urllib.parse
+          import json, subprocess, urllib.parse
           from http.server import BaseHTTPRequestHandler, HTTPServer
           class Answers(BaseHTTPRequestHandler):
               def do_GET(self):
-                  sha = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)["head_sha"][0]
-                  mine = {"full_name": "ORION2809/PQC"}
+                  asked = urllib.parse.urlparse(self.path)
+                  if asked.path.startswith("/compare/"):
+                      base, head = asked.path.removeprefix("/compare/").split("...")
+                      older = subprocess.run(["git", "-C", "/srv/PQC", "merge-base", "--is-ancestor", head, base]).returncode == 0
+                      return self.answer({"status": "behind" if older else "ahead"})
+                  sha = urllib.parse.parse_qs(asked.query)["head_sha"][0]
+                  mine = {"id": 1508565800, "full_name": "ORION2809/PQC"}
                   done = sha in open("/srv/passed").read().split()
                   run = {"head_sha": sha, "head_branch": "deployment", "event": "push", "path": ".github/workflows/server.yml", "repository": mine, "head_repository": mine, "status": "completed", "conclusion": "success" if done else "failure"}
-                  # A copy of the repository says that it passed. That must not count.
-                  copy = run | {"head_repository": {"full_name": "someone/PQC"}, "conclusion": "success"}
-                  asked = run | {"event": "pull_request", "conclusion": "success"}
+                  # A copy of the repository says that it passed, and so does another one under the same
+                  # name. That must not count.
+                  copy = run | {"head_repository": {"id": 1, "full_name": "someone/PQC"}, "conclusion": "success"}
+                  named = run | {"repository": mine | {"id": 2}, "head_repository": mine | {"id": 2}, "conclusion": "success"}
+                  pulled = run | {"event": "pull_request", "conclusion": "success"}
+                  self.answer({"workflow_runs": [copy, named, pulled, run]})
+              def answer(self, words):
                   self.send_response(200); self.end_headers()
-                  self.wfile.write(json.dumps({"workflow_runs": [copy, asked, run]}).encode())
+                  self.wfile.write(json.dumps(words).encode())
           HTTPServer(("127.0.0.1", 9000), Answers).serve_forever()
           PY
           docker exec machine bash -c "echo $GITHUB_SHA > /srv/passed; mkdir -p /etc/nacre; printf 'NACRE_IP=$OUTSIDE\nNACRE_ACME_SERVER=https://localhost:14000/dir\nNACRE_SOURCE=/srv/PQC\nNACRE_API=http://127.0.0.1:9000\nNACRE_PAUSE=5\nNACRE_TRIES=2\n' > /etc/nacre/answers"
@@ -118,7 +127,7 @@ jobs:
           docker exec machine bash -c 'sysctl -qw net.ipv4.conf.all.route_localnet=1'
           docker exec machine nacre-check
           test "$before" = "$(docker exec machine sha256sum /etc/nacre/signing-key /etc/nacre/livekit-secret /etc/nacre/name)"
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry
@@ -137,7 +146,7 @@ jobs:
           mkdir -p out ~/profiles
           (nohup app/target/debug/nacre-bridge ~/profiles app/ui/dist > out/bridge.log 2>&1 &)
           cat > run.sh <<'RUN'
-          export DISPLAY=:99 NODE_EXTRA_CA_CERTS=$PWD/root.pem NACRE_TEST_ANY_CERTIFICATE=1
+          export DISPLAY=:99 NODE_EXTRA_CA_CERTS=$PWD/root.pem NACRE_TEST_ANY_CERTIFICATE=1 NACRE_TEST_REAL_SERVER=1
           export NACRE_TEST_SERVER=https://$NAME NACRE_TEST_FRONT=https://$NAME NACRE_TEST_DOMAIN=$NAME NACRE_TEST_SERVER_NAME=$NAME
           export NACRE_TEST_INVITE=$(docker exec machine nacre-invite 100 3)
           export NACRE_TEST_LIVEKIT=wss://$NAME/livekit NACRE_TEST_LIVEKIT_ROOMS=http://127.0.0.1:17880
@@ -179,6 +188,6 @@ jobs:
       - name: How it did
         if: always()
         run: docker exec machine bash -c 'free -m; journalctl -b --no-pager -u synapse -u livekit -u nacre-ticket -u nginx -u caddy -p warning -n 60 | cut -c1-300; cat /var/log/nginx/error.log | tail -20'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with: { name: server, path: out }
