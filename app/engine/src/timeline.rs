@@ -638,7 +638,7 @@ impl Engine {
                     "room_name": rooms::name(&room).await,
                     "event": id,
                     "sender": sender,
-                    "at": u64::from(at.get()),
+                    "at": disappearing::sane(at.get().into()),
                     "content": self::content(&content, room.own_user_id()),
                 }));
             }
@@ -727,7 +727,7 @@ fn item_json(item: &TimelineItem, own: &UserId) -> Value {
     let id = &item.unique_id().0;
     match item.kind() {
         TimelineItemKind::Virtual(VirtualTimelineItem::DateDivider(day)) => {
-            json!({ "id": id, "kind": "day", "at": day })
+            json!({ "id": id, "kind": "day", "at": disappearing::sane(day.get().into()) })
         }
         TimelineItemKind::Virtual(VirtualTimelineItem::ReadMarker) => {
             json!({ "id": id, "kind": "unread" })
@@ -791,7 +791,10 @@ fn event_json(event: &EventTimelineItem, own: &UserId) -> Value {
         ("name", json!(name)),
         ("avatar", json!(avatar)),
         ("own", json!(event.is_own())),
-        ("at", json!(event.timestamp())),
+        (
+            "at",
+            json!(disappearing::sane(event.timestamp().get().into())),
+        ),
         ("state", json!(state)),
         ("problem", json!(problem)),
         ("reactions", json!(reactions)),

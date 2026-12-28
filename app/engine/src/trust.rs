@@ -167,7 +167,7 @@ impl Engine {
                         json!({
                             "id": device.device_id,
                             "name": device.display_name,
-                            "last_seen": device.last_seen_ts,
+                            "last_seen": device.last_seen_ts.map(|at| crate::disappearing::sane(at.get().into())),
                             "this": Some(&*device.device_id) == client.device_id(),
                             "approved": keys.is_some_and(|keys| keys.is_cross_signed_by_owner()),
                         })

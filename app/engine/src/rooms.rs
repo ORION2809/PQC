@@ -466,7 +466,7 @@ async fn summary(room: &Room) -> Value {
         "in_call": room.has_active_room_call(),
         "people": room.active_members_count(),
         "preview": preview,
-        "at": at,
+        "at": at.map(crate::disappearing::sane),
     })
 }
 
