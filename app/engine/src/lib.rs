@@ -17,7 +17,7 @@ pub mod vault;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::AtomicBool},
 };
 
 use futures_util::future::BoxFuture;
@@ -51,6 +51,8 @@ struct Inner {
     switching: Mutex<()>,
     key: RwLock<Option<Secret>>,
     active: RwLock<Option<Arc<Active>>>,
+    /// The saved account is being opened. On a slow line that takes a while, and nobody is signed out.
+    opening: AtomicBool,
 }
 
 /// An account that is signed in and open.
@@ -60,6 +62,7 @@ pub(crate) struct Active {
     pub timelines: Mutex<HashMap<String, Arc<timeline::OpenTimeline>>>,
     pub verifications: Mutex<HashMap<String, trust::Flow>>,
     pub call: Mutex<Option<Arc<calls::OpenCall>>>,
+    pub joining: calls::Joining,
     pub endings: Arc<disappearing::Endings>,
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
 }
@@ -93,6 +96,7 @@ impl Engine {
             switching: Mutex::new(()),
             key: RwLock::new(None),
             active: RwLock::new(None),
+            opening: AtomicBool::new(false),
         })))
     }
 

@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use matrix_sdk::{
-    Client, Room, RoomMemberships,
+    Client, Room,
     encryption::{
         VerificationState,
         identities::UserIdentity,
@@ -18,7 +18,10 @@ use matrix_sdk::{
         events::key::verification::{
             VerificationMethod, request::ToDeviceKeyVerificationRequestEvent,
         },
-        events::room::message::{MessageType, OriginalSyncRoomMessageEvent},
+        events::{
+            room::message::{MessageType, OriginalSyncRoomMessageEvent},
+            secret_storage::default_key::SecretStorageDefaultKeyEventContent,
+        },
     },
 };
 use serde::{Deserialize, Serialize};
@@ -33,6 +36,9 @@ pub(crate) struct Protection {
     pub device_approved: bool,
     /// The user has a recovery key.
     pub recovery: bool,
+    /// Without a connection it can stay open whether there is a recovery key.
+    #[serde(skip)]
+    pub recovery_known: bool,
     /// Room keys are backed up, encrypted with a symmetric key.
     pub backup: bool,
     /// The keys that new conversations start with.
@@ -43,7 +49,7 @@ impl Protection {
     pub fn phase(&self) -> &'static str {
         if !self.device_approved {
             "needs_approval"
-        } else if !self.recovery {
+        } else if self.recovery_known && !self.recovery {
             "needs_recovery"
         } else {
             "ready"
@@ -83,6 +89,26 @@ struct Start {
 #[derive(Deserialize)]
 struct FlowArg {
     flow: String,
+}
+
+/// Is there a recovery key? What this device already knows comes first, so that the app also opens
+/// without a connection and doesn't wait for a slow one. `None` when only the server could say.
+async fn has_recovery(client: &Client) -> Option<bool> {
+    let known = client
+        .account()
+        .account_data::<SecretStorageDefaultKeyEventContent>()
+        .await;
+    if let Ok(Some(content)) = known
+        && content.deserialize().is_ok()
+    {
+        return Some(true);
+    }
+    let storage = client.encryption().secret_storage();
+    let answer = storage.is_enabled();
+    match tokio::time::timeout(Duration::from_secs(10), answer).await {
+        Ok(Ok(enabled)) => Some(enabled),
+        _ => None,
+    }
 }
 
 impl Engine {
@@ -276,17 +302,15 @@ impl Engine {
     pub(crate) async fn protection(&self, client: &Client) -> Result<Protection> {
         let encryption = client.encryption();
         let device = encryption.get_own_device().await?;
+        let recovery = has_recovery(client).await;
         Ok(Protection {
             device_approved: device.is_some_and(|device| device.is_cross_signed_by_owner())
                 && encryption
                     .cross_signing_status()
                     .await
                     .is_some_and(|keys| keys.has_self_signing),
-            recovery: encryption
-                .secret_storage()
-                .is_enabled()
-                .await
-                .unwrap_or(false),
+            recovery: recovery.unwrap_or(false),
+            recovery_known: recovery.is_some(),
             backup: encryption.symmetric_backup().is_enabled().await?,
             key_exchange: "X25519 with ML-KEM-1024, then ML-KEM-768 at every turn",
         })
@@ -331,7 +355,7 @@ impl Engine {
     /// The people in a chat whose identity changed and wasn't accepted yet.
     pub(crate) async fn changed_identities(&self, room: &Room) -> Result<Vec<String>> {
         let mut changed = Vec::new();
-        for member in room.members(RoomMemberships::ACTIVE).await? {
+        for member in crate::rooms::members(room).await? {
             if member.user_id() != room.own_user_id()
                 && self
                     .identity_changed(&room.client(), member.user_id())

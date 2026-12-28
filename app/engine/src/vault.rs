@@ -118,6 +118,13 @@ impl Vault {
         self.write(key, passcode)
     }
 
+    /// Start with a new key and without a passcode. What the old key closed stays closed for good.
+    pub fn start_over(&self) -> Result<Secret, VaultError> {
+        let key = random_secret();
+        self.write(&key, None)?;
+        Ok(key)
+    }
+
     fn write(&self, key: &Secret, passcode: Option<&str>) -> Result<(), VaultError> {
         let salt = passcode.map(|_| {
             let mut salt = [0u8; 16];

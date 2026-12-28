@@ -64,6 +64,9 @@ impl Drop for OpenTimeline {
     }
 }
 
+/// Inside the encrypted message: it was passed on, and isn't the sender's own words.
+const FORWARDED: &str = "io.github.orion2809.forwarded";
+
 #[derive(Deserialize)]
 struct RoomArg {
     room: OwnedRoomId,
@@ -76,6 +79,8 @@ struct Send {
     reply_to: Option<OwnedEventId>,
     #[serde(default)]
     mentions: Vec<OwnedUserId>,
+    #[serde(default)]
+    forwarded: bool,
 }
 
 #[derive(Deserialize)]
@@ -89,6 +94,8 @@ struct SendFile {
     reply_to: Option<OwnedEventId>,
     width: Option<u32>,
     height: Option<u32>,
+    #[serde(default)]
+    forwarded: bool,
     /// In milliseconds.
     duration: Option<u64>,
     /// Loudness over time, 0 to 1. Only voice messages have it.
@@ -149,6 +156,7 @@ impl Engine {
                     text,
                     reply_to,
                     mentions,
+                    forwarded,
                 } = parse(args)?;
                 let timeline = self.timeline(&active, &room).await?;
                 self.may_send(timeline.room()).await?;
@@ -158,7 +166,7 @@ impl Engine {
                 }
                 let content = RoomMessageEventContentWithoutRelation::text_plain(text)
                     .add_mentions(Mentions::with_user_ids(mentions));
-                let extra = extra_content(timeline.room()).await;
+                let extra = extra_content(timeline.room(), forwarded).await;
                 let content = match reply_to {
                     Some(event_id) => {
                         let reply = Reply {
@@ -454,7 +462,7 @@ impl Engine {
         if !others.is_empty() && unreachable.len() == others.len() {
             return Err(Error::new(
                 "no_keys",
-                "Not sent: the server didn’t hand over a key that fits. Try again later.",
+                "Not sent: they have no device right now that could open it. They may have signed out everywhere. Try again later.",
             ));
         }
         if !unreachable.is_empty() {
@@ -487,12 +495,14 @@ impl Engine {
         };
         let bytes = decode(&args.data)?;
         let size = u32::try_from(bytes.len()).ok().map(UInt::from);
-        let limit: u64 = timeline
-            .room()
-            .client()
-            .load_or_fetch_max_upload_size()
-            .await?
-            .into();
+        // Without a connection the file waits like any message, and the server has the last word.
+        let client = timeline.room().client();
+        let limit = client.load_or_fetch_max_upload_size();
+        let limit = tokio::time::timeout(Duration::from_secs(5), limit).await;
+        let limit = match limit {
+            Ok(Ok(limit)) => u64::from(limit),
+            _ => u64::MAX,
+        };
         if bytes.len() as u64 > limit {
             let megabytes = limit / 1024 / 1024;
             return Err(Error::new(
@@ -550,7 +560,7 @@ impl Engine {
             thumbnail,
             caption: caption.map(|caption| TextMessageEventContent::plain(caption.trim())),
             in_reply_to: args.reply_to,
-            extra_content: extra_content(timeline.room()).await,
+            extra_content: extra_content(timeline.room(), args.forwarded).await,
             ..Default::default()
         };
         let source = AttachmentSource::Data {
@@ -611,9 +621,16 @@ impl Engine {
     }
 }
 
-async fn extra_content(room: &Room) -> Option<Map<String, Value>> {
-    let seconds = rooms::disappearing(room).await?;
-    Some(Map::from_iter([(EXPIRES_IN.to_owned(), seconds.into())]))
+/// What goes into a message besides its words. All of it is encrypted with them.
+async fn extra_content(room: &Room, forwarded: bool) -> Option<Map<String, Value>> {
+    let mut extra = Map::new();
+    if let Some(seconds) = rooms::disappearing(room).await {
+        extra.insert(EXPIRES_IN.to_owned(), seconds.into());
+    }
+    if forwarded {
+        extra.insert(FORWARDED.to_owned(), true.into());
+    }
+    (!extra.is_empty()).then_some(extra)
 }
 
 async fn remember_endings(
@@ -763,6 +780,7 @@ fn event_json(event: &EventTimelineItem, own: &UserId) -> Value {
         ("editable", json!(event.is_editable())),
         ("warning", json!(warning(shield))),
         ("expires_at", json!(expires_at(event))),
+        ("forwarded", json!(is_forwarded(event))),
     ];
     for (key, field) in extra {
         value[key] = field;
@@ -802,6 +820,12 @@ fn warning(shield: TimelineEventShieldState) -> Option<&'static str> {
         TimelineEventShieldStateCode::SentInClear => "not_protected",
         TimelineEventShieldStateCode::AuthenticityNotGuaranteed => "unknown_source",
     })
+}
+
+fn is_forwarded(event: &EventTimelineItem) -> bool {
+    let first = event.original_json();
+    let first = first.and_then(|json| json.get_field::<Value>("content").ok().flatten());
+    first.is_some_and(|content| content[FORWARDED] == json!(true))
 }
 
 fn expires_at(event: &EventTimelineItem) -> Option<u64> {

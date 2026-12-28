@@ -10,7 +10,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -58,6 +61,8 @@ const SWITCH_AFTER: Duration = Duration::from_millis(1500);
 const ANSWER_EVERY: Duration = Duration::from_secs(1);
 /// The server takes a device out of the call when it wasn't heard for this long.
 const GONE_AFTER: Duration = Duration::from_secs(30);
+/// A call that is over must not hold up the next one.
+const LEAVE_WITHIN: Duration = Duration::from_secs(5);
 const RING_FOR: Duration = Duration::from_secs(45);
 /// For servers without delayed events: ignore memberships older than this.
 const STALE_AFTER: u64 = 4 * 60 * 60 * 1000;
@@ -75,6 +80,18 @@ impl Member {
     }
 }
 
+/// Joining and leaving, one at a time. Who hangs up while the call is still being made isn't put
+/// into it a moment later.
+#[derive(Default)]
+pub(crate) struct Joining {
+    turn: Mutex<()>,
+    /// Goes up with every wish to leave.
+    left: AtomicU64,
+    /// The server's goodbye for the last call. It stays in place for a moment, because a message
+    /// from a bad connection can still arrive and put this device back into the call.
+    goodbye: std::sync::Mutex<Option<String>>,
+}
+
 /// The call this device is in.
 pub(crate) struct OpenCall {
     room: Room,
@@ -84,6 +101,8 @@ pub(crate) struct OpenCall {
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
     /// The goodbye that the server says for this device when it goes silent.
     goodbye: Arc<std::sync::Mutex<Option<String>>>,
+    /// The ringing that this device started, until someone else was in the call.
+    rings: Mutex<Option<OwnedEventId>>,
 }
 
 struct Keys {
@@ -236,8 +255,15 @@ impl Engine {
         video: bool,
     ) -> Result<Value> {
         let room = self.room(active, room_id)?;
+        let left = active.joining.left.load(Ordering::SeqCst);
+        let still = || match active.joining.left.load(Ordering::SeqCst) == left {
+            true => Ok(()),
+            false => Err(Error::new("left", "You hung up.")),
+        };
+        let _turn = active.joining.turn.lock().await;
         self.may_send(&room).await?;
-        self.leave_call(active).await?;
+        self.leave_open_call(active).await?;
+        self.take_back_goodbye(active).await;
 
         let me = Member {
             user: active.client.user_id().expect("signed in").to_owned(),
@@ -260,9 +286,11 @@ impl Engine {
             }),
             tasks: Default::default(),
             goodbye: Default::default(),
+            rings: Default::default(),
         });
-        self.stay_in_call(active, &open).await?;
+        still()?;
         *active.call.lock().await = Some(open.clone());
+        self.stay_in_call(active, &open).await?;
 
         // Everyone who is in already gets this device's key right away.
         let others = others.into_iter().filter(|member| *member != me).collect();
@@ -270,7 +298,9 @@ impl Engine {
         self.watch_call(active, &open);
 
         if starts {
-            self.ring(active, &room, video).await?;
+            still()?;
+            let event = self.ring(active, &room, video).await?;
+            *open.rings.lock().await = Some(event);
         }
         let state = open.state.lock().await;
         Ok(json!({
@@ -285,28 +315,48 @@ impl Engine {
     }
 
     pub(crate) async fn leave_call(&self, active: &Active) -> Result<()> {
+        active.joining.left.fetch_add(1, Ordering::SeqCst);
+        let _turn = active.joining.turn.lock().await;
+        self.leave_open_call(active).await
+    }
+
+    async fn leave_open_call(&self, active: &Active) -> Result<()> {
         let Some(open) = active.call.lock().await.take() else {
             return Ok(());
         };
         for task in open.tasks.lock().expect("not poisoned").drain(..) {
             task.abort();
         }
-        let key = state_key(&open.me);
-        open.room
-            .send_state_event_raw(CALL_MEMBER, &key, json!({}))
-            .await?;
-        // Otherwise it would take this device out of the next call as well.
         let goodbye = open.goodbye.lock().expect("not poisoned").take();
-        if let Some(goodbye) = goodbye {
-            let cancelled = active
-                .client
-                .update_delayed_event(goodbye, UpdateAction::Cancel, None);
-            if let Err(error) = cancelled.await {
-                tracing::warn!("The server's own goodbye wasn't taken back: {error}");
-            }
-        }
+        *active.joining.goodbye.lock().expect("not poisoned") = goodbye;
         self.emit("calls.left", json!({ "room": open.room.room_id() }));
-        Ok(())
+        // Nobody answered yet. Their devices stop ringing.
+        if let Some(event) = open.rings.lock().await.take() {
+            let room = open.room.room_id().to_owned();
+            let message = Declined { room, event };
+            let tell = self.tell_devices(active, &open.room, DECLINE_EVENT, &message);
+            let _ = tokio::time::timeout(LEAVE_WITHIN, tell).await;
+        }
+        let key = state_key(&open.me);
+        let leave = open.room.send_state_event_raw(CALL_MEMBER, &key, json!({}));
+        // On a bad connection the server's goodbye does it a little later.
+        match tokio::time::timeout(LEAVE_WITHIN, leave.into_future()).await {
+            Ok(left) => left.map(drop).map_err(Into::into),
+            Err(_) => Ok(()),
+        }
+    }
+
+    /// The server's goodbye for the last call would take this device out of the next one as well.
+    async fn take_back_goodbye(&self, active: &Active) {
+        let goodbye = active.joining.goodbye.lock().expect("not poisoned").take();
+        let Some(goodbye) = goodbye else { return };
+        let cancelled = active
+            .client
+            .update_delayed_event(goodbye, UpdateAction::Cancel, None);
+        if let Err(error) = cancelled.await {
+            // It may have been said already.
+            tracing::debug!("The server's own goodbye wasn't taken back: {error}");
+        }
     }
 
     /// Say in the chat that this device is in the call, and make the server
@@ -319,19 +369,34 @@ impl Engine {
             .send_state_event_raw(CALL_MEMBER, &key, json!({}))
             .into_delayed(GONE_AFTER)
             .await;
+        let goodbye = match goodbye {
+            Ok(goodbye) => Some(goodbye.delay_id),
+            Err(error) => {
+                let error = Error::from(error);
+                // Without a goodbye, a device that is lost now would stay in the call for hours.
+                if error.code == "offline" {
+                    return Err(error);
+                }
+                tracing::warn!(
+                    "This server has no delayed events, so a lost device stays in the call"
+                );
+                None
+            }
+        };
+        open.goodbye
+            .lock()
+            .expect("not poisoned")
+            .clone_from(&goodbye);
         open.room
             .send_state_event_raw(CALL_MEMBER, &key, content)
             .await?;
 
-        let Ok(goodbye) = goodbye else {
-            tracing::warn!("This server has no delayed events, so a lost device stays in the call");
+        let Some(mut delay_id) = goodbye else {
             return Ok(());
         };
         let client = active.client.clone();
         let kept = open.goodbye.clone();
         let keep = move |id: &str| *kept.lock().expect("not poisoned") = Some(id.to_owned());
-        let mut delay_id = goodbye.delay_id;
-        keep(&delay_id);
         let (room, me) = (open.room.clone(), open.me.clone());
         let call = Arc::downgrade(open);
         let task = tokio::spawn(async move {
@@ -339,12 +404,19 @@ impl Engine {
                 tokio::time::sleep(GONE_AFTER / 3).await;
                 let refreshed =
                     client.update_delayed_event(delay_id.clone(), UpdateAction::Restart, None);
-                if refreshed.await.is_ok() {
+                let refreshed = refreshed.await.is_ok();
+                let Some(open) = call.upgrade() else { return };
+                let key = state_key(&me);
+                if refreshed {
+                    // An older goodbye, made on a bad connection, can have taken us out.
+                    let there = members(&room).await;
+                    if there.is_ok_and(|(_, members)| !members.contains(&me)) {
+                        let content = membership(&me, &open.call);
+                        let _ = room.send_state_event_raw(CALL_MEMBER, &key, content).await;
+                    }
                     continue;
                 }
                 // Out of reach for too long: the server took us out. Go back in.
-                let Some(open) = call.upgrade() else { return };
-                let key = state_key(&me);
                 let again = room
                     .send_state_event_raw(CALL_MEMBER, &key, json!({}))
                     .into_delayed(GONE_AFTER);
@@ -452,6 +524,9 @@ impl Engine {
             }),
         );
 
+        if !others.is_empty() {
+            open.rings.lock().await.take();
+        }
         let had = open.state.lock().await.shared_with.clone();
         if others == had {
             return;
@@ -639,7 +714,7 @@ impl Engine {
         }
     }
 
-    async fn ring(&self, active: &Active, room: &Room, video: bool) -> Result<()> {
+    async fn ring(&self, active: &Active, room: &Room, video: bool) -> Result<OwnedEventId> {
         let now = MilliSecondsSinceUnixEpoch::now();
         let mut content = RtcNotificationEventContent::new(now, RING_FOR, NotificationType::Ring);
         content.call_intent = Some(if video {
@@ -652,12 +727,12 @@ impl Engine {
         let until = u64::from(now.get()) + RING_FOR.as_millis() as u64;
         let ring = Ring {
             room: room.room_id().to_owned(),
-            event,
+            event: event.clone(),
             video,
             until,
         };
         self.tell_devices(active, room, RING_EVENT, &ring).await;
-        Ok(())
+        Ok(event)
     }
 
     /// Send something to all other approved devices of the people in a chat,

@@ -6,6 +6,7 @@ use futures_util::future::join_all;
 use matrix_sdk::{
     Room, RoomMemberships, RoomState,
     notification_settings::RoomNotificationMode,
+    room::RoomMember,
     ruma::{
         Int, OwnedRoomId, OwnedUserId, UserId,
         api::client::room::create_room::v3::{Request as CreateRoom, RoomPreset},
@@ -482,6 +483,21 @@ fn contact(room: &Room) -> Option<OwnedUserId> {
         .find_map(|target| target.as_user_id().map(ToOwned::to_owned))
 }
 
+/// Who is in the chat or invited to it. The first look asks the server for the whole list. Without a
+/// connection it's those who are known here, so that writing works and waits for the connection.
+pub(crate) async fn members(room: &Room) -> Result<Vec<RoomMember>> {
+    let asked = room.members(RoomMemberships::ACTIVE);
+    let error = match tokio::time::timeout(Duration::from_secs(10), asked).await {
+        Ok(Ok(members)) => return Ok(members),
+        Ok(Err(error)) => Error::from(error),
+        Err(_) => Error::new("offline", "The server can’t be reached."),
+    };
+    if error.code != "offline" {
+        return Err(error);
+    }
+    Ok(room.members_no_sync(RoomMemberships::ACTIVE).await?)
+}
+
 /// The people in a chat for two who don't belong there.
 ///
 /// Which chats are for two, and with whom, comes from the server. It could add
@@ -570,7 +586,7 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
 }
 
 async fn info(room: &Room) -> Result<Value> {
-    let members = room.members(RoomMemberships::ACTIVE).await?;
+    let members = members(room).await?;
     let own = room.own_user_id();
     let me = members.iter().find(|member| member.user_id() == own);
     let can = |check: fn(&matrix_sdk::room::RoomMember) -> bool| me.is_some_and(check);

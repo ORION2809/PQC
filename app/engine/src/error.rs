@@ -42,7 +42,11 @@ impl From<matrix_sdk::Error> for Error {
         if let matrix_sdk::Error::Http(http) = &error {
             return from_http(http);
         }
-        Self::new("internal", error.to_string())
+        // Two asked for the same thing at once, and the one that went out got no answer.
+        if let matrix_sdk::Error::ConcurrentRequestFailed = &error {
+            return Self::new("offline", "The server can’t be reached.");
+        }
+        internal(&error)
     }
 }
 
@@ -81,10 +85,21 @@ fn from_http(error: &matrix_sdk::HttpError) -> Error {
     }
 }
 
+fn internal(error: &impl std::fmt::Display) -> Error {
+    let words = error.to_string();
+    if words.contains("disk is full") || words.contains("No space left") {
+        return Error::new(
+            "disk_full",
+            "This device has no space left. Free some and try again.",
+        );
+    }
+    Error::new("internal", words)
+}
+
 macro_rules! internal {
     ($($source:ty),* $(,)?) => {$(
         impl From<$source> for Error {
-            fn from(error: $source) -> Self { Self::new("internal", error.to_string()) }
+            fn from(error: $source) -> Self { internal(&error) }
         }
     )*};
 }

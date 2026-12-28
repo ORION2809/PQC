@@ -1,6 +1,12 @@
 //! Creating accounts, signing in and out, and app lock.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use matrix_sdk::{
     Client, SessionChange, SqliteStoreConfig,
@@ -25,7 +31,10 @@ use crate::{Active, Engine, Error, Result, done, parse, vault::Secret};
 
 #[derive(Serialize, Deserialize)]
 struct SavedSession {
+    /// The address as it was typed. The server's own page can say where its chats are.
     server: String,
+    /// Where that led. With it the app opens without a connection.
+    homeserver: Option<url::Url>,
     session: MatrixSession,
 }
 
@@ -111,6 +120,15 @@ impl Engine {
                 self.emit("app.state", self.state().await?);
                 done()
             }
+            // Someone forgot their passcode. Everything on this device goes, unread.
+            "app.forget" => {
+                let _guard = self.0.switching.lock().await;
+                if self.0.key.read().await.is_some() {
+                    return Err(Error::bad_request("The app isn’t locked"));
+                }
+                self.wipe().await?;
+                done()
+            }
             "app.state" => Some(self.state().await?),
             "account.register" => {
                 Box::pin(self.register(parse(args)?)).await?;
@@ -138,6 +156,7 @@ impl Engine {
             "account.logout" => {
                 let _guard = self.0.switching.lock().await;
                 let active = self.active().await?;
+                let _ = self.leave_call(&active).await;
                 active.sync.stop().await;
                 // Signing out goes on when the server can't be reached. The
                 // keys leave this device either way.
@@ -240,9 +259,18 @@ impl Engine {
         if self.0.active.read().await.is_none() {
             let key = self.key().await?;
             if let Some(saved) = self.0.vault.load::<SavedSession>(&key, "session")? {
-                let client = self.client(&saved.server).await?;
+                let _opening = Opening::new(&self.0.opening);
+                let known = saved.homeserver.is_some();
+                let client = self
+                    .client(&saved.server, saved.homeserver.as_ref())
+                    .await?;
                 Box::pin(client.restore_session(saved.session)).await?;
-                Box::pin(self.open(client)).await?;
+                Box::pin(self.open(client.clone())).await?;
+                if known {
+                    self.watch_address(&saved.server).await;
+                } else {
+                    self.save_session(&client, &saved.server).await?;
+                }
             }
         }
         Ok(())
@@ -255,7 +283,9 @@ impl Engine {
             return Ok(json!({ "phase": "locked", "has_passcode": has_passcode }));
         }
         let Ok(active) = self.active().await else {
-            return Ok(json!({ "phase": "signed_out", "has_passcode": has_passcode }));
+            let opening = self.0.opening.load(Ordering::Relaxed);
+            let phase = if opening { "starting" } else { "signed_out" };
+            return Ok(json!({ "phase": phase, "has_passcode": has_passcode }));
         };
         let client = &active.client;
         let protection = self.protection(client).await?;
@@ -266,6 +296,7 @@ impl Engine {
             "device_id": client.device_id(),
             "server": client.homeserver(),
             "protection": protection,
+            "connection": connection_name(&active.sync.state().get()),
         }))
     }
 
@@ -273,7 +304,8 @@ impl Engine {
         self.0.dir.join("store")
     }
 
-    async fn client(&self, server: &str) -> Result<Client> {
+    /// `known` is where the chats of this server were the last time.
+    async fn client(&self, server: &str, known: Option<&url::Url>) -> Result<Client> {
         let key = self.key().await?;
         let server = server.trim();
         let url = if server.contains("://") {
@@ -283,7 +315,7 @@ impl Engine {
         };
         let url = url::Url::parse(&url)
             .map_err(|_| Error::new("bad_server", "That isn’t a server address."))?;
-        let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "10.0.2.2"));
+        let local = is_local(&url);
         if url.scheme() != "https" && !local {
             return Err(Error::new("bad_server", "The server has to use https."));
         }
@@ -296,10 +328,10 @@ impl Engine {
             .pool_max_size(4);
         let index_key = STANDARD_NO_PAD.encode(*key);
         let builder = Client::builder();
-        let builder = if local {
-            builder.homeserver_url(&url)
-        } else {
-            builder.server_name_or_homeserver_url(url.as_str())
+        let builder = match known {
+            Some(known) => builder.homeserver_url(known),
+            None if local => builder.homeserver_url(&url),
+            None => builder.server_name_or_homeserver_url(url.as_str()),
         };
         let client = builder
             .http_client(crate::http::client())
@@ -332,7 +364,7 @@ impl Engine {
     async fn register(&self, args: Register) -> Result<()> {
         let _guard = self.0.switching.lock().await;
         self.must_be_signed_out().await?;
-        let client = self.client(&args.server).await?;
+        let client = self.client(&args.server, None).await?;
         let mut request = assign!(register::v3::Request::new(), {
             username: Some(args.username.trim().to_lowercase()),
             password: Some(args.password.clone()),
@@ -392,7 +424,7 @@ impl Engine {
     async fn login(&self, args: Login) -> Result<()> {
         let _guard = self.0.switching.lock().await;
         self.must_be_signed_out().await?;
-        let client = self.client(&args.server).await?;
+        let client = self.client(&args.server, None).await?;
         let device = args.device.unwrap_or_else(default_device_name);
         client
             .matrix_auth()
@@ -470,9 +502,54 @@ impl Engine {
         let session = client.matrix_auth().session().expect("signed in");
         let saved = SavedSession {
             server: server.trim().to_owned(),
+            homeserver: Some(client.homeserver()),
             session,
         };
         Ok(self.0.vault.save(&self.key().await?, "session", &saved)?)
+    }
+
+    /// A server can move. Look where it says that its chats are, for the next start.
+    async fn watch_address(&self, server: &str) {
+        let Ok(active) = self.active().await else {
+            return;
+        };
+        if server.contains("://") && url::Url::parse(server).is_ok_and(|url| is_local(&url)) {
+            return;
+        }
+        let (engine, server) = (self.clone(), server.to_owned());
+        let client = active.client.clone();
+        active.spawn(async move {
+            let address = if server.contains("://") {
+                server.clone()
+            } else {
+                format!("https://{server}")
+            };
+            let look = Client::builder()
+                .http_client(crate::http::client())
+                .server_name_or_homeserver_url(address)
+                .build();
+            let Ok(found) = Box::pin(look).await else {
+                return;
+            };
+            let found = found.homeserver();
+            if found == client.homeserver() || found.scheme() != "https" {
+                return;
+            }
+            tracing::info!("The server moved");
+            let _guard = engine.0.switching.lock().await;
+            let (Ok(key), Some(session)) = (engine.key().await, client.matrix_auth().session())
+            else {
+                return;
+            };
+            let saved = SavedSession {
+                server,
+                homeserver: Some(found),
+                session,
+            };
+            if let Err(error) = engine.0.vault.save(&key, "session", &saved) {
+                tracing::warn!("The new address wasn't saved: {error}");
+            }
+        });
     }
 
     async fn open(&self, client: Client) -> Result<()> {
@@ -486,6 +563,7 @@ impl Engine {
             timelines: Default::default(),
             verifications: Default::default(),
             call: Default::default(),
+            joining: Default::default(),
             endings: Default::default(),
             tasks: Default::default(),
         });
@@ -527,6 +605,8 @@ impl Engine {
                 _ => (),
             }
         }
+        // The next account on this device starts without the app lock of this one.
+        *self.0.key.write().await = Some(self.0.vault.start_over()?);
         self.emit("app.state", self.state().await?);
         Ok(())
     }
@@ -597,12 +677,7 @@ impl Engine {
                 if matches!(now, SyncState::Running) {
                     client.send_queue().set_enabled(true).await;
                 }
-                let name = match now {
-                    SyncState::Running => "online",
-                    SyncState::Idle => "connecting",
-                    _ => "offline",
-                };
-                engine.emit("app.connection", name);
+                engine.emit("app.connection", connection_name(&now));
                 if matches!(now, SyncState::Error(_) | SyncState::Terminated) {
                     tokio::time::sleep(Duration::from_secs(3)).await;
                     let Some(active) = weak.upgrade() else { return };
@@ -632,8 +707,45 @@ pub(crate) fn wrong_password(error: impl Into<Error>) -> Error {
     error
 }
 
+fn connection_name(state: &SyncState) -> &'static str {
+    match state {
+        SyncState::Running => "online",
+        SyncState::Idle => "connecting",
+        _ => "offline",
+    }
+}
+
+/// A server on this very computer, or on the one that an Android emulator runs on.
+fn is_local(url: &url::Url) -> bool {
+    matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "10.0.2.2"))
+}
+
+/// The saved account is being opened, until this goes away.
+struct Opening<'a>(&'a AtomicBool);
+
+impl<'a> Opening<'a> {
+    fn new(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::Relaxed);
+        Self(flag)
+    }
+}
+
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
 fn default_device_name() -> String {
-    format!("Nacre on {}", std::env::consts::OS)
+    let system = match std::env::consts::OS {
+        "macos" => "Mac",
+        "windows" => "Windows",
+        "linux" => "Linux",
+        "android" => "Android",
+        "ios" => "iPhone",
+        other => other,
+    };
+    format!("Nacre on {system}")
 }
 
 const CODE: &str = "m.login.registration_token";
