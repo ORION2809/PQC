@@ -37,7 +37,7 @@ let lastTrouble = 0
 let resting = false
 
 /** Bugs that have their steps in bugs.mjs are said once in a round, and counted. */
-const KNOWN = { 'draft-lost': 'B1', 'reply-after-edit': 'B3', 'draft-lost-in-edit': 'B4', 'sent-twice': null, 'not-at-home': 'B7' }
+const KNOWN = { 'sent-twice': null }
 const told = new Set()
 function finding(one) {
   const at = clock()
