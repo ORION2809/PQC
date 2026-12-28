@@ -35,6 +35,8 @@ use pin_project_lite::pin_project;
 use ruma::api::Direction;
 use tracing::{error, trace};
 
+#[cfg(feature = "post-quantum")]
+use super::super::super::known_events::keep_known_events;
 pub use super::super::pagination::PaginationStatus;
 use super::{
     super::{
@@ -344,6 +346,15 @@ impl PaginatedCache for Arc<RoomEventCacheInner> {
         mut new_token: Option<String>,
     ) -> Result<Option<BackPaginationOutcome>> {
         let mut state = self.state.write().await?;
+
+        #[cfg(feature = "post-quantum")]
+        let events = {
+            let Some(room) = self.weak_room.get() else {
+                // The client is shutting down.
+                return Ok(None);
+            };
+            keep_known_events(&room, &state.store, events).await?
+        };
 
         // Check that the previous token still exists; otherwise it's a sign
         // that the room's timeline has been cleared.

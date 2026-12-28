@@ -303,6 +303,21 @@ impl Caches {
         )
     }
 
+    /// See [`keep_known_events`](super::known_events::keep_known_events).
+    #[cfg(feature = "post-quantum")]
+    async fn keep_known_events(
+        &self,
+        mut timeline: matrix_sdk_base::sync::Timeline,
+    ) -> Result<matrix_sdk_base::sync::Timeline> {
+        let room = self.room.weak_room().get().ok_or(EventCacheError::ClientDropped)?;
+        let store = &self.room.state().read().await?.store;
+
+        timeline.events =
+            super::known_events::keep_known_events(&room, store, timeline.events).await?;
+
+        Ok(timeline)
+    }
+
     /// Update all the event caches with a [`JoinedRoomUpdate`].
     pub(super) async fn handle_joined_room_update(&self, updates: JoinedRoomUpdate) -> Result<()> {
         let Self { room, threads: _, pinned_events, event_focused, internals } = &self;
@@ -328,6 +343,9 @@ impl Caches {
             ambiguity_changes,
             avatar_changes,
         } = updates;
+
+        #[cfg(feature = "post-quantum")]
+        let original_timeline = self.keep_known_events(original_timeline).await?;
 
         // Deserialize ephemeral events and group their read receipts, in a
         // single pass.
@@ -458,6 +476,9 @@ impl Caches {
             // Extract other data, only useful for the room cache.
             ambiguity_changes,
         } = updates;
+
+        #[cfg(feature = "post-quantum")]
+        let original_timeline = self.keep_known_events(original_timeline).await?;
 
         // Room.
         {
