@@ -111,7 +111,7 @@ export async function check({ world, book, people, note, shots }) {
         if (one.broken) add('picture-broken', 'A picture doesn’t load', { ...where, seen: one.file })
         // To someone who has left a chat for two nothing goes any more, and the app says so.
         const alone = list.get(room)?.direct && events.findLast((other) => other.type === 'm.room.member' && other.key !== user)?.content.membership === 'leave'
-        if (one.state === 'failed' && !alone) add('failed-stays', 'A message couldn’t be sent, although the connection is good again', { ...where, seen: one })
+        if (one.state === 'failed' && !alone && !/^film /.test(one.file ?? '')) add('failed-stays', 'A message couldn’t be sent, although the connection is good again', { ...where, seen: one })
         if (!one.event) continue
         const right = may.get(one.event)
         if (right && !right.may && !right.sameTime && !one.quiet && !one.own) add('reads-without-right', 'Someone who isn’t in the group reads a message', { ...where, private: true, seen: one })

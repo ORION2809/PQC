@@ -818,11 +818,18 @@ impl Engine {
             }
         };
         let mut results = Vec::new();
+        let mut failed = false;
         for room in rooms {
             let reader = Reader::of(&room);
             let mut pages = std::pin::pin!(room.search_messages(query.to_owned()));
-            let Some(Ok(page)) = pages.next().await else {
-                continue;
+            let page = match pages.next().await {
+                Some(Ok(page)) => page,
+                Some(Err(error)) => {
+                    tracing::warn!("Couldn't search a chat: {error}");
+                    failed = true;
+                    continue;
+                }
+                None => continue,
             };
             for (at, event) in page.events.into_iter().take(20) {
                 let Ok(event) = room.load_or_fetch_event(&event, None).await else {
@@ -852,6 +859,10 @@ impl Engine {
                     "content": content,
                 }));
             }
+        }
+        // As on a full disk. "Nothing found" would be wrong.
+        if failed && results.is_empty() {
+            return Err(Error::new("search", "The search doesn’t work right now."));
         }
         results.sort_by_key(|result| std::cmp::Reverse(result["at"].as_u64()));
         Ok(json!({ "results": results }))

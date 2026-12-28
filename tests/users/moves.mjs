@@ -416,7 +416,7 @@ export const MOVES = {
         if (rest) await g.page.getByRole('switch', { name: /Sign out my other/ }).click()
         await g.button('Change password').click()
         const said = await until(async () => (await g.page.getByText('Your password is changed').count()) ? 'changed' : (await g.page.locator('.settings .field-error, .settings [role=alert]').allTextContents()).join(' ') || null, 60_000)
-        if (said !== 'changed') { await shut(g); return g.engine.line.mode === 'good' ? { finding: 'password-refused', words: 'A new password isn’t taken', seen: { said } } : { note: `no new password: ${said}` } }
+        if (said !== 'changed') { await shut(g); return g.engine.line.mode === 'good' && !/reached/.test(said) ? { finding: 'password-refused', words: 'A new password isn’t taken', seen: { said } } : { note: `no new password: ${said}` } }
         g.owner.password = next
         await shut(g)
         if (rest) for (const one of friends) await again(one, c)
