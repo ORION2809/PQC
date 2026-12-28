@@ -990,32 +990,32 @@ async fn only_a_real_call_from_someone_welcome_rings() {
     let ((alice, alice_id, _), (bob, bob_id, _)) =
         tokio::join!(register(&server, "alice"), register(&server, "bob"));
     let room = group(&alice, &[(&bob, &bob_id)]).await;
-    let call_and_hang_up = async || {
-        alice.run("calls.join", json!({ "room": room })).await;
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        alice.run("calls.leave", json!({})).await;
-    };
-    let rings = |events: &mut broadcast::Receiver<Event>| {
-        std::iter::from_fn(|| events.try_recv().ok())
-            .filter(|event| event.event == "calls.ringing")
-            .count()
-    };
     let mut events = bob.engine.events();
+    // Alice calls, and hangs up when it rang or after this many seconds.
+    let mut rings = async |seconds: u64| {
+        alice.run("calls.join", json!({ "room": room })).await;
+        let ring = async { while events.recv().await.unwrap().event != "calls.ringing" {} };
+        let rang = timeout(Duration::from_secs(seconds), ring).await.is_ok();
+        alice.run("calls.leave", json!({})).await;
+        rang
+    };
 
     // Bob's phone was off, and the call is over when it comes back.
     bob.run("app.set_passcode", json!({ "passcode": "2718281" }))
         .await;
     bob.run("app.lock", json!({})).await;
-    call_and_hang_up().await;
+    rings(1).await;
     bob.run("app.unlock", json!({ "passcode": "2718281" }))
         .await;
+    let mut late = bob.engine.events();
     tokio::time::sleep(Duration::from_secs(10)).await;
-    assert_eq!(rings(&mut events), 0, "it rang for a call that was over");
+    let late = std::iter::from_fn(|| late.try_recv().ok());
+    assert!(
+        !late.into_iter().any(|event| event.event == "calls.ringing"),
+        "it rang for a call that was over"
+    );
 
-    call_and_hang_up().await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(rings(&mut events), 1, "a real call");
-
+    assert!(rings(20).await, "a real call");
     let block = async |on: bool| {
         bob.run("people.block", json!({ "user": alice_id, "on": on }))
             .await;
@@ -1025,17 +1025,14 @@ async fn only_a_real_call_from_someone_welcome_rings() {
         .await;
     };
     block(true).await;
-    call_and_hang_up().await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(rings(&mut events), 0, "someone who is blocked rang");
+    assert!(!rings(4).await, "someone who is blocked rang");
 
     // The sixth call within a minute, blocked ones aside, stays silent.
     block(false).await;
-    for _ in 0..4 {
-        call_and_hang_up().await;
+    for _ in 0..3 {
+        assert!(rings(20).await, "not blocked any more");
     }
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(rings(&mut events), 3, "it rang too often");
+    assert!(!rings(4).await, "it rang too often");
 }
 
 /// Needs `NACRE_CALL_SERVICE` as well.

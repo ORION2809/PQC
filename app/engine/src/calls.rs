@@ -326,7 +326,11 @@ impl Engine {
             user: active.client.user_id().expect("signed in").to_owned(),
             device: active.client.device_id().expect("signed in").to_owned(),
         };
-        let (running, others) = members(&room).await?;
+        // Right after hanging up, this device may still be listed in the last call.
+        let mut all = everyone_in_calls(&room).await?;
+        all.retain(|one| one.member != me);
+        let running = all.first().map(|one| one.call.clone());
+        let others = running.as_deref().map(|call| of_call(&all, call));
         let starts = running.is_none();
         let call = running.unwrap_or_else(random_name);
         let ticket = self.ticket(active, &room, &call, &me).await?;
@@ -350,7 +354,7 @@ impl Engine {
         *active.call.lock().await = Some(open.clone());
 
         // Everyone who is in already gets this device's key right away.
-        let others = others.into_iter().filter(|member| *member != me).collect();
+        let others = others.into_iter().flatten().collect();
         let others = self.approved(active, &open, others).await;
         self.share_key(active, &open, others).await;
         self.watch_call(active, &open);
