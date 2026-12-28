@@ -1338,6 +1338,62 @@ const BUGS = {
       return { there: !both, seen }
     },
   },
+  B66: {
+    words: 'Someone opens a chat while the app is still starting and taps an old quoted message: a moment later the app forgets the tap',
+    async run({ ann: g, ben, cleo }, c) {
+      const room = await c.together(g.owner, [ben.owner, cleo.owner], 'Early tap')
+      await many(ben, room, 1, 'the first of these')
+      const old = await until(() => ben.page.evaluate(async (room) => (await window.ear.run('timeline.open', { room })).items.filter((item) => item.kind === 'message' && item.event).at(-1), room), 20_000)
+      await many(ben, room, 135, 'later')
+      await ben.page.evaluate(([room, reply]) => window.ear.run('timeline.send', { room, text: 'about that', mentions: [], reply_to: reply }), [room, old.event])
+      await g.enter(room)
+      if (!(await until(async () => (await g.messages()).at(-1)?.text === 'about that', 60_000))) return { there: null, seen: 'the messages didn’t come' }
+      // The list of chats, which the start waits for, comes late once. News of the chats show it before that.
+      await g.page.addInitScript(() => {
+        const send = WebSocket.prototype.send
+        WebSocket.prototype.send = function (text) {
+          if (!window.wasSlow && String(text).includes('"rooms.list"')) { window.wasSlow = Date.now(); setTimeout(() => { send.call(this, text); window.wasSlow = 'over' }, 6000) } else send.call(this, text)
+        }
+      })
+      await g.crash(100)
+      const shown = await until(async () => { await ben.page.evaluate((room) => window.ear.run('timeline.typing', { room, on: true }), room); await cleo.page.evaluate((room) => window.ear.run('rooms.info', { room }), room); return (await g.look()).heading === 'home' && (await g.rooms())?.some((one) => one.id === room) }, 5500)
+      const early = Boolean(shown) && (await g.enter(room)) && (await g.page.evaluate(() => window.wasSlow !== 'over'))
+      await g.page.locator('.message').last().locator('.quoted').click()
+      const seen = await until(() => g.page.evaluate((event) => {
+        const [row, view] = [document.querySelector(`[data-event="${event}"]`), document.querySelector('.timeline').getBoundingClientRect()]
+        const at = row?.getBoundingClientRect()
+        return Boolean(at && at.top >= view.top - 1 && at.bottom <= view.bottom + 1)
+      }, old.event), 12_000)
+      return { there: !seen, seen: { early, oldMessageShown: Boolean(seen) } }
+    },
+  },
+  B67: {
+    words: 'On a slow device, someone who scrolls up from the end of a long chat is thrown back to the end, and never gets to the older messages',
+    async run({ ann: g, ben, cleo }, c) {
+      const room = await c.together(g.owner, [ben.owner, cleo.owner], 'Long way up')
+      await many(ben, room, 150, 'row')
+      await g.enter(room)
+      if (!(await until(async () => (await g.messages()).at(-1)?.text === 'row 150', 75_000))) return { there: null, seen: 'the messages didn’t come' }
+      const slow = await g.page.context().newCDPSession(g.page)
+      await slow.send('Emulation.setCPUThrottlingRate', { rate: 6 })
+      const back = await g.page.evaluate(async () => {
+        const view = document.querySelector('.timeline'), left = () => view.scrollHeight - view.scrollTop - view.clientHeight
+        let back = 0
+        for (let time = 0; time < 12; time++) {
+          document.querySelector('.to-end')?.click()
+          view.scrollTop = view.scrollHeight
+          await new Promise((next) => setTimeout(next, 500))
+          view.scrollTop = 0
+          await new Promise((next) => setTimeout(next, 900))
+          if (left() < 60) back++
+        }
+        return back
+      })
+      await slow.send('Emulation.setCPUThrottlingRate', { rate: 1 })
+      await slow.detach()
+      return { there: back > 0, seen: { thrownBack: back, of: 12 } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

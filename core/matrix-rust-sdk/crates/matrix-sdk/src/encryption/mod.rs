@@ -897,6 +897,11 @@ impl Client {
             request.messages.clone(),
         );
 
+        // Part of a verification goes out this way, too.
+        if request.event_type.to_string().starts_with("m.key.verification.") {
+            return self.send(request).with_request_config(self.patient_request_config()).await;
+        }
+
         self.send(request).await
     }
 
@@ -918,8 +923,7 @@ impl Client {
 
         match request {
             ToDevice(t) => {
-                let request = RumaToDeviceRequest::new_raw(t.event_type, t.txn_id, t.messages);
-                self.send(request).with_request_config(self.patient_request_config()).await?;
+                self.send_to_device(&t).await?;
             }
             InRoom(r) => {
                 self.room_send_helper(&r).await?;
