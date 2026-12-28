@@ -52,8 +52,11 @@ Changed:
 - `Cargo.lock`
 - `Cargo.toml`
 - `crates/matrix-sdk-base/Cargo.toml`
+- `crates/matrix-sdk-base/src/media/mod.rs`
+- `crates/matrix-sdk-base/src/media/store/integration_tests.rs`
 - `crates/matrix-sdk-crypto/Cargo.toml`
 - `crates/matrix-sdk-crypto/src/backups/mod.rs`
+- `crates/matrix-sdk-crypto/src/file_encryption/attachments.rs`
 - `crates/matrix-sdk-crypto/src/gossiping/machine.rs`
 - `crates/matrix-sdk-crypto/src/identities/device.rs`
 - `crates/matrix-sdk-crypto/src/identities/user.rs`
@@ -71,6 +74,7 @@ Changed:
 - `crates/matrix-sdk-crypto/src/types/events/room/encrypted.rs`
 - `crates/matrix-sdk-crypto/src/types/mod.rs`
 - `crates/matrix-sdk-crypto/src/types/one_time_keys.rs`
+- `crates/matrix-sdk-sqlite/src/media_store.rs`
 - `crates/matrix-sdk-ui/Cargo.toml`
 - `crates/matrix-sdk-ui/src/room_list_service/mod.rs`
 - `crates/matrix-sdk-ui/src/timeline/event_handler.rs`
@@ -82,9 +86,11 @@ Changed:
 - `crates/matrix-sdk/src/encryption/secret_storage/secret_store.rs`
 - `crates/matrix-sdk/src/latest_events/latest_event/builder.rs`
 - `crates/matrix-sdk/src/lib.rs`
+- `crates/matrix-sdk/src/media.rs`
 - `crates/matrix-sdk/src/room/futures.rs`
 - `crates/matrix-sdk/src/room/mod.rs`
 - `crates/matrix-sdk/src/sliding_sync/mod.rs`
+- `crates/matrix-sdk/tests/integration/media.rs`
 
 Added:
 
