@@ -61,6 +61,10 @@ const LOOK_EVERY: Duration = Duration::from_secs(10);
 /// The server takes a device out of the call when it wasn't heard for this long.
 const GONE_AFTER: Duration = Duration::from_secs(30);
 const RING_FOR: Duration = Duration::from_secs(45);
+/// The ring can arrive before the chat says that there is a call.
+const RING_WAITS: Duration = Duration::from_secs(8);
+/// So many calls of one person ring within a minute.
+const RINGS_A_MINUTE: usize = 5;
 /// For servers without delayed events: ignore memberships older than this.
 const STALE_AFTER: u64 = 4 * 60 * 60 * 1000;
 
@@ -74,6 +78,23 @@ impl Member {
     /// The name of this device in the LiveKit room.
     fn identity(&self) -> String {
         format!("{}|{}", self.user, self.device)
+    }
+}
+
+/// When each person rang here lately.
+#[derive(Default)]
+pub(crate) struct Rings(std::sync::Mutex<BTreeMap<OwnedUserId, Vec<Instant>>>);
+
+impl Rings {
+    fn may_ring(&self, user: &UserId, now: Instant) -> bool {
+        let mut all = self.0.lock().expect("not poisoned");
+        let lately = all.entry(user.to_owned()).or_default();
+        lately.retain(|at| now - *at < Duration::from_secs(60));
+        if lately.len() >= RINGS_A_MINUTE {
+            return false;
+        }
+        lately.push(now);
+        true
     }
 }
 
@@ -803,6 +824,9 @@ impl Engine {
             .client
             .get_room(&room)
             .ok_or("the chat isn’t known")?;
+        if room.state() != RoomState::Joined {
+            return Err("this person isn’t in the chat");
+        }
         let joined = room.get_member_no_sync(&sender.user).await.ok().flatten();
         if joined.is_none_or(|member| *member.membership() != MembershipState::Join) {
             return Err("its sender isn’t in the chat");
@@ -826,23 +850,18 @@ impl Engine {
             }
             Some(RING_EVENT) => {
                 let ring: Ring = raw.get_field("content").ok().flatten().ok_or(malformed)?;
-                // Don't trust a far-off end, or ring for something that's over.
-                let latest = now() + RING_FOR.as_millis() as u64;
                 if ring.until <= now() || sender.user == room.own_user_id() {
                     return Ok(());
                 }
-                self.emit(
-                    "calls.ringing",
-                    json!({
-                        "room": room.room_id(),
-                        "room_name": crate::rooms::name(&room).await,
-                        "event": ring.event,
-                        "from": sender.user,
-                        "me": active.client.user_id(),
-                        "video": ring.video,
-                        "until": ring.until.min(latest),
-                    }),
-                );
+                if active.client.is_user_ignored(&sender.user).await {
+                    return Err("its sender is blocked");
+                }
+                if !active.rings.may_ring(&sender.user, Instant::now()) {
+                    return Err("its sender rings too often");
+                }
+                // Without waiting here: the next message may be a key.
+                let engine = self.clone();
+                active.spawn(async move { engine.ring_here(&room, ring, &sender).await });
                 Ok(())
             }
             Some(DECLINE_EVENT) => {
@@ -858,6 +877,35 @@ impl Engine {
             }
             _ => Err(malformed),
         }
+    }
+
+    /// Ring for a call that its caller is really in.
+    async fn ring_here(&self, room: &Room, ring: Ring, caller: &Member) {
+        let start = Instant::now();
+        while !members(room)
+            .await
+            .is_ok_and(|(_, all)| all.contains(caller))
+        {
+            if start.elapsed() > RING_WAITS {
+                tracing::warn!("Someone rang without a call");
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        // Don't trust a far-off end.
+        let latest = now() + RING_FOR.as_millis() as u64;
+        self.emit(
+            "calls.ringing",
+            json!({
+                "room": room.room_id(),
+                "room_name": crate::rooms::name(room).await,
+                "event": ring.event,
+                "from": caller.user,
+                "me": room.own_user_id(),
+                "video": ring.video,
+                "until": ring.until.min(latest),
+            }),
+        );
     }
 
     fn receive_key(
@@ -964,4 +1012,24 @@ fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::ruma::user_id;
+
+    use super::*;
+
+    #[test]
+    fn a_person_rings_a_few_times_a_minute() {
+        let (rings, start) = (Rings::default(), Instant::now());
+        let (ann, ben) = (user_id!("@ann:example.org"), user_id!("@ben:example.org"));
+        let after = |seconds| start + Duration::from_secs(seconds);
+        assert!((0..5).all(|at| rings.may_ring(ann, after(at))));
+        assert!(!rings.may_ring(ann, after(30)));
+        assert!(rings.may_ring(ben, after(30)));
+        // The first two are more than a minute ago by then.
+        assert!((0..2).all(|_| rings.may_ring(ann, after(61))));
+        assert!(!rings.may_ring(ann, after(61)));
+    }
 }

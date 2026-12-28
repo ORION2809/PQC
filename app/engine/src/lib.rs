@@ -60,6 +60,7 @@ pub(crate) struct Active {
     pub timelines: Mutex<HashMap<String, Arc<timeline::OpenTimeline>>>,
     pub verifications: Mutex<HashMap<String, trust::Flow>>,
     pub call: Mutex<Option<Arc<calls::OpenCall>>>,
+    pub rings: calls::Rings,
     pub endings: Arc<disappearing::Endings>,
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
 }

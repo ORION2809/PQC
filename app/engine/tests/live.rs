@@ -872,6 +872,65 @@ async fn a_call_gets_a_new_key_when_someone_leaves_the_chat_or_loses_their_devic
     assert!(got(&mut keys[2], &second), "Dave didn't get the last key");
 }
 
+/// Needs `NACRE_CALL_SERVICE` as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_real_call_from_someone_welcome_rings() {
+    let Some(server) = server() else { return };
+    if std::env::var("NACRE_CALL_SERVICE").is_err() {
+        eprintln!("NACRE_CALL_SERVICE isn't set, so this test is skipped");
+        return;
+    }
+    let ((alice, alice_id, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    let call_and_hang_up = async || {
+        alice.run("calls.join", json!({ "room": room })).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        alice.run("calls.leave", json!({})).await;
+    };
+    let rings = |events: &mut broadcast::Receiver<Event>| {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|event| event.event == "calls.ringing")
+            .count()
+    };
+    let mut events = bob.engine.events();
+
+    // Bob's phone was off, and the call is over when it comes back.
+    bob.run("app.set_passcode", json!({ "passcode": "2718281" }))
+        .await;
+    bob.run("app.lock", json!({})).await;
+    call_and_hang_up().await;
+    bob.run("app.unlock", json!({ "passcode": "2718281" }))
+        .await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(rings(&mut events), 0, "it rang for a call that was over");
+
+    call_and_hang_up().await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(rings(&mut events), 1, "a real call");
+
+    let block = async |on: bool| {
+        bob.run("people.block", json!({ "user": alice_id, "on": on }))
+            .await;
+        bob.until("the list", "people.blocked", json!({}), |list| {
+            list["people"].as_array().unwrap().is_empty() != on
+        })
+        .await;
+    };
+    block(true).await;
+    call_and_hang_up().await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(rings(&mut events), 0, "someone who is blocked rang");
+
+    // The sixth call within a minute, blocked ones aside, stays silent.
+    block(false).await;
+    for _ in 0..4 {
+        call_and_hang_up().await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(rings(&mut events), 3, "it rang too often");
+}
+
 /// How long a bigger group takes. `NACRE_TEST_GROUP=40 cargo test --release --test live many -- --ignored --nocapture`
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "takes a minute or more"]

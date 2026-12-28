@@ -487,6 +487,7 @@ impl Engine {
             timelines: Default::default(),
             verifications: Default::default(),
             call: Default::default(),
+            rings: Default::default(),
             endings: Default::default(),
             tasks: Default::default(),
         });
