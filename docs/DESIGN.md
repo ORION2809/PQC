@@ -63,7 +63,7 @@ Alice checks the signature, validates KB as FIPS 203 requires, makes an ephemera
 computes `(ct, ss) = ML-KEM-1024.Encaps(KB)`.
 
     DH1 = DH(IA, EB)   DH2 = DH(EA, IB)   DH3 = DH(EA, EB)
-    T   = SHA-256(label || IA || IB || EA || EB || KB || ct)
+    T   = SHA-256(label || "_SETUP" || IA || IB || EA || EB || KB || ct)
     R0 || C0 = HKDF-SHA-256(salt = 0^32,
                             ikm  = 0xFF^32 || DH1 || DH2 || DH3 || ss,
                             info = label || "_ROOT" || T, 64 bytes)
@@ -86,7 +86,7 @@ Every change of direction mixes a new X25519 exchange and a new ML-KEM-768 excha
     Party starting chain i, holding the peer's T(i-1), K(i-1):
       new X25519 pair T(i);  new ML-KEM-768 pair K(i)
       (ct(i), ss(i)) = Encaps(K(i-1))
-      H(i) = SHA-256(label || T(i-1) || T(i) || K(i-1) || ct(i) || K(i))
+      H(i) = SHA-256(label || "_STEP" || T(i-1) || T(i) || K(i-1) || ct(i) || K(i))
       R(i) || C(i) = HKDF-SHA-256(salt = R(i-1),
                                   ikm  = DH(T(i), T(i-1)) || ss(i),
                                   info = label || "_RATCHET" || H(i), 64 bytes)
@@ -261,7 +261,7 @@ whom, when and for how long. The app must not claim otherwise.
 | X25519, Ed25519, AES, HMAC, HKDF | those vodozemac uses | vodozemac had one audit, by Least Authority, of an earlier version; our changes have had none |
 
 Phones are ARM and would by default run the unverified NEON code. Building phones with the
-portable code instead is slower but better checked, so the app always uses that. Two implementations
+portable code instead is slower but better checked, so the app always uses that, and leaves the other code out. Two implementations
 must agree on NIST's vectors, on ARM as well as x86.
 
 Upstream floor: vodozemac 0.12.0 and matrix-sdk-crypto 0.21.0 carry the fixes for every

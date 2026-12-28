@@ -4,66 +4,108 @@
 # The server comes and gets it, so nothing outside needs a key to this machine. It takes a version
 # only when GitHub says that the workflow "Server" of this very repository ran for a push to that
 # branch and passed. A pull request or a copy of the repository can't bring that about.
+# It doesn't go back to a version older than the one that runs, unless someone on this machine says so.
 #
 #   nacre-update           what the timer runs every two minutes
 #   nacre-update status    which version runs, and which were refused
+#   nacre-update allow     takes what the branch holds now, also if it was refused
 set -euo pipefail
 
 state=/var/lib/nacre
 say() { echo "nacre-update: $*"; }
+ask() { curl -fsS --retry 3 --max-time 30 -H 'Accept: application/vnd.github+json' "$api/$1"; }
 
 passed() {
-  curl -fsS --retry 3 --max-time 30 -H 'Accept: application/vnd.github+json' \
-    "$api/actions/workflows/server.yml/runs?branch=deployment&event=push&head_sha=$1&per_page=50" |
+  # The number belongs to the repository. Its name could belong to someone else one day.
+  ask "actions/workflows/server.yml/runs?branch=deployment&event=push&head_sha=$1&per_page=50" |
     python3 -c '
 import json, sys
-commit, repository = sys.argv[1:]
+commit, repository = sys.argv[1], int(sys.argv[2])
 for run in json.load(sys.stdin)["workflow_runs"]:
     if (
         run["head_sha"] == commit
         and run["head_branch"] == "deployment"
         and run["event"] == "push"
         and run["path"].split("@")[0] == ".github/workflows/server.yml"
-        and run["repository"]["full_name"] == repository
-        and run["head_repository"]["full_name"] == repository
+        and run["repository"]["id"] == repository
+        and run["head_repository"]["id"] == repository
         and run["status"] == "completed"
         and run["conclusion"] == "success"
     ):
         sys.exit(0)
-sys.exit(1)' "$1" "ORION2809/PQC"
+sys.exit(1)' "$1" 1508565800
 }
 
 unpack() {
   local to=$state/releases/$1
   [ -d "$to" ] && return
-  git --git-dir="$state/repository" fetch -q --depth 1 "$source" "$1"
+  git --git-dir="$state/repository" fetch -q --depth 1 "$source" "$1" || return
   rm -rf "$to.part"
   mkdir -p "$to.part"
-  git --git-dir="$state/repository" archive "$1" hosting app/Cargo.toml app/Cargo.lock app/call-token | tar x -C "$to.part"
+  git --git-dir="$state/repository" archive "$1" hosting app/Cargo.toml app/Cargo.lock app/call-token | tar x -C "$to.part" || return
   mv "$to.part" "$to"
 }
 
+# apply VERSION get, or put: see the top of install.sh. 75 means that the machine is in the way.
 apply() {
-  unpack "$1" || return 1
-  NACRE_VERSION=$1 "$state/releases/$1/hosting/server/install.sh" || return 1
+  unpack "$1" || return 75
+  NACRE_VERSION=$1 "$state/releases/$1/hosting/server/install.sh" "$2"
 }
 
-# The database as it was before the update. The one that went wrong is kept beside it until the next night.
+sql() { (cd / && runuser -u postgres -- psql -qX -v ON_ERROR_STOP=1 "$@"); }
+# The database as it was before the update. The one that went wrong is kept beside it until the next
+# night, and comes back if it wasn't the reason.
 turn_back_database() {
+  sql -c 'drop database if exists synapse_before' \
+    -c "create database synapse_before owner synapse encoding 'UTF8' locale 'C' template template0" &&
+    (cd / && runuser -u postgres -- pg_restore --exit-on-error -d synapse_before < "$copy") || return
   systemctl stop synapse
-  cd /
-  runuser -u postgres -- psql -qX -c 'drop database if exists synapse_failed' -c 'alter database synapse rename to synapse_failed'
-  runuser -u postgres -- createdb -O synapse -E UTF8 --locale=C -T template0 synapse
-  runuser -u postgres -- pg_restore --exit-on-error -d synapse < "$1"
+  sql -c 'drop database if exists synapse_failed' -c 'alter database synapse rename to synapse_failed' \
+    -c 'alter database synapse_before rename to synapse' || return
+  apply "$have" put || {
+    systemctl stop synapse
+    sql -c 'drop database synapse' -c 'alter database synapse_failed rename to synapse'
+    return 1
+  }
 }
+
+# Back to the version before. `mend` stays until that worked, so the next runs go on with it.
+go_back() {
+  local code=0
+  touch "$state/mend"
+  apply "$have" put || code=$?
+  # Going back to the copy of the database costs what was written since. So only when the version
+  # before doesn't run with this one, and not because the disk is full or something else is slow.
+  if [ $code != 0 ] && [ $code != 75 ] && [ -s "$copy" ] && ! nacre-check; then
+    say "The database goes back as well"
+    code=0
+    turn_back_database || code=$?
+  fi
+  [ $code = 0 ] || { say "$have doesn't come up again yet. It's tried again in two minutes"; return 1; }
+  rm -f "$state/mend"
+  say "Back at $have"
+}
+
+# Whatever happened here, what people use goes on.
+keep_running() {
+  local one
+  for one in postgresql synapse livekit nacre-ticket caddy nginx; do
+    systemctl is-active -q "$one" || { systemctl reset-failed -q "$one"; systemctl start "$one"; } || true
+  done
+}
+
+# later MINUTES: leaves this version alone for so long. `tries` holds it, how often it broke
+# something here, and until when to wait.
+later() { echo "$want $broke $(($(date +%s) + $1 * 60))" > "$state/tries"; }
 
 main() {
   mkdir -p "$state/releases"
   touch "$state/refused"
-  local have want
+  local have want copy=$state/before-update.dump
   have=$(cat "$state/version" 2> /dev/null || true)
   if [ "${1:-}" = status ]; then
     echo "Runs: ${have:-nothing yet}"
+    [ ! -s "$state/tries" ] || awk '{ print "Tried: " $1 ", again after " strftime("%F %T", $3) }' "$state/tries"
     sed 's/^/Refused: /' "$state/refused"
     return
   fi
@@ -78,30 +120,73 @@ main() {
   fi
   source=${NACRE_SOURCE:-https://github.com/ORION2809/PQC}
   api=${NACRE_API:-https://api.github.com/repos/ORION2809/PQC}
+  [ -d "$state/repository" ] || git init -q --bare "$state/repository"
+  [ -z "$have" ] || trap keep_running EXIT
+
+  local stuck=''
+  if [ -e "$state/mend" ]; then go_back || stuck=yes; fi
 
   want=$(git ls-remote "$source" refs/heads/deployment | cut -f1)
   [[ $want =~ ^[0-9a-f]{40}$ ]] || { say "The branch deployment isn't there"; return 0; }
+  if [ "${1:-}" = allow ]; then
+    sed -i "/^$want$/d" "$state/refused"
+    rm -f "$state/tries"
+  fi
   [ "$want" != "$have" ] || return 0
   ! grep -qxF "$want" "$state/refused" || return 0
+  local tried='' broke=0 wait=0
+  read -r tried broke wait 2> /dev/null < "$state/tries" || true
+  [ "$tried" = "$want" ] || { broke=0; wait=0; }
+  [ "$(date +%s)" -ge "$wait" ] || return 0
+  # While the version before doesn't come up, only a new one is worth a try.
+  [ -z "$stuck" ] || [ "$tried" != "$want" ] || return 1
   passed "$want" || return 0
-  [ -d "$state/repository" ] || git init -q --bare "$state/repository"
+  if [ -n "$have" ] && [ "${1:-}" != allow ]; then
+    case $(ask "compare/$have...$want?per_page=1" | python3 -c 'import json, sys; print(json.load(sys.stdin)["status"])') in
+      ahead | diverged) ;;
+      behind)
+        say "$want is older than $have, which runs. 'nacre-update allow' on this machine takes it"
+        echo "$want" >> "$state/refused"
+        return 1
+        ;;
+      *) say "GitHub doesn't say whether $want is newer. It's asked again"; return 1 ;;
+    esac
+  fi
 
   say "From ${have:-nothing} to $want"
   if [ -z "$have" ]; then
-    apply "$want" || { say "The first setup didn't get through"; return 1; }
+    apply "$want" '' || { say "The first setup didn't get through"; return 1; }
   else
-    local copy=$state/before-update.dump
-    (umask 077; cd /; runuser -u postgres -- pg_dump -Fc synapse > "$copy.part")
-    mv "$copy.part" "$copy"
-    if ! apply "$want"; then
+    local code=0
+    apply "$want" get || code=$?
+    if [ $code != 0 ]; then
+      say "Couldn't get everything for $want. $have goes on, and it's tried again in ten minutes"
+      later 10
+      return 1
+    fi
+    if [ -z "$stuck" ] || [ ! -s "$copy" ]; then
+      (umask 077; cd /; runuser -u postgres -- pg_dump -Fc synapse > "$copy.part") || { later 10; return 1; }
+      mv "$copy.part" "$copy"
+    fi
+    apply "$want" put || code=$?
+    if [ $code != 0 ]; then
       say "$want doesn't work here. Going back to $have"
-      echo "$want" >> "$state/refused"
-      apply "$have" || { turn_back_database "$copy" && apply "$have"; }
-      say "Back at $have"
+      later 10
+      go_back || return 1
+      # The machine can do it with the version before, so it's this one, unless it was a bad moment.
+      # It gets a second one an hour later.
+      [ $code = 75 ] || broke=$((broke + 1))
+      if [ "$broke" -ge 2 ]; then
+        echo "$want" >> "$state/refused"
+        rm -f "$state/tries"
+      else
+        later 60
+      fi
       return 1
     fi
   fi
   echo "$want" > "$state/version"
+  rm -f "$state/tries" "$state/mend"
   # This one, the one before it, and nothing else.
   for old in "$state"/releases/*; do
     [[ $old == */$want || $old == */${have:-none} ]] || rm -rf "$old"

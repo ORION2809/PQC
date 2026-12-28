@@ -211,6 +211,11 @@
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+// Under `cfg(fuzzing)` every MAC and signature is taken as right. The fuzzers build with debug
+// assertions, a library that people use doesn't.
+#[cfg(all(fuzzing, not(debug_assertions)))]
+compile_error!("cfg(fuzzing) turns off all checks of MACs and signatures, so not in a release");
+
 mod cipher;
 mod types;
 mod utilities;

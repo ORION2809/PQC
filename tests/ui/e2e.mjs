@@ -581,7 +581,7 @@ await step(['P5', 'FORGE'], 'Someone in the media room without a key receives th
     // His own app would come back at once, so it's kept away for as long as his double speaks.
     await T.evaluate(() => {
       window.away = true
-      window.WebSocket = class extends WebSocket { constructor(url, ...rest) { super(window.away && /:7880/.test(url) ? 'ws://127.0.0.1:9' : url, ...rest) } }
+      window.WebSocket = class extends WebSocket { constructor(url, ...rest) { super(window.away && /:7880|\/livekit\//.test(url) ? 'ws://127.0.0.1:9' : url, ...rest) } }
     })
     const double = await speakAs(`double${id}`, real, watch).finally(() => T.evaluate(() => { window.away = false }))
     check(double.sent === 2 && double.seen.looks > 20 && double.seen.red === 0, `the media server spoke as Tomás: ${JSON.stringify(double)}`)

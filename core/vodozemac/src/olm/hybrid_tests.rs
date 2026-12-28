@@ -16,7 +16,7 @@
 
 use std::assert_matches;
 
-use proptest::prelude::*;
+use proptest::{prelude::*, strategy::ValueTree, test_runner::TestRunner};
 use strass::assert_let;
 
 use super::{
@@ -444,6 +444,143 @@ fn fixed_vectors() {
     let mut alice = Session::from(alice);
     assert_eq!(alice.decrypt(&reply).unwrap(), b"the reply");
     assert_eq!(Session::from(bob_later).decrypt(&answer).unwrap(), b"the answer");
+}
+
+/// Keys around a pre-key message that belong to somebody else don't go
+/// through, even if the message inside is for this session.
+#[test]
+fn the_outer_part_of_a_pre_key_message_belongs_to_the_session() {
+    let alice = Account::new();
+    let mut bob = Account::new();
+    let mut session = outbound(&alice, &mut bob);
+    let first = session.encrypt("one").unwrap();
+    let second = session.encrypt("two").unwrap();
+    let mut bob_session = accept(&mut bob, alice.curve25519_key(), &first);
+    assert_let!(OlmMessage::PreKey(second) = second);
+    let mut carol = Account::new();
+    assert_let!(OlmMessage::PreKey(other) = outbound(&alice, &mut carol).encrypt("x").unwrap());
+
+    let before = state(&bob_session);
+    for changed in 0..4 {
+        let mut message = second.clone();
+        match changed {
+            0 => message.session_keys.identity_key = carol.curve25519_key(),
+            1 => message.session_keys.base_key = other.session_keys.base_key,
+            2 => message.session_keys.one_time_key = other.session_keys.one_time_key,
+            _ => message.kem_ciphertext = other.kem_ciphertext.clone(),
+        }
+        let message = OlmMessage::PreKey(PreKeyMessage::from_bytes(&message.to_bytes()).unwrap());
+        assert_matches!(bob_session.decrypt(&message), Err(DecryptionError::MismatchedSessionKeys));
+        assert_eq!(state(&bob_session), before);
+    }
+    assert_eq!(bob_session.decrypt(&OlmMessage::PreKey(second)).unwrap(), b"two");
+}
+
+/// Changes every byte of a message, one after the other. `open` says whether
+/// the changed message was taken.
+fn change_every_byte(message: &OlmMessage, mut open: impl FnMut(&OlmMessage) -> bool) {
+    let (message_type, bytes) = message.to_parts();
+    for at in 0..bytes.len() {
+        let mut changed = bytes.clone();
+        changed[at] ^= 1 << (at % 8);
+        if let Ok(changed) = OlmMessage::from_parts(message_type, &changed) {
+            assert!(!open(&changed), "a message with a changed byte {at} was taken");
+        }
+    }
+}
+
+#[test]
+fn every_changed_byte_is_noticed() {
+    let (mut alice, mut bob) = pair();
+    // The first message starts a new chain for Bob, the second one goes on with it.
+    for text in ["new chain", "known chain"] {
+        let message = alice.encrypt(text).unwrap();
+        let before = state(&bob);
+        change_every_byte(&message, |changed| bob.decrypt(changed).is_ok());
+        assert_eq!(state(&bob), before);
+        assert_eq!(bob.decrypt(&message).unwrap(), text.as_bytes());
+    }
+
+    let alice = Account::new();
+    let mut bob = Account::new();
+    let message = outbound(&alice, &mut bob).encrypt("hello").unwrap();
+    change_every_byte(&message, |changed| {
+        assert_let!(OlmMessage::PreKey(changed) = changed);
+        bob.create_inbound_session(V3, changed.identity_key(), changed).is_ok()
+    });
+    // None of them used up the one-time key.
+    accept(&mut bob, alice.curve25519_key(), &message);
+}
+
+/// Keys of group chats go to a device that may not answer for weeks.
+#[test]
+fn a_long_run_in_one_direction() {
+    let (mut alice, mut bob) = pair();
+    for i in 0..2_500 {
+        let message = alice.encrypt(format!("message {i}")).unwrap();
+        // Some get lost on the way.
+        if i % 7 != 3 {
+            assert_eq!(bob.decrypt(&message).unwrap(), format!("message {i}").as_bytes());
+        }
+    }
+
+    // A gap of 2,000 is the most that's taken.
+    let messages: Vec<_> = (0..2_002).map(|_| alice.encrypt("far ahead").unwrap()).collect();
+    assert_matches!(
+        bob.decrypt(&messages[2_001]),
+        Err(DecryptionError::TooBigMessageGap(2_001, 2_000))
+    );
+    assert_eq!(bob.decrypt(&messages[2_000]).unwrap(), b"far ahead");
+    alice.decrypt(&bob.encrypt("still here").unwrap()).unwrap();
+}
+
+/// Writes down a random conversation with all secrets, for
+/// `contrib/check_olm_v3_conversation.py` to go through a second time.
+#[test]
+#[ignore = "writes to the file that OLM_V3_CONVERSATION names"]
+fn write_conversation() {
+    let mut runner = TestRunner::default();
+    let mut roll = |sides: usize| (0..sides).new_tree(&mut runner).unwrap().current();
+
+    let alice_account = Account::new();
+    let mut bob_account = Account::new();
+    let mut alice = outbound(&alice_account, &mut bob_account);
+    let bob_before = bob_account.pickle();
+    let mut to_bob: Vec<_> = (0..3).map(|i| alice.encrypt(format!("first {i}")).unwrap()).collect();
+    // The second one arrives first.
+    let message = to_bob.remove(1);
+    let mut bob = accept(&mut bob_account, alice_account.curve25519_key(), &message);
+    let mut received = vec![serde_json::json!({
+        "text": "first 1", "message": message, "account": bob_before
+    })];
+
+    let mut queues = [
+        Vec::new(),
+        to_bob.into_iter().zip([0, 2]).map(|(m, i)| (format!("first {i}"), m)).collect(),
+    ];
+    for i in 0..600 {
+        let side = roll(2);
+        if roll(2) == 0 {
+            let text = format!("message {i}");
+            let sender = if side == 0 { &mut bob } else { &mut alice };
+            let message = sender.encrypt(&text).unwrap();
+            queues[side].push((text, message));
+        } else if !queues[side].is_empty() {
+            let at = if roll(3) == 0 { roll(queues[side].len()) } else { 0 };
+            let (text, message) = queues[side].remove(at);
+            let receiver = if side == 0 { &mut alice } else { &mut bob };
+            let before = receiver.pickle();
+            // A message whose chain is gone after a long time isn't of interest here.
+            if receiver.decrypt(&message).is_ok() {
+                received.push(
+                    serde_json::json!({ "text": text, "message": message, "session": before }),
+                );
+            }
+        }
+    }
+
+    let path = std::env::var("OLM_V3_CONVERSATION").unwrap();
+    std::fs::write(path, serde_json::to_string(&received).unwrap()).unwrap();
 }
 
 /// One step of a random conversation.

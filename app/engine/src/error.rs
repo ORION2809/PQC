@@ -93,6 +93,9 @@ fn from_http(error: &matrix_sdk::HttpError) -> Error {
         Some(ErrorKind::LimitExceeded { .. }) => {
             Error::new("slow_down", "Too many tries. Wait a little and try again.")
         }
+        Some(ErrorKind::ResourceLimitExceeded { .. } | ErrorKind::UserLimitExceeded { .. }) => {
+            Error::new("no_room", "The server has no room for this right now.")
+        }
         Some(ErrorKind::NotFound) => Error::new("not_found", "The server doesn’t know that."),
         Some(kind) => Error::new("server", format!("The server answered: {}", kind.errcode())),
         // An answer that isn't Matrix isn't a lost connection: something in

@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Encryption library, folder: core/vodozemac, run: "cargo test --all-features && python3 -m venv /tmp/v && /tmp/v/bin/pip install -q cryptography==50.0.1 && /tmp/v/bin/python contrib/check_olm_v3_vectors.py" }
+          - { name: Encryption library, folder: core/vodozemac, run: "cargo test --all-features && python3 -m venv /tmp/v && /tmp/v/bin/pip install -q cryptography==50.0.1 && /tmp/v/bin/python contrib/check_olm_v3_vectors.py && OLM_V3_CONVERSATION=/tmp/conversation.json cargo test --lib --all-features write_conversation -- --ignored && /tmp/v/bin/python contrib/check_olm_v3_conversation.py /tmp/conversation.json" }
           - { name: Matrix encryption, folder: core/matrix-rust-sdk, run: "cargo test -p matrix-sdk-crypto --lib --features post-quantum" }
           - { name: "Matrix encryption, original mode", folder: core/matrix-rust-sdk, run: "cargo test -p matrix-sdk-crypto --lib" }
           - { name: Engine, folder: app, run: "cargo test --locked -p nacre-engine --lib && cargo build --locked -p nacre-call-token -p nacre-bridge" }
@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
       - working-directory: ${{ matrix.folder }}
         run: ${{ matrix.run }}
@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - working-directory: app/ui
         run: npm ci && npm test && npm run build
   libraries:
@@ -39,17 +39,24 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0 && cargo install --locked cargo-audit@0.23.0
       - run: for folder in app core/matrix-rust-sdk core/vodozemac; do (cd $folder && cargo audit) || failed=1; done; exit ${failed:-0}
       - working-directory: app/ui
         run: npm audit
+      # The one that's left out is in a part of Pillow that Synapse doesn't use, and has no newer version yet.
+      - run: |
+          python3 -m venv /tmp/v && /tmp/v/bin/pip install -q pip-audit==2.10.1
+          for file in hosting/server/requirements.txt hosting/oracle-requirements.txt; do
+            /tmp/v/bin/pip-audit --disable-pip --require-hashes -r $file --ignore-vuln CVE-2026-137940 || failed=1
+          done
+          exit ${failed:-0}
   oracle:
     name: The machine at Oracle, against a stand-in
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with: { python-version: "3.12", cache: pip, cache-dependency-path: hosting/oracle-requirements.txt }
       - run: "pip install -q --require-hashes --only-binary :all: -r hosting/oracle-requirements.txt && python3 tests/oracle_machine.py"
