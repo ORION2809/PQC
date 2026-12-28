@@ -13,11 +13,17 @@ const here = dirname(fileURLToPath(import.meta.url))
 export const REPO = resolve(here, '../..')
 export const DOMAIN = 'pqc.localhost'
 
+// For a world with many chats: nobody has to wait for the server's limits.
+const HIGH = '{per_second: 1000, burst_count: 10000}'
+const MANY = `rc_room_creation: ${HIGH}\nrc_invites: {per_room: ${HIGH}, per_user: ${HIGH}, per_issuer: ${HIGH}}\nrc_joins: {local: ${HIGH}, remote: ${HIGH}}\nrc_joins_per_room: ${HIGH}\n`
+
+process.setMaxListeners(200)
+
 /**
  * @param dir a new folder for this world
  * @param offset added to every port, so that several worlds can run side by side
  */
-export async function stack(dir, { offset = 0, bin = process.env.NACRE_BIN, python = process.env.PYTHON ?? 'python3', shim = process.env.NACRE_SHIM_LIB } = {}) {
+export async function stack(dir, { offset = 0, bin = process.env.NACRE_BIN, python = process.env.PYTHON ?? 'python3', shim = process.env.NACRE_SHIM_LIB, many = false } = {}) {
   mkdirSync(join(dir, 'logs'), { recursive: true })
   mkdirSync(join(dir, 'synapse'), { recursive: true })
   mkdirSync(join(dir, 'shim'), { recursive: true })
@@ -30,6 +36,8 @@ export async function stack(dir, { offset = 0, bin = process.env.NACRE_BIN, pyth
   const start = (name, command, args, { cwd = dir, env = {} } = {}) => {
     const log = openSync(join(dir, 'logs', `${name}.log`), 'a')
     const child = spawn(command, args, { cwd, env: { ...process.env, ...env }, stdio: ['ignore', log, log] })
+    // Also when the test itself breaks off, nothing keeps running.
+    process.once('exit', () => child.kill('SIGKILL'))
     closeSync(log)
     child.on('exit', (code, signal) => {
       if (running.get(name) === child) {
@@ -64,7 +72,7 @@ export async function stack(dir, { offset = 0, bin = process.env.NACRE_BIN, pyth
     const file = join(synapse, 'homeserver.yaml')
     writeFileSync(file, readFileSync(file, 'utf8').replace(/port: 8008/, `port: ${ports.synapse}`).replace(/bind_addresses: \[.*\]|- '?::1'?\n\s*/, (found) => (found.startsWith('bind') ? "bind_addresses: ['127.0.0.1']" : '')))
   }
-  writeFileSync(join(synapse, 'more.yaml'), 'user_directory: {search_all_users: true}\nmax_upload_size: 60M\npresence: {enabled: false}\n')
+  writeFileSync(join(synapse, 'more.yaml'), 'user_directory: {search_all_users: true}\nmax_upload_size: 60M\npresence: {enabled: false}\n' + (many ? MANY : ''))
   const startSynapse = async () => {
     start('synapse', python, ['-m', 'synapse.app.homeserver', '-c', 'homeserver.yaml', '-c', join(REPO, 'tests/synapse-extra.yaml'), '-c', 'more.yaml'], { cwd: synapse, env: world })
     await answers(`http://127.0.0.1:${ports.synapse}/_matrix/client/versions`, 'synapse')

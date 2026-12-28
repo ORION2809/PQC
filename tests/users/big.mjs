@@ -11,10 +11,17 @@ import { until, wait } from './dice.mjs'
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, chats: { type: 'string', default: '120' }, messages: { type: 'string', default: '3000' }, offset: { type: 'string', default: '0' } } })
 const out = resolve(options.out)
 const [chats, messages] = [Number(options.chats), Number(options.messages)]
-const c = await cast(out, { offset: Number(options.offset), seed: 'big' })
+const c = await cast(out, { offset: Number(options.offset), seed: 'big', many: true })
 const ann = (await c.add('ann', ['desktop'])).gadgets[0]
 const ben = (await c.add('ben', ['phone'])).gadgets[0]
-const ask = (g, command, args = {}) => g.page.evaluate(([command, args]) => window.ear.run(command, args), [command, args])
+const once = (g, command, args = {}) => g.page.evaluate(([command, args]) => window.ear.run(command, args), [command, args])
+/** The server lets nobody make many groups at once. */
+const ask = async (g, command, args) => {
+  for (let tries = 0; ; tries++) {
+    try { return await once(g, command, args) } catch (error) { if (tries > 40 || !/Too many tries/.test(error.message)) throw error }
+    await wait(1500)
+  }
+}
 const pair = await c.together(ann.owner, [ben.owner])
 
 const times = {}
@@ -29,6 +36,8 @@ await clock(`making ${chats} groups`, async () => {
     }))
   }
 })
+// Nobody has the chat open, so this shows what the engine and the server need.
+for (const g of [ann, ben]) if ((await g.look()).heading !== 'home') await g.home()
 await clock(`sending ${messages} messages`, async () => {
   await ask(ann, 'timeline.open', { room: pair })
   for (let n = 1; n <= messages; n++) await ask(n % 3 ? ann : ben, 'timeline.send', { room: pair, text: `line ${n} ${'and some more words '.repeat(n % 5)}`, mentions: [] })
@@ -73,6 +82,15 @@ for (const g of [ann, ben]) {
     return Math.round(worst)
   })
   await g.field.fill('')
+  const other = g === ann ? ben : ann
+  const cdp = await g.page.context().newCDPSession(g.page)
+  await cdp.send('Performance.enable')
+  const busy = async () => Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map(({ name, value }) => [name, value])).TaskDuration * 1000
+  const from = await busy()
+  await ask(other, 'timeline.open', { room: pair })
+  for (let n = 1; n <= 20; n++) await ask(other, 'timeline.send', { room: pair, text: `more ${who} ${n}`, mentions: [] })
+  await until(async () => (await g.page.locator('.message').last().innerText()).includes(`more ${who} 20`), 60_000, 200)
+  times[`${who}: work for each message that arrives, with 800 on the screen`] = Math.round((await busy() - from) / 20)
   await clock(`${who}: sending until it shows`, async () => { await g.field.fill(`now ${who}`); await g.page.keyboard.press('Enter'); await until(async () => (await g.page.locator('.bubble', { hasText: `now ${who}` }).count()) > 0, 20_000, 20) })
   await clock(`${who}: searching a word`, async () => { await g.home(); await g.page.locator('.chat-list input[type=search]').fill('line 77'); await until(async () => (await g.page.locator('.list-heading').count()) > 0, 20_000, 30) })
   await g.page.locator('.chat-list input[type=search]').fill('')

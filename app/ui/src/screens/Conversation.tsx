@@ -42,7 +42,9 @@ export function Conversation({ room }: { room: RoomSummary }) {
   const changed = useChanged(room.id)
   const [details, setDetails] = useState(false)
   const [editing, setEditing] = useState<Editing>(null)
-  const names = useMemo(() => new Map(info?.people.map((person) => [person.user_id, person.name ?? shortName(person.user_id)])), [info])
+  // The same map for as long as the names are the same, or every message would be drawn again.
+  const said = JSON.stringify(info?.people.map((person) => [person.user_id, person.name ?? shortName(person.user_id)]) ?? [])
+  const names = useMemo(() => new Map<string, string>(JSON.parse(said)), [said])
   const nameOf = useCallback((user: string) => names.get(user) ?? shortName(user), [names])
   const contact = info?.direct ? info.people.find((person) => !person.me) : undefined
 
@@ -143,7 +145,17 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
   const [missed, setMissed] = useState(0)
   const [, tick] = useState(0)
   const shown = withoutSetup(items.filter(visible), room.direct)
-  const first = shown.find((item) => item.event)?.id
+  // Everything that was loaded stays loaded, but only a part of a long chat is drawn: the newest
+  // messages, or for someone who scrolled back, all from `top` on. Each new message would take
+  // longer to show otherwise.
+  const [top, setTop] = useState<string | null>(null)
+  const newest = Math.max(0, shown.length - DRAWN)
+  const found = atEnd ? -1 : shown.findIndex((item) => item.id === top)
+  const start = found < 0 ? newest : Math.min(found, newest)
+  const drawn = shown.slice(start)
+  const topNow = useRef<string | undefined>(undefined)
+  topNow.current = drawn[0]?.id
+  const first = drawn.find((item) => item.event)?.id
   const last = shown.at(-1)
   const anchor = useRef<{ height: number; top: number; first?: string }>({ height: 0, top: 0 })
 
@@ -198,32 +210,45 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
 
   const onScroll = () => {
     const view = box.current!
-    setAtEnd(view.scrollHeight - view.scrollTop - view.clientHeight < 60)
+    const end = view.scrollHeight - view.scrollTop - view.clientHeight < 60
+    if (atEnd && !end) setTop(topNow.current ?? null)
+    setAtEnd(end)
     anchor.current.top = view.scrollTop
     anchor.current.height = view.scrollHeight
-    if (view.scrollTop < 700) void loadOlder(room.id)
+    if (view.scrollTop < 700 && !end && start > 0) setTop(shown[Math.max(0, start - MORE)].id)
+    else if (view.scrollTop < 700) void loadOlder(room.id)
   }
-  const jump = (event: string) => {
+  const reply = useCallback((item: Item) => onEdit({ kind: 'reply', item }), [onEdit])
+  const edit = useCallback((item: Item) => onEdit({ kind: 'edit', item }), [onEdit])
+  const show = (event: string, behavior: ScrollBehavior) => {
     const target = box.current!.querySelector(`[data-event="${CSS.escape(event)}"]`)
-    if (!target) return
-    target.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    if (!target) return false
+    target.scrollIntoView({ block: 'center', behavior })
     target.classList.add('found')
     setTimeout(() => target.classList.remove('found'), 1600)
+    return true
   }
+  // An answer can point to a message that isn't drawn, or one that isn't loaded yet.
+  const jump = useCallback((event: string) => void (show(event, 'smooth') || wantedEvent.set(event)), [])
+  // As soon as it's drawn, before the browser tells of a place at the end of the chat.
+  const goTo = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    if (goTo.current && show(goTo.current, 'instant')) goTo.current = null
+  })
   const wanted = useStore(wantedEvent)
   useEffect(() => {
     if (!wanted) return
-    if (shown.some((item) => item.event === wanted)) {
+    const at = shown.findIndex((item) => item.event === wanted)
+    if (at >= 0) {
+      setTop(shown[Math.max(0, Math.min(at - MORE, start))].id)
       setAtEnd(false)
-      requestAnimationFrame(() => jump(wanted))
+      goTo.current = wanted
+      tick((n) => n + 1)
       wantedEvent.set(null)
     } else if (atStart) wantedEvent.set(null)
     else void loadOlder(room.id)
   }, [wanted, items, atStart])
 
-  // The last own message that each person has read.
-  const readBy = new Map<string, string[]>()
-  shown.forEach((item) => item.read_by?.length && readBy.set(item.id, item.read_by))
   // Whoever has read a message, or written one, has read those before it. Without the second,
   // the marks would go away as soon as someone answers: a mark stands at one message only.
   const readTo = shown.findLastIndex((item) => item.read_by?.length || (item.own === false && !!item.event && !['membership', 'state'].includes(item.kind)))
@@ -232,8 +257,9 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
     <>
       <div className="timeline" ref={box} onScroll={onScroll} tabIndex={0} role="log" aria-label="Messages">
         <div className="timeline-inner">
-          {atStart ? <Beginning room={room} /> : <span className="spinner older" aria-label="Loading older messages" />}
-          {shown.map((item, index) => {
+          {atStart && start === 0 ? <Beginning room={room} /> : <span className="spinner older" aria-label="Loading older messages" />}
+          {drawn.map((item, place) => {
+            const index = start + place
             if (item.kind === 'day') return <div key={item.id} className="day"><span>{day(item.at)}</span></div>
             if (item.kind === 'unread') return <div key={item.id} className="new-line"><span>New</span></div>
             if (item.kind === 'start') return null
@@ -245,15 +271,17 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
               <MessageRow
                 key={item.id}
                 item={item}
-                room={room}
+                room={room.id}
+                direct={room.direct}
                 me={me}
                 nameOf={nameOf}
                 firstOfGroup={!together(before)}
                 lastOfGroup={!together(after)}
-                readBy={readBy.get(item.id) ?? NOBODY}
+                readBy={item.read_by?.length ? item.read_by : NOBODY}
                 read={index <= readTo}
-                onReply={() => onEdit({ kind: 'reply', item })}
-                onEdit={() => onEdit({ kind: 'edit', item })}
+                quoteOver={Boolean(item.reply?.expires_at && item.reply.expires_at < Date.now())}
+                onReply={reply}
+                onEdit={edit}
                 onJump={jump}
               />
             )
@@ -269,6 +297,9 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
   )
 }
 
+/** How many messages are drawn at the end of a chat, and how many more at a time while scrolling back. */
+const DRAWN = 120
+const MORE = 60
 const NOBODY: string[] = []
 const isBubble = (item: Item) => ['message', 'deleted', 'undecryptable', 'unprotected', 'unsupported'].includes(item.kind)
 

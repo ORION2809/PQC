@@ -19,6 +19,12 @@ const settled = (g) => until(async () => (await g.messages()).every((one) => one
 /** Writes, and waits until the server has it. */
 const post = async (g, room, text) => { await g.move('say', { room, text }); await until(async () => (await g.messages()).findLast((one) => one.text === text)?.event, 30_000) }
 
+/** Many short messages, straight from the engine. */
+const many = (g, room, count, word) => g.page.evaluate(async ([room, count, word]) => {
+  await window.ear.run('timeline.open', { room })
+  for (let n = 1; n <= count; n++) await window.ear.run('timeline.send', { room, text: `${word} ${n}`, mentions: [] })
+}, [room, count, word])
+
 const BUGS = {
   B1: {
     words: 'A half-written message is gone after a look into another chat',
@@ -513,6 +519,66 @@ const BUGS = {
       await g.enter(pair); await g.field.fill(''); await g.enter(second); await wait(600)
       const after = await row.count()
       return { there: !says || after > 0, seen: { says, afterEmptying: after } }
+    },
+  },
+  B29: {
+    words: 'With a long chat open, every new message makes the whole page be worked out again, and all of the chat stays drawn',
+    async run({ ann: g, ben, pair }) {
+      await g.enter(pair)
+      await many(ben, pair, 200, 'long')
+      await until(async () => (await g.messages()).at(-1)?.text === 'long 200', 60_000)
+      const cdp = await g.page.context().newCDPSession(g.page)
+      const events = []
+      cdp.on('Tracing.dataCollected', ({ value }) => events.push(...value))
+      await cdp.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: ['devtools.timeline', 'disabled-by-default-devtools.timeline'] } })
+      await many(ben, pair, 5, 'new')
+      await until(async () => (await g.messages()).at(-1)?.text === 'new 5', 30_000)
+      const over = new Promise((done) => cdp.once('Tracing.tracingComplete', done))
+      await cdp.send('Tracing.end'); await over
+      const parts = Math.max(...events.filter((event) => event.name === 'UpdateLayoutTree').map((event) => event.args?.elementCount ?? 0))
+      const rows = await g.page.locator('.message').count()
+      return { there: parts > 600 || rows > 150, seen: { partsStyledAtOnce: parts, messagesDrawn: rows } }
+    },
+  },
+  B30: {
+    words: 'Someone who scrolls back in a long chat loses their place, and a tap on an old quoted message does nothing',
+    async run({ ann: g, ben, pair }) {
+      await g.enter(pair)
+      await many(ben, pair, 1, 'the oldest of all')
+      await until(async () => (await g.messages()).at(-1)?.text === 'the oldest of all 1' && (await g.messages()).at(-1).event, 30_000)
+      const old = await ben.page.evaluate(async (room) => (await window.ear.run('timeline.open', { room })).items.filter((item) => item.kind === 'message').at(-1), pair)
+      await many(ben, pair, 220, 'back')
+      await until(async () => (await g.messages()).at(-1)?.text === 'back 220', 60_000)
+      // A little at a time, as a hand does it. What was on the screen has to stay where it was.
+      const jumps = await g.page.evaluate(async () => {
+        const view = document.querySelector('.timeline')
+        const rows = () => [...view.querySelectorAll('[data-event]')]
+        const out = []
+        for (let step = 0; step < 60 && view.scrollTop > 0; step++) {
+          view.scrollTop -= 250
+          const mark = rows().find((row) => row.getBoundingClientRect().top > view.getBoundingClientRect().top + 60)
+          const [event, place] = [mark.dataset.event, mark.getBoundingClientRect().top]
+          await new Promise((done) => setTimeout(done, 120))
+          const now = rows().find((row) => row.dataset.event === event)
+          const moved = now ? Math.round(now.getBoundingClientRect().top - place) : null
+          if (moved === null || Math.abs(moved) > 4) out.push(moved)
+        }
+        return out
+      })
+      const reached = await g.page.locator('.message').count()
+      // The app starts again, so the old message isn't even loaded.
+      await g.crash(300); await until(async () => (await g.look()).heading === 'home', 60_000); await g.enter(pair); await wait(1000)
+      await ben.page.evaluate(([room, reply]) => window.ear.run('timeline.send', { room, text: 'about that', mentions: [], reply_to: reply }), [pair, old.event])
+      await until(async () => (await g.messages()).at(-1)?.text === 'about that', 30_000)
+      const drawnBefore = await g.page.locator(`[data-event="${old.event}"]`).count()
+      await g.page.locator('.message').last().locator('.quoted').click()
+      const seen = await until(() => g.page.evaluate((event) => {
+        const [row, view] = [document.querySelector(`[data-event="${event}"]`), document.querySelector('.timeline').getBoundingClientRect()]
+        const at = row?.getBoundingClientRect()
+        return Boolean(at && at.top >= view.top - 1 && at.bottom <= view.bottom + 1)
+      }, old.event), 8000)
+      await g.page.getByRole('button', { name: /go to the end/i }).click().catch(() => {}); await wait(300)
+      return { there: jumps.length > 0 || !seen, seen: { jumps, reached, drawnBefore, oldMessageShown: Boolean(seen) } }
     },
   },
 }

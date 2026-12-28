@@ -62,3 +62,4 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 56 | Signing out also ends the app lock, and whoever forgot the passcode can delete everything on the device | The next account on the device was locked with a passcode that belonged to someone else. Deleting shows nothing to whoever holds the phone; the account and the other devices keep their messages |
 | 57 | A forwarded message says “Forwarded”, inside the encryption, and not who wrote it | Without a mark it read as the forwarder's own words. Whose words they were is theirs to tell |
 | 58 | Several files, one of them too big: the others go, and the window keeps the one that didn't | Trying again sent the first ones twice |
+| 59 | Of a long chat the app draws the newest 120 messages, and more while someone scrolls back | Each new message took longer the longer the chat was: 48 ms for the styles alone at 400 messages, now 3 |

@@ -12,8 +12,8 @@ import { DOMAIN, stack } from './stack.mjs'
  * @param out a folder for this world
  * @param heard gets every answer of every engine
  */
-export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () => {}, phone } = {}) {
-  const world = await stack(join(out, 'world'), { offset })
+export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () => {}, phone, many } = {}) {
+  const world = await stack(join(out, 'world'), { offset, many })
   const book = new Book(world)
   const people = {}
   const context = { world, book, people, lose }

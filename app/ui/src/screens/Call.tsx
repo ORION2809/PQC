@@ -210,7 +210,7 @@ function FullCall({ now }: { now: Call }) {
             </div>
           </>
         ) : (
-          <div className="call-grid" style={{ ['--columns' as string]: Math.ceil(Math.sqrt(now.seats.length)) }}>
+          <div className="call-grid" data-seats={now.seats.length} data-many={now.seats.length > 3} style={{ ['--columns' as string]: Math.ceil(Math.sqrt(now.seats.length)) }}>
             {[...others, ...(me ? [me] : [])].map((seat) => <Tile key={seat.identity} seat={seat} track={seat.camera} />)}
           </div>
         )}
@@ -254,6 +254,11 @@ function Picture({ track, mirror, contain }: { track: Track; mirror?: boolean; c
 function SmallCall({ now }: { now: Call }) {
   const clock = useClock(now.since)
   const picture = now.seats.find((seat) => !seat.me && seat.open && (seat.screen || seat.camera))
+  // Lists leave room for it at their end.
+  useEffect(() => {
+    document.documentElement.toggleAttribute('data-small-call', true)
+    return () => void document.documentElement.toggleAttribute('data-small-call', false)
+  }, [])
   return (
     <div className="small-call" data-testid="small-call">
       <button type="button" className="small-call-main" onClick={() => call.set({ ...now, small: false })}><span className="unseen">Open the call</span>

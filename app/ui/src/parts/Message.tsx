@@ -5,7 +5,7 @@ import { clock, exactly, FILE_WORDS, gist, length, membership, size, state, thum
 import { mediaUrl, useMedia } from '../media'
 import { attempt, say } from '../store'
 import { saveFile } from '../system'
-import type { FileInfo, Item, Quote, RoomSummary } from '../types'
+import type { FileInfo, Item, Quote } from '../types'
 import { Avatar, Confirm, IconButton, Menu, spot } from './basics'
 import { ForwardDialog } from './Forward'
 
@@ -34,24 +34,30 @@ export function Note({ item, me, nameOf }: { item: Item; me: string; nameOf: (us
 
 type Props = {
   item: Item
-  room: RoomSummary
+  /** The chat's id, and whether it's for two. The summary itself changes with every message in it. */
+  room: string
+  direct: boolean
   me: string
   nameOf: (user: string) => string
   firstOfGroup: boolean
   lastOfGroup: boolean
   readBy: string[]
   read: boolean
-  onReply: () => void
-  onEdit: () => void
+  /** The message that this one answers has disappeared. */
+  quoteOver: boolean
+  onReply: (item: Item) => void
+  onEdit: (item: Item) => void
   onJump: (event: string) => void
 }
 
-export const MessageRow = memo(function MessageRow({ item, room, me, nameOf, firstOfGroup, lastOfGroup, readBy, read, onReply, onEdit, onJump }: Props) {
+/** In a long chat only the rows that changed are drawn again, so every prop has to stay the same
+ *  thing for as long as it says the same. */
+export const MessageRow = memo(function MessageRow({ item, room, direct, me, nameOf, firstOfGroup, lastOfGroup, readBy, read, quoteOver, onReply, onEdit, onJump }: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [forwarding, setForwarding] = useState(false)
   const hold = useRef(0)
-  const which = { room: room.id, event: item.event ?? undefined, transaction: item.transaction ?? undefined }
+  const which = { room, event: item.event ?? undefined, transaction: item.transaction ?? undefined }
   const react = (key: string) => void attempt(run('timeline.react', { ...which, key }))
   const name = item.name ?? nameOf(item.sender)
 
@@ -64,9 +70,9 @@ export const MessageRow = memo(function MessageRow({ item, room, me, nameOf, fir
 
   return (
     <div className="message" data-own={item.own} data-first={firstOfGroup} data-last={lastOfGroup} data-event={item.event ?? undefined} data-state={item.state}>
-      {!item.own && !room.direct && <span className="message-avatar">{lastOfGroup && <Avatar name={name} seed={item.sender} url={item.avatar} size={30} />}</span>}
+      {!item.own && !direct && <span className="message-avatar">{lastOfGroup && <Avatar name={name} seed={item.sender} url={item.avatar} size={30} />}</span>}
       <div className="message-column">
-        {firstOfGroup && !item.own && !room.direct && <span className="message-name">{name}</span>}
+        {firstOfGroup && !item.own && !direct && <span className="message-name">{name}</span>}
         <div className="bubble-line">
           <div
             className={`bubble ${bare ? 'bare' : ''} ${picture ? 'picture' : ''} ${isMessage ? '' : 'quiet'}`}
@@ -81,10 +87,10 @@ export const MessageRow = memo(function MessageRow({ item, room, me, nameOf, fir
             }}
             onTouchMove={() => clearTimeout(hold.current)}
             onTouchEnd={() => clearTimeout(hold.current)}
-            onDoubleClick={() => canAct && onReply()}
+            onDoubleClick={() => canAct && onReply(item)}
           >
             {item.forwarded && isMessage && <span className="forwarded"><Forward size={13} aria-hidden /> Forwarded</span>}
-            {item.reply && <Quoted quote={item.reply} me={me} nameOf={nameOf} onJump={onJump} />}
+            {item.reply && <Quoted quote={item.reply} over={quoteOver} me={me} nameOf={nameOf} onJump={onJump} />}
             <Body item={item} nameOf={nameOf} />
             <span className="meta" title={exactly(item.at)}>
               {item.expires_at && <Hourglass size={11} aria-label="Disappears" />}
@@ -96,7 +102,7 @@ export const MessageRow = memo(function MessageRow({ item, room, me, nameOf, fir
           {canAct && (
             <span className="message-tools">
               <IconButton icon={SmilePlus} label="React" size={17} onClick={(event) => setMenu(spot(event))} />
-              <IconButton icon={CornerUpLeft} label="Reply" size={17} onClick={onReply} />
+              <IconButton icon={CornerUpLeft} label="Reply" size={17} onClick={() => onReply(item)} />
             </span>
           )}
         </div>
@@ -117,7 +123,7 @@ export const MessageRow = memo(function MessageRow({ item, room, me, nameOf, fir
             <button type="button" onClick={() => attempt(run('timeline.cancel', which))}>Remove</button>
           </p>
         )}
-        {readBy.length > 0 && !room.direct && (
+        {readBy.length > 0 && !direct && (
           <span className="readers" title={`Read by ${readBy.map(nameOf).join(', ')}`}>
             {readBy.slice(0, 5).map((user) => <Avatar key={user} name={nameOf(user)} seed={user} size={16} />)}
           </span>
@@ -133,10 +139,10 @@ export const MessageRow = memo(function MessageRow({ item, room, me, nameOf, fir
             </div>
           )}
           entries={[
-            canAct ? { icon: CornerUpLeft, label: 'Reply', run: onReply } : null,
+            canAct ? { icon: CornerUpLeft, label: 'Reply', run: () => onReply(item) } : null,
             item.text ? { icon: Copy, label: 'Copy text', run: () => navigator.clipboard.writeText(item.text!).then(() => say('Copied')) } : null,
             canAct ? { icon: Forward, label: 'Forward', run: () => setForwarding(true) } : null,
-            item.editable && item.type === 'text' && canAct ? { icon: Pencil, label: 'Edit', run: onEdit } : null,
+            item.editable && item.type === 'text' && canAct ? { icon: Pencil, label: 'Edit', run: () => onEdit(item) } : null,
             item.own && item.event ? { icon: Trash2, label: 'Delete for everyone', danger: true, run: () => setDeleting(true) } : null,
             !item.event ? { icon: Trash2, label: 'Don’t send', danger: true, run: () => void attempt(run('timeline.cancel', which)) } : null,
           ]}
@@ -161,8 +167,7 @@ function Delivery({ item, read }: { item: Item; read: boolean }) {
   return read ? <CheckCheck size={14} className="read" aria-label="Read" /> : <Check size={14} aria-label="Sent" />
 }
 
-function Quoted({ quote, me, nameOf, onJump }: { quote: Quote; me: string; nameOf: (user: string) => string; onJump: (event: string) => void }) {
-  const over = quote.expires_at && quote.expires_at < Date.now()
+function Quoted({ quote, over, me, nameOf, onJump }: { quote: Quote; over: boolean; me: string; nameOf: (user: string) => string; onJump: (event: string) => void }) {
   return (
     <button type="button" className="quoted" onClick={() => onJump(quote.event)}>
       <b>{quote.own ? 'You' : (quote.name ?? (quote.sender ? nameOf(quote.sender) : 'Earlier message'))}</b>
