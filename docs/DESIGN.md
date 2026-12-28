@@ -164,13 +164,19 @@ Calls, two people included, go through LiveKit with its frame encryption on.
   call inside a v3 message. The message names room, call and key index. Whose key it is comes from the
   authenticated sender of the message, not from its text. Keys and rings from someone whose identity
   changed are refused until the user accepted it.
-- New key when anyone joins or leaves; the old one is dropped after a short overlap.
+- New key when anyone joins or leaves. The others drop the old one ten seconds after the new one came.
+- Each encrypted frame plays once, so the media server can't play again what someone said earlier. It
+  can still hold a frame back and pass it on late, and a new connection doesn't remember the old one's.
+- Frames aren't signed. Everyone in a call has everyone's current key, so someone in the call who
+  also controls the media server could speak in another member's name. Nobody else can.
 - A device that gets frames it has no key for asks their sender again, in a v3 message. The sender
   gives its current key only to a device that this key was made for, so nobody gets an older one.
 - Per-participant keys with HKDF derivation, not a shared password with PBKDF2.
 - No fallback: if frame encryption is not active for a track, the app does not play or publish.
   LiveKit's client believes the media server about which tracks are encrypted, so ours tells the
   decrypting part that all of them are. Only people whom the chat lists as in the call are heard.
+- A muted microphone or a camera that is off can only be switched on by the person, and moving to
+  another call or connection leaves both as they were. The app doesn't join under a name that isn't its own.
 - Frames use AES-GCM with 256-bit keys. LiveKit's default is 128.
 - A few codec bytes of each frame stay readable (1 for audio, 3 to 10 for VP8), and so do
   timing, sizes, and who is speaking.

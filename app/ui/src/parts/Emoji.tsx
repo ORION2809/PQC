@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { kept, useStore } from '../store'
 
-const recent = kept<string[]>('recent-emoji', [])
+const recent = kept<string[]>('recent-emoji', [], true)
 
 const GROUPS: [string, string][] = [
   ['Faces', '😀😃😄😁😆😅🤣😂🙂🙃😉😊😇🥰😍🤩😘😗😚😋😛😜🤪😝🤗🤭🤫🤔🤐🤨😐😑😶😏😒🙄😬😌😔😪🤤😴😷🤒🤕🤢🤮🤧🥵🥶🥴😵🤯🤠🥳😎🤓🧐😕😟🙁😮😯😲😳🥺😦😧😨😰😥😢😭😱😖😣😞😓😩😫🥱😤😡😠🤬😈💀💩🤡👻👽🤖'],

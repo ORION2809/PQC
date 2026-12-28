@@ -1,7 +1,7 @@
 import { X, type LucideIcon } from 'lucide-react'
 import { type ButtonHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { initials } from '../format'
-import { useMedia } from '../media'
+import { useFace } from '../media'
 import { toasts, useStore } from '../store'
 
 export function Mark({ size = 40 }: { size?: number }) {
@@ -12,7 +12,7 @@ export function Mark({ size = 40 }: { size?: number }) {
 const hue = (seed: string) => [...seed].reduce((sum, letter) => (sum * 31 + letter.codePointAt(0)!) % 360, 7)
 
 export function Avatar({ name, seed, url, size = 44 }: { name: string; seed: string; url?: string | null; size?: number }) {
-  const picture = useMedia(url ? { url } : null)
+  const picture = useFace(url)
   return (
     <span className="avatar" style={{ width: size, height: size, fontSize: size * 0.38, ['--hue' as string]: hue(seed) }} aria-hidden>
       {picture.url ? <img src={picture.url} alt="" draggable={false} /> : initials(name)}

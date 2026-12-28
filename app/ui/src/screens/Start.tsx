@@ -4,9 +4,9 @@ import { Button, Confirm, Dialog, Field, Mark } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { app, attempt, kept, newRecovery, recoveryInSettings, recoveryKept, say, useStore } from '../store'
 import { shortName } from '../format'
-import { saveFile } from '../system'
+import { inView, saveFile } from '../system'
 
-const server = kept('server', '')
+const server = kept('server', '', true)
 
 function Frame({ title, lead, children }: { title: string; lead?: ReactNode; children: ReactNode }) {
   return (
@@ -140,6 +140,26 @@ function useKeeps() {
     : 'A new phone gets only the messages and files that the server still has. Older ones stay on your other devices.'
 }
 
+/**
+ * Clears the clipboard when the person comes back from where they kept the key. Some systems let a
+ * page do that only while it is in front, or right after a press, so it tries at each of these.
+ * While they check their copy they may bring its last letters along, so then it waits for the end.
+ */
+function useClearedCopy(copied: boolean, checking: boolean, done: () => void) {
+  useEffect(() => {
+    if (!copied || checking) return
+    let away = false
+    const left = () => { away ||= !inView() }
+    const back = () => {
+      if (away && inView()) navigator.clipboard.writeText('').then(done, () => {})
+    }
+    const events = [['blur', left], ['visibilitychange', left], ['focus', back], ['visibilitychange', back], ['click', back]] as const
+    events.forEach(([name, work]) => addEventListener(name, work, true))
+    return () => events.forEach(([name, work]) => removeEventListener(name, work, true))
+  }, [copied, checking])
+  useEffect(() => () => { if (copied) void navigator.clipboard.writeText('').catch(() => {}) }, [copied])
+}
+
 /** Shows the recovery key once, and goes on only when it was really kept. In the settings with `onDone`. */
 export function Recovery({ onDone }: { onDone?: () => void }) {
   const inSettings = Boolean(onDone)
@@ -154,13 +174,16 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
   const [checking, setChecking] = useState(false)
   const [typed, setTyped] = useState('')
   const [wrong, setWrong] = useState(false)
+  const [copied, setCopied] = useState(false)
+  useClearedCopy(copied, checking, () => setCopied(false))
   const keeps = useKeeps()
   const parts = key?.split(' ') ?? []
   const last = parts.slice(-1)[0] ?? ''
 
   async function create() {
     const before = recoveryKept.get()
-    newRecovery.set({ busy: true, key: null })
+    const mine = { busy: true, key: null }
+    newRecovery.set(mine)
     recoveryKept.set(false)
     let made: string | null = null
     try {
@@ -171,7 +194,8 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
       if (code(error) === 'needs_proof') setAsking(true)
       else say(words(error), 'error')
     }
-    newRecovery.set({ busy: false, key: made })
+    // It isn't kept here either when the app locked meanwhile.
+    if (newRecovery.get() === mine) newRecovery.set({ busy: false, key: made })
   }
 
   if (!key) {
@@ -194,8 +218,8 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
         <div className="pair">
           <Button onClick={async () => {
             await navigator.clipboard.writeText(key)
-            say('Copied. The copy is cleared in a minute.')
-            setTimeout(() => void navigator.clipboard.writeText('').catch(() => {}), 60_000)
+            setCopied(true)
+            say('Copied. Other apps can read it until you come back here.')
           }}><Copy size={17} aria-hidden /> Copy</Button>
           <Button onClick={() => attempt(saveFile('nacre-recovery-key.txt', new Blob([`Nacre recovery key\n\n${key}\n`], { type: 'text/plain' })))}><Download size={17} aria-hidden /> Save file</Button>
         </div>
@@ -209,6 +233,7 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
       <form className="stack" onSubmit={async (event) => {
         event.preventDefault()
         if (typed.trim() !== last) return setWrong(true)
+        setCopied(false)
         newRecovery.set({ busy: false, key: null })
         recoveryKept.set(true)
         onDone?.()

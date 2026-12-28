@@ -4,6 +4,9 @@
 //! the engine's events. Links open in the system's browser, and files are saved
 //! where the person says.
 
+#[cfg(all(feature = "test-driver", not(debug_assertions)))]
+compile_error!("the test driver lets other programs use the app, so a release can't have it");
+
 #[cfg(feature = "test-driver")]
 mod driver;
 mod secret;
@@ -64,14 +67,39 @@ async fn engine(
     shell.engine(&app).await?.dispatch(&command, args).await
 }
 
+/// The servers of a test stand on this computer, and an Android emulator knows it as 10.0.2.2.
+/// The page of a release only talks to servers with a certificate.
+#[cfg(debug_assertions)]
+fn allow_test_servers<R: tauri::Runtime>(mut context: tauri::Context<R>) -> tauri::Context<R> {
+    use tauri::utils::config::Csp;
+    if let Some(Csp::Policy(policy)) = &mut context.config_mut().app.security.csp {
+        let ours = "ws://127.0.0.1:* ws://10.0.2.2:* http://127.0.0.1:* http://10.0.2.2:*";
+        *policy = policy.replace(" wss:;", &format!(" wss: {ours};"));
+    }
+    context
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Only this app's own words, and never what someone wrote.
-    let filter = tracing_subscriber::EnvFilter::try_from_env("NACRE_LOG")
-        .unwrap_or_else(|_| "nacre_engine=warn,nacre_app=warn".into());
+    let filter = tracing_subscriber::EnvFilter::new("nacre_engine=warn,nacre_app=warn");
+    #[cfg(debug_assertions)]
+    let filter = tracing_subscriber::EnvFilter::try_from_env("NACRE_LOG").unwrap_or(filter);
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
+    let context = tauri::generate_context!();
+    #[cfg(debug_assertions)]
+    let context = allow_test_servers(context);
+
     let builder = tauri::Builder::default();
+    // Two of them on the same files would each miss what the other one got.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+    }));
     #[cfg(feature = "test-driver")]
     let builder = builder
         .manage(driver::Line::default())
@@ -87,6 +115,6 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(secret::plugin())
         .manage(Shell::default())
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("the window can be opened");
 }

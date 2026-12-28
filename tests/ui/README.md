@@ -15,4 +15,4 @@ python3 tests/ui/keep_evidence.py out
 python3 tests/check_server_is_blind.py homeserver.db media_store mira
 ```
 
-`ONLY=C9 node tests/ui/e2e.mjs out` runs the first steps and those for one item.
+`ONLY=C9 node tests/ui/e2e.mjs out` runs the first steps and those for one item, `ONLY=V2,C7` those for two.

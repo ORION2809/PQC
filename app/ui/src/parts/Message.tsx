@@ -1,14 +1,18 @@
 import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, FileText, Forward, Hourglass, LockKeyholeOpen, Pause, Pencil, Phone, PhoneMissed, Play, RotateCcw, ShieldAlert, SmilePlus, Trash2, TriangleAlert, Video } from 'lucide-react'
 import { type ReactNode, memo, useEffect, useRef, useState } from 'react'
 import { run } from '../engine'
-import { clock, exactly, FILE_WORDS, gist, length, membership, size, thumbnail } from '../format'
+import { clock, exactly, FILE_WORDS, gist, length, machine, membership, profileChange, size, thumbnail } from '../format'
 import { callWords, setting } from '../notes'
-import { mediaUrl, useMedia, useNotHere } from '../media'
+import { hold, mediaUrl, useMedia, useNotHere } from '../media'
+import { elsewhere, plainName } from '../names'
 import { attempt, say } from '../store'
-import { saveFile } from '../system'
+import { openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote } from '../types'
 import { Avatar, Confirm, IconButton, Menu, spot } from './basics'
 import { ForwardDialog } from './Forward'
+
+/** Others decide how many reactions, readers and bars there are. More than this helps nobody. */
+const MOST = 30
 
 export const QUICK = ['👍', '❤️', '😂', '😮', '😢', '🙏']
 
@@ -32,6 +36,7 @@ const PROBLEMS: Record<string, string> = {
 }
 
 export function Note({ item, me, nameOf }: { item: Item; me: string; nameOf: (user: string) => string }) {
+  if (item.kind === 'profile') return <div className="note">{item.change === 'picture' ? `${nameOf(item.sender)} changed their picture` : profileChange(item)}</div>
   const by = item.sender === me ? 'You' : (item.name ?? nameOf(item.sender))
   const who = item.person === me ? 'You' : (item.person_name ?? nameOf(item.person ?? ''))
   return <div className="note">{item.kind === 'state' ? setting(item, by, (user) => (user === me ? 'you' : nameOf(user))) : membership(item.change, who, by)}</div>
@@ -46,6 +51,8 @@ type Props = {
   nameOf: (user: string) => string
   firstOfGroup: boolean
   lastOfGroup: boolean
+  /** Someone else here has the same name. */
+  twin: boolean
   readBy: string[]
   read: boolean
   /** The message that this one answers has disappeared. */
@@ -59,7 +66,7 @@ type Props = {
 
 /** In a long chat only the rows that changed are drawn again, so every prop has to stay the same
  *  thing for as long as it says the same. */
-export const MessageRow = memo(function MessageRow({ item, room, direct, me, nameOf, firstOfGroup, lastOfGroup, readBy, read, quoteOver, ended, onReply, onEdit, onJump }: Props) {
+export const MessageRow = memo(function MessageRow({ item, room, direct, me, nameOf, firstOfGroup, lastOfGroup, twin, readBy, read, quoteOver, ended, onReply, onEdit, onJump }: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [forwarding, setForwarding] = useState(false)
@@ -79,7 +86,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, me, nam
     <div className="message" data-own={item.own} data-first={firstOfGroup} data-last={lastOfGroup} data-event={item.event ?? undefined} data-state={item.state}>
       {!item.own && !direct && <span className="message-avatar">{lastOfGroup && <Avatar name={name} seed={item.sender} url={item.avatar} size={30} />}</span>}
       <div className="message-column">
-        {firstOfGroup && !item.own && !direct && <span className="message-name">{name}</span>}
+        {firstOfGroup && !item.own && !direct && <span className="message-name">{name}{twin && <small> {item.sender}</small>}</span>}
         <div className="bubble-line">
           <div
             className={`bubble ${bare ? 'bare' : ''} ${picture ? 'picture' : ''} ${isMessage ? '' : 'quiet'}`}
@@ -102,7 +109,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, me, nam
             <span className="meta" title={exactly(item.at)}>
               {item.expires_at && <Hourglass size={11} aria-label="Disappears" />}
               {item.edited && isMessage && <span>edited</span>}
-              <time dateTime={new Date(item.at).toISOString()}>{clock(item.at)}</time>
+              <time dateTime={machine(item.at)}>{clock(item.at)}</time>
               {item.own && isMessage && <Delivery item={item} read={read} />}
             </span>
           </div>
@@ -115,11 +122,12 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, me, nam
         </div>
         {item.reactions?.length > 0 && (
           <div className="reactions">
-            {item.reactions.map(({ key, mine, people }) => (
-              <button key={key} type="button" aria-pressed={mine} onClick={() => react(key)} title={people.map((one) => (one === me ? 'You' : nameOf(one))).join(', ')}>
-                {key}{people.length > 1 && <small>{people.length}</small>}
+            {item.reactions.slice(0, MOST).map(({ key, mine, people }) => (
+              <button key={key} type="button" aria-pressed={mine} onClick={() => react(key)} title={people.slice(0, MOST).map((one) => (one === me ? 'You' : nameOf(one))).join(', ')}>
+                {[...key].slice(0, 16).join('')}{people.length > 1 && <small>{people.length}</small>}
               </button>
             ))}
+            {item.reactions.length > MOST && <small>+{item.reactions.length - MOST}</small>}
           </div>
         )}
         {item.warning && isMessage && <p className="warning"><ShieldAlert size={13} aria-hidden /> {WARNINGS[item.warning] ?? 'Something about this message couldn’t be checked.'}</p>}
@@ -131,7 +139,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, me, nam
           </p>
         )}
         {readBy.length > 0 && !direct && (
-          <span className="readers" title={`Read by ${readBy.map(nameOf).join(', ')}`}>
+          <span className="readers" title={`Read by ${readBy.slice(0, MOST).map(nameOf).join(', ')}${readBy.length > MOST ? ` and ${readBy.length - MOST} more` : ''}`}>
             {readBy.slice(0, 5).map((user) => <Avatar key={user} name={nameOf(user)} seed={user} size={16} />)}
           </span>
         )}
@@ -208,14 +216,34 @@ function Body({ item, nameOf }: { item: Item; nameOf: (user: string) => string }
 
 /** Links are made here from plain text. Messages never carry markup. */
 function linked(text: string, mentions: string[] | undefined, nameOf: (user: string) => string): ReactNode[] {
-  const names = (mentions ?? []).map((user) => `@${nameOf(user)}`).filter((name) => name.length > 1)
+  const names = (mentions ?? []).slice(0, 100).map((user) => `@${nameOf(user)}`).filter((name) => name.length > 1)
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const pattern = new RegExp(`(https?://[^\\s<>"]+[^\\s<>".,;:!?)\\]}'’]${names.length ? `|${names.map(escape).join('|')}` : ''})`, 'g')
   return text.split(pattern).map((part, index) => {
     if (index % 2 === 0) return part
     if (!part.startsWith('http')) return <span key={index} className="mention">{part}</span>
+    const real = elsewhere(part)
+    if (real) return <UnclearLink key={index} link={part} {...real} />
     return <a key={index} href={part} target="_blank" rel="noopener noreferrer nofollow">{part}</a>
   })
+}
+
+/** The host could be written with letters that look like others, or stand behind something that looks like it. */
+function UnclearLink({ link, host, href }: { link: string; host: string; href: string }) {
+  const [asking, setAsking] = useState(false)
+  return (
+    <>
+      <button type="button" className="unclear-link" onClick={() => setAsking(true)}><bdi>{plainName(link)}</bdi></button>
+      {asking && (
+        <Confirm title="Open this link?" action="Open" onDone={async (yes) => {
+          setAsking(false)
+          if (yes) await attempt(openLink(href))
+        }}>
+          <p>It goes to <b className="mono">{host}</b>. That may not be the place that it looks like.</p>
+        </Confirm>
+      )}
+    </>
+  )
 }
 
 function FileView({ kind, file, sent }: { kind: string; file: FileInfo; sent: boolean }) {
@@ -255,13 +283,15 @@ export async function save(file: FileInfo) {
 function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boolean }) {
   const [open, setOpen] = useState(false)
   const small = thumbnail(file)
-  const { url, failed } = useMedia(small ?? (kind === 'image' && !away ? file.source : null), small ? 'image/jpeg' : file.info?.mimetype, small ? file.info?.thumbnail_info?.size : file.info?.size)
+  // Without a small picture the whole one is fetched. A large one only when someone asks for it.
+  const waits = !small && kind === 'image' && (away || !((file.info?.size ?? Infinity) <= 2e6))
+  const { url, failed } = useMedia(small ?? (kind === 'image' && !waits ? file.source : null), small ? 'image/jpeg' : file.info?.mimetype, true, small ? file.info?.thumbnail_info?.size : file.info?.size)
   const { w = 4, h = 3 } = file.info ?? {}
   const width = Math.min(320, Math.max(150, (w / h) * 340))
   return (
     <>
       <button type="button" className="picture-button" style={{ width, aspectRatio: `${w} / ${h}` }} onClick={() => setOpen(true)} aria-label={`Open ${FILE_WORDS[kind].toLowerCase()} ${file.name}${kind === 'video' && file.info?.duration ? `, ${length(file.info.duration)}` : ''}`}>
-        {url ? <img src={url} alt="" /> : failed ? <span className="picture-gone">Not loaded</span> : !away && <span className="picture-wait" />}
+        {url ? <img src={url} alt="" /> : failed ? <span className="picture-gone">Not shown</span> : waits ? <span className="picture-gone">Photo{file.info?.size ? `, ${size(file.info.size)}` : ''}</span> : !away && <span className="picture-wait" />}
         {kind === 'video' && <span className="play"><Play size={24} fill="currentColor" aria-hidden /></span>}
         {kind === 'video' && file.info?.duration && <span className="duration">{length(file.info.duration)}</span>}
       </button>
@@ -271,7 +301,7 @@ function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boo
 }
 
 function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose: () => void }) {
-  const { url, failed } = useMedia(file.source, file.info?.mimetype, file.info?.size)
+  const { url, failed } = useMedia(file.source, file.info?.mimetype, kind === 'image', file.info?.size)
   const box = useRef<HTMLDialogElement>(null)
   useEffect(() => box.current!.showModal(), [])
   return (
@@ -281,7 +311,7 @@ function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose
         <button type="button" onClick={() => save(file)}>Save</button>
         <button type="button" onClick={onClose}>Close</button>
       </header>
-      {url ? kind === 'image' ? <img src={url} alt={file.name} /> : <video src={url} controls autoPlay playsInline /> : failed ? <p>This file couldn’t be opened.</p> : <span className="spinner" />}
+      {url ? kind === 'image' ? <img src={url} alt={file.name} /> : <video src={url} controls autoPlay playsInline /> : failed ? <p>Nacre can’t show this file. You can still save it.</p> : <span className="spinner" />}
     </dialog>
   )
 }
@@ -291,13 +321,15 @@ function Sound({ file, voice }: { file: FileInfo; voice: boolean }) {
   const [playing, setPlaying] = useState(false)
   const [at, setAt] = useState(0)
   const total = file.info?.duration ?? 0
-  const bars = file.waveform?.length ? file.waveform.map((level) => (level > 1 ? level / 1024 : level)) : Array.from({ length: 40 }, (_, index) => 0.25 + 0.2 * Math.sin(index))
+  const bars = file.waveform?.length ? file.waveform.slice(0, 120).map((level) => (level > 1 ? level / 1024 : level)) : Array.from({ length: 40 }, (_, index) => 0.25 + 0.2 * Math.sin(index))
   const loudest = Math.max(0.15, ...bars)
-  useEffect(() => () => audio.current?.pause(), [])
+  const release = useRef(() => {})
+  useEffect(() => () => { audio.current?.pause(); release.current() }, [])
   async function toggle() {
     if (!audio.current) {
       const url = await attempt(mediaUrl(file.source, file.info?.mimetype ?? 'audio/webm', file.info?.size))
       if (!url) return
+      release.current = hold(file.source)
       const player = (audio.current = new Audio(url))
       player.ontimeupdate = () => setAt(player.currentTime * 1000)
       player.onplay = () => setPlaying(true)

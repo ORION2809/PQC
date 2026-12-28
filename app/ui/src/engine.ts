@@ -1,4 +1,5 @@
 /** How the interface reaches the engine: inside the app, or over the development bridge. */
+import { tidy } from './names'
 
 export type EngineError = { code: string; message: string }
 type Listener = (data: any) => void
@@ -12,6 +13,7 @@ export function listen(event: string, listener: Listener): () => void {
 }
 
 function deliver(event: string, data: unknown) {
+  tidy(data)
   listeners.get(event)?.forEach((listener) => listener(data))
 }
 
@@ -81,7 +83,7 @@ class BridgeTransport implements Transport {
 const transport: Transport = inApp ? new AppTransport() : new BridgeTransport()
 
 /** Run an engine command. Failures reject with an `EngineError`. */
-export const run = <T = any>(command: string, args: object = {}): Promise<T> => transport.run(command, args)
+export const run = <T = any>(command: string, args: object = {}): Promise<T> => transport.run(command, args).then(tidy)
 
 export const words = (error: unknown): string =>
   (error as EngineError)?.message ?? 'Something went wrong. Try again.'

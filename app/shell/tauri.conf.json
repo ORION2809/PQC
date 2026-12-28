@@ -12,7 +12,7 @@
       { "title": "Nacre", "width": 1180, "height": 780, "minWidth": 360, "minHeight": 520, "useHttpsScheme": true }
     ],
     "security": {
-      "csp": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob: mediastream:; font-src 'self'; connect-src 'self' blob: ipc: http://ipc.localhost https: wss: ws://127.0.0.1:* ws://10.0.2.2:* http://127.0.0.1:* http://10.0.2.2:*; base-uri 'none'; form-action 'none'",
+      "csp": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob: mediastream:; font-src 'self'; connect-src 'self' blob: ipc: http://ipc.localhost https: wss:; base-uri 'none'; form-action 'none'",
       "freezePrototype": true
     }
   },

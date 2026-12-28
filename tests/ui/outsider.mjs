@@ -11,7 +11,7 @@ const need = createRequire(join(dirname(fileURLToPath(import.meta.url)), '../../
 const LIVEKIT = process.env.NACRE_TEST_LIVEKIT ?? 'ws://127.0.0.1:7880'
 const ROOMS = process.env.NACRE_TEST_LIVEKIT_ROOMS ?? 'http://127.0.0.1:7880'
 
-function ticket(grant, who = 'the-server') {
+export function ticket(grant, who = 'the-server') {
   const [key, secret] = (process.env.NACRE_TEST_LIVEKIT_KEYS ?? '').split(':').map((part) => part.trim())
   if (!secret) throw new Error('NACRE_TEST_LIVEKIT_KEYS isn’t set')
   const now = Math.floor(Date.now() / 1000)
@@ -20,7 +20,7 @@ function ticket(grant, who = 'the-server') {
   return `${body}.${createHmac('sha256', secret).update(body).digest('base64url')}`
 }
 
-async function newestRoom() {
+export async function newestRoom() {
   const answer = await fetch(`${ROOMS}/twirp/livekit.RoomService/ListRooms`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${ticket({ roomList: true })}` },
@@ -28,6 +28,18 @@ async function newestRoom() {
   })
   const { rooms } = await answer.json()
   return rooms.toSorted((a, b) => Number(b.creation_time) - Number(a.creation_time))[0].name
+}
+
+/** What a media server could do: tell the app of someone who muted themselves to send again. */
+export async function switchOn(who) {
+  const room = await newestRoom()
+  const ask = async (method, body) => (await fetch(`${ROOMS}/twirp/livekit.RoomService/${method}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${ticket({ roomAdmin: true, room })}` },
+    body: JSON.stringify({ room, identity: who, ...body }),
+  })).json()
+  const { tracks } = await ask('GetParticipant')
+  return Promise.all(tracks.map(async ({ sid }) => (await ask('MutePublishedTrack', { track_sid: sid, muted: false })).track?.muted === false))
 }
 
 async function visitor(profile) {

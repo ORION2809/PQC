@@ -47,6 +47,8 @@ port: 7880
 bind_addresses: ["127.0.0.1"]
 rtc: {tcp_port: 7881, udp_port: 7882, node_ip: ${NACRE_TEST_MEDIA_IP:-127.0.0.1}, use_external_ip: false, enable_loopback_candidate: true}
 keys: {$key: $secret}
+# Off on a real server. The tests play one that means harm.
+room: {enable_remote_unmute: true}
 YAML
 start livekit livekit-server --config "$dir/livekit.yaml"
 MATRIX_SERVER_NAME=$name MATRIX_URL=http://127.0.0.1:8008 LIVEKIT_URL=ws://127.0.0.1:7880 \

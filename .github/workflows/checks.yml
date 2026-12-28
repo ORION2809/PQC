@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - working-directory: app/ui
-        run: npm ci && npm run build
+        run: npm ci && npm test && npm run build
   libraries:
     name: Known weaknesses in libraries
     runs-on: ubuntu-24.04

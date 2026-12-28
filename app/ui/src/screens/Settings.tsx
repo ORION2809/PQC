@@ -4,9 +4,9 @@ import { Avatar, Button, Confirm, Dialog, Field, onEnter, IconButton, Row, Switc
 import { code, run, words } from '../engine'
 import { exactly, shortName } from '../format'
 import { lockNow } from '../lock'
-import { prepare } from '../media'
+import { portrait } from '../media'
 import { allowNotifications } from '../notifications'
-import { app, attempt, lockAfter, notify, readReceipts, say, stayConnected, textSize, theme, type Theme, useStore } from '../store'
+import { app, attempt, lockAfter, notify, readReceipts, say, shieldScreen, stayConnected, textSize, theme, type Theme, useStore } from '../store'
 import type { Person } from '../types'
 import { PersonRow } from './NewChat'
 import { Prove, Recovery, StartOver } from './Start'
@@ -100,8 +100,8 @@ function ProfilePage() {
           <IconButton icon={Camera} label="Change your picture" look="camera" size={16} onClick={() => picker.current?.click()} />
           <input ref={picker} type="file" accept="image/*" hidden onChange={async (event) => {
             const file = event.target.files?.[0]
-            const ready = file && (await attempt(prepare(file)))
-            if (ready) await save({ picture: ready.thumbnail ?? ready.data, mime: ready.mime })
+            const ready = file && (await attempt(portrait(file)))
+            if (ready) await save(ready)
           }} />
         </span>
         <p className="mono selectable">{user}</p>
@@ -227,6 +227,18 @@ function OneField({ title, label, now = '', action, secret, danger, onDone, chil
   )
 }
 
+/** Without a choice it goes with the app lock. */
+function ShieldSwitch() {
+  const locked = useStore(app).has_passcode
+  const on = useStore(shieldScreen) ?? locked
+  if (!window.NacreScreen) return null
+  return (
+    <section className="card">
+      <Switch label="Shield the screen" hint="No screenshots, nothing to see in the list of open apps, and no presses through what another app lays over it." on={on} onChange={shieldScreen.set} />
+    </section>
+  )
+}
+
 function LockPage() {
   const { has_passcode: on, short_passcode: short } = useStore(app)
   const after = useStore(lockAfter)
@@ -236,6 +248,7 @@ function LockPage() {
       <div className="stack">
         <p>Nacre then asks for a passcode after a while without use, and encrypts what’s on this device with it.</p>
         <PasscodeForm onDone={() => say('App lock is on')} />
+        <ShieldSwitch />
       </div>
     )
   }
@@ -248,6 +261,7 @@ function LockPage() {
           {[[1, '1 minute'], [5, '5 minutes'], [15, '15 minutes'], [60, '1 hour']].map(([minutes, label]) => <option key={minutes} value={minutes}>{label}</option>)}
         </select>
       )}</Field>
+      <ShieldSwitch />
       <Button onClick={() => attempt(lockNow())}><LockKeyhole size={17} aria-hidden /> Lock now</Button>
       {asking === 'change'
         ? <PasscodeForm changing onDone={() => { say('Your passcode is changed'); setAsking(null) }} />

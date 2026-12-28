@@ -30,7 +30,8 @@ export type Content = {
   reply?: Quote
   change?: string
   person?: string
-  person_name?: string
+  person_name?: string | null
+  old_name?: string | null
   video?: boolean
   declined_by?: string[]
 }

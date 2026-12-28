@@ -31,6 +31,7 @@ export function VerificationDialog() {
   return (
     <Dialog title={title} onClose={close}>
       <div className="verify">
+        {!flow.own_device && <p className="mono">{flow.user}</p>}
         {flow.step === 'asked' && (
           <>
             <p>{flow.own_device ? 'A device that just signed in to your account asks to be approved. If that wasn’t you, decline and change your password.' : `${other} wants to compare pictures with you. Do it together, in person or on a call.`}</p>

@@ -3,6 +3,7 @@ import { type ClipboardEvent, type KeyboardEvent, useEffect, useLayoutEffect, us
 import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { prepare, type Ready, VoiceRecorder } from '../media'
+import { fileName } from '../names'
 import { app, attempt, draftOf, keepDraft, say, useStore } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Avatar, Button, Dialog, IconButton } from './basics'
@@ -41,6 +42,22 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   const before = useRef<Editing>(null)
   /** What someone made of a message, when the change didn't go through. */
   const again = useRef<string | null>(null)
+  // The microphone goes off with the view: another chat, the lock, a warning in its place.
+  const recording = useRef<VoiceRecorder | null>(null)
+  const gone = useRef(false)
+  useEffect(() => {
+    gone.current = false
+    return () => {
+      gone.current = true
+      void recording.current?.cancel()
+    }
+  }, [])
+  async function record() {
+    const voice = await attempt(VoiceRecorder.start(() => {}))
+    if (gone.current) return void voice?.cancel()
+    recording.current = voice ?? null
+    setVoice(voice ?? null)
+  }
 
   useLayoutEffect(() => {
     const field = box.current
@@ -243,7 +260,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
         {text.trim() || editing?.kind === 'edit' ? (
           <IconButton icon={editing?.kind === 'edit' ? Check : ArrowUp} label={editing?.kind === 'edit' ? 'Save' : 'Send'} look="send" onClick={send} />
         ) : (
-          <IconButton icon={Mic} label="Record a voice message" look="send soft" onClick={async () => setVoice((await attempt(VoiceRecorder.start(() => {}))) ?? null)} />
+          <IconButton icon={Mic} label="Record a voice message" look="send soft" onClick={record} />
         )}
       </div>
       {emoji && <EmojiPicker onClose={() => setEmoji(false)} onPick={insert} />}
@@ -287,7 +304,9 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
   const [original, setOriginal] = useState(false)
   const [busy, setBusy] = useState(false)
   const [previews, setPreviews] = useState<string[]>([])
-  const pictures = files.some((file) => file.type.startsWith('image/'))
+  const pictures = files.some((file) => /^(image|video)\//.test(file.type))
+  /** Those that may still say where they were made. The person decides. */
+  const [doubtful, setDoubtful] = useState<File[] | null>(null)
   useEffect(() => {
     const urls = files.map((file) => (file.type.startsWith('image/') ? URL.createObjectURL(file) : ''))
     setPreviews(urls)
@@ -295,20 +314,29 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
   }, [files])
 
   const sending = useRef(false)
+  const went = useRef(false)
   const answers = useRef(replyTo)
   const open = useRef(true)
   useEffect(() => { open.current = true; return () => void (open.current = false) }, [])
-  async function send() {
+  async function send(these = files, anyway = original) {
     if (sending.current) return
     sending.current = true
     setBusy(true)
     const left: File[] = []
+    const unclear: File[] = []
     let words = caption
-    for (const [index, file] of files.entries()) {
+    for (const [index, file] of these.entries()) {
       // Closing the window stops before the next file.
       if (!open.current) return
       try {
-        await prepare(file, original).then((ready) => run('timeline.send_file', { room: room.id, ...ready, disappearing, caption: words || undefined, reply_to: answers.current ?? undefined }))
+        const { ready, clean } = await prepare(file, anyway)
+        if (!clean) {
+          unclear.push(file)
+          continue
+        }
+        if (!open.current) return
+        await run('timeline.send_file', { room: room.id, ...ready, disappearing, caption: words || undefined, reply_to: answers.current ?? undefined })
+        went.current = true
         words = ''
         answers.current = null
       } catch (error) {
@@ -316,22 +344,45 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
         left.push(file)
         // One file can be too big. Anything else stands in the way of the others as well.
         if (code(error) !== 'too_big') {
-          left.push(...files.slice(index + 1))
+          left.push(...these.slice(index + 1))
           break
         }
       }
     }
-    if (!left.length) return onClose()
+    // Those that didn't go, also from an earlier try.
+    const rest = files.filter((file) => !these.includes(file) || left.includes(file) || unclear.includes(file))
+    if (!rest.length) return onClose()
     setCaption(words)
-    onLeft(left)
+    onLeft(rest)
+    setDoubtful(unclear.length ? unclear : null)
     setBusy(false)
     sending.current = false
+  }
+  /** The person keeps these to themselves. What else didn't go stays in the window. */
+  function without(these: File[]) {
+    const rest = files.filter((file) => !these.includes(file))
+    if (!rest.length) return onClose()
+    onLeft(rest)
+    setDoubtful(null)
+  }
+  if (doubtful) {
+    const one = doubtful.length === 1
+    return (
+      <Dialog title="Send as it is?" onClose={onClose} footer={
+        <>
+          <Button look="plain" busy={busy} onClick={() => send(doubtful, true)}>Send anyway</Button>
+          <Button look="main" onClick={() => without(doubtful)}>Don’t send</Button>
+        </>
+      }>
+        <p>{one ? `“${fileName(doubtful[0].name)}” may say` : `${doubtful.length} of the files may say`} where and with which device {one ? 'it was' : 'they were'} made, and Nacre can’t take that out of {one ? 'this kind of file' : 'them'}.{went.current && doubtful.length === files.length && ' The others are on their way.'}</p>
+      </Dialog>
+    )
   }
   return (
     <Dialog title={files.length === 1 ? `Send ${FILE_WORDS[files[0].type.split('/')[0]]?.toLowerCase() ?? 'file'}` : `Send ${files.length} files`} onClose={onClose} footer={
       <>
         <Button look="plain" onClick={onClose}>Cancel</Button>
-        <Button look="main" busy={busy} onClick={send}>Send</Button>
+        <Button look="main" busy={busy} onClick={() => send()}>Send</Button>
       </>
     }>
       <div className={`file-previews ${files.length === 1 ? 'one' : ''}`}>
@@ -345,7 +396,7 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
       <input value={caption} onChange={(event) => setCaption(event.target.value)} placeholder="Add a caption" aria-label="Caption" onKeyDown={(event) => event.key === 'Enter' && send()} autoFocus />
       {pictures && (
         <label className="check"><input type="checkbox" checked={original} onChange={(event) => setOriginal(event.target.checked)} />
-          <span>Send the original<small>It keeps what the camera wrote into it, like the place.</small></span></label>
+          <span>Send the original<small>It keeps what the camera wrote into it, like the place and the device.</small></span></label>
       )}
     </Dialog>
   )

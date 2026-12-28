@@ -11,6 +11,7 @@ import { parseArgs } from 'node:util'
 import { cast } from './cast.mjs'
 import { until, wait } from './dice.mjs'
 import { file } from './moves.mjs'
+import { PASSWORD } from './people.mjs'
 
 const box = async (g) => (await g.look()).draft
 const type = async (g, text) => { await g.field.click(); await g.page.keyboard.type(text) }
@@ -239,6 +240,9 @@ const BUGS = {
       await g.page.keyboard.press('Control+,')
       await g.page.getByRole('button', { name: /^Account/ }).first().click()
       await g.page.getByRole('button', { name: /recovery key/i }).first().click()
+      // Only the owner may do that.
+      await g.page.getByLabel('Your password').fill(PASSWORD)
+      await g.button('Go on').click()
       await g.button('Create recovery key').click()
       const shown = await until(() => g.page.getByTestId('recovery-key').isVisible(), 15_000)
       const heading = await g.page.evaluate(() => [...document.querySelectorAll('h1')].filter((one) => one.checkVisibility()).map((one) => one.textContent))
@@ -356,6 +360,8 @@ const BUGS = {
       await until(async () => (await texts(ben)).some((text) => text.includes('I work on the 12th')), 20_000)
       const marks = await ben.page.locator('.bubble .forwarded').count()
       const item = await ben.page.evaluate(async (room) => (await window.ear.run('timeline.open', { room })).items.findLast((one) => one.text?.includes('I work on the 12th')), pair)
+      // The engine tells only the newest one who opened a chat, and that was this test. The app opens it again.
+      await ben.reload(); await until(async () => (await ben.look()).heading === 'home')
       return { there: !marks, seen: { marks, item } }
     },
   },
@@ -477,7 +483,7 @@ const BUGS = {
         await wait(250)
       }
       await ben.shot(join(out, 'shots', 'B26-ben.png'))
-      const { told } = await ben.page.evaluate((room) => { const all = Object.values(window.ear.told[room]); return { told: all.at(-1).items.length } }, pair)
+      const { told } = await ben.page.evaluate((room) => { const all = Object.values(window.ear.told[room]); return { told: all.at(-1).items?.length } }, pair)
       return { there: seen.size < 70 || !heart, seen: { before: before.list.length, away: seen.size, heart, engineTold: told } }
     },
   },
