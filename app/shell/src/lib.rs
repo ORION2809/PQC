@@ -72,6 +72,14 @@ pub fn run() {
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
     let builder = tauri::Builder::default();
+    // Two of them on the same files would each miss what the other one got.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+    }));
     #[cfg(feature = "test-driver")]
     let builder = builder
         .manage(driver::Line::default())
