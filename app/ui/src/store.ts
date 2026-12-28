@@ -92,8 +92,13 @@ const patch = (room: string, change: Partial<OpenChat>) =>
 /** What stands in the text box of each chat, as of now. The engine saves it a moment later. */
 const drafts = new Map<string, string>()
 export const draftOf = (room: string) => drafts.get(room) ?? chats.get()[room]?.draft ?? ''
+/** The same for the list of chats, as of when each chat was left. */
+export const leftOver = new Store<Record<string, string>>({})
+const noteLeftOver = (room: string, text: string) =>
+  (leftOver.get()[room] ?? '') !== text && leftOver.set((all) => ({ ...all, [room]: text }))
 let saving: { room: string; timer: number } | null = null
 export function keepDraft(room: string, text: string, wait = 600) {
+  if (!wait) noteLeftOver(room, text)
   if (draftOf(room) === text && !saving) return
   drafts.set(room, text)
   const save = () => {
@@ -182,7 +187,12 @@ function applyChanges({ room, session, changes }: Changes) {
     else if (change.op === 'remove') items.splice(change.at, 1)
     else if (change.op === 'truncate') items.length = Math.min(items.length, change.length)
   }
-  patch(room, { items })
+  // After a long time away the engine starts again with the newest messages, and the rest has to be
+  // loaded once more. The mark for the beginning is gone then.
+  const again = changes.some(({ op }) => op === 'reset' || op === 'truncate' || op === 'remove')
+  const atStart = items.some((item) => item.kind === 'start') || (chat.atStart && !again)
+  patch(room, { items, atStart })
+  if (again && !atStart && items.filter((item) => item.event).length < 25) void loadOlder(room)
 }
 
 // ----------------------------------------------------------------- events
@@ -223,6 +233,7 @@ function forget() {
   if (saving) clearTimeout(saving.timer)
   saving = null
   drafts.clear()
+  leftOver.set({})
   sessions.clear()
   rooms.set(null)
   chats.set({})

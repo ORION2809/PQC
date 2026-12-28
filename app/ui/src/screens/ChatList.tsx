@@ -3,7 +3,7 @@ import { type KeyboardEvent, useDeferredValue, useEffect, useMemo, useState } fr
 import { Avatar, Button, Empty, IconButton, Mark, Menu, spot } from '../parts/basics'
 import { run } from '../engine'
 import { gist, shortName, when } from '../format'
-import { app, attempt, connection, openChat, openRoom, rooms, typing, useStore } from '../store'
+import { app, attempt, connection, leftOver, openChat, openRoom, rooms, typing, useStore } from '../store'
 import type { Content, RoomSummary } from '../types'
 import type { Sheet } from './Home'
 
@@ -141,6 +141,7 @@ function ChatRow({ room, me, onMenu }: { room: RoomSummary; me: string; onMenu: 
   const open = useStore(openRoom) === room.id
   const writing = useStore(typing)[room.id]?.length
   const { preview } = room
+  const draft = useStore(leftOver)[room.id]?.trim()
   const unread = room.unread > 0 || room.marked_unread
   const who = preview?.own ? 'You: ' : !room.direct && preview?.content.kind === 'message' ? `${preview.name ?? shortName(preview.sender ?? '')}: ` : ''
   return (
@@ -169,7 +170,7 @@ function ChatRow({ room, me, onMenu }: { room: RoomSummary; me: string; onMenu: 
           </span>
           <span className="chat-bottom">
             <span className="preview">
-              {writing ? <i className="writing">{room.direct ? 'typing…' : 'someone is typing…'}</i> : preview ? <>{['message', 'deleted'].includes(preview.content.kind) ? who : ''}{gist(preview.content, me, preview.sender, preview.name)}</> : room.at ? '' : 'No messages yet'}
+              {writing ? <i className="writing">{room.direct ? 'typing…' : 'someone is typing…'}</i> : draft && !open ? <><i className="draft">Draft:</i> {draft}</> : preview ? <>{['message', 'deleted'].includes(preview.content.kind) ? who : ''}{gist(preview.content, me, preview.sender, preview.name)}</> : room.at ? '' : 'No messages yet'}
             </span>
             {preview?.state === 'failed' && <span className="failed-dot" title="Not sent">!</span>}
             {room.in_call && <Phone size={14} className="in-call" aria-label="Call going on" />}
