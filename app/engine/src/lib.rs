@@ -172,20 +172,24 @@ impl Engine {
     async fn answer(&self, command: &str, args: Value) -> Result<Value> {
         let closed = self.0.closed.load(Ordering::SeqCst);
         let area = command.split_once('.').map_or(command, |(area, _)| area);
-        let answer = match area {
-            // On the heap: these futures are too big for a phone thread's stack.
-            "account" | "app" => Box::pin(self.account_command(command, args)).await?,
-            "rooms" | "people" => Box::pin(self.rooms_command(command, args)).await?,
-            "timeline" | "media" => Box::pin(self.timeline_command(command, args)).await?,
-            "calls" => Box::pin(self.calls_command(command, args)).await?,
-            "trust" => Box::pin(self.trust_command(command, args)).await?,
-            _ => None,
-        };
-        // Someone locked the app or signed out meanwhile. What this found is no longer for the screen.
+        let answer: Result<Option<Value>> = async {
+            Ok(match area {
+                // On the heap: these futures are too big for a phone thread's stack.
+                "account" | "app" => Box::pin(self.account_command(command, args)).await?,
+                "rooms" | "people" => Box::pin(self.rooms_command(command, args)).await?,
+                "timeline" | "media" => Box::pin(self.timeline_command(command, args)).await?,
+                "calls" => Box::pin(self.calls_command(command, args)).await?,
+                "trust" => Box::pin(self.trust_command(command, args)).await?,
+                _ => None,
+            })
+        }
+        .await;
+        // Someone locked the app or signed out meanwhile. What this found, or why it broke off, is no
+        // longer for the screen.
         if closed != self.0.closed.load(Ordering::SeqCst) && !["account", "app"].contains(&area) {
             return Err(Error::new("locked", "Unlock the app first."));
         }
-        answer.ok_or_else(|| Error::bad_request(format!("Unknown command {command}")))
+        answer?.ok_or_else(|| Error::bad_request(format!("Unknown command {command}")))
     }
 }
 
