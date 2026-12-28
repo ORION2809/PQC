@@ -249,7 +249,7 @@ const BUGS = {
   },
   B14: {
     words: 'Opened on a line that hangs, the app shows the empty form for a new account',
-    async run({ ben: g }) {
+    async run({ ann, ben: g, pair }) {
       g.engine.line.set('hang')
       const seen = new Set()
       await g.crash(500)
@@ -260,6 +260,13 @@ const BUGS = {
       }, 12_000, 60)
       g.engine.line.set('good')
       await until(async () => (await g.look()).heading === 'home', 40_000)
+      // Without HTTP/2 on the way, only a time-out tells the engine that the old connection is dead.
+      const word = `back ${Date.now()}`
+      await ann.page.evaluate(async ([room, text]) => { await window.ear.run('timeline.open', { room }); await window.ear.run('timeline.send', { room, text, mentions: [] }) }, [pair, word])
+      const from = Date.now()
+      const back = await until(async () => (await g.page.evaluate((room) => window.ear.run('timeline.open', { room }), pair)).items.some((item) => item.text === word), 100_000, 1000)
+      seen.add(back ? `receives again after ${Math.round((Date.now() - from) / 1000)} s` : 'receives nothing any more')
+      if (!back) return { there: true, seen: [...seen] }
       return { there: seen.has('Private today, and built to stay private.') || !seen.has('Chats'), seen: [...seen] }
     },
   },
@@ -341,7 +348,8 @@ const BUGS = {
       await ben.enter(pair)
       await until(async () => (await texts(ben)).some((text) => text.includes('I work on the 12th')), 20_000)
       const marks = await ben.page.locator('.bubble .forwarded').count()
-      return { there: !marks, seen: { marks } }
+      const item = await ben.page.evaluate(async (room) => (await window.ear.run('timeline.open', { room })).items.findLast((one) => one.text?.includes('I work on the 12th')), pair)
+      return { there: !marks, seen: { marks, item } }
     },
   },
   B20: {
@@ -386,11 +394,12 @@ const BUGS = {
       await g.enter(pair)
       if (!(await g.look()).details) await g.button('Chat details').click()
       await g.page.locator('.details').getByRole('button', { name: 'Verify' }).click()
+      await g.page.getByRole('dialog').waitFor({ timeout: 15_000 })
       await ben.page.getByRole('dialog').waitFor({ timeout: 15_000 })
       await g.page.keyboard.press('Escape')
-      await until(async () => /stopped|Not confirmed/.test(await ben.page.getByRole('dialog').textContent().catch(() => '')), 10_000)
+      const ended = await until(async () => /stopped|Not confirmed/.test(await ben.page.getByRole('dialog').textContent().catch(() => '')), 15_000)
       const words = await ben.page.getByRole('dialog').textContent()
-      return { there: /in between/.test(words), seen: { words } }
+      return { there: !ended || /in between/.test(words), seen: { words } }
     },
   },
   B24: {
@@ -433,6 +442,77 @@ const BUGS = {
       const fresh = await until(async () => (await g.look()).state === 'signed_out', 15_000)
       const state = await g.page.evaluate(() => window.ear.run('app.state', {}))
       return { there: !fresh || state.has_passcode, seen: state }
+    },
+  },
+  B26: {
+    words: 'After a long time without a connection, messages and reactions from the middle of that time stay away',
+    async run({ ann: g, ben, pair }) {
+      await ben.enter(pair); await g.enter(pair)
+      await post(g, pair, 'the one that gets a heart')
+      const { event } = (await g.messages()).findLast((one) => one.text === 'the one that gets a heart')
+      await until(async () => (await ben.messages()).some((one) => one.event === event), 15_000)
+      const before = await ben.all()
+      ben.engine.line.set('cut')
+      await wait(1500)
+      await g.page.evaluate(([room, event]) => window.ear.run('timeline.react', { room, event, key: '❤️' }), [pair, event])
+      for (let n = 1; n <= 70; n++) await g.page.evaluate(([room, text]) => window.ear.run('timeline.send', { room, text, mentions: [] }), [pair, `away ${n}`])
+      await until(async () => (await g.messages()).findLast((one) => one.text === 'away 70')?.state === 'sent', 60_000)
+      ben.engine.line.set('good')
+      await until(async () => (await ben.messages()).some((one) => one.text === 'away 70'), 60_000)
+      await wait(2000)
+      // The person scrolls up slowly, all the way.
+      const seen = new Set()
+      let heart = false
+      for (let turn = 0; turn < 60; turn++) {
+        for (const one of await ben.messages()) { if (/^away /.test(one.text)) seen.add(one.text); if (one.event === event && one.reactions?.length) heart = true }
+        if (seen.size === 70 && heart) break
+        await ben.page.evaluate(() => { const view = document.querySelector('.timeline'); view.scrollTop = Math.max(0, view.scrollTop - 500) })
+        await wait(250)
+      }
+      await ben.shot(join(out, 'shots', 'B26-ben.png'))
+      const { told } = await ben.page.evaluate((room) => { const all = Object.values(window.ear.told[room]); return { told: all.at(-1).items.length } }, pair)
+      return { there: seen.size < 70 || !heart, seen: { before: before.list.length, away: seen.size, heart, engineTold: told } }
+    },
+  },
+  B27: {
+    words: 'The first message in a group, written on a bad line, can’t be opened by someone in it',
+    async run({ ann: g, ben, cleo }, c) {
+      // Ben has never had anything to do with these two.
+      const fresh = []
+      for (const one of ['omar', 'sofia']) fresh.push((c.people[one]?.gadgets ?? (await c.add(one, ['desktop'])).gadgets)[0])
+      const [omar, sofia] = fresh
+      const missed = []
+      for (let turn = 0; turn < Number(process.env.TURNS ?? 4); turn++) {
+        const { room } = await omar.page.evaluate(([name, people]) => window.ear.run('rooms.start_group', { name, people }), [`Turn ${turn}`, [sofia, ben].map((one) => one.owner.user)])
+        await until(async () => (await ben.rooms())?.some((one) => one.id === room), 20_000)
+        await sofia.page.evaluate((room) => window.ear.run('rooms.accept', { room }), room).catch(() => {})
+        // The answers to Ben's questions about the others get lost, and the message waits.
+        ben.engine.line.set(turn % 2 ? 'moved' : 'lossy')
+        for (let tries = 0; tries < 8; tries++) if (await ben.page.evaluate((room) => window.ear.run('rooms.accept', { room }).then(() => true, () => false), room)) break
+        if (turn % 2 === 0) ben.engine.line.set('cut')
+        await until(async () => (await ben.rooms())?.some((one) => one.id === room && !one.invited), 5000)
+        await ben.page.evaluate((room) => window.ear.run('timeline.open', { room }), room).catch(() => {})
+        await ben.page.evaluate(([room, text]) => window.ear.run('timeline.send', { room, text, mentions: [] }), [room, `first words ${turn}`]).catch((error) => missed.push(`not taken: ${error.message.split('\n')[0]}`))
+        if (turn % 2) await wait(4000)
+        ben.engine.line.set('good')
+        for (const g of [omar, sofia]) {
+          const read = await until(async () => { const { items } = await g.page.evaluate((room) => window.ear.run('timeline.open', { room }), room); return items.some((item) => item.text === `first words ${turn}`) }, 25_000, 1000)
+          if (!read) missed.push(`${turn} ${g.owner.id}`)
+        }
+      }
+      return { there: missed.length > 0, seen: { missed } }
+    },
+  },
+  B28: {
+    words: 'The list of chats doesn’t say where something is half written',
+    async run({ ann: g, pair, second }) {
+      await g.enter(pair); await type(g, 'still thinking')
+      await g.enter(second); await wait(600)
+      const row = g.page.locator('.chat-row', { hasText: 'still thinking' })
+      const says = await row.count()
+      await g.enter(pair); await g.field.fill(''); await g.enter(second); await wait(600)
+      const after = await row.count()
+      return { there: !says || after > 0, seen: { says, afterEmptying: after } }
     },
   },
 }

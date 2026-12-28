@@ -37,7 +37,8 @@ export class Book {
       if (!note) return
       // While it isn't clear whether the change went out, both are fine.
       if (error) note.texts = [...(note.texts ?? [note.text]), args.text]
-      else { note.text = args.text; note.texts = null; note.edited = at }
+      // Changed on two devices at nearly the same moment: the server's order decides, whichever that is.
+      else { note.texts = note.edited && at - note.edited < 15_000 ? [...(note.texts ?? []), note.text] : null; note.text = args.text; note.edited = at }
     }
     if (command === 'timeline.delete') {
       const note = this.notes.get(this.events.get(args.event))
