@@ -465,24 +465,30 @@ impl Engine {
     async fn stay_in_call(&self, active: &Arc<Active>, open: &Arc<OpenCall>) -> Result<()> {
         let key = state_key(&open.me);
         let content = membership(&open.me, &open.call);
-        let goodbye = open
-            .room
-            .send_state_event_raw(CALL_MEMBER, &key, json!({}))
-            .into_delayed(GONE_AFTER)
-            .await;
-        let goodbye = match goodbye {
-            Ok(goodbye) => Some(goodbye.delay_id),
-            Err(error) => {
-                let error = Error::from(error);
-                // Without a goodbye, a device that is lost now would stay in the call for hours.
-                if error.code == "offline" {
-                    return Err(error);
-                }
-                tracing::warn!(
-                    "This server has no delayed events, so a lost device stays in the call"
-                );
-                None
+        // Without a goodbye, a device that is lost now would stay in the call for hours. Only a server
+        // that really doesn't know them gets by without: others can refuse once, for example when the
+        // sign-in ran out at this very moment.
+        let mut tries = 0;
+        let goodbye = loop {
+            let goodbye = open
+                .room
+                .send_state_event_raw(CALL_MEMBER, &key, json!({}))
+                .into_delayed(GONE_AFTER)
+                .await;
+            let error = match goodbye {
+                Ok(goodbye) => break Some(goodbye.delay_id),
+                Err(error) => error,
+            };
+            tracing::warn!("The server didn't take the goodbye for a call: {error:?}");
+            if unknown_to_the_server(&error) {
+                break None;
             }
+            tries += 1;
+            let error = Error::from(error);
+            if error.code == "offline" || tries == 3 {
+                return Err(error);
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
         };
         open.goodbye
             .lock()
@@ -1144,6 +1150,16 @@ fn membership(me: &Member, call: &str) -> Value {
         "foci_preferred": [],
         "io.github.orion2809.call": call,
     })
+}
+
+/// Whether a server says that it has no delayed events, or allows none as long as ours.
+fn unknown_to_the_server(error: &matrix_sdk::Error) -> bool {
+    let matrix_sdk::Error::Http(error) = error else {
+        return false;
+    };
+    error
+        .as_client_api_error()
+        .is_some_and(|error| matches!(error.status_code.as_u16(), 400 | 404 | 405 | 501))
 }
 
 fn state_key(member: &Member) -> String {

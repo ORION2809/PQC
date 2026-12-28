@@ -901,6 +901,38 @@ const BUGS = {
       return { there: smooth.length > 0, seen: { smooth } }
     },
   },
+  B47: {
+    words: 'On a line that loses answers: accepting a chat again says “wrong room state”, and mute says “Unable to add push rule”',
+    async run({ ann: g, ben, cleo, pair }) {
+      const ask = (one, command, args) => one.page.evaluate(([command, args]) => window.ear.run(command, args).then(() => 'done', (error) => `${error.code}: ${error.message}`), [command, args])
+      await cleo.page.evaluate((user) => window.ear.run('rooms.start_group', { name: 'Twice', people: [user] }), ben.owner.user)
+      const invited = async () => (await ben.rooms())?.find((one) => one.invited && one.name === 'Twice')?.id
+      const room = await until(invited, 20_000)
+      const both = await Promise.all([ask(ben, 'rooms.accept', { room }), ask(ben, 'rooms.accept', { room })])
+      await until(async () => (await ben.rooms())?.some((one) => one.id === room && !one.invited), 15_000)
+      const again = await ask(ben, 'rooms.accept', { room })
+      g.engine.line.set('cut'); await wait(300)
+      const mute = await ask(g, 'rooms.mute', { room: pair, on: true })
+      g.engine.line.set('good')
+      return { there: !both.includes('done') || again !== 'done' || !mute.includes('can’t be reached'), seen: { both, again, mute } }
+    },
+  },
+  B48: {
+    words: 'The sign-in runs out in the second someone joins a call: when that device is lost, the chat shows the call for hours',
+    async run({ ann: g, ben, pair }, c) {
+      await g.enter(pair)
+      g.engine.line.set('refused')
+      await g.button('Voice call').click()
+      await until(async () => (await g.page.evaluate((room) => window.ear.run('calls.members', { room }), pair)).members.length > 0, 20_000)
+      // What the server says for this device when it goes silent.
+      const db = new DatabaseSync(c.world.db, { readOnly: true })
+      const waiting = await until(async () => db.prepare('select count(*) n from delayed_events where room_id = ?').get(pair).n > 0, 5000)
+      db.close(); g.engine.line.set('good')
+      await g.button('Leave the call').first().click()
+      await ben.button('Decline').click({ timeout: 2000 }).catch(() => {})
+      return { there: !waiting, seen: { goodbyeWithTheServer: Boolean(waiting) } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, offset: { type: 'string', default: '0' } } })

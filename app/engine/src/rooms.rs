@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::future::join_all;
 use matrix_sdk::{
-    Room, RoomMemberships, RoomState,
+    Room, RoomDisplayName, RoomMemberships, RoomState,
     notification_settings::RoomNotificationMode,
     room::RoomMember,
     ruma::{
@@ -152,13 +152,18 @@ impl Engine {
                 let details = room.invite_details().await.ok();
                 // Asked before joining: only the invitation says so until the account data is there.
                 let direct = room.is_direct().await.unwrap_or(false);
-                room.join().await?;
+                // First, because joining can work without an answer coming back. Then the chat is
+                // there, and nothing would say any more that it's one for two.
                 if direct && let Some(inviter) = details.and_then(|details| details.inviter) {
                     let inviter = inviter.user_id().to_owned();
                     client
                         .account()
                         .mark_as_dm(room.room_id(), &[inviter])
                         .await?;
+                }
+                // Someone who taps twice, or taps again after a lost answer, is in already.
+                if room.state() != RoomState::Joined {
+                    room.join().await?;
                 }
                 done()
             }
@@ -516,6 +521,9 @@ async fn summary(room: &Room) -> Value {
 
 pub(crate) async fn name(room: &Room) -> String {
     match room.display_name().await {
+        // Everyone else has left. It keeps their name: that nobody is there is said in the chat.
+        Ok(RoomDisplayName::EmptyWas(name)) => name,
+        Ok(RoomDisplayName::Empty) => "Nobody here".to_owned(),
         Ok(name) => name.to_string(),
         Err(_) => room.room_id().to_string(),
     }

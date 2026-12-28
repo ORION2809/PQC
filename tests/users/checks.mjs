@@ -112,6 +112,8 @@ export async function check({ world, book, people, note, shots }) {
         if (one.quiet && /doesn’t have the key/.test(one.text)) {
           const sender = byUser.get(sent?.sender)
           const before = g.approved && sent?.at < g.approved
+          // Written in the last moments of a phone that is gone, and its keys with it.
+          if (before && g.approved - sent.at < 30_000) continue
           add(before ? 'unreadable-history' : right?.since < 15_000 ? 'unreadable-new-member' : 'unreadable', `A message can’t be opened: “This device doesn’t have the key for this message”${before ? ' (sent before this device was signed in)' : right?.since < 15_000 ? ' (sent just after this person was invited)' : ''}`, { ...where, seen: { event: one.event, at: sent?.at, afterJoining: right?.since, sender: sender?.id, senderDevices: sender?.gadgets.length, mine: g.approved, fullDisk: g.diskFull ?? null } })
         }
         if (one.warning) add('warning', `A message carries a warning: ${one.warning}`, { ...where, seen: { event: one.event, sender: sent?.sender } })
@@ -174,10 +176,11 @@ export async function check({ world, book, people, note, shots }) {
     const devices = gadgets.filter((g) => shown.get(g).has(room))
     const reactions = new Map()
     // Whoever blocked someone doesn't see that person's reactions either.
-    for (const g of devices.filter((one) => !one.owner.everBlocked.size)) for (const one of shown.get(g).get(room)) if (one.event && !one.quiet) reactions.set(one.event, [...(reactions.get(one.event) ?? []), [g.name, one.reactions.map((key) => key.replace('*', '')).join(' ')]])
+    for (const g of devices.filter((one) => !one.owner.everBlocked.size)) for (const one of shown.get(g).get(room)) if (one.event && !one.quiet && !(truth.get(room).find(({ id }) => id === one.event)?.at < g.approved)) reactions.set(one.event, [...(reactions.get(one.event) ?? []), [g.name, one.reactions.map((key) => key.replace('*', '')).join(' ')]])
     for (const [event, all] of reactions) if (new Set(all.map(([, key]) => key)).size > 1) add('reactions-differ', 'People see different reactions on the same message', { room, device: all[0][0], seen: { event, all } })
+    // A group without a name of its own is called after the others in it, so by everyone in another way.
     const names = new Set()
-    for (const g of devices) { const one = (await g.rooms())?.find((line) => line.id === room); if (one && !one.direct) names.add(one.name) }
+    if (truth.get(room).some((one) => one.type === 'm.room.name' && one.content.name)) for (const g of devices) { const one = (await g.rooms())?.find((line) => line.id === room); if (one && !one.direct) names.add(one.name) }
     if (names.size > 1) add('names-differ', 'The group has different names on different devices', { room, seen: [...names] })
   }
   for (const g of gadgets) {

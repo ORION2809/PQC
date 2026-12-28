@@ -115,6 +115,11 @@ fn internal(error: &impl std::fmt::Display) -> Error {
             "This device has no space left. Free some and try again.",
         );
     }
+    // Some parts of the library only hand on the words of a lost connection, with the address in
+    // it, or say that a rule for notifications couldn't be changed. Nobody can do much with those.
+    if words.contains("error sending request") || words.starts_with("Unable to ") {
+        return Error::new("offline", "The server can’t be reached.");
+    }
     Error::new("internal", words)
 }
 
