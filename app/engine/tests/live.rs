@@ -886,6 +886,32 @@ async fn a_new_recovery_key_makes_a_new_backup() {
     phone.sees(&room, "before").await;
 }
 
+/// Whatever the server does with what it keeps, the screen for the recovery key gives an answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_recovery_key_opens_or_says_why_not() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let (_alice, user, recovery) = register(&server, "alice").await;
+    let laptop = Device::new().await;
+    let sign_in = json!({ "server": between.address, "username": user, "password": PASSWORD });
+    laptop.run("account.login", sign_in).await;
+
+    let key = json!({ "recovery_key": recovery });
+    between.set(|request| {
+        let broken = json!({ "errcode": "M_UNKNOWN", "error": "Broken" });
+        request
+            .contains("/account_data/m.secret_storage")
+            .then_some((500, broken))
+    });
+    let unanswered = laptop
+        .engine
+        .dispatch("trust.unlock_recovery", key.clone())
+        .await;
+    assert_eq!(unanswered.unwrap_err().code, "offline");
+    between.set(|_| None);
+    laptop.run("trust.unlock_recovery", key).await;
+}
+
 fn fresh_key(event: &Value, identity: &str) -> Option<(u64, String)> {
     (event["identity"] == *identity).then(|| {
         (

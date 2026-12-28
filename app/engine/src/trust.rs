@@ -8,6 +8,7 @@ use matrix_sdk::{
     encryption::{
         VerificationState,
         identities::UserIdentity,
+        secret_storage::SecretStorageError,
         verification::{
             SasState, SasVerification, Verification, VerificationRequest, VerificationRequestState,
         },
@@ -29,6 +30,7 @@ use matrix_sdk_base::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::time::timeout;
 
 use crate::{Active, Engine, Error, Result, account, done, parse};
 
@@ -153,25 +155,37 @@ impl Engine {
             // Approves this device and brings the history back.
             "trust.unlock_recovery" => {
                 let Unlock { recovery_key } = parse(args)?;
-                let store = encryption
-                    .secret_storage()
-                    .open_secret_store(recovery_key.trim())
-                    .await
-                    .map_err(|_| {
-                        Error::new(
+                let storage = encryption.secret_storage();
+                let store = in_time(storage.open_secret_store(recovery_key.trim()))
+                    .await?
+                    .map_err(|error| match error {
+                        SecretStorageError::Sdk(error) => error.into(),
+                        _ => Error::new(
                             "wrong_recovery_key",
                             "That recovery key doesn’t fit this account.",
-                        )
+                        ),
                     })?;
-                store.import_secrets().await.map_err(secret_storage)?;
-                self.see_own_approval(client).await?;
+                in_time(store.import_secrets())
+                    .await?
+                    .map_err(secret_storage)?;
+                in_time(self.see_own_approval(client)).await??;
+                let _turn = active.backup.lock().await;
                 let backup = encryption.symmetric_backup();
-                let restored = match backup.enable_from(&store).await {
-                    Ok(true) => backup.restore().await?,
-                    Ok(false) => 0,
-                    Err(error) => {
-                        // The device is approved all the same. Say what's missing.
+                let restoring = async {
+                    if !backup.enable_from(&store).await? {
+                        return Ok(0);
+                    }
+                    backup.restore().await
+                };
+                let restored = match timeout(Duration::from_secs(120), restoring).await {
+                    Ok(Ok(count)) => count,
+                    // The device is approved all the same.
+                    Ok(Err(error)) => {
                         tracing::warn!("The backup can't be used: {error}");
+                        0
+                    }
+                    Err(_) => {
+                        tracing::warn!("The backup didn't arrive in time");
                         0
                     }
                 };
@@ -336,6 +350,12 @@ impl Engine {
         let encryption = client.encryption();
         let device = encryption.get_own_device().await?;
         let user = client.user_id().expect("signed in");
+        let backup = encryption.symmetric_backup().is_enabled().await?;
+        // Without an answer: the backup is only set up together with a recovery key. The app
+        // also opens without a connection, so it doesn't wait long for what it knows.
+        let patience = Duration::from_secs(if backup { 3 } else { 20 });
+        let recovery = timeout(patience, encryption.secret_storage().is_enabled()).await;
+        let recovery = recovery.ok().and_then(Result::ok).unwrap_or(backup);
         Ok(Protection {
             identity: encryption.get_user_identity(user).await?.is_some(),
             device_approved: device.is_some_and(|device| device.is_cross_signed_by_owner())
@@ -343,12 +363,8 @@ impl Engine {
                     .cross_signing_status()
                     .await
                     .is_some_and(|keys| keys.has_self_signing),
-            recovery: encryption
-                .secret_storage()
-                .is_enabled()
-                .await
-                .unwrap_or(false),
-            backup: encryption.symmetric_backup().is_enabled().await?,
+            recovery,
+            backup,
             key_exchange: "X25519 with ML-KEM-1024, then ML-KEM-768 at every turn",
         })
     }
@@ -754,6 +770,13 @@ impl Engine {
 fn fingerprint(identity: &UserIdentity) -> Option<String> {
     let key = identity.master_key().get_first_key()?;
     Some(key.to_base64())
+}
+
+/// The library asks a failing server again and again for a quarter of an hour.
+/// Nobody waits that long in front of a button.
+async fn in_time<T>(work: impl Future<Output = T>) -> Result<T> {
+    let answer = timeout(Duration::from_secs(20), work).await;
+    answer.map_err(|_| Error::new("offline", "The server doesn’t answer. Try again later."))
 }
 
 fn secret_storage(error: impl std::fmt::Display) -> Error {

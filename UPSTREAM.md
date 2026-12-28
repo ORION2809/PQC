@@ -65,6 +65,7 @@ Changed:
 - `crates/matrix-sdk-crypto/src/olm/group_sessions/outbound.rs`
 - `crates/matrix-sdk-crypto/src/olm/mod.rs`
 - `crates/matrix-sdk-crypto/src/olm/session.rs`
+- `crates/matrix-sdk-crypto/src/secret_storage.rs`
 - `crates/matrix-sdk-crypto/src/session_manager/group_sessions/mod.rs`
 - `crates/matrix-sdk-crypto/src/session_manager/group_sessions/share_strategy.rs`
 - `crates/matrix-sdk-crypto/src/session_manager/sessions.rs`
