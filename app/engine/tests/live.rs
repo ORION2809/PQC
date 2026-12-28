@@ -198,6 +198,9 @@ async fn chat_between_two_people() {
     let Some(server) = server() else { return };
     let ((alice, _, recovery), (bob, bob_id, _)) =
         tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    // By the whole address, while the server keeps his name from her.
+    let found = alice.run("people.search", json!({ "query": bob_id })).await;
+    assert_eq!(found["people"], json!([{ "user_id": bob_id }]));
     let room = chat(&alice, &bob, &bob_id).await;
 
     alice

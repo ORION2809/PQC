@@ -267,10 +267,19 @@ impl Engine {
                 let mut people: Vec<Value> = Vec::new();
                 if let Ok(user) = UserId::parse(query) {
                     // A full address also finds people the directory hides.
-                    if let Ok(profile) = client.account().fetch_user_profile_of(&user).await {
-                        let name = profile.get("displayname").cloned();
-                        let avatar = profile.get("avatar_url").cloned();
-                        people.push(json!({ "user_id": user, "name": name, "avatar": avatar }));
+                    match client.account().fetch_user_profile_of(&user).await {
+                        Ok(profile) => {
+                            let name = profile.get("displayname").cloned();
+                            let avatar = profile.get("avatar_url").cloned();
+                            people.push(json!({ "user_id": user, "name": name, "avatar": avatar }));
+                        }
+                        // The server keeps names to people who share a chat. Whether there's
+                        // someone at that address shows when a chat with them starts.
+                        Err(error) => {
+                            if Error::from(error).code == "forbidden" {
+                                people.push(json!({ "user_id": user }));
+                            }
+                        }
                     }
                 } else if !query.is_empty() {
                     for user in client.search_users(query, 20).await?.results {
