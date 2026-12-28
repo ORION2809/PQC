@@ -4,3 +4,89 @@ matrix-org/vodozemac       a2e272355c9dda8b0aaeb4fad8fa61f89e021f8d (0.12.0)
 livekit/livekit            677b45f5edf8d9f6cb01a366b7536077b19371d3
 livekit/rust-sdks          3e9c6ef26537d11623a56729ffb56f42cccfe2a0
 element-hq/synapse         2c2045facfb70de89bbaf98ab8d7f46bd4e6151a
+
+# What was changed
+
+The Apache licence asks for changed files to be marked. These are all of them, changed for Nacre in
+December 2026 and compared with the commits above. Everything else in `core/` is as it was upstream.
+
+## `core/vodozemac`
+
+Changed:
+
+- `Cargo.toml`
+- `benches/olm_benchmark.rs`
+- `src/cipher/mod.rs`
+- `src/lib.rs`
+- `src/olm/account/fallback_keys.rs`
+- `src/olm/account/mod.rs`
+- `src/olm/account/one_time_keys.rs`
+- `src/olm/messages/message.rs`
+- `src/olm/messages/mod.rs`
+- `src/olm/messages/pre_key.rs`
+- `src/olm/mod.rs`
+- `src/olm/session/double_ratchet.rs`
+- `src/olm/session/message_key.rs`
+- `src/olm/session/mod.rs`
+- `src/olm/session/ratchet.rs`
+- `src/olm/session/receiver_chain.rs`
+- `src/olm/session/root_key.rs`
+- `src/olm/session_config.rs`
+- `src/olm/session_keys.rs`
+- `src/olm/shared_secret.rs`
+- `src/types/mod.rs`
+
+Added:
+
+- `afl/olm-v3-decryption/`
+- `contrib/check_olm_v3_vectors.py`
+- `src/olm/hybrid_tests.rs`
+- `src/olm/testdata/`
+- `src/types/mlkem.rs`
+- `src/types/testdata/`
+
+## `core/matrix-rust-sdk`
+
+Changed:
+
+- `Cargo.lock`
+- `Cargo.toml`
+- `crates/matrix-sdk-base/Cargo.toml`
+- `crates/matrix-sdk-crypto/Cargo.toml`
+- `crates/matrix-sdk-crypto/src/backups/mod.rs`
+- `crates/matrix-sdk-crypto/src/gossiping/machine.rs`
+- `crates/matrix-sdk-crypto/src/identities/device.rs`
+- `crates/matrix-sdk-crypto/src/identities/user.rs`
+- `crates/matrix-sdk-crypto/src/machine/mod.rs`
+- `crates/matrix-sdk-crypto/src/machine/tests/mod.rs`
+- `crates/matrix-sdk-crypto/src/olm/account.rs`
+- `crates/matrix-sdk-crypto/src/olm/group_sessions/inbound.rs`
+- `crates/matrix-sdk-crypto/src/olm/group_sessions/outbound.rs`
+- `crates/matrix-sdk-crypto/src/olm/mod.rs`
+- `crates/matrix-sdk-crypto/src/olm/session.rs`
+- `crates/matrix-sdk-crypto/src/session_manager/group_sessions/mod.rs`
+- `crates/matrix-sdk-crypto/src/session_manager/group_sessions/share_strategy.rs`
+- `crates/matrix-sdk-crypto/src/session_manager/sessions.rs`
+- `crates/matrix-sdk-crypto/src/store/mod.rs`
+- `crates/matrix-sdk-crypto/src/types/events/room/encrypted.rs`
+- `crates/matrix-sdk-crypto/src/types/mod.rs`
+- `crates/matrix-sdk-crypto/src/types/one_time_keys.rs`
+- `crates/matrix-sdk-ui/Cargo.toml`
+- `crates/matrix-sdk-ui/src/room_list_service/mod.rs`
+- `crates/matrix-sdk-ui/src/timeline/event_handler.rs`
+- `crates/matrix-sdk-ui/src/timeline/event_item/content/reply.rs`
+- `crates/matrix-sdk/Cargo.toml`
+- `crates/matrix-sdk/src/encryption/backups/mod.rs`
+- `crates/matrix-sdk/src/encryption/identities/users.rs`
+- `crates/matrix-sdk/src/encryption/mod.rs`
+- `crates/matrix-sdk/src/encryption/secret_storage/secret_store.rs`
+- `crates/matrix-sdk/src/latest_events/latest_event/builder.rs`
+- `crates/matrix-sdk/src/lib.rs`
+- `crates/matrix-sdk/src/room/futures.rs`
+- `crates/matrix-sdk/src/room/mod.rs`
+- `crates/matrix-sdk/src/sliding_sync/mod.rs`
+
+Added:
+
+- `crates/matrix-sdk-crypto/src/backups/symmetric.rs`
+- `crates/matrix-sdk/src/encryption/symmetric_backup.rs`

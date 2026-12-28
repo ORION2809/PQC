@@ -1,0 +1,35 @@
+Nacre
+Copyright 2026 ORION2809 and contributors
+
+This product is licensed under the Apache License, Version 2.0. See the file LICENSE.
+
+------------------------------------------------------------------------
+Changed copies of other projects in this repository
+
+core/vodozemac
+  vodozemac, https://github.com/matrix-org/vodozemac
+  Copyright The Matrix.org Foundation C.I.C., Damir Jelić and others, as named at the top of each file
+  Apache License, Version 2.0, see core/vodozemac/LICENSE
+  CHANGED for Nacre in 2026: a new version 3 of Olm, which agrees its keys by X25519 and ML-KEM together.
+
+core/matrix-rust-sdk
+  matrix-rust-sdk, https://github.com/matrix-org/matrix-rust-sdk
+  Copyright The Matrix.org Foundation C.I.C., Damir Jelić and others, as named at the top of each file
+  Apache License, Version 2.0, see core/matrix-rust-sdk/LICENSE
+  CHANGED for Nacre in 2026: a post-quantum mode that uses only version 3, and a symmetric key backup.
+
+The exact starting commits, and every file that was changed or added, are listed in UPSTREAM.md.
+
+------------------------------------------------------------------------
+Parts that the app is built with and that this repository doesn't contain
+
+Among them: LiveKit's JavaScript client (Copyright LiveKit, Inc.), libcrux-ml-kem (Cryspen), Tauri,
+React, Vite, Lucide and the typeface Schibsted Grotesk (SIL Open Font License 1.1, Copyright 2023 The
+Schibsted-Grotesk Project Authors). Each keeps its own licence. app/licences.py collects all of them
+with their full texts and notices, and the app shows the list under Settings, Licences.
+
+The chat server Synapse and the media server LiveKit run next to the app, unmodified. They aren't part of
+this repository. Synapse is licensed under the AGPL-3.0 or commercially, LiveKit under Apache-2.0.
+
+Nacre isn't made or endorsed by The Matrix.org Foundation, Element or LiveKit. Their names belong to them
+and are used only to say what Nacre is built on.
