@@ -404,22 +404,15 @@ impl Engine {
             .map_err(wrong_password)?;
         self.save_session(&client, &args.server).await?;
 
-        // An account without an identity yet (made elsewhere, never used for
-        // encrypted chats) gets one now. Otherwise this device waits for the
-        // recovery key or another device.
+        // An account gets its identity where it's registered. When the server
+        // shows none here, it may be hiding it, and a new one would shut out
+        // the user's other devices. So that waits for the user to choose it.
         client
             .encryption()
             .wait_for_e2ee_initialization_tasks()
             .await;
         let user = client.user_id().expect("signed in").to_owned();
-        if client
-            .encryption()
-            .request_user_identity(&user)
-            .await?
-            .is_none()
-        {
-            Box::pin(self.approve_first_device(&client, &args.password)).await?;
-        }
+        client.encryption().request_user_identity(&user).await?;
         Box::pin(self.open(client)).await
     }
 

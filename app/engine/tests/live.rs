@@ -455,6 +455,48 @@ async fn only_the_identity_that_was_shown_is_accepted() {
     bob.sees(&room, "for Bob alone").await;
 }
 
+/// An account that the server shows without an identity: the app closed while it was made, or the
+/// server hides it. Signing in changes nothing about it until the user says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_in_makes_no_new_identity_by_itself() {
+    let Some(server) = server() else { return };
+    let username = format!(
+        "unfinished{:x}",
+        u32::from_be_bytes(random_secret()[..4].try_into().unwrap())
+    );
+    let made = matrix_sdk::reqwest::Client::new()
+        .post(format!("{server}/_matrix/client/v3/register"))
+        .body(
+            json!({
+                "username": username, "password": PASSWORD, "auth": { "type": "m.login.dummy" },
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert!(made.status().is_success());
+
+    let device = Device::new().await;
+    let state = device
+        .run(
+            "account.login",
+            json!({ "server": server, "username": username, "password": PASSWORD }),
+        )
+        .await;
+    assert_eq!(state["phase"], "needs_approval");
+    assert_eq!(state["protection"]["identity"], false);
+    let state = device.run("trust.look_again", json!({})).await;
+    assert_eq!(state["protection"]["identity"], false);
+
+    device
+        .run("trust.start_over", json!({ "password": PASSWORD }))
+        .await;
+    let state = device.run("app.state", json!({})).await;
+    assert_eq!(state["phase"], "needs_recovery");
+    assert_eq!(state["protection"]["identity"], true);
+}
+
 fn fresh_key(event: &Value, identity: &str) -> Option<(u64, String)> {
     (event["identity"] == *identity).then(|| {
         (

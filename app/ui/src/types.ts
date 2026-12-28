@@ -1,4 +1,5 @@
 export type Protection = {
+  identity: boolean
   device_approved: boolean
   recovery: boolean
   backup: boolean

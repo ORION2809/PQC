@@ -215,6 +215,7 @@ export function Approve() {
   const [problem, setProblem] = useState<string | null>(null)
   const [waiting, setWaiting] = useState(false)
   const [lost, setLost] = useState(false)
+  if (state.protection && !state.protection.identity) return <NoIdentity />
   return (
     <Frame
       title="Approve this device."
@@ -248,6 +249,33 @@ export function Approve() {
         <button type="button" className="link" onClick={() => attempt(run('account.logout'))}>Sign out</button>
       </div>
       {lost && <StartOver onClose={() => setLost(false)} />}
+    </Frame>
+  )
+}
+
+/** The server shows no security identity for the account. It may be hiding one, so the person decides. */
+function NoIdentity() {
+  const me = shortName(useStore(app).user_id ?? '')
+  const [busy, setBusy] = useState(false)
+  const [making, setMaking] = useState(false)
+  return (
+    <Frame
+      title="No security identity."
+      lead={<>The server says that {me} has none. Without it, this device can’t be approved.</>}
+    >
+      <p>If you use this account on another device, it has one, and the server isn’t showing it. Try again, or ask whoever runs the server.</p>
+      <Button look="main" wide busy={busy} onClick={async () => {
+        setBusy(true)
+        const now = await attempt(run('trust.look_again'))
+        if (now && !now.protection.identity) say('The server still shows none.', 'error')
+        setBusy(false)
+      }}>Try again</Button>
+      <p>If you only just made this account and it was never finished, make its identity now.</p>
+      <Button wide onClick={() => setMaking(true)}>Make a new identity</Button>
+      <div className="pair links">
+        <button type="button" className="link" onClick={() => attempt(run('account.logout'))}>Sign out</button>
+      </div>
+      {making && <StartOver onClose={() => setMaking(false)} />}
     </Frame>
   )
 }

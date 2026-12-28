@@ -29,6 +29,8 @@ use crate::{Active, Engine, Error, Result, account, done, parse};
 /// What protects the account right now. All of it is read from live state.
 #[derive(Serialize)]
 pub(crate) struct Protection {
+    /// The server showed a security identity of this account.
+    pub identity: bool,
     /// This device was approved with the recovery key or another device.
     pub device_approved: bool,
     /// The user has a recovery key.
@@ -92,6 +94,14 @@ impl Engine {
         let encryption = client.encryption();
         Ok(match command {
             "trust.protection" => Some(json!(self.protection(client).await?)),
+            // The server showed no identity of this account. Maybe it does now.
+            "trust.look_again" => {
+                let user = client.user_id().expect("signed in");
+                encryption.request_user_identity(user).await?;
+                let state = self.state().await?;
+                self.emit("app.state", &state);
+                Some(state)
+            }
             // Makes a new recovery key. An older one stops working.
             "trust.create_recovery" => {
                 self.must_be_approved(client).await?;
@@ -292,7 +302,9 @@ impl Engine {
     pub(crate) async fn protection(&self, client: &Client) -> Result<Protection> {
         let encryption = client.encryption();
         let device = encryption.get_own_device().await?;
+        let user = client.user_id().expect("signed in");
         Ok(Protection {
+            identity: encryption.get_user_identity(user).await?.is_some(),
             device_approved: device.is_some_and(|device| device.is_cross_signed_by_owner())
                 && encryption
                     .cross_signing_status()
@@ -568,6 +580,7 @@ impl Engine {
 
         // Tell the interface when someone's identity or our own approval changes.
         let (engine, encryption) = (self.clone(), client.encryption());
+        let own = client.user_id().expect("signed in").to_owned();
         active.spawn(async move {
             let Ok(changes) = encryption.user_identities_stream().await else {
                 return;
@@ -576,6 +589,11 @@ impl Engine {
             while let Some(change) = changes.next().await {
                 let people: Vec<_> = change.new.keys().chain(change.changed.keys()).collect();
                 engine.emit("trust.identities", json!({ "people": people }));
+                if people.contains(&&own)
+                    && let Ok(state) = engine.state().await
+                {
+                    engine.emit("app.state", state);
+                }
             }
         });
         let (engine, encryption) = (self.clone(), client.encryption());
