@@ -1,5 +1,6 @@
 import { X, type LucideIcon } from 'lucide-react'
 import { type ButtonHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { initials } from '../format'
 import { useMedia } from '../media'
 import { toasts, useStore } from '../store'
@@ -218,7 +219,8 @@ export function Menu({ at, entries, onClose, head }: { at: { x: number; y: numbe
     const all = [...box.current!.querySelectorAll<HTMLElement>('[role=menuitem]')]
     all[(all.indexOf(document.activeElement as HTMLElement) + step + all.length) % all.length]?.focus()
   }
-  return (
+  // On the page's body, so that no pane with a blur or a slide behind it becomes the box it's placed in.
+  return createPortal(
     <div className="menu-back" onMouseDown={(event) => event.target === event.currentTarget && onClose()} onContextMenu={(event) => event.preventDefault()}>
       <div
         ref={box}
@@ -253,7 +255,8 @@ export function Menu({ at, entries, onClose, head }: { at: { x: number; y: numbe
           </button>
         ))}
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 
