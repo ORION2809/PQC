@@ -18,8 +18,8 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: 22 }
       # A machine with an inner address only, as in the cloud. Its public address belongs to nobody
       # (RFC 5737) and works from here alone: from the inside it leads nowhere.
@@ -127,7 +127,7 @@ jobs:
           docker exec machine bash -c 'sysctl -qw net.ipv4.conf.all.route_localnet=1'
           docker exec machine nacre-check
           test "$before" = "$(docker exec machine sha256sum /etc/nacre/signing-key /etc/nacre/livekit-secret /etc/nacre/name)"
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry
@@ -188,6 +188,6 @@ jobs:
       - name: How it did
         if: always()
         run: docker exec machine bash -c 'free -m; journalctl -b --no-pager -u synapse -u livekit -u nacre-ticket -u nginx -u caddy -p warning -n 60 | cut -c1-300; cat /var/log/nginx/error.log | tail -20'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with: { name: server, path: out }
