@@ -128,11 +128,8 @@ impl Engine {
             }
             "app.set_passcode" => {
                 let NewPasscode { passcode, current } = parse(args)?;
-                if passcode
-                    .as_deref()
-                    .is_some_and(|passcode| passcode.chars().count() < 4)
-                {
-                    return Err(Error::new("weak_passcode", "Use at least 4 characters."));
+                if passcode.as_deref().is_some_and(is_short) {
+                    return Err(Error::new("weak_passcode", "Use at least 6 characters."));
                 }
                 let key = self.key().await?;
                 if self.0.vault.has_passcode()? {
@@ -144,6 +141,7 @@ impl Engine {
                 })
                 .await
                 .expect("no panic")?;
+                self.0.short_passcode.store(false, Ordering::SeqCst);
                 self.emit("app.state", self.state().await?);
                 done()
             }
@@ -331,11 +329,13 @@ impl Engine {
         let _guard = self.0.switching.lock().await;
         if self.0.key.read().await.is_none() {
             let engine = self.clone();
+            let short = passcode.is_some_and(is_short);
             let passcode = passcode.map(ToOwned::to_owned);
             let key = tokio::task::spawn_blocking(move || engine.0.vault.open(passcode.as_deref()))
                 .await
                 .expect("no panic")?;
             *self.0.key.write().await = Some(key);
+            self.0.short_passcode.store(short, Ordering::SeqCst);
         }
         if self.0.active.read().await.is_none() {
             let key = self.key().await?;
@@ -374,6 +374,8 @@ impl Engine {
         Ok(json!({
             "phase": protection.phase(),
             "has_passcode": has_passcode,
+            // From before six characters were asked for.
+            "short_passcode": has_passcode && self.0.short_passcode.load(Ordering::SeqCst),
             "user_id": client.user_id(),
             "device_id": client.device_id(),
             "server": client.homeserver(),
@@ -867,6 +869,10 @@ async fn check_password(client: &Client, password: &str) -> Result<()> {
         .await
         .map_err(wrong_password)?;
     Ok(())
+}
+
+fn is_short(passcode: &str) -> bool {
+    passcode.chars().count() < 6
 }
 
 fn not_proven() -> Error {

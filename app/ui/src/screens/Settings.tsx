@@ -33,7 +33,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
         {([
           ['protection', ShieldCheck, 'Protection', 'What is encrypted, and what isn’t'],
           ['devices', Laptop, 'Devices', 'Where you’re signed in'],
-          ['lock', LockKeyhole, 'App lock', state.has_passcode ? 'On' : 'Off'],
+          ['lock', LockKeyhole, 'App lock', state.has_passcode ? (state.short_passcode ? 'On, with a short passcode' : 'On') : 'Off'],
           ['notifications', Bell, 'Notifications', null],
           ['look', Palette, 'Appearance', null],
           ['blocked', UserX, 'Blocked people', null],
@@ -122,7 +122,7 @@ function ProtectionPage() {
     [protection.device_approved, 'This device is approved', 'Only approved devices get keys.'],
     [protection.recovery, 'You have a recovery key', 'It brings your messages to a new device.'],
     [protection.backup, 'Your message keys are backed up', 'The backup is locked with a key that only your devices and your recovery key hold.'],
-    [state.has_passcode, 'App lock is on', 'Without the passcode, nobody can open Nacre on this device.'],
+    [state.has_passcode, 'App lock is on', 'Nacre asks for your passcode, and makes whoever guesses wait. Against someone who copies the device, only a long one helps.'],
     [https, 'The way to the server is encrypted', 'This hides from the network who you talk to. Messages are encrypted on top of it.'],
   ]
   return (
@@ -218,7 +218,7 @@ function OneField({ title, label, now = '', action, secret, danger, onDone, chil
 }
 
 function LockPage() {
-  const on = useStore(app).has_passcode
+  const { has_passcode: on, short_passcode: short } = useStore(app)
   const after = useStore(lockAfter)
   const [asking, setAsking] = useState<null | 'change' | 'off'>(null)
   if (!on) {
@@ -232,6 +232,7 @@ function LockPage() {
   return (
     <div className="stack">
       <p>Everything on this device is encrypted with your passcode. If you forget it, sign in again with your recovery key.</p>
+      {short && <p className="notice"><ShieldAlert size={18} aria-hidden /> Your passcode is short, so it’s quickly guessed. Change it to one with at least 6 characters.</p>}
       <Field label="Lock after">{(id) => (
         <select id={id} value={after} onChange={(event) => lockAfter.set(Number(event.target.value))}>
           {[[1, '1 minute'], [5, '5 minutes'], [15, '15 minutes'], [60, '1 hour']].map(([minutes, label]) => <option key={minutes} value={minutes}>{label}</option>)}
@@ -274,7 +275,7 @@ function PasscodeForm({ changing, onDone }: { changing?: boolean; onDone: () => 
       }
     }}>
       {changing && <Field label="Passcode now" error={old ? problem!.text : null}>{(id) => <input id={id} type="password" value={current} onChange={(event) => { setCurrent(event.target.value); setProblem(null) }} autoComplete="off" autoFocus required />}</Field>}
-      <Field label={changing ? 'New passcode' : 'Passcode'} hint="Digits or words. Longer is safer.">{(id) => <input id={id} type="password" value={first} onChange={(event) => { setFirst(event.target.value); setProblem(null) }} autoComplete="new-password" minLength={4} required />}</Field>
+      <Field label={changing ? 'New passcode' : 'Passcode'} hint="At least 6 characters. Several words are the safest.">{(id) => <input id={id} type="password" value={first} onChange={(event) => { setFirst(event.target.value); setProblem(null) }} autoComplete="new-password" minLength={6} required />}</Field>
       <Field label="Again" error={problem && !old ? problem.text : null}>{(id) => <input id={id} type="password" value={second} onChange={(event) => { setSecond(event.target.value); setProblem(null) }} autoComplete="new-password" required />}</Field>
       <Button type="submit" look="main" busy={busy}>{changing ? 'Change' : 'Turn on'}</Button>
     </form>

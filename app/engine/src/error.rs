@@ -33,6 +33,20 @@ impl From<VaultError> for Error {
     fn from(error: VaultError) -> Self {
         match error {
             VaultError::WrongPasscode => Self::new("wrong_passcode", "That passcode isn’t right."),
+            VaultError::Wait(left) => {
+                let seconds = left.as_secs() + 1;
+                let left = match seconds.div_ceil(60) {
+                    1 if seconds < 60 => format!("{seconds} seconds"),
+                    1 => "a minute".to_owned(),
+                    minutes => format!("{minutes} minutes"),
+                };
+                Self::new(
+                    "wait",
+                    format!(
+                        "Too many wrong passcodes. Try again in {left}, and leave the app open."
+                    ),
+                )
+            }
             other => Self::new("storage", other.to_string()),
         }
     }
