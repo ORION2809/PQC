@@ -397,7 +397,7 @@ impl Engine {
         };
         let url = url::Url::parse(&url)
             .map_err(|_| Error::new("bad_server", "That isn’t a server address."))?;
-        let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "10.0.2.2"));
+        let local = crate::http::is_local(&url);
         if url.scheme() != "https" && !local {
             return Err(Error::new("bad_server", "The server has to use https."));
         }
@@ -423,6 +423,8 @@ impl Engine {
                 index_key,
             ))
             .handle_refresh_tokens()
+            // Only the address found below is used, not one that comes with the sign-in.
+            .respect_login_well_known(false)
             // Whoever is invited doesn't get the keys of what was said before.
             .with_enable_share_history_on_invite(false)
             .with_encryption_settings(EncryptionSettings {
@@ -437,10 +439,19 @@ impl Engine {
                 sender_device_trust_requirement: TrustRequirement::CrossSigned,
             })
             .build();
-        Box::pin(client).await.map_err(|error| {
+        let client = Box::pin(client).await.map_err(|error| {
             tracing::warn!("Couldn't reach the server: {error}");
             Error::new("bad_server", "No chat server answers at that address.")
-        })
+        })?;
+        // The address that was typed may lead to another one. Nothing secret
+        // was sent yet.
+        if client.homeserver().scheme() != "https" && !local {
+            return Err(Error::new(
+                "bad_server",
+                "That server wants to be reached without https, so nothing is sent to it.",
+            ));
+        }
+        Ok(client)
     }
 
     async fn register(&self, args: Register) -> Result<()> {
