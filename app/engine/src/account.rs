@@ -918,6 +918,12 @@ impl Engine {
             let _ = self.leave_call(&active).await;
             active.sync.stop().await;
             active.stop();
+            // What still waits for an answer would hold on to the old client, beside the next one.
+            let client = active.client.clone();
+            drop(active);
+            if !client.end().await {
+                tracing::warn!("Something still holds the account that was closed");
+            }
         }
     }
 

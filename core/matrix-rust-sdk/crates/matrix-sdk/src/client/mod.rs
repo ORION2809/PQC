@@ -4671,6 +4671,29 @@ impl Client {
         })
     }
 
+    /// End this client, with everything that it still has under way, before
+    /// another one opens the same stores.
+    ///
+    /// Dropping it isn't enough: a request on a slow connection keeps the
+    /// client alive until its answer comes. Two of them for one session send
+    /// the same messages, and each uses up the refresh token of the other, so
+    /// that the server ends the session.
+    ///
+    /// Says whether the client is gone. It isn't when someone still holds it.
+    pub async fn end(self) -> bool {
+        self.inner.http_client.ended.cancel();
+        self.inner.send_queue_data.end();
+        let inner = Arc::downgrade(&self.inner);
+        drop(self);
+        for _ in 0..300 {
+            if inner.strong_count() == 0 {
+                return true;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+
     /// Wait until the server has told this client about its rooms at some point
     /// after the given one.
     ///

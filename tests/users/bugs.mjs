@@ -4,7 +4,7 @@
 //     node tests/users/bugs.mjs --out <folder> [--only B1,B4] [--offset 100]
 //
 // Each says `there: true` when the bug shows. BUGS.md in the project's folder tells more about each.
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { parseArgs } from 'node:util'
@@ -441,7 +441,9 @@ const BUGS = {
   },
   B25: {
     words: 'A forgotten passcode: the lock screen has no way out',
-    async run({ cleo: g }) {
+    async run(_, c) {
+      // Someone else than the three: afterwards nothing is left of their account here.
+      const g = (await c.add('gil', ['phone'])).gadgets[0]
       await g.page.evaluate(() => window.ear.run('app.set_passcode', { passcode: 'forgotten' }))
       await g.page.evaluate(() => window.ear.run('app.lock', {}))
       await g.page.getByRole('heading', { name: 'Locked.' }).waitFor()
@@ -1011,6 +1013,7 @@ const BUGS = {
     words: 'Several messages written quickly one after the other: some change places',
     async run({ ann: g, ben, pair }) {
       await g.enter(pair); await ben.home()
+      await g.field.waitFor({ timeout: 20_000 })
       const mark = `n${Date.now() % 10_000}.`
       await g.page.evaluate(async (mark) => {
         const box = document.querySelector('.composer textarea')
@@ -1053,6 +1056,72 @@ const BUGS = {
       const arrived = await until(async () => (await texts(cleo)).includes('written without a connection'), 60_000)
       const open = await until(async () => (await texts(ben)).includes('written without a connection'), 8000)
       return { there: !open, seen: { arrived: Boolean(arrived), ben: (await texts(ben)).slice(-3) } }
+    },
+  },
+  B55: {
+    words: 'Locked and unlocked on a slow line: the old copy of the account goes on beside the new one, and the server then refuses this device',
+    async run({ ben, cleo }, c) {
+      const eli = (c.people.eli ?? await c.add('eli', ['phone'])).gadgets[0]
+      const room = await c.together(cleo.owner, [eli.owner], 'Locked')
+      const run = (one, command, args) => one.page.evaluate(([command, args]) => window.ear.run(command, args).catch((error) => ({ error: error.message })), [command, args])
+      const code = '271828'
+      let arrived = 0
+      let whileLocked = 0
+      const sends = []
+      await run(eli, 'app.set_passcode', { passcode: code })
+      const wanted = 9
+      for (let round = 0; round < 3; round++) {
+        eli.engine.line.set('slow')
+        for (let at = 0; at < 3; at++) sends.push(await run(eli, 'timeline.send', { room, text: `waits ${round}.${at}`, mentions: [] }))
+        await wait(100)
+        await run(eli, 'app.lock', {})
+        // A locked app has nothing to say to the server.
+        await wait(300)
+        const before = eli.engine.line.counts.asked ?? 0
+        await wait(4000)
+        whileLocked += (eli.engine.line.counts.asked ?? 0) - before
+        await run(eli, 'app.unlock', { passcode: code })
+        await run(eli, 'timeline.open', { room })
+        const seen = async () => (await run(cleo, 'timeline.open', { room })).items?.filter((item) => item.text?.startsWith(`waits ${round}`)).length ?? 0
+        await until(async () => (await seen()) >= 3, 30_000, 500)
+        arrived += await seen()
+        eli.engine.line.set('good')
+      }
+      await run(eli, 'app.set_passcode', { passcode: null, current: code })
+      const words = readFileSync(eli.engine.log, 'utf8')
+      const signs = { sentTwice: words.match(/missing from storage/g)?.length ?? 0, refused: words.match(/refresh token was rejected/g)?.length ?? 0 }
+      return { there: arrived !== wanted || signs.sentTwice > 0 || signs.refused > 0 || whileLocked > 0, seen: { arrived, whileLocked, failed: sends.filter((sent) => sent?.error).length, ...signs, heading: (await eli.look()).heading } }
+    },
+  },
+  B56: {
+    words: 'The app is closed right after “Send”: what the engine didn’t have yet is gone, from the chat and from the text box',
+    async run({ ben, cleo }, c) {
+      const eli = (c.people.eli ?? await c.add('eli', ['phone'])).gadgets[0]
+      const room = await c.together(cleo.owner, [eli.owner], 'Closed')
+      const wanted = [], gone = []
+      let inBox = 0
+      for (let round = 0; round < 5; round++) {
+        await eli.enter(room)
+        const texts = Array.from({ length: 12 }, (_, at) => `quick ${round}.${at}`)
+        wanted.push(...texts)
+        for (const text of texts) {
+          await eli.field.fill(text)
+          await eli.button('Send').click()
+        }
+        await eli.crash(300)
+        await until(async () => (await eli.look()).heading === 'home', 30_000)
+        await eli.enter(room)
+        await wait(3000)
+        const box = (await eli.look()).draft ?? ''
+        const there = () => cleo.page.evaluate((room) => window.ear.run('timeline.open', { room }).then(({ items }) => items.map((item) => item.text)), room)
+        const left = async () => { const all = await there(); return texts.filter((text) => !all.includes(text) && !box.includes(text)) }
+        await until(async () => !(await left()).length, 6000, 500)
+        gone.push(...await left())
+        inBox += texts.filter((text) => box.includes(text)).length
+        await eli.field.fill('')
+        await wait(900)
+      }
+      return { there: gone.length > 0, seen: { sent: wanted.length, gone, inBox } }
     },
   },
 }

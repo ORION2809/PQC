@@ -495,17 +495,21 @@ impl SendQueueData {
     }
 }
 
-impl Drop for SendQueueData {
-    fn drop(&mut self) {
-        // Mark the whole send queue as shutting down, then wake up all the room
-        // queues so they're stopped too.
-        debug!("globally dropping the send queue");
+impl SendQueueData {
+    /// Mark the whole send queue as shutting down, then wake up all the room
+    /// queues so they're stopped too.
+    pub(crate) fn end(&self) {
         self.is_dropping.store(true, Ordering::SeqCst);
-
-        let rooms = self.rooms.read().unwrap();
-        for room in rooms.values() {
+        for room in self.rooms.read().unwrap().values() {
             room.inner.notifier.notify_one();
         }
+    }
+}
+
+impl Drop for SendQueueData {
+    fn drop(&mut self) {
+        debug!("globally dropping the send queue");
+        self.end();
     }
 }
 

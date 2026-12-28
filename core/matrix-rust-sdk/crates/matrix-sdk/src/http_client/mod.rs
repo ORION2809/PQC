@@ -37,6 +37,7 @@ use ruma::api::{
     path_builder,
 };
 use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, error, field::debug, trace};
 
 use crate::{HttpResult, config::RequestConfig, error::HttpError};
@@ -89,6 +90,8 @@ pub struct HttpClient {
     pub(crate) request_config: RequestConfig,
     concurrent_request_semaphore: MaybeSemaphore,
     next_request_id: Arc<AtomicU64>,
+    /// Set when the client ends, see [`Client::end()`][crate::Client::end].
+    pub(crate) ended: CancellationToken,
 }
 
 impl HttpClient {
@@ -100,6 +103,7 @@ impl HttpClient {
                 request_config.max_concurrent_requests,
             ),
             next_request_id: AtomicU64::new(0).into(),
+            ended: CancellationToken::new(),
         }
     }
 
@@ -252,7 +256,13 @@ impl HttpClient {
         // There's a bunch of state in send_request, factor out a pinned
         // inner future to reduce the size of futures that await this
         // function.
-        match Box::pin(self.send_request::<R>(request, config, observer)).await {
+        let sending = Box::pin(self.send_request::<R>(request, config, observer));
+        let sent = tokio::select! {
+            biased;
+            () = self.ended.cancelled() => Err(HttpError::Ended),
+            sent = sending => sent,
+        };
+        match sent {
             Ok(response) => {
                 log_got_response();
                 Ok(response)

@@ -230,7 +230,7 @@ export const MOVES = {
       await g.home()
       await g.button('New chat').first().click()
       await g.page.locator('.row', { hasText: 'New group' }).click()
-      for (const one of who) { await g.page.getByLabel('Find people').fill(one); await g.page.locator('.people .person', { hasText: one }).click() }
+      for (const one of who) { await g.page.getByLabel('Find people').fill(one); await g.page.locator('.people .person', { hasText: one }).first().click() }
       await g.page.getByRole('button', { name: 'Next' }).click()
       await g.page.getByLabel('Group name').fill(name)
       await g.button('Create group').click()
@@ -432,6 +432,28 @@ export const MOVES = {
       await g.page.getByLabel('Name', { exact: true }).fill(name)
       await g.button('Save').click()
       if (!(await until(async () => (await own.innerText()).includes(name), 30_000))) throw new Error('the device keeps its old name')
+      await shut(g)
+    },
+  },
+  /** A new recovery key, in the settings. Whoever signs in after that uses it. */
+  newkey: {
+    often: 0.03, plan: async () => ({}),
+    async go(g, _, c) {
+      await settings(g, 'Account')
+      await g.page.locator('.settings .row', { hasText: 'Make a new recovery key' }).click()
+      await g.page.getByLabel('Your password').fill(c.password(g.owner))
+      await g.button('Go on').click()
+      const create = g.button('Create recovery key')
+      await until(async () => (await create.count()) || (await g.page.getByTestId('recovery-key').count()), 30_000)
+      if (await create.count()) await create.click()
+      const shown = g.page.getByTestId('recovery-key')
+      await shown.waitFor({ timeout: 60_000 })
+      const key = (await shown.locator('span').allTextContents()).join(' ')
+      if (key === g.owner.key) return { finding: 'key-stays', words: 'The new recovery key is the old one', private: true }
+      await g.page.getByRole('button', { name: 'I kept it' }).click()
+      await g.page.getByLabel('Last group').fill(key.split(' ').at(-1))
+      g.owner.key = key
+      await g.button('Done').click()
       await shut(g)
     },
   },

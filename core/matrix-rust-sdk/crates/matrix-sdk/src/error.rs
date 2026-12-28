@@ -92,6 +92,11 @@ pub enum HttpError {
     /// [`HttpError`] into an [`Arc`] to be able to clone it.
     #[error(transparent)]
     Cached(Arc<HttpError>),
+
+    /// The client was ended while the request was on its way, see
+    /// [`Client::end()`][crate::Client::end]. Nobody knows whether it arrived.
+    #[error("the client was ended")]
+    Ended,
 }
 
 #[rustfmt::skip] // stop rustfmt breaking the `<code>` in docs across multiple lines
@@ -157,7 +162,7 @@ impl HttpError {
             // If it was a plain network error, it's either that we're
             // disconnected from the internet, or that the remote is, so retry a
             // few times.
-            HttpError::Reqwest(_) => RetryKind::NetworkFailure,
+            HttpError::Reqwest(_) | HttpError::Ended => RetryKind::NetworkFailure,
 
             HttpError::Api(error) => match error.as_ref() {
                 FromHttpResponseError::Server(api_error) => RetryKind::from_api_error(api_error),
