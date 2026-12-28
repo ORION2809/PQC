@@ -6,7 +6,7 @@ import { exactly, shortName } from '../format'
 import { lockNow } from '../lock'
 import { portrait } from '../media'
 import { allowNotifications } from '../notifications'
-import { app, attempt, lockAfter, notify, readReceipts, say, shieldScreen, stayConnected, textSize, theme, type Theme, useStore } from '../store'
+import { app, attempt, identities, lockAfter, notify, readReceipts, say, shieldScreen, stayConnected, textSize, theme, type Theme, useStore } from '../store'
 import type { Person } from '../types'
 import { PersonRow } from './NewChat'
 import { Prove, Recovery, StartOver } from './Start'
@@ -124,6 +124,8 @@ function ProtectionPage() {
     [protection.recovery, 'You have a recovery key', 'It brings your messages to a new device.'],
     [protection.backup, 'Your message keys are backed up', 'The backup is locked with a key that only your devices and your recovery key hold.'],
     [state.has_passcode, 'App lock is on', 'Nacre asks for your passcode, and makes whoever guesses wait. Against someone who copies the device, only a long one helps.'],
+    // Only when it goes wrong. There's nothing to turn on.
+    ...(protection.certificate_shown === false ? [[false, 'Others can see your security keys', 'Your server doesn’t show your security keys to others. New contacts can’t write to you until it does.'] as [boolean, string, string]] : []),
     [https, 'The way to the server is encrypted', 'This hides from the network who you talk to. Messages are encrypted on top of it.'],
   ]
   const on = checks.filter(([yes]) => yes).length
@@ -145,6 +147,7 @@ function ProtectionPage() {
           <li>Messages, replies, reactions, edits, photos, files and voice messages.</li>
           <li>Voice, video and screen sharing in calls, with 256-bit keys that change when someone joins or leaves.</li>
           <li>The backup of your message keys.</li>
+          <li>Who someone is. People, their devices and the keys that start a chat are signed in two ways, with Ed25519 and ML-DSA-65. If someone uses an older version, their chat says so.</li>
         </ul>
         <p className="fine">Keys start from {protection.key_exchange}. Both kinds would have to be broken together.</p>
       </section>
@@ -159,7 +162,7 @@ function ProtectionPage() {
       <section>
         <h3>Not safe against a quantum computer yet</h3>
         <ul className="bullets">
-          <li>The signatures that say who someone is. Forging one would need such a computer during the chat itself. Recording today doesn’t help with that.</li>
+          <li>The signature on each message in a group. Writing under another member’s name would take such a computer during the chat itself, the group’s key and control of the server. Recording today doesn’t help with that.</li>
         </ul>
       </section>
       <p className="notice"><ShieldX size={18} aria-hidden /> This encryption is new, and no outside expert has reviewed it yet. Don’t rely on it if someone’s safety depends on it.</p>
@@ -167,14 +170,15 @@ function ProtectionPage() {
   )
 }
 
-type Device = { id: string; name: string | null; last_seen: number | null; this: boolean; approved: boolean }
+type Device = { id: string; name: string | null; last_seen: number | null; this: boolean; approved: boolean; certificate: boolean }
 
 function DevicesPage({ onAccount }: { onAccount: () => void }) {
   const [list, setList] = useState<Device[] | null>(null)
   const [removing, setRemoving] = useState<Device | null>(null)
   const [renaming, setRenaming] = useState<Device | null>(null)
   const load = useCallback(() => attempt(run<{ devices: Device[] }>('trust.devices')).then((answer) => answer && setList(answer.devices)), [])
-  useEffect(() => void load(), [load])
+  const seen = useStore(identities)
+  useEffect(() => void load(), [load, seen])
   if (!list) return <span className="spinner" />
   return (
     <div className="stack">
@@ -184,7 +188,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
           <Row
             icon={device.approved ? Laptop : ShieldAlert}
             title={device.name || 'Unnamed device'}
-            hint={`${device.this ? 'This device' : device.last_seen ? `Last seen ${exactly(device.last_seen)}` : 'Not seen yet'}${device.approved ? '' : ' · Not approved'}`}
+            hint={`${device.this ? 'This device' : device.last_seen ? `Last seen ${exactly(device.last_seen)}` : 'Not seen yet'}${device.approved ? (device.this || device.certificate ? '' : ' · Needs the new version. Contacts can’t reach it later on.') : ' · Not approved'}`}
           />
           <div className="card-actions">
             <Button look="plain" onClick={() => setRenaming(device)}>Rename</Button>

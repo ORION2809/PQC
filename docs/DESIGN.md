@@ -235,9 +235,10 @@ Version `0x01` has a `device` statement in its place. The first apps with certif
 one-time keys had two signatures.
 
 A device makes its own certificate as soon as it has the private master and self-signing keys. At
-every start it looks at what the server shows of it, and uploads the certificate again if it's
-missing or wrong, at most three times until the next start. It certifies only what it says of itself, not
-what the server shows. The certificate stays out of encrypted messages, which would grow by 22 KB each.
+every start and after every upload it looks at what the server shows of it, and uploads the certificate
+again if it's missing or wrong, at most three times until the next start. After that the app says that the
+server doesn't show the user's security keys to others. It certifies only what it says of itself, not what
+the server shows. The certificate stays out of encrypted messages, which would grow by 22 KB each.
 
 What the app does with the certificates of others, always on top of the Ed25519 checks:
 
@@ -247,7 +248,8 @@ What the app does with the certificates of others, always on top of the Ed25519 
   too. Devices that were there before still count without one, as their keys can't change any more.
 - **Another fingerprint** counts as a new identity: sending stops until the user accepts it, and an
   earlier comparison no longer counts.
-- **A certificate that is gone:** what was checked once still holds for the same device keys.
+- **A certificate that is gone:** what was checked once still holds for the same device keys. So a server
+  that throws certificates away changes nothing for devices that the app has seen.
 - **One-time keys:** from a device with version `0x02` the app asks only for keys under the name
   `io.github.orion2809.signed_curve25519_mlkem1024_mldsa65`, and takes one only with both signatures.
   Once it has seen that version, it never goes back to the older name for that device. So a server can
@@ -276,6 +278,19 @@ What a new contact's older app sent before the update stays closed, since nothin
 A device publishes its one-time keys under the new name only, and its fallback key also under the
 older one, for the apps that know no other. After the update it makes new keys in the same step as
 the new certificate, which then never promises keys that aren't there.
+
+**What the app says and does** when someone's keys lack something (`trust.rs`, `Keys`):
+
+| Their devices | In the chat | Messages and calls | Shown as verified |
+|---|---|---|---|
+| Known from before, no certificate yet | A quiet line: they use an older version | Go on | If they were compared, yes |
+| New, approved with Ed25519 alone | They have to update first | Not sent | No |
+| They had certificates, and no device that counts is left | Their security keys are incomplete | Not sent | No, also if they were compared |
+| At least one counts | Nothing | To the devices that count, and no others | If they were compared |
+
+In a group the others go on, and the chat names who gets nothing. The check runs before a message goes into the
+queue and again when it leaves it. Whoever was compared before the certificates came stays verified, and
+their page says which comparison it was and offers a new one.
 
 **Comparing emoji.** In Matrix the emoji depend only on an X25519 exchange, so someone who can break that
 could sit in between and give both sides the same ones. Here two hashes go into the text that the emoji

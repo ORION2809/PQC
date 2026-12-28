@@ -54,6 +54,7 @@ use crate::{
     Active, Engine, Error, Result,
     disappearing::{self, EXPIRES_IN, delete_for_everyone},
     done, ended, parse, rooms,
+    trust::Keys,
 };
 
 /// How long a message waits for the check of its readers' keys, and when the next one asks again.
@@ -591,6 +592,11 @@ impl Engine {
                 "This chat isn’t encrypted, so nothing is sent to it.",
             ));
         }
+        let others: Vec<_> = members
+            .iter()
+            .map(|member| member.user_id().to_owned())
+            .filter(|user| user != room.own_user_id())
+            .collect();
         let changed = self.changed_identities(room, members).await?;
         if !changed.is_empty() {
             let names: Vec<_> = changed.iter().map(ToString::to_string).collect();
@@ -626,6 +632,18 @@ impl Engine {
                     format!("Not sent: you blocked {contact}."),
                 ));
             }
+        }
+        // Without one device that counts nobody could open it. In a group the others can.
+        let mut nobody = None;
+        for user in &others {
+            match Keys::of(&room.client(), user).await? {
+                Some(keys) if keys.stop_sending() => nobody = nobody.or(Some(keys)),
+                _ => return Ok(()),
+            }
+        }
+        if let Some(keys) = nobody {
+            let names: Vec<_> = others.iter().map(|user| user.as_str()).collect();
+            return Err(keys.error(&names.join(", ")));
         }
         Ok(())
     }
@@ -674,10 +692,20 @@ impl Engine {
                 "Not sent: they have no device right now that could open it. They may have signed out everywhere. Try again later.",
             ));
         }
-        if !unreachable.is_empty() {
+        // The chat says it already if someone's app is too old or their keys are incomplete.
+        let mut news = Vec::new();
+        for user in unreachable {
+            if !Keys::of(&room.client(), &user)
+                .await?
+                .is_some_and(Keys::stop_sending)
+            {
+                news.push(user);
+            }
+        }
+        if !news.is_empty() {
             self.emit(
                 "trust.unreachable",
-                json!({ "room": room.room_id(), "people": unreachable }),
+                json!({ "room": room.room_id(), "people": news }),
             );
         }
         Ok(())
@@ -1186,6 +1214,8 @@ fn problem(error: &matrix_sdk::Error) -> &'static str {
                 "someone_else",
                 "contact_left",
                 "contact_blocked",
+                "needs_update",
+                "keys_incomplete",
             ]
             .into_iter()
             .find(|code| code == msg)

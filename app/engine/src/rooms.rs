@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 use crate::{
     Active, Engine, Error, Result, done, ended, parse,
     timeline::{self, Reader},
+    trust::Keys,
 };
 
 const ARCHIVED: &str = "u.nacre.archived";
@@ -350,6 +351,11 @@ impl Engine {
                 "not_protected",
                 format!("{user} doesn’t have an account that can receive protected messages."),
             ));
+        }
+        if let Some(keys) = Keys::of(&active.client, user).await?
+            && keys.stop_sending()
+        {
+            return Err(keys.error(user.as_str()));
         }
         let devices = encryption.get_user_devices(user).await?;
         if !devices
@@ -798,12 +804,14 @@ async fn info(room: &Room) -> Result<Value> {
     let own = room.own_user_id();
     let me = members.iter().find(|member| member.user_id() == own);
     let can = |check: fn(&matrix_sdk::room::RoomMember) -> bool| me.is_some_and(check);
-    let encryption = room.client().encryption();
+    let client = room.client();
 
     let people = join_all(members.iter().map(|member| {
-        let encryption = encryption.clone();
+        let client = client.clone();
         async move {
-            let identity = encryption
+            let keys = Keys::of(&client, member.user_id()).await.ok().flatten();
+            let identity = client
+                .encryption()
                 .get_user_identity(member.user_id())
                 .await
                 .ok()
@@ -819,7 +827,9 @@ async fn info(room: &Room) -> Result<Value> {
                 },
                 "invited": *member.membership() == MembershipState::Invite,
                 "me": member.user_id() == own,
-                "verified": identity.is_some_and(|identity| identity.is_verified()),
+                "keys": keys.filter(|_| member.user_id() != own),
+                "verified": identity.is_some_and(|identity| identity.is_verified())
+                    && !keys.is_some_and(Keys::stop_sending),
             })
         }
     }))

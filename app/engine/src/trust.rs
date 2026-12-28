@@ -22,14 +22,14 @@ use matrix_sdk::{
         api::client::uiaa::AuthData,
         events::AnyToDeviceEventContent,
         events::key::verification::{
-            VerificationMethod, request::ToDeviceKeyVerificationRequestEvent,
+            VerificationMethod, cancel::CancelCode, request::ToDeviceKeyVerificationRequestEvent,
         },
         events::secret_storage::default_key::SecretStorageDefaultKeyEventContent,
         serde::Raw,
     },
 };
 use matrix_sdk_base::{
-    crypto::{CollectStrategy, backups::symmetric::SymmetricBackupKey},
+    crypto::{CertificateState, CollectStrategy, backups::symmetric::SymmetricBackupKey},
     deserialized_responses::{EncryptionInfo, VerificationState as MessageState},
 };
 use serde::{Deserialize, Serialize};
@@ -52,6 +52,8 @@ pub(crate) struct Protection {
     pub recovery_known: bool,
     /// Room keys are backed up, encrypted with a symmetric key.
     pub backup: bool,
+    /// The server hasn't refused to show this device's certificate to others.
+    pub certificate_shown: bool,
     /// The keys that new conversations start with.
     pub key_exchange: &'static str,
 }
@@ -64,6 +66,50 @@ impl Protection {
             "needs_recovery"
         } else {
             "ready"
+        }
+    }
+}
+
+/// What is missing in someone's security keys, if something is. Their app has to know certificates
+/// (docs/DESIGN.md, section 8a), and the server has to show them.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Keys {
+    /// Someone from before there were certificates, whose app makes none yet. It goes on as it was.
+    Older,
+    /// Someone new without a certificate. Nothing is sent.
+    NeedsUpdate,
+    /// They had a certificate, and none of the devices that the server shows now has one. Nothing
+    /// is sent.
+    Incomplete,
+}
+
+impl Keys {
+    pub async fn of(client: &Client, user: &UserId) -> Result<Option<Self>> {
+        let devices = client.encryption().get_user_devices(user).await?;
+        Ok(match devices.certificates() {
+            CertificateState::NotYet => Some(Self::Older),
+            CertificateState::Missing => Some(Self::NeedsUpdate),
+            CertificateState::Gone => Some(Self::Incomplete),
+            CertificateState::Valid | CertificateState::NoDevice => None,
+        })
+    }
+
+    pub fn stop_sending(self) -> bool {
+        self != Self::Older
+    }
+
+    /// Why nothing is sent to these people.
+    pub fn error(self, people: &str) -> Error {
+        match self {
+            Self::Incomplete => Error::new(
+                "keys_incomplete",
+                format!("The security keys of {people} are incomplete, so nothing is sent."),
+            ),
+            _ => Error::new(
+                "needs_update",
+                format!("{people} must update Nacre before you can write."),
+            ),
         }
     }
 }
@@ -268,7 +314,8 @@ impl Engine {
                             "name": device.display_name.as_deref().map(tidy),
                             "last_seen": device.last_seen_ts.map(|at| crate::disappearing::sane(at.get().into())),
                             "this": Some(&*device.device_id) == client.device_id(),
-                            "approved": keys.is_some_and(|keys| keys.is_cross_signed_by_owner()),
+                            "approved": keys.as_ref().is_some_and(|keys| keys.is_cross_signed_by_owner()),
+                            "certificate": keys.is_some_and(|keys| keys.has_certificate()),
                         })
                     })
                     .collect();
@@ -291,10 +338,16 @@ impl Engine {
             "trust.contact" => {
                 let UserArg { user } = parse(args)?;
                 let identity = encryption.request_user_identity(&user).await?;
+                let keys = Keys::of(client, &user).await?;
+                let verified = identity.as_ref().is_some_and(UserIdentity::is_verified);
                 Some(json!({
                     "user_id": user,
                     "known": identity.is_some(),
-                    "verified": identity.as_ref().is_some_and(UserIdentity::is_verified),
+                    "keys": keys,
+                    "verified": verified && !keys.is_some_and(Keys::stop_sending),
+                    "compared_before": identity
+                        .as_ref()
+                        .is_some_and(UserIdentity::was_verified_without_ml_dsa),
                     "changed": match &identity {
                         Some(identity) => identity.has_verification_violation()
                             || self.identity_changed(client, &user).await?,
@@ -367,11 +420,17 @@ impl Engine {
                 let Start { user } = parse(args)?;
                 let methods = vec![VerificationMethod::SasV1];
                 let own = client.user_id().expect("signed in").to_owned();
-                let user = user.unwrap_or(own);
+                let user = user.unwrap_or_else(|| own.clone());
                 let identity = encryption
                     .request_user_identity(&user)
                     .await?
                     .ok_or_else(|| Error::not_found("person"))?;
+                if user != own && Keys::of(client, &user).await?.is_some() {
+                    return Err(Error::new(
+                        "update_first",
+                        "Update both apps first, then compare.",
+                    ));
+                }
                 let request = identity.request_verification_to_devices(methods).await?;
                 Some(json!({ "flow": self.follow_request(&active, request).await }))
             }
@@ -427,6 +486,10 @@ impl Engine {
             recovery: recovery.unwrap_or(false),
             recovery_known: recovery.is_some(),
             backup,
+            certificate_shown: !encryption
+                .own_certificate_refused()
+                .await
+                .is_some_and(|refused| refused.get()),
             key_exchange: "X25519 with ML-KEM-1024, then ML-KEM-768 at every turn",
         })
     }
@@ -649,7 +712,7 @@ impl Engine {
                         return tell(if signed { "done" } else { "unsigned" }, json!({}));
                     }
                     VerificationRequestState::Cancelled(info) => {
-                        return tell("cancelled", json!({ "reason": info.reason() }));
+                        return tell("cancelled", cancelled(info.reason(), info.cancel_code()));
                     }
                 }
                 state = states.next().await;
@@ -710,7 +773,7 @@ impl Engine {
                     return;
                 }
                 SasState::Cancelled(info) => {
-                    return tell("cancelled", json!({ "reason": info.reason() }));
+                    return tell("cancelled", cancelled(info.reason(), info.cancel_code()));
                 }
                 _ => (),
             }
@@ -810,6 +873,33 @@ impl Engine {
                 }
             }
         });
+        // A device can get its certificate, or lose what made it count, without a new identity.
+        let (engine, encryption) = (self.clone(), client.encryption());
+        active.spawn(async move {
+            let Ok(changes) = encryption.devices_stream().await else {
+                return;
+            };
+            let mut changes = std::pin::pin!(changes);
+            while let Some(change) = changes.next().await {
+                let people: Vec<_> = change.new.keys().chain(change.changed.keys()).collect();
+                if !people.is_empty() {
+                    engine.emit("trust.identities", json!({ "people": people }));
+                }
+            }
+        });
+        let (engine, encryption) = (self.clone(), client.encryption());
+        active.spawn(async move {
+            let Some(mut refused) = encryption.own_certificate_refused().await else {
+                return;
+            };
+            // It starts with what `app.state` says anyway.
+            let _ = refused.next_now();
+            while refused.next().await.is_some() {
+                if let Ok(state) = engine.state().await {
+                    engine.emit("app.state", state);
+                }
+            }
+        });
         let (engine, encryption) = (self.clone(), client.encryption());
         active.spawn(async move {
             let mut state = encryption.verification_state();
@@ -905,6 +995,11 @@ async fn is_signed(active: &Weak<Active>, user: &UserId, device: Option<&DeviceI
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     false
+}
+
+/// A comparison ended early. An app that doesn't know our way to compare says so with this code.
+fn cancelled(reason: &str, code: &CancelCode) -> Value {
+    json!({ "reason": reason, "update": *code == CancelCode::UnknownMethod })
 }
 
 /// The name of a device as whoever signed in wrote it, without what could turn the text around
