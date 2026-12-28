@@ -639,12 +639,27 @@ await step(['U4'], 'Notifications hide what was written, unless they’re allowe
   await I.evaluate(() => { delete document.hasFocus })
 })
 await step(['C7', 'P5'], 'Someone removed from the group gets nothing that is written later', async () => {
+  // Also in the middle of a call.
+  const talking = !outside && process.env.NACRE_PHONE !== 'desktop'
+  if (talking) {
+    await mira.button('Voice call').click()
+    for (const one of [tomas, ines]) await one.button('Answer').click()
+    await until(() => M.evaluate(() => document.querySelectorAll('.tile').length === 3), 'not everyone is in the call')
+    await mira.button('Make the call small').click()
+  }
   await mira.button('Chat details').click()
   await M.locator('.details .person', { hasText: 'Tomás' }).click()
   await M.getByRole('menuitem', { name: 'Remove from group' }).click()
   await M.getByRole('dialog').getByRole('button', { name: 'Remove' }).click()
   await until(async () => (await M.locator('.details .person', { hasText: 'Tomás' }).count()) === 0, 'still in the group')
   await mira.button('Close details').click()
+  if (talking) {
+    await until(async () => (await T.getByTestId('call').count()) === 0, 'the removed person is still in the call')
+    await until(() => I.evaluate(() => document.querySelectorAll('.tile').length < 3), 'the removed person is still shown in the call')
+    await until(async () => (await I.getByTestId('call-protected').count()) === 1, 'the call isn’t protected after someone was removed')
+    await M.getByTestId('small-call').getByRole('button', { name: 'Leave the call' }).click()
+    await ines.button('Leave the call').click()
+  }
   await mira.say('A surprise for Tomás')
   await ines.sees('A surprise for Tomás')
   await wait(1500)

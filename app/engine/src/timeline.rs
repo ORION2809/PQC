@@ -17,7 +17,6 @@ use matrix_sdk::{
     attachment::{
         AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo, Thumbnail,
     },
-    media::{MediaFormat, MediaRequestParameters},
     room::reply::{EnforceThread, Reply},
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, UInt, UserId,
@@ -113,6 +112,8 @@ struct Send {
     mentions: Vec<OwnedUserId>,
     #[serde(default)]
     forwarded: bool,
+    /// The time that the interface showed next to the message, in seconds. 0 is no end.
+    disappearing: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -136,6 +137,8 @@ struct SendFile {
     thumbnail: Option<String>,
     thumbnail_width: Option<u32>,
     thumbnail_height: Option<u32>,
+    /// As for a text.
+    disappearing: Option<u64>,
 }
 
 /// A message, by its event or, before it was sent, by its transaction.
@@ -189,6 +192,7 @@ impl Engine {
                     reply_to,
                     mentions,
                     forwarded,
+                    disappearing,
                 } = parse(args)?;
                 let timeline = self.timeline(&active, &room).await?;
                 self.may_send(timeline.room()).await?;
@@ -198,7 +202,13 @@ impl Engine {
                 }
                 let content = RoomMessageEventContentWithoutRelation::text_plain(text)
                     .add_mentions(Mentions::with_user_ids(mentions));
-                let extra = extra_content(timeline.room(), forwarded, reply_to.as_deref()).await;
+                let extra = extra_content(
+                    timeline.room(),
+                    disappearing,
+                    forwarded,
+                    reply_to.as_deref(),
+                )
+                .await;
                 let content = match reply_to {
                     Some(event_id) => {
                         let reply = Reply {
@@ -250,7 +260,9 @@ impl Engine {
                 let timeline = self.timeline(&active, &args.room).await?;
                 match args.id()? {
                     TimelineEventItemId::EventId(event) => {
-                        delete_for_everyone(timeline.room(), &event).await?;
+                        if !delete_for_everyone(timeline.room(), &event).await? {
+                            active.finish_deleting(timeline.room(), &event).await;
+                        }
                     }
                     id => timeline.redact(&id, None).await?,
                 }
@@ -329,19 +341,14 @@ impl Engine {
                 #[derive(Deserialize)]
                 struct Get {
                     source: MediaSource,
+                    size: Option<u64>,
                 }
-                let Get { source } = parse(args)?;
-                let request = MediaRequestParameters {
-                    source,
-                    format: MediaFormat::File,
-                };
-                let bytes = active
-                    .client
-                    .media()
-                    .get_media_content(&request, true)
-                    .await?;
+                let Get { source, size } = parse(args)?;
+                let bytes = self.file(&active, source, size).await?;
                 Some(json!({ "data": STANDARD.encode(bytes) }))
             }
+            // Which files aren't on this device and only come when someone asks.
+            "media.waiting" => Some(json!(active.files_for_later().await)),
             _ => None,
         })
     }
@@ -464,9 +471,30 @@ impl Engine {
         });
     }
 
-    /// Nothing is ever queued for a chat without encryption, or for people
-    /// whose identity changed and wasn't looked at.
+    /// Nothing is ever queued for a chat that isn't as it should be, or that
+    /// nobody could read.
     pub(crate) async fn may_send(&self, room: &Room) -> Result<()> {
+        self.is_as_it_should_be(room).await?;
+        self.must_have_keys(room).await?;
+        rooms::remember_contact(room).await
+    }
+
+    /// A message can wait for a connection, and the chat can change meanwhile.
+    /// So the same questions are asked again at the moment it goes out.
+    pub(crate) fn guard_sending(&self, client: &matrix_sdk::Client) {
+        let engine = self.clone();
+        client.set_send_guard(Box::new(move |room| {
+            let engine = engine.clone();
+            Box::pin(async move {
+                let fine = engine.is_as_it_should_be(&room).await;
+                fine.map_err(|error| error.code.to_owned())
+            })
+        }));
+    }
+
+    /// Nothing is sent without encryption, to people whose identity changed
+    /// and wasn't looked at, or to someone else than the chat is with.
+    async fn is_as_it_should_be(&self, room: &Room) -> Result<()> {
         if !room.latest_encryption_state().await?.is_encrypted() {
             return Err(Error::new(
                 "not_protected",
@@ -495,7 +523,21 @@ impl Engine {
                 ),
             ));
         }
-        self.must_have_keys(room).await
+        if let Some(contact) = rooms::other_person(room).await {
+            if rooms::has_left(room, &contact).await {
+                return Err(Error::new(
+                    "contact_left",
+                    format!("Not sent: {contact} isn’t in this chat any more. Start a new one."),
+                ));
+            }
+            if room.client().is_user_ignored(&contact).await {
+                return Err(Error::new(
+                    "contact_blocked",
+                    format!("Not sent: you blocked {contact}."),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Don't send what nobody could open. A server that holds back keys, or
@@ -618,8 +660,13 @@ impl Engine {
             info: Some(info),
             thumbnail,
             caption: caption.map(|caption| TextMessageEventContent::plain(caption.trim())),
-            extra_content: extra_content(timeline.room(), args.forwarded, args.reply_to.as_deref())
-                .await,
+            extra_content: extra_content(
+                timeline.room(),
+                args.disappearing,
+                args.forwarded,
+                args.reply_to.as_deref(),
+            )
+            .await,
             in_reply_to: args.reply_to,
             ..Default::default()
         };
@@ -679,7 +726,7 @@ impl Engine {
                     "room_name": rooms::name(&room).await,
                     "event": id,
                     "sender": sender,
-                    "at": u64::from(at.get()),
+                    "at": disappearing::sane(at.get().into()),
                     "content": content,
                 }));
             }
@@ -690,13 +737,21 @@ impl Engine {
 }
 
 /// What goes into a message besides its words. All of it is encrypted with them.
+///
+/// How long a message is kept is a setting of the chat that the server can write
+/// and others can change. What counts is what its sender saw when they sent it.
 async fn extra_content(
     room: &Room,
+    shown: Option<u64>,
     forwarded: bool,
     reply_to: Option<&EventId>,
 ) -> Option<Map<String, Value>> {
     let mut extra = Map::new();
-    if let Some(seconds) = rooms::disappearing(room).await {
+    let seconds = match shown {
+        Some(seconds) => Some(seconds).filter(|seconds| *seconds > 0),
+        None => rooms::disappearing(room).await,
+    };
+    if let Some(seconds) = seconds {
         extra.insert(EXPIRES_IN.to_owned(), seconds.into());
     }
     if forwarded {
@@ -742,6 +797,10 @@ async fn remember_endings(
     items: impl Iterator<Item = &Arc<TimelineItem>>,
 ) {
     for event in items.filter_map(|item| item.as_event()) {
+        // Only the sender decides, and an event without encryption could be the server's.
+        if event.encryption_info().is_none() {
+            continue;
+        }
         if let (Some(id), Some(raw)) = (event.event_id(), event.original_json()) {
             active.remember_ending(room, id, raw).await;
         }
@@ -810,7 +869,7 @@ fn item_json(item: &TimelineItem, reader: &Reader) -> Value {
     let id = &item.unique_id().0;
     match item.kind() {
         TimelineItemKind::Virtual(VirtualTimelineItem::DateDivider(day)) => {
-            json!({ "id": id, "kind": "day", "at": day })
+            json!({ "id": id, "kind": "day", "at": disappearing::sane(day.get().into()) })
         }
         TimelineItemKind::Virtual(VirtualTimelineItem::ReadMarker) => {
             json!({ "id": id, "kind": "unread" })
@@ -891,7 +950,10 @@ fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
         ("name", json!(name)),
         ("avatar", json!(avatar)),
         ("own", json!(event.is_own())),
-        ("at", json!(event.timestamp())),
+        (
+            "at",
+            json!(disappearing::sane(event.timestamp().get().into())),
+        ),
         ("state", json!(state)),
         ("problem", json!(problem)),
         ("reactions", json!(reactions)),
@@ -1000,6 +1062,17 @@ fn problem(error: &matrix_sdk::Error) -> &'static str {
             Wedge::IdentityViolations { .. } | Wedge::InsecureDevices { .. } => "identity_changed",
             Wedge::CrossVerificationRequired => "device_not_approved",
             Wedge::MissingMediaContent | Wedge::InvalidMimeType { .. } => "file_missing",
+            // What the guard above said.
+            Wedge::GenericApiError { msg } => [
+                "not_protected",
+                "identity_changed",
+                "someone_else",
+                "contact_left",
+                "contact_blocked",
+            ]
+            .into_iter()
+            .find(|code| code == msg)
+            .unwrap_or("other"),
             _ => "other",
         },
         _ => "other",
@@ -1088,7 +1161,7 @@ fn quoted(event: &EmbeddedEvent, reader: &Reader) -> Value {
     value
 }
 
-fn message_json(message: &MessageType) -> Value {
+pub(crate) fn message_json(message: &MessageType) -> Value {
     let file =
         |kind: &str, source: &MediaSource, name: &str, caption: Option<&str>, info: Value| {
             json!({

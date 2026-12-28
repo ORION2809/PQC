@@ -727,6 +727,7 @@ impl Engine {
     }
 
     async fn open(&self, client: Client) -> Result<()> {
+        self.guard_sending(&client);
         let sync = SyncService::builder(client.clone())
             .with_offline_mode()
             .build()
@@ -738,8 +739,10 @@ impl Engine {
             verifications: Default::default(),
             call: Default::default(),
             joining: Default::default(),
+            rings: Default::default(),
             endings: Default::default(),
             backup: Default::default(),
+            files: Default::default(),
             tasks: Default::default(),
         });
 

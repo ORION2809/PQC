@@ -140,6 +140,11 @@ listen('calls.declined', ({ room }: { room: string }) => {
     void leaveCall()
   }
 })
+listen('calls.removed', ({ room }: { room: string }) => {
+  if (call.get()?.room !== room) return
+  say('The call ended: you aren’t in this chat any more.')
+  void leaveCall()
+})
 listen('app.state', ({ phase }: { phase: string }) => {
   if (phase === 'locked' || phase === 'signed_out') void hangUp()
 })

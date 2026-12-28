@@ -177,6 +177,14 @@ type NotificationHandlerFn =
 #[cfg(target_family = "wasm")]
 type NotificationHandlerFn = Box<dyn Fn(Notification, Room, Client) -> NotificationHandlerFut>;
 
+/// Says whether a message may go to this room as the room is now, or why not.
+///
+/// See [`Client::set_send_guard`].
+#[cfg(feature = "post-quantum")]
+pub type SendGuard = Box<
+    dyn Fn(Room) -> futures_core::future::BoxFuture<'static, Result<(), String>> + Send + Sync,
+>;
+
 /// Enum controlling if a loop running callbacks should continue or abort.
 ///
 /// This is mainly used in the [`sync_with_callback`] method, the return value
@@ -463,6 +471,10 @@ pub(crate) struct ClientInner {
 
     pub(crate) media_fetcher: RwLock<Arc<dyn MediaFetcher>>,
 
+    /// See [`Client::set_send_guard`].
+    #[cfg(feature = "post-quantum")]
+    pub(crate) send_guard: std::sync::OnceLock<SendGuard>,
+
     /// When `Some`, `m.call` auto-sync is enabled and the held
     /// [`AutomaticCallStatus`] owns the event handler registration. Dropping
     /// the `Option` (via [`Client::enable_automatic_call_status`]) drops the
@@ -554,6 +566,8 @@ impl ClientInner {
             #[cfg(feature = "e2e-encryption")]
             duplicate_key_upload_error_sender: broadcast::channel(1).0,
             media_fetcher: RwLock::new(media_fetcher),
+            #[cfg(feature = "post-quantum")]
+            send_guard: Default::default(),
             #[cfg(feature = "unstable-msc4426")]
             automatic_call_status: StdMutex::new(None),
         };
@@ -4635,6 +4649,20 @@ impl Client {
             media_store: media_store_size,
             search_index: search_index_size,
         })
+    }
+
+    /// Ask this before every message, right where the room key is shared.
+    ///
+    /// The send queue can hold a message for a long time, and the room may
+    /// have changed since the app looked at it. The guard sees the same members
+    /// that the key would go to. When it says no, the message stays in the
+    /// queue as failed, with the guard's reason as a
+    /// [`QueueWedgeError::GenericApiError`]. Only the first guard counts.
+    ///
+    /// [`QueueWedgeError::GenericApiError`]: matrix_sdk_base::store::QueueWedgeError::GenericApiError
+    #[cfg(feature = "post-quantum")]
+    pub fn set_send_guard(&self, guard: SendGuard) {
+        let _ = self.inner.send_guard.set(guard);
     }
 
     /// Get a reference to the client's task monitor, for spawning background

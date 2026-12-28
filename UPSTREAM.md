@@ -93,6 +93,7 @@ Changed:
 - `crates/matrix-sdk/src/authentication/oauth/qrcode/mod.rs`
 - `crates/matrix-sdk/src/authentication/oauth/qrcode/secure_channel/mod.rs`
 - `crates/matrix-sdk/src/client/builder/mod.rs`
+- `crates/matrix-sdk/src/client/mod.rs`
 - `crates/matrix-sdk/src/encryption/backups/mod.rs`
 - `crates/matrix-sdk/src/encryption/identities/users.rs`
 - `crates/matrix-sdk/src/encryption/mod.rs`
@@ -103,6 +104,7 @@ Changed:
 - `crates/matrix-sdk/src/event_cache/caches/thread/state.rs`
 - `crates/matrix-sdk/src/event_cache/mod.rs`
 - `crates/matrix-sdk/src/event_cache/tasks.rs`
+- `crates/matrix-sdk/src/http_client/mod.rs`
 - `crates/matrix-sdk/src/latest_events/latest_event/builder.rs`
 - `crates/matrix-sdk/src/lib.rs`
 - `crates/matrix-sdk/src/media.rs`

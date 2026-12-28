@@ -429,6 +429,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .file { display: flex; align-items: center; gap: 0.75rem; padding: 0.25rem 0.125rem; min-width: 12rem; max-width: 100%; }
 .file:disabled { opacity: 1; }
 .file > span:last-child { min-width: 0; display: flex; flex-direction: column; }
+.away { display: block; max-width: 17rem; padding: 0.25rem 0.125rem; font-size: 0.75rem; opacity: 0.85; }
 .file b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .file small { opacity: 0.75; }
 .file-icon { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; border-radius: 0.8125rem; background: var(--accent-soft); color: var(--accent-text); flex: none; }
 [data-own='true'] .file-icon { background: rgb(255 255 255 / 0.16); color: inherit; }

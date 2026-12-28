@@ -1,6 +1,7 @@
 /** Files: opening encrypted ones, and getting ones ready to send. All of it happens on the device. */
 import { useEffect, useState } from 'react'
-import { run } from './engine'
+import { listen, run } from './engine'
+import { Store, useStore } from './store'
 import type { MediaSource } from './types'
 
 const open = new Map<string, Promise<string>>()
@@ -9,12 +10,25 @@ const order: string[] = []
 // Not the address alone: a profile picture is fetched unencrypted, and may have the address of an encrypted file.
 const keyOf = (source: MediaSource) => JSON.stringify(source)
 
-/** Decrypted files are kept as object URLs, the last hundred of them. */
-export function mediaUrl(source: MediaSource, mime?: string): Promise<string> {
+/** Files that only come when someone opens them: very large ones, and more than enough in one day. */
+const notHere = new Store<string[]>([])
+let asked = false
+listen('media.waiting', notHere.set)
+export function useNotHere(source: MediaSource): boolean {
+  useEffect(() => {
+    if (asked) return
+    asked = true
+    run<string[]>('media.waiting').then(notHere.set, () => {})
+  }, [])
+  return useStore(notHere).includes('file' in source ? source.file.url : source.url)
+}
+
+/** Decrypted files are kept as object URLs, the last hundred of them. `size` is what the message says. */
+export function mediaUrl(source: MediaSource, mime?: string, size?: number): Promise<string> {
   const key = keyOf(source)
   let url = open.get(key)
   if (!url) {
-    url = run<{ data: string }>('media.get', { source }).then(({ data }) => {
+    url = run<{ data: string }>('media.get', { source, size }).then(({ data }) => {
       const bytes = Uint8Array.from(atob(data), (letter) => letter.charCodeAt(0))
       return URL.createObjectURL(new Blob([bytes], { type: safeType(mime) }))
     })
@@ -34,20 +48,22 @@ export function forgetMedia() {
   open.forEach((url) => url.then(URL.revokeObjectURL, () => {}))
   open.clear()
   order.length = 0
+  asked = false
+  notHere.set([])
 }
 
 /** A sender picks the type. Only types that can't run as a page are used. */
 const safeType = (mime = 'image/jpeg') =>
   /^(image\/(jpeg|png|gif|webp|avif|bmp)|video\/(mp4|webm|quicktime|ogg)|audio\/[\w.+-]+)$/.test(mime) ? mime : 'application/octet-stream'
 
-export function useMedia(source: MediaSource | null | undefined, mime?: string) {
+export function useMedia(source: MediaSource | null | undefined, mime?: string, size?: number) {
   const [state, setState] = useState<{ url: string | null; failed: boolean }>({ url: null, failed: false })
   const key = source ? keyOf(source) : null
   useEffect(() => {
     let current = true
     setState({ url: null, failed: false })
     if (source) {
-      mediaUrl(source, mime).then(
+      mediaUrl(source, mime, size).then(
         (url) => current && setState({ url, failed: false }),
         () => current && setState({ url: null, failed: true }),
       )

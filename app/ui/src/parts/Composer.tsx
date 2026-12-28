@@ -78,6 +78,8 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     if (typed.current) run('timeline.typing', { room: room.id, on: false }).catch(() => {})
   }, [room.id])
 
+  // What the line above the text box says, also when the chat's setting changes at this moment.
+  const disappearing = info ? (info.disappearing ?? 0) : undefined
   const people = info?.people.filter((person) => !person.me && !person.invited) ?? []
   const suggestions = asking && !room.direct
     ? people.filter((person) => (person.name ?? shortName(person.user_id)).toLowerCase().startsWith(asking.word.toLowerCase())).slice(0, 5)
@@ -127,7 +129,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     keepDraft(room.id, '', 0)
     onEditing(null)
     mentions.current.clear()
-    const sent = await attempt(run('timeline.send', { room: room.id, text: words, reply_to, mentions: mentioned }).then(() => true))
+    const sent = await attempt(run('timeline.send', { room: room.id, text: words, reply_to, mentions: mentioned, disappearing }).then(() => true))
     if (sent) return
     // It goes back into the box, before what was typed since.
     names.forEach((user, name) => mentions.current.set(name, user))
@@ -194,7 +196,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   if (voice) {
     return <Recording voice={voice} onEnd={async (ready) => {
       setVoice(null)
-      if (ready) await attempt(run('timeline.send_file', { room: room.id, reply_to: editing?.item.event, ...ready }))
+      if (ready) await attempt(run('timeline.send_file', { room: room.id, reply_to: editing?.item.event, disappearing, ...ready }))
       onEditing(null)
     }} />
   }
@@ -245,7 +247,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
         )}
       </div>
       {emoji && <EmojiPicker onClose={() => setEmoji(false)} onPick={insert} />}
-      {files.length > 0 && <SendFiles files={files} onLeft={setFiles} room={room} replyTo={editing?.item.event} onClose={() => { setFiles([]); onEditing(null) }} />}
+      {files.length > 0 && <SendFiles files={files} onLeft={setFiles} room={room} disappearing={disappearing} replyTo={editing?.item.event} onClose={() => { setFiles([]); onEditing(null) }} />}
     </footer>
   )
 }
@@ -280,7 +282,7 @@ function Recording({ voice, onEnd }: { voice: VoiceRecorder; onEnd: (ready: Read
 const MOST_FILES = 20
 
 /** `onLeft` gets the files that didn't go, so that trying again sends only those. */
-function SendFiles({ files, onLeft, room, replyTo, onClose }: { files: File[]; onLeft: (files: File[]) => void; room: RoomSummary; replyTo?: string | null; onClose: () => void }) {
+function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { files: File[]; onLeft: (files: File[]) => void; room: RoomSummary; disappearing?: number; replyTo?: string | null; onClose: () => void }) {
   const [caption, setCaption] = useState('')
   const [original, setOriginal] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -306,7 +308,7 @@ function SendFiles({ files, onLeft, room, replyTo, onClose }: { files: File[]; o
       // Closing the window stops before the next file.
       if (!open.current) return
       try {
-        await prepare(file, original).then((ready) => run('timeline.send_file', { room: room.id, ...ready, caption: words || undefined, reply_to: answers.current ?? undefined }))
+        await prepare(file, original).then((ready) => run('timeline.send_file', { room: room.id, ...ready, disappearing, caption: words || undefined, reply_to: answers.current ?? undefined }))
         words = ''
         answers.current = null
       } catch (error) {
