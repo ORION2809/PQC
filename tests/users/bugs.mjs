@@ -681,6 +681,57 @@ const BUGS = {
       return { there: wrong.length > 0, seen: { wrong } }
     },
   },
+  B36: {
+    words: 'In a call nothing says that the other one is muted, or wrote something in the chat',
+    async run({ ann: g, ben, pair }) {
+      await g.enter(pair); await ben.enter(pair)
+      await g.button('Voice call').click()
+      await until(async () => (await ben.look()).incoming, 15_000)
+      await ben.page.locator('.incoming').getByRole('button', { name: /answer/i }).first().click()
+      await until(async () => (await g.look()).call === 'active' && (await ben.look()).call === 'active', 20_000)
+      const says = (text) => until(async () => (await g.page.getByTestId('call').getByText(text).count()) > 0, 10_000)
+      await ben.button('Mute').click()
+      const muted = await says('Ben is muted')
+      await many(ben, pair, 1, 'can you hear me')
+      const wrote = await says('1 new message')
+      await g.page.getByTestId('call').getByText('1 new message').click({ timeout: 2000 }).catch(() => {})
+      const shown = await until(async () => (await g.look()).call === 'small' && (await texts(g)).includes('can you hear me 1'), 8000)
+      await g.button('Leave the call').first().click(); await wait(2000)
+      return { there: !(muted && wrote && shown), seen: { muted: Boolean(muted), wrote: Boolean(wrote), shown: Boolean(shown) } }
+    },
+  },
+  B37: {
+    words: 'With the keyboard: the details of a chat open far away from it, and Escape closes neither them nor a search',
+    async run({ ann: g, pair }) {
+      await g.enter(pair)
+      await g.button('Chat details').first().press('Enter')
+      const inside = await until(() => g.page.evaluate(() => Boolean(document.activeElement?.closest('.details'))), 5000)
+      await g.page.keyboard.press('Escape')
+      const closed = await until(async () => (await g.page.locator('.details').count()) === 0, 3000)
+      if (!closed) await g.button('Close details').click()
+      const back = await g.page.evaluate(() => document.activeElement?.getAttribute('aria-label'))
+      const field = g.page.locator('.chat-list input[type=search]')
+      await field.fill('ben'); await field.press('ArrowDown'); await wait(200)
+      await g.page.keyboard.press('Escape'); await wait(200)
+      const left = await field.inputValue()
+      await field.fill('')
+      return { there: !inside || !closed || left !== '', seen: { inside: Boolean(inside), closed: Boolean(closed), back, left } }
+    },
+  },
+  B38: {
+    words: 'The bar about a call in a group, and the ringing, don’t say who it is',
+    async run({ ann: g, ben, cleo, group }) {
+      await ben.enter(group); await cleo.home()
+      await g.enter(group); await g.button('Voice call').click()
+      const ringing = await until(async () => (await ben.page.locator('.incoming').getByText('Ann calls the group').count()) > 0, 15_000)
+      await ben.page.locator('.incoming').getByRole('button', { name: 'Decline' }).click().catch(() => {})
+      const bar = await until(async () => (await ben.page.locator('.ongoing').innerText()).includes('Ann is in a call'), 10_000)
+      const words = await ben.page.locator('.ongoing').innerText().catch(() => null)
+      await cleo.page.locator('.incoming').getByRole('button', { name: 'Decline' }).click({ timeout: 2000 }).catch(() => {})
+      await g.button('Leave the call').first().click(); await wait(2000)
+      return { there: !ringing || !bar, seen: { ringing: Boolean(ringing), words } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, offset: { type: 'string', default: '0' } } })

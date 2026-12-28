@@ -38,7 +38,12 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   }, [list, filter, wanted])
 
   return (
-    <section className="chat-list" aria-label="Chats" role={open ? 'complementary' : 'main'}>
+    <section className="chat-list" aria-label="Chats" role={open ? 'complementary' : 'main'} onKeyDown={(event) => {
+      // From a result back to the search field, and out of the search.
+      if (event.key !== 'Escape' || !query || menu) return
+      setQuery('')
+      event.currentTarget.querySelector<HTMLElement>('input[type=search]')?.focus()
+    }}>
       <header>
         <button type="button" className="me" onClick={() => onSheet('settings')} aria-label="Chats, open settings">
           <Mark size={30} />
@@ -50,7 +55,6 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
       <div className="search">
         <Search size={17} aria-hidden />
         <input type="search" placeholder="Search chats and messages" aria-label="Search chats and messages" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
-          if (event.key === 'Escape') setQuery('')
           if (event.key === 'ArrowDown') {
             event.preventDefault()
             event.currentTarget.closest('.chat-list')?.querySelector<HTMLElement>('.chat-row')?.focus()

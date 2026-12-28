@@ -78,7 +78,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
           <IconButton icon={Info} label="Chat details" aria-pressed={details} onClick={() => setDetails(!details)} />
         </header>
         {online === 'offline' && <p className="offline in-chat"><WifiOff size={15} aria-hidden /> Offline. Messages are sent when you’re back.</p>}
-        {room.in_call && !inThisCall && <OngoingCall room={room} />}
+        {room.in_call && !inThisCall && <OngoingCall room={room} nameOf={nameOf} />}
         {!chat || chat.loading ? (
           <div className="timeline loading"><span className="spinner" aria-label="Loading messages" /></div>
         ) : chat.problem ? (
@@ -99,10 +99,18 @@ export function Conversation({ room }: { room: RoomSummary }) {
   )
 }
 
-function OngoingCall({ room }: { room: RoomSummary }) {
+function OngoingCall({ room, nameOf }: { room: RoomSummary; nameOf: (user: string) => string }) {
+  const [there, setThere] = useState<string[]>([])
+  useEffect(() => {
+    const look = () => run<{ members: { user: string }[] }>('calls.members', { room: room.id }).then(({ members }) => setThere([...new Set(members.map(({ user }) => user))]), () => {})
+    void look()
+    const again = setInterval(look, 4000)
+    return () => clearInterval(again)
+  }, [room.id])
+  const names = there.slice(0, 2).map(nameOf).join(there.length > 2 ? ', ' : ' and ')
   return (
     <div className="ongoing">
-      <Phone size={16} aria-hidden /> <span>There’s a call in this chat.</span>
+      <Phone size={16} aria-hidden /> <span>{!there.length ? 'There’s a call in this chat.' : there.length > 2 ? `${names} and ${there.length - 2} more are in a call.` : `${names} ${there.length > 1 ? 'are' : 'is'} in a call.`}</span>
       <Button look="main" onClick={() => attempt(joinCall(room, false))}>Join</Button>
     </div>
   )
@@ -143,6 +151,7 @@ function withoutSetup(items: Item[], direct: boolean) {
 function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSummary; items: Item[]; atStart: boolean; me: string; nameOf: (user: string) => string; onEdit: (editing: Editing) => void }) {
   const box = useRef<HTMLDivElement>(null)
   const [atEnd, setAtEnd] = useState(true)
+  const covered = useStore(call)?.small === false
   const [missed, setMissed] = useState(0)
   const [, tick] = useState(0)
   const shown = withoutSetup(items.filter(visible), room.direct)
@@ -189,6 +198,8 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
 
   useEffect(() => {
     const read = () => {
+      // Nobody reads a chat under a call that covers it.
+      if (covered) return
       if (atEnd && inView() && readReceipts.get()) run('timeline.read', { room: room.id }).catch((error) => console.warn('Not marked as read', words(error)))
       else if (atEnd && inView()) run('rooms.mark_unread', { room: room.id, on: false }).catch(() => {})
     }
@@ -199,7 +210,7 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
       removeEventListener('focus', read)
       document.removeEventListener('visibilitychange', read)
     }
-  }, [last?.event, atEnd, room.id])
+  }, [last?.event, atEnd, room.id, covered])
 
   // Messages that disappear go when their time comes, also without news.
   const nextEnd = Math.min(...shown.flatMap((item) => [item.expires_at, item.reply?.expires_at]).filter((at): at is number => !!at && at > Date.now()))

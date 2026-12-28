@@ -23,6 +23,13 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
   const picture = useRef<HTMLInputElement>(null)
   const other = info?.direct ? info.people.find((person) => !person.me) : undefined
   const contact = useContact(other?.user_id)
+  // The keyboard goes where the eyes go, and back again.
+  const panel = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null
+    panel.current?.focus()
+    return () => void (before?.isConnected && document.activeElement === document.body && before.focus())
+  }, [Boolean(info)])
   if (!info) return <aside className="details"><span className="spinner" /></aside>
 
   const change = async (args: object) => {
@@ -36,7 +43,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
   }
 
   return (
-    <aside className="details" aria-label="Chat details">
+    <aside ref={panel} tabIndex={-1} className="details" aria-label="Chat details" onKeyDown={(event) => event.key === 'Escape' && !asking && !menu && onClose()}>
       <header><h2>{info.direct ? 'Contact' : 'Group'}</h2><IconButton icon={X} label="Close details" onClick={onClose} /></header>
       <div className="details-scroll">
         <div className="details-head">
