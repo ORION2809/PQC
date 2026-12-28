@@ -138,6 +138,14 @@ impl Vault {
         Ok(key)
     }
 
+    /// Drop the key, and app lock with it. What was encrypted with it is lost.
+    pub fn forget(&self) -> Result<(), VaultError> {
+        match fs::remove_file(self.key_file()) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        }
+    }
+
     /// Turn app lock on, change its passcode, or turn it off with `None`.
     pub fn set_passcode(&self, key: &Secret, passcode: Option<&str>) -> Result<(), VaultError> {
         self.write(key, passcode)

@@ -17,7 +17,10 @@ pub mod vault;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicBool},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::Instant,
 };
 
@@ -52,6 +55,8 @@ struct Inner {
     switching: Mutex<()>,
     key: RwLock<Option<Secret>>,
     active: RwLock<Option<Arc<Active>>>,
+    /// How often the account was closed since the app started.
+    closed: AtomicU64,
     short_passcode: AtomicBool,
     /// When the user last gave their password or passcode for something that only they may do.
     proven: std::sync::Mutex<Option<Instant>>,
@@ -79,13 +84,18 @@ impl Active {
         tasks.retain(|task| !task.is_finished());
         tasks.push(tokio::spawn(future).abort_handle());
     }
+
+    /// End all of that, also when a command still holds the account.
+    pub fn stop(&self) {
+        for task in self.tasks.lock().expect("not poisoned").drain(..) {
+            task.abort();
+        }
+    }
 }
 
 impl Drop for Active {
     fn drop(&mut self) {
-        for task in self.tasks.get_mut().expect("not poisoned") {
-            task.abort();
-        }
+        self.stop();
     }
 }
 
@@ -101,6 +111,7 @@ impl Engine {
             switching: Mutex::new(()),
             key: RwLock::new(None),
             active: RwLock::new(None),
+            closed: AtomicU64::new(0),
             short_passcode: AtomicBool::new(false),
             proven: std::sync::Mutex::new(None),
             asking: AtomicBool::new(false),
@@ -135,7 +146,9 @@ impl Engine {
     }
 
     async fn answer(&self, command: &str, args: Value) -> Result<Value> {
-        let answer = match command.split_once('.').map_or(command, |(area, _)| area) {
+        let closed = self.0.closed.load(Ordering::SeqCst);
+        let area = command.split_once('.').map_or(command, |(area, _)| area);
+        let answer = match area {
             // On the heap: these futures are too big for a phone thread's stack.
             "account" | "app" => Box::pin(self.account_command(command, args)).await?,
             "rooms" | "people" => Box::pin(self.rooms_command(command, args)).await?,
@@ -144,6 +157,10 @@ impl Engine {
             "trust" => Box::pin(self.trust_command(command, args)).await?,
             _ => None,
         };
+        // Someone locked the app or signed out meanwhile. What this found is no longer for the screen.
+        if closed != self.0.closed.load(Ordering::SeqCst) && !["account", "app"].contains(&area) {
+            return Err(Error::new("locked", "Unlock the app first."));
+        }
         answer.ok_or_else(|| Error::bad_request(format!("Unknown command {command}")))
     }
 }

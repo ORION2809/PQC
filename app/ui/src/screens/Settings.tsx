@@ -65,6 +65,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
           setLeaving(false)
         }}>
           <p>Your chats go from this device. You need your recovery key or another device to read them again.</p>
+          {state.has_passcode && <p>App lock goes off as well. Turn it on again after you sign in.</p>}
         </Confirm>
       )}
     </Dialog>

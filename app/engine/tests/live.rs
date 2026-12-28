@@ -957,6 +957,28 @@ async fn comparing_emoji_without_a_signature_is_no_success() {
     assert_eq!(end["step"], "unsigned");
 }
 
+/// A command that is still busy when the app is locked says nothing about what it found.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_answers_after_the_lock() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let (alice, _, _) = register(&between.address, "alice").await;
+    alice
+        .run("app.set_passcode", json!({ "passcode": "2718281" }))
+        .await;
+    between.set(|request| {
+        if request.ends_with("/devices") {
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        None
+    });
+    let engine = alice.engine.clone();
+    let busy = tokio::spawn(async move { engine.dispatch("trust.devices", json!({})).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    alice.run("app.lock", json!({})).await;
+    assert_eq!(busy.await.unwrap().unwrap_err().code, "locked");
+}
+
 fn fresh_key(event: &Value, identity: &str) -> Option<(u64, String)> {
     (event["identity"] == *identity).then(|| {
         (

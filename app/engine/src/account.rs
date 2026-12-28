@@ -669,13 +669,17 @@ impl Engine {
 
     async fn close(&self) {
         self.set_proven(false);
-        if let Some(active) = self.0.active.write().await.take() {
+        let active = self.0.active.write().await.take();
+        self.0.closed.fetch_add(1, Ordering::SeqCst);
+        if let Some(active) = active {
             let _ = self.leave_call(&active).await;
             active.sync.stop().await;
+            active.stop();
         }
     }
 
-    /// Forget everything about the account on this device.
+    /// Forget everything about the account on this device, with the key to it.
+    /// App lock goes off with that key.
     async fn wipe(&self) -> Result<()> {
         self.close().await;
         self.0.vault.remove("session")?;
@@ -687,6 +691,9 @@ impl Engine {
                 _ => (),
             }
         }
+        *self.0.key.write().await = None;
+        self.0.vault.forget()?;
+        *self.0.key.write().await = Some(self.0.vault.open(None)?);
         self.emit("app.state", self.state().await?);
         Ok(())
     }
@@ -941,6 +948,22 @@ fn next_step<'a>(flows: &[Vec<&str>], done: &[&str], code: Option<&'a str>) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn signing_out_changes_the_key_of_this_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(dir.path(), crate::vault::random_secret()).unwrap();
+        engine.dispatch("app.start", json!({})).await.unwrap();
+        let before = engine.key().await.unwrap();
+        let lock = json!({ "passcode": "2718281" });
+        engine.dispatch("app.set_passcode", lock).await.unwrap();
+
+        engine.dispatch("account.logout", json!({})).await.unwrap();
+        assert_ne!(*engine.key().await.unwrap(), *before);
+        let state = engine.dispatch("app.state", json!({})).await.unwrap();
+        assert_eq!(state["phase"], "signed_out");
+        assert_eq!(state["has_passcode"], false);
+    }
 
     #[test]
     fn a_new_account_goes_through_the_steps_of_a_server() {
