@@ -313,10 +313,15 @@ impl Engine {
                 let members = crate::rooms::members(&room).await?;
                 for user in self.changed_identities(&room, members).await? {
                     let identity = encryption.get_user_identity(&user).await?;
+                    // Before its first certificate comes, an identity is named by this key alone. That's
+                    // still the one that the user was told about.
+                    let master = identity.as_ref().and_then(|identity| {
+                        Some(identity.master_key().get_first_key()?.to_base64())
+                    });
                     let identity = identity.as_ref().and_then(UserIdentity::name);
                     let told = match told(client, &user).await? {
-                        Some(told) => Some(told),
-                        None => {
+                        Some(told) if Some(&told) != master.as_ref() => Some(told),
+                        _ => {
                             if let Some(identity) = &identity {
                                 remember_told(client, &user, identity).await?;
                             }

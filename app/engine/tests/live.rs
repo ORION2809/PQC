@@ -1519,11 +1519,11 @@ async fn a_server_that_was_put_back_clears_no_device() {
         let answer = hand.ask("POST", "keys/query", keys).await;
         answer["device_keys"][&alice_id][device.as_str().unwrap()]["signatures"][&alice_id]
             .as_object()
-            .is_some_and(|signatures| signatures.len() == 2)
+            .is_some_and(|signatures| signatures.len() == 3)
     };
     assert!(
         known().await,
-        "its keys, with the signature that approves it"
+        "its keys, with the signature that approves it and its certificate"
     );
     let message = json!({ "room": room, "text": "for every device" });
     bob.run("timeline.send", message).await;
