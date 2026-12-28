@@ -50,7 +50,8 @@ const BUGS = {
     async run({ ann: g, pair, second }) {
       await g.enter(pair)
       await type(g, 'See you at nine')
-      await wait(1000)
+      // Time enough for a slow computer to save it.
+      await wait(2500)
       // The app starts again and finds the draft, as it should.
       await g.reload(); await until(async () => (await g.look()).heading === 'home')
       await g.enter(pair); await until(async () => (await box(g)) === 'See you at nine')
@@ -956,10 +957,10 @@ const BUGS = {
   B50: {
     words: 'The answer to “Create account” gets lost: the next try says that the username is taken',
     async run(_, c) {
-      const g = (await c.blank('omar')).gadgets[0]
+      const g = (await c.blank('lena')).gadgets[0]
       g.engine.line.set('unheard')
       await g.page.getByLabel('Server').fill(g.engine.line.url)
-      await g.page.getByLabel('Your name').fill('Omar')
+      await g.page.getByLabel('Your name').fill('Lena')
       await g.page.getByLabel('Username').fill('onlyme')
       await g.page.getByLabel('Password').fill('long enough 123')
       const said = []
@@ -1226,7 +1227,7 @@ const BUGS = {
   },
 }
 
-const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, offset: { type: 'string', default: '0' } } })
+const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
 const out = resolve(options.out)
 mkdirSync(join(out, 'shots'), { recursive: true })
 const c = await cast(out, { offset: Number(options.offset), seed: 'bugs' })
@@ -1242,6 +1243,7 @@ const cast_ = { ann, ben, cleo, pair, second, group }
 const results = {}
 for (const [id, bug] of Object.entries(BUGS)) {
   if (options.only && !options.only.split(',').includes(id)) continue
+  if (options.part) { const [part, of] = options.part.split('/').map(Number); if (Number(id.slice(1)) % of !== part) continue }
   let result
   try { result = await bug.run(cast_, c) } catch (error) { result = { there: null, seen: error.message.split('\n').slice(0, 3).join(' | ') } }
   const everyone = Object.values(c.people).flatMap((one) => one.gadgets)

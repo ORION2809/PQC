@@ -102,7 +102,10 @@ export async function check({ world, book, people, note, shots }) {
       // Written at the same moment, two messages can stand either way round: the server itself has two orders.
       const depth = new Map(events.map((one) => [one.id, one.depth]))
       const really = ids.filter((id) => order.has(id)).some((id, index, all) => index > 0 && order.get(id) < order.get(all[index - 1]) && depth.get(id) < depth.get(all[index - 1]))
-      if (wrong > 0 && really) add('order', 'Messages stand in another order than on the server', { ...where, seen: messages.filter((one) => one.event).slice(Math.max(0, wrong - 2), wrong + 2).map((one) => one.text.slice(0, 40)) })
+      if (wrong > 0 && really) add('order', 'Messages stand in another order than on the server', { ...where, seen: {
+        near: messages.filter((one) => one.event).slice(Math.max(0, wrong - 3), wrong + 4).map(({ event, text, own }) => ({ text: text.slice(-20), own, place: order.get(event) ?? null, depth: depth.get(event) ?? null, at: byId.get(event)?.at ?? null })),
+        of: ids.length, engine: { ...(await g.diagnose(room, ids[wrong])), tail: undefined },
+      } })
       for (const one of messages) {
         if (['sending', 'waiting'].includes(one.state)) add('never-leaves', 'A message stays on “sending” although the connection is good', { ...where, seen: one })
         if (one.broken) add('picture-broken', 'A picture doesn’t load', { ...where, seen: one.file })
@@ -186,7 +189,7 @@ export async function check({ world, book, people, note, shots }) {
     const reactions = new Map()
     // Whoever blocked someone doesn't see that person's reactions either.
     for (const g of devices.filter((one) => !one.owner.everBlocked.size)) for (const one of shown.get(g).get(room)) if (one.event && !one.quiet && !(truth.get(room).find(({ id }) => id === one.event)?.at < g.approved)) reactions.set(one.event, [...(reactions.get(one.event) ?? []), [g.name, one.reactions.map((key) => key.replace('*', '')).join(' ')]])
-    for (const [event, all] of reactions) if (new Set(all.map(([, key]) => key)).size > 1) add('reactions-differ', 'People see different reactions on the same message', { room, device: all[0][0], seen: { event, all } })
+    for (const [event, all] of reactions) if (new Set(all.map(([, key]) => key)).size > 1) add('reactions-differ', 'People see different reactions on the same message', { room, device: all[0][0], seen: { event, all, server: truth.get(room).filter((one) => one.relation === 'm.annotation' && one.content['m.relates_to'].event_id === event).map((one) => ({ from: byUser.get(one.sender)?.id ?? one.sender, key: one.content['m.relates_to'].key, at: one.at, redacted: one.redacted })) } })
     // A group without a name of its own is called after the others in it, so by everyone in another way.
     const names = new Set()
     if (truth.get(room).some((one) => one.type === 'm.room.name' && one.content.name)) for (const g of devices) { const one = (await g.rooms())?.find((line) => line.id === room); if (one && !one.direct) names.add(one.name) }
