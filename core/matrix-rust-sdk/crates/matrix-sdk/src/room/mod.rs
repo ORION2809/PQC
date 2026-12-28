@@ -2546,6 +2546,22 @@ impl Room {
                         .get_user_ids(self.room_id(), RoomMemberships::ACTIVE)
                         .await?;
                     self.client.claim_one_time_keys(members.iter().map(Deref::deref)).await?;
+
+                    // Someone whose devices we never got to ask for would miss this message for
+                    // good, while everyone else reads it. That happens to the first message in a
+                    // group on a bad connection. So ask now, and wait if there's no connection. If
+                    // the server refuses, the others still get the message.
+                    #[cfg(feature = "post-quantum")]
+                    {
+                        let mut others = members;
+                        others.retain(|user| user != self.own_user_id());
+                        let asked = self.client.encryption().reach_users(&others).await;
+                        if let Err(error @ Error::Http(_)) = asked
+                            && error.as_client_api_error().is_none()
+                        {
+                            return Err(error);
+                        }
+                    }
                 };
 
                 let response = self.share_room_key().await;
