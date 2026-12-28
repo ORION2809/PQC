@@ -60,6 +60,8 @@ export const readReceipts = kept<boolean>('read-receipts', true)
 export const lockAfter = kept<number>('lock-after', 5)
 /** False from the moment a recovery key is made until the person showed that they kept it. */
 export const recoveryKept = kept<boolean>('recovery-kept', true)
+/** The settings are showing a new recovery key right now, so the big screen for it isn't needed. */
+export const recoveryInSettings = new Store(false)
 
 let nextToast = 1
 export function say(text: string, tone: 'info' | 'error' = 'info') {
@@ -87,20 +89,48 @@ export const chats = new Store<Record<string, OpenChat>>({})
 const patch = (room: string, change: Partial<OpenChat>) =>
   chats.set((all) => ({ ...all, [room]: { ...(all[room] ?? EMPTY), ...change } }))
 
+/** What stands in the text box of each chat, as of now. The engine saves it a moment later. */
+const drafts = new Map<string, string>()
+export const draftOf = (room: string) => drafts.get(room) ?? chats.get()[room]?.draft ?? ''
+let saving: { room: string; timer: number } | null = null
+export function keepDraft(room: string, text: string, wait = 600) {
+  if (draftOf(room) === text && !saving) return
+  drafts.set(room, text)
+  const save = () => {
+    saving = null
+    run('timeline.save_draft', { room, text: drafts.get(room) ?? '' }).catch(() => {})
+  }
+  if (saving) {
+    clearTimeout(saving.timer)
+    // Someone went to another chat in the meantime.
+    if (saving.room !== room) run('timeline.save_draft', { room: saving.room, text: drafts.get(saving.room) ?? '' }).catch(() => {})
+  }
+  saving = null
+  if (wait) saving = { room, timer: window.setTimeout(save, wait) }
+  else save()
+}
+
 export async function openChat(room: string, event: string | null = null) {
   openRoom.set(room)
   wantedEvent.set(event)
   if (!chats.get()[room]) patch(room, {})
+  opening.set(room, (opening.get(room) ?? 0) + 1)
   try {
     // Changes to the new snapshot can arrive before the snapshot itself.
-    early.set(room, [])
+    if (!early.has(room)) early.set(room, [])
     const { items, draft, session } = await run<{ items: Item[]; draft: string | null; session: number }>('timeline.open', { room })
+    // Opened twice in a row: the engine goes on with the newer one, whichever answer comes first.
+    if (session < (sessions.get(room) ?? 0)) return
     sessions.set(room, session)
     patch(room, { items, loading: false, draft: draft ?? '', problem: null, atStart: items.some((item) => item.kind === 'start') })
     if (items.filter((item) => item.event).length < 25) void loadOlder(room)
   } catch (error) {
-    patch(room, { loading: false, problem: words(error) })
+    // What was read before stays readable.
+    patch(room, chats.get()[room]?.items.length ? { loading: false } : { loading: false, problem: words(error) })
   } finally {
+    const others = opening.get(room)! - 1
+    opening.set(room, others)
+    if (others) return
     const missed = early.get(room) ?? []
     early.delete(room)
     missed.forEach(applyChanges)
@@ -108,6 +138,8 @@ export async function openChat(room: string, event: string | null = null) {
 }
 
 type Changes = { room: string; session: number; changes: Change[] }
+/** How often a chat is being opened at this moment. */
+const opening = new Map<string, number>()
 const early = new Map<string, Changes[]>()
 const sessions = new Map<string, number>()
 
@@ -188,6 +220,10 @@ listen('account.signed_out_by_server', () => say('The server signed this device 
 
 /** After locking or signing out, nothing of a chat stays in memory here. */
 function forget() {
+  if (saving) clearTimeout(saving.timer)
+  saving = null
+  drafts.clear()
+  sessions.clear()
   rooms.set(null)
   chats.set({})
   openRoom.set(null)
@@ -203,9 +239,17 @@ async function loadRooms() {
 
 export async function refresh() {
   const state = await attempt(run<AppState>('app.start'))
-  if (!state) return
+  if (!state) {
+    // Nothing is lost: the account is still there. Perhaps the connection is back in a moment.
+    if (app.get().phase === 'starting') setTimeout(() => void refresh(), 5000)
+    return
+  }
   app.set(state)
+  if (state.connection) connection.set(state.connection)
   if (state.user_id) {
+    // Whoever starts the page again isn't in a call any more, whatever the engine remembers.
+    const { inCall } = await import('./call')
+    if (!inCall()) void run('calls.leave').catch(() => {})
     await loadRooms()
     const room = openRoom.get()
     if (room) void openChat(room)

@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowLeft, Info, Phone, ShieldAlert, ShieldCheck, Shield, Video } from 'lucide-react'
+import { ArrowDown, ArrowLeft, Info, Phone, ShieldAlert, ShieldCheck, Shield, Video, WifiOff } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Avatar, Button, Empty, IconButton } from '../parts/basics'
 import { Composer, type Editing } from '../parts/Composer'
@@ -7,7 +7,7 @@ import { call, joinCall } from '../call'
 import { run, words } from '../engine'
 import { people, day, shortName, shownState } from '../format'
 import { inView } from '../system'
-import { app, attempt, chats, identities, loadOlder, openRoom, readReceipts, typing, useStore, wantedEvent } from '../store'
+import { app, attempt, chats, connection, identities, loadOlder, openRoom, readReceipts, typing, useStore, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -38,6 +38,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
   const writing = (useStore(typing)[room.id] ?? []).filter((person) => person !== me)
   const [info, reload] = useRoomInfo(room.id)
   const inThisCall = useStore(call)?.room === room.id
+  const online = useStore(connection)
   const changed = useChanged(room.id)
   const [details, setDetails] = useState(false)
   const [editing, setEditing] = useState<Editing>(null)
@@ -73,6 +74,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
           <IconButton icon={Video} label="Video call" onClick={() => attempt(joinCall(room, true))} />
           <IconButton icon={Info} label="Chat details" aria-pressed={details} onClick={() => setDetails(!details)} />
         </header>
+        {online === 'offline' && <p className="offline in-chat"><WifiOff size={15} aria-hidden /> Offline. Messages are sent when you’re back.</p>}
         {room.in_call && !inThisCall && <OngoingCall room={room} />}
         {!chat || chat.loading ? (
           <div className="timeline loading"><span className="spinner" aria-label="Loading messages" /></div>
@@ -86,7 +88,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
         ) : !room.encrypted ? (
           <p className="blocked">This chat isn’t encrypted, so Nacre doesn’t send anything to it.</p>
         ) : (
-          chat && !chat.loading && <Composer key={room.id} room={room} info={info} draft={chat.draft} editing={editing} onEditing={setEditing} nameOf={nameOf} />
+          chat && !chat.loading && <Composer key={room.id} room={room} info={info} editing={editing} onEditing={setEditing} nameOf={nameOf} />
         )}
       </main>
       {details && <Details room={room} info={info} onChange={reload} onClose={() => setDetails(false)} />}
@@ -167,6 +169,8 @@ function Timeline({ room, items, atStart, me, nameOf, onEdit }: { room: RoomSumm
 
   useEffect(() => {
     if (atEnd) setMissed(0)
+    // Whoever writes wants to see it.
+    else if (last?.own && last.state !== 'sent') setAtEnd(true)
     else if (last && !last.own) setMissed((count) => count + 1)
   }, [last?.id])
 
@@ -273,7 +277,7 @@ function Beginning({ room }: { room: RoomSummary }) {
     <div className="beginning">
       <Avatar name={room.name} seed={room.contact ?? room.id} url={room.avatar} size={76} />
       <h2>{room.name}</h2>
-      <p>Messages and calls here can only be opened by the people in this chat. Keys are agreed with X25519 and ML-KEM together, so recording them now and breaking them later with a quantum computer isn’t expected to work.</p>
+      <p>Only the people in this chat can open its messages and calls. The server can’t. Keeping them now to break them with a quantum computer later isn’t expected to work either.</p>
     </div>
   )
 }

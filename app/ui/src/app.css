@@ -254,7 +254,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .quick button { width: 2.375rem; height: 2.375rem; border-radius: 50%; font-size: 1.375rem; line-height: 1; text-align: center; transition: scale 0.13s; }
 .quick button:hover { background: var(--hover); scale: 1.15; }
 
-.toasts { position: fixed; z-index: 60; left: 50%; translate: -50%; bottom: calc(5.75rem + var(--bottom)); display: flex; flex-direction: column; align-items: center; gap: 0.5rem; width: max-content; max-width: calc(100vw - 2rem); pointer-events: none; }
+.toasts { position: fixed; z-index: 60; left: 50%; translate: -50%; bottom: calc(var(--composer, 5rem + var(--bottom)) + 0.75rem); display: flex; flex-direction: column; align-items: center; gap: 0.5rem; width: max-content; max-width: calc(100vw - 2rem); pointer-events: none; }
 .toast { padding: 0.6875rem 1.125rem; border-radius: 0.875rem; background: #10282a; color: #f0f7f5; font-weight: 550; box-shadow: var(--shadow); animation: rise 0.2s; }
 .toast.error { background: #8f2620; color: #fff; }
 
@@ -293,11 +293,13 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .chat-list h1 { font-size: 1.375rem; letter-spacing: -0.025em; }
 .chat-list > .search { margin: 0 0.875rem 0.625rem; }
 .chips { display: flex; gap: 0.375rem; padding: 0 0.875rem 0.625rem; overflow-x: auto; scrollbar-width: none; flex: none; }
+.chip .badge { margin-left: 0.375rem; }
 .chip { min-height: 2rem; padding: 0 0.8125rem; border-radius: 1rem; font-size: 0.875rem; font-weight: 550; color: var(--soft); white-space: nowrap; }
 .chip:hover { background: var(--hover); }
 .chip[aria-selected='true'] { background: var(--accent-soft); color: var(--accent-text); }
 .offline { display: flex; align-items: center; gap: 0.5rem; margin: 0 0.875rem 0.625rem; padding: 0.5rem 0.75rem; border-radius: 0.75rem; background: var(--warn-soft); color: var(--warn); font-size: 0.8125rem; font-weight: 550; }
 .offline svg { flex: none; }
+.offline.in-chat { display: none; }
 .list-scroll { flex: 1; overflow-y: auto; padding: 0 0.5rem calc(0.75rem + var(--bottom)); overscroll-behavior: contain; }
 .list-heading { font-size: 0.8125rem; font-weight: 600; color: var(--faint); padding: 0.875rem 0.625rem 0.375rem; letter-spacing: 0; }
 .chat-row { display: flex; align-items: center; gap: 0.8125rem; width: 100%; padding: 0.625rem; border-radius: 1rem; outline-offset: -2px; content-visibility: auto; contain-intrinsic-height: 4rem; }
@@ -400,6 +402,8 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .reactions button { display: inline-flex; align-items: center; gap: 0.25rem; min-height: 1.625rem; padding: 0 0.5rem; border-radius: 1rem; background: var(--raised); box-shadow: 0 0 0 2px var(--ground), inset 0 0 0 1px var(--line); font-size: 0.9375rem; }
 .reactions button[aria-pressed='true'] { background: var(--accent-soft); box-shadow: 0 0 0 2px var(--ground), inset 0 0 0 1px var(--accent); }
 .reactions small { font-weight: 600; font-size: 0.75rem; }
+.forwarded { display: flex; align-items: center; gap: 0.3125rem; font-size: 0.8125rem; font-style: italic; opacity: 0.78; }
+.bubble.picture .forwarded { padding: 0.25rem 0.5rem 0.1875rem; }
 .warning { display: flex; align-items: center; gap: 0.375rem; flex-wrap: wrap; margin: 0.25rem 0.5rem; font-size: 0.8125rem; color: var(--warn); }
 .warning svg { flex: none; }
 .warning.failed { color: var(--danger); }
@@ -443,7 +447,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .viewer header button:hover { background: rgb(255 255 255 / 0.12); }
 .viewer img, .viewer video { max-width: 100%; max-height: 100%; min-height: 0; object-fit: contain; }
 
-.to-end { position: absolute; right: 1.25rem; bottom: 5.25rem; z-index: 2; display: flex; align-items: center; gap: 0.375rem; min-width: 2.625rem; height: 2.625rem; padding: 0 0.75rem; border-radius: 1.375rem; background: var(--raised); box-shadow: var(--shadow); }
+.to-end { position: absolute; right: 1.25rem; bottom: calc(var(--composer, 4.625rem) + 0.625rem); z-index: 2; display: flex; align-items: center; gap: 0.375rem; min-width: 2.625rem; height: 2.625rem; padding: 0 0.75rem; border-radius: 1.375rem; background: var(--raised); box-shadow: var(--shadow); }
 .changed { display: flex; gap: 0.875rem; margin: 0.75rem 1.25rem calc(1rem + var(--bottom)); padding: 1rem 1.125rem; border-radius: 1.125rem; background: var(--warn-soft); }
 .changed > svg { color: var(--warn); flex: none; }
 .changed p { margin: 0.25rem 0 0.875rem; color: var(--soft); font-size: 0.875rem; }
@@ -503,6 +507,8 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .details > .spinner { margin: 3rem auto; }
 .details > header { display: flex; align-items: center; justify-content: space-between; padding: calc(0.625rem + var(--top)) 0.75rem 0.5rem 1.25rem; }
 .details-scroll { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 1rem; padding: 0.5rem 1rem calc(1.5rem + var(--bottom)); }
+/* Scroll when there's little room, and don't squeeze. */
+.details-scroll > *, .dialog-content > * { flex-shrink: 0; }
 .details-scroll h4 { padding: 0 0.5rem 0.25rem; }
 .details-scroll .card .row-end .button { min-height: 2.25rem; padding: 0 0.875rem; font-size: 0.875rem; }
 .details-head { display: flex; flex-direction: column; align-items: center; gap: 0.375rem; text-align: center; padding: 0.75rem 0 0.5rem; color: var(--soft); }
@@ -583,7 +589,12 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .call-strip .tile { width: 10.5rem; aspect-ratio: 4 / 3; flex: none; box-shadow: var(--shadow); }
 .call .dialog { color: var(--ink); }
 
-.small-call { position: fixed; right: 1.25rem; bottom: calc(6rem + var(--bottom)); z-index: 30; display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.625rem 0.5rem 0.5rem; border-radius: 1.375rem; color: #eef6f4; background: #0d3b3e; box-shadow: var(--shadow); max-width: calc(100vw - 1.5rem); animation: rise 0.2s; }
+.call :focus-visible, .small-call :focus-visible, .incoming :focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+.call:focus { outline: none; }
+.small-call { position: fixed; right: 1.25rem; bottom: calc(var(--composer, 1rem + var(--bottom)) + 0.625rem); z-index: 30; display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.625rem 0.5rem 0.5rem; border-radius: 1.375rem; color: #eef6f4; background: #0d3b3e; box-shadow: var(--shadow); max-width: calc(100vw - 1.5rem); animation: rise 0.2s; }
+/* The newest messages and the last chats don't hide below it. */
+:root:has(.small-call) :is(.timeline-inner, .list-scroll)::after { content: ''; display: block; flex: none; height: 4.75rem; }
+:root:has(.small-call) .to-end { bottom: calc(var(--composer, 4.625rem) + 5.375rem); }
 .small-call .round { width: 2.625rem; height: 2.625rem; }
 .small-call-main { display: flex; align-items: center; gap: 0.6875rem; min-width: 0; padding-right: 0.375rem; border-radius: 1rem; }
 .small-call-main > span:not(.avatar) { min-width: 0; display: flex; flex-direction: column; }
@@ -608,6 +619,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
   .home[data-open='true'] > .chat-list, .home[data-open='false'] > .nothing-open { display: none; }
   .conversation { animation: slide 0.2s cubic-bezier(0.2, 0.8, 0.3, 1); }
   .chat-list { border-right: 0; }
+  .offline.in-chat { display: flex; margin: 0.5rem 0.75rem 0; }
   .details { width: 100vw; border-left: 0; }
   .back { display: inline-grid; margin-left: -0.625rem; }
   .conversation > header { padding-right: 0.25rem; }
@@ -629,12 +641,12 @@ button.row:hover:not(:disabled) { background: var(--hover); }
   .dialog-body > footer .button { flex: 1; }
   .settings { min-height: min(34rem, 72dvh); }
   .call > footer { gap: 0.625rem; }
-  .call > footer .round { width: 3.25rem; height: 3.25rem; }
+  .call > footer .round { width: min(3.25rem, 14vw); height: min(3.25rem, 14vw); }
   .call-protected { font-size: 0; gap: 0; padding: 0.4375rem; }
   .call-stage { padding: 0 0.5rem; }
   .call-strip { right: 0.875rem; }
   .call-strip .tile { width: 6.5rem; aspect-ratio: 3 / 4; }
-  .small-call { right: 0.75rem; left: 0.75rem; justify-content: space-between; bottom: calc(4.75rem + var(--bottom)); }
+  .small-call { right: 0.75rem; left: 0.75rem; justify-content: space-between; }
 }
 @media (max-width: 760px) and (orientation: portrait) { .call-grid { --columns: 1 !important; } .call-grid:has(> :nth-child(3):last-child) > :last-child { width: 100%; } .call-grid:has(> :nth-child(4)) { --columns: 2 !important; } }
 @media (max-height: 500px) { .start { grid-template-rows: 0 minmax(0, 1fr); } .call-voice { height: 11rem; } .rings { display: none; } }

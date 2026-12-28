@@ -5,9 +5,9 @@ import { run } from '../engine'
 import { mediaUrl, toBase64 } from '../media'
 import { attempt, openRoom, rooms, say, useStore } from '../store'
 import type { Item } from '../types'
-import { Avatar, Dialog } from './basics'
+import { Avatar, Dialog, Empty } from './basics'
 
-/** Forwarding encrypts the message again for the other chat. It doesn't say who wrote it. */
+/** Forwarding encrypts the message again for the other chat. It says that it was forwarded, not who wrote it. */
 export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => void }) {
   const list = useStore(rooms) ?? []
   const [query, setQuery] = useState('')
@@ -20,11 +20,11 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
     const sent = await attempt((async () => {
       if (room !== here) await run('timeline.open', { room })
       if (item.type === 'text' || !item.file) {
-        await run('timeline.send', { room, text: item.text })
+        await run('timeline.send', { room, text: item.text, forwarded: true })
       } else {
         const { info, name: file, source, waveform } = item.file
         const bytes = await fetch(await mediaUrl(source, info?.mimetype)).then((answer) => answer.blob())
-        await run('timeline.send_file', { room, name: file, mime: info?.mimetype ?? 'application/octet-stream', data: await toBase64(bytes), caption: item.text, width: info?.w, height: info?.h, duration: info?.duration, waveform })
+        await run('timeline.send_file', { room, name: file, mime: info?.mimetype ?? 'application/octet-stream', data: await toBase64(bytes), caption: item.text, width: info?.w, height: info?.h, duration: info?.duration, waveform, forwarded: true })
       }
       if (room !== here) await run('timeline.close', { room })
       return true
@@ -49,6 +49,7 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
             {busy === room.id && <span className="spinner" />}
           </button>
         ))}
+        {!shown.length && <Empty title="No chat found">You can forward to the chats that you have. Start one with the person first.</Empty>}
       </div>
     </Dialog>
   )

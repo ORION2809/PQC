@@ -6,7 +6,7 @@ import { VerificationDialog } from './screens/Verify'
 import { Mark, Toasts } from './parts/basics'
 import { useAutoLock } from './lock'
 import { useNotifications } from './notifications'
-import { app, recoveryKept, refresh, textSize, theme, useStore } from './store'
+import { app, recoveryInSettings, recoveryKept, refresh, textSize, theme, useStore } from './store'
 
 export function App() {
   const state = useStore(app)
@@ -39,7 +39,8 @@ export function App() {
 function Screen({ phase }: { phase: string }) {
   // Closing the app before the key was written down starts over with a new key.
   const keptKey = useStore(recoveryKept)
-  if (phase === 'ready' && !keptKey) return <Recovery key="recovery" />
+  const inSettings = useStore(recoveryInSettings)
+  if (phase === 'ready' && !keptKey && !inSettings) return <Recovery key="recovery" />
   switch (phase) {
     case 'starting':
       return (

@@ -1,8 +1,8 @@
 import { ArrowRight, Check, Copy, Download, Hourglass, KeyRound, LockKeyhole, Smartphone } from 'lucide-react'
 import { type FormEvent, type ReactNode, useEffect, useState } from 'react'
-import { Button, Dialog, Field, Mark } from '../parts/basics'
+import { Button, Confirm, Dialog, Field, Mark } from '../parts/basics'
 import { code, run, words } from '../engine'
-import { app, attempt, kept, recoveryKept, say, useStore } from '../store'
+import { app, attempt, kept, recoveryInSettings, recoveryKept, say, useStore } from '../store'
 import { shortName } from '../format'
 import { saveFile } from '../system'
 
@@ -68,6 +68,10 @@ export function Welcome() {
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<{ code: string; text: string } | null>(null)
   const creating = mode === 'register'
+  // On a small phone what went wrong can stand far above the button.
+  useEffect(() => {
+    if (problem) document.querySelector('.field-error')?.closest('.field, .field-error')?.scrollIntoView({ block: 'center' })
+  }, [problem])
   const wrong = (codes: string[]) => (problem && codes.includes(problem.code) ? problem.text : null)
 
   async function submit(event: FormEvent) {
@@ -136,8 +140,15 @@ function useKeeps() {
     : 'A new phone gets only the messages and files that the server still has. Older ones stay on your other devices.'
 }
 
-/** Shows the recovery key once, and goes on only when it was really kept. */
+/** Shows the recovery key once, and goes on only when it was really kept. In the settings with `onDone`. */
 export function Recovery({ onDone }: { onDone?: () => void }) {
+  const inSettings = Boolean(onDone)
+  // Whoever closes the settings before the new key was kept makes another one on the big screen.
+  useEffect(() => {
+    if (!inSettings) return
+    recoveryInSettings.set(true)
+    return () => recoveryInSettings.set(false)
+  }, [inSettings])
   const [key, setKey] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [checking, setChecking] = useState(false)
@@ -288,6 +299,7 @@ export function StartOver({ seen, onClose }: { seen?: boolean; onClose: () => vo
 }
 
 export function Lock() {
+  const [forgot, setForgot] = useState(false)
   const [passcode, setPasscode] = useState('')
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
@@ -312,6 +324,16 @@ export function Lock() {
         </Field>
         <Button type="submit" look="main" wide busy={busy}>Unlock</Button>
       </form>
+      <button type="button" className="link" onClick={() => setForgot(true)}>I forgot the passcode</button>
+      {forgot && (
+        <Confirm title="Start again on this device?" action="Delete and start again" danger onDone={async (yes) => {
+          if (yes) await attempt(run('app.forget'))
+          setForgot(false)
+        }}>
+          <p>Nobody can bring the passcode back. Everything that Nacre keeps on this device is deleted.</p>
+          <p>Your account stays. Sign in again and approve this device with your recovery key or another device. The messages that the server still has come back then.</p>
+        </Confirm>
+      )}
     </Frame>
   )
 }

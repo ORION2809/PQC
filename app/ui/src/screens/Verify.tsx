@@ -1,5 +1,5 @@
 import { ShieldCheck, ShieldX } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Button, Dialog } from '../parts/basics'
 import { run } from '../engine'
 import { app, attempt, rooms, useStore, verification } from '../store'
@@ -11,6 +11,9 @@ export function VerificationDialog() {
   const me = useStore(app).user_id
   const known = useStore(rooms)
   const [busy, setBusy] = useState(false)
+  // Only then can the pictures have been different.
+  const compared = useRef<string | null>(null)
+  if (flow?.step === 'compare') compared.current = flow.flow
   if (!flow) return null
   const other = flow.own_device ? 'your other device' : (known?.find((room) => room.direct && room.contact === flow.user)?.name ?? shortName(flow.user))
   const act = async (command: string) => {
@@ -63,7 +66,14 @@ export function VerificationDialog() {
             <Button look="main" onClick={close}>Done</Button>
           </div>
         )}
-        {flow.step === 'cancelled' && (
+        {flow.step === 'cancelled' && compared.current !== flow.flow && (
+          <div className="verdict">
+            <h3>The check was stopped</h3>
+            <p>No pictures were compared, so nothing has changed. You can start again at any time.</p>
+            <Button look="main" onClick={close}>Close</Button>
+          </div>
+        )}
+        {flow.step === 'cancelled' && compared.current === flow.flow && (
           <div className="verdict bad">
             <ShieldX size={44} strokeWidth={1.6} aria-hidden />
             <h3>Not confirmed</h3>

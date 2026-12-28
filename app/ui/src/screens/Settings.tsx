@@ -1,6 +1,6 @@
 import { ArrowLeft, Bell, Camera, ChevronRight, FileText, KeyRound, Laptop, LockKeyhole, LogOut, Palette, Shield, ShieldAlert, ShieldCheck, ShieldX, Trash2, UserRound, UserX } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
-import { Avatar, Button, Confirm, Dialog, Field, IconButton, Row, Switch } from '../parts/basics'
+import { Avatar, Button, Confirm, Dialog, Field, onEnter, IconButton, Row, Switch } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { exactly, shortName } from '../format'
 import { lockNow } from '../lock'
@@ -204,15 +204,21 @@ function DevicesPage() {
 function OneField({ title, label, now = '', action, secret, danger, onDone, children }: { title: string; label: string; now?: string; action: string; secret?: boolean; danger?: boolean; onDone: (value: string | null) => Promise<void>; children?: ReactNode }) {
   const [value, setValue] = useState(now)
   const [busy, setBusy] = useState(false)
+  const save = async () => {
+    if (!value || busy) return
+    setBusy(true)
+    await onDone(value)
+    setBusy(false)
+  }
   return (
     <Dialog title={title} onClose={() => onDone(null)} footer={
       <>
         <Button look="plain" onClick={() => onDone(null)}>Cancel</Button>
-        <Button look={danger ? 'danger' : 'main'} busy={busy} disabled={!value} onClick={async () => { setBusy(true); await onDone(value); setBusy(false) }}>{action}</Button>
+        <Button look={danger ? 'danger' : 'main'} busy={busy} disabled={!value} onClick={save}>{action}</Button>
       </>
     }>
       {children}
-      <Field label={label}>{(id) => <input id={id} type={secret ? 'password' : 'text'} value={value} onChange={(event) => setValue(event.target.value)} autoComplete="off" autoFocus />}</Field>
+      <Field label={label}>{(id) => <input id={id} type={secret ? 'password' : 'text'} value={value} onChange={(event) => setValue(event.target.value)} onKeyDown={onEnter(save)} autoComplete="off" autoFocus />}</Field>
     </Dialog>
   )
 }

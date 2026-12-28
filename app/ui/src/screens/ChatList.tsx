@@ -1,6 +1,6 @@
 import { Archive, ArchiveRestore, BellOff, Bell, Check, Mail, MailOpen, Phone, Pin, PinOff, Search, Settings2, SquarePen, WifiOff, X } from 'lucide-react'
 import { type KeyboardEvent, useDeferredValue, useEffect, useMemo, useState } from 'react'
-import { Avatar, Button, Empty, IconButton, Mark, Menu } from '../parts/basics'
+import { Avatar, Button, Empty, IconButton, Mark, Menu, spot } from '../parts/basics'
 import { run } from '../engine'
 import { gist, shortName, when } from '../format'
 import { app, attempt, connection, openChat, openRoom, rooms, typing, useStore } from '../store'
@@ -22,6 +22,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const found = useSearch(wanted)
 
   const invites = list?.filter((room) => room.invited) ?? []
+  const hidden = list?.filter((room) => room.archived && !room.muted && room.unread > 0).length ?? 0
   const shown = useMemo(() => {
     const all = (list ?? []).filter((room) => !room.invited)
     const matching = wanted
@@ -61,6 +62,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
           {(['all', 'unread', 'groups', 'archived'] as const).map((one) => (
             <button key={one} type="button" role="tab" aria-selected={filter === one} className="chip" onClick={() => setFilter(one)}>
               {{ all: 'All', unread: 'Unread', groups: 'Groups', archived: 'Archived' }[one]}
+              {one === 'archived' && hidden > 0 && <span className="badge" aria-label={`${hidden} with new messages`}>{hidden}</span>}
             </button>
           ))}
         </div>
@@ -155,7 +157,8 @@ function ChatRow({ room, me, onMenu }: { room: RoomSummary; me: string; onMenu: 
         }}
         onContextMenu={(event) => {
           event.preventDefault()
-          onMenu(event.clientX, event.clientY)
+          const { x, y } = spot(event)
+          onMenu(x, y)
         }}
       >
         <Avatar name={room.name} seed={room.contact ?? room.id} url={room.avatar} />

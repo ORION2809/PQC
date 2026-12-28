@@ -14,7 +14,7 @@ import {
   VideoPresets,
 } from 'livekit-client'
 import E2EEWorker from 'livekit-client/e2ee-worker?worker'
-import { listen, run } from './engine'
+import { code, listen, run, words } from './engine'
 import { attempt, say, Store } from './store'
 import { shortName } from './format'
 import type { RoomInfo, RoomSummary } from './types'
@@ -129,13 +129,14 @@ listen('calls.members', ({ room, call: running, members: all }: Members) => {
   }
   // Two people started at the same moment. Everyone goes to the older call.
   if (now && now.room === room && running && running !== now.call && now.status !== 'connecting') {
-    void joinCall({ ...now, id: now.room }, now.camera)
+    void joinCall({ ...now, id: now.room }, wanted.camera, wanted.mic).catch((error) => say(words(error), 'error'))
   }
 })
 listen('calls.declined', ({ room }: { room: string }) => {
   const now = call.get()
   if (now?.room === room && now.direct && now.seats.length < 2) {
-    say(`${now.name} declined.`)
+    // The one who called can also have given up, just when we answered.
+    say(started ? `${now.name} declined.` : 'The call ended.')
     void leaveCall()
   }
 })
@@ -189,8 +190,9 @@ function look() {
       seats,
       status,
       since: now.since ?? (seats.length > 1 ? Date.now() : null),
-      mic: room.localParticipant.isMicrophoneEnabled,
-      camera: room.localParticipant.isCameraEnabled,
+      // While they are being switched on, what counts is what the person wants.
+      mic: starting || recovering ? wanted.mic : room.localParticipant.isMicrophoneEnabled,
+      camera: starting || recovering ? wanted.camera : room.localParticipant.isCameraEnabled,
       screen: room.localParticipant.isScreenShareEnabled,
     }
   })
@@ -198,24 +200,49 @@ function look() {
 
 type Chat = Pick<RoomSummary, 'id' | 'name' | 'avatar' | 'direct' | 'contact'>
 
-export async function joinCall(chat: Chat, video: boolean) {
+/** Goes up with every call that begins or ends. Whoever hangs up while it's being made is out of it. */
+let turn = 0
+/** The microphone and the camera of a new call aren't on yet. */
+let starting = false
+/** This device called. Otherwise it answered. */
+let started = false
+/** How long the others' devices ring. */
+const RINGS = 45_000
+
+export async function joinCall(chat: Chat, video: boolean, mic = true) {
   if (!isE2EESupported()) {
     throw { code: 'no_media_encryption', message: 'This system can’t encrypt calls, so Nacre doesn’t start one. Update it and try again.' }
   }
+  // Pressed twice.
+  if (call.get()?.room === chat.id && call.get()?.status === 'connecting') return
   if (call.get()) await leaveCall()
-  Object.assign(wanted, { mic: true, camera: false })
-  call.set({ room: chat.id, name: chat.name, avatar: chat.avatar, direct: chat.direct, contact: chat.contact, names: {}, call: '', status: 'connecting', since: null, mic: false, camera: false, screen: false, seats: [], small: false })
+  await leaving
+  Object.assign(wanted, { mic, camera: video })
+  const mine = ++turn
+  const over = () => turn !== mine
+  starting = true
+  started = false
+  call.set({ room: chat.id, name: chat.name, avatar: chat.avatar, direct: chat.direct, contact: chat.contact, names: {}, call: '', status: 'connecting', since: null, mic, camera: video, screen: false, seats: [], small: false })
   try {
     const ticket = await run<Ticket>('calls.join', { room: chat.id, video })
+    if (over()) return
+    started = ticket.started ?? false
     void run<RoomInfo>('rooms.info', { room: chat.id }).then(({ people }) => {
       const names = Object.fromEntries(people.map((person) => [person.user_id, person.name ?? shortName(person.user_id)]))
+      if (over()) return
       call.set((now) => now && { ...now, names })
+      const other = chat.direct && people.find((person) => !person.me)
+      if (!other || !other.invited) return
+      say(`${chat.name} hasn’t accepted this chat yet, so nothing rings there.`)
+      void leaveCall()
     }, () => {})
     for (let tries = 1; ; tries++) {
       try {
         await connect(ticket)
+        if (over()) return
         break
       } catch (error) {
+        if (over()) return
         // On the move a connection can break at the moment someone answers.
         await drop()
         if (call.get()?.call !== ticket.call) return
@@ -224,19 +251,49 @@ export async function joinCall(chat: Chat, video: boolean) {
       }
     }
     look()
-    await attempt(live!.room.localParticipant.setMicrophoneEnabled(true).catch(() => {
-      throw { message: 'Allow the microphone, so that the others can hear you.' }
-    }))
-    if (video) await setCamera(true)
+    const room = live!.room
+    const without = await switchOn(room)
+    if (over()) return
+    if (without.mic) say('Allow the microphone, so that the others can hear you.', 'error')
+    if (without.camera) say('Allow the camera for Nacre in your system’s settings.', 'error')
+    starting = false
     look()
+    if (started && chat.direct) void nobodyAnswers(mine)
   } catch (error) {
-    await hangUp()
-    await run('calls.leave').catch(() => {})
-    throw error
+    if (over()) return
+    await leaveCall()
+    if (code(error) !== 'left') throw error
   }
 }
 
-type Ticket = { call: string; url: string; token: string; identity: string; index: number; key: string }
+/**
+ * Microphone and camera as the person wants them by now. Muted while the call was being made?
+ * Then the microphone doesn't go on at all. Says what couldn't be switched on.
+ */
+async function switchOn(room: Room) {
+  const me = room.localParticipant
+  const without = { mic: false, camera: false }
+  for (let on = false; live?.room === room && on !== wanted.mic; ) {
+    on = wanted.mic
+    if (await me.setMicrophoneEnabled(on).then(() => false, () => true)) wanted.mic = on = !(without.mic = true)
+  }
+  for (let on = false; live?.room === room && on !== wanted.camera; ) {
+    on = wanted.camera
+    if (await me.setCameraEnabled(on).then(() => false, () => true)) wanted.camera = on = !(without.camera = true)
+  }
+  return without
+}
+
+/** Their devices rang for a while and nobody came. */
+async function nobodyAnswers(mine: number) {
+  await wait(RINGS + 5000)
+  const now = call.get()
+  if (turn !== mine || !now || now.since) return
+  say(`${now.name} didn’t answer.`)
+  await leaveCall()
+}
+
+type Ticket = { call: string; url: string; token: string; identity: string; index: number; key: string; started?: boolean }
 
 async function connect(ticket: Ticket) {
   const keys = new Keys()
@@ -251,10 +308,17 @@ async function connect(ticket: Ticket) {
     disconnectOnPageLeave: true,
   })
   live = { room, keys, worker, undecodable: new Set() }
+  // Someone can hang up at any moment while this goes on.
+  const gone = () => {
+    if (live?.room === room) return
+    worker.terminate()
+    throw { code: 'left', message: 'You hung up.' }
+  }
   call.set((now) => now && { ...now, call: ticket.call })
   await keys.set(ticket.identity, ticket.index, ticket.key)
   known = known.filter((one) => one.call === ticket.call)
   for (const key of known) await keys.set(key.identity, key.index, key.key)
+  gone()
 
   const changes = [
     RoomEvent.Connected, RoomEvent.Reconnected, RoomEvent.Reconnecting, RoomEvent.SignalReconnecting,
@@ -297,7 +361,10 @@ async function connect(ticket: Ticket) {
 
   // Nothing is sent before encryption is on.
   await room.setE2EEEnabled(true)
+  gone()
   await room.connect(ticket.url, ticket.token)
+  if (live?.room !== room) await room.disconnect().catch(() => {})
+  gone()
 }
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
@@ -317,6 +384,7 @@ async function recover() {
     await joinAgain(now)
   } finally {
     recovering = false
+    look()
   }
 }
 
@@ -330,10 +398,12 @@ async function joinAgain(now: Call) {
       await connect(await run<Ticket>('calls.ticket'))
       if (call.get()?.call !== now.call) return void drop()
       // The devices were allowed before, so a problem here isn't one of the connection.
-      await live!.room.localParticipant.setMicrophoneEnabled(wanted.mic).catch(() => {})
-      await live!.room.localParticipant.setCameraEnabled(wanted.camera).catch(() => {})
-      void checkPictures(live!.room, [])
-      return look()
+      const wish = { ...wanted }
+      const without = await switchOn(live!.room)
+      if (without.mic || without.camera) Object.assign(wanted, wish)
+      if (call.get()?.call !== now.call || !live) return
+      void checkPictures(live.room, [])
+      return
     } catch (error) {
       console.warn('Joining the call again failed', error)
     }
@@ -405,6 +475,8 @@ async function drop() {
 }
 
 async function hangUp() {
+  turn++
+  starting = false
   known = []
   missing.clear()
   members = new Set()
@@ -412,13 +484,23 @@ async function hangUp() {
   await drop()
 }
 
+let leaving: Promise<unknown> = Promise.resolve()
 export async function leaveCall() {
+  leaving = run('calls.leave').catch(() => {})
   await hangUp()
-  await run('calls.leave').catch(() => {})
+  await leaving
+}
+
+/** While a call is still being made, a button only says what the person wants. */
+const later = (change: Partial<Call>) => {
+  if (live && !starting && !recovering) return false
+  call.set((now) => now && { ...now, ...change })
+  return true
 }
 
 export async function setMic(on: boolean) {
   wanted.mic = on
+  if (later({ mic: on })) return
   await attempt(live!.room.localParticipant.setMicrophoneEnabled(on).catch(() => {
     throw { message: 'Allow the microphone for Nacre in your system’s settings.' }
   }))
@@ -427,6 +509,7 @@ export async function setMic(on: boolean) {
 
 export async function setCamera(on: boolean) {
   wanted.camera = on
+  if (later({ camera: on })) return
   await attempt(live!.room.localParticipant.setCameraEnabled(on).catch(() => {
     throw { message: 'Allow the camera for Nacre in your system’s settings.' }
   }))
@@ -434,8 +517,9 @@ export async function setCamera(on: boolean) {
 }
 
 export async function setScreen(on: boolean) {
+  if (!live || starting) return
   // Closing the system's picker isn't a mistake.
-  await live!.room.localParticipant.setScreenShareEnabled(on, { audio: true }).catch(() => {})
+  await live.room.localParticipant.setScreenShareEnabled(on, { audio: true }).catch(() => {})
   look()
 }
 
@@ -450,4 +534,4 @@ export async function flipCamera() {
 
 export const devices = (kind: MediaDeviceKind) => Room.getLocalDevices(kind, false).catch(() => [] as MediaDeviceInfo[])
 export const chosen = (kind: MediaDeviceKind) => live?.room.getActiveDevice(kind)
-export const choose = (kind: MediaDeviceKind, id: string) => attempt(live!.room.switchActiveDevice(kind, id))
+export const choose = (kind: MediaDeviceKind, id: string) => attempt(live ? live.room.switchActiveDevice(kind, id) : Promise.resolve(false))

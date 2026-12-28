@@ -1,6 +1,6 @@
 import { Ban, Camera, Crown, Hourglass, LogOut, Pencil, ShieldCheck, ShieldQuestion, UserPlus, UserMinus, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { Avatar, Button, Confirm, Dialog, Field, IconButton, Menu, Row } from '../parts/basics'
+import { Avatar, Button, Confirm, Dialog, Field, IconButton, Menu, onEnter, Row } from '../parts/basics'
 import { run } from '../engine'
 import { people, disappearChoices, disappearWords, shortName } from '../format'
 import { prepare } from '../media'
@@ -18,7 +18,7 @@ export function useContact(user: string | undefined) {
 }
 
 export function Details({ room, info, onChange, onClose }: { room: RoomSummary; info: RoomInfo | null; onChange: () => Promise<void>; onClose: () => void }) {
-  const [asking, setAsking] = useState<null | 'leave' | 'block' | 'rename' | 'invite' | 'timer'>(null)
+  const [asking, setAsking] = useState<null | 'leave' | Person | 'block' | 'rename' | 'invite' | 'timer'>(null)
   const [menu, setMenu] = useState<{ person: Person; x: number; y: number } | null>(null)
   const picture = useRef<HTMLInputElement>(null)
   const other = info?.direct ? info.people.find((person) => !person.me) : undefined
@@ -96,7 +96,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
         <Menu at={menu} onClose={() => setMenu(null)} entries={[
           { icon: ShieldCheck, label: 'Verify', run: () => void attempt(run('trust.verify', { user: menu.person.user_id })) },
           info.can.set_roles ? { icon: Crown, label: menu.person.admin ? 'No longer admin' : 'Make admin', run: async () => { await attempt(run('rooms.set_role', { room: room.id, user: menu.person.user_id, admin: !menu.person.admin })); await onChange() } } : null,
-          info.can.remove && !menu.person.admin ? { icon: UserMinus, label: 'Remove from group', danger: true, run: async () => { await attempt(run('rooms.remove', { room: room.id, user: menu.person.user_id })); await onChange() } } : null,
+          info.can.remove && !menu.person.admin ? { icon: UserMinus, label: 'Remove from group', danger: true, run: () => setAsking(menu.person) } : null,
         ]} />
       )}
       {asking === 'leave' && (
@@ -111,6 +111,17 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           await leave()
         }}>
           <p>You won’t see messages, invitations or calls from them. They aren’t told. You can undo it in Settings.</p>
+        </Confirm>
+      )}
+      {asking && typeof asking === 'object' && (
+        <Confirm title={`Remove ${asking.name ?? shortName(asking.user_id)}?`} action="Remove" danger onDone={async (yes) => {
+          if (yes) {
+            await attempt(run('rooms.remove', { room: room.id, user: asking.user_id }))
+            await onChange()
+          }
+          setAsking(null)
+        }}>
+          <p>They get no new messages from {info.name}, and everyone in it sees that you removed them.</p>
         </Confirm>
       )}
       {asking === 'rename' && <Rename now={info.name} onDone={async (name) => { if (name) await change({ name }); setAsking(null) }} />}
@@ -133,7 +144,7 @@ function Rename({ now, onDone }: { now: string; onDone: (name: string | null) =>
   const [name, setName] = useState(now)
   return (
     <Dialog title="Rename group" onClose={() => onDone(null)} footer={<Button look="main" disabled={!name.trim()} onClick={() => onDone(name)}>Save</Button>}>
-      <Field label="Group name" hint="The server can see it.">{(id) => <input id={id} value={name} onChange={(event) => setName(event.target.value)} maxLength={80} autoFocus />}</Field>
+      <Field label="Group name" hint="The server can see it.">{(id) => <input id={id} value={name} onChange={(event) => setName(event.target.value)} onKeyDown={onEnter(() => name.trim() && onDone(name))} maxLength={80} autoFocus />}</Field>
     </Dialog>
   )
 }

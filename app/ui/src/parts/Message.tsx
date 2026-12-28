@@ -6,7 +6,7 @@ import { mediaUrl, useMedia } from '../media'
 import { attempt, say } from '../store'
 import { saveFile } from '../system'
 import type { FileInfo, Item, Quote, RoomSummary } from '../types'
-import { Avatar, Confirm, IconButton, Menu } from './basics'
+import { Avatar, Confirm, IconButton, Menu, spot } from './basics'
 import { ForwardDialog } from './Forward'
 
 export const QUICK = ['👍', '❤️', '😂', '😮', '😢', '🙏']
@@ -73,7 +73,7 @@ export const MessageRow = memo(function MessageRow({ item, room, me, nameOf, fir
             onContextMenu={(event) => {
               if (!isMessage) return
               event.preventDefault()
-              setMenu({ x: event.clientX, y: event.clientY })
+              setMenu(spot(event))
             }}
             onTouchStart={(event) => {
               const { clientX: x, clientY: y } = event.touches[0]
@@ -83,6 +83,7 @@ export const MessageRow = memo(function MessageRow({ item, room, me, nameOf, fir
             onTouchEnd={() => clearTimeout(hold.current)}
             onDoubleClick={() => canAct && onReply()}
           >
+            {item.forwarded && isMessage && <span className="forwarded"><Forward size={13} aria-hidden /> Forwarded</span>}
             {item.reply && <Quoted quote={item.reply} me={me} nameOf={nameOf} onJump={onJump} />}
             <Body item={item} nameOf={nameOf} />
             <span className="meta" title={exactly(item.at)}>
@@ -94,7 +95,7 @@ export const MessageRow = memo(function MessageRow({ item, room, me, nameOf, fir
           </div>
           {canAct && (
             <span className="message-tools">
-              <IconButton icon={SmilePlus} label="React" size={17} onClick={(event) => setMenu({ x: event.clientX, y: event.clientY })} />
+              <IconButton icon={SmilePlus} label="React" size={17} onClick={(event) => setMenu(spot(event))} />
               <IconButton icon={CornerUpLeft} label="Reply" size={17} onClick={onReply} />
             </span>
           )}

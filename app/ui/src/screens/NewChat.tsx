@@ -1,6 +1,6 @@
 import { ArrowRight, Check, Search, Users, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { Avatar, Button, Dialog, Empty, Field, Row } from '../parts/basics'
+import { Avatar, Button, Dialog, Empty, Field, onEnter, Row } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { shortName } from '../format'
 import { app, attempt, openChat, rooms, useStore } from '../store'
@@ -62,19 +62,23 @@ export function NewChat({ onClose }: { onClose: () => void }) {
       setBusy(null)
     }
   }
-  const toggle = (person: Person) =>
+  const toggle = (person: Person) => {
+    setQuery('')
+    if (!matchMedia('(pointer: coarse)').matches) document.querySelector<HTMLElement>('.dialog input[type=search]')?.focus()
     setGroup((all) => (all!.some((one) => one.user_id === person.user_id) ? all!.filter((one) => one.user_id !== person.user_id) : [...all!, person]))
+  }
+  const create = () => name.trim() && !busy && go('group', 'rooms.start_group', { name, people: group!.map((one) => one.user_id) })
 
   if (group && naming) {
     return (
       <Dialog title="Name the group" onClose={onClose} footer={
         <>
           <Button look="plain" onClick={() => setNaming(false)}>Back</Button>
-          <Button look="main" disabled={!name.trim()} busy={busy === 'group'} onClick={() => go('group', 'rooms.start_group', { name, people: group.map((one) => one.user_id) })}>Create group</Button>
+          <Button look="main" disabled={!name.trim()} busy={busy === 'group'} onClick={create}>Create group</Button>
         </>
       }>
         <Field label="Group name" hint="The server can see the name and who is in the group, but no message." error={problem}>
-          {(id) => <input id={id} value={name} onChange={(event) => setName(event.target.value)} maxLength={80} autoFocus />}
+          {(id) => <input id={id} value={name} onChange={(event) => setName(event.target.value)} onKeyDown={onEnter(create)} maxLength={80} autoFocus />}
         </Field>
       </Dialog>
     )

@@ -78,15 +78,22 @@ function Incoming({ ring }: { ring: Ringing }) {
     const end = setTimeout(missed, Math.max(0, ring.until - Date.now()))
     // Another device of ours answered or declined, or the caller gave up.
     const stop = [
-      listen('calls.declined', ({ event, by }) => event === ring.event && by === ring.me && ringing.set(null)),
+      listen('calls.declined', ({ event, by }) => {
+        if (event !== ring.event) return
+        if (by === ring.me) ringing.set(null)
+        else if (by === ring.from) missed()
+      }),
     ]
+    // Who is in the call can arrive a little later than the ringing.
     let seen = false
+    let empty = 0
     const check = setInterval(async () => {
       const { members } = await run('calls.members', { room: ring.room }).catch(() => ({ members: null }))
+      if (ringing.get() !== ring) return
       if (members?.some(({ user }: { user: string }) => user === ring.me)) ringing.set(null)
       else if (members?.length) seen = true
-      else if (members && seen) missed()
-    }, 2500)
+      else if (members && (seen || ++empty >= 8)) missed()
+    }, 1000)
     return () => {
       clearTimeout(end)
       clearInterval(check)
@@ -129,11 +136,28 @@ function statusWords(now: Call, clock: string | null) {
   return clock ?? ''
 }
 
+/** The call covers everything, so the keyboard and a screen reader stay in it. */
+function useCovering() {
+  const box = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null
+    const below = document.querySelector('.home')
+    below?.toggleAttribute('inert', true)
+    box.current?.focus()
+    return () => {
+      below?.toggleAttribute('inert', false)
+      if (before?.isConnected) before.focus()
+    }
+  }, [])
+  return box
+}
+
 function FullCall({ now }: { now: Call }) {
+  const box = useCovering()
   const clock = useClock(now.since)
   const [speakerView, setSpeakerView] = useState(false)
   const [settings, setSettings] = useState(false)
-  useRing(now.status === 'waiting' && !now.since ? 'out' : null)
+  useRing(now.status === 'waiting' && !now.since && now.direct ? 'out' : null)
 
   const others = now.seats.filter((seat) => !seat.me)
   const me = now.seats.find((seat) => seat.me)
@@ -157,7 +181,7 @@ function FullCall({ now }: { now: Call }) {
   }, [now.mic, now.camera])
 
   return (
-    <section className="call" data-pictures={anyPicture} role="dialog" aria-label={`Call with ${now.name}`} data-testid="call" data-status={now.status}>
+    <section ref={box} tabIndex={-1} className="call" data-pictures={anyPicture} role="dialog" aria-label={`Call with ${now.name}`} data-testid="call" data-status={now.status}>
       <header>
         <button type="button" className="call-small" onClick={() => call.set({ ...now, small: true })} aria-label="Make the call small"><ChevronDown size={22} aria-hidden /></button>
         <div>

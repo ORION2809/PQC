@@ -12,6 +12,7 @@ export type AppState = {
   device_id?: string
   server?: string
   protection?: Protection
+  connection?: 'online' | 'connecting' | 'offline'
 }
 
 export type Content = {
@@ -19,6 +20,7 @@ export type Content = {
   type?: string
   text?: string
   edited?: boolean
+  forwarded?: boolean
   mentions?: string[]
   file?: FileInfo
   reply?: Quote
