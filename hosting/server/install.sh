@@ -190,6 +190,10 @@ python3 "$here/settings.py" "$name" "$turn" "$ip" "$memory"
 install -m 755 "$here/nacre-invite" "$here/nacre-network" "$here/nacre-backup" \
   "$here/nacre-check" "$here/nacre-update" "$here/nacre-forget" "$here/nacre-guard" /usr/local/bin/
 install -m 644 "$here"/units/* /etc/systemd/system/
+if ! cmp -s "$here/journald.conf" /etc/systemd/journald.conf.d/nacre.conf; then
+  install -D -m 644 "$here/journald.conf" /etc/systemd/journald.conf.d/nacre.conf
+  systemctl restart systemd-journald
+fi
 systemctl daemon-reload
 systemctl restart nacre-network
 
