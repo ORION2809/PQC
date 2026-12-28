@@ -93,6 +93,8 @@ pub mod caches;
 mod crypto_store_wrapper;
 mod error;
 mod memorystore;
+#[cfg(feature = "post-quantum")]
+mod remembered;
 mod traits;
 pub mod types;
 
@@ -513,6 +515,10 @@ struct StoreInner {
     /// Static account data that never changes (and thus can be loaded once and
     /// for all when creating the store).
     static_account: StaticAccountData,
+
+    /// Held while looking up and storing which event a message came as.
+    #[cfg(feature = "post-quantum")]
+    remembered_messages_lock: Mutex<()>,
 }
 
 /// Error describing what went wrong when importing private cross signing keys
@@ -598,6 +604,8 @@ impl Store {
         Self {
             inner: Arc::new(StoreInner {
                 static_account: account,
+                #[cfg(feature = "post-quantum")]
+                remembered_messages_lock: Default::default(),
                 identity,
                 store: store.clone(),
                 verification_machine,
@@ -717,6 +725,15 @@ impl Store {
         let index_comparison = session.compare_ratchet(&old_session).await;
         let trust_level_comparison =
             session.sender_data.compare_trust_level(&old_session.sender_data);
+
+        // The messages of a second owner can be read from now on, so the
+        // application has to hear about the session.
+        #[cfg(feature = "post-quantum")]
+        if index_comparison == SessionOrdering::Unconnected
+            && self.remember_other_owner(&old_session, &session).await?
+        {
+            return Ok(Some(old_session));
+        }
 
         let result = match (index_comparison, trust_level_comparison) {
             (SessionOrdering::Unconnected, _) => {

@@ -456,6 +456,8 @@ impl Backups {
     /// Download all room keys for a certain room from the server-side key
     /// backup.
     pub async fn download_room_keys_for_room(&self, room_id: &RoomId) -> Result<(), Error> {
+        Self::refuse_if_post_quantum()?;
+
         let olm_machine = self.client.olm_machine().await;
         let olm_machine = olm_machine.as_ref().ok_or(Error::NoOlmMachine)?;
 
@@ -492,6 +494,8 @@ impl Backups {
         room_id: &RoomId,
         session_id: &str,
     ) -> Result<bool, Error> {
+        Self::refuse_if_post_quantum()?;
+
         let olm_machine = self.client.olm_machine().await;
         let olm_machine = olm_machine.as_ref().ok_or(Error::NoOlmMachine)?;
 
@@ -630,6 +634,8 @@ impl Backups {
         decryption_key: BackupDecryptionKey,
         version: String,
     ) -> Result<(), Error> {
+        Self::refuse_if_post_quantum()?;
+
         let request = get_backup_keys::v3::Request::new(version.clone());
         let response = self.client.send(request).await?;
 
@@ -811,6 +817,13 @@ impl Backups {
         &self,
         maybe_recovery_key: &str,
     ) -> Result<bool, EnableBackupError> {
+        // Not an error: whoever has such a key can still use their other
+        // secrets.
+        if let Err(error) = Self::refuse_if_post_quantum() {
+            warn!("Not enabling backups: {error}");
+            return Ok(false);
+        }
+
         let _guard = self.client.locks().backup_modify_lock.lock().await;
 
         // Create a future here which allows us to catch any failure that might
@@ -1167,6 +1180,30 @@ mod test {
 
         serde_json::from_value(json)
             .expect("We should be able to deserialize our exported room key")
+    }
+
+    #[async_test]
+    #[cfg(feature = "post-quantum")]
+    async fn test_nothing_comes_from_a_curve25519_backup() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let backups = client.encryption().backups();
+        let room_id = ruma::room_id!("!room:localhost");
+        let key = BackupDecryptionKey::new();
+        let recovery_key = key.to_base58();
+
+        // The server isn't even asked, it would answer that it doesn't know this.
+        for result in [
+            backups.download_room_keys_for_room(room_id).await,
+            backups.download_room_key(room_id, "session").await.map(|_| ()),
+            backups.download_all_room_keys(key, "1".to_owned()).await,
+        ] {
+            assert_matches!(result, Err(Error::UnknownError(_)));
+        }
+        assert_matches!(backups.maybe_enable_backups(&recovery_key).await, Ok(false));
+
+        // Old keys aren't passed on to the people who get invited either.
+        assert!(!client.inner.enable_share_history_on_invite);
     }
 
     async fn backup_disabling_test_body(

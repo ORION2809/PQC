@@ -37,6 +37,8 @@ use ruma::{
 };
 use tracing::{debug, error, instrument, trace};
 
+#[cfg(feature = "post-quantum")]
+use super::super::super::known_events::keep_known_events;
 #[cfg(feature = "e2e-encryption")]
 use super::super::super::redecryptor::MaybeResolvedEvent;
 use super::{
@@ -858,6 +860,16 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
                 // can't be decrypted.
                 #[cfg(feature = "e2e-encryption")]
                 redecryptor::try_decrypt_in_place(&mut bundled_thread, room.as_ref()).await;
+                #[cfg(feature = "post-quantum")]
+                let Some(bundled_thread) = (match &room {
+                    Some(room) => {
+                        let bundled_thread = vec![bundled_thread];
+                        keep_known_events(room, &self.store, bundled_thread).await?.pop()
+                    }
+                    None => None,
+                }) else {
+                    continue;
+                };
                 self.save_events([bundled_thread]).await?;
             }
         }

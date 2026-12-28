@@ -36,6 +36,8 @@ use matrix_sdk_common::{
     locks::RwLock as StdRwLock,
     timer,
 };
+#[cfg(feature = "post-quantum")]
+use ruma::EventId;
 #[cfg(feature = "experimental-encrypted-state-events")]
 use ruma::events::{AnyStateEventContent, StateEventContent};
 use ruma::{
@@ -2442,6 +2444,77 @@ impl OlmMachine {
         }))
     }
 
+    /// If the session isn't the sender's as far as we know, but they sent us
+    /// its key as well, use it the way it came from them.
+    ///
+    /// See [`Store::remember_other_owner`].
+    #[cfg(feature = "post-quantum")]
+    async fn get_session_from_sender(
+        &self,
+        session: InboundGroupSession,
+        sender: &UserId,
+    ) -> MegolmResult<InboundGroupSession> {
+        if session.sender_data.user_id().is_some_and(|owner| owner == sender) {
+            return Ok(session);
+        }
+        let Some(mut session) = self.store().session_from_owner(&session, sender).await? else {
+            return Ok(session);
+        };
+
+        // This copy isn't updated when we learn more about its sender, so look
+        // here.
+        if session.sender_data.should_recalculate() {
+            let sender_data = SenderDataFinder::find_using_curve_key(
+                self.store(),
+                session.sender_key(),
+                sender,
+                &session,
+            )
+            .await?;
+            if sender_data.compare_trust_level(&session.sender_data).is_gt() {
+                session.sender_data = sender_data;
+            }
+        }
+
+        Ok(session)
+    }
+
+    /// Remember the event that one of our own messages became, so that the
+    /// server can't return it to us as yet another one.
+    ///
+    /// # Arguments
+    ///
+    /// - `room_id` - The room that the message was sent to.
+    /// - `content` - The encrypted content, as it was sent.
+    /// - `event_id` - The event ID that the server gave it.
+    #[cfg(feature = "post-quantum")]
+    pub async fn mark_message_as_sent(
+        &self,
+        room_id: &RoomId,
+        content: &Raw<RoomEncryptedEventContent>,
+        event_id: &EventId,
+    ) -> MegolmResult<()> {
+        let content = content.deserialize()?;
+        let content: SupportedEventEncryptionSchemes<'_> = match &content.scheme {
+            RoomEventEncryptionScheme::MegolmV1AesSha2(c) => c.into(),
+            #[cfg(feature = "experimental-algorithms")]
+            RoomEventEncryptionScheme::MegolmV2AesSha2(c) => c.into(),
+            RoomEventEncryptionScheme::Unknown(_) => return Ok(()),
+        };
+
+        self.store()
+            .is_first_event_of_message(
+                room_id,
+                content.session_id(),
+                content.message_index(),
+                self.user_id(),
+                event_id,
+            )
+            .await?;
+
+        Ok(())
+    }
+
     async fn decrypt_megolm_events(
         &self,
         room_id: &RoomId,
@@ -2451,6 +2524,8 @@ impl OlmMachine {
     ) -> MegolmResult<(JsonObject, Arc<EncryptionInfo>)> {
         let session =
             self.get_inbound_group_session_or_error(room_id, content.session_id()).await?;
+        #[cfg(feature = "post-quantum")]
+        let session = self.get_session_from_sender(session, &event.sender).await?;
 
         // This function is only ever called by decrypt_room_event, so room_id,
         // sender, algorithm and session_id are recorded already
@@ -2469,6 +2544,21 @@ impl OlmMachine {
                     &encryption_info,
                     &decryption_settings.sender_device_trust_requirement,
                 )?;
+
+                #[cfg(feature = "post-quantum")]
+                if !self
+                    .store()
+                    .is_first_event_of_message(
+                        room_id,
+                        content.session_id(),
+                        content.message_index(),
+                        &event.sender,
+                        &event.event_id,
+                    )
+                    .await?
+                {
+                    return Err(MegolmError::RepeatedMessage);
+                }
 
                 Ok((decrypted_event, encryption_info))
             }
@@ -2978,6 +3068,8 @@ impl OlmMachine {
         sender: &UserId,
     ) -> MegolmResult<Arc<EncryptionInfo>> {
         let session = self.get_inbound_group_session_or_error(room_id, session_id).await?;
+        #[cfg(feature = "post-quantum")]
+        let session = self.get_session_from_sender(session, sender).await?;
         self.get_encryption_info(&session, sender).await
     }
 
@@ -3635,6 +3727,7 @@ fn megolm_error_to_utd_info(
         JsonError(_) => UnableToDecryptReason::PayloadDeserializationFailure,
         MismatchedIdentityKeys(_) => UnableToDecryptReason::MismatchedIdentityKeys,
         SenderIdentityNotTrusted(level) => UnableToDecryptReason::SenderIdentityNotTrusted(level),
+        RepeatedMessage => UnableToDecryptReason::RepeatedMessage,
         #[cfg(feature = "experimental-encrypted-state-events")]
         StateKeyVerificationFailed => UnableToDecryptReason::StateKeyVerificationFailed,
 

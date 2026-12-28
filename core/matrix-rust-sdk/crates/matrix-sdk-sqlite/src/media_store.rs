@@ -26,7 +26,7 @@ use deadpool::managed::PoolConfig;
 use matrix_sdk_base::{
     cross_process_lock::CrossProcessLockGeneration,
     media::{
-        MediaRequestParameters, UniqueKey,
+        MediaRequestParameters,
         store::{
             IgnoreMediaRetentionPolicy, MediaRetentionPolicy, MediaService, MediaStore,
             MediaStoreInner,
@@ -381,11 +381,11 @@ impl MediaStore for SqliteMediaStore {
     ) -> Result<(), Self::Error> {
         let _timer = timer!("method");
 
-        let prev_uri = self.encode_key(keys::MEDIA, from.source.unique_key());
-        let prev_format = self.encode_key(keys::MEDIA, from.format.unique_key());
+        let prev_uri = self.encode_key(keys::MEDIA, from.uri());
+        let prev_format = self.encode_key(keys::MEDIA, from.format_key());
 
-        let new_uri = self.encode_key(keys::MEDIA, to.source.unique_key());
-        let new_format = self.encode_key(keys::MEDIA, to.format.unique_key());
+        let new_uri = self.encode_key(keys::MEDIA, to.uri());
+        let new_format = self.encode_key(keys::MEDIA, to.format_key());
 
         let conn = self.write().await?;
         conn.execute(
@@ -408,8 +408,8 @@ impl MediaStore for SqliteMediaStore {
     async fn remove_media_content(&self, request: &MediaRequestParameters) -> Result<()> {
         let _timer = timer!("method");
 
-        let uri = self.encode_key(keys::MEDIA, request.source.unique_key());
-        let format = self.encode_key(keys::MEDIA, request.format.unique_key());
+        let uri = self.encode_key(keys::MEDIA, request.uri());
+        let format = self.encode_key(keys::MEDIA, request.format_key());
 
         let conn = self.write().await?;
         conn.execute("DELETE FROM media WHERE uri = ? AND format = ?", (uri, format)).await?;
@@ -570,8 +570,8 @@ impl MediaStoreInner for SqliteMediaStore {
             return Ok(());
         }
 
-        let uri = self.encode_key(keys::MEDIA, request.source.unique_key());
-        let format = self.encode_key(keys::MEDIA, request.format.unique_key());
+        let uri = self.encode_key(keys::MEDIA, request.uri());
+        let format = self.encode_key(keys::MEDIA, request.format_key());
         let timestamp = time_to_timestamp(last_access);
 
         let conn = self.write().await?;
@@ -589,8 +589,8 @@ impl MediaStoreInner for SqliteMediaStore {
         request: &MediaRequestParameters,
         ignore_policy: IgnoreMediaRetentionPolicy,
     ) -> Result<(), Self::Error> {
-        let uri = self.encode_key(keys::MEDIA, request.source.unique_key());
-        let format = self.encode_key(keys::MEDIA, request.format.unique_key());
+        let uri = self.encode_key(keys::MEDIA, request.uri());
+        let format = self.encode_key(keys::MEDIA, request.format_key());
         let ignore_policy = ignore_policy.is_yes();
 
         let conn = self.write().await?;
@@ -608,8 +608,8 @@ impl MediaStoreInner for SqliteMediaStore {
         request: &MediaRequestParameters,
         current_time: SystemTime,
     ) -> Result<Option<Vec<u8>>, Self::Error> {
-        let uri = self.encode_key(keys::MEDIA, request.source.unique_key());
-        let format = self.encode_key(keys::MEDIA, request.format.unique_key());
+        let uri = self.encode_key(keys::MEDIA, request.uri());
+        let format = self.encode_key(keys::MEDIA, request.format_key());
         let timestamp = time_to_timestamp(current_time);
 
         let data = self

@@ -66,6 +66,8 @@ use crate::{
 pub(crate) mod back_pagination_queue;
 mod caches;
 mod deduplicator;
+#[cfg(feature = "post-quantum")]
+mod known_events;
 mod persistence;
 #[cfg(feature = "e2e-encryption")]
 mod redecryptor;

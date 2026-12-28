@@ -6,7 +6,8 @@ import type { MediaSource } from './types'
 const open = new Map<string, Promise<string>>()
 const order: string[] = []
 
-const keyOf = (source: MediaSource) => ('file' in source ? source.file.url : source.url)
+// Not the address alone: a profile picture is fetched unencrypted, and may have the address of an encrypted file.
+const keyOf = (source: MediaSource) => JSON.stringify(source)
 
 /** Decrypted files are kept as object URLs, the last hundred of them. */
 export function mediaUrl(source: MediaSource, mime?: string): Promise<string> {

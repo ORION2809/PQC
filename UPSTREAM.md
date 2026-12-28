@@ -51,12 +51,19 @@ Changed:
 
 - `Cargo.lock`
 - `Cargo.toml`
+- `bindings/matrix-sdk-ffi/src/qr_code.rs`
 - `crates/matrix-sdk-base/Cargo.toml`
+- `crates/matrix-sdk-base/src/media/mod.rs`
+- `crates/matrix-sdk-base/src/media/store/integration_tests.rs`
+- `crates/matrix-sdk-common/src/deserialized_responses.rs`
 - `crates/matrix-sdk-crypto/Cargo.toml`
 - `crates/matrix-sdk-crypto/src/backups/mod.rs`
+- `crates/matrix-sdk-crypto/src/error.rs`
+- `crates/matrix-sdk-crypto/src/file_encryption/attachments.rs`
 - `crates/matrix-sdk-crypto/src/gossiping/machine.rs`
 - `crates/matrix-sdk-crypto/src/identities/device.rs`
 - `crates/matrix-sdk-crypto/src/identities/user.rs`
+- `crates/matrix-sdk-crypto/src/lib.rs`
 - `crates/matrix-sdk-crypto/src/machine/mod.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/mod.rs`
 - `crates/matrix-sdk-crypto/src/olm/account.rs`
@@ -71,22 +78,45 @@ Changed:
 - `crates/matrix-sdk-crypto/src/types/events/room/encrypted.rs`
 - `crates/matrix-sdk-crypto/src/types/mod.rs`
 - `crates/matrix-sdk-crypto/src/types/one_time_keys.rs`
+- `crates/matrix-sdk-sqlite/src/media_store.rs`
 - `crates/matrix-sdk-ui/Cargo.toml`
 - `crates/matrix-sdk-ui/src/room_list_service/mod.rs`
 - `crates/matrix-sdk-ui/src/timeline/event_handler.rs`
 - `crates/matrix-sdk-ui/src/timeline/event_item/content/reply.rs`
+- `crates/matrix-sdk-ui/tests/integration/timeline/subscribe.rs`
 - `crates/matrix-sdk/Cargo.toml`
+- `crates/matrix-sdk/src/authentication/oauth/qrcode/grant.rs`
+- `crates/matrix-sdk/src/authentication/oauth/qrcode/login.rs`
+- `crates/matrix-sdk/src/authentication/oauth/qrcode/mod.rs`
+- `crates/matrix-sdk/src/authentication/oauth/qrcode/secure_channel/mod.rs`
+- `crates/matrix-sdk/src/client/builder/mod.rs`
 - `crates/matrix-sdk/src/encryption/backups/mod.rs`
 - `crates/matrix-sdk/src/encryption/identities/users.rs`
 - `crates/matrix-sdk/src/encryption/mod.rs`
 - `crates/matrix-sdk/src/encryption/secret_storage/secret_store.rs`
+- `crates/matrix-sdk/src/event_cache/caches/mod.rs`
+- `crates/matrix-sdk/src/event_cache/caches/room/pagination.rs`
+- `crates/matrix-sdk/src/event_cache/caches/room/state.rs`
+- `crates/matrix-sdk/src/event_cache/caches/thread/state.rs`
+- `crates/matrix-sdk/src/event_cache/mod.rs`
+- `crates/matrix-sdk/src/event_cache/tasks.rs`
 - `crates/matrix-sdk/src/latest_events/latest_event/builder.rs`
 - `crates/matrix-sdk/src/lib.rs`
+- `crates/matrix-sdk/src/media.rs`
 - `crates/matrix-sdk/src/room/futures.rs`
 - `crates/matrix-sdk/src/room/mod.rs`
 - `crates/matrix-sdk/src/sliding_sync/mod.rs`
+- `crates/matrix-sdk/tests/integration/event_cache/mod.rs`
+- `crates/matrix-sdk/tests/integration/event_cache/threads/mod.rs`
+- `crates/matrix-sdk/tests/integration/latest_event.rs`
+- `crates/matrix-sdk/tests/integration/media.rs`
+- `crates/matrix-sdk/tests/integration/room/common.rs`
+- `crates/matrix-sdk/tests/integration/send_queue.rs`
 
 Added:
 
 - `crates/matrix-sdk-crypto/src/backups/symmetric.rs`
+- `crates/matrix-sdk-crypto/src/machine/tests/remembered.rs`
+- `crates/matrix-sdk-crypto/src/store/remembered.rs`
 - `crates/matrix-sdk/src/encryption/symmetric_backup.rs`
+- `crates/matrix-sdk/src/event_cache/known_events.rs`

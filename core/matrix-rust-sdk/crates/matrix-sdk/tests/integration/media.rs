@@ -5,12 +5,14 @@ use matrix_sdk::{
     media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings},
     test_utils::mocks::MatrixMockServer,
 };
+use matrix_sdk_base::{crypto::AttachmentEncryptor, media::store::IgnoreMediaRetentionPolicy};
 use matrix_sdk_test::async_test;
 use ruma::{
+    MxcUri,
     api::client::media::get_content_thumbnail::v3::Method,
     assign,
-    events::room::{ImageInfo, MediaSource, message::ImageMessageEventContent},
-    owned_mxc_uri, uint,
+    events::room::{EncryptedFile, ImageInfo, MediaSource, message::ImageMessageEventContent},
+    mxc_uri, owned_mxc_uri, uint,
 };
 use tempfile::tempdir;
 
@@ -568,4 +570,121 @@ async fn test_get_media_preview_disabled_by_server() {
         .await;
 
     assert!(client.media().get_media_preview("https://matrix.org", None).await.is_err());
+}
+
+/// Encrypt a file, as the sender of a message does before uploading it.
+fn encrypt(uri: &MxcUri, content: &[u8]) -> (Vec<u8>, MediaSource) {
+    let mut reader = content;
+    let mut encryptor = AttachmentEncryptor::new(&mut reader);
+    let mut encrypted = Vec::new();
+    encryptor.read_to_end(&mut encrypted).unwrap();
+    let info = encryptor.finish();
+
+    let file = EncryptedFile::new(uri.to_owned(), info.encryption_info, info.hashes);
+    (encrypted, MediaSource::Encrypted(Box::new(file)))
+}
+
+#[async_test]
+async fn test_encrypted_file_is_not_taken_from_unencrypted_media() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let media = client.media();
+
+    let uri = mxc_uri!("mxc://localhost/file");
+    let (encrypted, source) = encrypt(uri, b"the real file");
+    let (_, other_source) = encrypt(uri, b"another file");
+    let file = MediaRequestParameters { source, format: MediaFormat::File };
+    let other_file = MediaRequestParameters { source: other_source, format: MediaFormat::File };
+    let picture = MediaRequestParameters {
+        source: MediaSource::Plain(uri.to_owned()),
+        format: MediaFormat::File,
+    };
+
+    // First, the address is somebody's profile picture. It's either something else …
+    for bytes in [b"something else".to_vec(), encrypted.clone()] {
+        media.remove_media_content_for_uri(uri).await.unwrap();
+        {
+            let _guard = server
+                .mock_authed_media_download()
+                .ok_bytes(bytes.clone())
+                .expect(1)
+                .mount_as_scoped()
+                .await;
+            assert_eq!(media.get_media_content(&picture, true).await.unwrap(), bytes);
+        }
+
+        // … or the encrypted file itself. The message's file is decrypted and checked
+        // either way.
+        assert_eq!(media.get_cached_media_content(&file).await.unwrap(), None);
+        {
+            let _guard = server
+                .mock_authed_media_download()
+                .ok_bytes(encrypted.clone())
+                .expect(1)
+                .mount_as_scoped()
+                .await;
+            assert_eq!(media.get_media_content(&file, true).await.unwrap(), b"the real file");
+        }
+
+        // Each keeps its own.
+        assert_eq!(media.get_media_content(&file, true).await.unwrap(), b"the real file");
+        assert_eq!(media.get_media_content(&picture, true).await.unwrap(), bytes);
+
+        // Another encrypted file that claims the same address doesn't get either.
+        assert_eq!(media.get_cached_media_content(&other_file).await.unwrap(), None);
+    }
+}
+
+#[async_test]
+async fn test_encrypted_file_cached_by_address_only_is_checked() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let media = client.media();
+
+    // The server doesn't have the files any more.
+    let _guard = server.mock_authed_media_download().error500().mount_as_scoped().await;
+
+    let uri = mxc_uri!("mxc://localhost/file");
+    let (_, source) = encrypt(uri, b"the real file");
+    let thumbnail = MediaFormat::Thumbnail(MediaThumbnailSettings::new(uint!(100), uint!(100)));
+
+    for format in [MediaFormat::File, thumbnail] {
+        let file = MediaRequestParameters { source: source.clone(), format: format.clone() };
+        let address_only =
+            MediaRequestParameters { source: MediaSource::Plain(uri.to_owned()), format };
+
+        // Something else was kept under the address.
+        client
+            .media_store()
+            .lock()
+            .await
+            .unwrap()
+            .add_media_content(
+                &address_only,
+                b"something else".to_vec(),
+                IgnoreMediaRetentionPolicy::No,
+            )
+            .await
+            .unwrap();
+        assert_eq!(media.get_cached_media_content(&file).await.unwrap(), None);
+        media.get_media_content(&file, true).await.unwrap_err();
+
+        // It was the decrypted file. From now on it's kept under its own key.
+        client
+            .media_store()
+            .lock()
+            .await
+            .unwrap()
+            .add_media_content(
+                &address_only,
+                b"the real file".to_vec(),
+                IgnoreMediaRetentionPolicy::No,
+            )
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            assert_eq!(media.get_media_content(&file, true).await.unwrap(), b"the real file");
+        }
+        assert_eq!(media.get_cached_media_content(&address_only).await.unwrap(), None);
+    }
 }

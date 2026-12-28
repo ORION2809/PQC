@@ -41,6 +41,8 @@ use ruma::{
     events::{AnyMessageLikeEventContent, AnyStateEventContent, MessageLikeEventContent},
     serde::Raw,
 };
+#[cfg(feature = "post-quantum")]
+use tracing::warn;
 use tracing::{Instrument, Span, info, trace};
 
 use super::Room;
@@ -281,8 +283,24 @@ impl<'a> IntoFuture for SendRawMessageLikeEvent<'a> {
             );
             #[cfg(feature = "unstable-msc4354")]
             let request = assign!(request, { sticky_duration_ms: sticky_duration });
+            #[cfg(feature = "post-quantum")]
+            let encrypted_content = encryption_info.is_some().then(|| request.body.clone());
 
             let response = room.client.send(request).with_request_config(request_config).await?;
+
+            #[cfg(feature = "post-quantum")]
+            if let Some(content) = encrypted_content
+                && let Some(machine) = room.client.olm_machine().await.as_ref()
+                && let Err(error) = machine
+                    .mark_message_as_sent(
+                        room.room_id(),
+                        content.cast_ref_unchecked(),
+                        &response.event_id,
+                    )
+                    .await
+            {
+                warn!("Couldn't remember which event a message became: {error}");
+            }
 
             Span::current().record("event_id", tracing::field::debug(&response.event_id));
             info!("Sent event in room");

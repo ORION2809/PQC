@@ -218,6 +218,10 @@ async fn chat_between_two_people() {
     .await;
     let reply = alice.sees(&room, "MARKER on my way").await;
     assert_eq!(reply["reply"]["event"], first["event"]);
+    assert_eq!(
+        reply["reply"]["content"]["text"],
+        "MARKER meet at the harbour"
+    );
 
     alice
         .run(
@@ -658,6 +662,67 @@ async fn a_group_of_many() {
         "another person's first message, with a new key: {:.2} s",
         sent.elapsed().as_secs_f32()
     );
+}
+
+/// Blocking hides what someone wrote. It must not cost anyone their history, and is undone at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn blocking_someone_hides_their_messages_and_keeps_everything() {
+    let Some(server) = server() else { return };
+    let ((mut alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let room = chat(&alice, &bob, &bob_id).await;
+    let say = async |who: &Device, text: &str, reply_to: &Value| {
+        let args = json!({ "room": room, "text": text, "reply_to": reply_to });
+        who.run("timeline.send", args).await;
+    };
+    say(&alice, "Mine before", &Value::Null).await;
+    bob.sees(&room, "Mine before").await;
+    say(&bob, "Something rude", &Value::Null).await;
+    let rude = alice.sees(&room, "Something rude").await;
+    say(&alice, "Mine after", &rude["event"]).await;
+    alice.sees(&room, "Mine after").await;
+    say(&bob, "Something rude again", &Value::Null).await;
+    alice.sees(&room, "Something rude again").await;
+    let found = |list: &Value| !list["results"].as_array().unwrap().is_empty();
+    let query = json!({ "query": "rude" });
+    alice
+        .until("the words", "timeline.search", query.clone(), found)
+        .await;
+    let preview = |list: &Value| {
+        let rooms = list["rooms"].as_array().unwrap();
+        let chat = rooms.iter().find(|chat| chat["id"] == *room).unwrap();
+        chat["preview"]["content"].clone()
+    };
+
+    let block = |on: bool| json!({ "user": bob_id, "on": on });
+    alice.run("people.block", block(true)).await;
+    // The open chat changes by itself.
+    alice
+        .event("timeline.changes", |data| {
+            data["changes"][0]["op"] == "reset" && !data.to_string().contains("rude")
+        })
+        .await;
+    let items = alice
+        .messages(&room, "his messages gone", |items| {
+            find(items, "Something rude").is_none()
+        })
+        .await;
+    assert!(find(&items, "Mine before").is_some());
+    let after = find(&items, "Mine after").unwrap();
+    assert_eq!(after["reply"]["content"]["kind"], "blocked");
+    assert!(!json!(items).to_string().contains("rude"));
+    alice
+        .until("no preview", "rooms.list", json!({}), |list| {
+            preview(list)["kind"] == "blocked"
+        })
+        .await;
+    assert!(!found(&alice.run("timeline.search", query.clone()).await));
+
+    alice.run("people.block", block(false)).await;
+    alice.sees(&room, "Something rude").await;
+    alice.sees(&room, "Something rude again").await;
+    alice.sees(&room, "Mine before").await;
+    assert!(found(&alice.run("timeline.search", query).await));
 }
 
 /// The server deletes messages after a while. The phone's own copy has to stay, also for someone who

@@ -178,7 +178,7 @@ impl ClientBuilder {
                 sender_device_trust_requirement: TrustRequirement::Untrusted,
             },
             #[cfg(feature = "e2e-encryption")]
-            enable_share_history_on_invite: true,
+            enable_share_history_on_invite: !cfg!(feature = "post-quantum"),
             enable_automatic_back_pagination: false,
             enable_event_cache: true,
             cross_process_lock_config: CrossProcessLockConfig::MultiProcess {
@@ -573,7 +573,7 @@ impl ClientBuilder {
     /// encrypted room history on invite, per [MSC4268].
     ///
     /// This setting is now enabled by default, but can be disabled via this
-    /// method.
+    /// method. In the post-quantum mode it's disabled by default.
     ///
     /// [MSC4268]: https://github.com/matrix-org/matrix-spec-proposals/pull/4268
     #[cfg(feature = "e2e-encryption")]

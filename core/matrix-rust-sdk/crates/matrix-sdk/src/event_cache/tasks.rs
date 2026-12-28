@@ -62,6 +62,13 @@ pub(super) async fn ignore_user_list_update_task(
         while ignore_user_list_stream.next().await.is_some() {
             info!("Received an ignore user list change");
 
+            if cfg!(feature = "post-quantum") {
+                // The list comes from the server, and what's stored here may be
+                // the only copy left. The application hides the messages of
+                // ignored users instead.
+                continue;
+            }
+
             if let Err(err) = inner.clear_all_rooms().await {
                 error!("when clearing room storage after ignore user list change: {err}");
             }

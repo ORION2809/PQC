@@ -867,6 +867,10 @@ impl Room {
         let push_ctx = self.push_context().await?;
         let event = self.try_decrypt_event(raw_event, push_ctx.as_ref()).await;
 
+        if event.event_id() != Some(event_id) {
+            return Err(Error::UnknownError("The server sent another event".into()));
+        }
+
         Ok(event)
     }
 

@@ -976,6 +976,9 @@ mod tests {
         let (_, session) = account.create_group_session_pair_with_defaults(room_id).await;
 
         let pickle = session.pickle().await;
+        // The post-quantum mode doesn't mark keys as shareable.
+        #[cfg(feature = "post-quantum")]
+        let pickle = super::PickledInboundGroupSession { shared_history: true, ..pickle };
 
         with_settings!({prepend_module_to_snapshot => false}, {
             assert_json_snapshot!(
