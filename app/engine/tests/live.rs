@@ -404,6 +404,57 @@ async fn comparing_emoji_verifies_a_contact() {
     .await;
 }
 
+/// Bob gets a new identity while Alice still looks at the one before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_identity_that_was_shown_is_accepted() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let room = chat(&alice, &bob, &bob_id).await;
+    let new_identity = async |before: Value| {
+        bob.run("trust.start_over", json!({ "password": PASSWORD }))
+            .await;
+        let changed = alice
+            .until(
+                "the change",
+                "trust.changed",
+                json!({ "room": room }),
+                |changed| {
+                    changed["people"][0]["user"] == *bob_id
+                        && changed["people"][0]["identity"] != before
+                },
+            )
+            .await;
+        changed["people"][0]["identity"].clone()
+    };
+    let shown = new_identity(Value::Null).await;
+    let newer = new_identity(shown.clone()).await;
+
+    let refused = alice
+        .engine
+        .dispatch(
+            "trust.accept_identity",
+            json!({ "user": bob_id, "identity": shown }),
+        )
+        .await;
+    assert_eq!(refused.unwrap_err().code, "changed_again");
+    let message = json!({ "room": room, "text": "for Bob alone" });
+    let unsent = alice
+        .engine
+        .dispatch("timeline.send", message.clone())
+        .await;
+    assert_eq!(unsent.unwrap_err().code, "identity_changed");
+
+    alice
+        .run(
+            "trust.accept_identity",
+            json!({ "user": bob_id, "identity": newer }),
+        )
+        .await;
+    alice.run("timeline.send", message).await;
+    bob.sees(&room, "for Bob alone").await;
+}
+
 fn fresh_key(event: &Value, identity: &str) -> Option<(u64, String)> {
     (event["identity"] == *identity).then(|| {
         (

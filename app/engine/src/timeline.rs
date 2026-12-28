@@ -409,11 +409,12 @@ impl Engine {
         }
         let changed = self.changed_identities(room).await?;
         if !changed.is_empty() {
+            let names: Vec<_> = changed.iter().map(ToString::to_string).collect();
             return Err(Error::new(
                 "identity_changed",
                 format!(
                     "Check {} first: their security identity changed.",
-                    changed.join(", ")
+                    names.join(", ")
                 ),
             ));
         }

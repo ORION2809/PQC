@@ -56,6 +56,10 @@ pub(crate) struct CryptoStoreWrapper {
     /// The sender side of a broadcast channel which sends out information about
     /// historic room key bundles we have received.
     historic_room_key_bundles_broadcaster: broadcast::Sender<RoomKeyBundleInfo>,
+
+    /// Held while user identities are read, changed and written back, so that
+    /// an answer of the server doesn't get in between.
+    pub(crate) identities_lock: Mutex<()>,
 }
 
 /// Capacity of the room keys received broadcast channel.
@@ -91,6 +95,7 @@ impl CryptoStoreWrapper {
             secrets_broadcaster,
             identities_broadcaster,
             historic_room_key_bundles_broadcaster,
+            identities_lock: Mutex::new(()),
         }
     }
 

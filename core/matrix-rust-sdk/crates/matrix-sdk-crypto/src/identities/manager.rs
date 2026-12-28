@@ -229,6 +229,8 @@ impl IdentityManager {
         self.failures.extend(failed_servers);
         self.failures.remove(successful_servers);
 
+        let store = self.store.crypto_store();
+        let identities_guard = store.identities_lock.lock().await;
         let devices = self.handle_devices_from_key_query(response.device_keys.clone()).await?;
         let (identities, cross_signing_identity) = self.handle_cross_signing_keys(response).await?;
 
@@ -240,6 +242,7 @@ impl IdentityManager {
         };
 
         self.store.save_changes(changes).await?;
+        drop(identities_guard);
 
         // Update the sender data on any existing inbound group sessions based
         // on the changes in this response.

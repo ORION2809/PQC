@@ -210,20 +210,36 @@ impl Engine {
                 }
                 let RoomArg { room } = parse(args)?;
                 let room = self.room(&active, &room)?;
-                Some(json!({ "people": self.changed_identities(&room).await? }))
+                let mut people = Vec::new();
+                for user in self.changed_identities(&room).await? {
+                    let identity = encryption.get_user_identity(&user).await?;
+                    let identity = identity.as_ref().and_then(fingerprint);
+                    people.push(json!({ "user": user, "identity": identity }));
+                }
+                Some(json!({ "people": people }))
             }
-            // The user looked at a changed identity and wants to go on.
+            // The user looked at a changed identity and wants to go on. `identity` is what
+            // `trust.changed` said about it, so that nothing newer gets accepted with it.
             "trust.accept_identity" => {
-                let UserArg { user } = parse(args)?;
-                let identity = encryption
+                #[derive(Deserialize)]
+                struct Accept {
+                    user: OwnedUserId,
+                    identity: String,
+                }
+                let Accept { user, identity } = parse(args)?;
+                let accepted = encryption
                     .get_user_identity(&user)
                     .await?
-                    .ok_or_else(|| Error::not_found("person"))?;
-                if identity.has_verification_violation() {
-                    identity.withdraw_verification().await?;
-                }
-                identity.pin().await?;
+                    .ok_or_else(|| Error::not_found("person"))?
+                    .pin_if_master_key(&identity)
+                    .await?;
                 self.emit("trust.identities", json!({ "people": [user] }));
+                if !accepted {
+                    return Err(Error::new(
+                        "changed_again",
+                        "The security identity changed again. Ask them once more before you go on.",
+                    ));
+                }
                 done()
             }
             "trust.verify" => {
@@ -329,7 +345,7 @@ impl Engine {
     }
 
     /// The people in a chat whose identity changed and wasn't accepted yet.
-    pub(crate) async fn changed_identities(&self, room: &Room) -> Result<Vec<String>> {
+    pub(crate) async fn changed_identities(&self, room: &Room) -> Result<Vec<OwnedUserId>> {
         let mut changed = Vec::new();
         for member in room.members(RoomMemberships::ACTIVE).await? {
             if member.user_id() != room.own_user_id()
@@ -337,7 +353,7 @@ impl Engine {
                     .identity_changed(&room.client(), member.user_id())
                     .await?
             {
-                changed.push(member.user_id().to_string());
+                changed.push(member.user_id().to_owned());
             }
         }
         Ok(changed)
@@ -590,6 +606,12 @@ impl Engine {
             self.follow_request(&active, request).await;
         }
     }
+}
+
+/// What tells one security identity of a person from another: the public master key.
+fn fingerprint(identity: &UserIdentity) -> Option<String> {
+    let key = identity.master_key().get_first_key()?;
+    Some(key.to_base64())
 }
 
 fn secret_storage(error: impl std::fmt::Display) -> Error {
