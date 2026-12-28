@@ -149,7 +149,8 @@ older history with it. The owner chose that, so that a break-in at the server ha
 The time is inside each encrypted message. The sender's device deletes the message and its edits
 for everyone when it's over. All devices hide it on time by themselves, and in a two-person chat
 the other device deletes it an hour later if the sender's hasn't. The setting itself is a room
-setting that the server can read. Synapse keeps the ciphertext of deleted events for a day, and
+setting that the server can read and write, so a message gets the time that its sender saw above the
+text box when they sent it. Synapse keeps the ciphertext of deleted events for a day, and
 files until their 30 days are over, both without any key. Someone can always take a picture of a screen.
 
 ## 7. Calls

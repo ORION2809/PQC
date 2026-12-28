@@ -76,6 +76,8 @@ struct Send {
     reply_to: Option<OwnedEventId>,
     #[serde(default)]
     mentions: Vec<OwnedUserId>,
+    /// The time that the interface showed next to the message, in seconds. 0 is no end.
+    disappearing: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -97,6 +99,8 @@ struct SendFile {
     thumbnail: Option<String>,
     thumbnail_width: Option<u32>,
     thumbnail_height: Option<u32>,
+    /// As for a text.
+    disappearing: Option<u64>,
 }
 
 /// A message, by its event or, before it was sent, by its transaction.
@@ -149,6 +153,7 @@ impl Engine {
                     text,
                     reply_to,
                     mentions,
+                    disappearing,
                 } = parse(args)?;
                 let timeline = self.timeline(&active, &room).await?;
                 self.may_send(timeline.room()).await?;
@@ -158,7 +163,7 @@ impl Engine {
                 }
                 let content = RoomMessageEventContentWithoutRelation::text_plain(text)
                     .add_mentions(Mentions::with_user_ids(mentions));
-                let extra = extra_content(timeline.room()).await;
+                let extra = extra_content(timeline.room(), disappearing).await;
                 let content = match reply_to {
                     Some(event_id) => {
                         let reply = Reply {
@@ -587,7 +592,7 @@ impl Engine {
             thumbnail,
             caption: caption.map(|caption| TextMessageEventContent::plain(caption.trim())),
             in_reply_to: args.reply_to,
-            extra_content: extra_content(timeline.room()).await,
+            extra_content: extra_content(timeline.room(), args.disappearing).await,
             ..Default::default()
         };
         let source = AttachmentSource::Data {
@@ -648,8 +653,13 @@ impl Engine {
     }
 }
 
-async fn extra_content(room: &Room) -> Option<Map<String, Value>> {
-    let seconds = rooms::disappearing(room).await?;
+/// How long a message is kept is a setting of the chat that the server can write
+/// and others can change. What counts is what its sender saw when they sent it.
+async fn extra_content(room: &Room, shown: Option<u64>) -> Option<Map<String, Value>> {
+    let seconds = match shown {
+        Some(seconds) => Some(seconds).filter(|seconds| *seconds > 0),
+        None => rooms::disappearing(room).await,
+    }?;
     Some(Map::from_iter([(EXPIRES_IN.to_owned(), seconds.into())]))
 }
 
@@ -659,6 +669,10 @@ async fn remember_endings(
     items: impl Iterator<Item = &Arc<TimelineItem>>,
 ) {
     for event in items.filter_map(|item| item.as_event()) {
+        // Only the sender decides, and an event without encryption could be the server's.
+        if event.encryption_info().is_none() {
+            continue;
+        }
         if let (Some(id), Some(raw)) = (event.event_id(), event.original_json()) {
             active.remember_ending(room, id, raw).await;
         }

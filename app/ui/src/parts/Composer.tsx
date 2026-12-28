@@ -53,6 +53,8 @@ export function Composer({ room, info, draft, editing, onEditing, nameOf }: { ro
     if (typed.current) run('timeline.typing', { room: room.id, on: false }).catch(() => {})
   }, [room.id])
 
+  // What the line above the text box says, also when the chat's setting changes at this moment.
+  const disappearing = info ? (info.disappearing ?? 0) : undefined
   const people = info?.people.filter((person) => !person.me && !person.invited) ?? []
   const suggestions = asking && !room.direct
     ? people.filter((person) => (person.name ?? shortName(person.user_id)).toLowerCase().startsWith(asking.word.toLowerCase())).slice(0, 5)
@@ -95,7 +97,7 @@ export function Composer({ room, info, draft, editing, onEditing, nameOf }: { ro
     setText('')
     onEditing(null)
     mentions.current.clear()
-    const sent = await attempt(run('timeline.send', { room: room.id, text: words, reply_to, mentions: mentioned }).then(() => true))
+    const sent = await attempt(run('timeline.send', { room: room.id, text: words, reply_to, mentions: mentioned, disappearing }).then(() => true))
     if (!sent) setText(words)
   }
 
@@ -147,7 +149,7 @@ export function Composer({ room, info, draft, editing, onEditing, nameOf }: { ro
   if (voice) {
     return <Recording voice={voice} onEnd={async (ready) => {
       setVoice(null)
-      if (ready) await attempt(run('timeline.send_file', { room: room.id, reply_to: editing?.item.event, ...ready }))
+      if (ready) await attempt(run('timeline.send_file', { room: room.id, reply_to: editing?.item.event, disappearing, ...ready }))
       onEditing(null)
     }} />
   }
@@ -198,7 +200,7 @@ export function Composer({ room, info, draft, editing, onEditing, nameOf }: { ro
         )}
       </div>
       {emoji && <EmojiPicker onClose={() => setEmoji(false)} onPick={(one) => { setText((now) => now + one); box.current?.focus() }} />}
-      {files.length > 0 && <SendFiles files={files} room={room} replyTo={editing?.item.event} onClose={() => { setFiles([]); onEditing(null) }} />}
+      {files.length > 0 && <SendFiles files={files} room={room} disappearing={disappearing} replyTo={editing?.item.event} onClose={() => { setFiles([]); onEditing(null) }} />}
     </footer>
   )
 }
@@ -230,7 +232,7 @@ function Recording({ voice, onEnd }: { voice: VoiceRecorder; onEnd: (ready: Read
   )
 }
 
-function SendFiles({ files, room, replyTo, onClose }: { files: File[]; room: RoomSummary; replyTo?: string | null; onClose: () => void }) {
+function SendFiles({ files, room, disappearing, replyTo, onClose }: { files: File[]; room: RoomSummary; disappearing?: number; replyTo?: string | null; onClose: () => void }) {
   const [caption, setCaption] = useState('')
   const [original, setOriginal] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -246,7 +248,7 @@ function SendFiles({ files, room, replyTo, onClose }: { files: File[]; room: Roo
     setBusy(true)
     for (const [index, file] of files.entries()) {
       const sent = await attempt(prepare(file, original).then((ready) =>
-        run('timeline.send_file', { room: room.id, ...ready, caption: index === 0 ? caption : undefined, reply_to: index === 0 ? (replyTo ?? undefined) : undefined }).then(() => true),
+        run('timeline.send_file', { room: room.id, ...ready, disappearing, caption: index === 0 ? caption : undefined, reply_to: index === 0 ? (replyTo ?? undefined) : undefined }).then(() => true),
       ))
       if (!sent) return setBusy(false)
     }

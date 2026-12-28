@@ -678,4 +678,5 @@ pub(crate) async fn disappearing(room: &Room) -> Option<u64> {
     event["content"]["seconds"]
         .as_u64()
         .filter(|seconds| *seconds > 0)
+        .map(|seconds| seconds.min(crate::disappearing::LONGEST))
 }

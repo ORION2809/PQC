@@ -501,6 +501,32 @@ async fn a_waiting_message_goes_only_to_the_person_it_was_written_to() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_message_is_kept_for_as_long_as_its_sender_saw() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let room = chat(&alice, &bob, &bob_id).await;
+    // Bob changes the setting while Alice writes. Her screen still says that messages stay.
+    bob.run("rooms.change", json!({ "room": room, "disappearing": 30 }))
+        .await;
+    alice
+        .until("the time", "rooms.info", json!({ "room": room }), |info| {
+            info["disappearing"] == 30
+        })
+        .await;
+    for (text, shown) in [("This stays", json!(0)), ("This goes", json!(30))] {
+        alice
+            .run(
+                "timeline.send",
+                json!({ "room": room, "text": text, "disappearing": shown }),
+            )
+            .await;
+        let message = bob.sees(&room, text).await;
+        assert_eq!(message["expires_at"].is_u64(), shown != 0, "{message:#}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn chat_between_two_people() {
     let Some(server) = server() else { return };
     let ((alice, _, recovery), (bob, bob_id, _)) =
