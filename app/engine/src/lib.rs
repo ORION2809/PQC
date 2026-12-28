@@ -74,6 +74,8 @@ struct Inner {
     proven: std::sync::Mutex<Option<Instant>>,
     /// The server is being asked whether an ended session is over for good.
     asking: AtomicBool,
+    /// An account that may have been made, though no answer said so.
+    unfinished: std::sync::Mutex<Option<account::Unfinished>>,
 }
 
 /// An account that is signed in and open.
@@ -132,6 +134,7 @@ impl Engine {
             short_passcode: AtomicBool::new(false),
             proven: std::sync::Mutex::new(None),
             asking: AtomicBool::new(false),
+            unfinished: Default::default(),
         })))
     }
 

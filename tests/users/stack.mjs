@@ -168,11 +168,14 @@ async function line(ports, seed, port = 0) {
     }
     // It arrives, but the device never hears of it. Doing it again must not do it twice.
     const mute = bad && request.method !== 'GET' && dice.chance(0.2)
+    // 'unheard': once each, the server makes the chat or the account, and its answer gets lost.
+    const what = me.mode === 'unheard' && request.method === 'POST' && request.url.match(/\/(createRoom|register)\b/)?.[1]
     const slow = me.mode === 'slow' ? dice.between(300, 2500) : bad ? dice.between(0, 600) : 0
     const port = request.url.startsWith('/_nacre/call/') ? ports.tickets : ports.synapse
     setTimeout(() => {
       const forward = http.request({ host: '127.0.0.1', port, path: request.url, method: request.method, headers: request.headers }, (from) => {
         if (mute) { me.counts.unanswered++; from.resume(); return answer.destroy() }
+        if (what && from.statusCode === 200 && !(me.unheard ??= new Set()).has(what)) { me.unheard.add(what); from.resume(); return answer.destroy() }
         if (answer.destroyed) return
         answer.writeHead(from.statusCode, from.headers)
         from.pipe(answer)
@@ -193,7 +196,7 @@ async function line(ports, seed, port = 0) {
   await new Promise((done) => server.listen(port, '127.0.0.1', done))
   me.url = `http://127.0.0.1:${server.address().port}`
   me.set = (mode) => {
-    me.mode = mode
+    me.mode = mode; me.unheard = null
     // What is on its way breaks off. A new network also means new connections.
     if (mode === 'cut' || mode === 'moved') sockets.forEach((socket) => socket.destroy())
     if (mode === 'moved') me.mode = 'good'

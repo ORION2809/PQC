@@ -1,10 +1,10 @@
 //! The chat list, making and changing chats, and people.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use futures_util::future::join_all;
 use matrix_sdk::{
-    Room, RoomDisplayName, RoomMemberships, RoomState,
+    Client, Room, RoomDisplayName, RoomMemberships, RoomState,
     notification_settings::RoomNotificationMode,
     room::RoomMember,
     ruma::{
@@ -121,9 +121,7 @@ impl Engine {
                     Some(room) => room,
                     None => {
                         self.must_be_reachable(&active, &user).await?;
-                        client
-                            .create_room(new_room(None, None, vec![user], true))
-                            .await?
+                        create(client, None, None, vec![user]).await?
                     }
                 };
                 Some(json!({ "room": room.room_id() }))
@@ -141,9 +139,7 @@ impl Engine {
                 for person in &people {
                     self.must_be_reachable(&active, person).await?;
                 }
-                let room = client
-                    .create_room(new_room(Some(name), topic, people, false))
-                    .await?;
+                let room = create(client, Some(name), topic, people).await?;
                 Some(json!({ "room": room.room_id() }))
             }
             "rooms.accept" => {
@@ -424,6 +420,48 @@ fn archived() -> TagName {
 
 /// Every chat is encrypted from its first event, closed to guests, and hides
 /// what was said before someone joined.
+/// Make a chat for two, or a group when it has a name. The server can make it although its answer
+/// gets lost on the way. Then it's there a moment later, and whoever heard “can't be reached” would
+/// make a second one.
+async fn create(
+    client: &Client,
+    name: Option<String>,
+    topic: Option<String>,
+    people: Vec<OwnedUserId>,
+) -> Result<Room> {
+    let before: BTreeSet<_> = client
+        .rooms()
+        .iter()
+        .map(|room| room.room_id().to_owned())
+        .collect();
+    let request = new_room(name.clone(), topic, people.clone(), name.is_none());
+    let error = match client.create_room(request).await {
+        Ok(room) => return Ok(room),
+        Err(error) => Error::from(error),
+    };
+    if error.code != "offline" {
+        return Err(error);
+    }
+    let ours = |room: &Room| {
+        !before.contains(room.room_id())
+            && room
+                .creators()
+                .is_some_and(|all| all.iter().any(|one| one == room.own_user_id()))
+            && room.name().filter(|name| !name.is_empty()) == name
+    };
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let Some(room) = client.joined_rooms().into_iter().find(ours) else {
+            continue;
+        };
+        if name.is_none() {
+            client.account().mark_as_dm(room.room_id(), &people).await?;
+        }
+        return Ok(room);
+    }
+    Err(error)
+}
+
 fn new_room(
     name: Option<String>,
     topic: Option<String>,

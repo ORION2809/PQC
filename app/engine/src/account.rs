@@ -20,6 +20,7 @@ use matrix_sdk::{
             uiaa::{AuthData, Dummy, Password, RegistrationToken, UserIdentifier},
         },
         assign,
+        events::GlobalAccountDataEventType,
     },
     search_index::SearchIndexStoreKind,
 };
@@ -28,8 +29,32 @@ use matrix_sdk_ui::sync_service::{State as SyncState, SyncService};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
+use zeroize::Zeroizing;
 
 use crate::{Active, Engine, Error, Result, done, parse, vault::Secret};
+
+/// What someone asked for when the connection broke off.
+#[derive(PartialEq)]
+pub(crate) struct Unfinished {
+    server: String,
+    username: String,
+    password: Zeroizing<String>,
+}
+
+/// On a bad line, a few times before giving up. Only for what may be done twice.
+macro_rules! patiently {
+    ($work:expr) => {{
+        let mut pauses = [500, 1500, 4000].into_iter();
+        loop {
+            let result: Result<_> = $work.await.map_err(Error::from);
+            let offline = result.as_ref().is_err_and(|error| error.code == "offline");
+            match pauses.next().filter(|_| offline) {
+                Some(pause) => tokio::time::sleep(Duration::from_millis(pause)).await,
+                None => break result,
+            }
+        }
+    }};
+}
 
 #[derive(Serialize, Deserialize)]
 struct SavedSession {
@@ -522,11 +547,85 @@ impl Engine {
     async fn register(&self, args: Register) -> Result<()> {
         let _guard = self.0.switching.lock().await;
         self.must_be_signed_out().await?;
+        let this = Unfinished {
+            server: args.server.trim().to_owned(),
+            username: args.username.trim().to_lowercase(),
+            password: Zeroizing::new(args.password.clone()),
+        };
+        let before = self.0.unfinished.lock().expect("not poisoned").take();
         let client = self.client(&args.server, None).await?;
+        let result = Box::pin(self.make_account(client, &args, before.as_ref() == Some(&this)));
+        let result = result.await;
+        // The server can have made the account although its answer got lost. The next try would
+        // hear that the name is taken, by nobody else than the one who asks.
+        if result.as_ref().is_err_and(|error| error.code == "offline") {
+            *self.0.unfinished.lock().expect("not poisoned") = Some(this);
+        }
+        result
+    }
+
+    async fn make_account(&self, client: Client, args: &Register, tried: bool) -> Result<()> {
+        let there = match self.ask_for_account(&client, args).await {
+            Err(error) if tried && error.code == "name_taken" => {
+                let device = args.device.clone().unwrap_or_else(default_device_name);
+                let login = client
+                    .matrix_auth()
+                    .login_username(args.username.trim().to_lowercase(), &args.password)
+                    .initial_device_display_name(&device)
+                    .request_refresh_token()
+                    .send();
+                if let Err(refused) = login.await.map_err(Error::from) {
+                    return Err(if refused.code == "offline" {
+                        refused
+                    } else {
+                        error
+                    });
+                }
+                true
+            }
+            result => result.map(|()| false)?,
+        };
+
+        self.save_session(&client, &args.server).await?;
+        let user = client.user_id().expect("signed in").to_owned();
+        let encryption = client.encryption();
+        if !there {
+            patiently!(self.approve_first_device(&client, &args.password))?;
+        } else if patiently!(self.never_used(&client))? {
+            // The keys of the first try are gone, and nobody was ever told a recovery key for them.
+            if patiently!(encryption.request_user_identity(&user))?.is_some() {
+                patiently!(self.new_identity(&client, &args.password))?;
+            } else {
+                patiently!(self.approve_first_device(&client, &args.password))?;
+            }
+        } else {
+            // It was their own account from before, so this is a sign-in like any other.
+            return Box::pin(self.open(client)).await;
+        }
+        let name = args.name.as_deref().map(str::trim);
+        if let Some(name) = name.filter(|name| !name.is_empty()) {
+            let account = client.account();
+            // It can be set again in the settings. The account is worth more.
+            if let Err(error) = patiently!(account.set_display_name(Some(name))) {
+                tracing::warn!("The name wasn't set: {}", error.message);
+            }
+        }
+        Box::pin(self.open(client)).await
+    }
+
+    /// Whether an account is as empty as one whose making was cut short: no recovery key, and no
+    /// device but the lost first one and this.
+    async fn never_used(&self, client: &Client) -> Result<bool> {
+        let kind = GlobalAccountDataEventType::SecretStorageDefaultKey;
+        let recovery = client.account().fetch_account_data(kind).await?;
+        Ok(recovery.is_none() && client.devices().await?.devices.len() <= 2)
+    }
+
+    async fn ask_for_account(&self, client: &Client, args: &Register) -> Result<()> {
         let mut request = assign!(register::v3::Request::new(), {
             username: Some(args.username.trim().to_lowercase()),
             password: Some(args.password.clone()),
-            initial_device_display_name: Some(args.device.unwrap_or_else(default_device_name)),
+            initial_device_display_name: Some(args.device.clone().unwrap_or_else(default_device_name)),
             refresh_token: true,
         });
 
@@ -571,12 +670,7 @@ impl Engine {
             });
         }
 
-        self.save_session(&client, &args.server).await?;
-        Box::pin(self.approve_first_device(&client, &args.password)).await?;
-        if let Some(name) = args.name.filter(|name| !name.trim().is_empty()) {
-            client.account().set_display_name(Some(name.trim())).await?;
-        }
-        Box::pin(self.open(client)).await
+        Ok(())
     }
 
     async fn login(&self, args: Login) -> Result<()> {

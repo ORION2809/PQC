@@ -933,6 +933,43 @@ const BUGS = {
       return { there: !waiting, seen: { goodbyeWithTheServer: Boolean(waiting) } }
     },
   },
+  B49: {
+    words: 'The answer to “Create group” gets lost: the app says it can’t reach the server, and a second tap makes a second group',
+    async run({ ann: g, ben, cleo }) {
+      const ask = (command, args) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then((ok) => ok.room, () => null), [command, args])
+      const make = async (command, args) => (await ask(command, args)) ?? (await ask(command, args))
+      g.engine.line.set('unheard')
+      const group = await make('rooms.start_group', { name: 'Only once', people: [ben.owner.user] })
+      await ben.page.evaluate(() => window.ear.run('rooms.list')); g.engine.line.set('unheard')
+      const chat = await ben.page.evaluate((user) => window.ear.run('people.search', { query: user }), cleo.owner.user) && await make('rooms.start_group', { name: 'Once more', people: [cleo.owner.user] })
+      g.engine.line.set('good'); await wait(3000)
+      const names = (await g.rooms()).map((one) => one.name)
+      const count = ['Only once', 'Once more'].map((name) => names.filter((one) => one === name).length)
+      return { there: !group || !chat || count.some((one) => one !== 1), seen: { count } }
+    },
+  },
+  B50: {
+    words: 'The answer to “Create account” gets lost: the next try says that the username is taken',
+    async run(_, c) {
+      const g = (await c.blank('omar')).gadgets[0]
+      g.engine.line.set('unheard')
+      await g.page.getByLabel('Server').fill(g.engine.line.url)
+      await g.page.getByLabel('Your name').fill('Omar')
+      await g.page.getByLabel('Username').fill('onlyme')
+      await g.page.getByLabel('Password').fill('long enough 123')
+      const said = []
+      const made = async () => (await g.button('Create recovery key').count()) > 0
+      for (let tries = 0; tries < 2 && !(await made()); tries++) {
+        await g.button('Create account').click()
+        const words = g.page.locator('.field-error')
+        await until(async () => (await made()) || (await g.button('Create account').isEnabled().catch(() => false)), 30_000)
+        if (!(await made())) said.push(await words.first().textContent().catch(() => null))
+      }
+      const there = !(await made())
+      if (!there) { await g.button('Create recovery key').click(); await c.keep(g) }
+      return { there, seen: { said, heading: (await g.look()).heading } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, offset: { type: 'string', default: '0' } } })
