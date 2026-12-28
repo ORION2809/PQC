@@ -3,6 +3,7 @@ import { shortName } from './format'
 import { useSyncExternalStore } from 'react'
 import { type Change, changed } from './changes'
 import { listen, run, words } from './engine'
+import { forgetMedia } from './media'
 import type { AppState, Item, Ringing, RoomSummary, Verification } from './types'
 
 export class Store<T> {
@@ -25,8 +26,9 @@ export function useStore<T>(store: Store<T>): T {
   return useSyncExternalStore(store.subscribe, store.get)
 }
 
-/** A setting that stays on this device. Never anything from a chat. */
-export function kept<T>(name: string, initial: T): Store<T> {
+const ofAccount: (() => void)[] = []
+/** A setting that stays on this device. Never anything from a chat. With `account`, it goes when that signs out. */
+export function kept<T>(name: string, initial: T, account = false): Store<T> {
   let value = initial
   try {
     value = JSON.parse(localStorage.getItem(name) ?? '') as T
@@ -35,6 +37,10 @@ export function kept<T>(name: string, initial: T): Store<T> {
   }
   const store = new Store(value)
   store.subscribe(() => localStorage.setItem(name, JSON.stringify(store.get())))
+  if (account) ofAccount.push(() => {
+    store.set(initial)
+    localStorage.removeItem(name)
+  })
   return store
 }
 
@@ -92,15 +98,17 @@ export async function openChat(room: string, event: string | null = null) {
   openRoom.set(room)
   wantedEvent.set(event)
   if (!chats.get()[room]) patch(room, {})
+  const mine = life
   try {
     // Changes to the new snapshot can arrive before the snapshot itself.
     early.set(room, [])
     const { items, draft, session } = await run<{ items: Item[]; draft: string | null; session: number }>('timeline.open', { room })
+    if (mine !== life) return
     sessions.set(room, session)
     patch(room, { items, loading: false, draft: draft ?? '', problem: null, atStart: items.some((item) => item.kind === 'start') })
     if (items.filter((item) => item.event).length < 25) void loadOlder(room)
   } catch (error) {
-    patch(room, { loading: false, problem: words(error) })
+    if (mine === life) patch(room, { loading: false, problem: words(error) })
   } finally {
     const missed = early.get(room) ?? []
     early.delete(room)
@@ -122,6 +130,7 @@ export async function loadOlder(room: string) {
     // A page can hold nothing that is shown, so go on until something came.
     for (let page = 0; page < 10; page++) {
       const { at_start } = await run<{ at_start: boolean }>('timeline.older', { room })
+      if (!chats.get()[room]) return
       patch(room, { atStart: at_start })
       if (at_start || messages() >= before + 15) break
     }
@@ -144,6 +153,7 @@ function applyChanges({ room, session, changes }: Changes) {
 listen('app.state', (state: AppState) => {
   app.set(state)
   if (state.phase === 'locked' || state.phase === 'signed_out') forget()
+  if (state.phase === 'signed_out') ofAccount.forEach((clear) => clear())
   else if (state.phase === 'ready' && !rooms.get()) void loadRooms()
 })
 listen('app.connection', connection.set)
@@ -172,8 +182,12 @@ listen('trust.identities', () => identities.set((n) => n + 1))
 listen('calls.ringing', (ring: Ringing) => ringing.set(ring))
 listen('account.signed_out_by_server', () => say('The server signed this device out. Sign in again.', 'error'))
 
+/** Goes up then, so that an answer to an earlier question isn't kept. */
+let life = 0
 /** After locking or signing out, nothing of a chat stays in memory here. */
 function forget() {
+  life++
+  forgetMedia()
   rooms.set(null)
   chats.set({})
   openRoom.set(null)
@@ -183,8 +197,9 @@ function forget() {
 }
 
 async function loadRooms() {
+  const mine = life
   const list = await attempt(run<{ rooms: RoomSummary[] }>('rooms.list'))
-  if (list) rooms.set(list.rooms)
+  if (list && mine === life) rooms.set(list.rooms)
 }
 
 export async function refresh() {

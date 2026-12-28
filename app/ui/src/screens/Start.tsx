@@ -6,7 +6,7 @@ import { app, attempt, kept, recoveryKept, say, useStore } from '../store'
 import { shortName } from '../format'
 import { saveFile } from '../system'
 
-const server = kept('server', '')
+const server = kept('server', '', true)
 
 function Frame({ title, lead, children }: { title: string; lead?: ReactNode; children: ReactNode }) {
   return (

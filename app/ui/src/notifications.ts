@@ -16,7 +16,7 @@ export function useNotifications(state: AppState) {
   useEffect(() => {
     if (!me) return
     let before: Map<string, RoomSummary> | null = null
-    return rooms.subscribe(() => {
+    const stop = rooms.subscribe(() => {
       const list = rooms.get()
       if (!list) return
       const unread = list.reduce((sum, room) => sum + (room.muted ? 0 : room.unread), 0)
@@ -31,6 +31,10 @@ export function useNotifications(state: AppState) {
       }
       before = new Map(list.map((room) => [room.id, room]))
     })
+    return () => {
+      stop()
+      document.title = 'Nacre'
+    }
   }, [me])
 }
 

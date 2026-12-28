@@ -1133,6 +1133,8 @@ await step(['A1'], 'Change the password, sign out, sign in with it, delete the a
   await ines.button('Back to settings').click()
   await I.locator('.settings .row', { hasText: 'Sign out' }).click()
   await ines.button('Sign out').last().click()
+  await ines.button('Create account').waitFor()
+  check((await I.getByLabel('Server').inputValue()) === '' && await I.evaluate(() => !localStorage['recent-emoji']), 'something of the account stays after signing out')
   await ines.signIn(`ines${id}`, 'another long phrase')
   await ines.button('Sign out').click()
   await ines.button('Create account').waitFor()
