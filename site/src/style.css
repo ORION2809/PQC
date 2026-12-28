@@ -115,7 +115,7 @@ footer { position: relative; padding: 26px var(--side) max(26px, env(safe-area-i
   .panel, .first .panel { width: min(36rem, 100%) } .first .panel > * + *, .say > * + * { margin-top: .75rem }
   .rail { display: none }
   .tool { padding: 12px; gap: 9px } .pair div { grid-template-columns: 7.2rem minmax(0, 1fr) }
-  #event { max-height: 9.5rem }
+  #event { max-height: 9.5rem } .formula { padding: 12px; font-size: .8125rem }
   .figures div { display: block; padding: 14px 0 } .figures dd { width: auto }
   .top button, .top .go { padding: 0 13px }
 }

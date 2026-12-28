@@ -40,7 +40,7 @@
   <p>The small disc is an <b>X25519</b> key: 32 bytes. The large one is an <b>ML-KEM-1024</b> key: 1,568. Both do the same job, which is to agree on a secret with someone you’ve never met.</p>
   <p>X25519 has protected chats for years, but a large quantum computer could undo it. Nobody has one today. A recording made today can wait for it.</p>
   <p>ML-KEM is made to withstand that machine, but it’s young. So Nacre never picks one. It uses both for every message key.</p>
-  <p class="hint">Point at any plate to read its byte.</p>
+  <p class="hint">Point at any plate, or press it, to read its byte.</p>
   <p class="src"><a href="https://csrc.nist.gov/pubs/fips/203/final">FIPS 203</a> <a href="https://github.com/ORION2809/PQC/blob/c6e34b8/core/vodozemac/src/types/mlkem.rs#L69">mlkem.rs</a></p>
   </div>
 </div></div></section>
@@ -235,7 +235,7 @@ sudo nacre-invite 10 48   # ten people, two days</pre>
   <h2>You were inside it the whole time.</h2>
   <p class="lead">The same <span data-v="plates">34,752</span> bytes, from outside. If you know cryptography, please try to break it: start with sections 4 and 5 of the design.</p>
   <p class="next"><a class="button" href="https://github.com/ORION2809/PQC/blob/main/docs/DESIGN.md">Read the design</a> <a class="button quiet" href="https://github.com/ORION2809/PQC">Code on GitHub</a></p>
-  <p class="small">Found a weakness? <a href="https://github.com/ORION2809/PQC/blob/main/SECURITY.md">Report it privately.</a> Follow the build on <a href="https://www.instagram.com/buildingnacre/">Instagram</a>.</p>
+  <p class="small">Found a weakness? <a href="https://github.com/ORION2809/PQC/blob/main/SECURITY.md">Here’s how to report it.</a> Follow the build on <a href="https://www.instagram.com/buildingnacre/">Instagram</a>.</p>
 </div></div>
 <footer><p>Nacre is a working name. Free under the <a href="https://github.com/ORION2809/PQC/blob/main/LICENSE">Apache License 2.0</a>, without any warranty. It stands on vodozemac, the Matrix Rust SDK, Synapse, LiveKit, libcrux and Tauri; none of them made or endorsed it.</p><p>This page has no cookies and no tracking, and loads nothing from anyone else.</p></footer>
 </section>
