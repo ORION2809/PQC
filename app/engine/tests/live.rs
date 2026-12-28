@@ -1330,6 +1330,93 @@ async fn a_session_that_ends_for_now_keeps_what_the_device_holds() {
         .await;
 }
 
+/// The server's disk broke, and it runs again with the copy of last night. It knows none of today's
+/// sessions, and says the same about them as about a device that was removed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_was_put_back_clears_no_device() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((mut alice, alice_id, _), (bob, bob_id, _)) = tokio::join!(
+        register(&between.address, "alice"),
+        register(&server, "bob")
+    );
+    let device = alice.run("app.state", json!({})).await["device_id"].clone();
+    let room = chat(&alice, &bob, &bob_id).await;
+    let message = json!({ "room": room, "text": "from today" });
+    alice.run("timeline.send", message).await;
+    alice.sees(&room, "from today").await;
+
+    let now = || {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        since.unwrap().as_millis() as u64
+    };
+    let after = |restored: Option<(u16, Value)>| {
+        move |request: &str| {
+            if request.contains("/nacre/restored") {
+                return restored.clone();
+            }
+            (!request.ends_with("/login"))
+                .then(|| ended(false))
+                .flatten()
+        }
+    };
+    // While nobody can say whether that happened, nothing goes.
+    between.set(after(Some((502, json!({})))));
+    alice
+        .event("app.state", |state| state["phase"] == "needs_password")
+        .await;
+    let restored = now();
+    between.set(after(Some((200, json!(restored)))));
+    alice.run("app.start", json!({})).await;
+    tokio::time::sleep(Duration::from_secs(32)).await;
+    let state = alice.run("app.start", json!({})).await;
+    assert_eq!(state["phase"], "needs_password");
+
+    between.set(|_| None);
+    let state = alice
+        .run("account.sign_in_again", json!({ "password": PASSWORD }))
+        .await;
+    assert_eq!(state["phase"], "ready");
+    alice.sees(&room, "from today").await;
+
+    // The copy is from before this device was there, so its keys have to get to the server again.
+    let hand = ByHand::new(&server, &alice_id).await;
+    hand.remove_device(device.as_str().unwrap()).await;
+    between.set(|request| {
+        request
+            .contains("/nacre/restored")
+            .then(|| (200, json!(u64::MAX)))
+    });
+    alice
+        .event("app.state", |state| state["phase"] == "needs_password")
+        .await;
+    alice
+        .run("account.sign_in_again", json!({ "password": PASSWORD }))
+        .await;
+    alice.run("timeline.open", json!({ "room": room })).await;
+    let known = async || {
+        let keys = json!({ "device_keys": { &alice_id: [&device] } });
+        let answer = hand.ask("POST", "keys/query", keys).await;
+        answer["device_keys"][&alice_id][device.as_str().unwrap()]["signatures"][&alice_id]
+            .as_object()
+            .is_some_and(|signatures| signatures.len() == 2)
+    };
+    assert!(
+        known().await,
+        "its keys, with the signature that approves it"
+    );
+    let message = json!({ "room": room, "text": "for every device" });
+    bob.run("timeline.send", message).await;
+    alice.sees(&room, "for every device").await;
+
+    // Whoever is removed after that is removed.
+    between.set(after(Some((200, json!(restored)))));
+    alice.event("account.signed_out_by_server", |_| true).await;
+    alice
+        .event("app.state", |state| state["phase"] == "signed_out")
+        .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_password_signs_other_devices_out_only_if_asked() {
     let Some(server) = server() else { return };
