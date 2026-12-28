@@ -446,6 +446,36 @@ fn fixed_vectors() {
     assert_eq!(Session::from(bob_later).decrypt(&answer).unwrap(), b"the answer");
 }
 
+/// Keys around a pre-key message that belong to somebody else don't go
+/// through, even if the message inside is for this session.
+#[test]
+fn the_outer_part_of_a_pre_key_message_belongs_to_the_session() {
+    let alice = Account::new();
+    let mut bob = Account::new();
+    let mut session = outbound(&alice, &mut bob);
+    let first = session.encrypt("one").unwrap();
+    let second = session.encrypt("two").unwrap();
+    let mut bob_session = accept(&mut bob, alice.curve25519_key(), &first);
+    assert_let!(OlmMessage::PreKey(second) = second);
+    let mut carol = Account::new();
+    assert_let!(OlmMessage::PreKey(other) = outbound(&alice, &mut carol).encrypt("x").unwrap());
+
+    let before = state(&bob_session);
+    for changed in 0..4 {
+        let mut message = second.clone();
+        match changed {
+            0 => message.session_keys.identity_key = carol.curve25519_key(),
+            1 => message.session_keys.base_key = other.session_keys.base_key,
+            2 => message.session_keys.one_time_key = other.session_keys.one_time_key,
+            _ => message.kem_ciphertext = other.kem_ciphertext.clone(),
+        }
+        let message = OlmMessage::PreKey(PreKeyMessage::from_bytes(&message.to_bytes()).unwrap());
+        assert_matches!(bob_session.decrypt(&message), Err(DecryptionError::MismatchedSessionKeys));
+        assert_eq!(state(&bob_session), before);
+    }
+    assert_eq!(bob_session.decrypt(&OlmMessage::PreKey(second)).unwrap(), b"two");
+}
+
 /// Changes every byte of a message, one after the other. `open` says whether
 /// the changed message was taken.
 fn change_every_byte(message: &OlmMessage, mut open: impl FnMut(&OlmMessage) -> bool) {
