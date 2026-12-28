@@ -71,7 +71,7 @@ export async function stack(dir, { offset = 0, bin = process.env.NACRE_BIN, pyth
   }
   writeFileSync(join(dir, 'livekit.yaml'), `port: ${ports.livekit}
 bind_addresses: ["127.0.0.1"]
-rtc: {tcp_port: ${ports.tcp}, udp_port: ${ports.udp}, node_ip: 127.0.0.1, use_external_ip: false, enable_loopback_candidate: true}
+rtc: {tcp_port: ${ports.tcp}, udp_port: ${ports.udp}, node_ip: ${process.env.NACRE_TEST_MEDIA_IP ?? "127.0.0.1"}, use_external_ip: false, enable_loopback_candidate: true}
 keys: {${livekit.key}: ${livekit.secret}}
 `)
   const startMedia = async () => {
@@ -115,6 +115,8 @@ keys: {${livekit.key}: ${livekit.secret}}
 
   return {
     dir, ports, livekit, device,
+    /** Only the way to the server, for an app that brings its own engine. */
+    line: (seed, port) => line(ports, seed, port),
     api: `http://127.0.0.1:${ports.synapse}`,
     db: join(synapse, 'homeserver.db'),
     /** Everyone's clock jumps, the server's too. Only the media server stays behind. */
@@ -132,7 +134,7 @@ keys: {${livekit.key}: ${livekit.secret}}
 }
 
 /** The way from one device to the server, good or bad. */
-async function line(ports, seed) {
+async function line(ports, seed, port = 0) {
   const dice = new Dice(`line ${seed}`)
   const sockets = new Set()
   const me = { mode: 'good', counts: { asked: 0, lost: 0, unanswered: 0, refused: 0 } }
@@ -174,7 +176,7 @@ async function line(ports, seed) {
     socket.on('error', () => {})
     socket.on('close', () => sockets.delete(socket))
   })
-  await new Promise((done) => server.listen(0, '127.0.0.1', done))
+  await new Promise((done) => server.listen(port, '127.0.0.1', done))
   me.url = `http://127.0.0.1:${server.address().port}`
   me.set = (mode) => {
     me.mode = mode

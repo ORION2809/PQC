@@ -1,0 +1,186 @@
+# Rounds of the made-up users in tests/users. A push of tests/users/round.json to the branch
+# test-users starts one. It says nothing in public about findings that could help an attacker.
+name: Test users
+on:
+  push:
+    branches: [test-users]
+    paths: [tests/users/round.json]
+concurrency: { group: test-users, cancel-in-progress: false }
+permissions: { contents: read }
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs: { linux: "${{ steps.read.outputs.linux }}", minutes: "${{ steps.read.outputs.minutes }}", phones: "${{ steps.read.outputs.phones }}", round: "${{ steps.read.outputs.round }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - id: read
+        run: for key in linux minutes phones round; do echo "$key=$(jq -c .$key tests/users/round.json)" >> "$GITHUB_OUTPUT"; done
+  linux:
+    needs: plan
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: { seed: "${{ fromJSON(needs.plan.outputs.linux) }}" }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    env: { CARGO_INCREMENTAL: 0 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/cache@v4
+        id: built
+        with:
+          path: built
+          key: test-users-${{ hashFiles('app/engine/**', 'app/bridge/**', 'app/call-token/**', 'app/Cargo.lock', 'core/**') }}
+      - name: Engine and services
+        if: steps.built.outputs.cache-hit != 'true'
+        working-directory: app
+        run: |
+          rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+          cargo build --locked -p nacre-bridge -p nacre-call-token
+          mkdir -p ../built && strip -o ../built/nacre-bridge target/debug/nacre-bridge && strip -o ../built/nacre-call-token target/debug/nacre-call-token
+      - name: Servers and interface
+        run: |
+          python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
+          curl -fsSL https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz | sudo tar xz -C /usr/local/bin livekit-server
+          cc -shared -fPIC -O2 -o /tmp/shim.so tests/users/shim.c -ldl
+          sudo apt-get update -q && sudo apt-get install -qy xvfb > /dev/null
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null || true
+          cd app/ui && npm ci && npx vite build && node node_modules/electron/install.js
+      - name: A round
+        run: |
+          export NACRE_BIN=$PWD/built PYTHON=~/synapse/bin/python LIVEKIT=/usr/local/bin/livekit-server NACRE_SHIM_LIB=/tmp/shim.so
+          xvfb-run -a -s "-screen 0 1600x1200x24" node --no-warnings tests/users/run.mjs --out ~/round --seed ${{ matrix.seed }} --minutes ${{ needs.plan.outputs.minutes }} --every 8 --people "$(node tests/users/some.mjs ${{ matrix.seed }} 8)"
+      - name: What came out
+        if: always()
+        run: node tests/users/public.mjs ~/round
+  android:
+    needs: plan
+    if: needs.plan.outputs.phones != '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env: { CARGO_TARGET_DIR: /mnt/target, CARGO_INCREMENTAL: 0, API: 35 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Prepare the machine
+        run: |
+          sudo mkdir -p /mnt/target /mnt/avd && sudo chown "$USER" /mnt/target /mnt/avd
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo apt-get update -q && sudo apt-get install -qy xvfb > /dev/null
+          rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+          rustup target add x86_64-linux-android
+          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      # The app stays the same while only the test users change.
+      - uses: actions/cache@v4
+        id: apk
+        with:
+          path: phone
+          key: test-users-apk-${{ hashFiles('app/**', 'core/**') }}
+      - uses: actions/cache/restore@v4
+        if: steps.apk.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            /mnt/target
+          key: android-${{ hashFiles('app/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: android-${{ hashFiles('app/Cargo.lock') }}-
+      - name: Servers and interface
+        run: |
+          python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
+          curl -fsSL https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz | sudo tar xz -C /usr/local/bin livekit-server
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null || true
+          cd app/ui && npm ci && npm run build && node node_modules/electron/install.js
+      - name: Engine and the Android app
+        if: steps.apk.outputs.cache-hit != 'true'
+        run: |
+          (cd app && cargo build --locked -p nacre-bridge -p nacre-call-token)
+          cd app/shell
+          python3 ../licences.py && (cd ../ui && npx vite build)
+          ../ui/node_modules/.bin/tauri android init --ci
+          python3 mobile/prepare_android.py
+          ../ui/node_modules/.bin/tauri android build --ci --debug --apk --target x86_64 --features test-driver
+          mkdir -p ../../phone && find gen/android -name '*.apk' -exec cp {} ../../phone/nacre-debug.apk \;
+          cp /mnt/target/debug/nacre-bridge /mnt/target/debug/nacre-call-token ../../phone/
+      - name: Emulator
+        run: |
+          pkill -f 'GradleDaemon|KotlinCompileDaemon' || true
+          image="system-images;android-$API;google_apis;x86_64"
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          (yes || true) | "$tools/sdkmanager" --install "$image" emulator platform-tools > /dev/null
+          export ANDROID_AVD_HOME=/mnt/avd LIBGL_ALWAYS_SOFTWARE=1
+          echo no | "$tools/avdmanager" create avd -n phone -k "$image" -d pixel_7
+          sudo apt-get install -yqq libgl1-mesa-dri libegl1 libglx-mesa0 > /dev/null
+          nohup xvfb-run -a "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics \
+            -gpu host -feature -Vulkan -camera-front emulated -camera-back emulated -memory 3072 -cores 3 > emulator.log 2>&1 &
+          adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 2; done'
+          adb shell settings put global window_animation_scale 0
+          adb install -g phone/nacre-debug.apk
+      - name: A round with a real phone
+        run: |
+          sudo ip addr add 10.0.2.2/32 dev lo
+          export NACRE_TEST_MEDIA_IP=10.0.2.2 NACRE_BIN=$PWD/phone PYTHON=~/synapse/bin/python LIVEKIT=/usr/local/bin/livekit-server
+          adb logcat -c
+          nohup adb logcat -v time > ~/logcat.txt 2>&1 &
+          xvfb-run -a -s "-screen 0 1600x1200x24" node --no-warnings tests/users/run.mjs --out ~/round --seed ${{ needs.plan.outputs.round }}001 --minutes ${{ needs.plan.outputs.phones }} --every 9 --people ravi,asha,jonas --phone android
+      - name: What came out
+        if: always()
+        run: |
+          node tests/users/public.mjs ~/round
+          grep -E 'FATAL|AndroidRuntime|ANR in' ~/logcat.txt | cut -c1-240 | tail -30 || true
+  iphone:
+    needs: plan
+    if: needs.plan.outputs.phones != '0'
+    runs-on: macos-15
+    timeout-minutes: 170
+    env: { CARGO_INCREMENTAL: 0 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-go@v5
+        with: { go-version: stable, cache: false }
+      - name: Prepare the machine
+        run: |
+          rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+          rustup target add aarch64-apple-ios-sim
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install -q xcodegen
+          git clone -q --depth 1 --branch v1.14.1 https://github.com/livekit/livekit /tmp/livekit
+          (cd /tmp/livekit && go build -o livekit-server ./cmd/server && sudo cp livekit-server /usr/local/bin/)
+          python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
+      - uses: actions/cache@v4
+        id: built
+        with:
+          path: built
+          key: built-macos-15-${{ hashFiles('app/**', 'core/**') }}
+      - name: Interface
+        working-directory: app/ui
+        run: npm ci && npm run build && node node_modules/electron/install.js
+      - name: Engine and the iPhone app
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          (cd app && cargo build --locked -p nacre-bridge -p nacre-call-token)
+          cd app/shell
+          python3 ../licences.py && (cd ../ui && npx vite build)
+          ../ui/node_modules/.bin/tauri ios init --ci
+          ../ui/node_modules/.bin/tauri ios build --ci --debug --target aarch64-sim --features test-driver || true
+          app=$(find ~/Library/Developer/Xcode/DerivedData -path '*Build/Products/debug-iphonesimulator/Nacre.app' -maxdepth 7 | head -1)
+          test -x "$app/Nacre" && mkdir -p ../../built && ditto "$app" ../../built/Nacre.app
+          cp ../target/debug/nacre-{bridge,call-token} ../../built/
+      - name: Simulator
+        run: tests/ui/simulator.sh 18 built/Nacre.app
+      - name: A round with a real phone
+        run: |
+          ulimit -n 8192
+          export NACRE_BIN=$PWD/built PYTHON=~/synapse/bin/python LIVEKIT=/usr/local/bin/livekit-server NACRE_PHONE=ios
+          node --no-warnings tests/users/run.mjs --out ~/round --seed ${{ needs.plan.outputs.round }}002 --minutes ${{ needs.plan.outputs.phones }} --every 9 --people ravi,jonas --phone ios
+      - name: What came out
+        if: always()
+        run: node tests/users/public.mjs ~/round

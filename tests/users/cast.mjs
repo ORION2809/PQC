@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { Book } from './book.mjs'
 import { Dice, until } from './dice.mjs'
 import { Gadget } from './gadget.mjs'
+import { Phone } from './phone.mjs'
 import { MOVES } from './moves.mjs'
 import { PASSWORD, PEOPLE } from './people.mjs'
 import { DOMAIN, stack } from './stack.mjs'
@@ -11,15 +12,17 @@ import { DOMAIN, stack } from './stack.mjs'
  * @param out a folder for this world
  * @param heard gets every answer of every engine
  */
-export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () => {} } = {}) {
+export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () => {}, phone } = {}) {
   const world = await stack(join(out, 'world'), { offset })
   const book = new Book(world)
   const people = {}
   const context = { world, book, people, lose }
   const hear = (g, one) => { book.heard(g, one); heard(g, one) }
   async function gadget(owner, size, name) {
-    const engine = await world.device(name, `${seed} ${name}`)
-    const one = new Gadget(owner, engine, size, hear)
+    const one = ['android', 'ios'].includes(size)
+      ? new Phone(owner, size, await world.line(`${seed} ${name}`, 8018), hear)
+      : new Gadget(owner, await world.device(name, `${seed} ${name}`), size, hear)
+    const { engine } = one
     one.dice = new Dice(`${seed} ${name}`)
     one.context = Object.assign(Object.create(context), { dice: one.dice })
     one.skew = skews[name] ?? 0
@@ -30,6 +33,7 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
   async function register(id) {
     const { devices, ...habits } = PEOPLE[id]
     const owner = (people[id] = { id, ...habits, user: `@${id}:${DOMAIN}`, gadgets: [], blocked: new Set(), everBlocked: new Set(), ready: false })
+    if (phone?.who === id) devices[0] = phone.kind
     const first = await gadget(owner, devices[0], `${id}-${devices[0]}`)
     owner.gadgets.push(first)
     const { page } = first
@@ -43,6 +47,13 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     first.since = Date.now()
     for (const size of devices.slice(1)) owner.gadgets.push(await another(owner, size, `${id}-${size}`))
     owner.ready = true
+  }
+  /** Someone who has just installed the app. */
+  async function blank(id) {
+    const { devices, ...habits } = PEOPLE[id]
+    const owner = (people[id] = { id, ...habits, user: `@${id}:${DOMAIN}`, gadgets: [], blocked: new Set(), everBlocked: new Set(), ready: false })
+    owner.gadgets.push(await gadget(owner, devices[0], `${id}-${devices[0]}`))
+    return owner
   }
   /** Shows the recovery key, checks it like the app asks, and says it. */
   async function keep(g) {
@@ -101,5 +112,5 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     return room
   }
   const close = async () => { await Promise.all(Object.values(people).flatMap((one) => one.gadgets).map((g) => g.close())); await world.close() }
-  return { world, book, people, context, register, another, signIn, keep, lose, move, add, together, close }
+  return { world, book, people, context, register, blank, another, signIn, keep, lose, move, add, together, close }
 }

@@ -14,10 +14,11 @@ import { cast } from './cast.mjs'
 import { check } from './checks.mjs'
 import { Dice, until, wait } from './dice.mjs'
 import { MOVES, Skip } from './moves.mjs'
+import { Phone, PHONE_MOVES } from './phone.mjs'
 import { PEOPLE } from './people.mjs'
 import { REPO } from './stack.mjs'
 
-const { values: options } = parseArgs({ options: { out: { type: 'string' }, seed: { type: 'string', default: String(Date.now() % 100_000) }, minutes: { type: 'string', default: '20' }, every: { type: 'string', default: '6' }, people: { type: 'string' }, trouble: { type: 'string', default: '1' }, offset: { type: 'string', default: '0' }, calls: { type: 'string', default: '1' }, days: { type: 'string', default: '0' }, replay: { type: 'string' }, only: { type: 'string' } } })
+const { values: options } = parseArgs({ options: { out: { type: 'string' }, seed: { type: 'string', default: String(Date.now() % 100_000) }, minutes: { type: 'string', default: '20' }, every: { type: 'string', default: '6' }, people: { type: 'string' }, trouble: { type: 'string', default: '1' }, offset: { type: 'string', default: '0' }, calls: { type: 'string', default: '1' }, days: { type: 'string', default: '0' }, replay: { type: 'string' }, only: { type: 'string' }, phone: { type: 'string' } } })
 const out = resolve(options.out ?? join(REPO, '../rounds', `${options.seed}`))
 for (const dir of ['', 'shots', 'private', 'world']) mkdirSync(join(out, dir), { recursive: true })
 const start = Date.now()
@@ -70,17 +71,19 @@ function inward(args) {
 }
 
 // Clocks that are wrong by some minutes are common. Kofi's phone is late, Mei's tablet is early.
-const { world, book, people, context, register, close } = await cast(out, { seed: options.seed, offset: Number(options.offset), heard, skews: options.trouble !== '0' ? { 'kofi-phone': -420, 'mei-tablet': 200 } : {} })
+const { world, book, people, context, register, close } = await cast(out, { seed: options.seed, offset: Number(options.offset), heard, ...(options.phone && { phone: { who: chosen[0], kind: options.phone } }), skews: options.trouble !== '0' ? { 'kofi-phone': -420, 'mei-tablet': 200 } : {} })
 context.calls = options.calls !== '0'
 
 // ------------------------------------------------------------------------------- one device's day
+/** A real phone can do less in some ways, and more in others. */
+const movesOf = (g) => (g instanceof Phone ? Object.fromEntries(Object.entries(PHONE_MOVES).filter(([, one]) => !one.only || one.only === g.kind)) : MOVES)
 async function act(g, name, args) {
   counts[name] = (counts[name] ?? 0) + 1
   const quietBefore = calm() && g.engine.line.mode === 'good'
   write({ kind: 'move', gadget: g.name, move: name, args: outward(args), line: g.engine.line.mode })
   if (name === 'block') g.owner.everBlocked.add(args.contact)
   try {
-    const result = await MOVES[name].go(g, args, context)
+    const result = await movesOf(g)[name].go(g, args, context)
     if (result?.finding) finding({ check: result.finding, words: result.words, device: g.name, private: result.private, seen: result.seen, move: name, args: outward(args), calm: quietBefore })
     if (result?.note) write({ kind: 'note', gadget: g.name, move: name, note: result.note })
   } catch (error) {
@@ -103,7 +106,7 @@ async function live(g, end) {
     if (g.borrowed) { await wait(300); continue }
     if (resting) { g.resting = true; await wait(200); continue }
     g.resting = false
-    const list = Object.entries(MOVES).filter(([name]) => !options.only || options.only.split(',').includes(name)).map(([name, move]) => [name, move.often * (g.owner.likes?.[name] ?? 1)])
+    const list = Object.entries(movesOf(g)).filter(([name]) => !options.only || options.only.split(',').includes(name)).map(([name, move]) => [name, move.often * (g.owner.likes?.[name] ?? 1)])
     const now = await g.look().catch(() => ({}))
     // The app isn't where it should be, for example because it was opened without a connection.
     if (now.heading && !['home', 'splash'].includes(now.heading)) {
@@ -120,8 +123,8 @@ async function live(g, end) {
     }
     g.lostFor = 0
     // Whoever is called answers now, or not at all.
-    const name = now.incoming && g.dice.chance(0.8) ? g.dice.weigh([['answer', 4], ['declinecall', 1]]) : now.invites && g.dice.chance(0.7) ? 'accept' : g.dice.weigh(list)
-    const args = await MOVES[name].plan(g, g.context).catch((error) => { write({ kind: 'plan-failed', gadget: g.name, move: name, words: error.message.split('\n')[0] }); return null })
+    const name = now.incoming && movesOf(g).declinecall && g.dice.chance(0.8) ? g.dice.weigh([['answer', 4], ['declinecall', 1]]) : now.invites && g.dice.chance(0.7) ? 'accept' : g.dice.weigh(list)
+    const args = await movesOf(g)[name].plan(g, g.context).catch((error) => { write({ kind: 'plan-failed', gadget: g.name, move: name, words: error.message.split('\n')[0] }); return null })
     if (args && !resting) await act(g, name, args)
     if (g.dice.chance(0.3) && !g.borrowed) await g.tidy().catch(() => {})
     await wait(args ? g.dice.between(short, long) : 60)
