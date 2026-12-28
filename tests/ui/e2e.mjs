@@ -1049,8 +1049,9 @@ await step(['U2'], 'Every screen above can be read with weak eyes and with a scr
   check(unfair.size === 0, [...unfair].map(([what, where]) => `${where}: ${what}`).join(' | '))
 })
 await step(['U3'], 'Nothing went wrong in the background', async () => {
-  // A frame can arrive a moment before its key. That is expected.
-  const problems = Object.entries(people).flatMap(([who, one]) => one.problems.filter((line) => !/missing key at index|InvalidKey: Decryption failed|ERR_CONNECTION|ERR_EMPTY|leave request while trying to/.test(line)).map((line) => `${who}: ${line}`))
+  // A frame can arrive a moment before its key. That is expected, and so is a line that ends because
+  // someone hung up.
+  const problems = Object.entries(people).flatMap(([who, one]) => one.problems.filter((line) => !/missing key at index|InvalidKey: Decryption failed|ERR_CONNECTION|ERR_EMPTY|leave request while trying to|User-Initiated Abort/.test(line)).map((line) => `${who}: ${line}`))
   check(problems.length === 0, problems.join(' | '))
 })
 
