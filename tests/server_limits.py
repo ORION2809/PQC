@@ -162,4 +162,11 @@ for hello in (b"\x16\x03\x01", b""):
     start = time.time()
     fits(silent.recv(1) == b"" and time.time() - start < 10, "a visitor who says nothing is shown out")
 
+for one in ("synapse", "livekit", "caddy", "nacre-ticket"):
+    shown = subprocess.run(["systemctl", "show", "-p", "MemoryMax,RestrictNamespaces,NoNewPrivileges", one], check=True, capture_output=True, text=True).stdout
+    fits("infinity" not in shown and "RestrictNamespaces=no" not in shown, f"{one} has its own corner", shown)
+
+# Nothing of this is to be left for the tests after it.
+for one in (ann, ben):
+    ask("POST", f"{CLIENT}/logout/all", {}, one["access_token"])
 subprocess.run(["nacre-check"], check=True)
