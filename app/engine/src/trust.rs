@@ -105,6 +105,12 @@ impl Engine {
             // Makes a new recovery key. An older one stops working.
             "trust.create_recovery" => {
                 self.must_be_approved(client).await?;
+                // Someone who finds the app open can't take the account's key with them.
+                if encryption.symmetric_backup().is_enabled().await?
+                    || encryption.secret_storage().is_enabled().await?
+                {
+                    self.must_be_proven()?;
+                }
                 let store = encryption
                     .secret_storage()
                     .create_secret_store()
@@ -116,6 +122,7 @@ impl Engine {
                 backup.save_key_to(&store).await?;
                 backup.upload().await?;
                 let key = store.secret_storage_key();
+                self.set_proven(false);
                 self.emit("app.state", self.state().await?);
                 Some(json!({ "recovery_key": key }))
             }
@@ -159,6 +166,8 @@ impl Engine {
                 self.new_identity(client, &password)
                     .await
                     .map_err(account::wrong_password)?;
+                // The new recovery key comes next.
+                self.set_proven(true);
                 encryption.symmetric_backup().delete().await?;
                 self.see_own_approval(client).await?;
                 self.emit("app.state", self.state().await?);

@@ -18,6 +18,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
+    time::Instant,
 };
 
 use futures_util::future::BoxFuture;
@@ -51,6 +52,8 @@ struct Inner {
     switching: Mutex<()>,
     key: RwLock<Option<Secret>>,
     active: RwLock<Option<Arc<Active>>>,
+    /// When the user last gave their password or passcode for something that only they may do.
+    proven: std::sync::Mutex<Option<Instant>>,
     /// The server is being asked whether an ended session is over for good.
     asking: AtomicBool,
 }
@@ -95,6 +98,7 @@ impl Engine {
             switching: Mutex::new(()),
             key: RwLock::new(None),
             active: RwLock::new(None),
+            proven: std::sync::Mutex::new(None),
             asking: AtomicBool::new(false),
         })))
     }

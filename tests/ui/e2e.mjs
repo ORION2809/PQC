@@ -694,6 +694,12 @@ await step(['P7', 'U6'], 'The protection screen follows the live state, and the 
   // A window that a busy computer leaves in the background for a while would lock itself.
   await M.locator('.settings .row', { hasText: 'App lock' }).click()
   await mira.button('Turn app lock off').click()
+  // Someone who finds the app open can't.
+  await M.getByLabel('Your passcode').fill('1111111')
+  await mira.button('Turn off').click()
+  await M.locator('.toast', { hasText: 'That passcode isn’t right.' }).waitFor()
+  await M.getByLabel('Your passcode').fill('2718281')
+  await mira.button('Turn off').click()
   await M.locator('.toast', { hasText: 'App lock is off' }).waitFor()
   await close(mira)
 })

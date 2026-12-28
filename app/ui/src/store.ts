@@ -60,6 +60,8 @@ export const readReceipts = kept<boolean>('read-receipts', true)
 export const lockAfter = kept<number>('lock-after', 5)
 /** False from the moment a recovery key is made until the person showed that they kept it. */
 export const recoveryKept = kept<boolean>('recovery-kept', true)
+/** Here, and not in the screen that asks for it: the settings close as soon as a key is being made. */
+export const newRecovery = new Store<{ busy: boolean; key: string | null }>({ busy: false, key: null })
 
 let nextToast = 1
 export function say(text: string, tone: 'info' | 'error' = 'info') {
@@ -194,6 +196,7 @@ function forget() {
   typing.set({})
   verification.set(null)
   ringing.set(null)
+  newRecovery.set({ busy: false, key: null })
 }
 
 async function loadRooms() {

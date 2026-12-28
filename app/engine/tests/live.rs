@@ -697,6 +697,65 @@ async fn a_new_password_signs_other_devices_out_only_if_asked() {
     phone.run("account.profile", json!({})).await;
 }
 
+/// Someone who finds the app open can't turn its lock off or take a recovery key with them.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_lock_and_the_recovery_key_need_their_owner() {
+    let Some(server) = server() else { return };
+    let (alice, _, first) = register(&server, "alice").await;
+    let refused = async |command: &str, args: Value| {
+        let answer = alice.engine.dispatch(command, args).await;
+        answer.unwrap_err().code
+    };
+    let nothing = || json!({});
+
+    assert_eq!(
+        refused("trust.create_recovery", nothing()).await,
+        "needs_proof"
+    );
+    assert_eq!(
+        refused("account.prove", json!({ "password": "not this" })).await,
+        "wrong_password"
+    );
+    assert_eq!(
+        refused("trust.create_recovery", nothing()).await,
+        "needs_proof"
+    );
+    alice
+        .run("account.prove", json!({ "password": PASSWORD }))
+        .await;
+    let second = alice.run("trust.create_recovery", nothing()).await["recovery_key"].clone();
+    assert_ne!(second, *first);
+    // Once for each key.
+    assert_eq!(
+        refused("trust.create_recovery", nothing()).await,
+        "needs_proof"
+    );
+
+    alice
+        .run("app.set_passcode", json!({ "passcode": "2718281" }))
+        .await;
+    for passcode in [Value::Null, json!("3141592")] {
+        let without = json!({ "passcode": passcode });
+        assert_eq!(refused("app.set_passcode", without).await, "wrong_passcode");
+        let wrong = json!({ "passcode": passcode, "current": "1111111" });
+        assert_eq!(refused("app.set_passcode", wrong).await, "wrong_passcode");
+    }
+    assert_eq!(
+        refused("account.prove", json!({ "passcode": "1111111" })).await,
+        "wrong_passcode"
+    );
+    alice
+        .run("account.prove", json!({ "passcode": "2718281" }))
+        .await;
+    alice.run("trust.create_recovery", nothing()).await;
+    let off = json!({ "passcode": null, "current": "2718281" });
+    alice.run("app.set_passcode", off).await;
+    assert_eq!(
+        alice.run("app.state", nothing()).await["has_passcode"],
+        false
+    );
+}
+
 fn fresh_key(event: &Value, identity: &str) -> Option<(u64, String)> {
     (event["identity"] == *identity).then(|| {
         (

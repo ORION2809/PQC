@@ -2,7 +2,7 @@
 
 use std::{
     sync::{Arc, atomic::Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use matrix_sdk::{
@@ -65,6 +65,24 @@ struct Passcode {
 }
 
 #[derive(Deserialize)]
+struct NewPasscode {
+    /// Nothing turns app lock off.
+    passcode: Option<String>,
+    /// The one in use, when app lock is on.
+    current: Option<String>,
+}
+
+/// What shows that the owner holds the device, and not someone who found it open.
+#[derive(Deserialize)]
+struct Prove {
+    password: Option<String>,
+    passcode: Option<String>,
+}
+
+/// How long the owner has after that.
+const PROOF_LASTS: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Deserialize)]
 struct ChangePassword {
     old: String,
     new: String,
@@ -109,7 +127,7 @@ impl Engine {
                 done()
             }
             "app.set_passcode" => {
-                let Passcode { passcode } = parse(args)?;
+                let NewPasscode { passcode, current } = parse(args)?;
                 if passcode
                     .as_deref()
                     .is_some_and(|passcode| passcode.chars().count() < 4)
@@ -117,6 +135,9 @@ impl Engine {
                     return Err(Error::new("weak_passcode", "Use at least 4 characters."));
                 }
                 let key = self.key().await?;
+                if self.0.vault.has_passcode()? {
+                    self.check_passcode(current).await?;
+                }
                 let vault_engine = self.clone();
                 tokio::task::spawn_blocking(move || {
                     vault_engine.0.vault.set_passcode(&key, passcode.as_deref())
@@ -190,6 +211,27 @@ impl Engine {
                 Box::pin(self.sign_in_again(&password)).await?;
                 Some(self.state().await?)
             }
+            // Before something that only the owner may do.
+            "account.prove" => {
+                match parse(args)? {
+                    Prove {
+                        passcode: Some(passcode),
+                        ..
+                    } if self.0.vault.has_passcode()? => {
+                        self.check_passcode(Some(passcode)).await?;
+                    }
+                    Prove {
+                        password: Some(password),
+                        ..
+                    } => {
+                        let client = self.active().await?.client.clone();
+                        check_password(&client, &password).await?;
+                    }
+                    _ => return Err(not_proven()),
+                }
+                self.set_proven(true);
+                done()
+            }
             "account.delete" => {
                 let WithPassword { password } = parse(args)?;
                 let _guard = self.0.switching.lock().await;
@@ -251,6 +293,27 @@ impl Engine {
             .await
             .clone()
             .ok_or_else(|| Error::new("locked", "Unlock the app first."))
+    }
+
+    async fn check_passcode(&self, passcode: Option<String>) -> Result<()> {
+        let engine = self.clone();
+        tokio::task::spawn_blocking(move || engine.0.vault.open(passcode.as_deref()))
+            .await
+            .expect("no panic")?;
+        Ok(())
+    }
+
+    /// For something that only the owner may do, and only a while after they showed who they are.
+    pub(crate) fn must_be_proven(&self) -> Result<()> {
+        let proven = *self.0.proven.lock().expect("not poisoned");
+        match proven {
+            Some(at) if at.elapsed() < PROOF_LASTS => Ok(()),
+            _ => Err(not_proven()),
+        }
+    }
+
+    pub(crate) fn set_proven(&self, now: bool) {
+        *self.0.proven.lock().expect("not poisoned") = now.then(Instant::now);
     }
 
     async fn start(&self) -> Result<Value> {
@@ -587,6 +650,7 @@ impl Engine {
     }
 
     async fn close(&self) {
+        self.set_proven(false);
         if let Some(active) = self.0.active.write().await.take() {
             let _ = self.leave_call(&active).await;
             active.sync.stop().await;
@@ -787,6 +851,21 @@ pub(crate) fn password_auth(client: &Client, password: &str, session: Option<Str
     AuthData::Password(assign!(Password::new(identifier, password.to_owned()), {
         session
     }))
+}
+
+/// Ask the server whether this is the password. It checks one before it removes
+/// devices, also when there are none to remove.
+async fn check_password(client: &Client, password: &str) -> Result<()> {
+    let auth = password_auth(client, password, None);
+    client
+        .delete_devices(&[], Some(auth))
+        .await
+        .map_err(wrong_password)?;
+    Ok(())
+}
+
+fn not_proven() -> Error {
+    Error::new("needs_proof", "Enter your password first.")
 }
 
 pub(crate) fn wrong_password(error: impl Into<Error>) -> Error {
