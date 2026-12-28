@@ -40,6 +40,7 @@ Added:
 
 - `.cargo/config.toml`
 - `afl/olm-v3-decryption/`
+- `contrib/check_olm_v3_conversation.py`
 - `contrib/check_olm_v3_vectors.py`
 - `src/olm/hybrid_tests.rs`
 - `src/olm/testdata/`

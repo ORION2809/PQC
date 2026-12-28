@@ -243,3 +243,58 @@ impl RootKey {
         Some((root_key, chain_key))
     }
 }
+
+#[cfg(test)]
+mod test {
+    use std::collections::HashSet;
+
+    use super::*;
+    use crate::{Curve25519PublicKey, Curve25519SecretKey, types::MlKem768SecretKey};
+
+    fn secret(byte: u8) -> Curve25519SecretKey {
+        Curve25519SecretKey::from_slice(&[byte; 32])
+    }
+
+    /// Neither half alone gives the keys of a ratchet step, and nothing that
+    /// goes into it is without effect.
+    #[test]
+    fn hybrid_step_depends_on_everything() {
+        let (ours, other_ours) = (RatchetKey::from(secret(2)), RatchetKey::from(secret(3)));
+        let theirs = RemoteRatchetKey::from(Curve25519PublicKey::from(&secret(4)));
+        let other_theirs = RemoteRatchetKey::from(Curve25519PublicKey::from(&secret(5)));
+        let kem_key = |byte| MlKem768SecretKey::from_seed([byte; 64]).public_key();
+        let (previous, new, other) = (kem_key(6), kem_key(7), kem_key(8));
+        let (ciphertext, kem_secret) = previous.encapsulate_with([9; 32]);
+        let (other_ciphertext, other_kem_secret) = previous.encapsulate_with([10; 32]);
+        let bytes = |byte: u8| [byte; 32];
+
+        // Input number `changed` is another one, and with 0 none is.
+        let step = |changed: usize| {
+            let transcript = RatchetTranscript {
+                previous_ratchet_key: &bytes(if changed == 5 { 0 } else { 11 }),
+                ratchet_key: &bytes(if changed == 6 { 0 } else { 12 }),
+                previous_kem_key: if changed == 7 { &other } else { &previous },
+                kem_ciphertext: if changed == 8 { &other_ciphertext } else { &ciphertext },
+                kem_key: if changed == 9 { &other } else { &new },
+            };
+            hybrid_kdf(
+                &bytes(if changed == 1 { 0 } else { 1 }),
+                if changed == 2 { &other_ours } else { &ours },
+                if changed == 3 { &other_theirs } else { &theirs },
+                if changed == 4 { &other_kem_secret } else { &kem_secret },
+                &transcript,
+            )
+            .unwrap()
+        };
+
+        let steps: Vec<_> = (0..=9).map(step).collect();
+        let root_keys: HashSet<_> = steps.iter().map(|(root_key, _)| root_key).collect();
+        let chain_keys: HashSet<_> = steps.iter().map(|(_, chain_key)| chain_key).collect();
+        assert_eq!((root_keys.len(), chain_keys.len()), (10, 10));
+
+        // The classical step with the same keys gives something else as well.
+        let classical = kdf(&bytes(1), &ours, &theirs).unwrap();
+        assert_ne!(&classical[..32], steps[0].0.as_slice());
+        assert_ne!(&classical[32..], steps[0].1.as_slice());
+    }
+}
