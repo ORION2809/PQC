@@ -17,7 +17,7 @@ function Frame({ title, lead, children }: { title: ReactNode; lead?: ReactNode; 
         <div className="start-brand">
           <div className="wordmark"><Mark size={34} onDark /><span>Nacre</span></div>
           <p>Private today. <em>Private after quantum.</em></p>
-          <small>Messages and calls that a recording made today can’t be opened tomorrow, not even with a quantum computer.</small>
+          <small>Messages and calls encrypted against the computers of today and the quantum computers of tomorrow, on a server of your own.</small>
         </div>
       </div>
       <section className="start-panel">

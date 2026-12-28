@@ -181,10 +181,10 @@ function FullCall({ now }: { now: Call }) {
   }, [now.mic, now.camera])
 
   return (
-    <section ref={box} tabIndex={-1} className="call" data-pictures={anyPicture} role="dialog" aria-label={`Call with ${now.name}`} data-testid="call" data-status={now.status}>
+    <section ref={box} tabIndex={-1} className="call" data-pictures={anyPicture} data-voice={!anyPicture && others.length <= 1} role="dialog" aria-label={`Call with ${now.name}`} data-testid="call" data-status={now.status}>
       <header>
         <button type="button" className="call-small" onClick={() => call.set({ ...now, small: true })} aria-label="Make the call small"><ChevronDown size={22} aria-hidden /></button>
-        <div>
+        <div className="call-head">
           <b>{now.name}</b>
           <small role="status">{now.status === 'reconnecting' && <WifiOff size={13} aria-hidden />}{statusWords(now, clock)}</small>
         </div>
@@ -198,9 +198,13 @@ function FullCall({ now }: { now: Call }) {
 
       <div className="call-stage">
         {!anyPicture && others.length <= 1 ? (
-          <div className="call-voice" data-speaking={main?.speaking}>
-            <span className="rings" aria-hidden><i /><i /><i /></span>
-            <Avatar name={now.name} seed={now.contact ?? now.room} url={now.avatar} size={132} />
+          <div className="call-column">
+            <div className="call-voice" data-speaking={main?.speaking}>
+              <span className="rings" aria-hidden><i /><i /><i /></span>
+              <Avatar name={now.name} seed={now.contact ?? now.room} url={now.avatar} size={132} />
+            </div>
+            <h2 className="call-name" aria-hidden>{now.name}</h2>
+            <p className="call-words" aria-hidden>{statusWords(now, clock)}</p>
           </div>
         ) : focus ? (
           <>
