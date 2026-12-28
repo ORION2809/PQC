@@ -156,11 +156,14 @@ impl Vault {
 
     /// Turn app lock on, change its passcode, or turn it off with `None`.
     pub fn set_passcode(&self, key: &Secret, passcode: Option<&str>) -> Result<(), VaultError> {
+        // A try at the same moment would write the old file back when it's counted.
+        let _guard = self.waiting_since.lock().expect("not poisoned");
         self.write(key, passcode)
     }
 
     /// Start with a new key and without a passcode. What the old key closed stays closed for good.
     pub fn start_over(&self) -> Result<Secret, VaultError> {
+        let _guard = self.waiting_since.lock().expect("not poisoned");
         let key = random_secret();
         self.write(&key, None)?;
         Ok(key)
@@ -396,6 +399,25 @@ mod tests {
         assert_eq!(*vault.open(Some("271828")).unwrap(), *key);
         assert_eq!(pause(4), Duration::ZERO);
         assert_eq!(pause(u32::MAX), Duration::from_secs(15 * 60));
+    }
+
+    #[test]
+    fn a_new_passcode_waits_for_a_try_that_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::new(dir.path(), random_secret()).unwrap();
+        let key = vault.open(None).unwrap();
+        vault.set_passcode(&key, Some("271828")).unwrap();
+        let before = fs::read(vault.key_file()).unwrap();
+        std::thread::scope(|scope| {
+            // As long as someone tries a passcode, `open` holds this.
+            let trying = vault.waiting_since.lock().unwrap();
+            let change = scope.spawn(|| vault.set_passcode(&key, Some("314159")));
+            std::thread::sleep(Duration::from_secs(3));
+            assert_eq!(fs::read(vault.key_file()).unwrap(), before);
+            drop(trying);
+            change.join().unwrap().unwrap();
+        });
+        assert_eq!(*vault.open(Some("314159")).unwrap(), *key);
     }
 
     #[test]
