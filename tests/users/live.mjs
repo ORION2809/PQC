@@ -49,6 +49,8 @@ const DO = {
   /** good, cut, slow, lossy, hang, moved */
   async line(g, mode) { g.engine.line.set(mode); return `the connection is ${mode} now` },
   async reopen(g) { await g.crash(500); return 'the app was closed by the system and opened again' },
+  /** What someone who runs the server would tell them. */
+  async address(g) { return g.engine.line.url },
   async key_of(g) { return g.owner.key ?? 'none' },
 }
 http.createServer((request, answer) => {

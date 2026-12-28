@@ -2,6 +2,8 @@
 import { until, wait } from './dice.mjs'
 import { rights, TOKEN } from './book.mjs'
 
+/** Who the server says is in a chat's call. */
+const calls = (events) => [...new Map(events.filter((one) => one.type === 'org.matrix.msc3401.call.member').map((one) => [one.key, one])).values()].filter((one) => Object.keys(one.content).length).map((one) => `${one.key} since ${new Date(one.at).toISOString().slice(11, 19)}`)
 /** Changes that the app itself shows as a line of their own. */
 const plain = (text) => text.replace(/\s+/g, ' ').trim()
 
@@ -101,12 +103,12 @@ export async function check({ world, book, people, note, shots }) {
         if (one.state === 'failed') add('failed-stays', 'A message couldn’t be sent, although the connection is good again', { ...where, seen: one })
         if (!one.event) continue
         const right = may.get(one.event)
-        if (right && !right.may && !one.quiet && !one.own) add('reads-without-right', 'Someone who isn’t in the group reads a message', { ...where, private: true, seen: one })
+        if (right && !right.may && !right.sameTime && !one.quiet && !one.own) add('reads-without-right', 'Someone who isn’t in the group reads a message', { ...where, private: true, seen: one })
         const sent = byId.get(one.event)
         if (one.quiet && /doesn’t have the key/.test(one.text)) {
           const sender = byUser.get(sent?.sender)
           const before = g.approved && sent?.at < g.approved
-          add(before ? 'unreadable-history' : right?.since < 15_000 ? 'unreadable-new-member' : 'unreadable', `A message can’t be opened: “This device doesn’t have the key for this message”${before ? ' (sent before this device was signed in)' : right?.since < 15_000 ? ' (sent just after this person was invited)' : ''}`, { ...where, seen: { event: one.event, at: sent?.at, afterJoining: right?.since, sender: sender?.id, senderDevices: sender?.gadgets.length, mine: g.approved } })
+          add(before ? 'unreadable-history' : right?.since < 15_000 ? 'unreadable-new-member' : 'unreadable', `A message can’t be opened: “This device doesn’t have the key for this message”${before ? ' (sent before this device was signed in)' : right?.since < 15_000 ? ' (sent just after this person was invited)' : ''}`, { ...where, seen: { event: one.event, at: sent?.at, afterJoining: right?.since, sender: sender?.id, senderDevices: sender?.gadgets.length, mine: g.approved, fullDisk: g.diskFull ?? null } })
         }
         if (one.warning) add('warning', `A message carries a warning: ${one.warning}`, { ...where, seen: { event: one.event, sender: sent?.sender } })
       }
@@ -115,7 +117,7 @@ export async function check({ world, book, people, note, shots }) {
       for (const one of events) {
         if (one.type !== 'm.room.encrypted' || one.relation === 'm.replace' || one.relation === 'm.annotation' || one.redacted || there.has(one.id)) continue
         const right = may.get(one.id)
-        if (!right?.may || right.invited && right.since < 1000) continue
+        if (!right?.may || right.sameTime) continue
         const key = book.events.get(one.id)
         const text = book.notes.get(key)
         if (!text) continue
@@ -135,7 +137,7 @@ export async function check({ world, book, people, note, shots }) {
         const lastAt = messages.filter((one) => one.event).at(-1)
         if (token && lastToken && token !== lastToken && lastAt === last) add('list-behind', 'The list of chats shows an older message than the chat', { ...where, seen: { list: preview.text?.slice(0, 60), chat: last.text.slice(0, 60) } })
       }
-      if (line?.in_call) add('call-ghost', 'The chat says that a call is going on, but everyone has left', { ...where, private: false })
+      if (line?.in_call) add('call-ghost', 'The chat says that a call is going on, but everyone has left', { ...where, seen: { since: line.in_call, members: calls(events) } })
     }
   }
 

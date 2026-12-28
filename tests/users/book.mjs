@@ -70,7 +70,7 @@ export class Book {
       db.exec('pragma busy_timeout = 10000')
       const rooms = new Map()
       const redacted = new Set(db.prepare('select redacts from redactions').all().map((one) => one.redacts))
-      for (const row of db.prepare('select e.event_id id, e.room_id room, e.type type, e.sender sender, e.state_key key, e.stream_ordering stream, e.origin_server_ts at, j.json json from events e join event_json j using (event_id) where not e.outlier and e.rejection_reason is null order by e.stream_ordering').all()) {
+      for (const row of db.prepare('select e.event_id id, e.room_id room, e.type type, e.sender sender, e.state_key key, e.stream_ordering stream, e.topological_ordering depth, e.origin_server_ts at, j.json json from events e join event_json j using (event_id) where not e.outlier and e.rejection_reason is null order by e.stream_ordering').all()) {
         const { content } = JSON.parse(row.json)
         const one = { ...row, json: undefined, content, redacted: redacted.has(row.id), relation: content['m.relates_to']?.rel_type }
         rooms.set(row.room, [...(rooms.get(row.room) ?? []), one])
@@ -86,10 +86,12 @@ export class Book {
 export function rights(events, user) {
   let state = 'leave'
   let since = 0
+  let depth = 0
   const result = new Map()
   for (const one of events) {
-    if (one.type === 'm.room.member' && one.key === user) { state = one.content.membership; since = one.at }
-    result.set(one.id, { may: ['join', 'invite'].includes(state), invited: state === 'invite', since: one.at - since })
+    if (one.type === 'm.room.member' && one.key === user) { state = one.content.membership; since = one.at; depth = one.depth }
+    // Written at the same moment as the change of who is in the chat: the server may see it either way.
+    result.set(one.id, { may: ['join', 'invite'].includes(state), sameTime: one.depth <= depth, invited: state === 'invite', since: one.at - since })
   }
   return { map: result, now: state, since }
 }

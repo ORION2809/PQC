@@ -15,6 +15,9 @@ const type = async (g, text) => { await g.field.click(); await g.page.keyboard.t
 const texts = async (g) => (await g.messages()).map((one) => one.text)
 const settled = (g) => until(async () => (await g.messages()).every((one) => one.state === 'sent' && (one.event || !one.own)), 30_000)
 
+/** Writes, and waits until the server has it. */
+const post = async (g, room, text) => { await g.move('say', { room, text }); await until(async () => (await g.messages()).findLast((one) => one.text === text)?.event, 30_000) }
+
 const BUGS = {
   B1: {
     words: 'A half-written message is gone after a look into another chat',
@@ -55,7 +58,7 @@ const BUGS = {
     words: '“Reply” while another message is being changed: the old text stays in the box and goes out as the answer',
     async run({ ann: g, pair }) {
       await g.enter(pair)
-      await g.move('say', { room: pair, text: 'My address is 12 Mill Lane' }); await settled(g)
+      await post(g, pair, 'My address is 12 Mill Lane')
       await type(g, 'half a thought')
       const one = (await g.messages()).findLast((message) => message.text === 'My address is 12 Mill Lane')
       await g.menu(one.event, 'Edit'); await wait(150)
@@ -71,7 +74,7 @@ const BUGS = {
     words: 'Changing one message, then picking “Edit” on another one, throws away what was half written',
     async run({ ann: g, pair }) {
       await g.enter(pair)
-      for (const text of ['first line', 'second line']) await g.move('say', { room: pair, text }); await settled(g)
+      for (const text of ['first line', 'second line']) await post(g, pair, text)
       const list = await g.messages()
       await type(g, 'half a thought')
       await g.menu(list.findLast((one) => one.text === 'first line').event, 'Edit'); await wait(150)
@@ -127,6 +130,50 @@ const BUGS = {
       await g.reload()
       await until(async () => (await g.look()).heading === 'home')
       return { there: offline !== 'home', seen: { before, offline, connectedAgain: online, openedAgain: (await g.look()).heading } }
+    },
+  },
+  B8: {
+    words: 'While a call is connecting its microphone button does nothing: it says “off”, and a moment later the microphone is on',
+    async run({ ann: g, ben, pair }) {
+      await g.enter(pair)
+      g.engine.line.set('slow')
+      await g.button('Voice call').click()
+      await until(async () => (await g.look()).call === 'connecting', 4000, 40)
+      const button = g.page.getByRole('button', { name: /^(Mute|Unmute)$/ })
+      const label = await button.getAttribute('aria-label')
+      await button.click()
+      const during = (await g.look()).call
+      await until(async () => ['waiting', 'on'].includes((await g.look()).call), 30_000)
+      g.engine.line.set('good')
+      await wait(2500)
+      const after = await button.getAttribute('aria-label')
+      const errors = g.problems.filter((one) => one.kind === 'page').map((one) => one.text)
+      await g.button('Leave the call').first().click()
+      await ben.button('Decline').click({ timeout: 2000 }).catch(() => {})
+      await wait(1500)
+      // The button says what a press would do: “Mute” means that the microphone is on.
+      return { there: during === 'connecting' && after === 'Mute', seen: { buttonBefore: label, pressedWhile: during, buttonAfter: after, errors } }
+    },
+  },
+  B9: {
+    words: 'The small window of a call lies over the “Stop” button while a message is being changed',
+    async run({ ann: g, ben, pair }) {
+      await g.enter(pair)
+      await post(g, pair, 'line one\nline two\n\nline four')
+      await g.button('Voice call').click()
+      await until(async () => (await g.look()).call === 'waiting', 15_000)
+      await g.button('Make the call small').click()
+      const one = (await g.messages()).findLast((message) => message.own && message.text.startsWith('line one'))
+      await g.menu(one.event, 'Edit'); await wait(300)
+      const over = await g.page.evaluate(() => {
+        const { x, y, width, height } = document.querySelector('.editing [aria-label=Stop]').getBoundingClientRect()
+        return document.elementFromPoint(x + width / 2, y + height / 2)?.closest('.small-call, .editing')?.className
+      })
+      await g.shot(join(out, 'shots', 'B9-now.png'))
+      await g.field.press('Escape')
+      await g.button('Leave the call').first().click()
+      await ben.button('Decline').click({ timeout: 2000 }).catch(() => {})
+      return { there: over === 'small-call', seen: { onTopOfStop: over } }
     },
   },
 }

@@ -36,10 +36,14 @@ const calm = () => Date.now() > lastTrouble + 45_000
 let lastTrouble = 0
 let resting = false
 
+/** Bugs that have their steps in bugs.mjs are said once in a round, and counted. */
+const KNOWN = { 'draft-lost': 'B1', 'reply-after-edit': 'B3', 'draft-lost-in-edit': 'B4', 'sent-twice': null, 'not-at-home': 'B7' }
+const told = new Set()
 function finding(one) {
   const at = clock()
   findings.push({ at, seed: options.seed, ...one })
   appendFileSync(join(out, one.private ? 'private/findings.jsonl' : 'findings.jsonl'), `${JSON.stringify({ at, seed: options.seed, ...one })}\n`)
+  if (KNOWN[one.check]) { if (told.has(one.check)) return; told.add(one.check) }
   say(one.private ? `!! held back: something for the security review` : `!! ${one.check}: ${one.words}${one.device ? ` [${one.device}]` : ''}`)
 }
 
@@ -157,6 +161,7 @@ async function misfortune(what, g, ms) {
     void wait(ms).then(() => { if (!resting) g.engine.line.set('good'); lastTrouble = Math.max(lastTrouble, Date.now() - 25_000) })
   } else if (what === 'full') {
     g.engine.fullDisk(true)
+    g.diskFull = [...(g.diskFull ?? []), Date.now()]
     void wait(Math.min(ms, 12_000)).then(() => g.engine.fullDisk(false))
     lastTrouble = Date.now()
   } else if (what === 'media') {
