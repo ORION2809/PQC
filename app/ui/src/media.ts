@@ -44,14 +44,24 @@ export function useMedia(source: MediaSource | null | undefined, mime?: string) 
   const key = source ? keyOf(source) : null
   useEffect(() => {
     let current = true
+    let again = 0
     setState({ url: null, failed: false })
-    if (source) {
-      mediaUrl(source, mime).then(
+    // On a bad connection it says that it didn't load, and goes on trying. Only a file that the
+    // server doesn't have any more is gone.
+    const get = (tries: number) =>
+      void mediaUrl(source!, mime).then(
         (url) => current && setState({ url, failed: false }),
-        () => current && setState({ url: null, failed: true }),
+        (problem) => {
+          if (!current) return
+          setState({ url: null, failed: true })
+          if (problem?.code !== 'not_found' && problem?.code !== 'forbidden') again = window.setTimeout(() => get(tries + 1), Math.min(60_000, 3000 * 2 ** tries))
+        },
       )
+    if (source) get(0)
+    return () => {
+      current = false
+      clearTimeout(again)
     }
-    return () => void (current = false)
     // The key names the source.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, mime])
