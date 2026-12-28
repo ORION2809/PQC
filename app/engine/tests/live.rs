@@ -2469,3 +2469,6 @@ async fn history_stays_on_the_phone_when_the_server_forgets_it() {
         picture
     );
 }
+
+#[path = "live/forger.rs"]
+mod forger;
