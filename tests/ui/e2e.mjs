@@ -13,8 +13,8 @@ import { DESKTOP, person, PHONE, SERVER } from './person.mjs'
 import { listenIn, speakAs, switchOn, newestRoom, ticket } from './outsider.mjs'
 import { ALGORITHM, proxy } from './proxy.mjs'
 
-// `ONLY=P3 node …` runs the first steps and those for one item.
-const only = process.env.ONLY
+// `ONLY=P3,C7 node …` runs the first steps and those for these items.
+const only = process.env.ONLY?.split(',')
 const out = process.argv[2] ?? mkdtempSync(join(tmpdir(), 'nacre-e2e-'))
 mkdirSync(out, { recursive: true })
 const id = Date.now().toString(36)
@@ -41,7 +41,7 @@ async function step(items, name, work) {
   // WebKit on Linux comes without calls.
   if (process.env.NACRE_PHONE === 'desktop' && /call|screen'|media room|Sharing/i.test(name) && items.some((item) => /^[VP]/.test(item)) && !/removed/.test(name)) return
   if (outside && /without a key|stops answering/.test(name)) return console.log('not here', name)
-  if (only && !items.includes(only) && !/create accounts|chat starts|third person/.test(name)) return
+  if (only && !only.some((item) => items.includes(item)) && !/create accounts|chat starts|third person/.test(name)) return
   // On a phone each failure takes a minute. After this many the rest would say nothing new.
   // Without accounts nothing else can work.
   if (phone && (results[0]?.passed === false || results.filter((one) => !one.passed).length >= 8)) return console.log('not tried', name)
@@ -617,6 +617,15 @@ await step(['C4'], 'Mention and forward', async () => {
   await M.getByText('Forwarded to').waitFor()
 })
 await step(['V2', 'P5'], 'A group call with three people, in grid and speaker view', async () => {
+  // Which keys Mira's app gives to the part that decrypts.
+  await M.evaluate(() => {
+    const post = Worker.prototype.postMessage
+    window.keys = []
+    Worker.prototype.postMessage = function (message, ...rest) {
+      if (message.kind === 'setKey') window.keys.push({ who: message.data.participantIdentity, index: message.data.keyIndex, use: message.data.updateCurrentKeyIndex })
+      return post.call(this, message, ...rest)
+    }
+  })
   await mira.button('Video call').click()
   await tomas.button('Answer').click()
   await ines.button('Answer').click()
@@ -632,6 +641,13 @@ await step(['V2', 'P5'], 'A group call with three people, in grid and speaker vi
   await until(() => M.evaluate(() => document.querySelectorAll('.tile').length === 2), 'the one who left is still there')
   await until(async () => (await M.getByTestId('call-protected').count()) === 1, 'the call isn’t protected after someone left')
   await wait(2500)
+  const own = await M.evaluate(() => window.keys.filter(({ who }) => who.includes('tomas')))
+  const newest = own.findLast(({ use }) => use).index
+  check(newest > 0, `Tomás has no new key: ${JSON.stringify(own)}`)
+  await until(() => M.evaluate((newest) => {
+    const his = window.keys.filter(({ who }) => who.includes('tomas'))
+    return Array.from({ length: newest }, (_, index) => his.findLast((one) => one.index === index)).every((last) => !last || last.use === false)
+  }, newest), 'an older key of Tomás still opens something')
   check(await M.evaluate(() => new Promise((done) => { const video = document.querySelector('.tile.large video, .tile video'); const start = video.currentTime; setTimeout(() => done(video.currentTime > start), 1200) })), 'the picture stopped after the keys changed')
   await mira.button('Leave the call').click()
   await tomas.button('Leave the call').click()
