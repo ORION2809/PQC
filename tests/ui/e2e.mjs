@@ -756,6 +756,31 @@ await step(['A6'], 'App lock hides everything and opens with the passcode', asyn
   await M.getByLabel('Passcode').fill('2718281')
   await mira.button('Unlock').click()
   await mira.chat('Tomás').waitFor({ timeout: 40_000 })
+  // The computer sleeps for a night while a voice message is being recorded. Its clock goes on, its timers don't.
+  await mira.chat('Tomás').click()
+  await M.evaluate(() => {
+    const ask = MediaDevices.prototype.getUserMedia
+    window.tracks = []
+    MediaDevices.prototype.getUserMedia = async function (want) {
+      const stream = await ask.call(this, want)
+      window.tracks.push(...stream.getTracks())
+      return stream
+    }
+  })
+  await mira.button('Record a voice message').click()
+  await M.getByText('Recording', { exact: true }).waitFor()
+  const seen = await M.evaluate(() => {
+    const now = Date.now
+    Date.now = () => now() + 8 * 3_600_000
+    dispatchEvent(new PointerEvent('pointerdown'))
+    return new Promise((done) => requestAnimationFrame(() => { Date.now = now; done(document.querySelectorAll('.bubble, .chat-row').length) }))
+  })
+  check(seen === 0, 'the first press after a long sleep shows the chats')
+  await M.getByRole('heading', { name: 'Locked.' }).waitFor()
+  await until(() => M.evaluate(() => window.tracks.length > 0 && window.tracks.every((one) => one.readyState === 'ended')), 'the microphone stays on behind the lock')
+  await M.getByLabel('Passcode').fill('2718281')
+  await mira.button('Unlock').click()
+  await mira.chat('Tomás').waitFor({ timeout: 40_000 })
 })
 await step(['P7', 'U6'], 'The protection screen follows the live state, and the licences are there', async () => {
   await settings(mira, 'Protection')

@@ -24,6 +24,22 @@ export function Composer({ room, info, draft, editing, onEditing, nameOf }: { ro
   const picker = useRef<HTMLInputElement>(null)
   const typed = useRef(0)
   const kept = useRef(draft)
+  // The microphone goes off with the view: another chat, the lock, a warning in its place.
+  const recording = useRef<VoiceRecorder | null>(null)
+  const gone = useRef(false)
+  useEffect(() => {
+    gone.current = false
+    return () => {
+      gone.current = true
+      void recording.current?.cancel()
+    }
+  }, [])
+  async function record() {
+    const voice = await attempt(VoiceRecorder.start(() => {}))
+    if (gone.current) return void voice?.cancel()
+    recording.current = voice ?? null
+    setVoice(voice ?? null)
+  }
 
   useLayoutEffect(() => {
     const field = box.current
@@ -195,7 +211,7 @@ export function Composer({ room, info, draft, editing, onEditing, nameOf }: { ro
         {text.trim() || editing?.kind === 'edit' ? (
           <IconButton icon={editing?.kind === 'edit' ? Check : ArrowUp} label={editing?.kind === 'edit' ? 'Save' : 'Send'} look="send" onClick={send} />
         ) : (
-          <IconButton icon={Mic} label="Record a voice message" look="send soft" onClick={async () => setVoice((await attempt(VoiceRecorder.start(() => {}))) ?? null)} />
+          <IconButton icon={Mic} label="Record a voice message" look="send soft" onClick={record} />
         )}
       </div>
       {emoji && <EmojiPicker onClose={() => setEmoji(false)} onPick={(one) => { setText((now) => now + one); box.current?.focus() }} />}

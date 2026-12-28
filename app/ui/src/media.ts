@@ -287,7 +287,9 @@ export class VoiceRecorder {
 
   elapsed = () => performance.now() - this.started
 
-  private async end() {
+  private ended: Promise<void> | null = null
+  private end = () => (this.ended ??= this.stop())
+  private async stop() {
     clearInterval(this.timer)
     if (this.recorder.state !== 'inactive') {
       await new Promise((resolve) => {
