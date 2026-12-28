@@ -33,6 +33,10 @@ export function elsewhere(link: string): { host: string; href: string } | null {
   }
 }
 
+/** A text with a link in it. Signs that turn letters around could make the link look like another one. The
+ *  ones that only mark a word, as in Arabic and Hebrew texts, stay. */
+export const steady = (text: string) => (/https?:\/\//.test(text) ? text.replace(/[\u202a-\u202e\u2066-\u2069]/g, '') : text)
+
 /** Text that stays text where markup is understood. */
 export const unmarked = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 

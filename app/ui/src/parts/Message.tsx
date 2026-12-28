@@ -4,7 +4,7 @@ import { run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, length, machine, membership, profileChange, size, thumbnail } from '../format'
 import { callWords, setting } from '../notes'
 import { hold, mediaUrl, useMedia, useNotHere } from '../media'
-import { elsewhere, plainName } from '../names'
+import { elsewhere, plainName, steady } from '../names'
 import { attempt, say } from '../store'
 import { openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote } from '../types'
@@ -219,7 +219,7 @@ function linked(text: string, mentions: string[] | undefined, nameOf: (user: str
   const names = (mentions ?? []).slice(0, 100).map((user) => `@${nameOf(user)}`).filter((name) => name.length > 1)
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const pattern = new RegExp(`(https?://[^\\s<>"]+[^\\s<>".,;:!?)\\]}'’]${names.length ? `|${names.map(escape).join('|')}` : ''})`, 'g')
-  return text.split(pattern).map((part, index) => {
+  return steady(text).split(pattern).map((part, index) => {
     if (index % 2 === 0) return part
     if (!part.startsWith('http')) return <span key={index} className="mention">{part}</span>
     const real = elsewhere(part)

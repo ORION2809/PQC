@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { elsewhere, fileName, fold, plainName, tidy, twins, unmarked } from '../src/names.ts'
+import { elsewhere, fileName, fold, plainName, steady, tidy, twins, unmarked } from '../src/names.ts'
 
 test('A file’s name is only a name', () => {
   for (const [given, wanted] of [
@@ -67,6 +67,12 @@ test('A link that goes elsewhere than it looks says where', () => {
   assert.equal(elsewhere('https://bank.example\\@other.example/'), null)
   assert.deepEqual(elsewhere('https://other.example/\u202egpj.moc'), { host: 'other.example', href: 'https://other.example/gpj.moc' })
   assert.equal(elsewhere('https://2130706433/').host, '127.0.0.1')
+})
+
+test('Nothing in a message turns its links around', () => {
+  assert.equal(steady('\u202ehttps://other.example/x\u202c, \u2067see\u2069'), 'https://other.example/x, see')
+  // Texts without a link, and the marks that Arabic and Hebrew use, stay as they are.
+  for (const same of ['\u2067שלום\u2069 Tom', 'שלום\u200f! https://example.org/', 'مرحبا\u061c https://example.org/']) assert.equal(steady(same), same)
 })
 
 test('Markup in a message stays text', () => {

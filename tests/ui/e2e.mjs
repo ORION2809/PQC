@@ -175,6 +175,17 @@ await step(['C4'], 'Reply, react, edit, delete, copy', async () => {
   await mira.button('Save').click()
   await tomas.sees('Which color?')
   await T.locator('.meta', { hasText: 'edited' }).waitFor()
+  // Nothing that stands before a link turns it around.
+  await mira.say('The map \u202ehttps://example.org/pier')
+  const link = T.locator('.bubble a', { hasText: 'example.org' })
+  await link.waitFor()
+  const [start, end] = await link.evaluate((link) => [0, 23].map((at) => {
+    const letter = new Range()
+    letter.setStart(link.firstChild, at)
+    letter.setEnd(link.firstChild, at + 1)
+    return letter.getBoundingClientRect().left
+  }))
+  if (!(start < end)) throw new Error('the link reads from right to left')
   await mira.say('oops, wrong chat')
   await tomas.sees('oops, wrong chat')
   await menu(mira, 'oops', 'Delete for everyone')
