@@ -126,7 +126,7 @@ body::before {
     radial-gradient(48% 48% at 72% 98%, rgb(192 209 242 / 0.42), transparent 70%),
     radial-gradient(30% 36% at 30% 90%, rgb(255 245 232 / 0.5), transparent 70%);
   /* In half-second steps of half a pixel. Smoothly, it kept a processor busy all the time. */
-  animation: drift 48s steps(96) infinite alternate;
+  animation: drift 48s steps(32) infinite alternate;
 }
 :root[data-theme='dark'] body::before {
   background:
