@@ -1,6 +1,7 @@
 import { MessageCircle } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Empty } from '../parts/basics'
+import { Boundary, Failed } from '../parts/Boundary'
 import { openChat, openRoom, rooms, say, useStore } from '../store'
 import { ChatList } from './ChatList'
 import { Conversation } from './Conversation'
@@ -64,9 +65,13 @@ export function Home() {
   }, [open, list, room])
   return (
     <div className="home" data-open={Boolean(open)}>
-      <ChatList onSheet={setSheet} />
+      <Boundary instead={(again) => <section className="chat-list"><Failed what="The list of chats" again={again} /></section>}>
+        <ChatList onSheet={setSheet} />
+      </Boundary>
       {room && open ? (
-        <Conversation key={room} room={open} />
+        <Boundary key={room} instead={(again) => <main className="conversation"><Failed what="This chat" again={again} back={() => openRoom.set(null)} /></main>}>
+          <Conversation room={open} />
+        </Boundary>
       ) : (
         <div className="nothing-open">
           <Empty icon={MessageCircle} title="Pick a chat">Or press Ctrl N to start a new one.</Empty>

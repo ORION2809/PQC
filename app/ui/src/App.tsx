@@ -1,12 +1,14 @@
 import { useEffect } from 'react'
+import { leaveCall } from './call'
 import { CallLayer } from './screens/Call'
 import { Home } from './screens/Home'
 import { Approve, Lock, Recovery, Welcome } from './screens/Start'
 import { VerificationDialog } from './screens/Verify'
 import { Mark, Toasts } from './parts/basics'
+import { Boundary, Failed } from './parts/Boundary'
 import { useAutoLock } from './lock'
 import { useNotifications } from './notifications'
-import { app, recoveryKept, refresh, textSize, theme, useStore } from './store'
+import { app, recoveryKept, refresh, say, textSize, theme, useStore } from './store'
 
 export function App() {
   const state = useStore(app)
@@ -28,12 +30,23 @@ export function App() {
 
   return (
     <>
-      <Screen phase={state.phase} />
-      <CallLayer />
-      <VerificationDialog />
+      <Boundary instead={() => <main className="splash"><Failed what="This" again={() => location.reload()} /></main>}>
+        <Screen phase={state.phase} />
+      </Boundary>
+      <Boundary instead={(again) => <CallFailed again={again} />}><CallLayer /></Boundary>
+      <Boundary instead={() => null}><VerificationDialog /></Boundary>
       <Toasts />
     </>
   )
+}
+
+/** A call that can't be shown must not go on unseen. */
+function CallFailed({ again }: { again: () => void }) {
+  useEffect(() => {
+    void leaveCall().then(again)
+    say('The call couldn’t be shown, so it ended.', 'error')
+  }, [])
+  return null
 }
 
 function Screen({ phase }: { phase: string }) {

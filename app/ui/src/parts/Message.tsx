@@ -1,13 +1,16 @@
 import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, FileText, Forward, Hourglass, LockKeyholeOpen, Pause, Pencil, Phone, Play, RotateCcw, ShieldAlert, SmilePlus, Trash2, TriangleAlert, Video } from 'lucide-react'
 import { type ReactNode, memo, useEffect, useRef, useState } from 'react'
 import { run } from '../engine'
-import { clock, exactly, FILE_WORDS, gist, length, membership, profileChange, size, state, thumbnail } from '../format'
+import { clock, exactly, FILE_WORDS, gist, length, machine, membership, profileChange, size, state, thumbnail } from '../format'
 import { mediaUrl, useMedia } from '../media'
 import { attempt, say } from '../store'
 import { saveFile } from '../system'
 import type { FileInfo, Item, Quote, RoomSummary } from '../types'
 import { Avatar, Confirm, IconButton, Menu } from './basics'
 import { ForwardDialog } from './Forward'
+
+/** Others decide how many reactions, readers and bars there are. More than this helps nobody. */
+const MOST = 30
 
 export const QUICK = ['👍', '❤️', '😂', '😮', '😢', '🙏']
 
@@ -91,7 +94,7 @@ export const MessageRow = memo(function MessageRow({ item, room, me, nameOf, fir
             <span className="meta" title={exactly(item.at)}>
               {item.expires_at && <Hourglass size={11} aria-label="Disappears" />}
               {item.edited && isMessage && <span>edited</span>}
-              <time dateTime={new Date(item.at).toISOString()}>{clock(item.at)}</time>
+              <time dateTime={machine(item.at)}>{clock(item.at)}</time>
               {item.own && isMessage && <Delivery item={item} read={read} />}
             </span>
           </div>
@@ -104,11 +107,12 @@ export const MessageRow = memo(function MessageRow({ item, room, me, nameOf, fir
         </div>
         {item.reactions?.length > 0 && (
           <div className="reactions">
-            {item.reactions.map(({ key, mine, people }) => (
-              <button key={key} type="button" aria-pressed={mine} onClick={() => react(key)} title={people.map((one) => (one === me ? 'You' : nameOf(one))).join(', ')}>
-                {key}{people.length > 1 && <small>{people.length}</small>}
+            {item.reactions.slice(0, MOST).map(({ key, mine, people }) => (
+              <button key={key} type="button" aria-pressed={mine} onClick={() => react(key)} title={people.slice(0, MOST).map((one) => (one === me ? 'You' : nameOf(one))).join(', ')}>
+                {[...key].slice(0, 16).join('')}{people.length > 1 && <small>{people.length}</small>}
               </button>
             ))}
+            {item.reactions.length > MOST && <small>+{item.reactions.length - MOST}</small>}
           </div>
         )}
         {item.warning && isMessage && <p className="warning"><ShieldAlert size={13} aria-hidden /> {WARNINGS[item.warning] ?? 'Something about this message couldn’t be checked.'}</p>}
@@ -120,7 +124,7 @@ export const MessageRow = memo(function MessageRow({ item, room, me, nameOf, fir
           </p>
         )}
         {readBy.length > 0 && !room.direct && (
-          <span className="readers" title={`Read by ${readBy.map(nameOf).join(', ')}`}>
+          <span className="readers" title={`Read by ${readBy.slice(0, MOST).map(nameOf).join(', ')}${readBy.length > MOST ? ` and ${readBy.length - MOST} more` : ''}`}>
             {readBy.slice(0, 5).map((user) => <Avatar key={user} name={nameOf(user)} seed={user} size={16} />)}
           </span>
         )}
@@ -198,7 +202,7 @@ function Body({ item, nameOf }: { item: Item; nameOf: (user: string) => string }
 
 /** Links are made here from plain text. Messages never carry markup. */
 function linked(text: string, mentions: string[] | undefined, nameOf: (user: string) => string): ReactNode[] {
-  const names = (mentions ?? []).map((user) => `@${nameOf(user)}`).filter((name) => name.length > 1)
+  const names = (mentions ?? []).slice(0, 100).map((user) => `@${nameOf(user)}`).filter((name) => name.length > 1)
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const pattern = new RegExp(`(https?://[^\\s<>"]+[^\\s<>".,;:!?)\\]}'’]${names.length ? `|${names.map(escape).join('|')}` : ''})`, 'g')
   return text.split(pattern).map((part, index) => {
@@ -264,7 +268,7 @@ function Sound({ file, voice }: { file: FileInfo; voice: boolean }) {
   const [playing, setPlaying] = useState(false)
   const [at, setAt] = useState(0)
   const total = file.info?.duration ?? 0
-  const bars = file.waveform?.length ? file.waveform.map((level) => (level > 1 ? level / 1024 : level)) : Array.from({ length: 40 }, (_, index) => 0.25 + 0.2 * Math.sin(index))
+  const bars = file.waveform?.length ? file.waveform.slice(0, 120).map((level) => (level > 1 ? level / 1024 : level)) : Array.from({ length: 40 }, (_, index) => 0.25 + 0.2 * Math.sin(index))
   const loudest = Math.max(0.15, ...bars)
   useEffect(() => () => audio.current?.pause(), [])
   async function toggle() {

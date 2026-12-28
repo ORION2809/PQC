@@ -1,6 +1,7 @@
 import { ArrowDown, ArrowLeft, Info, Phone, ShieldAlert, ShieldCheck, Shield, Video } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Avatar, Button, Empty, IconButton } from '../parts/basics'
+import { Boundary } from '../parts/Boundary'
 import { Composer, type Editing } from '../parts/Composer'
 import { MessageRow, Note } from '../parts/Message'
 import { call, joinCall } from '../call'
@@ -242,8 +243,7 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
             const after = shown[index + 1]
             const together = (other?: Item) => Boolean(other && other.sender === item.sender && isBubble(other) && Math.abs(other.at - item.at) < 300_000)
             return (
-              <MessageRow
-                key={item.id}
+              <Boundary key={item.id} instead={() => <div className="note">A message that can’t be shown</div>}><MessageRow
                 item={item}
                 room={room}
                 me={me}
@@ -256,7 +256,7 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
                 onReply={() => onEdit({ kind: 'reply', item })}
                 onEdit={() => onEdit({ kind: 'edit', item })}
                 onJump={jump}
-              />
+              /></Boundary>
             )
           })}
         </div>

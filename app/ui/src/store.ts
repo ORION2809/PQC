@@ -1,6 +1,7 @@
 /** What the interface knows, kept current by the engine's events. */
 import { shortName } from './format'
 import { useSyncExternalStore } from 'react'
+import { type Change, changed } from './changes'
 import { listen, run, words } from './engine'
 import type { AppState, Item, Ringing, RoomSummary, Verification } from './types'
 
@@ -132,25 +133,10 @@ export async function loadOlder(room: string) {
 }
 const loadingOlder = new Set<string>()
 
-type Change =
-  | { op: 'append' | 'reset'; items: Item[] }
-  | { op: 'insert' | 'set'; at: number; item: Item }
-  | { op: 'remove'; at: number }
-  | { op: 'truncate'; length: number }
-
 function applyChanges({ room, session, changes }: Changes) {
   const chat = chats.get()[room]
   if (!chat || sessions.get(room) !== session) return
-  let items = chat.items.slice()
-  for (const change of changes) {
-    if (change.op === 'reset') items = change.items.slice()
-    else if (change.op === 'append') items.push(...change.items)
-    else if (change.op === 'insert') items.splice(change.at, 0, change.item)
-    else if (change.op === 'set') items[change.at] = change.item
-    else if (change.op === 'remove') items.splice(change.at, 1)
-    else if (change.op === 'truncate') items.length = Math.min(items.length, change.length)
-  }
-  patch(room, { items })
+  patch(room, { items: changed(chat.items, changes) })
 }
 
 // ----------------------------------------------------------------- events
