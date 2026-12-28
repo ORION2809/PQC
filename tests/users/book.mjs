@@ -1,0 +1,95 @@
+// What should be true, written down from what the engine said yes to. The checks compare it with
+// what every device shows, and with what the server holds.
+import { DatabaseSync } from 'node:sqlite'
+
+export const TOKEN = /#([a-z0-9]{6})/
+/** How long after a change of who is in a chat a message may still be on its way to someone. */
+
+export class Book {
+  constructor(world) {
+    this.world = world
+    /** `room token` to what was sent. */
+    this.notes = new Map()
+    /** Event to the note it belongs to, learned from the screens. */
+    this.events = new Map()
+    this.timers = new Map()
+    this.next = 0
+  }
+  token(dice) { return `${(this.next++).toString(36).padStart(3, '0')}${Math.floor(dice.next() * 46656).toString(36).padStart(3, '0')}` }
+  key = (room, token) => `${room} ${token}`
+
+  /** A device's engine answered. */
+  heard(gadget, { command, args, error }) {
+    const at = Date.now()
+    if (command === 'timeline.send' || command === 'timeline.send_file') {
+      const token = TOKEN.exec(args.text ?? `${args.caption ?? ''} ${args.name ?? ''}`)?.[1]
+      if (!token) return
+      const key = this.key(args.room, token)
+      const note = this.notes.get(key) ?? { key, token, room: args.room, user: gadget.owner.user, device: gadget.name, at, text: command === 'timeline.send' ? args.text.trim() : (args.caption ?? '').trim(), file: command === 'timeline.send_file' ? args.name : null, sent: 0, unsure: 0, refused: 0, texts: null, deleted: null }
+      note.last = at
+      if (!error) note.sent++
+      else if (error.code === 'gone' || error.code === 'bridge') note.unsure++
+      else note.refused++
+      this.notes.set(key, note)
+    }
+    if (command === 'timeline.edit') {
+      const note = this.notes.get(this.events.get(args.event))
+      if (!note) return
+      // While it isn't clear whether the change went out, both are fine.
+      if (error) note.texts = [...(note.texts ?? [note.text]), args.text]
+      else { note.text = args.text; note.texts = null; note.edited = at }
+    }
+    if (command === 'timeline.delete') {
+      const note = this.notes.get(this.events.get(args.event))
+      if (note) note.deleted = error ? (note.deleted ?? 'unsure') : { at, event: args.event }
+      if (note && !error) (note.gone ??= new Set()).add(args.event)
+    }
+    if (command === 'rooms.change' && args.disappearing !== undefined) this.timers.set(args.room, [...(this.timers.get(args.room) ?? []), { at, seconds: args.disappearing, unsure: Boolean(error) }])
+  }
+  /** Connects events with notes. */
+  seen(room, list) {
+    for (const one of list) {
+      if (!one.event) continue
+      const token = TOKEN.exec(`${one.text} ${one.file ?? ''}`)?.[1]
+      if (token && this.notes.has(this.key(room, token))) this.events.set(one.event, this.key(room, token))
+    }
+  }
+  /** 'stays', 'goes' at a time, or 'unsure', for a message sent at a moment. */
+  fate(room, at) {
+    const all = [{ at: 0, seconds: 0 }, ...(this.timers.get(room) ?? [])]
+    const now = all.filter((one, index) => one.at <= at + 4000 && (all[index + 1]?.at ?? Infinity) > at - 20_000).map((one) => one.seconds)
+    if (now.every((one) => one === 0)) return { kind: 'stays' }
+    if (now.every((one) => one > 0)) return { kind: 'goes', by: at + Math.max(...now) * 1000 }
+    return { kind: 'unsure' }
+  }
+
+  /** What the server holds, in its order. */
+  server() {
+    const db = new DatabaseSync(this.world.db, { readOnly: true })
+    try {
+      db.exec('pragma busy_timeout = 10000')
+      const rooms = new Map()
+      const redacted = new Set(db.prepare('select redacts from redactions').all().map((one) => one.redacts))
+      for (const row of db.prepare('select e.event_id id, e.room_id room, e.type type, e.sender sender, e.state_key key, e.stream_ordering stream, e.origin_server_ts at, j.json json from events e join event_json j using (event_id) where not e.outlier and e.rejection_reason is null order by e.stream_ordering').all()) {
+        const { content } = JSON.parse(row.json)
+        const one = { ...row, json: undefined, content, redacted: redacted.has(row.id), relation: content['m.relates_to']?.rel_type }
+        rooms.set(row.room, [...(rooms.get(row.room) ?? []), one])
+      }
+      return rooms
+    } finally {
+      db.close()
+    }
+  }
+}
+
+/** For one person: which of a chat's events they may read, and how close to coming or going. */
+export function rights(events, user) {
+  let state = 'leave'
+  let since = 0
+  const result = new Map()
+  for (const one of events) {
+    if (one.type === 'm.room.member' && one.key === user) { state = one.content.membership; since = one.at }
+    result.set(one.id, { may: ['join', 'invite'].includes(state), invited: state === 'invite', since: one.at - since })
+  }
+  return { map: result, now: state, since }
+}

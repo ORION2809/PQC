@@ -1,0 +1,188 @@
+// Everything the test users need, on this computer only: the chat server, the media server, the
+// ticket service, and for every device an engine and a line to the server of its own. That way one
+// person's app can crash, lose the connection, fill its disk or have a wrong clock, and nobody else's.
+import { execFileSync, spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import http from 'node:http'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { Dice, wait } from './dice.mjs'
+
+const here = dirname(fileURLToPath(import.meta.url))
+export const REPO = resolve(here, '../..')
+export const DOMAIN = 'pqc.localhost'
+
+/**
+ * @param dir a new folder for this world
+ * @param offset added to every port, so that several worlds can run side by side
+ */
+export async function stack(dir, { offset = 0, bin = process.env.NACRE_BIN, python = process.env.PYTHON ?? 'python3', shim = process.env.NACRE_SHIM_LIB } = {}) {
+  mkdirSync(join(dir, 'logs'), { recursive: true })
+  mkdirSync(join(dir, 'synapse'), { recursive: true })
+  mkdirSync(join(dir, 'shim'), { recursive: true })
+  const ports = { synapse: 8008 + offset, livekit: 7880 + offset, tcp: 7881 + offset, udp: 7882 + offset, tickets: 8090 + offset, bridge: 4200 + offset }
+  const livekit = { key: `test${randomBytes(6).toString('hex')}`, secret: randomBytes(32).toString('hex') }
+  const running = new Map()
+  /** With the shim, the clock of the whole world can jump. */
+  const world = shim ? { LD_PRELOAD: shim, NACRE_SHIM: join(dir, 'shim') } : {}
+
+  const start = (name, command, args, { cwd = dir, env = {} } = {}) => {
+    const log = openSync(join(dir, 'logs', `${name}.log`), 'a')
+    const child = spawn(command, args, { cwd, env: { ...process.env, ...env }, stdio: ['ignore', log, log] })
+    closeSync(log)
+    child.on('exit', (code, signal) => {
+      if (running.get(name) === child) {
+        running.delete(name)
+        child.unexpected = !child.asked
+        if (child.unexpected) appendFileSync(join(dir, 'logs', 'deaths.log'), `${new Date().toISOString()} ${name} ended by itself: ${code ?? signal}\n`)
+      }
+    })
+    running.set(name, child)
+    return child
+  }
+  const stop = async (name, signal = 'SIGTERM') => {
+    const child = running.get(name)
+    if (!child) return
+    child.asked = true
+    const gone = new Promise((done) => child.once('exit', done))
+    child.kill(signal)
+    await Promise.race([gone, wait(15_000).then(() => child.kill('SIGKILL'))])
+    await gone
+  }
+  const answers = async (url, name) => {
+    for (let tries = 0; tries < 240; tries++) {
+      if (await fetch(url).then((answer) => answer.ok, () => false)) return
+      await wait(250)
+    }
+    throw new Error(`${name} doesn’t answer: ${readFileSync(join(dir, 'logs', `${name}.log`), 'utf8').slice(-1500)}`)
+  }
+
+  const synapse = join(dir, 'synapse')
+  if (!existsSync(join(synapse, 'homeserver.yaml'))) {
+    execFileSync(python, ['-m', 'synapse.app.homeserver', '--server-name', DOMAIN, '--config-path', 'homeserver.yaml', '--generate-config', '--report-stats=no'], { cwd: synapse, stdio: 'ignore' })
+    const file = join(synapse, 'homeserver.yaml')
+    writeFileSync(file, readFileSync(file, 'utf8').replace(/port: 8008/, `port: ${ports.synapse}`).replace(/bind_addresses: \[.*\]|- '?::1'?\n\s*/, (found) => (found.startsWith('bind') ? "bind_addresses: ['127.0.0.1']" : '')))
+  }
+  writeFileSync(join(synapse, 'more.yaml'), 'user_directory: {search_all_users: true}\nmax_upload_size: 60M\npresence: {enabled: false}\n')
+  const startSynapse = async () => {
+    start('synapse', python, ['-m', 'synapse.app.homeserver', '-c', 'homeserver.yaml', '-c', join(REPO, 'tests/synapse-extra.yaml'), '-c', 'more.yaml'], { cwd: synapse, env: world })
+    await answers(`http://127.0.0.1:${ports.synapse}/_matrix/client/versions`, 'synapse')
+  }
+  writeFileSync(join(dir, 'livekit.yaml'), `port: ${ports.livekit}
+bind_addresses: ["127.0.0.1"]
+rtc: {tcp_port: ${ports.tcp}, udp_port: ${ports.udp}, node_ip: 127.0.0.1, use_external_ip: false, enable_loopback_candidate: true}
+keys: {${livekit.key}: ${livekit.secret}}
+`)
+  const startMedia = async () => {
+    start('livekit', process.env.LIVEKIT ?? 'livekit-server', ['--config', join(dir, 'livekit.yaml')])
+    await answers(`http://127.0.0.1:${ports.livekit}`, 'livekit')
+  }
+  await Promise.all([startSynapse(), startMedia()])
+  start('tickets', join(bin, 'nacre-call-token'), [], { env: { MATRIX_SERVER_NAME: DOMAIN, MATRIX_URL: `http://127.0.0.1:${ports.synapse}`, LIVEKIT_URL: `ws://127.0.0.1:${ports.livekit}`, LIVEKIT_KEY: livekit.key, LIVEKIT_SECRET: livekit.secret, LISTEN: `127.0.0.1:${ports.tickets}` } })
+  await answers(`http://127.0.0.1:${ports.tickets}/healthz`, 'tickets')
+
+  let next = ports.bridge
+  /** One device: an engine with a folder of its own, behind a line of its own. */
+  async function device(name, seed) {
+    const port = next++
+    const folder = join(dir, 'devices', name)
+    const own = join(dir, 'shim', name)
+    mkdirSync(folder, { recursive: true })
+    mkdirSync(own, { recursive: true })
+    const wire = await line(ports, seed)
+    const env = { ...world, NACRE_SHIM_OWN: own, NACRE_CALL_SERVICE: '', RUST_BACKTRACE: '1' }
+    const up = async () => {
+      start(`engine-${name}`, 'env', ['-u', 'NACRE_CALL_SERVICE', join(bin, 'nacre-bridge'), folder, join(REPO, 'app/ui/dist'), `127.0.0.1:${port}`], { env })
+      await answers(`http://127.0.0.1:${port}/`, `engine-${name}`)
+    }
+    await up()
+    const set = (file, value) => (value ? writeFileSync(join(own, file), String(value)) : rmSync(join(own, file), { force: true }))
+    return {
+      name, port, folder, line: wire,
+      url: `http://127.0.0.1:${port}/?profile=${name}`,
+      log: join(dir, 'logs', `engine-${name}.log`),
+      alive: () => running.has(`engine-${name}`),
+      pid: () => running.get(`engine-${name}`)?.pid,
+      /** The way a phone kills an app: at once, without a word. */
+      kill: () => stop(`engine-${name}`, 'SIGKILL'),
+      up,
+      clock: (seconds) => set('clock-own', seconds),
+      fullDisk: (on) => set('full', on ? 1 : 0),
+      close: async () => { await stop(`engine-${name}`, 'SIGKILL'); wire.close() },
+    }
+  }
+
+  return {
+    dir, ports, livekit, device,
+    api: `http://127.0.0.1:${ports.synapse}`,
+    db: join(synapse, 'homeserver.db'),
+    /** Everyone's clock jumps, the server's too. Only the media server stays behind. */
+    clock: (seconds) => writeFileSync(join(dir, 'shim', 'clock'), String(seconds)),
+    stopServer: () => stop('synapse'),
+    killServer: () => stop('synapse', 'SIGKILL'),
+    startServer: startSynapse,
+    freezeMedia: () => running.get('livekit')?.kill('SIGSTOP'),
+    wakeMedia: () => running.get('livekit')?.kill('SIGCONT'),
+    async restartMedia() { await stop('livekit'); await startMedia() },
+    pid: (name) => running.get(name)?.pid,
+    alive: (name) => running.has(name),
+    async close() { for (const name of [...running.keys()].reverse()) await stop(name, name === 'livekit' ? 'SIGKILL' : 'SIGTERM') },
+  }
+}
+
+/** The way from one device to the server, good or bad. */
+async function line(ports, seed) {
+  const dice = new Dice(`line ${seed}`)
+  const sockets = new Set()
+  const me = { mode: 'good', counts: { asked: 0, lost: 0, unanswered: 0, refused: 0 } }
+  const server = http.createServer((request, answer) => {
+    me.counts.asked++
+    if (me.mode === 'cut') return request.destroy()
+    if (me.mode === 'hang') return void me.counts.lost++
+    const bad = me.mode === 'lossy'
+    // The request never arrives.
+    if (bad && dice.chance(0.15)) { me.counts.lost++; return request.destroy() }
+    if (bad && dice.chance(0.08)) {
+      me.counts.refused++
+      const busy = dice.chance(0.5)
+      request.resume()
+      answer.writeHead(busy ? 429 : 502, { 'content-type': 'application/json' })
+      return answer.end(busy ? '{"errcode":"M_LIMIT_EXCEEDED","error":"Too fast","retry_after_ms":900}' : '<h1>Bad gateway</h1>')
+    }
+    // It arrives, but the device never hears of it. Doing it again must not do it twice.
+    const mute = bad && request.method !== 'GET' && dice.chance(0.2)
+    const slow = me.mode === 'slow' ? dice.between(300, 2500) : bad ? dice.between(0, 600) : 0
+    const port = request.url.startsWith('/_nacre/call/') ? ports.tickets : ports.synapse
+    setTimeout(() => {
+      const forward = http.request({ host: '127.0.0.1', port, path: request.url, method: request.method, headers: request.headers }, (from) => {
+        if (mute) { me.counts.unanswered++; from.resume(); return answer.destroy() }
+        if (answer.destroyed) return
+        answer.writeHead(from.statusCode, from.headers)
+        from.pipe(answer)
+        from.on('error', () => answer.destroy())
+      })
+      forward.on('error', () => answer.destroy())
+      answer.on('close', () => { if (!mute) forward.destroy() })
+      request.on('error', () => forward.destroy())
+      request.pipe(forward)
+    }, slow)
+  })
+  server.keepAliveTimeout = 60_000
+  server.on('connection', (socket) => {
+    sockets.add(socket)
+    socket.on('error', () => {})
+    socket.on('close', () => sockets.delete(socket))
+  })
+  await new Promise((done) => server.listen(0, '127.0.0.1', done))
+  me.url = `http://127.0.0.1:${server.address().port}`
+  me.set = (mode) => {
+    me.mode = mode
+    // What is on its way breaks off. A new network also means new connections.
+    if (mode === 'cut' || mode === 'moved') sockets.forEach((socket) => socket.destroy())
+    if (mode === 'moved') me.mode = 'good'
+    // What hung goes on hanging until the device gives up, as it does in a tunnel.
+  }
+  me.close = () => { sockets.forEach((socket) => socket.destroy()); server.close() }
+  return me
+}
