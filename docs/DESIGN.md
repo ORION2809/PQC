@@ -201,6 +201,7 @@ The app speaks v3 only. There is no negotiation to attack.
 | Someone sends an Olm v1 first message | Refused; no session made |
 | Room set to another algorithm | App refuses to send |
 | Server shows a message once more, as another event | Left out: the device remembers which event each message came as |
+| Someone passes a group session's key on as their own | Changes nothing for its real owner: each person's messages are held to the device that sent us the key in their name |
 | Server switches key backup on | Ignored |
 | Contact uses an ordinary Matrix app | Shown as not reachable securely |
 

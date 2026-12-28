@@ -726,6 +726,15 @@ impl Store {
         let trust_level_comparison =
             session.sender_data.compare_trust_level(&old_session.sender_data);
 
+        // The messages of a second owner can be read from now on, so the
+        // application has to hear about the session.
+        #[cfg(feature = "post-quantum")]
+        if index_comparison == SessionOrdering::Unconnected
+            && self.remember_other_owner(&old_session, &session).await?
+        {
+            return Ok(Some(old_session));
+        }
+
         let result = match (index_comparison, trust_level_comparison) {
             (SessionOrdering::Unconnected, _) => {
                 // If this happens, it means that we have two sessions

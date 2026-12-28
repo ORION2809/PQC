@@ -16,7 +16,9 @@
 
 use std::{assert_matches, sync::Arc};
 
-use matrix_sdk_common::deserialized_responses::UnableToDecryptReason;
+use matrix_sdk_common::deserialized_responses::{
+    AlgorithmInfo, UnableToDecryptReason, VerificationLevel, VerificationState,
+};
 use matrix_sdk_test::async_test;
 use ruma::{
     EventId, RoomId, UserId, device_id, event_id, events::room::message::RoomMessageEventContent,
@@ -184,4 +186,75 @@ async fn test_an_own_message_belongs_to_the_event_it_became() {
     assert_matches!(read(&bob, &copy).await, Err(MegolmError::RepeatedMessage));
     let original = event(&content, bob.user_id(), "$original");
     assert_eq!(read(&bob, &original).await.unwrap(), "Hello");
+}
+
+/// Eve can read Bob's messages, so she can also send the key of his session to
+/// Alice as if it were hers.
+#[async_test]
+async fn test_a_session_key_from_someone_else_changes_nothing_for_its_owner() {
+    // What Alice knows about Eve.
+    for eve_is_verified in [Some(true), Some(false), None] {
+        for eve_is_first in [true, false] {
+            let bob = person(user_id!("@bob:localhost")).await;
+            let eve = person(user_id!("@eve:localhost")).await;
+            let machine = OlmMachine::new(alice(), device_id!("DEVICE")).await;
+
+            let from_bob = session_sent_by(&bob, &bob, false).await;
+            let mut from_eve = session_sent_by(&bob, &eve, eve_is_verified == Some(true)).await;
+            if eve_is_verified.is_none() {
+                from_eve.sender_data = SenderData::unknown();
+            }
+            let session_id = from_bob.session_id().to_owned();
+            let both = if eve_is_first { [from_eve, from_bob] } else { [from_bob, from_eve] };
+            for session in both {
+                let session = machine.store().merge_received_group_session(session).await.unwrap();
+                if let Some(session) = session {
+                    machine.store().save_inbound_group_sessions(&[session]).await.unwrap();
+                }
+            }
+
+            let content = encrypt(&bob, "Hello").await;
+            // A copy in Eve's name is Eve's own doing, and not in the way of
+            // Bob's message.
+            let copy = read(&machine, &event(&content, eve.user_id(), "$copy")).await;
+            assert_eq!(copy.is_ok(), eve_is_verified.is_some());
+            let original = event(&content, bob.user_id(), "$original");
+            assert_eq!(read(&machine, &original).await.unwrap(), "Hello");
+
+            // What is known about each of them stays theirs.
+            for (sender, verified) in [(&bob, Some(false)), (&eve, eve_is_verified)] {
+                let Some(verified) = verified else { continue };
+                let info = machine
+                    .get_session_encryption_info(room(), &session_id, sender.user_id())
+                    .await
+                    .unwrap();
+                let expected = if verified {
+                    VerificationState::Verified
+                } else {
+                    VerificationState::Unverified(VerificationLevel::UnverifiedIdentity)
+                };
+                assert_eq!(info.verification_state, expected);
+                assert_matches!(&info.algorithm_info, AlgorithmInfo::MegolmV1AesSha2 { curve25519_key, .. }
+                    if *curve25519_key == sender.identity_keys().curve25519.to_base64());
+            }
+
+            // Nobody else gets in.
+            let forged = event(&content, user_id!("@mallory:localhost"), "$forged");
+            assert_matches!(
+                read(&machine, &forged).await,
+                Err(MegolmError::SenderIdentityNotTrusted(_))
+            );
+        }
+    }
+}
+
+/// The application tries messages again when it hears about a session.
+#[async_test]
+async fn test_a_second_owner_is_news() {
+    let bob = person(user_id!("@bob:localhost")).await;
+    let eve = person(user_id!("@eve:localhost")).await;
+    let machine = OlmMachine::new(alice(), device_id!("DEVICE")).await;
+
+    receive(&machine, session_sent_by(&bob, &eve, false).await).await;
+    receive(&machine, session_sent_by(&bob, &bob, false).await).await;
 }

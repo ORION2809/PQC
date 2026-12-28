@@ -2444,6 +2444,41 @@ impl OlmMachine {
         }))
     }
 
+    /// If the session isn't the sender's as far as we know, but they sent us
+    /// its key as well, use it the way it came from them.
+    ///
+    /// See [`Store::remember_other_owner`].
+    #[cfg(feature = "post-quantum")]
+    async fn get_session_from_sender(
+        &self,
+        session: InboundGroupSession,
+        sender: &UserId,
+    ) -> MegolmResult<InboundGroupSession> {
+        if session.sender_data.user_id().is_some_and(|owner| owner == sender) {
+            return Ok(session);
+        }
+        let Some(mut session) = self.store().session_from_owner(&session, sender).await? else {
+            return Ok(session);
+        };
+
+        // This copy isn't updated when we learn more about its sender, so look
+        // here.
+        if session.sender_data.should_recalculate() {
+            let sender_data = SenderDataFinder::find_using_curve_key(
+                self.store(),
+                session.sender_key(),
+                sender,
+                &session,
+            )
+            .await?;
+            if sender_data.compare_trust_level(&session.sender_data).is_gt() {
+                session.sender_data = sender_data;
+            }
+        }
+
+        Ok(session)
+    }
+
     /// Remember the event that one of our own messages became, so that the
     /// server can't return it to us as yet another one.
     ///
@@ -2489,6 +2524,8 @@ impl OlmMachine {
     ) -> MegolmResult<(JsonObject, Arc<EncryptionInfo>)> {
         let session =
             self.get_inbound_group_session_or_error(room_id, content.session_id()).await?;
+        #[cfg(feature = "post-quantum")]
+        let session = self.get_session_from_sender(session, &event.sender).await?;
 
         // This function is only ever called by decrypt_room_event, so room_id,
         // sender, algorithm and session_id are recorded already
@@ -3031,6 +3068,8 @@ impl OlmMachine {
         sender: &UserId,
     ) -> MegolmResult<Arc<EncryptionInfo>> {
         let session = self.get_inbound_group_session_or_error(room_id, session_id).await?;
+        #[cfg(feature = "post-quantum")]
+        let session = self.get_session_from_sender(session, sender).await?;
         self.get_encryption_info(&session, sender).await
     }
 

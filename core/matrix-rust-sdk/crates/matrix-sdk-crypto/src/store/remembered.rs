@@ -13,13 +13,17 @@
 // limitations under the License.
 
 //! What the post-quantum mode remembers about Megolm sessions beyond the
-//! sessions themselves: which message came as which event.
+//! sessions themselves: which message came as which event, and everyone who
+//! vouched for a session.
+
+use std::cmp::Ordering;
 
 use ruma::{EventId, RoomId, UserId};
 use sha2::{Digest, Sha256};
 use vodozemac::base64_encode;
 
-use super::{Result, Store};
+use super::{CryptoStoreError, Result, Store};
+use crate::olm::{InboundGroupSession, PickledInboundGroupSession};
 
 /// How many messages of a session are remembered in one place.
 const MESSAGES_PER_ENTRY: u32 = 128;
@@ -34,6 +38,11 @@ fn key(purpose: &str, parts: &[&[u8]]) -> String {
         hash.update(part);
     }
     format!("{purpose}:{}", base64_encode(hash.finalize()))
+}
+
+fn owner_key(room_id: &RoomId, session_id: &str, owner: &UserId) -> String {
+    let parts = [room_id.as_bytes(), session_id.as_bytes(), owner.as_bytes()];
+    key("megolm-session-owner", &parts)
 }
 
 impl Store {
@@ -75,5 +84,62 @@ impl Store {
         self.set_custom_value(&key, records).await?;
 
         Ok(true)
+    }
+
+    /// Remember that someone else also sent us the key of a session that we have.
+    ///
+    /// Everyone who can read a session can also pass its key on as their own,
+    /// and nothing in the key says whose it is. So neither may stand in the
+    /// other's way: the messages of each are held to what we know about the
+    /// device that gave us the key in their name.
+    ///
+    /// Returns `false` if it is the same user, or if we don't know who sent the
+    /// new one.
+    pub(super) async fn remember_other_owner(
+        &self,
+        known: &InboundGroupSession,
+        new: &InboundGroupSession,
+    ) -> Result<bool> {
+        let Some(new_owner) = new.sender_data.user_id() else { return Ok(false) };
+        let known_owner = known.sender_data.user_id();
+        if known_owner.as_ref() == Some(&new_owner) {
+            return Ok(false);
+        }
+
+        for (session, owner) in [(known, known_owner), (new, Some(new_owner))] {
+            let Some(owner) = owner else { continue };
+
+            let is_better = match self.session_from_owner(session, &owner).await? {
+                Some(before) => {
+                    match session.sender_data.compare_trust_level(&before.sender_data) {
+                        Ordering::Greater => true,
+                        Ordering::Equal => session.first_known_index() < before.first_known_index(),
+                        Ordering::Less => false,
+                    }
+                }
+                None => true,
+            };
+            if is_better {
+                let pickle = serde_json::to_vec(&session.pickle().await)?;
+                let key = owner_key(session.room_id(), session.session_id(), &owner);
+                self.set_custom_value(&key, pickle).await?;
+            }
+        }
+
+        Ok(true)
+    }
+
+    /// The given session as we got it from the given user, if they and somebody
+    /// else sent us its key.
+    pub(crate) async fn session_from_owner(
+        &self,
+        session: &InboundGroupSession,
+        owner: &UserId,
+    ) -> Result<Option<InboundGroupSession>> {
+        let key = owner_key(session.room_id(), session.session_id(), owner);
+        let Some(pickle) = self.get_custom_value(&key).await? else { return Ok(None) };
+        let pickle: PickledInboundGroupSession = serde_json::from_slice(&pickle)?;
+
+        InboundGroupSession::from_pickle(pickle).map(Some).map_err(CryptoStoreError::from)
     }
 }
