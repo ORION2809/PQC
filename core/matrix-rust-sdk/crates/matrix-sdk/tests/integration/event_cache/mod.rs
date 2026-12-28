@@ -98,6 +98,7 @@ async fn test_event_cache_receives_events() {
     assert!(subscriber.is_empty());
 }
 
+#[cfg(not(feature = "post-quantum"))] // It keeps what is stored.
 #[async_test]
 async fn test_ignored_unignored() {
     let server = MatrixMockServer::new().await;
@@ -191,6 +192,62 @@ async fn test_ignored_unignored() {
 
     // That's all, folks!
     assert!(room_stream.is_empty());
+}
+
+#[cfg(feature = "post-quantum")]
+#[async_test]
+async fn test_ignoring_someone_keeps_what_is_stored() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let f = EventFactory::new();
+
+    for room_id in [TestRoom::Default, TestRoom::Other] {
+        server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(room_id).add_timeline_bulk(vec![
+                    f.text_msg("hey there").sender(User::Alice).into_raw_sync(),
+                    f.text_msg("hoy!").sender(User::Bob).into_raw_sync(),
+                ]),
+            )
+            .await;
+    }
+
+    let (room_event_cache, _drop_handles) =
+        client.event_cache().unwrap().room(TestRoom::Default.into()).await.unwrap();
+    let (events, mut room_stream) = room_event_cache.subscribe().await.unwrap();
+    assert_eq!(events.len(), 2);
+
+    // Alice is ignored, and not any more.
+    for ignored in [vec![User::Alice.into()], vec![]] {
+        server
+            .mock_sync()
+            .ok_and_run(&client, |sync_builder| {
+                sync_builder.add_global_account_data(f.ignored_user_list(ignored));
+            })
+            .await;
+    }
+
+    // The next thing to happen is the next message.
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(TestRoom::Default)
+                .add_timeline_event(f.text_msg("and then?").sender(User::Bob)),
+        )
+        .await;
+    assert_let_timeout!(
+        Ok(RoomEventCacheUpdate::UpdateTimelineEvents(TimelineVectorDiffs { diffs, .. })) =
+            room_stream.recv()
+    );
+    assert_let!([VectorDiff::Append { values: events }] = &diffs[..]);
+    assert_event_matches_msg(&events[0], "and then?");
+
+    for (room_id, expected) in [(TestRoom::Default, 3), (TestRoom::Other, 2)] {
+        let (room_event_cache, _drop_handles) =
+            client.event_cache().unwrap().room(room_id.into()).await.unwrap();
+        assert_eq!(room_event_cache.events().await.unwrap().len(), expected);
+    }
 }
 
 /// Small helper for backpagination tests, to wait for things to stabilize.

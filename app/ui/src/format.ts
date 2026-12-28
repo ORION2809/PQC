@@ -88,6 +88,8 @@ export function gist(content: Content | undefined, me: string | undefined, sende
       return 'Message deleted'
     case 'disappeared':
       return 'Message disappeared'
+    case 'blocked':
+      return 'Message from someone you blocked'
     case 'undecryptable':
       return 'Message that this device can’t read'
     case 'unprotected':

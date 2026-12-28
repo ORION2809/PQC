@@ -152,6 +152,7 @@ async fn test_event_filter() {
     assert_pending!(timeline_stream);
 }
 
+#[cfg(not(feature = "post-quantum"))] // It keeps what is stored.
 #[async_test]
 async fn test_timeline_is_reset_when_a_user_is_ignored_or_unignored() {
     let room_id = room_id!("!a98sd12bjh:example.org");

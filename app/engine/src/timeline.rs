@@ -51,6 +51,35 @@ use crate::{
     done, parse, rooms,
 };
 
+/// Who looks at a chat, and whose messages they don't want to see.
+///
+/// The server says who is blocked, so blocking only hides. The messages stay on the device.
+pub(crate) struct Reader {
+    own: OwnedUserId,
+    blocked: Vec<OwnedUserId>,
+}
+
+impl Reader {
+    pub(crate) fn of(room: &Room) -> Self {
+        let blocked = room.client().subscribe_to_ignore_user_list_changes().get();
+        Self::new(room, blocked)
+    }
+
+    fn new(room: &Room, mut blocked: Vec<OwnedUserId>) -> Self {
+        let own = room.own_user_id().to_owned();
+        blocked.retain(|person| *person != own);
+        Self { own, blocked }
+    }
+
+    /// Who joins, leaves or is removed is news about the chat and stays visible.
+    pub(crate) fn hides(&self, sender: &UserId, content: &Value) -> bool {
+        !["membership", "state"]
+            .map(Value::from)
+            .contains(&content["kind"])
+            && self.blocked.iter().any(|person| person == sender)
+    }
+}
+
 static SESSION: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) struct OpenTimeline {
@@ -338,18 +367,36 @@ impl Engine {
         // Tells the interface which snapshot a change belongs to.
         let session = SESSION.fetch_add(1, Ordering::Relaxed);
         let engine = self.clone();
-        let own = room.own_user_id().to_owned();
-        let (watched, id, me) = (timeline.clone(), room_id.clone(), own.clone());
+        let mut blocking = active.client.subscribe_to_ignore_user_list_changes();
+        let mut reader = Reader::new(&room, blocking.next_now());
+        let (watched, id, mut shown) = (timeline.clone(), room_id.clone(), items.clone());
+        let first: Vec<_> = items.iter().map(|item| item_json(item, &reader)).collect();
         let endings = Arc::downgrade(active);
         let task = tokio::spawn(async move {
             let mut stream = std::pin::pin!(stream);
-            while let Some(diffs) = stream.next().await {
+            loop {
+                let diffs = tokio::select! {
+                    diffs = stream.next() => diffs,
+                    people = blocking.next() => {
+                        let Some(people) = people else { return };
+                        // Everything is still there, so hiding it and showing it again is all it takes.
+                        reader = Reader::new(watched.room(), people);
+                        Some(vec![VectorDiff::Reset { values: shown.clone() }])
+                    }
+                };
+                let Some(diffs) = diffs else { return };
                 fetch_replies(&watched, diffs.iter().flat_map(new_items));
                 if let Some(active) = endings.upgrade() {
                     let new = diffs.iter().flat_map(new_items);
                     remember_endings(&active, watched.room(), new).await;
                 }
-                let changes: Vec<_> = diffs.into_iter().map(|diff| change(diff, &me)).collect();
+                for diff in &diffs {
+                    diff.clone().apply(&mut shown);
+                }
+                let changes: Vec<_> = diffs
+                    .into_iter()
+                    .map(|diff| change(diff, &reader))
+                    .collect();
                 engine.emit(
                     "timeline.changes",
                     json!({ "room": id, "session": session, "changes": changes }),
@@ -358,7 +405,6 @@ impl Engine {
         });
         fetch_replies(&timeline, items.iter());
         remember_endings(active, &room, items.iter()).await;
-        let items: Vec<_> = items.iter().map(|item| item_json(item, &own)).collect();
         let open = OpenTimeline {
             timeline: timeline.clone(),
             task: task.abort_handle(),
@@ -371,7 +417,7 @@ impl Engine {
             .load_composer_draft(None)
             .await?
             .map(|draft| draft.plain_text);
-        Ok(json!({ "items": items, "draft": draft, "session": session }))
+        Ok(json!({ "items": first, "draft": draft, "session": session }))
     }
 
     fn watch_typing(&self, active: &Arc<Active>, room: &Room) {
@@ -580,6 +626,7 @@ impl Engine {
         };
         let mut results = Vec::new();
         for room in rooms {
+            let reader = Reader::of(&room);
             let mut pages = std::pin::pin!(room.search_messages(query.to_owned()));
             let Some(Ok(page)) = pages.next().await else {
                 continue;
@@ -596,13 +643,20 @@ impl Engine {
                 let Some(content) = TimelineItemContent::from_event(&room, event).await else {
                     continue;
                 };
+                let content = self::content(&content, &reader);
+                if sender
+                    .as_ref()
+                    .is_some_and(|sender| reader.hides(sender, &content))
+                {
+                    continue;
+                }
                 results.push(json!({
                     "room": room.room_id(),
                     "room_name": rooms::name(&room).await,
                     "event": id,
                     "sender": sender,
                     "at": u64::from(at.get()),
-                    "content": self::content(&content, room.own_user_id()),
+                    "content": content,
                 }));
             }
         }
@@ -660,8 +714,8 @@ fn new_items(diff: &VectorDiff<Arc<TimelineItem>>) -> Vec<&Arc<TimelineItem>> {
     }
 }
 
-fn change(diff: VectorDiff<Arc<TimelineItem>>, own: &UserId) -> Value {
-    let one = |item: &Arc<TimelineItem>| item_json(item, own);
+fn change(diff: VectorDiff<Arc<TimelineItem>>, reader: &Reader) -> Value {
+    let one = |item: &Arc<TimelineItem>| item_json(item, reader);
     let all = |items: &dyn Fn() -> Vec<Value>| items();
     match diff {
         VectorDiff::Append { values } => {
@@ -686,7 +740,7 @@ fn change(diff: VectorDiff<Arc<TimelineItem>>, own: &UserId) -> Value {
     }
 }
 
-fn item_json(item: &TimelineItem, own: &UserId) -> Value {
+fn item_json(item: &TimelineItem, reader: &Reader) -> Value {
     let id = &item.unique_id().0;
     match item.kind() {
         TimelineItemKind::Virtual(VirtualTimelineItem::DateDivider(day)) => {
@@ -699,20 +753,23 @@ fn item_json(item: &TimelineItem, own: &UserId) -> Value {
             json!({ "id": id, "kind": "start" })
         }
         TimelineItemKind::Event(event) => {
-            let mut value = event_json(event, own);
+            let mut value = event_json(event, reader);
             value["id"] = json!(id);
             value
         }
     }
 }
 
-fn event_json(event: &EventTimelineItem, own: &UserId) -> Value {
-    let mut value = content(event.content(), own);
+fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
+    let mut value = content(event.content(), reader);
     let shield = event.get_shield(true);
     let in_clear = event.is_remote_event() && event.encryption_info().is_none();
     if in_clear && (value["kind"] == "message" || value["kind"] == "call") {
         // The server could have written this itself. Never show it as a message.
         value = json!({ "kind": "unprotected" });
+    }
+    if reader.hides(event.sender(), &value) {
+        value = json!({ "kind": "hidden" });
     }
 
     let (name, avatar) = match event.sender_profile() {
@@ -739,12 +796,17 @@ fn event_json(event: &EventTimelineItem, own: &UserId) -> Value {
         .content()
         .reactions_of(event)
         .into_iter()
-        .map(|(key, people)| json!({ "key": key, "mine": people.iter().any(|p| p == own), "people": people }))
+        .map(|(key, mut people)| {
+            people.retain(|person| !reader.blocked.contains(person));
+            (key, people)
+        })
+        .filter(|(_, people)| !people.is_empty())
+        .map(|(key, people)| json!({ "key": key, "mine": people.contains(&reader.own), "people": people }))
         .collect();
     let read_by: Vec<_> = event
         .read_receipts()
         .keys()
-        .filter(|user| *user != own && *user != event.sender())
+        .filter(|user| **user != reader.own && *user != event.sender())
         .collect();
 
     let extra = [
@@ -822,7 +884,7 @@ fn problem(error: &matrix_sdk::Error) -> &'static str {
 }
 
 /// What an event says, in the few kinds that the interface draws.
-pub(crate) fn content(content: &TimelineItemContent, own: &UserId) -> Value {
+pub(crate) fn content(content: &TimelineItemContent, reader: &Reader) -> Value {
     match content {
         TimelineItemContent::MsgLike(message) => {
             let mut value = match &message.kind {
@@ -846,8 +908,8 @@ pub(crate) fn content(content: &TimelineItemContent, own: &UserId) -> Value {
                             TimelineDetails::Ready(profile) => profile.display_name.clone(),
                             _ => None,
                         },
-                        "own": event.sender == own,
-                        "content": quoted(event, own),
+                        "own": event.sender == reader.own,
+                        "content": quoted(event, reader),
                         "expires_at": event.original_json.as_ref().and_then(disappearing::expires_at),
                     }),
                     _ => json!({ "event": reply.event_id }),
@@ -880,8 +942,11 @@ pub(crate) fn content(content: &TimelineItemContent, own: &UserId) -> Value {
 
 /// A quoted message doesn't quote again, and is no way around what holds for
 /// the message itself.
-fn quoted(event: &EmbeddedEvent, own: &UserId) -> Value {
-    let mut value = self::content(&event.content, own);
+fn quoted(event: &EmbeddedEvent, reader: &Reader) -> Value {
+    let mut value = self::content(&event.content, reader);
+    if reader.hides(&event.sender, &value) {
+        return json!({ "kind": "blocked" });
+    }
     if value["kind"] == "message" {
         if !event.is_encrypted {
             return json!({ "kind": "unprotected" });

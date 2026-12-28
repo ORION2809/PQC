@@ -27,7 +27,7 @@ export function useNotifications(state: AppState) {
         const newer = room.unread > 0 && (room.at ?? 0) > (old?.at ?? 0) && room.preview?.content.kind === 'message' && !room.preview.content.edited
         const isNew = room.invited ? !old : room.unread > (old?.unread ?? 0) || newer
         const looking = inView() && openRoom.get() === room.id
-        if (isNew && !room.muted && !looking && !room.preview?.own) show(room, me)
+        if (isNew && !room.muted && !looking && !room.preview?.own && room.preview?.content.kind !== 'blocked') show(room, me)
       }
       before = new Map(list.map((room) => [room.id, room]))
     })

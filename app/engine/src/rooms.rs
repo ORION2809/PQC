@@ -26,7 +26,10 @@ use matrix_sdk_ui::timeline::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Active, Engine, Error, Result, done, parse, timeline};
+use crate::{
+    Active, Engine, Error, Result, done, parse,
+    timeline::{self, Reader},
+};
 
 const ARCHIVED: &str = "u.nacre.archived";
 /// How long messages are kept, in seconds. Everyone in the chat sees it.
@@ -346,6 +349,7 @@ impl Engine {
         let engine = self.clone();
         let mut changes = active.client.room_info_notable_update_receiver();
         let mut sending = active.client.send_queue().subscribe();
+        let mut blocking = active.client.subscribe_to_ignore_user_list_changes();
         let weak = Arc::downgrade(active);
         active.spawn(async move {
             use tokio::sync::broadcast::error::RecvError;
@@ -354,6 +358,7 @@ impl Engine {
                 tokio::select! {
                     change = changes.recv() => if matches!(change, Err(RecvError::Closed)) { return },
                     change = sending.recv() => if matches!(change, Err(RecvError::Closed)) { return },
+                    change = blocking.next() => if change.is_none() { return },
                 }
                 tokio::time::sleep(Duration::from_millis(60)).await;
                 changes = changes.resubscribe();
@@ -522,7 +527,7 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
         ),
         _ => (false, false),
     };
-    let own = room.own_user_id();
+    let reader = Reader::of(room);
     match RoomExt::latest_event(room).await {
         LatestEventValue::Remote {
             timestamp,
@@ -531,9 +536,11 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
             profile,
             content,
         } => {
-            let content = timeline::content(&content, own);
+            let content = timeline::content(&content, &reader);
             // Words that reached us without encryption are never shown.
-            let content = if unprotected && content["kind"] == "message" {
+            let content = if reader.hides(&sender, &content) {
+                json!({ "kind": "blocked" })
+            } else if unprotected && content["kind"] == "message" {
                 json!({ "kind": "unprotected" })
             } else if over {
                 json!({ "kind": "disappeared" })
@@ -559,7 +566,7 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
                 LatestEventValueLocalState::HasBeenSent => "sent",
                 LatestEventValueLocalState::CannotBeSent => "failed",
             };
-            let content = timeline::content(&content, own);
+            let content = timeline::content(&content, &reader);
             (
                 json!({ "own": true, "state": state, "content": content }),
                 Some(timestamp.get().into()),
