@@ -316,7 +316,9 @@ impl Engine {
                 let timeline = self.timeline(&active, &args.room).await?;
                 match args.id()? {
                     TimelineEventItemId::EventId(event) => {
-                        if !delete_for_everyone(timeline.room(), &event).await? {
+                        let all = delete_for_everyone(timeline.room(), &event).await?;
+                        active.forget_files_of(&event).await;
+                        if !all {
                             active.finish_deleting(timeline.room(), &event).await;
                         }
                     }
@@ -899,6 +901,7 @@ async fn remember_endings(
             continue;
         }
         if let (Some(id), Some(raw)) = (event.event_id(), event.original_json()) {
+            active.claim_files_in(event).await;
             active.remember_ending(room, id, raw).await;
         }
     }

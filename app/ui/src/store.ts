@@ -4,7 +4,7 @@ import { useSyncExternalStore } from 'react'
 import { type Change, changed } from './changes'
 import { listen, run, words } from './engine'
 import { forgetMedia } from './media'
-import type { AppState, Item, Ringing, RoomSummary, Verification } from './types'
+import type { AppState, Item, MediaSource, Ringing, RoomSummary, Verification } from './types'
 
 export class Store<T> {
   private listeners = new Set<() => void>()
@@ -74,7 +74,7 @@ export const recoveryInSettings = new Store(false)
 /** Here, and not in the screen that asks for it, so that a new key outlives a closed dialog. */
 export const newRecovery = new Store<{ busy: boolean; key: string | null }>({ busy: false, key: null })
 /** Files that only come when someone opens them: very large ones, and more than enough in one day. */
-export const notHere = new Store<string[]>([])
+export const notHere = new Store<MediaSource[]>([])
 
 let nextToast = 1
 export function say(text: string, tone: 'info' | 'error' = 'info') {

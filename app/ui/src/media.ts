@@ -27,9 +27,10 @@ export function useNotHere(source: MediaSource): boolean {
     if (asked) return
     asked = true
     const mine = life
-    run<string[]>('media.waiting').then((all) => { if (mine === life) notHere.set(all) }, () => {})
+    run<MediaSource[]>('media.waiting').then((all) => { if (mine === life) notHere.set(all) }, () => {})
   }, [])
-  return useStore(notHere).includes('file' in source ? source.file.url : source.url)
+  const key = keyOf(source)
+  return useStore(notHere).some((one) => keyOf(one) === key)
 }
 
 function keep(key: string, get: () => Promise<Opened>): Kept {

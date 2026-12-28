@@ -396,6 +396,81 @@ impl ByHand {
     }
 }
 
+/// Someone in a chat whose app sends whatever they like. Everything about their account is in order.
+struct Anyone {
+    client: matrix_sdk::Client,
+    user: String,
+}
+
+impl Anyone {
+    async fn new(server: &str) -> Self {
+        use matrix_sdk::{authentication::matrix::MatrixSession, encryption::EncryptionSettings};
+        let username = format!(
+            "anyone{:x}",
+            u32::from_be_bytes(random_secret()[..4].try_into().unwrap())
+        );
+        let made = matrix_sdk::reqwest::Client::new()
+            .post(format!("{server}/_matrix/client/v3/register"))
+            .body(
+                json!({
+                    "username": username, "password": PASSWORD, "auth": { "type": "m.login.dummy" },
+                })
+                .to_string(),
+            )
+            .send()
+            .await
+            .unwrap();
+        let session: Value = serde_json::from_str(&made.text().await.unwrap()).unwrap();
+        let client = matrix_sdk::Client::builder()
+            .homeserver_url(server)
+            .with_encryption_settings(EncryptionSettings {
+                auto_enable_cross_signing: true,
+                ..Default::default()
+            })
+            .build()
+            .await
+            .unwrap();
+        let user = session["user_id"].as_str().unwrap().to_owned();
+        let session: MatrixSession = serde_json::from_value(session).unwrap();
+        client.restore_session(session).await.unwrap();
+        client
+            .encryption()
+            .wait_for_e2ee_initialization_tasks()
+            .await;
+        let syncing = client.clone();
+        tokio::spawn(async move { syncing.sync(Default::default()).await });
+        Self { client, user }
+    }
+
+    /// Go into the group that they were invited to.
+    async fn join(&self, room: &str) {
+        let room = matrix_sdk::ruma::RoomId::parse(room).unwrap();
+        for _ in 0..120 {
+            if let Some(known) = self.client.get_room(&room)
+                && known.join().await.is_ok()
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        panic!("no invite");
+    }
+
+    async fn send(&self, room: &str, kind: &str, content: Value) -> String {
+        let id = matrix_sdk::ruma::RoomId::parse(room).unwrap();
+        let room = self.client.get_room(&id).unwrap();
+        let sent = room.send_raw(kind, content).await.unwrap();
+        sent.response.event_id.to_string()
+    }
+
+    async fn delete(&self, room: &str, event: &str) {
+        let id = matrix_sdk::ruma::RoomId::parse(room).unwrap();
+        let event = matrix_sdk::ruma::EventId::parse(event).unwrap();
+        let room = self.client.get_room(&id).unwrap();
+        room.redact(&event, None, None).await.unwrap();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn deleting_a_message_doesnt_depend_on_what_others_wrote_about_it() {
     let Some(server) = server() else { return };
@@ -629,12 +704,9 @@ async fn files_come_by_themselves_but_not_without_end() {
         (message["event"].clone(), file)
     };
     let waiting = async |some: &[&Value]| {
-        let uris: Vec<_> = some
-            .iter()
-            .map(|file| &file["source"]["file"]["url"])
-            .collect();
+        let sources: Vec<_> = some.iter().map(|file| &file["source"]).collect();
         bob.until("what waits", "media.waiting", json!({}), |list| {
-            *list == json!(uris)
+            *list == json!(sources)
         })
         .await;
     };
@@ -684,6 +756,120 @@ async fn files_come_by_themselves_but_not_without_end() {
     *line.stuck.lock().unwrap() = Some("/media/download/");
     assert!(from_here(&second).await, "the other file went as well");
     assert!(!from_here(&first).await, "the file is still on the device");
+}
+
+/// Everyone in a chat can write the address of its files into a message of their own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_goes_only_with_the_message_it_came_with() {
+    let Some(server) = server() else { return };
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let between = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _), carol) = tokio::join!(
+        register(&server, "alice"),
+        register(&between.address, "bob"),
+        Anyone::new(&server)
+    );
+    let people = json!({ "name": "Crew", "people": [bob_id, carol.user] });
+    let room = alice.run("rooms.start_group", people).await["room"].clone();
+    let room = room.as_str().unwrap();
+    bob.until("the invite", "rooms.list", json!({}), |list| {
+        list["rooms"][0]["id"] == *room
+    })
+    .await;
+    bob.run("rooms.accept", json!({ "room": room })).await;
+    carol.join(room).await;
+    for one in [&alice, &bob] {
+        one.until("everyone", "rooms.info", json!({ "room": room }), |info| {
+            let people = info["people"].as_array().unwrap();
+            people.iter().filter(|one| one["invited"] == false).count() == 3
+        })
+        .await;
+        one.run("timeline.open", json!({ "room": room })).await;
+    }
+    alice
+        .run(
+            "timeline.send_file",
+            json!({
+                "room": room, "name": "pier.pdf", "mime": "application/pdf", "caption": "The pier",
+                "data": STANDARD.encode(b"A picture".repeat(500)),
+            }),
+        )
+        .await;
+    let first = bob.sees(room, "The pier").await;
+    let source = &first["file"]["source"];
+    // It comes by itself. From then on the server doesn't have it any more.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let forgotten = |request: &str| {
+        let gone = json!({ "errcode": "M_NOT_FOUND", "error": "gone" });
+        request.contains("/media/").then_some((404, gone))
+    };
+    between.set(forgotten);
+    let is_here = async |who: &Device| {
+        let got = who
+            .engine
+            .dispatch("media.get", json!({ "source": source }));
+        got.await.is_ok()
+    };
+    assert!(is_here(&bob).await);
+
+    let mut other_key = source["file"].clone();
+    other_key["key"]["k"] = json!("A".repeat(43));
+    for file in [&source["file"], &other_key] {
+        let content = json!({
+            "msgtype": "m.file", "body": "mine", "filename": "mine", "file": file,
+            "info": { "size": 1_000_000_000 },
+        });
+        let event = carol.send(room, "m.room.message", content).await;
+        let of = |items: &[Value], kind: &str| {
+            let one = items.iter().find(|item| item["event"] == *event);
+            one.is_some_and(|one| one["kind"] == kind)
+        };
+        bob.messages(room, "Carol's message", |items| of(items, "message"))
+            .await;
+        carol.delete(room, &event).await;
+        bob.messages(room, "the deletion", |items| of(items, "deleted"))
+            .await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(is_here(&bob).await, "it went with Carol's message");
+    }
+
+    // A deletion that nobody asked for, or could ask for.
+    let event = first["event"].clone();
+    let answers = Mutex::new(0);
+    let invented = json!({ "pos": "0", "rooms": { room: { "timeline": [{
+        "type": "m.room.redaction", "event_id": "$invented", "sender": "@nobody:pqc.localhost",
+        "origin_server_ts": 1_700_000_000_000_u64, "redacts": event, "content": { "redacts": event },
+    }] } } });
+    between.set(move |request| {
+        let mut answers = answers.lock().unwrap();
+        if request.contains("/sync") && *answers < 6 {
+            *answers += 1;
+            return Some((200, invented.clone()));
+        }
+        forgotten(request)
+    });
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    bob.sees(room, "The pier").await;
+    assert!(
+        is_here(&bob).await,
+        "it went with a deletion that didn't count"
+    );
+
+    // With its own message it goes.
+    alice
+        .run("timeline.delete", json!({ "room": room, "event": event }))
+        .await;
+    bob.messages(room, "the deletion", |items| {
+        find(items, "The pier").is_none()
+    })
+    .await;
+    for _ in 0..40 {
+        if !is_here(&bob).await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    panic!("the file is still on the device");
 }
 
 #[tokio::test(flavor = "multi_thread")]

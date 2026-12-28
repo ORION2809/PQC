@@ -19,19 +19,23 @@ use matrix_sdk::{
         MediaRetentionPolicy,
     },
     ruma::{
-        EventId, OwnedMxcUri,
+        EventId, OwnedEventId, OwnedMxcUri,
         events::room::{
             MediaSource,
-            message::{MessageType, OriginalSyncRoomMessageEvent},
+            message::{MessageType, OriginalSyncRoomMessageEvent, RoomMessageEventContent},
             redaction::SyncRoomRedactionEvent,
         },
     },
 };
+use matrix_sdk_ui::timeline::EventTimelineItem;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::{Mutex, Semaphore};
 
-use crate::{Active, Engine, Error, Result, disappearing::now};
+use crate::{
+    Active, Engine, Error, Result,
+    disappearing::{self, now},
+};
 
 /// How long a file may take without a single new byte. A whole file has no limit, since nobody
 /// knows how big it is or how slow the line. But a connection can die without a word, and then a
@@ -89,8 +93,10 @@ impl MediaFetcher for Fetcher {
 
 const WAITING: &[u8] = b"nacre.files.waiting";
 const FETCHED: &[u8] = b"nacre.files.fetched";
-/// Followed by the message: which files belong to it.
+/// Followed by the message: which files it names.
 const OF_MESSAGE: &str = "nacre.files.of.";
+/// Followed by the file: the message that it came with.
+const CAME_WITH: &str = "nacre.files.came_with.";
 const MB: u64 = 1024 * 1024;
 const DAY: u64 = 24 * 60 * 60 * 1000;
 const PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
@@ -137,6 +143,23 @@ struct Waiting {
     tries: u8,
 }
 
+/// Everyone in a chat knows where its files are and can name them again in a message of their own.
+/// So a file belongs to the first message that named it, and goes only with that one.
+#[derive(Serialize, Deserialize)]
+struct CameWith {
+    message: OwnedEventId,
+    /// When the server got the message.
+    at: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum OfMessage {
+    Files(Vec<MediaSource>),
+    /// From before it was remembered which file came with which message.
+    Addresses(Vec<OwnedMxcUri>),
+}
+
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
 struct Fetched {
     day: u64,
@@ -146,6 +169,7 @@ struct Fetched {
 pub(crate) struct Files {
     waiting: Mutex<Option<Vec<Waiting>>>,
     fetched: Mutex<()>,
+    owners: Mutex<()>,
     turns: Semaphore,
 }
 
@@ -154,6 +178,7 @@ impl Default for Files {
         Self {
             waiting: Default::default(),
             fetched: Default::default(),
+            owners: Default::default(),
             turns: Semaphore::new(2),
         }
     }
@@ -183,12 +208,35 @@ fn uri(source: &MediaSource) -> &OwnedMxcUri {
     }
 }
 
+/// The whole description, with key and hash. The address alone doesn't say which file it is.
+fn name(source: &MediaSource) -> String {
+    serde_json::to_string(source).unwrap_or_default()
+}
+
+fn is(one: &MediaSource, other: &MediaSource) -> bool {
+    name(one) == name(other)
+}
+
 /// How much to take in for a file whose message says this size.
 fn at_most(source: &MediaSource, size: Option<u64>) -> u64 {
     match (size, source) {
         (Some(size), _) => size.saturating_add(size / 10 + 64 * 1024).min(LARGEST),
         (None, MediaSource::Encrypted(_)) => LARGEST,
         (None, MediaSource::Plain(_)) => LARGEST_PICTURE,
+    }
+}
+
+/// Take a file off this device, but nothing else that has the same address.
+async fn remove(client: &Client, source: &MediaSource) {
+    // Finds it also where earlier versions kept it.
+    if is_cached(client, source).await {
+        let request = MediaRequestParameters {
+            source: source.clone(),
+            format: MediaFormat::File,
+        };
+        if let Err(error) = client.media().remove_media_content(&request).await {
+            tracing::error!("A file is still on this device: {error}");
+        }
     }
 }
 
@@ -242,7 +290,7 @@ impl Engine {
         }
         let (engine, weak) = (self.clone(), Arc::downgrade(active));
         active.client.add_event_handler(
-            move |event: OriginalSyncRoomMessageEvent, info: Option<EncryptionInfo>, _: Room| {
+            move |event: OriginalSyncRoomMessageEvent, info: Option<EncryptionInfo>, room: Room| {
                 let (engine, weak) = (engine.clone(), weak.clone());
                 async move {
                     let (Some(active), Some(_)) = (weak.upgrade(), info) else {
@@ -252,12 +300,15 @@ impl Engine {
                     if sources.is_empty() {
                         return;
                     }
-                    active.remember_files(&event.event_id, &sources).await;
+                    let own = event.sender == room.own_user_id();
+                    let at = event.origin_server_ts.get().into();
+                    let files: Vec<_> = sources.iter().map(|(source, _)| source.clone()).collect();
+                    active.claim_files(&event.event_id, at, own, files).await;
+                    active.wait_for_files(&sources).await;
                     // Not here: messages wait until this function is through.
                     let again = weak.clone();
                     active.spawn(async move {
-                        for (source, _) in sources {
-                            let file = uri(&source);
+                        for (file, _) in &sources {
                             for wait in AGAIN {
                                 tokio::time::sleep(Duration::from_secs(wait)).await;
                                 let Some(active) = again.upgrade() else {
@@ -266,7 +317,7 @@ impl Engine {
                                 engine.keep(&active, file).await;
                                 let waiting = active.waiting().await;
                                 let mut waiting = waiting.iter().filter(|one| !one.later);
-                                if !waiting.any(|one| uri(&one.source) == file) {
+                                if !waiting.any(|one| is(&one.source, file)) {
                                     break;
                                 }
                             }
@@ -283,9 +334,22 @@ impl Engine {
                 let weak = weak.clone();
                 async move {
                     let rules = room.clone_info().room_version_rules_or_default().redaction;
-                    if let (Some(active), Some(message)) = (weak.upgrade(), event.redacts(&rules)) {
-                        active.forget_files_of(message).await;
-                    }
+                    let (Some(active), Some(message)) = (weak.upgrade(), event.redacts(&rules))
+                    else {
+                        return;
+                    };
+                    let message = message.to_owned();
+                    // Anyone can ask for it, or be named as the one who did. The files go when the
+                    // message on this device did, which happens a moment later.
+                    active.spawn(async move {
+                        for wait in [0, 1, 5, 30] {
+                            tokio::time::sleep(Duration::from_secs(wait)).await;
+                            let Some(active) = weak.upgrade() else { return };
+                            if disappearing::is_deleted_here(&room, &message).await {
+                                return active.forget_files_of(&message).await;
+                            }
+                        }
+                    });
                 }
             });
 
@@ -296,7 +360,7 @@ impl Engine {
                 tokio::time::sleep(Duration::from_secs(60)).await;
                 let Some(active) = weak.upgrade() else { return };
                 for file in active.waiting().await {
-                    engine.keep(&active, uri(&file.source)).await;
+                    engine.keep(&active, &file.source).await;
                 }
                 drop(active);
                 tokio::time::sleep(Duration::from_secs(60 * 60)).await;
@@ -305,11 +369,11 @@ impl Engine {
     }
 
     /// Fetch a file that waits, unless it's too much.
-    async fn keep(&self, active: &Active, file: &OwnedMxcUri) {
+    async fn keep(&self, active: &Active, file: &MediaSource) {
         let Ok(_turn) = active.files.turns.acquire().await else {
             return;
         };
-        let find = |all: Vec<Waiting>| all.into_iter().find(|one| uri(&one.source) == file);
+        let find = |all: Vec<Waiting>| all.into_iter().find(|one| is(&one.source, file));
         let Some(mut one) = find(active.waiting().await) else {
             return;
         };
@@ -343,7 +407,7 @@ impl Engine {
         let changed = later != one.later;
         active
             .change_waiting(|all| {
-                if let Some(now) = all.iter_mut().find(|now| uri(&now.source) == file) {
+                if let Some(now) = all.iter_mut().find(|now| is(&now.source, file)) {
                     (now.later, now.tries) = (later, one.tries);
                 }
             })
@@ -354,13 +418,13 @@ impl Engine {
     }
 
     /// Nothing to wait for any more.
-    async fn is_here(&self, active: &Active, file: &OwnedMxcUri) {
+    async fn is_here(&self, active: &Active, file: &MediaSource) {
         let later = active.files_for_later().await;
         active
-            .change_waiting(|all| all.retain(|one| uri(&one.source) != file))
+            .change_waiting(|all| all.retain(|one| !is(&one.source, file)))
             .await;
         let now = active.files_for_later().await;
-        if now != later {
+        if now.len() != later.len() {
             self.emit("media.waiting", now);
         }
     }
@@ -372,10 +436,9 @@ impl Engine {
         source: MediaSource,
         size: Option<u64>,
     ) -> Result<Vec<u8>> {
-        let file = uri(&source).clone();
         let most = at_most(&source, size);
-        let (bytes, _) = fetch(&active.client, source, most).await?;
-        self.is_here(active, &file).await;
+        let (bytes, _) = fetch(&active.client, source.clone(), most).await?;
+        self.is_here(active, &source).await;
         Ok(bytes)
     }
 }
@@ -410,11 +473,11 @@ impl Active {
         self.save(WAITING, all).await;
     }
 
-    /// The addresses of the files that aren't here and don't come by themselves today.
-    pub(crate) async fn files_for_later(&self) -> Vec<OwnedMxcUri> {
+    /// The files that aren't here and don't come by themselves today.
+    pub(crate) async fn files_for_later(&self) -> Vec<MediaSource> {
         let all = self.waiting().await;
-        let later = all.iter().filter(|one| one.later);
-        later.map(|one| uri(&one.source).clone()).collect()
+        let later = all.into_iter().filter(|one| one.later);
+        later.map(|one| one.source).collect()
     }
 
     /// Adds to what was fetched today, and says how much that is.
@@ -434,35 +497,92 @@ impl Active {
         fetched.bytes
     }
 
-    async fn remember_files(&self, message: &EventId, files: &[(MediaSource, Option<u64>)]) {
-        let uris: Vec<_> = files.iter().map(|(source, _)| uri(source)).collect();
-        let key = format!("{OF_MESSAGE}{message}");
-        self.save(key.as_bytes(), &uris).await;
+    async fn wait_for_files(&self, files: &[(MediaSource, Option<u64>)]) {
         self.change_waiting(|all| {
             for (source, size) in files {
-                all.retain(|one| uri(&one.source) != uri(source));
-                all.push(Waiting {
-                    source: source.clone(),
-                    size: *size,
-                    later: false,
-                    tries: 0,
-                });
+                // What the first message says about it stays.
+                if !all.iter().any(|one| is(&one.source, source)) {
+                    all.push(Waiting {
+                        source: source.clone(),
+                        size: *size,
+                        later: false,
+                        tries: 0,
+                    });
+                }
             }
         })
         .await;
     }
 
-    pub(crate) async fn forget_files_of(&self, message: &EventId) {
+    /// Remember which files came with a message, for when it is deleted.
+    async fn claim_files(&self, message: &EventId, at: u64, own: bool, files: Vec<MediaSource>) {
         let key = format!("{OF_MESSAGE}{message}");
-        let Some(files) = self.saved::<Vec<OwnedMxcUri>>(key.as_bytes()).await else {
+        let _guard = self.files.owners.lock().await;
+        let before = self.saved::<OfMessage>(key.as_bytes()).await;
+        if let Some(OfMessage::Files(_)) = before {
+            return;
+        }
+        for file in &files {
+            let key = format!("{CAME_WITH}{}", name(file));
+            let first = match self.saved::<CameWith>(key.as_bytes()).await {
+                // Older messages can arrive later.
+                Some(first) => at < first.at,
+                // What is here already came with a message from before this was remembered, or was
+                // sent from here.
+                None => own || before.is_some() || !is_cached(&self.client, file).await,
+            };
+            if first {
+                let message = message.to_owned();
+                self.save(key.as_bytes(), &CameWith { message, at }).await;
+            }
+        }
+        self.save(key.as_bytes(), &OfMessage::Files(files)).await;
+    }
+
+    /// The same for a message that didn't just arrive.
+    pub(crate) async fn claim_files_in(&self, event: &EventTimelineItem) {
+        // As it was sent. An edit is a message of its own, and a later one.
+        let first = event.original_json();
+        let first =
+            first.and_then(|raw| raw.get_field::<RoomMessageEventContent>("content").ok()?);
+        let (Some(id), Some(message)) = (event.event_id(), first) else {
             return;
         };
-        self.change_waiting(|all| all.retain(|one| !files.contains(uri(&one.source))))
-            .await;
-        for file in &files {
-            let _ = self.client.media().remove_media_content_for_uri(file).await;
+        let files = everything_in(&message.msgtype);
+        if !files.is_empty() {
+            let files = files.into_iter().map(|(source, _)| source).collect();
+            let at = event.timestamp().get().into();
+            self.claim_files(id, at, event.is_own(), files).await;
         }
+    }
+
+    pub(crate) async fn forget_files_of(&self, message: &EventId) {
+        let key = format!("{OF_MESSAGE}{message}");
         let store = self.client.state_store();
+        let _guard = self.files.owners.lock().await;
+        match self.saved::<OfMessage>(key.as_bytes()).await {
+            Some(OfMessage::Files(files)) => {
+                for file in &files {
+                    let first = format!("{CAME_WITH}{}", name(file));
+                    let known = self.saved::<CameWith>(first.as_bytes()).await;
+                    if known.is_none_or(|first| first.message != message) {
+                        continue;
+                    }
+                    self.change_waiting(|all| all.retain(|one| !is(&one.source, file)))
+                        .await;
+                    remove(&self.client, file).await;
+                    let _ = store.remove_custom_value(first.as_bytes()).await;
+                }
+            }
+            Some(OfMessage::Addresses(files)) => {
+                self.change_waiting(|all| all.retain(|one| !files.contains(uri(&one.source))))
+                    .await;
+                for file in &files {
+                    let _ = self.client.media().remove_media_content_for_uri(file).await;
+                }
+            }
+            None => return,
+        }
         let _ = store.remove_custom_value(key.as_bytes()).await;
     }
 }
