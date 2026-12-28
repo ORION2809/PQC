@@ -15,7 +15,7 @@ when they're used as planned. This looks for the rest.
 | `gadget.mjs` | One device: a window, and what the interface asks the engine |
 | `book.mjs`, `checks.mjs` | What should be true, and whether it is |
 | `run.mjs` | A round |
-| `bugs.mjs` | Every known bug in a few steps, to see whether it's still there |
+| `bugs.mjs` | Every bug that was found, in a few steps. The fixed ones have to stay away |
 
 ## Start a round
 

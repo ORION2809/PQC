@@ -93,7 +93,7 @@ keys: {${livekit.key}: ${livekit.secret}}
     const wire = await line(ports, seed)
     const env = { ...world, NACRE_SHIM_OWN: own, NACRE_CALL_SERVICE: '', RUST_BACKTRACE: '1' }
     const up = async () => {
-      start(`engine-${name}`, 'env', ['-u', 'NACRE_CALL_SERVICE', join(bin, 'nacre-bridge'), folder, join(REPO, 'app/ui/dist'), `127.0.0.1:${port}`], { env })
+      start(`engine-${name}`, 'env', ['-u', 'NACRE_CALL_SERVICE', join(bin, 'nacre-bridge'), folder, process.env.NACRE_UI ?? join(REPO, 'app/ui/dist'), `127.0.0.1:${port}`], { env })
       await answers(`http://127.0.0.1:${port}/`, `engine-${name}`)
     }
     await up()

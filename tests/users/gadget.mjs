@@ -66,6 +66,14 @@ function ear({ skew }) {
     if (event === 'timeline.changes') ear.follow(data.room, data.session, data.changes)
     if (event === 'timeline.typing') ear.writing[data.room] = data.people
   }
+  // Asks the engine something behind the interface's back.
+  const own = new Map()
+  let socket = null
+  ear.run = (command, args = {}) => new Promise((resolve, reject) => {
+    const id = 1e9 + own.size
+    own.set(id, ({ ok, error }) => (error ? reject(new Error(error.message)) : resolve(ok)))
+    Socket.prototype.send.call(socket, JSON.stringify({ id, command, args }))
+  })
   const Socket = window.WebSocket
   window.WebSocket = class extends Socket {
     constructor(url, ...rest) {
@@ -73,6 +81,7 @@ function ear({ skew }) {
       if (!/\/engine\?profile=/.test(url)) return
       this.addEventListener('message', ({ data }) => {
         const message = JSON.parse(data)
+        if (own.has(message.id)) return void own.get(message.id)(message)
         if (message.event) ear.event(message.event, message.data)
         else ear.answered(message.id, message.ok, message.error)
       })
@@ -81,6 +90,7 @@ function ear({ skew }) {
         ear.pending.clear()
       })
       this.ours = true
+      socket = this
     }
     send(data) {
       if (this.ours) {

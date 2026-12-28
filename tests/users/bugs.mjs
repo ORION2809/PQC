@@ -1,4 +1,5 @@
-// Every known bug as a few steps, to see whether it's still there.
+// Every bug that was found, as a few steps. The fixed ones have to stay away: with any of them there
+// this ends with an error.
 //
 //     node tests/users/bugs.mjs --out <folder> [--only B1,B4] [--offset 100]
 //
@@ -176,6 +177,264 @@ const BUGS = {
       return { there: over === 'small-call', seen: { onTopOfStop: over } }
     },
   },
+  B10: {
+    words: 'Someone who hangs up while a call is connecting stays in it unseen, with the microphone on',
+    async run({ ann: g, ben, pair }) {
+      await g.enter(pair)
+      g.engine.line.set('slow')
+      await g.button('Voice call').click()
+      await until(async () => (await g.look()).call === 'connecting', 4000, 40)
+      await wait(700)
+      await g.button('Leave the call').first().click()
+      await wait(12_000)
+      g.engine.line.set('good')
+      await wait(3000)
+      const { members } = await g.page.evaluate((room) => window.ear.run('calls.members', { room }), pair)
+      const rang = await ben.page.getByTestId('incoming').isVisible()
+      await ben.button('Decline').click({ timeout: 1000 }).catch(() => {})
+      return { there: members.length > 0 || rang, seen: { inTheCallAccordingToTheChat: members.length, otherPhoneStillRinging: rang } }
+    },
+  },
+  B11: {
+    words: 'A caller hangs up right away: the other phone goes on ringing, and answering calls back',
+    async run({ ann: g, ben, pair }) {
+      await g.enter(pair)
+      await g.button('Voice call').click()
+      await ben.page.getByTestId('incoming').waitFor({ timeout: 15_000 })
+      await g.button('Leave the call').first().click()
+      const began = Date.now()
+      const stopped = await until(async () => !(await ben.page.getByTestId('incoming').isVisible()), 15_000, 100)
+      const seconds = (Date.now() - began) / 1000
+      if (!stopped) await ben.button('Decline').click({ timeout: 1000 }).catch(() => {})
+      return { there: seconds > 5, seen: { secondsUntilItStopped: stopped ? seconds : 'more than 15' } }
+    },
+  },
+  B12: {
+    words: 'Nobody answers: “Ringing…” stands there for ever',
+    async run({ ann: g, ben, pair }) {
+      ben.engine.line.set('cut')
+      await g.enter(pair)
+      await g.button('Voice call').click()
+      await until(async () => (await g.look()).call === 'waiting', 15_000)
+      const over = await until(async () => !(await g.look()).call, 62_000, 500)
+      const toast = (await g.look()).toasts.map((one) => one.text)
+      if (!over) await g.button('Leave the call').first().click()
+      ben.engine.line.set('good')
+      await wait(3000)
+      return { there: !over, seen: { toast } }
+    },
+  },
+  B13: {
+    words: 'A new recovery key made in the settings is never shown',
+    async run({ cleo: g }) {
+      await g.home()
+      await g.button('Settings').first().click().catch(() => {})
+      await g.page.keyboard.press('Control+,')
+      await g.page.getByRole('button', { name: /^Account/ }).first().click()
+      await g.page.getByRole('button', { name: /recovery key/i }).first().click()
+      await g.button('Create recovery key').click()
+      const shown = await until(() => g.page.getByTestId('recovery-key').isVisible(), 15_000)
+      const heading = await g.page.evaluate(() => [...document.querySelectorAll('h1')].filter((one) => one.checkVisibility()).map((one) => one.textContent))
+      if (shown) {
+        const last = await g.page.getByTestId('recovery-key').locator('span').last().textContent()
+        await g.page.getByRole('button', { name: 'I kept it' }).click()
+        await g.page.getByLabel('Last group').fill(last)
+        await g.button('Done').click()
+        await wait(800)
+      }
+      const inSettings = await g.page.locator('dialog[open]').count()
+      if (!shown) await g.reload()
+      return { there: !shown || !inSettings, seen: { shown, heading, stillInSettings: Boolean(inSettings) } }
+    },
+  },
+  B14: {
+    words: 'Opened on a line that hangs, the app shows the empty form for a new account',
+    async run({ ben: g }) {
+      g.engine.line.set('hang')
+      const seen = new Set()
+      await g.crash(500)
+      await until(async () => {
+        const text = await g.page.evaluate(() => document.querySelector('h1')?.textContent ?? document.querySelector('.splash')?.ariaLabel).catch(() => null)
+        if (text) seen.add(text)
+        return text === 'Chats'
+      }, 12_000, 60)
+      g.engine.line.set('good')
+      await until(async () => (await g.look()).heading === 'home', 40_000)
+      return { there: seen.has('Private today, and built to stay private.') || !seen.has('Chats'), seen: [...seen] }
+    },
+  },
+  B15: {
+    words: 'The first photo after opening the app can’t be sent without a connection',
+    async run({ ann: g, pair }, c) {
+      await g.crash(300)
+      await until(async () => (await g.look()).heading === 'home', 40_000)
+      g.engine.line.set('cut')
+      await g.enter(pair)
+      await g.page.getByTestId('files').setInputFiles(file(c, 'photo', 'offline1'))
+      await g.page.getByRole('dialog').getByLabel('Caption').fill('from the train')
+      await g.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click()
+      const toast = new Set()
+      const there = await until(async () => {
+        for (const one of (await g.look()).toasts) toast.add(one.text)
+        return (await texts(g)).includes('from the train')
+      }, 20_000)
+      g.engine.line.set('good')
+      const sent = there && await until(async () => (await g.messages()).findLast((one) => one.text === 'from the train')?.state === 'sent', 40_000)
+      await g.tidy()
+      return { there: !sent, seen: { stoodInTheChat: Boolean(there), sentOnceBack: Boolean(sent), toast: [...toast] } }
+    },
+  },
+  B16: {
+    words: 'Someone who scrolled up and writes doesn’t get to see their own message',
+    async run({ ann: g, pair }) {
+      await g.enter(pair)
+      for (let n = 0; n < 30; n++) await g.page.evaluate(([room, text]) => window.ear.run('timeline.send', { room, text, mentions: [] }), [pair, `line ${n}\nand more`])
+      await wait(1500)
+      await g.page.locator('.timeline').hover(); await g.page.mouse.wheel(0, -900); await wait(600)
+      const up = await g.page.locator('.to-end').isVisible()
+      await type(g, 'where am I'); await g.page.keyboard.press('Enter'); await wait(1200)
+      const visible = await g.page.evaluate(() => { const view = document.querySelector('.timeline'); return view.scrollHeight - view.scrollTop - view.clientHeight < 80 })
+      await g.toEnd().catch(() => {})
+      return { there: up && !visible, seen: { hadScrolledUp: up, ownMessageInView: visible } }
+    },
+  },
+  B17: {
+    words: 'A menu opened with the keyboard: no entry has the focus, and Escape and the arrows do nothing',
+    async run({ ann: g, pair }) {
+      await g.enter(pair)
+      await g.page.locator('.message[data-event] .bubble').last().click({ button: 'right' })
+      await wait(300)
+      const focused = await g.page.evaluate(() => Boolean(document.activeElement?.closest('.menu')))
+      await g.page.keyboard.press('Escape'); await wait(300)
+      const open = await g.page.locator('.menu').count()
+      if (open) await g.page.mouse.click(5, 5)
+      return { there: !focused || open > 0, seen: { focusInMenu: focused, openAfterEscape: open > 0 } }
+    },
+  },
+  B18: {
+    words: 'The app lock of one account locks the next one on the same device',
+    async run(_, c) {
+      const g = (await c.blank('nils')).gadgets[0]
+      const join_ = async (name) => {
+        await g.page.getByLabel('Server').fill(g.engine.line.url)
+        await g.page.getByLabel('Username').fill(name)
+        await g.page.getByLabel('Password').fill('long enough 123')
+        await g.button('Create account').click()
+        await g.button('Create recovery key').click({ timeout: 60_000 })
+        await c.keep(g)
+      }
+      await join_('lockeda')
+      await g.page.evaluate(() => window.ear.run('app.set_passcode', { passcode: 'first one' }))
+      await g.page.evaluate(() => window.ear.run('account.logout', {}))
+      await g.page.getByLabel('Your name').waitFor()
+      await join_('lockedb')
+      const state = await g.page.evaluate(() => window.ear.run('app.state', {}))
+      return { there: state.has_passcode, seen: { nextAccountHasAppLock: state.has_passcode } }
+    },
+  },
+  B19: {
+    words: 'A forwarded message looks like the forwarder’s own words',
+    async run({ ann: g, ben, pair, second }) {
+      await g.enter(second); await post(g, second, 'I work on the 12th')
+      await g.menu((await g.messages()).findLast((one) => one.text === 'I work on the 12th').event, 'Forward')
+      await g.page.getByRole('dialog').getByRole('button', { name: /^Ben/ }).first().click()
+      await ben.enter(pair)
+      await until(async () => (await texts(ben)).some((text) => text.includes('I work on the 12th')), 20_000)
+      const marks = await ben.page.locator('.bubble .forwarded').count()
+      return { there: !marks, seen: { marks } }
+    },
+  },
+  B20: {
+    words: 'Rename opens with the keyboard on the button that closes it',
+    async run({ ann: g, group }) {
+      await g.enter(group)
+      await g.button('Chat details').click()
+      await g.button('Rename').click(); await wait(300)
+      await g.page.keyboard.press('ControlOrMeta+a')
+      await g.page.keyboard.type('Four of us'); await g.page.keyboard.press('Enter')
+      const renamed = await until(async () => (await g.look()).title === 'Four of us', 8000)
+      return { there: !renamed, seen: { title: (await g.look()).title } }
+    },
+  },
+  B21: {
+    words: 'Someone is removed from a group at the first touch, without a question',
+    async run({ ann: g, group }) {
+      await g.enter(group)
+      if (!(await g.look()).details) await g.button('Chat details').click()
+      await g.page.locator('.details .person', { hasText: 'Cleo' }).click()
+      await g.page.getByRole('menuitem', { name: 'Remove from group' }).click()
+      const asks = await until(() => g.page.getByRole('dialog', { name: 'Remove Cleo?' }).isVisible(), 3000)
+      return { there: !asks, seen: { asks: Boolean(asks) } }
+    },
+  },
+  B22: {
+    words: 'On a small phone the cards of the contact page are squeezed until their words are cut',
+    async run({ ben: g, pair }) {
+      await g.enter(pair)
+      await g.page.setViewportSize({ width: 320, height: 480 })
+      await g.button('Chat details').click(); await wait(600)
+      const cut = await g.page.evaluate(() => [...document.querySelectorAll('.details .card')].filter((card) => card.scrollHeight > card.clientHeight + 2).length)
+      await g.shot(join(out, 'shots', 'B22-small.png'))
+      await g.button('Close details').click()
+      await g.page.setViewportSize({ width: 390, height: 844 })
+      return { there: cut > 0, seen: { cardsCut: cut } }
+    },
+  },
+  B23: {
+    words: 'Stopping a check before it began warns both people that someone may be in between',
+    async run({ ann: g, ben, pair }) {
+      await g.enter(pair)
+      if (!(await g.look()).details) await g.button('Chat details').click()
+      await g.page.locator('.details').getByRole('button', { name: 'Verify' }).click()
+      await ben.page.getByRole('dialog').waitFor({ timeout: 15_000 })
+      await g.page.keyboard.press('Escape')
+      await until(async () => /stopped|Not confirmed/.test(await ben.page.getByRole('dialog').textContent().catch(() => '')), 10_000)
+      const words = await ben.page.getByRole('dialog').textContent()
+      return { there: /in between/.test(words), seen: { words } }
+    },
+  },
+  B24: {
+    words: 'A call to someone who hasn’t accepted the chat yet says “Ringing…” although nothing rings',
+    async run({ ann: g }, c) {
+      const nils = c.people.nils?.gadgets[0] ?? (await c.blank('nils')).gadgets[0]
+      if ((await nils.look()).heading !== 'home') {
+        await nils.page.getByLabel('Server').fill(nils.engine.line.url)
+        await nils.page.getByLabel('Your name').fill('Nils')
+        await nils.page.getByLabel('Username').fill('nilsnew')
+        await nils.page.getByLabel('Password').fill('long enough 123')
+        await nils.button('Create account').click()
+        await nils.button('Create recovery key').click({ timeout: 60_000 })
+        await c.keep(nils)
+      }
+      const { user_id } = await nils.page.evaluate(() => window.ear.run('app.state', {}))
+      const { room } = await g.page.evaluate((user) => window.ear.run('rooms.start_chat', { user }), user_id)
+      await until(async () => (await g.rooms())?.some((one) => one.id === room), 10_000)
+      await g.enter(room)
+      await g.button('Voice call').click()
+      const ended = await until(async () => !(await g.look()).call && (await g.look()).toasts.length, 12_000)
+      const toast = (await g.look()).toasts.map((one) => one.text)
+      if (!ended) await g.button('Leave the call').first().click()
+      return { there: !ended, seen: { toast } }
+    },
+  },
+  B25: {
+    words: 'A forgotten passcode: the lock screen has no way out',
+    async run({ cleo: g }) {
+      await g.page.evaluate(() => window.ear.run('app.set_passcode', { passcode: 'forgotten' }))
+      await g.page.evaluate(() => window.ear.run('app.lock', {}))
+      await g.page.getByRole('heading', { name: 'Locked.' }).waitFor()
+      const way = g.page.getByRole('button', { name: 'I forgot the passcode' })
+      if (!(await way.count())) {
+        await g.page.getByLabel('Passcode').fill('forgotten'); await g.button('Unlock').click()
+        return { there: true, seen: {} }
+      }
+      await way.click()
+      await g.button('Delete and start again').click()
+      const fresh = await until(async () => (await g.look()).state === 'signed_out', 15_000)
+      const state = await g.page.evaluate(() => window.ear.run('app.state', {}))
+      return { there: !fresh || state.has_passcode, seen: state }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, offset: { type: 'string', default: '0' } } })
@@ -203,4 +462,4 @@ for (const [id, bug] of Object.entries(BUGS)) {
 }
 writeFileSync(join(out, 'bugs.json'), JSON.stringify(results, null, 1))
 await c.close()
-process.exit(0)
+process.exit(Object.values(results).some((one) => one.there !== false) ? 1 : 0)
