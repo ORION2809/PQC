@@ -347,7 +347,8 @@ async fn response_to_http_response(
         observable.update(|o| o.total = content_length as usize);
 
         Either::Left(async move {
-            let mut out = BytesMut::with_capacity(content_length as usize);
+            // The server can say any length, so don't set memory aside for all of it.
+            let mut out = BytesMut::with_capacity(content_length.min(1024 * 1024) as usize);
             let mut stream = response.bytes_stream();
 
             while let Some(chunk) = stream.next().await.transpose()? {

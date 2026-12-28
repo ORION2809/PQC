@@ -16,7 +16,6 @@ use matrix_sdk::{
     attachment::{
         AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo, Thumbnail,
     },
-    media::{MediaFormat, MediaRequestParameters},
     room::reply::{EnforceThread, Reply},
     ruma::{
         OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, UInt, UserId,
@@ -296,19 +295,14 @@ impl Engine {
                 #[derive(Deserialize)]
                 struct Get {
                     source: MediaSource,
+                    size: Option<u64>,
                 }
-                let Get { source } = parse(args)?;
-                let request = MediaRequestParameters {
-                    source,
-                    format: MediaFormat::File,
-                };
-                let bytes = active
-                    .client
-                    .media()
-                    .get_media_content(&request, true)
-                    .await?;
+                let Get { source, size } = parse(args)?;
+                let bytes = self.file(&active, source, size).await?;
                 Some(json!({ "data": STANDARD.encode(bytes) }))
             }
+            // Which files aren't on this device and only come when someone asks.
+            "media.waiting" => Some(json!(active.files_for_later().await)),
             _ => None,
         })
     }
@@ -965,7 +959,7 @@ fn quoted(event: &EmbeddedEvent, own: &UserId) -> Value {
     value
 }
 
-fn message_json(message: &MessageType) -> Value {
+pub(crate) fn message_json(message: &MessageType) -> Value {
     let file =
         |kind: &str, source: &MediaSource, name: &str, caption: Option<&str>, info: Value| {
             json!({

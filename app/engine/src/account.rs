@@ -489,6 +489,7 @@ impl Engine {
             call: Default::default(),
             rings: Default::default(),
             endings: Default::default(),
+            files: Default::default(),
             tasks: Default::default(),
         });
 

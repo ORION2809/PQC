@@ -2,7 +2,7 @@ import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, FileText, Forward, 
 import { type ReactNode, memo, useEffect, useRef, useState } from 'react'
 import { run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, length, membership, size, state, thumbnail } from '../format'
-import { mediaUrl, useMedia } from '../media'
+import { mediaUrl, useMedia, useNotHere } from '../media'
 import { attempt, say } from '../store'
 import { saveFile } from '../system'
 import type { FileInfo, Item, Quote, RoomSummary } from '../types'
@@ -210,7 +210,24 @@ function linked(text: string, mentions: string[] | undefined, nameOf: (user: str
 }
 
 function FileView({ kind, file, sent }: { kind: string; file: FileInfo; sent: boolean }) {
-  if (kind === 'image' || kind === 'video') return <Picture kind={kind} file={file} />
+  const away = useNotHere(file.source)
+  return (
+    <>
+      <FileBox kind={kind} file={file} sent={sent} away={away} />
+      {away && <Away />}
+    </>
+  )
+}
+
+/** The server forgets files. One that didn't come by itself would be gone then. */
+function Away() {
+  const [days, setDays] = useState<number | null>(null)
+  useEffect(() => { run<{ days: number | null }>('account.server_keeps').then((answer) => setDays(answer.days), () => {}) }, [])
+  return <small className="away">Not on this device yet.{days ? ` The server deletes it ${days} days after it was sent, so open it before that.` : ' It comes when you open it.'}</small>
+}
+
+function FileBox({ kind, file, sent, away }: { kind: string; file: FileInfo; sent: boolean; away: boolean }) {
+  if (kind === 'image' || kind === 'video') return <Picture kind={kind} file={file} away={away} />
   if (kind === 'voice' || kind === 'audio') return <Sound file={file} voice={kind === 'voice'} />
   return (
     <button type="button" className="file" disabled={!sent} onClick={() => save(file)}>
@@ -221,21 +238,21 @@ function FileView({ kind, file, sent }: { kind: string; file: FileInfo; sent: bo
 }
 
 export async function save(file: FileInfo) {
-  const url = await attempt(mediaUrl(file.source, 'application/octet-stream'))
+  const url = await attempt(mediaUrl(file.source, 'application/octet-stream', file.info?.size))
   if (!url) return
   await attempt(fetch(url).then((answer) => answer.blob()).then((bytes) => saveFile(file.name, bytes)))
 }
 
-function Picture({ kind, file }: { kind: string; file: FileInfo }) {
+function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boolean }) {
   const [open, setOpen] = useState(false)
   const small = thumbnail(file)
-  const { url, failed } = useMedia(small ?? (kind === 'image' ? file.source : null), small ? 'image/jpeg' : file.info?.mimetype)
+  const { url, failed } = useMedia(small ?? (kind === 'image' && !away ? file.source : null), small ? 'image/jpeg' : file.info?.mimetype, small ? file.info?.thumbnail_info?.size : file.info?.size)
   const { w = 4, h = 3 } = file.info ?? {}
   const width = Math.min(320, Math.max(150, (w / h) * 340))
   return (
     <>
       <button type="button" className="picture-button" style={{ width, aspectRatio: `${w} / ${h}` }} onClick={() => setOpen(true)} aria-label={`Open ${FILE_WORDS[kind].toLowerCase()} ${file.name}${kind === 'video' && file.info?.duration ? `, ${length(file.info.duration)}` : ''}`}>
-        {url ? <img src={url} alt="" /> : failed ? <span className="picture-gone">Not loaded</span> : <span className="picture-wait" />}
+        {url ? <img src={url} alt="" /> : failed ? <span className="picture-gone">Not loaded</span> : !away && <span className="picture-wait" />}
         {kind === 'video' && <span className="play"><Play size={24} fill="currentColor" aria-hidden /></span>}
         {kind === 'video' && file.info?.duration && <span className="duration">{length(file.info.duration)}</span>}
       </button>
@@ -245,7 +262,7 @@ function Picture({ kind, file }: { kind: string; file: FileInfo }) {
 }
 
 function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose: () => void }) {
-  const { url, failed } = useMedia(file.source, file.info?.mimetype)
+  const { url, failed } = useMedia(file.source, file.info?.mimetype, file.info?.size)
   const box = useRef<HTMLDialogElement>(null)
   useEffect(() => box.current!.showModal(), [])
   return (
@@ -270,7 +287,7 @@ function Sound({ file, voice }: { file: FileInfo; voice: boolean }) {
   useEffect(() => () => audio.current?.pause(), [])
   async function toggle() {
     if (!audio.current) {
-      const url = await attempt(mediaUrl(file.source, file.info?.mimetype ?? 'audio/webm'))
+      const url = await attempt(mediaUrl(file.source, file.info?.mimetype ?? 'audio/webm', file.info?.size))
       if (!url) return
       const player = (audio.current = new Audio(url))
       player.ontimeupdate = () => setAt(player.currentTime * 1000)

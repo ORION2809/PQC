@@ -40,6 +40,7 @@ export type FileInfo = {
     h?: number
     duration?: number
     thumbnail_file?: object
+    thumbnail_info?: { size?: number }
     thumbnail_url?: string
   }
 }

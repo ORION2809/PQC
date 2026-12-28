@@ -81,6 +81,7 @@ Changed:
 - `crates/matrix-sdk/src/encryption/identities/users.rs`
 - `crates/matrix-sdk/src/encryption/mod.rs`
 - `crates/matrix-sdk/src/encryption/secret_storage/secret_store.rs`
+- `crates/matrix-sdk/src/http_client/mod.rs`
 - `crates/matrix-sdk/src/latest_events/latest_event/builder.rs`
 - `crates/matrix-sdk/src/lib.rs`
 - `crates/matrix-sdk/src/room/futures.rs`

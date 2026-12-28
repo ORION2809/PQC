@@ -62,6 +62,7 @@ pub(crate) struct Active {
     pub call: Mutex<Option<Arc<calls::OpenCall>>>,
     pub rings: calls::Rings,
     pub endings: Arc<disappearing::Endings>,
+    pub files: files::Files,
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
 }
 

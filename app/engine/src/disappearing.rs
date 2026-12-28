@@ -211,6 +211,7 @@ impl Engine {
                 wait = wait.min(Duration::from_millis(due - now()));
                 continue;
             }
+            active.forget_files_of(&id).await;
             for file in &ending.files {
                 let _ = active
                     .client

@@ -4,10 +4,7 @@
 #![recursion_limit = "512"]
 
 use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -380,10 +377,10 @@ async fn deleting_a_message_doesnt_depend_on_what_others_wrote_about_it() {
     panic!("the message is still on the server");
 }
 
-/// A way to the server on which messages get stuck while it's `stuck`.
+/// A way to the server on which requests with `stuck` in their address get lost.
 struct Line {
     address: String,
-    stuck: Arc<AtomicBool>,
+    stuck: Arc<Mutex<Option<&'static str>>>,
 }
 
 impl Line {
@@ -391,7 +388,7 @@ impl Line {
         let server = server.strip_prefix("http://").unwrap().to_owned();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
-        let stuck = Arc::new(AtomicBool::new(false));
+        let stuck = Arc::new(Mutex::new(None::<&str>));
         let state = stuck.clone();
         tokio::spawn(async move {
             while let Ok((near, _)) = listener.accept().await {
@@ -403,8 +400,9 @@ impl Line {
                 tokio::spawn(async move {
                     let mut part = vec![0; 65536];
                     while let Ok(length @ 1..) = from_app.read(&mut part).await {
-                        let message = part[..length].windows(6).any(|word| word == b"/send/");
-                        if message && state.load(Ordering::SeqCst) {
+                        let stuck = *state.lock().unwrap();
+                        let sent = String::from_utf8_lossy(&part[..length]);
+                        if stuck.is_some_and(|stuck| sent.contains(stuck)) {
                             return;
                         }
                         if to_server.write_all(&part[..length]).await.is_err() {
@@ -433,7 +431,7 @@ async fn a_waiting_message_goes_only_to_the_person_it_was_written_to() {
         .await;
     bob.sees(&room, "Hello").await;
 
-    line.stuck.store(true, Ordering::SeqCst);
+    *line.stuck.lock().unwrap() = Some("/send/");
     let text = "Only for you, Bob";
     alice
         .run("timeline.send", json!({ "room": room, "text": text }))
@@ -461,7 +459,7 @@ async fn a_waiting_message_goes_only_to_the_person_it_was_written_to() {
             |info| info["people"].as_array().unwrap().len() == 3,
         )
         .await;
-    line.stuck.store(false, Ordering::SeqCst);
+    *line.stuck.lock().unwrap() = None;
 
     let items = alice
         .messages(&room, "an answer", |items| {
@@ -524,6 +522,89 @@ async fn a_message_is_kept_for_as_long_as_its_sender_saw() {
         let message = bob.sees(&room, text).await;
         assert_eq!(message["expires_at"].is_u64(), shown != 0, "{message:#}");
     }
+}
+
+/// Needs `NACRE_TEST_FILES=50000,120000`: what is fetched by itself of one file, and in a day.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_come_by_themselves_but_not_without_end() {
+    let Some(server) = server() else { return };
+    if std::env::var("NACRE_TEST_FILES").as_deref() != Ok("50000,120000") {
+        eprintln!("NACRE_TEST_FILES isn't set, so this test is skipped");
+        return;
+    }
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let line = Line::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&line.address, "bob"));
+    let room = chat(&alice, &bob, &bob_id).await;
+    let send = async |name: &str, length: usize| {
+        let file = json!({
+            "room": room, "name": "file.pdf", "mime": "application/pdf", "caption": name,
+            "data": STANDARD.encode(name.as_bytes()[..1].repeat(length)),
+        });
+        alice.run("timeline.send_file", file).await;
+        let message = bob.sees(&room, name).await;
+        let file = message["file"].clone();
+        // It comes by itself a moment later.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        (message["event"].clone(), file)
+    };
+    let waiting = async |some: &[&Value]| {
+        let uris: Vec<_> = some
+            .iter()
+            .map(|file| &file["source"]["file"]["url"])
+            .collect();
+        bob.until("what waits", "media.waiting", json!({}), |list| {
+            *list == json!(uris)
+        })
+        .await;
+    };
+    let (_, large) = send("large", 60_000).await;
+    waiting(&[&large]).await;
+    let (message, first) = send("a", 45_000).await;
+    let (_, second) = send("b", 45_000).await;
+    let (_, third) = send("c", 45_000).await;
+    waiting(&[&large, &third]).await;
+    // Alice has them: she sent them.
+    assert_eq!(alice.run("media.waiting", json!({})).await, json!([]));
+
+    // Whoever wants it gets it.
+    let get = |file: &Value, size: &Value| json!({ "source": file["source"], "size": size });
+    let got = bob
+        .run("media.get", get(&large, &large["info"]["size"]))
+        .await;
+    assert_eq!(
+        STANDARD
+            .decode(got["data"].as_str().unwrap())
+            .unwrap()
+            .len(),
+        60_000
+    );
+    waiting(&[&third]).await;
+
+    // What arrives has to be about as large as the message says.
+    let (_, huge) = send("huge", 100_000).await;
+    let refused = get(&huge, &json!(1_000));
+    let refused = bob.engine.dispatch("media.get", refused).await;
+    assert_eq!(refused.unwrap_err().code, "too_big");
+
+    // A deleted message takes its file along.
+    let from_here = async |file: &Value| {
+        let got = bob.engine.dispatch("media.get", get(file, &Value::Null));
+        timeout(Duration::from_secs(4), got)
+            .await
+            .is_ok_and(|got| got.is_ok())
+    };
+    alice
+        .run("timeline.delete", json!({ "room": room, "event": message }))
+        .await;
+    bob.messages(&room, "the deletion", |items| {
+        items.iter().any(|m| m["kind"] == "deleted")
+    })
+    .await;
+    *line.stuck.lock().unwrap() = Some("/media/download/");
+    assert!(from_here(&second).await, "the other file went as well");
+    assert!(!from_here(&first).await, "the file is still on the device");
 }
 
 #[tokio::test(flavor = "multi_thread")]
