@@ -1075,6 +1075,7 @@ impl MediaFetcher for DefaultMediaFetcher {
                         let mut decrypted = Vec::with_capacity(content_len);
 
                         reader.read_to_end(&mut decrypted)?;
+                        matrix_sdk_base::crypto::remove_padding(&mut decrypted);
 
                         decrypted
                     };
