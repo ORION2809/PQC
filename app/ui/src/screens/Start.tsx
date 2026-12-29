@@ -234,7 +234,7 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
         <div className="recovery-key" data-testid="recovery-key">{parts.map((part, index) => <span key={index}>{part}</span>)}</div>
         <div className="pair">
           <Button onClick={async () => {
-            await copySecret(key)
+            if (await copySecret(key).then(() => false, () => true)) return say('That couldn’t be copied. Save it as a file, or write it down.', 'error')
             setCopied(true)
             say('Copied. Other apps can read it until you come back here.')
           }}><Copy size={17} aria-hidden /> Copy</Button>
@@ -249,7 +249,8 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
     <Frame title="Check your copy." lead="Type the last group of letters from where you kept the key.">
       <form className="stack" onSubmit={async (event) => {
         event.preventDefault()
-        if (typed.trim() !== last) return setWrong(true)
+        // Whoever brings the whole key along from their copy has shown even more.
+        if (![last, key].includes(typed.trim().replace(/\s+/g, ' '))) return setWrong(true)
         // First what the engine says of it: without that, the start screen would take the settings' place for a moment.
         let state: AppState
         try {

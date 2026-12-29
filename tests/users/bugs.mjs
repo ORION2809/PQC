@@ -2783,6 +2783,32 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: read !== 0 || awake !== 3 || !right || !after, seen: { read, awake, asleep, after } }
     },
   },
+  B130: {
+    words: 'Whoever brings the whole recovery key along from their copy is told that it’s wrong; and a copy that the system refuses says nothing',
+    async run({ cleo: g }) {
+      await settings(g, 'Account')
+      await g.page.getByRole('button', { name: /recovery key/i }).first().click()
+      await g.page.getByLabel('Your password').fill(PASSWORD)
+      await g.button('Go on').click()
+      await g.button('Create recovery key').click()
+      const shown = g.page.getByTestId('recovery-key')
+      await shown.waitFor({ timeout: 30_000 })
+      const key = (await shown.locator('span').allTextContents()).join(' ')
+      await g.page.evaluate(() => { navigator.clipboard.writeText = () => Promise.reject(new DOMException('Write permission denied.', 'NotAllowedError')) })
+      await g.button('Copy').click(); await wait(600)
+      const refused = (await g.look()).toasts
+      await g.page.getByRole('button', { name: 'I kept it' }).click()
+      await wait(500)
+      await g.page.getByLabel('Last group').fill(`  ${key}\n`)
+      await g.button('Done').click()
+      const wrong = await until(() => g.page.getByText('That’s not the last group').count(), 1500)
+      if (wrong) { await g.page.getByLabel('Last group').fill(key.split(' ').at(-1)); await g.button('Done').click() }
+      const over = await until(async () => !(await g.page.getByLabel('Last group').count()), 15_000)
+      g.owner.key = key
+      await g.reload()
+      return { there: Boolean(wrong) || !refused.length || !over, seen: { wrong: Boolean(wrong), refused, over } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

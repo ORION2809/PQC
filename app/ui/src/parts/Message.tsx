@@ -161,7 +161,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
           )}
           entries={[
             canAct ? { icon: CornerUpLeft, label: 'Reply', run: () => onReply(item) } : null,
-            item.text ? { icon: Copy, label: 'Copy text', run: () => navigator.clipboard.writeText(item.text!).then(() => say('Copied')) } : null,
+            item.text ? { icon: Copy, label: 'Copy text', run: () => navigator.clipboard.writeText(item.text!).then(() => say('Copied'), () => say('That couldn’t be copied.', 'error')) } : null,
             canForward ? { icon: Forward, label: 'Forward', run: () => setForwarding(true) } : null,
             item.editable && item.type === 'text' && canAct ? { icon: Pencil, label: 'Edit', run: () => onEdit(item) } : null,
             item.own && item.event && !over ? { icon: Trash2, label: 'Delete for everyone', danger: true, run: () => setDeleting(true) } : null,
