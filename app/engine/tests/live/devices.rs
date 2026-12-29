@@ -68,7 +68,7 @@ async fn a_new_password_that_is_cut_short_leaves_nobody_else_in() {
     let Some(server) = server() else { return };
     let between = Between::new(&server).await;
     let (phone, user, recovery) = register(&between.address, "phone").await;
-    let laptop = Device::new().await;
+    let mut laptop = Device::new().await;
     let login = json!({ "server": server, "username": user, "password": PASSWORD });
     laptop.run("account.login", login).await;
     laptop
