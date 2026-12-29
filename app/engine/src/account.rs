@@ -575,7 +575,10 @@ impl Engine {
             .build();
         let client = Box::pin(client).await.map_err(|error| {
             tracing::warn!("Couldn't reach the server: {error}");
-            Error::new("bad_server", "No chat server answers at that address.")
+            // The databases are opened here as well.
+            crate::error::of_a_full_disk(&error).unwrap_or_else(|| {
+                Error::new("bad_server", "No chat server answers at that address.")
+            })
         })?;
         // The address that was typed may lead to another one. Nothing secret
         // was sent yet.

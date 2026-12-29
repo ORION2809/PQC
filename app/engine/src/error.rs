@@ -133,13 +133,28 @@ fn from_http(error: &matrix_sdk::HttpError) -> Error {
     }
 }
 
+fn says_full(words: &str) -> bool {
+    words.contains("disk is full") || words.contains("No space left")
+}
+
+fn disk_full() -> Error {
+    Error::new(
+        "disk_full",
+        "This device has no space left. Free some and try again.",
+    )
+}
+
+/// If this error, or one that led to it, says that there's no space left.
+pub(crate) fn of_a_full_disk(error: &(dyn std::error::Error + 'static)) -> Option<Error> {
+    std::iter::successors(Some(error), |error| error.source())
+        .any(|error| says_full(&error.to_string()))
+        .then(disk_full)
+}
+
 fn internal(error: &impl std::fmt::Display) -> Error {
     let words = error.to_string();
-    if words.contains("disk is full") || words.contains("No space left") {
-        return Error::new(
-            "disk_full",
-            "This device has no space left. Free some and try again.",
-        );
+    if says_full(&words) {
+        return disk_full();
     }
     // Some parts of the library only hand on the words of a lost connection, with the address in
     // it, or say that a rule for notifications couldn't be changed. Nobody can do much with those.
@@ -187,5 +202,21 @@ impl From<matrix_sdk::IdParseError> for Error {
             "bad_id",
             "That isn’t a full address. It looks like @name:server.",
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("The store couldn't be opened")]
+    struct Outside(#[source] std::io::Error);
+
+    #[test]
+    fn a_full_disk_is_found_behind_other_errors() {
+        let full = Outside(std::io::Error::other("database or disk is full"));
+        assert_eq!(of_a_full_disk(&full).unwrap().code, "disk_full");
+        assert!(of_a_full_disk(&Outside(std::io::Error::other("no answer"))).is_none());
     }
 }
