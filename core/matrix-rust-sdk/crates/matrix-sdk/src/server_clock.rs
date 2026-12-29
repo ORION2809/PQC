@@ -1,0 +1,83 @@
+//! What time it is at the homeserver.
+//!
+//! The clock of a device can be wrong by minutes or, with the wrong time zone,
+//! by hours. Whatever is compared with a time that the server or another device
+//! wrote has to take that into account. Every answer of the server says when it
+//! was written.
+
+use std::{
+    sync::atomic::{AtomicI64, Ordering},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use http::{HeaderMap, header};
+
+/// Nothing is known yet.
+const UNKNOWN: i64 = i64::MIN;
+/// Milliseconds that the server is ahead of this device.
+static AHEAD: AtomicI64 = AtomicI64::new(UNKNOWN);
+
+/// Milliseconds that the server is ahead of this device, to about a second.
+/// Nothing before the first answer.
+pub fn ahead() -> Option<i64> {
+    Some(AHEAD.load(Ordering::Relaxed)).filter(|ahead| *ahead != UNKNOWN)
+}
+
+/// Start with what was known the last time, until the server answers.
+pub fn start_with(ahead: i64) {
+    let _ = AHEAD.compare_exchange(UNKNOWN, ahead, Ordering::Relaxed, Ordering::Relaxed);
+}
+
+/// Look at the time in an answer that took this long.
+///
+/// A server can write the time when it begins to answer, and a request for news
+/// is held for half a minute. So only quick answers count.
+pub(crate) fn heard(headers: &HeaderMap, took: Duration) {
+    if took > Duration::from_secs(2) || headers.contains_key(header::AGE) {
+        return;
+    }
+    let date = headers.get(header::DATE).and_then(|date| date.to_str().ok());
+    let Some(there) = date.and_then(|date| httpdate::parse_http_date(date).ok()) else { return };
+    let millis = |time: SystemTime| {
+        time.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64)
+    };
+    // It comes in whole seconds.
+    let there = millis(there) + 500 + took.as_millis() as i64 / 2;
+    AHEAD.store(there - millis(SystemTime::now()), Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_only_quick_answers_tell_the_time() {
+        let answer = |at: SystemTime| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::DATE, httpdate::fmt_http_date(at).parse().unwrap());
+            headers
+        };
+        let hour = Duration::from_secs(60 * 60);
+        // Other tests hear answers with the right time at the same moment.
+        let about = |ahead: i64| {
+            let near = |now: Option<i64>| now.is_some_and(|now| (now - ahead).abs() < 3_000);
+            near(ahead_after(&answer, ahead))
+        };
+        fn ahead_after(answer: &dyn Fn(SystemTime) -> HeaderMap, ahead: i64) -> Option<i64> {
+            let offset = Duration::from_millis(ahead.unsigned_abs());
+            let now = SystemTime::now();
+            let there = if ahead < 0 { now - offset } else { now + offset };
+            heard(&answer(there), Duration::from_millis(100));
+            super::ahead()
+        }
+        assert!((0..20).any(|_| about(3_600_000)));
+        assert!((0..20).any(|_| about(-3_600_000)));
+        // One that was held back says nothing about now.
+        heard(&answer(SystemTime::now() + hour * 5), Duration::from_secs(30));
+        assert!(super::ahead().unwrap() < 4 * 3_600_000);
+        heard(&HeaderMap::new(), Duration::ZERO);
+        // What was known before doesn't count any more.
+        start_with(5 * 3_600_000);
+        assert!(super::ahead().unwrap() < 4 * 3_600_000);
+    }
+}

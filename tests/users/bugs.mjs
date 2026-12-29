@@ -1483,6 +1483,56 @@ const BUGS = {
       return { there: each > 6, seen: { millisecondsPerLetter: Math.round(each * 10) / 10 } }
     },
   },
+  B72: {
+    words: 'Someone’s clock is an hour ahead: their phone never rings, and messages that disappear after five minutes are gone before they can be read',
+    async run({ ann: g }, c) {
+      const mia = (await c.add('mia', ['phone'])).gadgets[0]
+      const room = await c.together(g.owner, [mia.owner])
+      const run = (one, command, args) => one.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? {}, (error) => ({ error: error.message })), [command, args])
+      await run(g, 'rooms.change', { room, disappearing: 300 })
+      await mia.engine.kill(); mia.engine.clock(3600)
+      // Her app and its engine go by the same wrong clock.
+      await mia.page.addInitScript(() => { const Real = Date; window.Date = class extends Real { constructor(...rest) { rest.length ? super(...rest) : super(Real.now() + 3_600_000) } static now() { return Real.now() + 3_600_000 } } })
+      await mia.engine.up(); await mia.reload(); await until(async () => (await mia.look()).heading === 'home', 60_000)
+      await g.enter(room); await mia.enter(room); await wait(2500)
+      for (const [one, text] of [[g, 'from ann'], [mia, 'from mia']]) { await one.field.fill(text); await one.page.keyboard.press('Enter') }
+      await wait(6000)
+      const words = async (one) => (await one.messages()).map(({ text }) => text).filter((text) => /^from (ann|mia)$/.test(text)).join(', ')
+      const read = { ann: await words(g), mia: await words(mia) }
+      await g.button('Voice call').click()
+      const rang = await until(() => mia.page.getByTestId('incoming').isVisible(), 12_000)
+      await g.button('Leave the call').first().click({ timeout: 3000 }).catch(() => {})
+      mia.engine.clock(0)
+      return { there: !rang || Object.values(read).some((all) => all.split(', ').length !== 2), seen: { rang: Boolean(rang), read } }
+    },
+  },
+  B73: {
+    words: 'During a call someone opens the page about the chat: the small window of the call lies over a person or a button there, and scrolling doesn’t help',
+    async run({ ann: g, ben, group }) {
+      await g.enter(group)
+      await g.button('Voice call').click()
+      await until(async () => ['waiting', 'on'].includes((await g.look()).call), 15_000)
+      await g.button('Make the call small').click()
+      await g.page.locator('.conversation-title').click(); await g.page.locator('.details .person').first().waitFor()
+      const covered = new Set()
+      const size = await g.page.evaluate(() => [innerWidth, innerHeight])
+      const tools = await g.page.context().newCDPSession(g.page)
+      for (let height = 560; height <= 1100; height += 45) {
+        await tools.send('Emulation.setDeviceMetricsOverride', { width: 1280, height, deviceScaleFactor: 1, mobile: false }); await wait(150)
+        const now = await g.page.evaluate(() => [...document.querySelectorAll('.details button')].filter((one) => one.checkVisibility()).flatMap((one) => {
+          // Scrolled to where the hand would bring it.
+          const reach = ['center', 'start', 'end'].some((block) => { one.scrollIntoView({ block, behavior: 'instant' }); const { x, y, width, height } = one.getBoundingClientRect(); return one.contains(document.elementFromPoint(x + width / 2, y + height / 2)) })
+          return reach ? [] : [one.textContent.trim().slice(0, 30) || one.getAttribute('aria-label')]
+        }))
+        for (const one of now) covered.add(`${one} at ${height}`)
+      }
+      await tools.send('Emulation.clearDeviceMetricsOverride'); await tools.detach()
+      await g.button('Close details').click().catch(() => {})
+      await g.button('Leave the call').first().click().catch(() => {})
+      await ben.button('Decline').click({ timeout: 1000 }).catch(() => {})
+      return { there: covered.size > 0, seen: { size, covered: [...covered] } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

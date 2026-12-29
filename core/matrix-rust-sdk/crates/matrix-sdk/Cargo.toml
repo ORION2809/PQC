@@ -140,6 +140,7 @@ futures-core.workspace = true
 futures-util = { workspace = true, features = ["async-await-macro"] }
 hex = "0.4.3"
 http.workspace = true
+httpdate = "1"
 imbl = { workspace = true, features = ["serde"] }
 indexmap.workspace = true
 itertools.workspace = true

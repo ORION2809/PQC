@@ -13,6 +13,7 @@ const _: () = assert!(
 
 mod account;
 mod calls;
+mod clock;
 mod disappearing;
 mod ended;
 mod error;

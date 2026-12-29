@@ -898,6 +898,7 @@ impl Engine {
 
     async fn open(&self, client: Client) -> Result<()> {
         self.guard_sending(&client);
+        crate::clock::start(&client).await;
         let sync = SyncService::builder(client.clone())
             .with_offline_mode()
             .build()
@@ -921,6 +922,7 @@ impl Engine {
 
         self.watch_session(&active);
         self.watch_connection(&active);
+        crate::clock::watch(&active);
         self.watch_rooms(&active);
         self.watch_trust(&active);
         self.watch_calls(&active);

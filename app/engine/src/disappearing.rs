@@ -63,7 +63,7 @@ pub(crate) fn millis(time: SystemTime) -> u64 {
 /// The time of an event, for the interface. The server writes it, and one that
 /// no calendar knows would stop the interface from drawing anything.
 pub(crate) fn sane(at: u64) -> u64 {
-    let now = now();
+    let now = crate::clock::there();
     // Clocks differ a little.
     if at > now + 24 * 60 * 60 * 1000 {
         now
@@ -72,11 +72,12 @@ pub(crate) fn sane(at: u64) -> u64 {
     }
 }
 
-/// When this message disappears, in milliseconds since 1970.
+/// When this message disappears by the clock of this device, in milliseconds since 1970.
 pub(crate) fn expires_at<T>(event: &Raw<T>) -> Option<u64> {
     let json: Value = event.deserialize_as_unchecked().ok()?;
     let seconds = json["content"][EXPIRES_IN].as_u64()?.min(LONGEST);
-    Some(sane(json["origin_server_ts"].as_u64()?) + seconds * 1000)
+    let end = sane(json["origin_server_ts"].as_u64()?) + seconds * 1000;
+    Some(crate::clock::here(end))
 }
 
 pub(crate) fn is_over<T>(event: &Raw<T>) -> bool {

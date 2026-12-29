@@ -14,7 +14,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -24,7 +24,7 @@ use matrix_sdk::{
     encryption::identities::Device,
     ruma::{
         MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
-        UserId,
+        UInt, UserId,
         api::client::delayed_events::update_delayed_event::UpdateAction,
         events::{
             AnyToDeviceEvent, AnyToDeviceEventContent, Mentions, StateEventType,
@@ -46,7 +46,9 @@ use tokio::{sync::Mutex, task::AbortHandle};
 use url::Url;
 
 use crate::{
-    Active, Engine, Error, Result, done, parse,
+    Active, Engine, Error, Result,
+    clock::{here, there as now},
+    done, parse,
     rooms::CALL_MEMBER,
     vault::{Secret, random_secret},
 };
@@ -859,7 +861,8 @@ impl Engine {
     }
 
     async fn ring(&self, active: &Active, room: &Room, video: bool) -> Result<OwnedEventId> {
-        let now = MilliSecondsSinceUnixEpoch::now();
+        // The others compare it with the server's clock too.
+        let now = MilliSecondsSinceUnixEpoch(UInt::new_saturating(now()));
         let mut content = RtcNotificationEventContent::new(now, RING_FOR, NotificationType::Ring);
         content.call_intent = Some(if video {
             CallIntent::Video
@@ -1079,7 +1082,7 @@ impl Engine {
                 "from": caller.user,
                 "me": room.own_user_id(),
                 "video": ring.video,
-                "until": ring.until.min(latest),
+                "until": here(ring.until.min(latest)),
             }),
         );
     }
@@ -1140,6 +1143,16 @@ async fn leave_forgotten_calls(active: &Active) {
         let leave = room.send_state_event_raw(CALL_MEMBER, &key, json!({}));
         let _ = tokio::time::timeout(LEAVE_WITHIN, leave.into_future()).await;
     }
+}
+
+/// Whether someone is in a call there.
+pub(crate) async fn goes_on(room: &Room) -> bool {
+    if crate::clock::is_right() {
+        return room.has_active_room_call();
+    }
+    // The library compares the end of each membership with the clock of this device.
+    let all = everyone_in_calls(room).await;
+    all.is_ok_and(|all| !all.is_empty())
 }
 
 async fn members(room: &Room) -> Result<(Option<String>, Vec<Member>)> {
@@ -1245,13 +1258,6 @@ fn call_name(room: &Room, call: &str) -> String {
 
 fn random_name() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&random_secret()[..16])
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
 }
 
 #[cfg(test)]

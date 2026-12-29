@@ -3689,6 +3689,7 @@ dependencies = [
  "gloo-timers",
  "hex",
  "http",
+ "httpdate",
  "imbl",
  "indexmap 2.14.2",
  "itertools 0.15.0",

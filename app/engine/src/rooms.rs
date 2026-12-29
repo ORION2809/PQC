@@ -704,7 +704,7 @@ async fn summary(room: &Room) -> Value {
         "pinned": tags.contains_key(&TagName::Favorite),
         "archived": tags.contains_key(&archived()),
         "muted": muted,
-        "in_call": !over && room.has_active_room_call(),
+        "in_call": !over && crate::calls::goes_on(room).await,
         "people": room.active_members_count(),
         "preview": preview,
         "at": at.map(crate::disappearing::sane),
