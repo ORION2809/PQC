@@ -1462,6 +1462,27 @@ const BUGS = {
       return { there: seen && lost ? !over : null, seen: { began: began.error ?? 'joined', lost, over: Boolean(over) } }
     },
   },
+  B71: {
+    words: 'Every letter someone types in a long chat arranges the whole chat anew: on a slow phone each one takes a fifth of a second to show',
+    async run({ ann, ben: g }, c) {
+      const room = await c.together(ann.owner, [g.owner], 'Typing')
+      await many(ann, room, 130, 'A message with enough words to fill a line or two on most screens, number')
+      await g.enter(room)
+      if (!(await until(async () => (await g.messages()).at(-1)?.text.endsWith(' 130'), 75_000))) return { there: null, seen: 'the messages didn’t come' }
+      await wait(1500)
+      const tools = await g.page.context().newCDPSession(g.page)
+      await tools.send('Performance.enable')
+      const spent = async () => (await tools.send('Performance.getMetrics')).metrics.find((one) => one.name === 'LayoutDuration').value * 1000
+      await g.page.locator('.composer textarea').click()
+      await g.page.keyboard.type('a'); await wait(500)
+      const before = await spent()
+      for (let n = 0; n < 15; n++) { await g.page.keyboard.type('b'); await wait(60) }
+      const each = (await spent() - before) / 15
+      await tools.detach()
+      await g.page.keyboard.press('Control+A'); await g.page.keyboard.press('Delete')
+      return { there: each > 6, seen: { millisecondsPerLetter: Math.round(each * 10) / 10 } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

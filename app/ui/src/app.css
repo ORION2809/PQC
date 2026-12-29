@@ -479,7 +479,8 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .ongoing > svg { animation: fade 1.2s ease-in-out infinite alternate; }
 .ongoing .button { min-height: 2.25rem; }
 
-.timeline { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overflow-anchor: none; overscroll-behavior: contain; outline-offset: -2px; }
+/* Its size doesn't depend on what's in it. Told so, the browser leaves a long chat alone while someone types. */
+.timeline { flex: 1; min-height: 0; contain: size; overflow-y: auto; overflow-x: hidden; overflow-anchor: none; overscroll-behavior: contain; outline-offset: -2px; }
 .timeline.loading { display: grid; place-items: center; }
 .timeline-inner { min-height: 100%; display: flex; flex-direction: column; justify-content: flex-end; max-width: 54rem; margin: 0 auto; padding: 1.25rem 2rem 0.75rem; }
 .spinner.older { margin: 0.5rem auto 1rem; }
