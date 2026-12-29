@@ -608,6 +608,16 @@ async fn test_is_direct() {
         .mount()
         .await;
 
+    // Another room was marked a moment ago. The client hasn't heard of it yet, and
+    // it must stay.
+    let other_room = room_id!("!other:localhost");
+    server
+        .mock_get_global_account_data(own_user_id, &GlobalAccountDataEventType::Direct)
+        .ok(f.direct().add_user(User::Carol, other_room).into_content())
+        .mock_once()
+        .mount()
+        .await;
+
     server
         .mock_set_global_account_data(own_user_id, &GlobalAccountDataEventType::Direct)
         .expect_account_data(
@@ -619,16 +629,6 @@ async fn test_is_direct() {
         .ok()
         .mock_once()
         .named("set_direct")
-        .mount()
-        .await;
-
-    // Another room was marked a moment ago. The client hasn't heard of it yet, and
-    // it must stay.
-    let other_room = room_id!("!other:localhost");
-    server
-        .mock_get_global_account_data(own_user_id, &GlobalAccountDataEventType::Direct)
-        .ok(f.direct().add_user(User::Carol, other_room).into_content())
-        .mock_once()
         .mount()
         .await;
 
