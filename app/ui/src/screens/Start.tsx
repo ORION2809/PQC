@@ -2,6 +2,7 @@ import { ArrowRight, Check, Copy, Download, Hourglass, KeyRound, LockKeyhole, Sm
 import { type FormEvent, type ReactNode, useEffect, useId, useState } from 'react'
 import { Button, Confirm, Dialog, Field, Mark } from '../parts/basics'
 import { code, run, words } from '../engine'
+import { unlock } from '../lock'
 import { app, attempt, kept, newRecovery, recoveryInSettings, recoveryKept, say, useStore } from '../store'
 import { shortName } from '../format'
 import type { AppState } from '../types'
@@ -531,7 +532,7 @@ export function Lock() {
         setBusy(true)
         setProblem(null)
         try {
-          await run('app.unlock', { passcode })
+          await unlock(passcode)
           const { refresh } = await import('../store')
           await refresh()
         } catch (error) {

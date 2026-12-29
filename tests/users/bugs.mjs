@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { parseArgs } from 'node:util'
 import { cast } from './cast.mjs'
 import { until, wait } from './dice.mjs'
-import { file } from './moves.mjs'
+import { file, settings } from './moves.mjs'
 import { PASSWORD } from './people.mjs'
 
 const box = async (g) => (await g.look()).draft
@@ -2214,6 +2214,72 @@ const BUGS = {
       const kept = await until(async () => (await g.look()).draft?.endsWith('#over'), 5000)
       const failed = (await g.messages()).filter((one) => one.state === 'failed').length
       return { there: !fits || !said || !kept || failed > 0, seen: { fits, said, kept, failed } }
+    },
+  },
+  B110: {
+    words: 'Someone blocks a member of a group for a while: a message that was changed meanwhile keeps its old words, and one that was deleted can still be read',
+    async run({ ann, ben, cleo }, c) {
+      const run = (g, command, args = {}) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const room = await c.together(ann.owner, [ben.owner, cleo.owner], 'Blocked for a while')
+      for (const text of ['the first plan', 'a secret', 'the last one']) await c.move(ann, 'say', { room, text })
+      const has = (text) => until(async () => (await ben.messages()).some((one) => one.text === text), 15_000)
+      await ben.enter(room)
+      if (!(await has('the last one'))) return { there: null, seen: 'the messages didn’t come' }
+      await run(ben, 'people.block', { user: ann.owner.user, on: true }); await wait(2500)
+      await ann.enter(room)
+      const theirs = async (text) => (await ann.messages()).find((one) => one.text === text).event
+      await run(ann, 'timeline.edit', { room, event: await theirs('the first plan'), text: 'the second plan' })
+      await run(ann, 'timeline.delete', { room, event: await theirs('a secret') })
+      // With this, the server goes on: what it left out before never comes.
+      await c.move(cleo, 'say', { room, text: 'from someone else' })
+      if (!(await has('from someone else'))) return { there: null, seen: 'the others can’t be read while someone is blocked' }
+      await run(ben, 'people.block', { user: ann.owner.user, on: false })
+      await ben.enter(room)
+      const back = await has('the last one')
+      const changed = await has('the second plan')
+      const texts = (await ben.messages()).map((one) => one.text)
+      return { there: !(back && changed && !texts.includes('a secret') && !texts.includes('the first plan')), seen: { texts } }
+    },
+  },
+  B111: {
+    words: 'Someone locks the app and types the passcode right away on a busy device: the app stays locked and says nothing',
+    async run({ ann }) {
+      const passcode = (args) => ann.page.evaluate((args) => window.ear.run('app.set_passcode', args), args)
+      await passcode({ passcode: '271828' })
+      await settings(ann, 'App lock')
+      await ann.page.evaluate(() => {
+        const send = WebSocket.prototype.send
+        WebSocket.prototype.send = function (data) { if (/"app\.lock"/.test(data)) { setTimeout(() => send.call(this, data), 1200); WebSocket.prototype.send = send } else send.call(this, data) }
+      })
+      await ann.button('Lock now').click()
+      await until(async () => (await ann.look()).heading === 'Locked.', 5000)
+      await ann.page.getByLabel('Passcode').fill('271828')
+      await ann.button('Unlock').click()
+      await wait(2500)
+      const open = await until(async () => (await ann.look()).heading !== 'Locked.', 10_000)
+      const { heading, problems } = await ann.look()
+      if (!open) { await ann.page.getByLabel('Passcode').fill('271828'); await ann.button('Unlock').click(); await until(async () => (await ann.look()).heading !== 'Locked.', 20_000) }
+      await passcode({ passcode: null, current: '271828' })
+      await ann.home()
+      return { there: !open, seen: { heading, problems } }
+    },
+  },
+  B109: {
+    words: 'An invitation that isn’t good any more stays in the list with “Accept”, however often one presses it',
+    async run({ ann, ben }) {
+      const run = (g, command, args = {}) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const listed = async (id) => (await ben.rooms())?.some((one) => one.id === id)
+      const { room } = await run(ann, 'rooms.start_group', { name: 'Nobody here', people: [ben.owner.user] })
+      const { room: good } = await run(ann, 'rooms.start_group', { name: 'Somebody here', people: [ben.owner.user] })
+      if (!(await until(async () => (await listed(room)) && (await listed(good)), 20_000))) return { there: null, seen: 'the invitations didn’t come' }
+      await run(ann, 'rooms.leave', { room }); await wait(1500)
+      await ben.home()
+      await ben.page.getByTestId('invite').filter({ hasText: 'Nobody here' }).getByRole('button', { name: 'Accept' }).click()
+      const said = await until(async () => (await ben.page.getByText('isn’t good any more').count()) > 0, 8000)
+      const gone = await until(async () => !(await listed(room)), 10_000)
+      const invites = await ben.page.getByTestId('invite').allInnerTexts()
+      await run(ben, 'rooms.leave', { room }); await run(ben, 'rooms.leave', { room: good }); await run(ann, 'rooms.leave', { room: good })
+      return { there: !(said && gone && invites.length >= 1 && !invites.some((one) => one.includes('Nobody here'))), seen: { said: Boolean(said), gone: Boolean(gone), invites } }
     },
   },
   B108: {

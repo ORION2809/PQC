@@ -4,11 +4,22 @@ import { inCall } from './call'
 import { app, lockAfter, refresh } from './store'
 import type { AppState } from './types'
 
+let locking: Promise<unknown> = Promise.resolve()
+
+/** The passcode can be typed before the engine has heard that it should lock. Then it would unlock
+ * first and lock after that, and the app would stay locked without a word. */
+export const unlock = async (passcode: string) => {
+  await locking
+  await run('app.unlock', { passcode })
+}
+
 export async function lockNow() {
   // What is on the screen goes at once. The engine forgets its keys a moment later.
   app.set((now) => ({ ...now, phase: 'locked' }))
+  const lock = run('app.lock')
+  locking = lock.catch(() => {})
   try {
-    await run('app.lock')
+    await lock
   } catch (error) {
     await refresh()
     throw error

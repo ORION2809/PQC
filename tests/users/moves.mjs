@@ -364,7 +364,7 @@ export const MOVES = {
   // ---------------------------------------------------------------- calls
   call: { often: 0.7, async plan(g, c) { if ((await g.look()).call || c.calls === false) return null; const room = c.dice.pick((await chats(g)).filter((one) => !one.archived && one.people > 1)); return room && { room: room.id, video: c.dice.chance(0.4) } }, async go(g, { room, video }) { await at(g, room); await g.button(video ? 'Video call' : 'Voice call').click(); await until(async () => (await g.look()).call, 8000) } },
   answer: { often: 45, plan: async (g) => ((await g.look()).incoming ? {} : null), async go(g) { await g.button('Answer').click(); await until(async () => (await g.look()).call, 8000) } },
-  declinecall: { often: 8, plan: async (g) => ((await g.look()).incoming ? {} : null), async go(g) { await g.button('Decline').click() } },
+  declinecall: { often: 8, plan: async (g) => ((await g.look()).incoming ? {} : null), async go(g) { await g.page.getByTestId('incoming').getByRole('button', { name: 'Decline' }).click() } },
   joincall: { often: 3, plan: async (g) => { const now = await g.look(); return now.ongoing && !now.call ? {} : null }, async go(g) { await g.page.locator('.ongoing').getByRole('button', { name: 'Join' }).click(); await until(async () => (await g.look()).call, 8000) } },
   incall: {
     often: 6, plan: async (g, c) => ((await g.look()).call ? { what: c.dice.pick(['Mute', 'Unmute', 'Turn the camera on', 'Turn the camera off', 'Make the call small', 'Open the call', 'Show who speaks', 'Show everyone', 'Microphone, camera and speaker']) } : null),
@@ -566,7 +566,7 @@ async function unlock(g, code = g.owner.code) {
   await g.button('Unlock').click()
   if (!(await until(async () => (await g.look()).heading === 'home', 40_000))) throw new Error(`unlocking ends at “${(await g.look()).heading}”: ${(await g.look()).problems}`)
 }
-export { unlock }
+export { settings, unlock }
 async function person(g, room, nth, entry) {
   await details(g, room)
   const all = g.page.locator('.details .person')

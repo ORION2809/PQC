@@ -251,6 +251,84 @@ async fn test_ignoring_someone_keeps_what_is_stored() {
     }
 }
 
+/// The homeserver never sends what an ignored user did. What they edited and
+/// deleted meanwhile has to be looked for once they aren't ignored any more.
+#[cfg(feature = "post-quantum")]
+#[async_test]
+async fn test_changes_by_someone_who_was_ignored_are_looked_for() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = TestRoom::Default;
+    let f = EventFactory::new().room(room_id).sender(User::Alice);
+    let (one, two, three) = (event_id!("$one"), event_id!("$two"), event_id!("$three"));
+
+    let old = [
+        f.text_msg("one").event_id(one).into_raw_timeline(),
+        f.text_msg("two").event_id(two).into_raw_timeline(),
+        f.text_msg("three").event_id(three).into_raw_timeline(),
+    ];
+    server.mock_room_state_encryption().plain().mount().await;
+    server
+        .mock_get_members()
+        .ok(vec![f.member(User::Alice).into_raw()])
+        .mount()
+        .await;
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_bulk(old.iter().map(|event| event.clone().cast_unchecked()))
+                .add_state_event(f.member(User::Alice)),
+        )
+        .await;
+
+    let (room_event_cache, _drop_handles) =
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
+    assert_eq!(room_event_cache.events().await.unwrap().len(), 3);
+
+    // What Alice does while she's ignored, newest first, up to what is known.
+    let edit = |event_id, text| {
+        f.text_msg(format!("* {text}"))
+            .edit(two, RoomMessageEventContentWithoutRelation::text_plain(text))
+            .event_id(event_id)
+            .into_raw_timeline()
+    };
+    let missed = vec![
+        f.redaction(three).event_id(event_id!("$redaction")).into_raw_timeline(),
+        f.text_msg("while ignored").event_id(event_id!("$new")).into_raw_timeline(),
+        edit(event_id!("$newer"), "two, changed again"),
+        edit(event_id!("$older"), "two, changed"),
+    ];
+    server
+        .mock_room_messages()
+        .ok(RoomMessagesResponseTemplate::default()
+            .end_token("more")
+            .events(missed.into_iter().chain(old.into_iter().rev()).collect::<Vec<_>>()))
+        .expect(1)
+        .mount()
+        .await;
+
+    for ignored in [vec![User::Alice.into()], vec![]] {
+        server
+            .mock_sync()
+            .ok_and_run(&client, |sync_builder| {
+                sync_builder.add_global_account_data(f.ignored_user_list(ignored));
+            })
+            .await;
+    }
+
+    for _ in 0..50 {
+        if room_event_cache.events().await.unwrap().len() == 5 {
+            break;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+    let events = room_event_cache.events().await.unwrap();
+    let ids = events.iter().filter_map(|event| event.event_id()).collect::<Vec<_>>();
+    assert_eq!(ids, [one, two, three, event_id!("$newer"), event_id!("$redaction")]);
+    assert!(events[2].raw().deserialize().unwrap().is_redacted());
+}
+
 /// Small helper for backpagination tests, to wait for things to stabilize.
 async fn wait_for_initial_events(
     events: Vec<TimelineEvent>,
