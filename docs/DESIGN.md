@@ -124,7 +124,8 @@ The Ed25519 key that signs group messages is classical and needed only at receip
 People see messages from their invitation on, so whoever is invited gets keys before accepting.
 Membership is the server's word, as everywhere in Matrix: the app shows who joined, and only
 devices that a known identity has approved get keys. A chat for two in which someone else turns up is
-shown with everyone in it, and nothing is sent to it. Keys from before an invitation are never
+shown with everyone in it, and nothing is sent to it. With whom a chat for two is, a device writes down when
+something is first sent there, and goes by that from then on, not by the server's list. Keys from before an invitation are never
 passed on. A quoted message is held to the same rules as the message itself.
 
 ## 6a. History backup
