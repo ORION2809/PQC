@@ -156,7 +156,7 @@ fn is_final(error: &Error) -> bool {
     ["forbidden", "not_found"].contains(&error.code)
 }
 
-fn is_deleted<T>(event: &Raw<T>) -> bool {
+pub(crate) fn is_deleted<T>(event: &Raw<T>) -> bool {
     let content = event.get_field::<Value>("content").ok().flatten();
     content.is_some_and(|content| content.as_object().is_some_and(Map::is_empty))
 }
@@ -174,7 +174,7 @@ pub(crate) async fn is_deleted_here(room: &Room, event: &EventId) -> bool {
     known.is_some_and(|known| is_deleted(known.raw()))
 }
 
-fn internal(error: impl ToString) -> Error {
+pub(crate) fn internal(error: impl ToString) -> Error {
     Error::new("internal", error.to_string())
 }
 

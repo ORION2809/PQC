@@ -1633,6 +1633,35 @@ const BUGS = {
       return { there: lost.length > 0, seen: { lost, state } }
     },
   },
+  B78: {
+    words: 'Someone taps a reaction twice quickly, or gives it from two devices, and takes it back: the others see it for ever',
+    async run({ ben }, c) {
+      const tara = c.people.tara ?? await c.add('tara', ['phone', 'desktop'])
+      const room = await c.together(ben.owner, [tara], 'Reactions')
+      const [phone, desktop] = tara.gadgets
+      await many(ben, room, 3, 'like')
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).catch((error) => ({ error: error.message })), [command, args])
+      const item = async (who, text) => (await ask(who, 'timeline.open', { room })).items?.find((one) => one.text === text)
+      const events = []
+      for (let n = 1; n <= 3; n++) { await until(async () => (await item(phone, `like ${n}`))?.event && (await item(desktop, `like ${n}`))?.event, 20_000); events.push((await item(phone, `like ${n}`)).event) }
+      const react = (who, event) => ask(who, 'timeline.react', { room, event, key: '👍' })
+      const seen = async () => { const all = []; for (const who of [ben, phone, desktop]) all.push([1, 2, 3].map(() => 0)); let at = 0; for (const who of [ben, phone, desktop]) { for (let n = 1; n <= 3; n++) all[at][n - 1] = (await item(who, `like ${n}`))?.reactions.length ?? -1; at++ } return all }
+      // On and off, and on, off and on.
+      await Promise.all([react(phone, events[0]), react(phone, events[0])])
+      await Promise.all([react(phone, events[1]), react(phone, events[1]), react(phone, events[1])])
+      // From two devices that don't know of each other.
+      phone.engine.line.set('cut'); await wait(300)
+      await react(phone, events[2]); await react(desktop, events[2]); await wait(1500)
+      phone.engine.line.set('good')
+      const same = (all, want) => all.every((one) => JSON.stringify(one) === JSON.stringify(want))
+      await until(async () => same(await seen(), [0, 1, 1]), 20_000, 1000)
+      const first = await seen(); await wait(4000)
+      await react(phone, events[1]); await react(desktop, events[2])
+      await until(async () => same(await seen(), [0, 0, 0]), 20_000, 1000)
+      const last = await seen()
+      return { there: !same(first, [0, 1, 1]) || !same(last, [0, 0, 0]), seen: { first, last } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

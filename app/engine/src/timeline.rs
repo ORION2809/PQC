@@ -318,7 +318,7 @@ impl Engine {
                 if key.is_empty() || key.chars().count() > 12 {
                     return Err(Error::bad_request("Pick an emoji."));
                 }
-                timeline.toggle_reaction(&args.id()?, key).await?;
+                active.react(&timeline, &args.id()?, key).await?;
                 done()
             }
             "timeline.delete" => {

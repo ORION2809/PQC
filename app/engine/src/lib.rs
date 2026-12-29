@@ -22,6 +22,7 @@ mod gone;
 mod http;
 mod keys;
 mod memory;
+mod reactions;
 mod rooms;
 mod timeline;
 mod trust;
@@ -100,6 +101,8 @@ pub(crate) struct Active {
     pub files: files::Files,
     pub gone: gone::GoneChats,
     pub missing: keys::Missing,
+    /// One reaction is given after the other.
+    pub reacting: tokio::sync::Mutex<()>,
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
 }
 

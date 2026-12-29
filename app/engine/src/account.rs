@@ -919,6 +919,7 @@ impl Engine {
             files: Default::default(),
             gone: Default::default(),
             missing: Default::default(),
+            reacting: Default::default(),
             tasks: Default::default(),
         });
 
