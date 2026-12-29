@@ -115,7 +115,8 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           await attempt(run('people.block', { user: other.user_id, on: true }))
           await leave()
         }}>
-          <p>You won’t see messages, invitations or calls from them. They aren’t told. You can undo it in Settings.</p>
+          <p>You won’t see messages, invitations or calls from them. This chat goes from your devices, and it doesn’t come back when you unblock them in Settings.</p>
+          <p>They aren’t told that you blocked them, but they see that you left this chat. In groups that you’re both in, they still see what you write.</p>
         </Confirm>
       )}
       {asking && typeof asking === 'object' && (
