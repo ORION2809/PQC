@@ -1,5 +1,6 @@
 // Turns src/pages/*.html into whole pages, and says the same things again in the forms that machines read:
 // titles, descriptions, structured data, a sitemap and llms.txt. Everything a page says is in its HTML, no script needed.
+import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
 const at = (p) => new URL(p, import.meta.url).pathname
 export const SITE = (process.env.SITE_URL || 'https://orion2809.github.io/PQC/').replace(/\/*$/, '/')
@@ -95,7 +96,9 @@ ${ld(graph)}
 }
 
 export function writePages(out) {
-  const pages = load(), put = (f, t) => { mkdirSync(at(`${out}/${f}`).replace(/[^/]*$/, ''), { recursive: true }); writeFileSync(at(`${out}/${f}`), t) }
+  // Each page asks for the script and the styles by their content, so nobody gets a new page with an old script.
+  const stamp = (t) => FLAT ? t : t.replace(/((?:src|href)="[^"]*?)(main\.js|style\.css|read\.css)"/g, (_, a, f) => `${a}${f}?v=${createHash('sha256').update(readFileSync(at(`${out}/${f}`))).digest('hex').slice(0, 10)}"`)
+  const pages = load(), put = (f, t) => { if (f.endsWith('.html')) t = stamp(t); mkdirSync(at(`${out}/${f}`).replace(/[^/]*$/, ''), { recursive: true }); writeFileSync(at(`${out}/${f}`), t) }
   for (const p of pages) put(FLAT ? p.slug + '.html' : p.slug + '/index.html', page(p, pages))
   // the first page: its words stay in src/index.html
   const home = JSON.parse(readFileSync(at('src/home.json'), 'utf8')); let t = readFileSync(at('src/index.html'), 'utf8')
