@@ -62,6 +62,7 @@ pub struct ControlledMemoryStore {
     writes_blocked: Arc<AtomicBool>,
     writes_failing: Arc<AtomicBool>,
     fail_last_chunk_load: Arc<AtomicBool>,
+    fail_relations: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
     write_started: Arc<Notify>,
     write_finished: Arc<Notify>,
@@ -107,6 +108,11 @@ impl ControlledMemoryStore {
     /// Stop making calls to [`EventCacheStore::load_last_chunk`] fail.
     pub fn stop_failing_next_last_chunk_load(&self) {
         self.fail_last_chunk_load.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether calls to [`EventCacheStore::find_event_relations`] fail.
+    pub fn fail_finding_relations(&self, fail: bool) {
+        self.fail_relations.store(fail, Ordering::SeqCst);
     }
 
     /// Wait until a linked chunk write starts.
@@ -260,6 +266,9 @@ impl EventCacheStore for ControlledMemoryStore {
         event_id: &EventId,
         filters: Option<&[RelationType]>,
     ) -> Result<Vec<(Event, Option<Position>)>, Self::Error> {
+        if self.fail_relations.load(Ordering::SeqCst) {
+            return Err(EventCacheStoreError::backend(std::io::Error::other("Can't be read")));
+        }
         self.inner.find_event_relations(room_id, event_id, filters).await
     }
 

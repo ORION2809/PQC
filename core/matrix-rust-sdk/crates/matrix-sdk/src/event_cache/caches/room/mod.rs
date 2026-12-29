@@ -205,16 +205,10 @@ impl RoomEventCache {
     /// It starts by looking into loaded events before looking inside the
     /// storage.
     pub async fn find_event(&self, event_id: &EventId) -> Result<Option<Event>> {
-        Ok(self
-            .inner
-            .state
-            .read()
-            .await?
-            .find_event(event_id)
-            .await
-            .ok()
-            .flatten()
-            .map(|(_loc, event)| event))
+        // Not part of the upstream SDK, which says that there's no such event when
+        // the store can't be read. Whoever asks could take that for an answer.
+        let found = self.inner.state.read().await?.find_event(event_id).await?;
+        Ok(found.map(|(_loc, event)| event))
     }
 
     /// Try to find an event by ID in this room, along with its related events.
@@ -234,15 +228,8 @@ impl RoomEventCache {
         filter: Option<Vec<RelationType>>,
     ) -> Result<Option<(Event, Vec<Event>)>> {
         // Search in all loaded or stored events.
-        Ok(self
-            .inner
-            .state
-            .read()
-            .await?
-            .find_event_with_relations(event_id, filter)
-            .await
-            .ok()
-            .flatten())
+        // An error is an error here too, see `find_event`.
+        self.inner.state.read().await?.find_event_with_relations(event_id, filter).await
     }
 
     /// Try to find the related events for an event by ID in this room.

@@ -70,6 +70,9 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
   }
   async function signIn(g) {
     const { owner, page } = g
+    // The page that asks for a new account has the same fields, and a slow machine shows it late.
+    const begun = g.button('I already have an account').or(g.button('Sign in')).or(page.getByRole('heading', { name: 'Approve this device.' }))
+    await begun.first().waitFor({ timeout: 60_000 })
     // Halfway through it can be on the next page already.
     if (await g.button('I already have an account').count()) await g.button('I already have an account').click()
     if (!(await page.getByRole('heading', { name: 'Approve this device.' }).count())) {

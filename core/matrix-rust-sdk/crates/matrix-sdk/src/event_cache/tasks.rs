@@ -510,10 +510,19 @@ pub(super) async fn search_indexing_task(
                 return;
             };
 
+            let maybe_room = client.get_room(&room_id);
+
+            let Some(room) = maybe_room else {
+                warn!(get_room = %room_id, "Failed to get room while indexing: {maybe_room:?}");
+                continue;
+            };
+
             let maybe_room_cache = event_cache.room(&room_id).await;
 
             let Ok((room_cache, _drop_handles)) = maybe_room_cache else {
-                warn!(for_room = %room_id, "Failed to get RoomEventCache: {maybe_room_cache:?}");
+                warn!(for_room = %room_id, "Failed to get RoomEventCache, trying again: {maybe_room_cache:?}");
+                waiting.push((room_id, events));
+                failed = true;
                 continue;
             };
 
@@ -534,13 +543,6 @@ pub(super) async fn search_indexing_task(
 
                 events = still_there;
             }
-
-            let maybe_room = client.get_room(&room_id);
-
-            let Some(room) = maybe_room else {
-                warn!(get_room = %room_id, "Failed to get room while indexing: {maybe_room:?}");
-                continue;
-            };
 
             let redaction_rules = room.clone_info().room_version_rules_or_default().redaction;
 
