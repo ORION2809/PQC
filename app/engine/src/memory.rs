@@ -52,7 +52,7 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Emptied<A> {
         // SAFETY: the caller promises that `size` isn't zero and fits the alignment. What's cut off
         // is theirs until the memory is given back.
         unsafe {
-            if layout.size() >= LARGE {
+            if kept >= LARGE {
                 empty(start.add(kept), layout.size() - kept);
                 return self.0.realloc(start, layout, size);
             }
@@ -111,6 +111,16 @@ mod tests {
             // SAFETY: the caller gives the whole piece.
             let left = unsafe { std::slice::from_raw_parts(start, layout.size()) };
             assert!(left.iter().all(|byte| *byte == 0));
+        }
+        unsafe fn realloc(&self, start: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            // Large pieces move without a copy.
+            assert!(layout.size().min(size) >= LARGE);
+            // SAFETY: the caller keeps to the rules, and nobody sees the old place again.
+            unsafe {
+                let new = self.alloc(Layout::from_size_align_unchecked(size, layout.align()));
+                new.copy_from_nonoverlapping(start, layout.size().min(size));
+                new
+            }
         }
     }
 
