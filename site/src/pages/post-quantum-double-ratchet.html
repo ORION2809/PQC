@@ -50,6 +50,7 @@ R_new || C   = HKDF-SHA-256(salt = R_old,
 <div class="old"><dt><b>13 bytes</b>, version, counter and field lengths</dt><dd style="--w:.83"></dd></div>
 </dl>
 <p>A first message is bigger, 2,951 bytes. It also carries three X25519 keys and an ML-KEM-1024 ciphertext of 1,568 bytes, and it has no ratchet ciphertext yet, since there’s nothing to answer.</p>
+<p>In the app, there’s more around it. A device signs each session that it opens with ML-DSA-65, and sends that signature along, about 5.9 KB, until the other side has confirmed it.</p>
 <p>All messages that one side sends in a row repeat the same keys and ciphertext. That looks wasteful, and it’s on purpose: any one of them is enough for the other side to follow. Messages can get lost or arrive in the wrong order, and nothing waits for a missing piece.</p>
 </section>
 

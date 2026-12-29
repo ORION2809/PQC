@@ -4,7 +4,8 @@ import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync } from 
 const at = (p) => new URL(p, import.meta.url).pathname
 export const SITE = (process.env.SITE_URL || 'https://orion2809.github.io/PQC/').replace(/\/*$/, '/')
 export const FLAT = !!process.env.FLAT // one folder without subfolders, for a preview that can't open folders
-export const COMMIT = '073b657', REPO = 'https://github.com/ORION2809/PQC', CHANGED = '2026-12-28'
+export const COMMIT = '30f074c', REPO = 'https://github.com/ORION2809/PQC', CHANGED = '2026-12-29'
+const day = (d) => new Date(d + 'T12:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
 const esc = (s) => s.replace(/&(?!\w+;)/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
 const plain = (s) => s.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim()
 const id = (s) => plain(s).toLowerCase().replace(/[’']/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
@@ -77,12 +78,12 @@ ${ld(graph)}
 <div class="hero">
 <picture><source media="(max-aspect-ratio: 1/1)" srcset="${root}stills/${p.hero}-tall.webp" width="780" height="1400"><img src="${root}stills/${p.hero}.webp" width="1600" height="1000" alt="${esc(p.heroAlt)}" fetchpriority="high"></picture>
 <header><a class="mark" href="{{home}}">${mark}Nacre</a><a class="go" href="${REPO}">Code on GitHub</a></header>
-<div class="title"><p class="crumb"><a href="{{home}}">See it in 3D, byte by byte</a></p><h1>${p.h1.replace(/ML-KEM/g, '<span class="nb">ML-KEM</span>')}</h1><p class="deck">${p.deck}</p><p class="dates">Checked on <time datetime="${CHANGED}">28 December 2026</time>. About ${Math.max(3, Math.round(n / 220))} minutes to read.</p></div>
+<div class="title"><p class="crumb"><a href="{{home}}">See it in 3D, byte by byte</a></p><h1>${p.h1.replace(/ML-KEM/g, '<span class="nb">ML-KEM</span>')}</h1><p class="deck">${p.deck}</p><p class="dates">Checked on <time datetime="${p.checked || CHANGED}">${day(p.checked || CHANGED)}</time>. About ${Math.max(3, Math.round(n / 220))} minutes to read.</p></div>
 </div>
 <div class="sheet" id="words">
 <div class="toc"><nav aria-labelledby="on"><h2 id="on">On this page</h2><ol>${heads.map(([i, h]) => `<li><a href="#${i}">${h}</a></li>`).join('')}</ol></nav></div>
 <article>${body}
-<section id="how-this-page-was-made"><h2>How this page was made</h2><p class="notes">Written with AI for the Nacre project, from the project’s own design, code and test results and the pages linked here, and checked against them on 28 December 2026. Links into the code point at one commit, so they stay right. Something wrong? Please <a href="${REPO}/issues">open an issue</a>.</p></section>
+<section id="how-this-page-was-made"><h2>How this page was made</h2><p class="notes">Written with AI for the Nacre project, from the project’s own design, code and test results and the pages linked here, and checked against them on ${day(p.checked || CHANGED)}. Links into the code point at one commit, so they stay right. Something wrong? Please <a href="${REPO}/issues">open an issue</a>.</p></section>
 </article>
 </div>
 </main>

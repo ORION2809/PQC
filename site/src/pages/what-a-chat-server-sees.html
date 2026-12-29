@@ -66,14 +66,14 @@
 <li>add a device to someone’s account and hope that it gets keys.</li>
 </ul>
 <p>The last two are where encryption is really tested, because a message is only as private as the list of devices it’s encrypted for. In ordinary Matrix, an unknown device shows up with a warning that <a href="https://blog.erethon.com/blog/2022/07/13/what-a-malicious-matrix-homeserver-admin-can-do/">many people overlook</a>.</p>
-<p>Nacre sends keys only to devices that their owner has approved from another device or with the recovery key. An added device gets nothing until then. A new member shows up in the chat, and never gets the keys of older messages. If someone else turns up in a chat for two, nothing is sent there any more. A message that’s already on a device stays there when the server deletes its own copy, unless the deletion comes in the name of whoever wrote it, or of a member who may delete messages. A hostile server could write such a name itself.</p>
+<p>Nacre sends keys only to devices that their owner has approved from another device or with the recovery key. An added device gets nothing until then. For new contacts, that approval has to be signed twice, with Ed25519 and with ML-DSA, which is made to withstand quantum computers. A new member shows up in the chat, and never gets the keys of older messages. If someone else turns up in a chat for two, nothing is sent there any more. A message that’s already on a device stays there when the server deletes its own copy, unless the deletion comes in the name of whoever wrote it, or of a member who may delete messages. A hostile server could write such a name itself.</p>
 <p>One moment is different: the first contact. A server could then hand out keys of its own and stand in the middle, as with any messenger. Comparing seven pictures with the other person shows whether the keys are theirs. If they change later, the app stops sending until you’ve accepted it.</p>
 <p class="warn">These are the rules in the design and in our tests. Nobody outside the project has checked them yet, so give a server that you don’t trust nothing that would hurt you.</p>
 </section>
 
 <section><h2>How long it stays</h2>
 <p>What isn’t there can’t leak. A server that’s set up with Nacre’s script deletes messages and files 30 days after they were sent, whether everyone has them or not. Copies of the database are kept for two days. So after 32 days, no message is left on it, not even an encrypted one. IP addresses go after 7 days.</p>
-<p>What stays is the frame: accounts, public keys, who is in which chat, names, pictures, and when the last message was sent.</p>
+<p>What stays is the frame: accounts, public keys, who is in which chat, names, pictures, and when the last message was sent. Each account also has one sealed note for every person whose keys a device has seen. The server can count them, but not see who they’re about.</p>
 <p>The other side of that choice: people’s own devices hold the only full history, with very large files only if someone opened them. Whoever loses their only device loses what’s older than 30 days.</p>
 </section>
 

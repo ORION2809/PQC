@@ -73,7 +73,7 @@
 <ul>
 <li><b>Who is speaking.</b> Frames aren’t signed, and everyone in a call has everyone’s current key. Someone who is in the call and also controls the media server could speak in another member’s name. Nobody else could.</li>
 <li><b>The outer layer.</b> DTLS-SRTP between device and server still uses elliptic curves. It wraps frames that are already encrypted, so breaking it later shows who called whom and when, but no picture and no sound.</li>
-<li><b>Signatures.</b> They prove who owns a device, with Ed25519 alone. That can’t open a recorded call. Against someone who can forge a signature during the call, it wouldn’t help.</li>
+<li><b>Contacts with an older app.</b> Ed25519 and ML-DSA-65 together prove who owns a device. A contact from before 29 December 2026 who hasn’t updated still counts with Ed25519 alone, and the chat says so. That can’t open a recorded call. Against someone who can forge such a signature during the call, it wouldn’t help.</li>
 </ul>
 <p class="warn">No outside expert has reviewed any of this yet. <a href="{{code:docs/DESIGN.md#7-calls}}">Section 7 of the design</a> is the place to start if you’d like to.</p>
 </section>

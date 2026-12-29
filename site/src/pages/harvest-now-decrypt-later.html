@@ -4,6 +4,7 @@
 "card": "What someone can do with a recording of encrypted messages, and which messengers have closed that door.",
 "deck": "Encrypted messages can be recorded today and opened years later. Signal, iMessage and now WhatsApp have started to prevent that. Here is who has done what, with dates and sources.",
 "description": "Which messengers protect against harvest now, decrypt later? Signal, iMessage, WhatsApp, Zoom, SimpleX, Threema and Matrix, with dates and sources.",
+"checked": "2026-12-28",
 "hero": "storm",
 "heroAlt": "A pearl disc stands calm in a storm of thousands of loose plates, each one a byte of a recorded message",
 "about": [["Harvest now, decrypt later", "https://en.wikipedia.org/wiki/Harvest_now,_decrypt_later"], ["Post-quantum cryptography", "https://en.wikipedia.org/wiki/Post-quantum_cryptography"], ["End-to-end encryption", "https://en.wikipedia.org/wiki/End-to-end_encryption"]]
@@ -65,7 +66,7 @@
 <li><b>What was recorded before.</b> An update protects from the day it arrives. Older recordings stay as weak as they were.</li>
 <li><b>Who writes to whom.</b> No key exchange hides that. <a href="{{p:what-a-chat-server-sees}}">Here’s what a chat server sees.</a></li>
 <li><b>Someone with your unlocked phone,</b> or a backup of it that isn’t encrypted.</li>
-<li><b>Identity.</b> The signatures that prove who owns a key are mostly still elliptic curves, in Nacre too. That can’t open a recording, but it matters against someone who attacks while you connect.</li>
+<li><b>Identity.</b> The signatures that prove who owns a key are mostly still elliptic curves. That can’t open a recording, but it matters against someone who attacks while you connect. Nacre signs people, devices and the keys that start a chat <a href="{{p:post-quantum-matrix}}#signed-twice">with ML-DSA too</a>, though not each message in a group.</li>
 </ul>
 </section>
 

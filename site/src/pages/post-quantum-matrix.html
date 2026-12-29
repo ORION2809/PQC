@@ -38,7 +38,7 @@
 <tr><th scope="row">Signing in by QR code</th><td>No, X25519 carries the account’s secrets</td><td>Off</td></tr>
 <tr><th scope="row">Files</th><td>Yes, the key is inside the message</td><td>Kept</td></tr>
 <tr><th scope="row">Keys for calls</th><td>As safe as Olm</td><td>Safe once Olm is, see <a href="{{p:post-quantum-calls}}">calls</a></td></tr>
-<tr><th scope="row">Comparing emoji</th><td>Carries no message key</td><td>Kept</td></tr>
+<tr><th scope="row">Comparing emoji</th><td>Carries no message key, but proves who’s who with X25519 alone</td><td>Changed: the pictures depend on every key of both sides, the post-quantum ones too</td></tr>
 </tbody></table></div>
 <p>The backup is the row that’s easiest to miss. The standard one is asymmetric on purpose, so that a device can add keys without being able to read the others. For a recorder with patience, it’s also a complete set of keys in one place.</p>
 </section>
@@ -46,8 +46,8 @@
 {{still:mix|Streams of glowing plates run down into a dark whirl, where the secrets from X25519 and ML-KEM are mixed into one root key|The four secrets of a handshake on their way into one hash. In the 3D version you can take one of the two kinds away and watch the message stay shut.}}
 
 <section><h2>The new handshake</h2>
-<p>It has the shape of PQXDH, on top of the three exchanges that Olm always had. Bob publishes one-time keys with two halves, X25519 and ML-KEM-1024, under a single signature. Because one signature covers both, a server can’t drop the new half or pair halves from different keys.</p>
-<p>Alice checks the signature, makes an ephemeral key, and locks one more secret, <code>ss</code>, to Bob’s ML-KEM key. Then:</p>
+<p>It has the shape of PQXDH, on top of the three exchanges that Olm always had. Bob publishes one-time keys with two halves, X25519 and ML-KEM-1024, signed with Ed25519 and with ML-DSA-65. Because each signature covers both halves, a server can’t drop the new half or pair halves from different keys.</p>
+<p>Alice checks both signatures, makes an ephemeral key, and locks one more secret, <code>ss</code>, to Bob’s ML-KEM key. Then:</p>
 <pre tabindex="0"><code>T        = SHA-256(label || "_SETUP" || IA || IB || EA || EB || KB || ct)
 R0 || C0 = HKDF-SHA-256(salt = 32 zero bytes,
                         ikm  = 32 × 0xFF || DH1 || DH2 || DH3 || ss,
@@ -79,21 +79,33 @@ R0 || C0 = HKDF-SHA-256(salt = 32 zero bytes,
 <div><dt><b>2,365 bytes</b> for a later Olm message that carries nothing</dt><dd style="--w:80.1"></dd></div>
 <div><dt><b>2,951 bytes</b> for a first Olm message that carries nothing</dt><dd style="--w:100"></dd></div>
 </dl>
-<p>That sounds like a lot, until you see where it lands. Only Olm messages grow, and Olm carries keys, not chat text. A message in a group stays about as small as before. Handing a new group key to 300 devices takes about 1.8 MB, once for up to 100 messages or a day.</p>
+<p>That sounds like a lot, until you see where it lands. Only Olm messages grow, and Olm carries keys, not chat text. A message in a group stays about as small as before. Handing a new group key to 300 devices takes about 1.8 MB, once for up to 100 messages or a day, and twice that if every session is new.</p>
 <p>Time is no problem. Starting a session takes about 0.3 ms on one core of our test computer. Synapse needs no change either: it stores the new kinds of keys by name, without looking inside.</p>
 </section>
 
+<section><h2>Signed twice</h2>
+<p>Keys are only worth something if you know whose they are. Matrix proves that with Ed25519 signatures. A forged one can’t open an old recording, but someone who can forge one while you’re setting up a chat could pose as your contact.</p>
+<p>Since 29 December 2026, Nacre signs people, their devices and the keys that start a chat with Ed25519 and ML-DSA-65 together. ML-DSA is NIST’s post-quantum standard for signatures. Both signatures have to be right, so a forger would have to break both.</p>
+<ul>
+<li><b>Where they’re kept:</b> each device publishes a certificate of 12.6 KB among the signatures of its own keys. An ordinary Synapse keeps it and shows it to everyone.</li>
+<li><b>New contacts</b> need one from the first day. Otherwise a server could take it away at the first meeting and nobody would notice.</li>
+<li><b>Contacts from before</b> go on without one until they’ve updated, and their chat says so. After the first certificate there’s no way back.</li>
+<li><b>Sessions:</b> a device also signs each session that it opens. That adds about 5.9 KB to its messages until the other side has confirmed it.</li>
+<li><b>Nothing new to store:</b> the ML-DSA keys are made from the seeds of the Ed25519 keys, so the recovery key stays as it was.</li>
+</ul>
+<p>The reason got stronger in December 2026. On the 2nd, the NSA asked the owners of its most sensitive systems to speed up their move and to look for elliptic curves other than P-384 and P-521, and for the family that Ed25519 belongs to. On the 5th, <a href="https://openai.com/index/joint-statement-recent-advances-cryptography/">OpenAI and Anthropic said</a> that they had found weaknesses in the mathematics of some cryptography in use. They didn’t name it, and said that NIST’s post-quantum standards aren’t affected. Several cryptographers suspect curves of 256 bits, like the ones behind X25519 and Ed25519. Others doubt it, and nothing has been published that proves it.</p>
+<p>For message keys, this is what a hybrid is for: if X25519 fell, ML-KEM would still have to be broken. For signatures, ML-DSA next to Ed25519 does the same.</p>
+</section>
+
 <section><h2>What is still classical</h2>
-<p class="warn"><b>Signatures.</b> Who owns which key is still proven with Ed25519 alone. A forged signature can’t open an old recording. But someone who can forge one while you’re setting up a chat could pose as your contact.</p>
-<p>That line got more important in December 2026. On the 2nd, the NSA asked the owners of its most sensitive systems to speed up their move and to look for elliptic curves other than P-384 and P-521, and for the family that Ed25519 belongs to. On the 5th, <a href="https://openai.com/index/joint-statement-recent-advances-cryptography/">OpenAI and Anthropic said</a> that they had found weaknesses in the mathematics of some cryptography in use. They didn’t name it, and said that NIST’s post-quantum standards aren’t affected. Several cryptographers suspect curves of 256 bits, like the ones behind X25519 and Ed25519. Others doubt it, and nothing has been published that proves it.</p>
-<p>For message keys, this is what a hybrid is for: if X25519 fell, ML-KEM would still have to be broken. For signatures, the next step is ML-DSA next to Ed25519. It adds roughly 5 KB to each signed key. It’s being added to Nacre now, and isn’t in the app yet.</p>
+<p class="warn"><b>Single messages in a group.</b> Each is signed with Ed25519 alone, since a second signature would make every message some 6 KB longer. To write in another member’s name, someone would need the group’s key, control of the server and a way to break Ed25519.</p>
 <p><b>Metadata</b> is the other gap. No new key exchange hides who writes to whom. <a href="{{p:what-a-chat-server-sees}}">Here’s what the server still sees.</a></p>
 </section>
 
 <section><h2>Check it yourself</h2>
 <ul>
 <li><a href="{{code:docs/DESIGN.md}}">The design</a>, with every derivation and what isn’t proven. No outside cryptographer has reviewed it yet.</li>
-<li><a href="{{code:core/vodozemac/src/types/mlkem.rs}}">The ML-KEM part of the changed vodozemac</a>, and <a href="{{code:UPSTREAM.md}}">the list of every file we changed</a>.</li>
+<li><a href="{{code:core/vodozemac/src/types/mlkem.rs}}">The ML-KEM part</a> and <a href="{{code:core/vodozemac/src/types/mldsa.rs}}">the ML-DSA part</a> of the changed vodozemac, and <a href="{{code:UPSTREAM.md}}">the list of every file we changed</a>.</li>
 <li><a href="{{code:core/vodozemac/contrib/check_olm_v3_vectors.py}}">A second implementation in Python</a> that recomputes the test vectors on its own.</li>
 <li><a href="{{home}}#agree">The same handshake, running in your browser</a>, where you can break either half.</li>
 </ul>

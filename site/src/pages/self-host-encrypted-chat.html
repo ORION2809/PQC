@@ -20,7 +20,7 @@
 <tr><th scope="row">PostgreSQL</th><td>The database behind it</td><td>The same</td></tr>
 <tr><th scope="row">LiveKit</th><td>Passes sound and picture on during calls, unchanged</td><td>Who is in a call, sizes and timing</td></tr>
 <tr><th scope="row">A small ticket service</th><td>Lets signed-in people into a call. The only server part of our own</td><td>User name, device, a random name for the call</td></tr>
-<tr><th scope="row">nginx, with a certificate from Let’s Encrypt</th><td>The door to the internet</td><td>Addresses and timing</td></tr>
+<tr><th scope="row">nginx and Caddy, with a certificate from Let’s Encrypt</th><td>The door to the internet</td><td>Addresses and timing</td></tr>
 </tbody></table></div>
 <p>The encryption happens in the apps, before anything reaches the machine. <a href="{{p:what-a-chat-server-sees}}">What the server still sees is on a page of its own.</a></p>
 </section>
@@ -58,6 +58,7 @@ sudo nacre-invite 10 48    # ten people, two days</code></pre></li>
 
 <section><h2>Backups, and what a break-in means</h2>
 <p>The database is copied every night, and each copy is kept for two days. That’s short on purpose: messages and files are deleted after 30 days, and older copies would keep them alive. You can change the time in <code>/etc/nacre/answers</code>.</p>
+<p>If you ever have to go back to a copy, use <code>sudo nacre-restore</code> and nothing else. It tells the apps first that the server was put back. Without that, every device looks as if it had been removed, and deletes what it holds. <a href="{{code:docs/HOSTING.md#going-back-to-a-copy}}">What a copy can’t bring back</a> is in the guide.</p>
 <p>Someone who takes the whole machine gets names, members and times. They get no message, no file, no call, and no key that opens one. They do get the sign-ins that are active at that moment, and could use them to act towards the server in people’s names. The repository has <a href="{{code:docs/HOSTING.md#after-a-break-in}}">the steps that make a stolen copy worthless</a>.</p>
 </section>
 
