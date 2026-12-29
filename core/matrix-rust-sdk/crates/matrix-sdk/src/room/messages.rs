@@ -14,7 +14,7 @@
 
 use std::fmt;
 
-use futures_util::future::join_all;
+use futures_util::future::try_join_all;
 use matrix_sdk_common::{debug::DebugStructExt as _, deserialized_responses::TimelineEvent};
 use ruma::{
     OwnedEventId, RoomId, UInt,
@@ -334,12 +334,12 @@ impl RelationsOptions {
         };
 
         let push_ctx = room.push_context().await?;
-        let chunk = join_all(chunk.into_iter().map(|ev| {
+        let chunk = try_join_all(chunk.into_iter().map(|ev| {
             // Cast safety: an `AnyMessageLikeEvent` is a subset of an
             // `AnyTimelineEvent`.
             room.try_decrypt_event(ev.cast(), push_ctx.as_ref())
         }))
-        .await;
+        .await?;
 
         Ok(Relations {
             chunk,
