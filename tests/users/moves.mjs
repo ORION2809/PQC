@@ -534,7 +534,8 @@ async function compare(g, room, there, match) {
   await wait(1500)
   await details(g, room)
   if (!(await g.button('Verify').count())) throw new Skip('verified already')
-  await g.button('Verify').click()
+  // On another of their devices they can have done it just now.
+  await g.button('Verify').click().catch(async (error) => { if (/^Verified/.test((await g.look()).status ?? '')) throw new Skip('verified meanwhile'); throw error })
   const other = await until(async () => { for (const one of there) if (await one.button('Start').count()) return one }, 15_000)
   if (!other) { await g.tidy(); return { note: 'the other person saw no request' } }
   await other.button('Start').click()
