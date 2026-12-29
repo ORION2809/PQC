@@ -1,7 +1,7 @@
 //! Messages: reading, sending, changing them, and the files that go with them.
 
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -111,6 +111,9 @@ impl News {
         heard.is_ok()
     }
 }
+
+/// How many different reactions of one person to one message are shown.
+const MOST_REACTIONS: usize = 20;
 
 /// Who looks at a chat, and whose messages they don't want to see.
 ///
@@ -1119,12 +1122,19 @@ fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
         }
         Some(EventSendState::Sent { .. }) | None => ("sent", None),
     };
+    // With each new one the whole message goes to the interface again.
+    let mut given = BTreeMap::<_, usize>::new();
     let reactions: Vec<_> = event
         .content()
         .reactions_of(event)
         .into_iter()
         .map(|(key, mut people)| {
-            people.retain(|person| !reader.blocked.contains(person));
+            people.retain(|person| {
+                let count = given.entry(person.clone()).or_default();
+                *count += 1;
+                !reader.blocked.contains(person)
+                    && (*count <= MOST_REACTIONS || *person == reader.own)
+            });
             (key, people)
         })
         .filter(|(_, people)| !people.is_empty())
