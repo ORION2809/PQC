@@ -187,7 +187,7 @@ Calls, two people included, go through LiveKit with its frame encryption on.
 - The media link itself (DTLS-SRTP) stays classical. It only wraps frames that are already
   encrypted, so breaking it later reveals call metadata, not content.
 - LiveKit needs a ticket per user. `app/call-token` is a small service of our own: it checks a proof
-  from the chat server and never sees a key. A ticket opens the door for two minutes, and LiveKit
+  from the chat server and never sees a key. A ticket opens the door for one minute, and LiveKit
   learns a hash instead of the room's name.
 - Rings and declines go straight to people's approved devices in v3 messages.
 - Tested: someone let into the media room by the server itself receives the data, and decodes no
