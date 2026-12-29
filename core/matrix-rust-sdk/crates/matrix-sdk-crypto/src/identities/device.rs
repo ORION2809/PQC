@@ -1223,12 +1223,13 @@ impl DeviceData {
     }
 
     /// Did we learn only in the last day that this device signs its sessions?
-    /// What it sent before that arrives within that time.
+    /// What it sent before that arrives within that time. If this device's clock
+    /// was far ahead then, that day is over as well.
     #[cfg(feature = "post-quantum")]
     pub(crate) fn signs_since_today(&self) -> bool {
         const DAY: u64 = 24 * 60 * 60 * 1000;
         let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
-        self.signs_since.is_some_and(|since| now.saturating_sub(since.get().into()) < DAY)
+        self.signs_since.is_some_and(|since| now.abs_diff(since.get().into()) < DAY)
     }
 
     #[cfg(all(test, feature = "post-quantum"))]

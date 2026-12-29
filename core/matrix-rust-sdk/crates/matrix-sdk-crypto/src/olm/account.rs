@@ -704,14 +704,15 @@ impl Account {
         Some(key_count as u64)
     }
 
-    /// Generate a new fallback key iff a unpublished one isn't already inside
-    /// of vodozemac and if the currently active one expired.
+    /// Generate a new fallback key if the currently active one expired.
     ///
-    /// The former is checked using [`Account::fallback_key().is_empty()`],
-    /// which is a hashmap that gets cleared by the
-    /// [`Account::mark_keys_as_published()`] call.
+    /// Not part of the upstream SDK, which waits for the active one to be
+    /// published first: a server that refuses it would keep the one before in
+    /// use for ever, and whoever gets hold of the device later could open what
+    /// was sent with it.
     pub(crate) fn generate_fallback_key_if_needed(&mut self) {
-        if self.inner.fallback_key().is_empty() && self.fallback_key_expired() {
+        let made = self.fallback_creation_timestamp.is_some();
+        if (made || self.inner.fallback_key().is_empty()) && self.fallback_key_expired() {
             let removed_fallback_key = self.inner.generate_fallback_key();
             self.fallback_creation_timestamp = Some(MilliSecondsSinceUnixEpoch::now());
 
@@ -2411,6 +2412,20 @@ mod tests {
             "Now that our fallback key has expired, we should try to upload a new one, even if the \
              server supposedly doesn't support fallback keys anymore"
         );
+
+        // The server refuses that one. A week later there's another, so that the
+        // one before doesn't stay for ever.
+        let refused = fallback_keys;
+        account.update_key_counts(&one_time_keys, None, false);
+        let (_, _, fallback_keys) = account.keys_for_upload();
+        assert_eq!(fallback_keys.keys().collect::<Vec<_>>(), refused.keys().collect::<Vec<_>>());
+
+        account.fallback_creation_timestamp =
+            Some(MilliSecondsSinceUnixEpoch::from_system_time(fallback_key_timestamp).unwrap());
+        account.update_key_counts(&one_time_keys, None, false);
+        let (_, _, fallback_keys) = account.keys_for_upload();
+        assert!(!fallback_keys.is_empty());
+        assert_ne!(fallback_keys.keys().collect::<Vec<_>>(), refused.keys().collect::<Vec<_>>());
 
         Ok(())
     }

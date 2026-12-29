@@ -714,10 +714,12 @@ async fn test_sessions_from_before_end_after_a_day() {
     alice.show_to(&bob, true).await;
     bob.show_to(&alice, true).await;
 
-    for (hours, arrives) in [(23, true), (25, false)] {
+    // Or this device's clock was a year ahead when it learned about the signatures.
+    for (hours, arrives) in [(23, true), (25, false), (-365 * 24, false)] {
         let mut device = alice.device_of(&bob).await;
-        let ago = std::time::Duration::from_secs(hours * 60 * 60);
-        let since = std::time::SystemTime::now() - ago;
+        let time = std::time::Duration::from_secs(i64::unsigned_abs(hours) * 60 * 60);
+        let now = std::time::SystemTime::now();
+        let since = if hours > 0 { now - time } else { now + time };
         device.set_signs_since(ruma::MilliSecondsSinceUnixEpoch::from_system_time(since).unwrap());
         alice.machine.store().save_device_data(&[device]).await.unwrap();
 
