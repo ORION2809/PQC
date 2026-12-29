@@ -410,25 +410,41 @@ impl PaginatedCache for Arc<RoomEventCacheInner> {
 
         let all_known = in_memory_duplicated_event_ids.len() + in_store_duplicated_event_ids.len()
             == events.len();
+        let in_order = state.room_linked_chunk().stand_in_this_order(
+            events.iter().rev(),
+            &[&in_memory_duplicated_event_ids, &in_store_duplicated_event_ids],
+        );
+        let around_gap =
+            prev_gap_id.zip(events.last()).map_or(AroundGap::Right, |(gap, oldest)| {
+                state.room_linked_chunk().around_gap(gap, oldest, &in_memory_duplicated_event_ids)
+            });
         let all_duplicates = all_known
-            && state.room_linked_chunk().stand_in_this_order(
-                events.iter().rev(),
-                &[&in_memory_duplicated_event_ids, &in_store_duplicated_event_ids],
-            )
-            && match prev_gap_id.zip(events.last()).map_or(AroundGap::Right, |(gap, oldest)| {
-                state.room_linked_chunk().around_gap(
-                    gap,
-                    oldest,
-                    events.len(),
-                    &in_memory_duplicated_event_ids,
-                )
-            }) {
+            && in_order
+            && match around_gap {
                 AroundGap::Right => all_duplicates,
                 AroundGap::RightAfterOlderOnes => true,
                 AroundGap::Wrong => false,
             };
 
-        if !all_duplicates {
+        if let Some(gap) = prev_gap_id
+            && around_gap == AroundGap::RightAfterOlderOnes
+            && !all_duplicates
+        {
+            // Not part of the upstream SDK: in the place of the gap, these
+            // events would stand before older ones. The new ones among them go
+            // next to those that we know.
+            events.reverse();
+            events = state
+                .insert_next_to_known_events(
+                    gap,
+                    events,
+                    in_memory_duplicated_event_ids,
+                    in_store_duplicated_event_ids,
+                )
+                .await?;
+            events.reverse();
+            new_token = None;
+        } else if !all_duplicates {
             // Let's forget all the previous events.
             state
                 .remove_events(in_memory_duplicated_event_ids, in_store_duplicated_event_ids)
@@ -453,7 +469,7 @@ impl PaginatedCache for Arc<RoomEventCacheInner> {
         let reached_start = state.room_linked_chunk_mut().push_backwards_pagination_events(
             prev_gap_id,
             new_gap,
-            &topo_ordered_events,
+            if around_gap == AroundGap::RightAfterOlderOnes { &[] } else { &topo_ordered_events },
         );
 
         // Update the store.
