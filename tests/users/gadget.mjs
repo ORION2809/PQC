@@ -247,8 +247,8 @@ export class Gadget {
     const now = await this.tidy()
     if (now.open && now.room === room) return true
     await this.home()
-    const all = (await this.rooms()) ?? []
-    const wanted = all.find((one) => one.id === room)
+    // Right after a start the page can be there before its chats are.
+    const wanted = await until(async () => (await this.rooms())?.find((one) => one.id === room), (await this.rooms())?.length ? 1500 : 10_000)
     if (!wanted || wanted.invited) return false
     const tab = wanted.archived ? 'Archived' : 'All'
     if ((await this.look()).filter !== tab) await this.page.getByRole('tab', { name: tab }).click()

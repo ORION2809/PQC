@@ -556,6 +556,9 @@ impl Engine {
             .handle_refresh_tokens()
             // Only the address found below is used, not one that comes with the sign-in.
             .respect_login_well_known(false)
+            // After a long time away the server shows only the newest message of each chat. The
+            // others are fetched until the last one that was read, or nobody could count them.
+            .with_enable_automatic_back_pagination(true)
             // Whoever is invited doesn't get the keys of what was said before.
             .with_enable_share_history_on_invite(false)
             .with_encryption_settings(EncryptionSettings {

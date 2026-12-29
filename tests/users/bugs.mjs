@@ -1370,7 +1370,11 @@ const BUGS = {
       // The list comes at last, and whoever reads there keeps their place.
       await until(() => g.page.evaluate(() => window.wasSlow === 'over'), 15_000); await wait(2500)
       const stays = await inView()
-      return { there: !seen || !stays, seen: { early, oldMessageShown: Boolean(seen), stays } }
+      const place = stays ? null : await g.page.evaluate((event) => {
+        const view = document.querySelector('.timeline'), all = [...document.querySelectorAll('.timeline .message')], row = document.querySelector(`[data-event="${event}"]`)
+        return { top: view.scrollTop, height: view.scrollHeight, shows: view.clientHeight, drawn: all.length, first: all[0]?.textContent.slice(0, 40), row: row && Math.round(row.getBoundingClientRect().top - view.getBoundingClientRect().top) }
+      }, old.event)
+      return { there: !seen || !stays, seen: { early, oldMessageShown: Boolean(seen), stays, place } }
     },
   },
   B67: {
@@ -1725,6 +1729,72 @@ const BUGS = {
       return { there: Object.values(seen).includes(false), seen }
     },
   },
+  B81: {
+    words: 'On a slow device someone opens a chat before the app has heard back from its start, and reads further up: a moment later the chat is at its end again',
+    async run({ ann: g, ben, cleo }, c) {
+      const room = await c.together(g.owner, [ben.owner, cleo.owner], 'Early reader')
+      await many(ben, room, 1, 'the first of these')
+      const old = await until(() => ben.page.evaluate(async (room) => (await window.ear.run('timeline.open', { room })).items.filter((item) => item.kind === 'message' && item.event).at(-1), room), 20_000)
+      await many(ben, room, 110, 'later')
+      await ben.page.evaluate(([room, reply]) => window.ear.run('timeline.send', { room, text: 'about that', mentions: [], reply_to: reply }), [room, old.event])
+      await g.enter(room)
+      if (!(await until(async () => (await g.messages()).at(-1)?.text === 'about that', 100_000))) return { there: null, seen: 'the messages didn’t come' }
+      // The answer to the start comes late once. The app's state and its chats are news as well.
+      await g.page.addInitScript(() => {
+        const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(WebSocket.prototype), 'onmessage'), send = WebSocket.prototype.send
+        let start = null
+        WebSocket.prototype.send = function (text) {
+          const { id, command } = JSON.parse(text)
+          if (command === 'app.start' && !window.lateStart) { start = id; window.lateStart = 'waits' }
+          send.call(this, text)
+        }
+        const hold = (heard) => (event) => {
+          if (start === null || JSON.parse(event.data).id !== start) return heard(event)
+          start = null; setTimeout(() => { heard(event); window.lateStart = 'came' }, 14_000)
+        }
+        Object.defineProperty(WebSocket.prototype, 'onmessage', { set(heard) { set.call(this, hold(heard)) } })
+      })
+      await g.crash(100)
+      const early = await until(async () => { await ben.page.evaluate((room) => window.ear.run('timeline.typing', { room, on: true }), room); return (await g.look()).heading === 'home' && (await g.rooms())?.some((one) => one.id === room) }, 5000) && (await g.enter(room))
+      await g.page.locator('.message').last().locator('.quoted').click()
+      const inView = () => g.page.evaluate((event) => {
+        const [row, view] = [document.querySelector(`[data-event="${event}"]`), document.querySelector('.timeline').getBoundingClientRect()]
+        const at = row?.getBoundingClientRect()
+        return Boolean(at && at.top >= view.top - 1 && at.bottom <= view.bottom + 1)
+      }, old.event)
+      const before = Boolean(await until(inView, 12_000)), inTime = await g.page.evaluate(() => window.lateStart === 'waits')
+      await until(() => g.page.evaluate(() => window.lateStart === 'came'), 20_000); await wait(2500)
+      const after = await inView()
+      return { there: early && inTime && before ? !after : null, seen: { early, inTime, before, after } }
+    },
+  },
+  B82: {
+    words: 'A device was off while many messages came: the list of chats says that one message is new',
+    async run({ ann: g, ben }, c) {
+      const room = await c.together(g.owner, [ben.owner], 'While you slept')
+      const ask = (command, args) => g.page.evaluate(([command, args]) => window.ear.run(command, args), [command, { room, ...args }])
+      const unread = async () => (await ben.page.evaluate(() => window.ear.run('rooms.list'))).rooms.find((one) => one.id === room)?.unread
+      const say = async (word, count) => {
+        for (let n = 1; n <= count; n++) await ask('timeline.send', { text: `${word} ${n}`, mentions: [] })
+        const mine = await until(async () => { const { items } = await ask('timeline.open'); const mine = items.filter((one) => one.text?.startsWith(word)); return mine.length === count && mine.every((one) => one.event) && mine }, 60_000)
+        await ask('timeline.edit', { event: mine[1].event, text: `${word} 2 changed`, mentions: [] })
+        await ask('timeline.react', { event: mine[2].event, key: '👍' })
+        await ask('timeline.delete', { event: mine[0].event })
+      }
+      await ben.enter(room); await say('before', 3); await until(async () => (await texts(ben)).includes('before 2 changed'), 20_000)
+      await ben.home(); await wait(3000)
+      const read = await unread()
+      await say('awake', 4)
+      const awake = await until(async () => (await unread()) === 3, 15_000) ? 3 : await unread()
+      await ben.enter(room); await until(async () => (await unread()) === 0, 15_000); await ben.home()
+      await ben.engine.kill(); await say('asleep', 60); await wait(3000); await ben.engine.up(); await ben.reload()
+      // What was deleted may count, as nobody knows yet what it was.
+      const right = await until(async () => { const now = await unread(); return now >= 59 && now <= 63 }, 20_000)
+      const asleep = await unread()
+      await ben.enter(room); const after = await until(async () => (await unread()) === 0, 20_000)
+      return { there: read !== 0 || awake !== 3 || !right || !after, seen: { read, awake, asleep, after } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
@@ -1741,11 +1811,24 @@ const second = await c.together(ann.owner, [cleo.owner])
 const group = await c.together(ann.owner, [ben.owner, cleo.owner], 'Three of us')
 const cast_ = { ann, ben, cleo, pair, second, group }
 const results = {}
+/** Tests that ask the engine by themselves take the open chat away from the page, and it stops there. So each begins with a new page. */
+const afresh = () => Promise.all(Object.values(c.people).flatMap((one) => one.gadgets).map(async (g) => {
+  g.engine.line.set('good'); g.engine.fullDisk(false)
+  await g.tidy().catch(() => {})
+  await g.reload().catch(() => {})
+  await until(async () => ['home', 'locked'].includes((await g.look()).heading), 20_000).catch(() => {})
+}))
 for (const [id, bug] of Object.entries(BUGS)) {
   if (options.only && !options.only.split(',').includes(id)) continue
   if (options.part) { const [part, of] = options.part.split('/').map(Number); if (Number(id.slice(1)) % of !== part) continue }
-  let result
-  try { result = await bug.run(cast_, c) } catch (error) { result = { there: null, seen: error.message.split('\n').slice(0, 3).join(' | ') } }
+  const attempt = () => bug.run(cast_, c).catch((error) => ({ there: null, seen: error.message.split('\n').slice(0, 3).join(' | ') }))
+  let result = await attempt()
+  // The steps didn't get as far as the bug: once more from the beginning. A bug that shows isn't asked twice.
+  if (result.there === null) {
+    console.log(`${id} didn’t get to its end, once more: ${JSON.stringify(result.seen)}`)
+    await afresh()
+    result = await attempt()
+  }
   const everyone = Object.values(c.people).flatMap((one) => one.gadgets)
   await ann.shot(join(out, 'shots', `${id}.png`))
   if (result.there !== false) {
@@ -1757,14 +1840,7 @@ for (const [id, bug] of Object.entries(BUGS)) {
   }
   results[id] = { words: bug.words, ...result }
   console.log(`${id} ${result.there === null ? 'couldn’t be tried' : result.there ? 'STILL THERE' : 'not there'}  ${bug.words}\n     ${JSON.stringify(result.seen)}`)
-  // Tests that ask the engine by themselves take the open chat away from the page, and it stops
-  // there. So each test begins with a new page.
-  await Promise.all(everyone.map(async (g) => {
-    g.engine.line.set('good'); g.engine.fullDisk(false)
-    await g.tidy().catch(() => {})
-    await g.reload().catch(() => {})
-    await until(async () => ['home', 'locked'].includes((await g.look()).heading), 20_000).catch(() => {})
-  }))
+  await afresh()
 }
 writeFileSync(join(out, 'bugs.json'), JSON.stringify(results, null, 1))
 await c.close()

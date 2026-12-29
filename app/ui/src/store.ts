@@ -339,13 +339,14 @@ async function loadRooms() {
 }
 
 export async function refresh() {
+  // Now, and not when the answer comes: news can show the chats before that, and someone opens one.
+  openedNow.clear()
   const state = await attempt(run<AppState>('app.start'))
   if (!state) {
     // Nothing is lost: the account is still there. Perhaps the connection is back in a moment.
     if (app.get().phase === 'starting') setTimeout(() => void refresh(), 5000)
     return
   }
-  openedNow.clear()
   app.set(state)
   if (state.connection) connection.set(state.connection)
   if (state.user_id) {

@@ -202,18 +202,20 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
   topNow.current = drawn[0]?.id
   const first = drawn.find((item) => item.event)?.id
   const last = shown.at(-1)
-  const anchor = useRef<{ height: number; top: number; first?: string }>({ height: 0, top: 0 })
+  const anchor = useRef<Place>({ height: 0, top: 0, row: null, rowAt: 0 })
 
-  // Keep the place: stay at the end for new messages, and don't jump when
-  // older ones are added above.
+  // Keep the place: stay at the end for new messages, and don't jump when older ones are added
+  // above, or the words at the beginning of the chat. Whatever comes there moves the first message.
   const stays = useRef(atEnd)
   useLayoutEffect(() => {
     const view = box.current!
     stays.current = atEnd
+    const { row, rowAt, top, height, first: before } = anchor.current
+    const moved = row?.isConnected ? row.offsetTop - rowAt : before && before !== first ? view.scrollHeight - height : 0
     if (atEnd) view.scrollTop = view.scrollHeight
-    else if (anchor.current.first && anchor.current.first !== first) view.scrollTop = anchor.current.top + (view.scrollHeight - anchor.current.height)
-    anchor.current = { height: view.scrollHeight, top: view.scrollTop, first }
-  }, [items, first, atEnd])
+    else if (moved) view.scrollTop = top + moved
+    anchor.current = { ...placeIn(view), first }
+  }, [items, first, atEnd, atStart])
 
   // Pictures that load make the content taller.
   useEffect(() => {
@@ -265,8 +267,7 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
     if (atEnd && !end) setTop(topNow.current ?? null)
     setAtEnd(end)
     stays.current = end
-    anchor.current.top = view.scrollTop
-    anchor.current.height = view.scrollHeight
+    Object.assign(anchor.current, placeIn(view))
     if (view.scrollTop < 700 && !end && start > 0) setTop(shown[Math.max(0, start - MORE)].id)
     else if (view.scrollTop < 700) void loadOlder(room.id)
   }
@@ -288,7 +289,7 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
     if (!goTo.current || !show(goTo.current, 'instant')) return
     goTo.current = null
     // The browser tells of the new place only later. More messages above can come before that.
-    anchor.current = { ...anchor.current, height: box.current!.scrollHeight, top: box.current!.scrollTop }
+    Object.assign(anchor.current, placeIn(box.current!))
   })
   const wanted = useStore(wantedEvent)
   const [looked, setLooked] = useState(0)
@@ -375,6 +376,13 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
       )}
     </>
   )
+}
+
+type Place = { height: number; top: number; row: HTMLElement | null; rowAt: number; first?: string }
+/** Where someone reads, and where the first message is that's drawn. */
+function placeIn(view: HTMLElement): Place {
+  const row = view.querySelector<HTMLElement>('.message')
+  return { height: view.scrollHeight, top: view.scrollTop, row, rowAt: row?.offsetTop ?? 0 }
 }
 
 /** How many messages are drawn at the end of a chat, and how many more at a time while scrolling back. */
