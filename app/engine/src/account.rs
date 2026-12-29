@@ -304,14 +304,18 @@ impl Engine {
                 }
                 let mut result = change(&old).await;
                 // Without an answer nobody knows which password counts now. The server takes the
-                // new one from whoever shows the new one, so that is how it says.
+                // new one from whoever shows the new one, so that is how it says. The first try can
+                // still be on its way there: too late for this question, and in time to make the old
+                // password wrong. So the new one is shown once more.
                 if result.as_ref().is_err_and(|error| error.code == "offline") {
-                    result = patiently!(change(&new));
-                    if result
-                        .as_ref()
-                        .is_err_and(|error| error.code == "wrong_password")
-                    {
-                        result = change(&old).await;
+                    for known in [&new, &old, &new] {
+                        result = patiently!(change(known));
+                        if !result
+                            .as_ref()
+                            .is_err_and(|error| error.code == "wrong_password")
+                        {
+                            break;
+                        }
                     }
                 }
                 result?;

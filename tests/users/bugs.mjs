@@ -3187,6 +3187,24 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: first === '2' ? pressed !== 'none' || scrolled !== 'none' : null, seen: { first, pressed, scrolled } }
     },
   },
+  B145: {
+    words: 'Someone changes their password while the phone goes to another network: the app says that the password is wrong, and it’s changed all the same',
+    async run({ ben: g }) {
+      const ask = (command, args) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then(() => 'done', (error) => error.code ?? error.message), [command, args])
+      let now = g.owner.password ?? PASSWORD
+      const seen = []
+      for (const after of [40, 100, 160, 220, 280, 340, 400]) {
+        const next = `the words of ${after}`
+        const said = ask('account.change_password', { old: now, new: next, sign_out_others: false })
+        await wait(after); g.engine.line.set('moved')
+        const word = await said
+        const counts = await ask('account.prove', { password: next }) === 'done' ? 'new' : 'old'
+        seen.push(`${after} ms: ${word}, the ${counts} one counts`)
+        if (counts === 'new') g.owner.password = now = next
+      }
+      return { there: seen.some((one) => !/done, the new/.test(one)), seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
