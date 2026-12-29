@@ -1109,7 +1109,8 @@ const BUGS = {
     async run({ ben, cleo }, c) {
       const eli = (c.people.eli ?? await c.add('eli', ['phone'])).gadgets[0]
       const room = await c.together(cleo.owner, [eli.owner], 'Closed')
-      const wanted = [], gone = []
+      const other = await c.together(cleo.owner, [eli.owner], 'Beside')
+      const wanted = [], gone = [], pauses = []
       let inBox = 0
       for (let round = 0; round < 6; round++) {
         await until(() => eli.enter(room), 20_000, 500)
@@ -1124,7 +1125,11 @@ const BUGS = {
           await eli.button('Send').click()
         }
         if (busy) process.kill(busy, 'SIGCONT')
-        // Nobody closes an app sooner than that after a tap.
+        // Nobody closes an app sooner than that after a tap. When this computer's disk stands still, which
+        // takes a moment now and then at GitHub, the time counts from when it writes again.
+        const from = Date.now()
+        if (!busy) await eli.page.evaluate((room) => window.ear.run('timeline.save_draft', { room, text: 'a note' }), other)
+        pauses.push(Date.now() - from)
         await wait(150)
         await eli.crash(300)
         await until(async () => (await eli.look()).heading === 'home', 30_000)
@@ -1140,7 +1145,7 @@ const BUGS = {
         await eli.field.fill('')
         await wait(900)
       }
-      return { there: gone.length > 0, seen: { sent: wanted.length, gone, inBox } }
+      return { there: gone.length > 0, seen: { sent: wanted.length, gone, inBox, pauses } }
     },
   },
   B57: {
