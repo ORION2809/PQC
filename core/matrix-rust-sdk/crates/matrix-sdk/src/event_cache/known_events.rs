@@ -23,7 +23,9 @@ use matrix_sdk_base::{
     event_cache::{Event, store::EventCacheStoreLockGuard},
 };
 use matrix_sdk_common::serde_helpers::extract_redaction_target;
-use ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedUserId, UserId, events::room::member::MembershipState};
+use ruma::{
+    EventId, MilliSecondsSinceUnixEpoch, OwnedUserId, UserId, events::room::member::MembershipState,
+};
 use serde_json::Value;
 use tracing::warn;
 
@@ -75,7 +77,7 @@ pub(super) async fn keep_known_events(
             if !is_signed(room, target.as_ref(), event.sender(), reason_of(event)).await {
                 warn!(event_id = ?event.event_id(), ?target_id, "Ignoring an unsigned redaction");
                 if event.sender() == target_sender {
-                    waiting::keep(room, event).await;
+                    waiting::keep(room, event, target_id).await;
                 }
                 continue;
             }
@@ -165,10 +167,8 @@ fn is_same_message(one: &Event, other: &Event) -> bool {
 /// different things.
 fn names_another(redaction: &Event, target_id: &EventId) -> bool {
     let field = |name| redaction.raw().get_field::<Value>(name).ok().flatten();
-    let names = [
-        field("redacts"),
-        field("content").and_then(|content| content.get("redacts").cloned()),
-    ];
+    let names =
+        [field("redacts"), field("content").and_then(|content| content.get("redacts").cloned())];
 
     names.into_iter().flatten().any(|name| name.as_str() != Some(target_id.as_str()))
 }
@@ -224,31 +224,66 @@ fn is_over(event: &Event) -> bool {
 /// Someone who starts over with a new identity signs with that from then on.
 /// Until we have it, and the user accepted it, their redactions don't count.
 pub(super) mod waiting {
-    use matrix_sdk_base::event_cache::Event;
-    use ruma::{
-        MilliSecondsSinceUnixEpoch, OwnedRoomId, events::AnySyncTimelineEvent, serde::Raw,
-    };
+    use std::collections::BTreeMap;
+
+    use matrix_sdk_base::{crypto::has_signature, event_cache::Event};
+    use ruma::{MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, serde::Raw};
     use serde::{Deserialize, Serialize};
+    use serde_json::json;
     use tracing::warn;
 
-    use super::{extract_redaction_target, is_signed, reason_of, redacted_by};
+    use super::{is_signed, reason_of, redacted_by};
     use crate::{Client, Room, event_cache::EventCache};
 
     const STORE_KEY: &[u8] = b"io.github.orion2809.waiting_deletions";
     /// The server could make up any number of them.
-    const MOST: usize = 500;
+    pub(super) const MOST: usize = if cfg!(test) { 20 } else { 500 };
     const LONGEST: u64 = 90 * 24 * 60 * 60 * 1000;
     static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-    #[derive(Serialize, Deserialize)]
-    struct Waiting {
+    /// Only what we need of a redaction, so that nobody chooses how much we
+    /// keep.
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub(super) struct Waiting {
         room: OwnedRoomId,
-        redaction: Raw<AnySyncTimelineEvent>,
+        pub(super) redaction: OwnedEventId,
+        pub(super) sender: OwnedUserId,
+        target: OwnedEventId,
+        /// With the signature.
+        reason: String,
+        /// When it was sent, as the server says.
+        sent: MilliSecondsSinceUnixEpoch,
         /// In milliseconds since 1970.
         since: u64,
     }
 
-    async fn load(client: &Client) -> Vec<Waiting> {
+    impl Waiting {
+        fn new(room: &Room, redaction: &Event, target: OwnedEventId) -> Option<Self> {
+            Some(Self {
+                room: room.room_id().to_owned(),
+                redaction: redaction.event_id()?.to_owned(),
+                sender: redaction.sender()?,
+                target,
+                reason: reason_of(redaction).filter(|reason| has_signature(reason))?,
+                sent: redaction.timestamp()?,
+                since: now(),
+            })
+        }
+
+        fn event(&self) -> serde_json::Result<Event> {
+            let raw = Raw::new(&json!({
+                "type": "m.room.redaction",
+                "event_id": self.redaction,
+                "sender": self.sender,
+                "origin_server_ts": self.sent,
+                "redacts": self.target,
+                "content": { "redacts": self.target, "reason": self.reason },
+            }))?;
+            Ok(Event::from_plaintext(raw.cast_unchecked()))
+        }
+    }
+
+    pub(super) async fn load(client: &Client) -> Vec<Waiting> {
         let saved = client.state_store().get_custom_value(STORE_KEY).await.ok().flatten();
         saved.and_then(|saved| serde_json::from_slice(&saved).ok()).unwrap_or_default()
     }
@@ -264,26 +299,29 @@ pub(super) mod waiting {
         MilliSecondsSinceUnixEpoch::now().get().into()
     }
 
-    pub(super) async fn keep(room: &Room, redaction: &Event) {
+    pub(super) async fn keep(room: &Room, redaction: &Event, target: OwnedEventId) {
         // Without a signature there's nothing to wait for.
-        if !reason_of(redaction).is_some_and(|reason| reason.contains(':')) {
-            return;
-        }
+        let Some(new) = Waiting::new(room, redaction, target) else { return };
         let client = room.client();
         let _turn = TURN.lock().await;
         let mut all = load(&client).await;
-        let id = |event: &Raw<AnySyncTimelineEvent>| event.get_field::<String>("event_id").ok();
-        if all.iter().any(|one| id(&one.redaction) == id(redaction.raw())) {
+        if all.iter().any(|one| one.redaction == new.redaction && one.room == new.room) {
             return;
         }
-        if all.len() >= MOST {
-            all.remove(0);
+        all.push(new);
+        if all.len() > MOST {
+            // Whoever has the most of them loses their oldest, so that nobody pushes
+            // out someone else's.
+            let mut counts = BTreeMap::<_, usize>::new();
+            for one in &all {
+                *counts.entry(&one.sender).or_default() += 1;
+            }
+            let most = counts.into_iter().max_by_key(|(_, count)| *count);
+            let oldest = most.and_then(|(who, _)| all.iter().position(|one| one.sender == *who));
+            if let Some(oldest) = oldest {
+                all.remove(oldest);
+            }
         }
-        all.push(Waiting {
-            room: room.room_id().to_owned(),
-            redaction: redaction.raw().clone(),
-            since: now(),
-        });
         save(&client, &all).await;
     }
 
@@ -315,17 +353,13 @@ pub(super) mod waiting {
         /// Whether it still can't be said.
         async fn redact_now(&self, client: &Client, one: &Waiting) -> super::Result<bool> {
             let Some(room) = client.get_room(&one.room) else { return Ok(false) };
-            let rules = room.clone_info().room_version_rules_or_default().redaction;
-            let redaction = Event::from_plaintext(one.redaction.clone());
-            let Some(target_id) = extract_redaction_target(redaction.raw(), &rules) else {
-                return Ok(false);
-            };
+            let Ok(redaction) = one.event() else { return Ok(false) };
             let (cache, _drop_handles) = self.room(&one.room).await?;
-            let target = cache.find_event(&target_id).await?;
+            let target = cache.find_event(&one.target).await?;
             let Some(target) = target.filter(|target| redacted_by(target).is_none()) else {
                 return Ok(false);
             };
-            if target.sender() != redaction.sender() {
+            if target.sender().as_ref() != Some(&one.sender) {
                 return Ok(false);
             }
             if !is_signed(&room, Some(&target), redaction.sender(), reason_of(&redaction)).await {
@@ -644,5 +678,40 @@ mod tests {
             let kept = keep_known_events(&room, &state.store, events).await.unwrap();
             assert_eq!(!kept.is_empty(), counts, "{by:?} deletes {first} {second}");
         }
+    }
+    #[async_test]
+    async fn test_nobody_chooses_how_many_deletions_wait_or_how_long_they_are() {
+        let server = MatrixMockServer::new().await;
+        let (client, room) = room(&server).await;
+        let signature = format!("io.github.orion2809.deletion.1:{}", "A".repeat(86));
+        let deletion = |by: User, id: String, reason: &str| {
+            let event = serde_json::json!({
+                "type": "m.room.redaction", "event_id": id, "origin_server_ts": 2_000,
+                "sender": OwnedUserId::from(by), "redacts": "$message",
+                "content": { "redacts": "$message", "reason": reason, "more": "x".repeat(5_000) },
+            });
+            Event::from_plaintext(Raw::from_json_string(event.to_string()).unwrap())
+        };
+        let keep = async |by: User, id: String, reason: &str| {
+            let target = owned_event_id!("$message");
+            waiting::keep(&room, &deletion(by, id, reason), target).await;
+        };
+
+        // Neither is a signature.
+        keep(User::Bob, "$long".to_owned(), &format!("{signature}{}", "A".repeat(50_000))).await;
+        keep(User::Bob, "$other".to_owned(), "Sorry: a mistake").await;
+        assert!(waiting::load(&client).await.is_empty());
+
+        keep(User::Alice, "$first".to_owned(), &signature).await;
+        keep(User::Alice, "$first".to_owned(), &signature).await;
+        for number in 0..waiting::MOST + 5 {
+            keep(User::Bob, format!("$bob{number}"), &signature).await;
+        }
+
+        let all = waiting::load(&client).await;
+        assert_eq!(all.len(), waiting::MOST);
+        assert_eq!(all.iter().filter(|one| one.sender == User::Alice).count(), 1);
+        assert_eq!(all.last().unwrap().redaction.as_str(), format!("$bob{}", waiting::MOST + 4));
+        assert!(serde_json::to_vec(&all).unwrap().len() < 1_000 * waiting::MOST);
     }
 }
