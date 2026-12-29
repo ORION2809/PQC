@@ -1969,7 +1969,11 @@ impl OlmMachine {
         changes.message_hashes.push(decrypted.message_hash);
 
         if let Some(group_session) = decrypted.inbound_group_session {
-            changes.inbound_group_sessions.push(group_session);
+            let pending = &mut changes.inbound_group_sessions;
+            if let Err(error) = self.store().add_received_group_session(pending, group_session).await
+            {
+                error!(?error, "Couldn't put a room key together with the one that came before it");
+            }
         }
 
         match decrypted.result.raw_event.deserialize_as() {

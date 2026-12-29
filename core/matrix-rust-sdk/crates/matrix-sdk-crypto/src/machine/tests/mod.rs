@@ -610,6 +610,78 @@ async fn test_room_key_sharing() {
     assert_eq!(room_key_updates[0].session_id, alice_session.session_id());
 }
 
+/// Someone who had no connection for a moment gets the same room key twice in one sync: once from the
+/// beginning, and once from where the sender is now. They can still read the first messages.
+#[async_test]
+async fn test_a_room_key_that_comes_twice_in_one_sync_keeps_its_beginning() {
+    let (alice, bob) = get_machine_pair_with_session(alice_id(), user_id(), false).await;
+    let room_id = room_id!("!test:example.org");
+    let content = |text| RoomMessageEventContent::text_plain(text);
+
+    let mut events = Vec::new();
+    let mut first = None;
+    for text in ["first", "second"] {
+        let requests = alice
+            .share_room_key(room_id, iter::once(bob.user_id()), EncryptionSettings::default())
+            .await
+            .unwrap();
+        for request in &requests {
+            alice
+                .mark_request_as_sent(
+                    &request.txn_id,
+                    &ruma::api::client::to_device::send_event_to_device::v3::Response::new(),
+                )
+                .await
+                .unwrap();
+        }
+        let key = ToDeviceEvent::new(
+            alice.user_id().to_owned(),
+            to_device_requests_to_content(requests),
+        );
+        events.push(json_convert(&key).unwrap());
+
+        let message = alice.encrypt_room_event(room_id, content(text)).await.unwrap().content;
+        first.get_or_insert(message);
+
+        // Bob opened a session with Alice meanwhile, so she sends him the key again.
+        let mut device =
+            alice.get_device(bob.user_id(), bob.device_id(), None).await.unwrap().unwrap().inner;
+        device.olm_wedging_index.increment();
+        alice.store().save_device_data(&[device]).await.unwrap();
+    }
+
+    let decryption_settings =
+        DecryptionSettings { sender_device_trust_requirement: TrustRequirement::Untrusted };
+    let (_, keys) = bob
+        .receive_sync_changes(
+            EncryptionSyncChanges {
+                to_device_events: events,
+                changed_devices: &Default::default(),
+                one_time_keys_counts: &Default::default(),
+                unused_fallback_keys: None,
+                next_batch_token: None,
+            },
+            &decryption_settings,
+        )
+        .await
+        .unwrap();
+    assert_eq!(keys.len(), 1);
+
+    let session =
+        bob.store().get_inbound_group_session(room_id, &keys[0].session_id).await.unwrap().unwrap();
+    assert_eq!(session.first_known_index(), 0);
+
+    let event = json!({
+        "event_id": "$first:example.org",
+        "origin_server_ts": MilliSecondsSinceUnixEpoch::now(),
+        "sender": alice.user_id(),
+        "type": "m.room.encrypted",
+        "content": first.unwrap(),
+    });
+    let event = json_convert(&event).unwrap();
+    bob.decrypt_room_event(&event, room_id, &decryption_settings).await.unwrap();
+}
+
 #[async_test]
 async fn test_session_encryption_info_can_be_fetched() {
     // Given a megolm session has been established
