@@ -1,6 +1,6 @@
 # Post-quantum chat and calls on Matrix: encryption design
 
-Status: 23 December 2026. Implemented as described and tested, see [TESTS.md](TESTS.md). **No outside
+Status: 29 December 2026. Implemented as described and tested, see [TESTS.md](TESTS.md). **No outside
 cryptographer has reviewed it. It must not protect real people until that review is done.**
 
 ## 1. Goal and limits
@@ -9,21 +9,28 @@ Someone who records all traffic today, and later owns a quantum computer, must n
 to read messages, files or calls ("harvest now, decrypt later"). An attacker must break both
 X25519 and ML-KEM to read content.
 
-Out of scope for version 1:
-- An attacker who already has a quantum computer *while a session is being set up* can forge
-  Ed25519 signatures and impersonate people. Signatures stay classical in v1 (section 8).
+Someone who can already break Ed25519 *while people are chatting* must not be able to pass for one of
+them. Since 29 December 2026, people, their devices and the keys that start a session are signed with
+Ed25519 and ML-DSA-65 together, and both signatures must be right (section 8a).
+
+Not covered:
+- What is still signed with Ed25519 alone: each message in a group (section 8) and each deletion
+  (section 8b). Whoever breaks Ed25519 also needs the group's key and control of the server to write in
+  someone's name, and control of the server to delete.
+- Contacts and devices from before the certificates. They count with Ed25519 alone until they have
+  one (section 8a).
 - A compromised phone, a malicious app build, traffic analysis.
 - Hiding metadata from the server (section 11).
 
 ## 2. Attackers considered
 
-| Attacker | v1 answer |
+| Attacker | Answer |
 |---|---|
 | Passive recorder, quantum later | Hybrid key agreement everywhere a content key travels |
 | Malicious homeserver or LiveKit server | Sees ciphertext; signed keys; no silent downgrade; can still block or delay |
 | Network attacker | TLS outside, end-to-end encryption inside |
 | Key theft at one moment | Forward secrecy, and healing at each change of direction, both hybrid |
-| Active quantum attacker at setup | Not covered |
+| Active quantum attacker at setup | Has to break ML-DSA-65 as well as Ed25519. Not covered for contacts and devices from before the certificates, see section 1 |
 
 ## 3. What carries secrets, and what happens to it
 
@@ -42,7 +49,7 @@ keys that leak later open everything they protected.
 | Emoji verification (X25519) | Authenticates, carries no content key | Keep the exchange, and have the emoji depend on all keys: section 8a |
 | Encrypted files | AES-256 key inside the message | Keep |
 | Reactions, and which message something answers | Ordinary Matrix sends both in the clear | Encrypted like messages; unencrypted ones are ignored |
-| Shared room history bundles | Key travels in Olm | Safe once Olm is v3 |
+| Shared room history bundles | Key travels in Olm | Off: keys from before an invitation are never passed on (section 6) |
 | Dehydrated devices | Symmetric at rest, but its published keys are classical | Off in v1 |
 | Call media keys | Travel in Olm | Section 7 |
 | Local database | Symmetric | Keep |
@@ -54,12 +61,13 @@ It follows the shape of Signal's PQXDH (revision 3, public domain) on Olm's exis
 Bob publishes one-time keys and a fallback key. Each is one signed object:
 
     "<alg>:<id>": { "key": X25519 public (EB), "kem_key": ML-KEM-1024 public (KB),
-                    "fallback"?: true, "signatures": Ed25519 }
+                    "fallback"?: true, "signatures": Ed25519 and ML-DSA-65 }
 
-One signature covers both halves, so a server cannot pair halves from different keys or drop
-the KEM half.
+Each signature covers both halves, so a server cannot pair halves from different keys or drop
+the KEM half. From a device without a certificate the app takes a key with the Ed25519 signature alone.
+For older apps a copy of the fallback key stands under their name for it, signed that way (section 8a).
 
-Alice checks the signature, validates KB as FIPS 203 requires, makes an ephemeral EA, and
+Alice checks the signatures, validates KB as FIPS 203 requires, makes an ephemeral EA, and
 computes `(ct, ss) = ML-KEM-1024.Encaps(KB)`.
 
     DH1 = DH(IA, EB)   DH2 = DH(EA, IB)   DH3 = DH(EA, EB)
@@ -197,11 +205,11 @@ Calls, two people included, go through LiveKit with its frame encryption on.
 ## 8. Identity and signatures
 
 Ed25519 device keys and cross-signing stay. A forged signature is only useful at the moment
-of attack, so it cannot open recordings afterwards. ML-DSA alongside Ed25519 is the next
-version's work, and most of it is done: approved devices publish a certificate, the app wants one
-from new contacts and new devices, one-time keys have both signatures, devices sign the sessions
-that they open, the emoji that people compare depend on all of these keys, and "checked" needs a sealed
-note besides the signature (section 8a). **Each message in a group is still signed with Ed25519 alone.**
+of attack, so it cannot open recordings afterwards. Since 29 December 2026, ML-DSA-65 stands beside
+them: approved devices publish a certificate, the app wants one from new contacts and new devices,
+one-time keys have both signatures, devices sign the sessions that they open, the emoji that people
+compare depend on all of these keys, and "checked" needs a sealed note besides the signature
+(section 8a). **Each message in a group is still signed with Ed25519 alone.**
 To write in another member's name someone would need the group's key, control of the server and a way to
 break Ed25519.
 
@@ -406,14 +414,16 @@ The app speaks v3 only. There is no negotiation to attack.
 Consequence: v1 does not chat with Element users. Allowing that would need a visible,
 per-chat "not post-quantum" mode. This is the owner's product choice.
 
-There are no old sessions to migrate: a new app starts with new devices.
+There are no Olm v1 sessions to migrate: a new app starts with new devices. Section 8a says what happens to
+v3 sessions from before the certificates.
 
 ## 10. Sizes
 
 | Item | Olm v1 | v3 |
 |---|---|---|
 | One-time key, public part, base64 | 43 bytes | about 2.1 KB |
-| Upload of 50 one-time keys | about 10 KB | about 120 KB |
+| ML-DSA-65 signature of a one-time key, base64 | none | about 4.4 KB |
+| Upload of 50 one-time keys | about 10 KB | about 340 KB |
 | Fixed cost of a normal key message, base64 | under 0.1 KB | about 3.1 KB |
 | Fixed cost of a first message, base64 | about 0.2 KB | about 3.9 KB |
 

@@ -14,6 +14,7 @@
 </p>
 
 <p align="center">
+  <a href="https://orion2809.github.io/PQC/"><b>Website</b></a> &nbsp;·&nbsp;
   <a href="#try-it-on-one-computer"><b>Try it</b></a> &nbsp;·&nbsp;
   <a href="#set-it-up-for-your-business"><b>Run it for your business</b></a> &nbsp;·&nbsp;
   <a href="#how-the-encryption-works"><b>How it works</b></a> &nbsp;·&nbsp;
@@ -35,6 +36,9 @@ At its heart is how the keys are made. Every key comes from today's proven metho
 withstand quantum computers, both together. There is no older mode that the app could fall back to. Signal and
 iMessage protect chats in a similar way. Nacre's point is to have chats and calls on a server of your own, with
 code that anyone can check.
+
+**[See the encryption in 3D, byte by byte, on the website](https://orion2809.github.io/PQC/)**, or read how Nacre
+[compares with Signal, iMessage, WhatsApp and other post-quantum apps](https://orion2809.github.io/PQC/post-quantum-messaging-apps/).
 
 It's meant for teams and businesses that want their conversations on their own machine, and for people
 who like to look inside. "Nacre" is a working name: it's the layer inside a shell, laid down one sheet
