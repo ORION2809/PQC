@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { elsewhere, fileName, fold, folded, links, pieces, plainName, steady, tidy, twins, unmarked } from '../src/names.ts'
+import { elsewhere, fileName, fold, folded, links, mentionedIn, pieces, plainName, steady, tidy, twins, unmarked } from '../src/names.ts'
 
 test('A file’s name is only a name', () => {
   for (const [given, wanted] of [
@@ -135,4 +135,33 @@ test('A long text stands in parts that are the same text', () => {
   // No accent and no half of a joined sign goes to the next line alone.
   assert.ok(pieces('a\u0301'.repeat(15_000)).every((part) => part.startsWith('a')))
   assert.ok(pieces('👩‍🚀'.repeat(4000)).every((part) => part.startsWith('👩')))
+})
+
+test('A text mentions whoever it names, also without the list', () => {
+  const people = [
+    { user: '@jo:a', names: ['Jo', 'jo'] },
+    { user: '@jonas:a', names: ['Jonas', 'jonas'] },
+    { user: '@sam1:a', names: ['Sam', 'sam1'] },
+    { user: '@sam2:a', names: ['Sam', 'sam2'] },
+    { user: '@ana:a', names: ['Ana María', 'ana'] },
+    { user: '@none:a', names: ['', 'none'] },
+  ]
+  for (const [text, wanted, picked = []] of [
+    ['@Jo hello', ['@jo:a']],
+    ['@Jonas hello', ['@jonas:a']],
+    ['hello @jonas, and @JO!', ['@jo:a', '@jonas:a']],
+    ['@Jonathan hello', []],
+    ['mail me at me@jo.example', []],
+    ['(@Jo)', ['@jo:a']],
+    ['@Ana María: yes', ['@ana:a']],
+    ['@ana yes', ['@ana:a']],
+    ['@Sam hello', []],
+    ['@sam2 hello', ['@sam2:a']],
+    ['@Sam hello', ['@sam1:a'], [{ user: '@sam1:a', names: ['Sam'] }]],
+    ['@Sam and @Sam', ['@sam1:a', '@sam2:a'], [{ user: '@sam1:a', names: ['Sam'] }, { user: '@sam2:a', names: ['Sam'] }]],
+    ['hello', [], [{ user: '@jo:a', names: ['Jo'] }]],
+    ['@Jonas', ['@jonas:a'], [{ user: '@jo:a', names: ['Jo'] }]],
+    ['@', []],
+    ['@@Jo', ['@jo:a']],
+  ]) assert.deepEqual(mentionedIn(text, picked, people).toSorted(), wanted, text)
 })

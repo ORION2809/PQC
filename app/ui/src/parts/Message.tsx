@@ -1,7 +1,7 @@
 import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, FileText, Forward, Hourglass, LockKeyholeOpen, Pause, Pencil, Phone, PhoneMissed, Play, RotateCcw, ShieldAlert, SmilePlus, Trash2, TriangleAlert, Video } from 'lucide-react'
 import { type ReactNode, memo, useEffect, useRef, useState } from 'react'
 import { run } from '../engine'
-import { clock, exactly, FILE_WORDS, gist, length, machine, membership, profileChange, size, thumbnail } from '../format'
+import { clock, exactly, FILE_WORDS, gist, length, machine, membership, profileChange, size, thumbnail, shortName } from '../format'
 import { callWords, setting } from '../notes'
 import { hold, mediaUrl, plays, useMedia, useNotHere } from '../media'
 import { elsewhere, links, pieces, plainName, steady } from '../names'
@@ -222,9 +222,10 @@ function Body({ item, nameOf }: { item: Item; nameOf: (user: string) => string }
 
 /** Links are made here from plain text. Messages never carry markup. */
 function linked(text: string, mentions: string[] | undefined, nameOf: (user: string) => string): ReactNode[] {
-  const names = (mentions ?? []).slice(0, 100).map((user) => `@${nameOf(user)}`).filter((name) => name.length > 1)
+  // The longest first, or “@Jonas” would be “@Jo” and three letters.
+  const names = (mentions ?? []).slice(0, 100).flatMap((user) => [`@${nameOf(user)}`, `@${shortName(user)}`]).filter((name) => name.length > 1).toSorted((a, b) => b.length - a.length)
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const named = names.length ? new RegExp(`(${names.map(escape).join('|')})`, 'g') : null
+  const named = names.length ? new RegExp(`(${names.map(escape).join('|')})`, 'gi') : null
   const marked = (part: string, key: number): ReactNode[] =>
     named ? part.split(named).map((one, index) => (index % 2 ? <span key={`${key} ${index}`} className="mention">{one}</span> : pieces(one))).flat() : pieces(part)
   const whole = steady(text)

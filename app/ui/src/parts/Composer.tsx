@@ -3,7 +3,7 @@ import { type ClipboardEvent, type KeyboardEvent, useEffect, useLayoutEffect, us
 import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
-import { fileName, folded } from '../names'
+import { fileName, folded, mentionedIn } from '../names'
 import { app, attempt, draftOf, handOver, keepDraft, keepVoice, say, sendVoice, unsentVoices, useStore } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Avatar, Button, composing, Dialog, IconButton, onEnter } from './basics'
@@ -36,6 +36,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   const [unsent, setUnsent] = useState(() => unsentVoices.get(room.id) ?? null)
   const [asking, setAsking] = useState<{ word: string; start: number } | null>(null)
   const [choice, setChoice] = useState(0)
+  /** Whom the person picked from the list, and as whom. */
   const mentions = useRef(new Map<string, string>())
   const box = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
@@ -120,6 +121,13 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     ? people.filter((person) => folded(person.name ?? shortName(person.user_id)).startsWith(folded(asking.word))).slice(0, 5)
     : []
 
+  // Without the list too: a draft doesn't remember what was picked, and some people type faster.
+  const mentionsOf = (words: string) => room.direct ? [] : mentionedIn(
+    words,
+    [...mentions.current].map(([user, name]) => ({ user, names: [name] })),
+    people.map(({ user_id: user, name }) => ({ user, names: [name ?? '', shortName(user)] })),
+  )
+
   function write(value: string, caret: number) {
     setText(value)
     const found = /(^|\s)@([\p{L}\p{N}_.-]*)$/u.exec(value.slice(0, caret))
@@ -134,7 +142,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   function mention(index: number) {
     const person = suggestions[index]
     const name = person.name ?? shortName(person.user_id)
-    mentions.current.set(name, person.user_id)
+    mentions.current.set(person.user_id, name)
     setText(`${text.slice(0, asking!.start)}@${name} ${text.slice(asking!.start + asking!.word.length + 1)}`)
     setAsking(null)
     box.current?.focus()
@@ -149,16 +157,16 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
       const { event, transaction } = editing.item
       onEditing(null)
       if (words === editing.item.text) return
-      const changed = await attempt(run('timeline.edit', { room: room.id, event, transaction, text: words }).then(() => true))
+      const changed = await attempt(run('timeline.edit', { room: room.id, event, transaction, text: words, mentions: mentionsOf(words) }).then(() => true))
       if (changed || !latest.current.here) return
       // Whoever writes something else by now keeps the box. The words wait for the next “Edit”.
       again.current.set(nameOfItem(editing.item), words)
       if (!latest.current.editing && !latest.current.text) onEditing({ ...editing })
       return
     }
-    const mentioned = [...mentions.current].filter(([name]) => words.includes(`@${name}`)).map(([, user]) => user)
+    const mentioned = mentionsOf(words)
     const reply_to = editing?.item.event
-    const names = new Map(mentions.current)
+    const picked = new Map(mentions.current)
     const number = ++count.current
     setText('')
     latest.current.text = ''
@@ -167,7 +175,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     const sent = await handOver(room.id, words, () => attempt(run('timeline.send', { room: room.id, text: words, reply_to, mentions: mentioned, disappearing }).then(() => true)))
     if (sent) return
     // It goes back into the box, before what was typed since. Of several, the first one stays on top.
-    names.forEach((user, name) => mentions.current.set(name, user))
+    picked.forEach((name, user) => mentions.current.set(user, name))
     const before = (now: string) => {
       const top = back.current.map((one) => one.words).join('\n')
       const stands = top !== '' && (now === top || now.startsWith(`${top}\n`))

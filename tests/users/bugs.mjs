@@ -3011,6 +3011,34 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !kept || !went || elsewhere > 0 || twice !== 1 || left > 0, seen: { before, elsewhere, kept, went: Boolean(went), twice, left } }
     },
   },
+  B138: {
+    words: 'Someone who is mentioned in a draft, or written out without the list, isn’t told; and after an edit the mention is gone',
+    async run({ ann, ben, group, second }) {
+      const box = ann.page.getByRole('textbox', { name: /^Message/ })
+      const go = (room) => ann.page.locator(`[data-room="${room}"]`).click()
+      const mark = `m${Date.now() % 10000}`
+      const named = (text) => until(() => ben.page.evaluate((text) => {
+        const one = [...document.querySelectorAll('.bubble')].findLast((one) => one.textContent.includes(text))
+        return one && { marked: [...one.querySelectorAll('.mention')].map((one) => one.textContent) }
+      }, text), 15_000)
+      await ben.enter(group); await ann.enter(group)
+      // Picked, and left as a draft.
+      await box.pressSequentially('@Be'); await ann.page.locator('.suggestions button').first().click()
+      await box.pressSequentially(`one ${mark}`); await go(second); await wait(800); await go(group); await wait(800)
+      const draft = await box.inputValue()
+      await box.press('Enter')
+      const one = await named(`one ${mark}`)
+      await box.fill(`@ben two ${mark}`); await box.press('Enter')
+      const two = await named(`two ${mark}`)
+      await wait(1500)
+      await ann.page.locator('.bubble', { hasText: `two ${mark}` }).click({ button: 'right' })
+      await ann.page.getByRole('menuitem', { name: 'Edit' }).click()
+      await box.fill(`@Ben three ${mark}`); await box.press('Enter')
+      const three = await named(`three ${mark}`)
+      const right = [one, two, three].every((one) => one?.marked.length === 1)
+      return { there: !draft.includes('@Ben') || !one || !two || !three ? null : !right, seen: { draft, one, two, three } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

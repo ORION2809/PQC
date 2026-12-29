@@ -232,6 +232,8 @@ struct MessageArg {
     event: Option<OwnedEventId>,
     transaction: Option<OwnedTransactionId>,
     text: Option<String>,
+    #[serde(default)]
+    mentions: Vec<OwnedUserId>,
     key: Option<String>,
 }
 
@@ -336,7 +338,8 @@ impl Engine {
                 }
                 // A change holds its text twice, for apps that don't know changes.
                 must_fit(text, LONGEST / 2)?;
-                let content = RoomMessageEventContentWithoutRelation::text_plain(text);
+                let content = RoomMessageEventContentWithoutRelation::text_plain(text)
+                    .add_mentions(Mentions::with_user_ids(args.mentions.clone()));
                 let content = matrix_sdk::room::edit::EditedContent::RoomMessage(content);
                 timeline.edit(&args.id()?, content).await?;
                 done()
