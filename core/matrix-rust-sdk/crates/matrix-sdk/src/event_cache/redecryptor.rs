@@ -57,7 +57,7 @@
 //! subscribes to [`RedecryptorReport`] stream.
 //!
 //! ```markdown
-//! 
+//!
 //!      .----------------------.
 //!     |                        |
 //!     |      Beeb, boop!       |
@@ -240,6 +240,13 @@ impl MaybeResolvedEvent {
 
     pub fn as_resolved(&self) -> Option<&TimelineEvent> {
         if let Self::Resolved(event) = self { Some(event) } else { None }
+    }
+
+    fn event_id(&self) -> Option<&ruma::EventId> {
+        match self {
+            Self::NotYet(resolved_utd) => Some(&resolved_utd.event_id),
+            Self::Resolved(event) => event.event_id(),
+        }
     }
 }
 
@@ -497,8 +504,9 @@ impl EventCacheInner {
 
         timer!("Resolving UTDs");
 
-        let event_ids: BTreeSet<_> =
+        let mut event_ids: BTreeSet<_> =
             resolved_utds.iter().map(|resolved_utd| resolved_utd.event_id.clone()).collect();
+        let mut failure = None;
 
         let all_caches = self.all_caches_for_room(room_id).await?;
         let mut maybe_resolved_events = Vec::with_capacity(resolved_utds.len());
@@ -549,14 +557,34 @@ impl EventCacheInner {
             }
 
             // Replace all resolved events in the store.
-            state
-                .save_events(
-                    maybe_resolved_events
-                        .iter()
-                        .filter_map(|resolved_event| resolved_event.as_resolved())
-                        .cloned(),
-                )
-                .await?;
+            //
+            // Not part of the upstream SDK: one after the other, because the
+            // store can fail in between, on a full disk for example. Those that
+            // are saved by then go on, here, to the search and to the caches.
+            // The next try leaves them out, as they aren't UTDs any more, and
+            // nobody would ever hear of them.
+            for (nth, event) in maybe_resolved_events
+                .iter()
+                .enumerate()
+                .filter_map(|(nth, event)| Some((nth, event.as_resolved()?.clone())))
+            {
+                if let Err(error) = state.save_events([event]).await {
+                    failure = Some((nth, error));
+                    break;
+                }
+            }
+
+            if let Some((nth, _)) = &failure {
+                let unsaved = maybe_resolved_events
+                    .split_off(*nth)
+                    .iter()
+                    .filter_map(|event| event.event_id().map(ToOwned::to_owned))
+                    .collect::<BTreeSet<_>>();
+
+                maybe_resolved_in_memory_events
+                    .retain(|event| event.event_id().is_none_or(|id| !unsaved.contains(id)));
+                event_ids.retain(|event_id| !unsaved.contains(event_id));
+            }
 
             // Saving events doesn't notify the linked chunk update observers,
             // so index the resolved events explicitly.
@@ -645,7 +673,8 @@ impl EventCacheInner {
             RedecryptorReport::ResolvedUtds { room_id: room_id.to_owned(), events: event_ids };
         let _ = self.redecryption_channels.utd_reporter.send(report);
 
-        Ok(())
+        // The rest is tried again.
+        failure.map_or(Ok(()), |(_, error)| Err(error))
     }
 
     /// Attempt to decrypt a single event.
@@ -1935,6 +1964,48 @@ mod tests {
             get_cached_timeline_event_kind(&bob, room_id, event_id).await,
             Some(TimelineEventKind::Decrypted { .. })
         );
+    }
+
+    /// Not part of the upstream SDK: as on a disk that is full in between.
+    #[cfg(feature = "experimental-search")]
+    #[async_test]
+    async fn test_events_that_were_saved_before_the_store_failed_are_told_about() {
+        let room_id = room_id!("!test:localhost");
+        let (alice, bob, matrix_mock_server, store) = set_up_clients(room_id, true, true).await;
+        let store = store.unwrap();
+        store.unblock_writes();
+
+        // Four messages with the same key.
+        let secret = || RoomMessageEventContent::text_plain("It's a secret to everybody");
+        let (first, room_key) =
+            send_encrypted(&matrix_mock_server, &alice, room_id, event_id!("$0"), secret()).await;
+        let mut joined_room = JoinedRoomBuilder::new(room_id).add_timeline_event(first);
+
+        for event_id in [event_id!("$1"), event_id!("$2"), event_id!("$3")] {
+            let (event_receiver, mock) = matrix_mock_server
+                .mock_room_send()
+                .ok_with_capture(event_id, alice.user_id().unwrap());
+            let _send_guard = mock.mock_once().mount_as_scoped().await;
+            alice.get_room(room_id).unwrap().send(secret()).await.unwrap();
+            joined_room = joined_room.add_timeline_event(event_receiver.await.unwrap());
+        }
+
+        sync_room(&matrix_mock_server, &bob, joined_room).await;
+
+        // Two of them can be saved when the key arrives.
+        store.fail_one_save_after(2);
+        sync_room_keys(&matrix_mock_server, &bob, &[room_key]).await;
+        sleep(super::PAUSE_AFTER_A_STORE_ERROR + Duration::from_secs(1)).await;
+
+        for event_id in [event_id!("$0"), event_id!("$1"), event_id!("$2"), event_id!("$3")] {
+            assert_matches!(
+                get_cached_timeline_event_kind(&bob, room_id, event_id).await,
+                Some(TimelineEventKind::Decrypted { .. })
+            );
+        }
+
+        let room = bob.get_room(room_id).unwrap();
+        assert_eq!(room.search("secret", 5, None).await.unwrap().events.len(), 4);
     }
 
     #[cfg(feature = "experimental-search")]

@@ -17,7 +17,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -63,6 +63,8 @@ pub struct ControlledMemoryStore {
     writes_failing: Arc<AtomicBool>,
     fail_last_chunk_load: Arc<AtomicBool>,
     fail_relations: Arc<AtomicBool>,
+    /// 0 is none, 1 the next one, and so on.
+    save_that_fails: Arc<AtomicUsize>,
     closed: Arc<AtomicBool>,
     write_started: Arc<Notify>,
     write_finished: Arc<Notify>,
@@ -108,6 +110,12 @@ impl ControlledMemoryStore {
     /// Stop making calls to [`EventCacheStore::load_last_chunk`] fail.
     pub fn stop_failing_next_last_chunk_load(&self) {
         self.fail_last_chunk_load.store(false, Ordering::SeqCst);
+    }
+
+    /// Make one call to [`EventCacheStore::save_event`] fail, after `good` ones
+    /// that don't.
+    pub fn fail_one_save_after(&self, good: usize) {
+        self.save_that_fails.store(good + 1, Ordering::SeqCst);
     }
 
     /// Whether calls to [`EventCacheStore::find_event_relations`] fail.
@@ -282,7 +290,12 @@ impl EventCacheStore for ControlledMemoryStore {
     }
 
     async fn save_event(&self, room_id: &RoomId, event: Event) -> Result<(), Self::Error> {
-        if self.writes_failing.load(Ordering::SeqCst) {
+        let fails = self
+            .save_that_fails
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
+            == Ok(1);
+
+        if fails || self.writes_failing.load(Ordering::SeqCst) {
             return Err(EventCacheStoreError::backend(std::io::Error::other(
                 "the event cache store is failing on purpose",
             )));
