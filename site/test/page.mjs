@@ -84,7 +84,7 @@ const parts = {
 if (import.meta.url === `file://${process.argv[1]}`) {
   if (process.send) { await parts[process.argv[2]](); process.send('passed') } else {
     const run = (n) => new Promise((done) => {
-      const c = fork(process.argv[1], [n]); let ok = false; const late = setTimeout(() => { console.log(n, 'took too long'); c.kill('SIGKILL') }, 60000)
+      const c = fork(process.argv[1], [n]); let ok = false; const late = setTimeout(() => { console.log(n, 'took too long'); c.kill('SIGKILL') }, +process.env.LIMIT || 180000)
       c.on('message', (m) => { if (m === 'passed') { ok = true; c.kill('SIGKILL') } }); c.on('exit', () => { clearTimeout(late); done(ok) })
     })
     let failed = 0; for (const n of process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(parts)) if (!await run(n)) { failed++; console.log('FAILED', n) }

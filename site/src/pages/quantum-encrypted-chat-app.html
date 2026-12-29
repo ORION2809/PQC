@@ -1,0 +1,81 @@
+<!--{
+"title": "What is a quantum-encrypted chat app? The claim, checked",
+"h1": "What is a quantum-encrypted chat app?",
+"card": "Quantum, quantum-safe, post-quantum: what the words mean, which chat apps have the real thing, and six questions that catch an empty claim.",
+"deck": "The words sound alike and mean different things. One of them needs special hardware and a fibre cable. The other one is an update for your phone.",
+"description": "A quantum-encrypted chat app almost always means post-quantum encryption: software on ordinary phones. What the words mean and how to check an app’s claim.",
+"group": "ask", "published": "2026-12-29",
+"related": ["post-quantum-messaging-apps", "harvest-now-decrypt-later", "post-quantum-encryption-cost", "about", "post-quantum-double-ratchet"],
+"hero": "mix",
+"heroAlt": "Two streams of plates, one narrow and one broad, run together over dark water and leave as one",
+"about": [["Post-quantum cryptography", "https://en.wikipedia.org/wiki/Post-quantum_cryptography"], ["Quantum key distribution", "https://en.wikipedia.org/wiki/Quantum_key_distribution"], ["ML-KEM", "https://en.wikipedia.org/wiki/ML-KEM"]]
+}-->
+<p class="answer">It’s a chat app whose messages should stay closed even to a future quantum computer. The exact name for that is post-quantum encryption. There’s nothing quantum in it: it’s ordinary software on ordinary phones, built on different mathematics. Signal, iMessage and, since December 2026, WhatsApp have it for messages. Real quantum encryption is something else. It needs special hardware, and no chat app on a phone uses it.</p>
+<p>So “quantum-encrypted” in an app store can mean something good, said loosely. It can also mean nothing at all. Here’s how to tell.</p>
+
+<section><h2>Five words, sorted out</h2>
+<div class="table"><table>
+<caption>What the words mean, and what they need</caption>
+<thead><tr><th scope="col">Word</th><th scope="col">What it is</th><th scope="col">What it runs on</th></tr></thead>
+<tbody>
+<tr><th scope="row">Post-quantum encryption</th><td>Mathematics that neither ordinary nor quantum computers are known to undo, such as ML-KEM</td><td>Any phone or computer</td></tr>
+<tr><th scope="row">Quantum-safe, quantum-resistant</th><td>Two other names for the same thing</td><td>Any phone or computer</td></tr>
+<tr><th scope="row">Quantum key distribution, QKD</th><td>Two places agree on a key by sending single particles of light. This is what physicists mean by quantum encryption</td><td>Special devices at both ends, with fibre or a direct line of sight</td></tr>
+<tr><th scope="row">Quantum random numbers</th><td>Chance taken from a quantum effect. A good source of keys, but no protection by itself</td><td>A chip or a small box</td></tr>
+<tr><th scope="row">Quantum-encrypted</th><td>Marketing. It can mean any of the above</td><td>Ask</td></tr>
+</tbody></table></div>
+<p>The one that matters for a chat is the first. The British cyber security centre <a href="https://www.ncsc.gov.uk/whitepaper/quantum-networking-technologies">recommends post-quantum cryptography as the main answer</a> to quantum computers, and won’t support QKD for government or military use. <a href="https://www.nsa.gov/Cybersecurity/Post-Quantum-Cybersecurity-Resources/">The NSA doesn’t recommend it either</a>: it needs special equipment, and by itself doesn’t show who is at the other end.</p>
+</section>
+
+<section><h2>What such an app really does</h2>
+<p>Two phones have to agree on a secret while others listen. For many years they did that with elliptic curves. A large quantum computer could work backwards from what was sent. A post-quantum app adds a second method, usually ML-KEM, which the American standards office NIST <a href="https://csrc.nist.gov/pubs/fips/203/final">published as a standard in August 2024</a>.</p>
+<p>Good apps use both together. If the new mathematics turns out to have a flaw, the old one still holds against today’s computers. And the other way round. The message itself is locked with AES or ChaCha20, as before. That part was never the problem.</p>
+<p>Why now, if no such computer is known to exist? Because <a href="{{p:harvest-now-decrypt-later}}">recordings keep</a>. What’s copied today can be opened on the day when the machine is there.</p>
+</section>
+
+{{still:mix|Two streams of plates, one narrow and one broad, run together over dark water and leave as one|The narrow stream is the 32-byte secret from X25519, the broad one belongs to ML-KEM. Whoever wants the key has to undo both.}}
+
+<section><h2>Six questions that catch an empty claim</h2>
+<ol>
+<li><b>Which algorithm, by name?</b> You want to read ML-KEM, Kyber, or sntrup761 or another scheme that experts have studied in public. “Our own quantum algorithm” is a reason to leave.</li>
+<li><b>Together with an ordinary one?</b> Hybrid is the careful way. Apple, Signal and Meta do it.</li>
+<li><b>Between people, or only up to the server?</b> A post-quantum connection to the company still lets the company read along.</li>
+<li><b>For what exactly?</b> Chats for two, <a href="{{p:post-quantum-group-chats}}">groups</a>, <a href="{{p:quantum-safe-video-calls}}">calls</a>, backups: each one is a separate piece of work.</li>
+<li><b>Can anyone look inside?</b> A published design at least, better the code, best a report by people who don’t work there.</li>
+<li><b>Does it say what it can’t do?</b> Every design has limits. If a page names none, they weren’t looked for, or they were left out.</li>
+</ol>
+<p>And be careful with big words: a lock that nobody can ever open, the strength of an army, protection for ever. Nobody can promise that, us included.</p>
+</section>
+
+<section><h2>Who has it today</h2>
+<ul>
+<li><b>Signal:</b> <a href="https://signal.org/blog/pqxdh/">since 2023</a> at the start of a chat, and <a href="https://signal.org/blog/spqr/">since October 2025</a> all along the way. For most people this is the one to use.</li>
+<li><b>iMessage:</b> <a href="https://security.apple.com/blog/imessage-pq3/">PQ3, since 2024</a>, between Apple devices.</li>
+<li><b>WhatsApp:</b> <a href="https://engineering.fb.com/2026/12/21/security/accelerating-metas-migration-to-post-quantum-cryptography/">rolling out since 21 December 2026</a>, chats for two first.</li>
+<li><b>SimpleX:</b> chats for two, by default since April 2024.</li>
+</ul>
+<p><a href="{{p:post-quantum-messaging-apps}}">The whole comparison</a> has more apps, with calls, signatures and a source for each line.</p>
+</section>
+
+<section><h2>Is Nacre one?</h2>
+<p>By what people mean, yes. By what the words say, no: there’s no quantum physics in it. Nacre is an open-source app for chats and calls whose keys come from X25519 and ML-KEM together, on a server of your own. Here are our answers to the six questions:</p>
+<ol>
+<li>ML-KEM-1024 at the start, ML-KEM-768 at every turn, from FIPS 203.</li>
+<li>Yes, always with X25519.</li>
+<li>Between people’s devices. The server <a href="{{p:what-a-chat-server-sees}}">can’t read messages, files or calls</a>, but sees who talks to whom.</li>
+<li>Every message key: chats for two, groups, files and calls. People, devices and the keys that start a chat are signed with Ed25519 and ML-DSA-65 together. Single messages in groups are signed with Ed25519 alone.</li>
+<li><a href="{{code:docs/DESIGN.md}}">The design</a> and all code are public. No outside expert has reviewed it yet.</li>
+<li>It’s early, there are no downloads, and it hasn’t been tested on real phones. Don’t use it for anything sensitive.</li>
+</ol>
+</section>
+
+<section><h2>Questions and short answers</h2>
+<h3>Can a quantum computer read my chats today?</h3>
+<p>No. No machine that could is known. The concern is about recordings that are kept until one exists.</p>
+<h3>Is quantum encryption the same as post-quantum encryption?</h3>
+<p>No. Quantum encryption sends keys as particles of light and needs special devices. Post-quantum encryption is mathematics in ordinary software. Chat apps use the second.</p>
+<h3>Do I need a new phone?</h3>
+<p>No. It comes with an app update and works on phones that are years old. Nothing you’d notice, <a href="{{p:post-quantum-encryption-cost}}">about a millisecond and a few kilobytes</a>.</p>
+<h3>Is AES-256 quantum-safe?</h3>
+<p>As far as anyone knows, yes. A quantum computer makes guessing easier, but with 256 bits there’s far too much left to guess.</p>
+</section>

@@ -1,0 +1,83 @@
+<!--{
+"title": "Are group chats post-quantum encrypted? App by app (2026)",
+"h1": "Are group chats post-quantum encrypted?",
+"card": "Most announcements mean chats for two. What holds for groups in Signal, iMessage, WhatsApp, Telegram, Threema, Wire and Matrix.",
+"deck": "When an app says that it’s quantum-safe, it usually means chats between two people. Groups work differently. Here is what each app does, with sources.",
+"description": "Which messengers protect group chats against quantum computers: Signal and iMessage do, WhatsApp has begun, Telegram, Threema, Wire and Matrix don’t yet.",
+"group": "ask", "published": "2026-12-29",
+"related": ["post-quantum-messaging-apps", "quantum-safe-video-calls", "is-matrix-quantum-safe", "harvest-now-decrypt-later", "post-quantum-encryption-cost"],
+"hero": "group",
+"heroAlt": "A flower of light in dark water sends threads of plates to sixty discs around it: one group key on its way to sixty devices",
+"about": [["Group key", "https://en.wikipedia.org/wiki/Group_key"], ["Messaging Layer Security", "https://en.wikipedia.org/wiki/Messaging_Layer_Security"], ["Post-quantum cryptography", "https://en.wikipedia.org/wiki/Post-quantum_cryptography"]]
+}-->
+<p class="answer">In Signal and iMessage, yes: group messages get the same post-quantum protection as chats for two. WhatsApp began with chats for two on 21 December 2026, and some groups are reported to have it already. Telegram groups aren’t end-to-end encrypted at all. In Threema, Wire, Element and other Matrix apps, group keys still depend on elliptic curves alone.</p>
+<p>All of this was checked on 29 December 2026. It’s about reading messages that someone records today. Who may join a group, and who signs what, is another matter, and further down.</p>
+
+<section><h2>Why groups are different</h2>
+<p>For two people, both phones agree on a secret and renew it as they talk. With fifty people, that would mean encrypting each message fifty times. There are three ways round it:</p>
+<ul>
+<li><b>Send it to everyone separately.</b> Simple and strong, but the work grows with the group. iMessage does this.</li>
+<li><b>One key per sender,</b> handed to each member once, through the chat for two that they already have. After that, one encrypted message serves everyone. Signal, WhatsApp and Matrix work like this.</li>
+<li><b>A tree of keys</b> that the whole group shares and updates. That’s MLS, a standard from 2023. Wire uses it, and so does encrypted RCS.</li>
+</ul>
+<p>In the first two, a group is as quantum-safe as the chats for two underneath it. So if an app has post-quantum chats for two and sends its group keys through them, its groups have it too. With MLS, the group itself needs new cipher suites, and <a href="https://datatracker.ietf.org/doc/draft-ietf-mls-pq-ciphersuites/">those are still a draft at the IETF</a>.</p>
+</section>
+
+<section><h2>App by app</h2>
+<div class="table"><table>
+<caption>Group chats and post-quantum keys, checked on 29 December 2026</caption>
+<thead><tr><th scope="col">App</th><th scope="col">New group messages protected?</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">Signal</th><td><b>Yes</b></td><td>Each sender’s key <a href="https://isitpq.com/signal/">travels through the chats for two</a>, which have had post-quantum keys since 2023 and renew them that way since October 2025</td></tr>
+<tr><th scope="row">iMessage</th><td><b>Yes</b></td><td>Each message is encrypted <a href="https://security.apple.com/blog/imessage-pq3/">for each device by itself</a>, with PQ3. Groups with a green bubble aren’t iMessage</td></tr>
+<tr><th scope="row">WhatsApp</th><td><b>In part</b></td><td>Meta speaks of <a href="https://engineering.fb.com/2026/12/21/security/accelerating-metas-migration-to-post-quantum-cryptography/">messages between two people</a> so far. WABetaInfo reports it <a href="https://wabetainfo.com/whatsapp-is-rolling-out-post-quantum-encryption-for-messages/">in certain groups too</a>. The app doesn’t show which</td></tr>
+<tr><th scope="row">SimpleX</th><td><b>Not known</b></td><td>When chats for two got it in 2024, <a href="https://isitpq.com/simplex-chat/">groups didn’t</a>. We found nothing newer</td></tr>
+<tr><th scope="row">Telegram</th><td><b>No</b></td><td>Groups <a href="https://isitpq.com/telegram/">have no end-to-end encryption</a>. The company can read them, with or without a quantum computer</td></tr>
+<tr><th scope="row">Threema</th><td><b>No</b></td><td>Group messages use <a href="https://isitpq.com/threema/">the same classical encryption</a> as single ones. Work with IBM is under way</td></tr>
+<tr><th scope="row">Wire</th><td><b>No</b></td><td>Its code <a href="https://isitpq.com/wire/">is being prepared for new MLS suites</a>, but admins are told to leave them off for now</td></tr>
+<tr><th scope="row">Google Messages, RCS</th><td><b>Not published</b></td><td>Encrypted RCS <a href="https://www.privacyguides.org/news/2026/12/11/post-quantum-specification-for-mls-encryption-in-the-works/">is built on MLS</a>, whose post-quantum version isn’t finished</td></tr>
+<tr><th scope="row">Element, Matrix</th><td><b>No</b></td><td>Group keys travel through Olm, with X25519 alone. <a href="{{p:is-matrix-quantum-safe}}">Being worked on as a priority</a></td></tr>
+<tr><th scope="row">Nacre, our project</th><td><b>In code, not ready for use</b></td><td>Group keys travel through sessions with X25519 and ML-KEM. No outside review yet</td></tr>
+</tbody></table></div>
+<p>The links go to the makers’ own pages where they say it clearly, and otherwise to isitpq.com, a register kept by the cryptographer Thom Wiggers that names a source for each entry.</p>
+</section>
+
+{{still:group|A flower of light in dark water sends threads of plates to sixty discs around it, one for each device|One sender’s key on its way to sixty devices. Each thread is a session of its own, and each one has to be post-quantum, or the key leaks there.}}
+
+<section><h2>The weakest member counts</h2>
+<p>A group key goes to every member. If it reaches forty-nine phones through post-quantum sessions and the fiftieth through an old one, whoever recorded that one path gets the key, and with it the messages. So “rolling out” means something different for groups: one person who hasn’t updated can be enough to keep the whole group on the old protection, or to leave one gap in it.</p>
+<p>What happens then depends on the app. It can wait for everyone, go on with the old method, or leave the old device out. Signal has <a href="https://isitpq.com/signal/">required its newest protection for new chats</a> since April 2026. Nacre leaves old devices out from the first day. That’s easy to say for a project that has hardly any users, and it’s why it can’t talk to other apps.</p>
+</section>
+
+<section><h2>What a quantum-safe group still doesn’t hide</h2>
+<ul>
+<li><b>Who is in it.</b> The server has to deliver messages, so it usually knows the members. Signal hides that from its server with a system of its own, and <a href="https://research.ibm.com/blog/signal-threema-quantum-safe">that one isn’t post-quantum yet</a>. With IBM it has a design for a new one.</li>
+<li><b>Who wrote what.</b> Signatures on group messages are still elliptic curves in every app in the table, ours too. A forger would need such a computer while the group is talking, and in most designs the group’s key as well.</li>
+<li><b>What a member passes on.</b> No encryption helps against a screenshot.</li>
+</ul>
+</section>
+
+<section><h2>How it costs so little</h2>
+<p>A post-quantum key is some fifty times larger than an ordinary one. In a group that sounds bad, but the big part is only paid when a key is handed out, and not for each message.</p>
+<p>In Nacre, sharing one new key with 300 devices takes about 1.8 MB, and that key then serves up to 100 messages or one day. Each of those messages is as small as before. <a href="{{p:post-quantum-encryption-cost}}">All the numbers are on a page of their own.</a></p>
+</section>
+
+<section><h2>What to do with this</h2>
+<ul>
+<li><b>For a private group today:</b> Signal, or iMessage if everyone has an Apple device.</li>
+<li><b>On WhatsApp:</b> ask everyone to keep the app up to date. You can’t see whether your group has it yet.</li>
+<li><b>On Telegram:</b> a group there isn’t private from Telegram. That’s worth knowing before anything about quantum computers.</li>
+<li><b>For a team on a server of its own:</b> <a href="{{p:self-hosted-post-quantum-messenger}}">see what exists</a>, and what comes in 2027.</li>
+</ul>
+</section>
+
+<section><h2>Questions and short answers</h2>
+<h3>Are WhatsApp groups quantum-safe?</h3>
+<p>Not all of them. Meta has announced chats between two people. WABetaInfo wrote on 24 December 2026 that some groups are getting it as well. The app shows no sign for it.</p>
+<h3>Are Signal groups quantum-safe?</h3>
+<p>Their messages are, against someone who records them now. The system that keeps the list of members secret isn’t, and signatures on messages are still classical.</p>
+<h3>Does one old phone in the group matter?</h3>
+<p>Yes. The key for the group goes to every member, so the weakest path decides, unless the app leaves that phone out.</p>
+<h3>Is MLS quantum-safe?</h3>
+<p>Not in its first version from 2023. Post-quantum suites for it were still a draft at the end of December 2026.</p>
+</section>

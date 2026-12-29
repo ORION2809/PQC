@@ -1,0 +1,100 @@
+<!--{
+"title": "What does post-quantum encryption cost? Bytes and speed",
+"h1": "What does post-quantum encryption cost?",
+"card": "ML-KEM keys are 37 times larger than X25519 keys, and faster to compute. Measured numbers for messages, groups and web connections.",
+"deck": "The new keys are much bigger, and yet nobody notices. Measured numbers from a working messenger, next to those that others published.",
+"description": "The cost of post-quantum encryption, measured: ML-KEM-768 adds 2,272 bytes to a key exchange and well under a millisecond. Numbers for chats and groups.",
+"group": "ask", "published": "2026-12-29",
+"related": ["post-quantum-double-ratchet", "post-quantum-matrix", "post-quantum-group-chats", "quantum-encrypted-chat-app", "post-quantum-messaging-apps"],
+"hero": "scale",
+"heroAlt": "A small field of pale plates beside a huge field of violet ones: an old key next to a new one, true to scale",
+"about": [["ML-KEM", "https://en.wikipedia.org/wiki/ML-KEM"], ["ML-DSA", "https://en.wikipedia.org/wiki/ML-DSA"], ["Curve25519", "https://en.wikipedia.org/wiki/Curve25519"]]
+}-->
+<p class="answer">Mostly space, hardly any time. One key exchange with X25519 sends 64 bytes. Adding ML-KEM-768 sends 2,272 more. The computing takes well under a millisecond, and ML-KEM itself is even faster than X25519. Signatures cost more: 3,309 bytes for ML-DSA-65, against 64 for Ed25519. In a chat that comes to a few kilobytes where keys change, and nothing for the messages in between.</p>
+<p>The numbers for chats below are from Nacre, the open-source messenger behind this site, measured in December 2026. Those for the algorithms come from the standards.</p>
+
+<section><h2>The sizes, side by side</h2>
+<div class="table"><table>
+<caption>Bytes on the wire, from FIPS 203, FIPS 204 and RFC 7748, RFC 8032</caption>
+<thead><tr><th scope="col">Algorithm</th><th scope="col">For</th><th scope="col">Public key</th><th scope="col">Answer or signature</th></tr></thead>
+<tbody>
+<tr><th scope="row">X25519</th><td>Agreeing on a key</td><td class="n">32</td><td class="n">32</td></tr>
+<tr><th scope="row">ML-KEM-768</th><td>Agreeing on a key</td><td class="n">1,184</td><td class="n">1,088</td></tr>
+<tr><th scope="row">ML-KEM-1024</th><td>Agreeing on a key</td><td class="n">1,568</td><td class="n">1,568</td></tr>
+<tr><th scope="row">Ed25519</th><td>Signing</td><td class="n">32</td><td class="n">64</td></tr>
+<tr><th scope="row">ML-DSA-65</th><td>Signing</td><td class="n">1,952</td><td class="n">3,309</td></tr>
+</tbody></table></div>
+<p>So an ML-KEM-768 key is 37 times as large as an X25519 key. That sounds dramatic, until you set it beside a photo of three million bytes.</p>
+</section>
+
+{{still:scale|A small field of pale plates beside a huge field of violet ones|One plate is one byte. On the left the 32 of an X25519 key, on the right the 1,184 of an ML-KEM-768 key.}}
+
+<section><h2>The time</h2>
+<p>Measured on one core of an ordinary computer, with the cautious, portable version of the code and not the fastest one:</p>
+<div class="table"><table>
+<caption>Time for whole steps in Nacre, each with X25519 and ML-KEM together</caption>
+<thead><tr><th scope="col">Step</th><th scope="col">Milliseconds</th></tr></thead>
+<tbody>
+<tr><th scope="row">Start a session with someone</th><td class="n">0.30</td></tr>
+<tr><th scope="row">Accept it, and open its first message</th><td class="n">0.42</td></tr>
+<tr><th scope="row">One message and its answer, each with a new ML-KEM exchange</th><td class="n">0.77</td></tr>
+</tbody></table></div>
+<p>A blink takes more than a hundred milliseconds. Phones are slower than this computer, but not by enough to notice.</p>
+<p>Others see the same. Cloudflare <a href="https://blog.cloudflare.com/pq-2024">lists ML-KEM-768 as faster than X25519</a>, at both ends. Red Sift <a href="https://redsift.com/blog/post-quantum-mlkem-performance">measured web connections in September 2026</a>: with X25519 and ML-KEM-768 together, a client needs 0.33 milliseconds of computing where it needed 0.25 before.</p>
+</section>
+
+<section><h2>In a chat</h2>
+<p>It depends on how often an app renews its keys. More often means that a stolen key opens less, and that more bytes travel. Three designs, three answers:</p>
+<ul>
+<li><b>Nacre does a full ML-KEM exchange at every change of direction.</b> The simplest to check, and the most bytes: an empty first message has 2,951 bytes, an empty later one 2,365.</li>
+<li><b>iMessage</b> renews the post-quantum part <a href="https://security.apple.com/blog/imessage-pq3/">about every 50 messages, and at least once a week</a>.</li>
+<li><b>Signal</b> <a href="https://signal.org/blog/spqr/">cuts the big key into small pieces</a> and sends one along with each message, so no single message gets big.</li>
+</ul>
+<p>Why can Nacre afford the first? Because its sessions don’t carry the chat. They carry the keys of the chat, and one such key serves many messages. The text itself is encrypted with AES-256, as before, and isn’t a byte larger. <a href="{{p:post-quantum-double-ratchet}}">How the renewal works, step by step.</a></p>
+</section>
+
+<section><h2>In a group</h2>
+<p>This is where the bytes add up, because a new group key goes to each device by itself.</p>
+<dl class="bars">
+<div style="--w:3"><dt>10 devices</dt><dd>60 KB</dd></div>
+<div style="--w:17"><dt>50 devices</dt><dd>300 KB</dd></div>
+<div style="--w:33"><dt>100 devices</dt><dd>600 KB</dd></div>
+<div style="--w:100"><dt>300 devices</dt><dd>1.8 MB</dd></div>
+</dl>
+<p>The figure for 300 devices is from Nacre’s design, about 6 KB each. The others follow from it. If the devices have never talked before, it’s twice that. Then the key serves for up to 100 messages or a day. Split over 100 messages, a group of 50 devices pays about 6 KB per message, less than a sticker.</p>
+<p>On the server that’s small change, but not nothing: each of these small packets is stored until its device picks it up.</p>
+</section>
+
+<section><h2>What costs more: signatures</h2>
+<p>Agreeing on keys is the cheap half. Proving who someone is costs more, which may be one reason why most messengers haven’t started on it.</p>
+<p>In Nacre, people, devices and the keys that start a chat are signed with Ed25519 and ML-DSA-65 together. That shows:</p>
+<ul>
+<li>A one-time key that a phone leaves on the server grows from 43 bytes to 2.1 KB, and its signature adds 4.4 KB. A supply of 50 comes to about 340 KB. It was about 10.</li>
+<li>A session’s own signature adds about 5.9 KB, until the other side has answered.</li>
+<li>Single messages in groups stay with Ed25519 alone. With ML-DSA-65, “ok” would weigh more than three kilobytes. That’s a gap we accept and write down, not one we’ve solved.</li>
+</ul>
+</section>
+
+<section><h2>On the web</h2>
+<p>You’ve most likely used it today. Current browsers agree on keys with X25519MLKEM768. The two sides of a connection send 2,264 bytes more than before, in Red Sift’s measurement. The trouble there was never the time. It was old boxes in the middle that expected the first message to fit in one packet, and dropped the connection when it didn’t.</p>
+</section>
+
+<section><h2>What it doesn’t cost</h2>
+<ul>
+<li><b>Battery that you’d notice.</b> The radio and the screen use far more than a millisecond of computing.</li>
+<li><b>A new phone, or special hardware.</b> It’s ordinary code.</li>
+<li><b>Money for the algorithm.</b> The standards are free to use, and good code for them is open source.</li>
+</ul>
+<p>What it does cost is work: changing every place where a key is agreed, and checking it. In our own project, <a href="{{p:post-quantum-matrix}}">that was the long part</a>, and the most important check is still missing: no outside expert has reviewed it.</p>
+</section>
+
+<section><h2>Questions and short answers</h2>
+<h3>Is post-quantum encryption slower?</h3>
+<p>Not in a way you’d feel. ML-KEM takes less computing than X25519. Using both together costs a fraction of a millisecond.</p>
+<h3>How big is an ML-KEM-768 key?</h3>
+<p>The public key has 1,184 bytes and the answer, called the ciphertext, 1,088. The secret that comes out has 32.</p>
+<h3>Do encrypted messages get larger?</h3>
+<p>Only those that carry a new key. The text is encrypted with AES or ChaCha20, whose output is as long as the text plus a few bytes.</p>
+<h3>Why not only ML-KEM, without X25519?</h3>
+<p>X25519 adds 64 bytes and has stood for twenty years. If someone finds a flaw in the newer method, it still keeps today’s attackers out.</p>
+</section>

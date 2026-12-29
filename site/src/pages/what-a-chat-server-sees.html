@@ -4,12 +4,14 @@
 "card": "The whole list: what an admin of an encrypted chat server can read, what stays sealed, and for how long it’s kept.",
 "deck": "End-to-end encryption hides what people say. It doesn’t hide that they talk. This is the whole list for a Matrix server, and for one that runs Nacre.",
 "description": "Even with end-to-end encryption, a Matrix server’s admin sees who talks to whom, when and how much. What’s readable, what’s sealed, and for how long.",
+"group": "deep",
+"related": ["check-what-your-matrix-server-can-read", "self-host-encrypted-chat", "post-quantum-calls", "is-matrix-quantum-safe", "post-quantum-matrix"],
 "hero": "server",
 "heroAlt": "A long corridor of grey server racks built from thousands of plates, with a few coloured messages passing through that stay sealed",
 "about": [["Metadata", "https://en.wikipedia.org/wiki/Metadata"], ["Matrix (protocol)", "https://en.wikipedia.org/wiki/Matrix_(protocol)"], ["End-to-end encryption", "https://en.wikipedia.org/wiki/End-to-end_encryption"]]
 }-->
 <p class="answer">The admin of an encrypted chat server can’t read messages, open files or listen to calls. They can see who is in which chat, when someone writes, how much, from which address, and what the people and chats are called.</p>
-<p>If you run a server for your team, you’re that admin. It’s fair to tell people what you can see. If someone else runs it for you, it’s good to know what you’re trusting them with.</p>
+<p>If you run a server for your team, you’re that admin. It’s fair to tell people what you can see. If someone else runs it for you, it’s good to know what you’re trusting them with. And if you run Synapse, <a href="{{p:check-what-your-matrix-server-can-read}}">you can check it yourself</a> in ten minutes.</p>
 
 <section><h2>One message, as the server stores it</h2>
 <p>Someone writes “Lunch at one?”. This is what arrives:</p>

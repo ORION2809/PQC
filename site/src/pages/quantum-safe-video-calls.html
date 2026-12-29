@@ -1,0 +1,78 @@
+<!--{
+"title": "Which video calls are quantum-safe? Meet, Zoom, FaceTime",
+"h1": "Which video calls are quantum-safe?",
+"card": "Google Meet, Zoom, FaceTime, WhatsApp, Signal, Teams, Discord, Linphone: which calls have post-quantum keys, and for which you have to switch something on.",
+"deck": "A recorded call can wait on a disk for years, like a recorded message. Ten apps, what each one says about it, and where you have to switch something on.",
+"description": "Which video calls have post-quantum encryption: Google Meet on the web, Zoom with a setting, Linphone. What FaceTime, WhatsApp, Signal and Teams do.",
+"group": "ask", "published": "2026-12-29",
+"related": ["post-quantum-calls", "post-quantum-messaging-apps", "post-quantum-group-chats", "harvest-now-decrypt-later", "self-hosted-post-quantum-messenger"],
+"hero": "call",
+"heroAlt": "Two ribbons of violet plates twist around each other in front of a pale sun: sound and picture of a call, frame by frame",
+"about": [["Videotelephony", "https://en.wikipedia.org/wiki/Videotelephony"], ["End-to-end encryption", "https://en.wikipedia.org/wiki/End-to-end_encryption"], ["Post-quantum cryptography", "https://en.wikipedia.org/wiki/Post-quantum_cryptography"]]
+}-->
+<p class="answer">Three have it today: Google Meet in the browser and on meeting room devices, by default since October 2026. Zoom, if end-to-end encryption is switched on. And Linphone, as a setting. FaceTime group calls, WhatsApp calls, Teams and Discord have announced nothing that’s finished. For Signal, the call itself isn’t documented as post-quantum, though its keys travel inside chats that are.</p>
+<p>Checked on 29 December 2026. “Quantum-safe” here means that a recording of the call made today should stay closed even if someone gets a large quantum computer later. No such computer is known to exist.</p>
+
+<section><h2>The table</h2>
+<div class="table"><table>
+<caption>Post-quantum protection of voice and video calls, checked on 29 December 2026</caption>
+<thead><tr><th scope="col">App</th><th scope="col">Post-quantum keys?</th><th scope="col">What to know</th></tr></thead>
+<tbody>
+<tr><th scope="row">Google Meet</th><td><b>Yes, on the web and room devices</b></td><td><a href="https://workspaceupdates.googleblog.com/2026/10/google-meet-now-uses-post-quantum-cryptography.html">Since 12 October 2026</a>, with nothing to switch on. Phones: “coming soon”. Ordinary Meet calls aren’t end-to-end encrypted, so Google itself can still open them</td></tr>
+<tr><th scope="row">Zoom</th><td><b>Yes, if switched on</b></td><td><a href="https://www.zoom.com/en/blog/post-quantum-encryption-zoom-meetings/">Part of its end-to-end encryption</a> since May 2024. The shield in the meeting says “Post-quantum end-to-end encrypted”. No dial-in, no browser, no cloud recording</td></tr>
+<tr><th scope="row">Linphone</th><td><b>Yes, as a setting</b></td><td><a href="https://www.linphone.org/en/?p=13474">Kyber together with an elliptic curve</a> since 2023. Set it to “mandatory”, or a call can go through without it</td></tr>
+<tr><th scope="row">Signal</th><td><b>Not documented</b></td><td>The call’s own exchange <a href="https://qdaycountdown.com/is-signal-quantum-safe/">is X25519</a>, set up inside messages that do have post-quantum protection</td></tr>
+<tr><th scope="row">WhatsApp</th><td><b>Not yet</b></td><td>The keys of a call <a href="https://isitpq.com/whatsapp/">travel through the chat for two</a>. WABetaInfo <a href="https://wabetainfo.com/whatsapp-is-rolling-out-post-quantum-encryption-for-messages/">expects calls in the coming months</a></td></tr>
+<tr><th scope="row">FaceTime</th><td><b>No for groups</b></td><td>Group calls <a href="https://isitpq.com/facetime/">use P-256</a>, an elliptic curve. For two people, Apple doesn’t say how the keys are agreed. PQ3 is <a href="https://appleinsider.com/articles/26/12/04/where-and-how-apple-has-already-implemented-post-quantum-encryption">for iMessage only</a></td></tr>
+<tr><th scope="row">Microsoft Teams</th><td><b>Nothing found</b></td><td>End-to-end encryption <a href="https://learn.microsoft.com/en-us/microsoftteams/teams-encryption">has to be switched on</a>. We found no statement about post-quantum keys for calls</td></tr>
+<tr><th scope="row">Discord</th><td><b>No</b></td><td>Calls <a href="https://discord.com/blog/every-voice-and-video-call-on-discord-is-now-end-to-end-encrypted">are end-to-end encrypted</a> by default. isitpq.com lists them <a href="https://isitpq.com/discord/">without post-quantum support</a></td></tr>
+<tr><th scope="row">Telegram</th><td><b>No</b></td><td><a href="https://isitpq.com/telegram/">Classic Diffie–Hellman for two, X25519 for groups</a></td></tr>
+<tr><th scope="row">Jitsi, Element Call</th><td><b>No</b></td><td>Both hand out keys through <a href="{{p:is-matrix-quantum-safe}}">Olm</a>, which is X25519 alone so far. In Jitsi, end-to-end encryption <a href="https://meetrix.io/blogs/jitsi-meet-end-to-end-encryption/">is a switch</a></td></tr>
+<tr><th scope="row">Nacre, our project</th><td><b>In code, not ready for use</b></td><td>Keys travel through sessions with X25519 and ML-KEM. No outside review, and not tested on real phones</td></tr>
+</tbody></table></div>
+<p>Webex is missing on purpose. Cisco names quantum-safe encryption for its meetings <a href="https://www.cisco.com/c/dam/en_us/about/doing_business/trust-center/docs/quantum-safe-communications-roadmap.pdf">in a plan from May 2026</a>, and we couldn’t tell from it whether that’s switched on yet.</p>
+</section>
+
+<section><h2>Two questions, not one</h2>
+<p>Many pages mix these up:</p>
+<ol>
+<li><b>Who has the key?</b> With end-to-end encryption, only the people in the call. Without it, the company in the middle as well.</li>
+<li><b>How was the key agreed?</b> With an ordinary method, a recording could be opened by a future quantum computer. With a post-quantum one, it shouldn’t be.</li>
+</ol>
+<p>An app can have one without the other. An ordinary Google Meet call is protected against a stranger with a recording, but not against Google. A Discord call is closed to Discord, but its keys aren’t post-quantum. If the content really matters, you want both. Today that means Zoom with end-to-end encryption on, Meet with <a href="https://workspaceupdates.googleblog.com/2026/10/google-meet-now-uses-post-quantum-cryptography.html">client-side encryption</a>, or Linphone.</p>
+</section>
+
+{{still:call|A twisted ribbon of thousands of violet plates in front of a pink sky, with dark bands between its frames|A call as a ribbon of frames. AES locks each one, and that part holds. What a quantum computer would go for is the moment when the key for it was agreed.}}
+
+<section><h2>Would anyone record a call?</h2>
+<p>A call is much bigger than a text. An hour of video is hundreds of megabytes, a chat message a few hundred bytes. Whoever records everything runs out of room for calls first. Sound alone is small, though, a few tens of megabytes an hour, and for a chosen target size doesn’t matter.</p>
+<p>So the honest order is: board meetings, lawyers, doctors, journalists and governments should care now. For a call with your parents, it’s enough that the app gets there in the next years.</p>
+</section>
+
+<section><h2>How to switch it on in Zoom</h2>
+<ol>
+<li>An owner or admin <a href="https://www.zoom.com/en/blog/post-quantum-encryption-zoom-meetings/">allows end-to-end encryption</a> for the account in the web portal.</li>
+<li>Choose it as the encryption type when you schedule the meeting. A running one can’t be changed.</li>
+<li>Everyone joins with the app, version 6.0.10 or newer, or Zoom Rooms 6.1.0. One older app, and the meeting goes on end-to-end encrypted, but without the post-quantum part.</li>
+<li>Click the shield. It should read “Post-quantum end-to-end encrypted”.</li>
+</ol>
+<p>Compare the security code that Zoom shows, too. It tells you that nobody is sitting in the middle.</p>
+</section>
+
+<section><h2>On a server of your own</h2>
+<p>If the call shouldn’t pass through a big company at all, the choice is small. Linphone is the one with post-quantum calls that you can use today, with its own server software. Jitsi and Element Call are easy to run yourself and mature, but still wait for post-quantum keys.</p>
+<p>Nacre does it on LiveKit, a common open-source media server, without changing it. Each device encrypts every frame, and sends its key to the others through post-quantum sessions. <a href="{{p:post-quantum-calls}}">How that works, and what the server still learns</a>, has a page of its own. It’s early: use it to look inside, and not for real conversations.</p>
+</section>
+
+<section><h2>Questions and short answers</h2>
+<h3>Is FaceTime quantum-safe?</h3>
+<p>Not as far as Apple has published. Its post-quantum protocol PQ3 is for iMessage. Group FaceTime uses P-256, and for calls between two people Apple doesn’t describe the key agreement.</p>
+<h3>Is Zoom quantum-safe?</h3>
+<p>With end-to-end encryption switched on and everyone on a current app, yes, for a recording made now. Without that setting, no post-quantum protection is promised.</p>
+<h3>Is Google Meet quantum-safe?</h3>
+<p>On the web and on meeting room devices, since October 2026, by default. On phones it’s announced. That doesn’t make an ordinary call end-to-end encrypted.</p>
+<h3>Are WhatsApp calls quantum-safe?</h3>
+<p>Not yet. The rollout of December 2026 covers messages. Calls are expected in the coming months.</p>
+<h3>Is there an open-source app with post-quantum calls?</h3>
+<p>Linphone, since 2023. Nacre has them in code, for groups too, but hasn’t been reviewed and has no downloads yet.</p>
+</section>
