@@ -2243,6 +2243,67 @@ const BUGS = {
       return { there: !(back && changed && !texts.includes('a secret') && !texts.includes('the first plan')), seen: { texts } }
     },
   },
+  B122: {
+    words: 'Someone opens their devices, the people they blocked or their profile without a connection: the page stays empty, also when the connection is back',
+    async run({ ann }) {
+      const shows = { Devices: '.settings .card-actions', 'Blocked people': 'text=You haven’t blocked anyone', profile: null }
+      const empty = []
+      for (const page of Object.keys(shows)) {
+        await ann.home()
+        ann.engine.line.set('cut')
+        await until(async () => (await ann.look()).online === 'offline', 20_000)
+        await settings(ann, page === 'profile' ? undefined : page)
+        if (page === 'profile') await ann.page.locator('.profile-row').click()
+        // Until the app gives up asking.
+        await wait(14_000)
+        ann.engine.line.set('good')
+        await until(async () => (await ann.look()).online === 'online', 45_000)
+        const there = async () => (page === 'profile' ? (await ann.page.getByLabel('Name', { exact: true }).inputValue()) !== '' : (await ann.page.locator(shows[page]).count()) > 0)
+        if (!(await until(there, 8000))) empty.push(page)
+      }
+      await ann.home()
+      return { there: empty.length > 0, seen: { empty } }
+    },
+  },
+  B121: {
+    words: 'Blocking someone doesn’t work out, and the chat goes all the same; a new name for a group is gone when it can’t be saved, and so is one’s own name after picking a picture; the same picture can’t be picked again',
+    async run({ ann, ben, second }, c) {
+      const group = await c.together(ann.owner, [ben.owner], 'Old name')
+      const details = async (room) => { await ann.enter(room); await wait(600); await ann.button('Chat details').first().click(); await ann.page.locator('.details').waitFor() }
+      await details(group)
+      ann.engine.line.set('cut')
+      await ann.button('Rename').click()
+      const name = ann.page.getByLabel('Group name'); await name.fill('New name'); await ann.button('Save').click()
+      await wait(9000)
+      const kept = await name.count() ? await name.inputValue() : null
+      ann.engine.line.set('good')
+      if (kept) { await ann.button('Save').click(); await until(async () => !(await name.count()), 15_000) }
+      const called = async () => (await ann.rooms()).find((one) => one.id === group)?.name
+      await until(async () => await called() === 'New name', 8000)
+      const renamed = await called()
+      const picker = ann.page.locator('.details input[type=file]')
+      await picker.setInputFiles(file(c, 'photo', 'face')); await wait(2500)
+      const free = await picker.evaluate((one) => one.files.length === 0)
+      await ann.home()
+      // Their own name, half typed, and then a picture.
+      await settings(ann); await ann.page.locator('.profile-row').click()
+      const own = ann.page.getByLabel('Name', { exact: true })
+      await until(async () => (await own.inputValue()) !== '', 6000)
+      await own.fill('Annabel')
+      await ann.page.locator('.with-camera input[type=file]').setInputFiles(file(c, 'photo', 'face')); await wait(4000)
+      const typed = await own.inputValue()
+      await ann.home()
+      // The server doesn't take the list of the people who are blocked.
+      const chat = second
+      await ann.page.evaluate(() => { const { send } = WebSocket.prototype; WebSocket.prototype.send = function (data) { send.call(this, /"people.block"/.test(data) ? data.replace('"on":true', '"on":"?"') : data) } })
+      await details(chat)
+      await ann.page.locator('.details .row', { hasText: 'Block' }).click()
+      await ann.button('Block').last().click(); await wait(4000)
+      const there = (await ann.rooms()).some((one) => one.id === chat)
+      await ann.reload()
+      return { there: kept !== 'New name' || renamed !== 'New name' || !free || typed !== 'Annabel' || !there, seen: { kept, renamed, free, typed, chatStays: there } }
+    },
+  },
   B120: {
     words: 'A second tap on a voice message that still loads plays it twice, two of them play at the same time, and one without any sound can be sent, which nobody can play',
     async run({ ann, ben }, c) {

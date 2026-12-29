@@ -6,7 +6,7 @@ import { exactly, shortName } from '../format'
 import { lockNow } from '../lock'
 import { portrait } from '../media'
 import { allowNotifications } from '../notifications'
-import { app, attempt, identities, lockAfter, notify, readReceipts, say, shieldScreen, stayConnected, textSize, theme, type Theme, useStore } from '../store'
+import { app, attempt, connection, identities, lockAfter, notify, readReceipts, say, shieldScreen, stayConnected, textSize, theme, type Theme, useStore } from '../store'
 import { PHONE, shieldScreenHere } from '../system'
 import type { Person } from '../types'
 import { PersonRow } from './NewChat'
@@ -85,12 +85,17 @@ function ProfilePage() {
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
-  const load = useCallback(() => run<Person>('account.profile').then((now) => { setProfile(now); setName(now.name ?? '') }, () => {}), [])
-  useEffect(() => void load(), [load])
+  const load = useCallback((named: boolean) => run<Person>('account.profile').then((now) => { setProfile(now); if (named) setName(now.name ?? '') }, () => {}), [])
+  const online = useStore(connection) !== 'offline'
+  const known = useRef(false)
+  useEffect(() => { if (!known.current) void load(true).then(() => {}) }, [load, online])
+  known.current ||= profile !== null
   const save = async (args: object) => {
     setBusy(true)
-    if (await attempt(run('account.set_profile', args).then(() => true))) say('Saved')
-    await load()
+    const saved = await attempt(run('account.set_profile', args).then(() => true))
+    if (saved) say('Saved')
+    // A name that isn't saved yet stays in its box: after a new picture, and when it didn't go through.
+    await load(Boolean(saved) && 'name' in args)
     setBusy(false)
   }
   return (
@@ -101,6 +106,7 @@ function ProfilePage() {
           <IconButton icon={Camera} label="Change your picture" look="camera" size={16} onClick={() => picker.current?.click()} />
           <input ref={picker} type="file" accept="image/*" hidden onChange={async (event) => {
             const file = event.target.files?.[0]
+            event.target.value = ''
             const ready = file && (await attempt(portrait(file)))
             if (ready) await save(ready)
           }} />
@@ -210,7 +216,9 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
   const [renaming, setRenaming] = useState<Device | null>(null)
   const load = useCallback(() => attempt(run<{ devices: Device[] }>('trust.devices')).then((answer) => answer && setList(answer.devices)), [])
   const seen = useStore(identities)
-  useEffect(() => void load(), [load, seen])
+  // Whoever opened this without a connection sees the list once there is one.
+  const online = useStore(connection) !== 'offline'
+  useEffect(() => void ((online || !list) && load()), [load, seen, online])
   if (!list) return <span className="spinner" />
   return (
     <div className="stack">
@@ -230,7 +238,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
         </section>
       ))}
       {renaming && <OneField title="Rename device" label="Name" now={renaming.name ?? ''} action="Save" onDone={async (name) => {
-        if (name !== null) await attempt(run('trust.rename_device', { device: renaming.id, name }))
+        if (name !== null && !(await attempt(run('trust.rename_device', { device: renaming.id, name }).then(() => true)))) return
         setRenaming(null)
         await load()
       }}>
@@ -391,11 +399,13 @@ function LookPage() {
 
 function BlockedPage() {
   const [people, setPeople] = useState<string[] | null>(null)
-  useEffect(() => void attempt(run<{ people: string[] }>('people.blocked')).then((answer) => answer && setPeople(answer.people)), [])
-  if (people?.length === 0) return <p>You haven’t blocked anyone.</p>
+  const online = useStore(connection) !== 'offline'
+  useEffect(() => void attempt(run<{ people: string[] }>('people.blocked')).then((answer) => answer && setPeople(answer.people)), [online])
+  if (!people) return <span className="spinner" />
+  if (people.length === 0) return <p>You haven’t blocked anyone.</p>
   return (
     <div className="people">
-      {people?.map((user) => (
+      {people.map((user) => (
         <PersonRow key={user} person={{ user_id: user, name: null, avatar: null }} end={<span className="link">Unblock</span>} onClick={async () => {
           if (await attempt(run('people.block', { user, on: false }).then(() => true))) setPeople((all) => all!.filter((one) => one !== user))
         }} />
