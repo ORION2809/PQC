@@ -546,10 +546,10 @@ fn address(typed: &str) -> Option<OwnedUserId> {
         .replace("%40", "@")
         .replace("%3A", ":");
     let (name, server) = typed.split_once(':')?;
-    if server.is_empty() || typed.contains(char::is_whitespace) {
+    let name = name.strip_prefix('@').unwrap_or(name);
+    if name.is_empty() || server.is_empty() || typed.contains(char::is_whitespace) {
         return None;
     }
-    let name = name.strip_prefix('@').unwrap_or(name);
     UserId::parse(format!("@{name}:{server}").to_lowercase()).ok()
 }
 
