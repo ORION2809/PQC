@@ -2936,6 +2936,33 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !found || asked !== 1, seen: { found: Boolean(found), asked } }
     },
   },
+  B135: {
+    words: 'The search says “Nothing found” before it has looked, and Enter does nothing then',
+    async run({ ann, ben, pair, second }, c) {
+      await ann.enter(pair)
+      const word = `wisteria${Date.now() % 1000}`
+      await c.move(ann, 'say', { room: pair, text: `The ${word} is out` }).catch(() => {})
+      const box = ann.page.getByRole('textbox', { name: /^Message/ })
+      if (!(await until(async () => (await ann.messages()).some((one) => one.text?.includes(word)), 3000))) { await box.fill(`The ${word} is out`); await box.press('Enter') }
+      await ann.home(); await ann.enter(second); await wait(1500)
+      // What the engine needs on a slow phone.
+      await ann.page.evaluate(() => {
+        const send = WebSocket.prototype.send
+        WebSocket.prototype.send = function (what) { return String(what).includes('"timeline.search"') ? setTimeout(() => send.call(this, what), 1500) : send.call(this, what) }
+        window.said = []
+        const look = () => { const said = document.querySelector('.chat-list .empty')?.textContent; if (said) window.said.push(said) }
+        new MutationObserver(look).observe(document.querySelector('.chat-list'), { childList: true, subtree: true, characterData: true })
+      })
+      const search = ann.page.getByRole('searchbox', { name: /Search chats/ })
+      await search.fill(word); await wait(700); await search.press('Enter')
+      const opened = await until(async () => (await ann.look()).title === 'Ben', 6000)
+      const early = await ann.page.evaluate(() => window.said)
+      await search.fill('zzqqxx')
+      const said = await until(() => ann.page.locator('.chat-list').getByText('Nothing found').count(), 6000)
+      await search.fill('')
+      return { there: early.length > 0 || !opened || !said, seen: { early: early.slice(0, 2), opened: Boolean(opened), said: Boolean(said) } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

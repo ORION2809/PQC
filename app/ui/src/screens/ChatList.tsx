@@ -23,17 +23,6 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const wanted = useDeferredValue(query.trim().toLowerCase())
   const found = useSearch(wanted)
 
-  // On a busy device the list follows a moment after the typing. A chat that is about to leave it
-  // would take the focus along, or the wrong one would open.
-  const upToDate = wanted === query.trim().toLowerCase()
-  const goal = useRef<'focus' | 'click' | null>(null)
-  const pane = useRef<HTMLElement>(null)
-  const toFirst = (what: 'focus' | 'click' | null = goal.current) => {
-    goal.current = upToDate ? null : what
-    if (upToDate && what) pane.current?.querySelector<HTMLElement>('.chat-row')?.[what]()
-  }
-  useEffect(() => toFirst(), [upToDate])
-
   const invites = list?.filter((room) => room.invited) ?? []
   const hidden = list?.filter((room) => room.archived && !room.muted && room.unread > 0).length ?? 0
   const shown = useMemo(() => {
@@ -48,6 +37,17 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
         })
     return matching.toSorted((a, b) => Number(b.pinned) - Number(a.pinned))
   }, [list, filter, wanted])
+
+  // On a busy device the list follows a moment after the typing. A chat that is about to leave it
+  // would take the focus along, or the wrong one would open. Messages take longer than chats.
+  const upToDate = wanted === query.trim().toLowerCase() && (shown.length > 0 || found !== null)
+  const goal = useRef<'focus' | 'click' | null>(null)
+  const pane = useRef<HTMLElement>(null)
+  const toFirst = (what: 'focus' | 'click' | null = goal.current) => {
+    goal.current = upToDate ? null : what
+    if (upToDate && what) pane.current?.querySelector<HTMLElement>('.chat-row')?.[what]()
+  }
+  useEffect(() => toFirst(), [upToDate])
 
   const same = useMemo(() => twins((list ?? []).filter((room) => !room.invited).map((room) => ({ user: room.contact ?? room.id, name: room.name }))), [list])
 
@@ -68,7 +68,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
       </header>
       <div className="search">
         <Search size={17} aria-hidden />
-        <input type="search" placeholder="Search chats and messages" aria-label="Search chats and messages" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
+        <input type="search" placeholder="Search chats and messages" aria-label="Search chats and messages" value={query} onChange={(event) => { goal.current = null; setQuery(event.target.value) }} onKeyDown={(event) => {
           if (composing(event) || (event.key !== 'ArrowDown' && (event.key !== 'Enter' || !query.trim()))) return
           event.preventDefault()
           // On a phone, Enter only puts the keyboard away.
@@ -101,7 +101,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
             ))}
           </ul>
         )}
-        {wanted && found.length > 0 && (
+        {wanted && found && found.length > 0 && (
           <>
             <h2 className="list-heading">Messages</h2>
             <ul>
@@ -119,7 +119,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
             </ul>
           </>
         )}
-        {list && !shown.length && !invites.length && !found.length && (
+        {list && !shown.length && !(invites.length && !wanted) && found?.length === 0 && (
           <Nothing filter={filter} searching={Boolean(wanted)} onNew={() => onSheet('new')} />
         )}
       </div>
@@ -128,23 +128,24 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   )
 }
 
-function useSearch(query: string): Found[] {
-  const [found, setFound] = useState<Found[]>([])
+/** `null` as long as nobody knows. Then nobody can say that nothing was found. */
+function useSearch(query: string): Found[] | null {
+  const [answer, setAnswer] = useState<{ query: string; results: Found[] }>({ query: '', results: [] })
+  // One letter finds everything, but one Chinese character is a word, and so is an emoji.
+  const short = query.length < 2 && query < '\u0900'
   useEffect(() => {
-    setFound([])
-    // One letter finds everything, but one Chinese character is a word, and so is an emoji.
-    if (query.length < 2 && query < '\u0900') return
+    if (short) return
     let current = true
     const wait = setTimeout(async () => {
-      const answer = await attempt(run<{ results: Found[] }>('timeline.search', { query }))
-      if (current && answer) setFound(answer.results)
+      const found = await attempt(run<{ results: Found[] }>('timeline.search', { query }))
+      if (current) setAnswer({ query, results: found?.results ?? [] })
     }, 220)
     return () => {
       current = false
       clearTimeout(wait)
     }
   }, [query])
-  return found
+  return useMemo(() => (short ? [] : answer.query === query ? answer.results : null), [query, answer])
 }
 
 function moveInList(event: KeyboardEvent<HTMLUListElement>) {
