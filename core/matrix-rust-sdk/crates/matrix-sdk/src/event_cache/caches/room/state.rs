@@ -22,7 +22,10 @@ use eyeball::SharedObservable;
 use eyeball_im::VectorDiff;
 use matrix_sdk_base::{
     RoomInfoNotableUpdateReasons, apply_redaction,
-    event_cache::{Event, Gap, store::EventCacheStoreLockGuard},
+    event_cache::{
+        Event, Gap,
+        store::{DEFAULT_CHUNK_CAPACITY, EventCacheStoreLockGuard},
+    },
     linked_chunk::{
         ChunkContent, ChunkIdentifier, ChunkIdentifierGenerator, LinkedChunkId, OwnedLinkedChunkId,
         Position, Update, lazy_loader,
@@ -507,6 +510,28 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         } else {
             Ok(None)
         }
+    }
+
+    /// Shrink a room that nobody has open once many events came in.
+    ///
+    /// Not part of the upstream SDK. Rooms are shrunk there when their last
+    /// subscriber goes. One that was never opened, or not since, kept every new
+    /// event in memory until the app was closed, and its members decide how
+    /// many there are and how long they are.
+    pub(super) async fn shrink_if_long_without_subscribers(
+        &mut self,
+    ) -> Result<(), EventCacheError> {
+        /// Up to the end of a chunk there can be this many anyway.
+        const MOST: usize = 2 * DEFAULT_CHUNK_CAPACITY;
+
+        if self.state.subscribers_handle.count() == 0
+            && self.state.room_linked_chunk.events().count() > MOST
+        {
+            // Nobody is there to tell about the diffs.
+            let _ = self.auto_shrink_if_no_subscribers().await?;
+        }
+
+        Ok(())
     }
 
     /// Remove events by their position, in `EventLinkedChunk` and in

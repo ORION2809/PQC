@@ -193,9 +193,33 @@ export function keepDraft(room: string, text: string, wait = 600) {
   else save()
 }
 
-export async function openChat(room: string, event: string | null = null) {
+export function openChat(room: string, event: string | null = null) {
   openRoom.set(room)
   wantedEvent.set(event)
+  return load(room, false)
+}
+
+/** An open chat keeps all that comes, here and in the engine. Someone who never stops writing long
+ *  messages would fill the memory of everyone who has the chat open, or had it open last. */
+function tooLong(items: Item[]) {
+  if (items.length < 200) return false
+  let letters = 0
+  return items.length > 1500 || items.some((item) => (letters += item.text?.length ?? 0) > 5_000_000)
+}
+const shortened = new Map<string, number>()
+/** Goes on with the newest messages only. The others are on the device and load as someone scrolls up.
+ *  A chat that isn't on the screen is closed, and opens like any other the next time. */
+export function shorten(room: string) {
+  const items = chats.get()[room]?.items ?? []
+  if (!tooLong(items) || items.some((item) => item.state && item.state !== 'sent') || Date.now() - (shortened.get(room) ?? 0) < 30_000) return
+  shortened.set(room, Date.now())
+  if (room === openRoom.get()) return void load(room, true)
+  sessions.delete(room)
+  chats.set(({ [room]: _, ...others }) => others)
+  void run('timeline.close', { room }).catch(() => {})
+}
+
+async function load(room: string, afresh: boolean) {
   if (!chats.get()[room]) patch(room, {})
   opening.set(room, (opening.get(room) ?? 0) + 1)
   const mine = life
@@ -203,11 +227,13 @@ export async function openChat(room: string, event: string | null = null) {
   try {
     // Changes to the new snapshot can arrive before the snapshot itself.
     if (!early.has(room)) early.set(room, [])
-    const { items, draft, session } = await run<{ items: Item[]; draft: string | null; session: number }>('timeline.open', { room })
+    const { items, draft, session } = await run<{ items: Item[]; draft: string | null; session: number }>('timeline.open', { room, afresh })
     // Opened twice in a row: the engine goes on with the newer one, whichever answer comes first.
     if (mine !== life || session < (sessions.get(room) ?? 0)) return
     sessions.set(room, session)
-    patch(room, { items, loading: false, draft: draft ?? '', problem: null, atStart: items.some((item) => item.kind === 'start') })
+    // Someone can be writing while a long chat starts again.
+    const written = afresh ? {} : { draft: draft ?? '' }
+    patch(room, { items, loading: false, ...written, problem: null, atStart: items.some((item) => item.kind === 'start') })
     if (items.filter((item) => item.event).length < 25) void loadOlder(room)
   } catch (error) {
     openedNow.delete(room)
@@ -281,6 +307,8 @@ function applyChanges({ room, session, changes }: Changes) {
   const again = changes.some(({ op }) => op === 'reset' || op === 'truncate' || op === 'remove')
   const atStart = items.some((item) => item.kind === 'start') || (chat.atStart && !again)
   patch(room, { items, atStart })
+  // The one on the screen decides itself, because someone can be reading further up.
+  if (room !== openRoom.get()) shorten(room)
   if (again && !atStart && items.filter((item) => item.event).length < 25) void loadOlder(room)
 }
 

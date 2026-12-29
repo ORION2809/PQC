@@ -188,6 +188,15 @@ struct RoomArg {
 }
 
 #[derive(Deserialize)]
+struct Open {
+    room: OwnedRoomId,
+    /// Only with the newest messages, also if more of them are loaded. A chat that is open all the
+    /// time keeps everything that comes, and others decide how much that is.
+    #[serde(default)]
+    afresh: bool,
+}
+
+#[derive(Deserialize)]
 struct Send {
     room: OwnedRoomId,
     text: String,
@@ -256,8 +265,8 @@ impl Engine {
         let active = self.active().await?;
         Ok(match command {
             "timeline.open" => {
-                let RoomArg { room } = parse(args)?;
-                Some(Box::pin(self.open_timeline(&active, &room)).await?)
+                let Open { room, afresh } = parse(args)?;
+                Some(Box::pin(self.open_timeline(&active, &room, afresh)).await?)
             }
             "timeline.close" => {
                 let RoomArg { room } = parse(args)?;
@@ -471,7 +480,12 @@ impl Engine {
             .ok_or_else(|| Error::not_found("chat"))
     }
 
-    async fn open_timeline(&self, active: &Arc<Active>, room_id: &OwnedRoomId) -> Result<Value> {
+    async fn open_timeline(
+        &self,
+        active: &Arc<Active>,
+        room_id: &OwnedRoomId,
+        afresh: bool,
+    ) -> Result<Value> {
         let room = self.room(active, room_id)?;
         active
             .sync
@@ -480,6 +494,17 @@ impl Engine {
             .await;
 
         let mut timelines = active.timelines.lock().await;
+        if afresh && let Some(open) = timelines.remove(room_id.as_str()) {
+            // What is loaded goes only with the last one who holds it.
+            let old = Arc::downgrade(&open.timeline);
+            drop(open);
+            for _ in 0..40 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                if old.strong_count() == 0 {
+                    break;
+                }
+            }
+        }
         let timeline = match timelines.get(room_id.as_str()) {
             Some(open) => open.timeline.clone(),
             None => {

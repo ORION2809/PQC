@@ -3541,3 +3541,49 @@ mod devices;
 mod forger;
 #[path = "live/guards.rs"]
 mod guards;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_with_very_much_in_it_starts_again_with_the_newest() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let room = chat(&alice, &bob, &bob_id).await;
+    let long = "a".repeat(2_000);
+    for n in 0..300 {
+        let text = format!("{n} {long}");
+        alice
+            .run("timeline.send", json!({ "room": room, "text": text }))
+            .await;
+    }
+    alice.run("timeline.send", json!({ "room": room, "text": "the end" })).await;
+    bob.sees(&room, "the end").await;
+    let loaded = async |afresh: bool| {
+        let answer = bob
+            .run("timeline.open", json!({ "room": room, "afresh": afresh }))
+            .await;
+        let items = answer["items"].as_array().unwrap();
+        let texts = items.iter().filter_map(|item| item["text"].as_str());
+        texts.map(str::to_owned).collect::<Vec<_>>()
+    };
+    // What came while it was open stays, and would stay for as long as the app runs.
+    assert!(loaded(false).await.len() > 290);
+    let few = loaded(true).await;
+    assert!(few.len() < 150, "{} are still loaded", few.len());
+    assert_eq!(few.last().unwrap(), "the end");
+    // It goes on in both directions, and the others are still there.
+    alice.run("timeline.send", json!({ "room": room, "text": "one more" })).await;
+    bob.sees(&room, "one more").await;
+    bob.run("timeline.send", json!({ "room": room, "text": "an answer" })).await;
+    alice.sees(&room, "an answer").await;
+    for _ in 0..20 {
+        let older = json!({ "room": room });
+        if bob.run("timeline.older", older).await["at_start"] == true {
+            break;
+        }
+    }
+    let all = loaded(false).await;
+    for n in 0..300 {
+        let start = format!("{n} a");
+        assert!(all.iter().any(|text| text.starts_with(&start)), "{n} is lost");
+    }
+}

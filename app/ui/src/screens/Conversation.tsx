@@ -10,7 +10,7 @@ import { people, day, keysOf, OVER, shortName, shownState } from '../format'
 import { twins } from '../names'
 import { howCallsEnded } from '../notes'
 import { inView } from '../system'
-import { app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, markRead, openChat, openRoom, say, typing, useStore, wantedEvent } from '../store'
+import { app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, markRead, openChat, openRoom, say, shorten, typing, useStore, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -255,6 +255,10 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
     observer.observe(view.firstElementChild!)
     return () => observer.disconnect()
   }, [])
+
+  useEffect(() => {
+    if (atEnd) shorten(room.id)
+  }, [items, atEnd, room.id])
 
   const newestBefore = useRef(last?.id)
   useEffect(() => {
