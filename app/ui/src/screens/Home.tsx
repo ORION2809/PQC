@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Mark } from '../parts/basics'
+import { letterOf, Mark } from '../parts/basics'
 import { Boundary, Failed } from '../parts/Boundary'
 import { openChat, openRoom, rooms, say, useStore } from '../store'
 import { ChatList } from './ChatList'
@@ -17,26 +17,29 @@ export function Home() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      const command = event.metaKey || event.ctrlKey
-      if (command && event.key === 'n') {
+      const key = letterOf(event)
+      const command = (event.metaKey || event.ctrlKey) && !event.altKey
+      if (command && key === 'n') {
         event.preventDefault()
         setSheet('new')
       }
-      if (command && event.key === ',') {
+      if (command && key === ',') {
         event.preventDefault()
         setSheet('settings')
       }
-      if (command && event.key === 'k') {
+      if (command && key === 'k') {
         event.preventDefault()
         document.querySelector<HTMLInputElement>('.chat-list input[type=search]')?.focus()
       }
       if (event.altKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
-        const all = (rooms.get() ?? []).filter((one) => !one.archived && !one.invited)
-        const at = all.findIndex((one) => one.id === openRoom.get())
+        // As they stand in the list: pinned ones first, and only those of the chosen kind.
+        const all = [...document.querySelectorAll<HTMLElement>('.chat-list [data-room]')]
+        const at = all.findIndex((one) => one.dataset.room === openRoom.get())
         const next = all[at + (event.key === 'ArrowDown' ? 1 : -1)]
         if (next) {
           event.preventDefault()
-          void openChat(next.id)
+          next.scrollIntoView({ block: 'nearest' })
+          void openChat(next.dataset.room!)
         }
       }
     }

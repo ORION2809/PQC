@@ -1,7 +1,7 @@
 import { ChevronDown, LayoutGrid, Maximize2, MessageCircle, Mic, MicOff, MonitorUp, MonitorX, PhoneOff, Phone, Settings2, ShieldCheck, SwitchCamera, UserRound, Video, VideoOff, WifiOff } from 'lucide-react'
 import type { Track } from 'livekit-client'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { Avatar, Button, Dialog } from '../parts/basics'
+import { Avatar, Button, Dialog, letterOf } from '../parts/basics'
 import { call, type Call, canShareScreen, choose, chosen, devices, flipCamera, joinCall, leaveCall, type Seat, setCamera, setMic, setScreen } from '../call'
 import { listen, run } from '../engine'
 import { length, shortName } from '../format'
@@ -184,8 +184,10 @@ function FullCall({ now }: { now: Call }) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if ((event.target as HTMLElement).matches('input, textarea')) return
-      if (event.key === 'm') void setMic(!now.mic)
-      if (event.key === 'v') void setCamera(!now.camera)
+      // Ctrl V pastes, and nobody expects the camera to go on with it. A key that is held is one press.
+      const alone = !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat
+      if (alone && letterOf(event) === 'm') void setMic(!now.mic)
+      if (alone && letterOf(event) === 'v') void setCamera(!now.camera)
       if (event.key === 'Escape') call.set((value) => value && { ...value, small: true })
     }
     addEventListener('keydown', onKey)

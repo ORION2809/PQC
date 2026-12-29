@@ -170,6 +170,7 @@ function ChatRow({ room, twin, me, index, onMenu }: { room: RoomSummary; twin: b
       <button
         type="button"
         className="chat-row"
+        data-room={room.id}
         style={{ ['--i' as string]: Math.min(index, 12) }}
         aria-current={open ? 'true' : undefined}
         data-unread={unread}

@@ -144,6 +144,10 @@ export function Dialog({ title, onClose, children, wide, footer }: { title: stri
   )
 }
 
+/** The letter that a shortcut goes by. On a Russian or a Greek keyboard the same key gives another one. */
+export const letterOf = ({ key, code }: { key: string; code: string }) =>
+  (/^[\x20-\x7e]$/.test(key) ? key : code === 'Comma' ? ',' : /^Key[A-Z]$/.test(code) ? code.slice(3) : '').toLowerCase()
+
 /** For a field that is the only one in its window. */
 export const onEnter = (act: () => unknown) => (event: ReactKeyboardEvent) => {
   if (event.key !== 'Enter' || composing(event)) return

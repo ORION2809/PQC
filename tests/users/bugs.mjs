@@ -2243,6 +2243,46 @@ const BUGS = {
       return { there: !(back && changed && !texts.includes('a secret') && !texts.includes('the first plan')), seen: { texts } }
     },
   },
+  B125: {
+    words: 'In a call that fills the window, Ctrl V turns the camera on, and a held M turns the microphone on and off',
+    async run({ ann, ben, pair }, c) {
+      await c.move(ann, 'call', { room: pair, video: false })
+      const inCall = await until(async () => ['full', 'big', 'large'].includes((await ann.look()).call) || (await ann.look()).call, 15_000)
+      if (await ann.page.getByRole('button', { name: 'Make the call small' }).count() === 0) await ann.page.locator('.small-call').click().catch(() => {})
+      await wait(1000); await ann.page.locator('section.call').focus()
+      const state = () => ann.page.evaluate(() => [...document.querySelectorAll('section.call button[aria-label]')].map((one) => one.getAttribute('aria-label')).join())
+      const before = await state()
+      await ann.page.keyboard.press('Control+v'); await wait(1500)
+      const pasted = await state()
+      const key = (args) => ann.page.evaluate((args) => document.querySelector('section.call').dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...args })), args)
+      await key({ key: 'ь', code: 'KeyM' })
+      for (let n = 0; n < 3; n++) { await wait(60); await key({ key: 'ь', code: 'KeyM', repeat: true }) }
+      await wait(800)
+      const muted = await state()
+      await ann.button('Leave the call').first().click(); await until(async () => !(await ann.look()).call, 10_000); await ann.home(); await ben.home()
+      return { there: !inCall ? null : pasted !== before || muted === before, seen: { before, pasted, muted } }
+    },
+  },
+  B124: {
+    words: 'Alt and an arrow go to another chat than the one that stands next in the list, once a chat is pinned; and on a Russian keyboard Ctrl N and Ctrl K do nothing',
+    async run({ ann, ben }, c) {
+      const rooms = []
+      for (const name of ['Lowest', 'Middle', 'Upper']) rooms.push(await c.together(ann.owner, [ben.owner], name))
+      await c.move(ann, 'pin', { room: rooms[0], entry: 'Pin' }); await wait(800)
+      const rows = () => ann.page.locator('.chat-list .list-scroll > ul').first().locator('.chat-row b').allTextContents()
+      const inOrder = (await rows()).slice(0, 4)
+      await ann.page.locator('.chat-row', { hasText: inOrder[0] }).first().click(); await wait(600)
+      const went = [(await ann.look()).title]
+      for (let n = 0; n < 3; n++) { await ann.page.keyboard.press('Alt+ArrowDown'); await wait(500); went.push((await ann.look()).title) }
+      const press = (key, code) => ann.page.evaluate(([key, code]) => window.dispatchEvent(new KeyboardEvent('keydown', { key, code, ctrlKey: true, bubbles: true, cancelable: true })), [key, code])
+      await press('т', 'KeyN'); await wait(500)
+      const { dialogs } = await ann.look(); await ann.tidy()
+      await press('л', 'KeyK'); await wait(300)
+      const search = await ann.page.evaluate(() => document.activeElement?.type === 'search')
+      await c.move(ann, 'pin', { room: rooms[0], entry: 'Unpin' }); await ann.home()
+      return { there: went.join() !== inOrder.join() || !dialogs.length || !search, seen: { inOrder, went, dialogs, search } }
+    },
+  },
   B123: {
     words: 'With read receipts turned off, a chat counts as unread for ever, however often one reads it; and “Mark as read” opens the chat',
     async run({ ann, ben, cleo, pair }, c) {

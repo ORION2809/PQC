@@ -118,7 +118,7 @@ fn from_http(error: &matrix_sdk::HttpError) -> Error {
         Some(ErrorKind::UserInUse) => Error::new("name_taken", "That username is taken."),
         Some(ErrorKind::InvalidUsername) => Error::new(
             "bad_name",
-            "Use lowercase letters, digits, dots, dashes and underscores.",
+            "Use lowercase letters, digits, dots, dashes and underscores, with a letter at the start.",
         ),
         Some(ErrorKind::WeakPassword) => {
             Error::new("weak_password", "The server wants a stronger password.")

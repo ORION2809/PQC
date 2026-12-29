@@ -624,7 +624,7 @@ impl Engine {
         self.must_be_signed_out().await?;
         let this = Unfinished {
             server: args.server.trim().to_owned(),
-            username: args.username.trim().to_lowercase(),
+            username: new_name(&args.username),
             password: Zeroizing::new(args.password.clone()),
         };
         let before = self.0.unfinished.lock().expect("not poisoned").take();
@@ -645,7 +645,7 @@ impl Engine {
                 let device = args.device.clone().unwrap_or_else(default_device_name);
                 let login = client
                     .matrix_auth()
-                    .login_username(args.username.trim().to_lowercase(), &args.password)
+                    .login_username(new_name(&args.username), &args.password)
                     .initial_device_display_name(&device)
                     .request_refresh_token()
                     .send();
@@ -698,7 +698,7 @@ impl Engine {
 
     async fn ask_for_account(&self, client: &Client, args: &Register) -> Result<()> {
         let mut request = assign!(register::v3::Request::new(), {
-            username: Some(args.username.trim().to_lowercase()),
+            username: Some(new_name(&args.username)),
             password: Some(args.password.clone()),
             initial_device_display_name: Some(args.device.clone().unwrap_or_else(default_device_name)),
             refresh_token: true,
@@ -755,7 +755,7 @@ impl Engine {
         let device = args.device.unwrap_or_else(default_device_name);
         client
             .matrix_auth()
-            .login_username(args.username.trim(), &args.password)
+            .login_username(known_name(&args.username), &args.password)
             .initial_device_display_name(&device)
             .request_refresh_token()
             .send()
@@ -1388,9 +1388,47 @@ fn next_step<'a>(flows: &[Vec<&str>], done: &[&str], code: Option<&'a str>) -> R
     }
 }
 
+/// A username as people type it at the sign-in: “@ann”, “ann:example.org” and “ann@example.org” are ann.
+fn known_name(typed: &str) -> String {
+    let typed = typed.trim();
+    let name = typed.strip_prefix('@').unwrap_or(typed);
+    match name.split_once([':', '@']) {
+        Some((name, server)) if !name.is_empty() && !server.is_empty() => {
+            format!("@{}:{server}", name.to_lowercase())
+        }
+        _ => name.to_owned(),
+    }
+}
+
+/// The username of a new account, without what only a whole address has.
+fn new_name(typed: &str) -> String {
+    let typed = typed.trim();
+    let name = match typed.strip_prefix('@') {
+        Some(address) => address.split(':').next().unwrap_or(address),
+        None => typed,
+    };
+    name.to_lowercase()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_username_is_understood_as_people_type_it() {
+        for typed in [" ann", "@ann"] {
+            assert_eq!(known_name(typed), "ann");
+        }
+        for typed in ["@Ann:example.org", "ann:example.org", "ann@example.org"] {
+            assert_eq!(known_name(typed), "@ann:example.org");
+        }
+        for typed in ["Ann ", "@ann", "@ann:example.org"] {
+            assert_eq!(new_name(typed), "ann");
+        }
+        // These aren't names, and the server says so.
+        assert_eq!(new_name("ann smith"), "ann smith");
+        assert_eq!(known_name("ann:"), "ann:");
+    }
 
     #[tokio::test]
     async fn a_device_without_its_key_starts_again_only_when_told() {
