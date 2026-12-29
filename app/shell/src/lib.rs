@@ -7,6 +7,8 @@
 #[cfg(all(feature = "test-driver", not(debug_assertions)))]
 compile_error!("the test driver lets other programs use the app, so a release can't have it");
 
+#[cfg(windows)]
+mod clipboard;
 #[cfg(target_os = "ios")]
 mod cover;
 #[cfg(feature = "test-driver")]
@@ -85,6 +87,23 @@ fn came_from_elsewhere(app: AppHandle, path: std::path::PathBuf) {
     }
     #[cfg(not(windows))]
     let _ = (app, path);
+}
+
+/// Copies the recovery key so that the system doesn't keep it. False where it can't be told, and the
+/// page copies it by itself then.
+#[tauri::command]
+fn copy_secret(window: tauri::WebviewWindow, text: String) -> bool {
+    #[cfg(windows)]
+    match window
+        .hwnd()
+        .map(|own| clipboard::copy_secret(own.0, &text))
+    {
+        Ok(Ok(())) => return true,
+        problem => tracing::warn!("The clipboard doesn't take the marks: {problem:?}"),
+    }
+    #[cfg(not(windows))]
+    let _ = (window, text);
+    false
 }
 
 /// Whether this is the app's own page. The engine's events go to whatever page the window shows, so
@@ -167,10 +186,15 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             engine,
             came_from_elsewhere,
+            copy_secret,
             driver::test_answer
         ]);
     #[cfg(not(feature = "test-driver"))]
-    let builder = builder.invoke_handler(tauri::generate_handler![engine, came_from_elsewhere]);
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        engine,
+        came_from_elsewhere,
+        copy_secret
+    ]);
     builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
