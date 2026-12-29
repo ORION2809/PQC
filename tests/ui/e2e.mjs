@@ -600,6 +600,11 @@ await step(['P5', 'FORGE'], 'Someone in the media room without a key receives th
   // The first bytes of a VP8 frame stay readable, so a decoder now and then
   // makes one frame of noise out of it. It must not look like what was sent.
   check(video.every((one) => one.framesDecoded <= 12 && one.likeThePicture < 0.1), `the outsider saw something: ${JSON.stringify(got)}`)
+  // The test microphone beeps once a second. Neither its beeps nor its pauses may show in the packets.
+  const heard = got.filter((one) => one.kind === 'audio')
+  check(heard.length === 2 && heard.every((one) => one.packetSizes.length === 1), `the packets' sizes tell who speaks: ${JSON.stringify(heard)}`)
+  // But those in the call see it. An emulator's microphone hears nothing.
+  if (!phone) await until(() => M.evaluate(() => [...document.querySelectorAll('.tile')].some((one) => one.dataset.user.includes('tomas') && one.dataset.speaking === 'true')), 'nobody sees that Tomas speaks', 15_000)
   // A phone has a camera of its own, so there it only has to be a picture and not one flat colour.
   await until(() => M.evaluate((phone) => {
     const video = [...document.querySelectorAll('.tile video')].find((one) => one.closest('.tile').dataset.user.includes('tomas'))

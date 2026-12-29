@@ -129,12 +129,22 @@ export async function listenIn(profile, picture) {
       const most = new Map()
       const glance = () => { for (const [track, one] of shown) if (track.kind === 'video' && one.videoWidth) most.set(track, Math.max(most.get(track) ?? 0, green(one))) }
       const glances = setInterval(glance, 40)
-      await new Promise((done) => setTimeout(done, 5000))
+      // How large the packets of the sound are.
+      const sizes = new Map(tracks.filter((one) => one.kind === 'audio').map((track) => [track, new Set()]))
+      const last = new Map()
+      for (const end = Date.now() + 5000; Date.now() < end; await new Promise((done) => setTimeout(done, 60))) {
+        for (const [track, all] of sizes) {
+          const now = [...(await track.receiver.getStats()).values()].find((one) => one.type === 'inbound-rtp')
+          const before = last.get(track)
+          if (now) last.set(track, now)
+          if (before && now?.packetsReceived > before.packetsReceived) all.add(Math.round((now.bytesReceived - before.bytesReceived) / (now.packetsReceived - before.packetsReceived)))
+        }
+      }
       for (const end = Date.now() + 40_000; Date.now() < end && (await Promise.all(tracks.filter((one) => one.kind === 'video').map(received))).some((bytes) => bytes <= 20_000);) await new Promise((done) => setTimeout(done, 500))
       const found = []
       for (const track of tracks) {
         const stats = await track.receiver.getStats()
-        for (const one of stats.values()) if (one.type === 'inbound-rtp') found.push({ kind: one.kind, bytes: one.bytesReceived, framesDecoded: one.framesDecoded ?? null, likeThePicture: one.kind === 'video' ? (most.get(track) ?? 0) : null })
+        for (const one of stats.values()) if (one.type === 'inbound-rtp') found.push({ kind: one.kind, bytes: one.bytesReceived, framesDecoded: one.framesDecoded ?? null, likeThePicture: one.kind === 'video' ? (most.get(track) ?? 0) : null, ...(sizes.has(track) && { packetSizes: [...sizes.get(track)] }) })
       }
       clearInterval(glances)
       window.room = room
