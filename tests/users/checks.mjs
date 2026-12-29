@@ -167,6 +167,8 @@ export async function check({ world, book, people, note, shots }) {
     const author = devices.find((g) => g.owner.user === one.user)
     const stuck = author && shown.get(author).get(one.room).some((message) => !message.event && `${message.text} ${message.file ?? ''}`.includes(`#${one.token}`))
     if (author && mine.length < one.sent && fate.kind === 'stays' && !stuck && !one.deleted && one.at > (author.approved ?? 0)) add('lost', 'The app took a message, and it’s nowhere', { room: one.room, device: one.device, seen: { token: one.token, text: one.text.slice(0, 50), sent: one.sent, there: mine.length } })
+    // Whoever leaves takes along what still waited for a connection.
+    const wentAway = one.edited && truth.get(one.room)?.some((event) => event.type === 'm.room.member' && event.key === one.user && event.at > one.edited - 5000 && event.content.membership === 'leave')
     for (const g of devices) {
       for (const message of shown.get(g).get(one.room)) {
         if (!mine.includes(message.event) || message.quiet) continue
@@ -177,7 +179,7 @@ export async function check({ world, book, people, note, shots }) {
         const right = one.texts ? [...one.texts, one.text] : [one.text]
         // Whoever wasn't in the chat when it was changed keeps the old words.
         const outside = left(one.room, g.owner.user, one.edited)
-        if (!outside && alive.includes(message.event) && !one.file && one.sent === 1 && !right.some((text) => plain(text) === plain(message.text))) add('text-differs', 'A message doesn’t say what its writer wrote last', { room: one.room, device: g.name, seen: { shows: message.text.slice(0, 90), wrote: one.text.slice(0, 90), edited: one.edited ?? null } })
+        if (!outside && !wentAway && alive.includes(message.event) && !one.file && one.sent === 1 && !right.some((text) => plain(text) === plain(message.text))) add('text-differs', 'A message doesn’t say what its writer wrote last', { room: one.room, device: g.name, seen: { shows: message.text.slice(0, 90), wrote: one.text.slice(0, 90), edited: one.edited ?? null } })
       }
       // Nor in a quote.
       if (one.gone?.size && alive.length === 0) for (const message of shown.get(g).get(one.room)) if (message.quote?.includes(`#${one.token}`)) add('deleted-in-quote', 'A deleted message can still be read in the answer to it', { room: one.room, device: g.name, seen: { token: one.token, quote: message.quote.slice(0, 60) } })

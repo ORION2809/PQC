@@ -100,8 +100,9 @@ keys: {${livekit.key}: ${livekit.secret}}
     mkdirSync(own, { recursive: true })
     const wire = await line(ports, seed)
     const env = { ...world, NACRE_SHIM_OWN: own, NACRE_CALL_SERVICE: '', RUST_BACKTRACE: '1' }
+    const version = { bin, ui: process.env.NACRE_UI ?? join(REPO, 'app/ui/dist') }
     const up = async () => {
-      start(`engine-${name}`, 'env', ['-u', 'NACRE_CALL_SERVICE', join(bin, 'nacre-bridge'), folder, process.env.NACRE_UI ?? join(REPO, 'app/ui/dist'), `127.0.0.1:${port}`], { env })
+      start(`engine-${name}`, 'env', ['-u', 'NACRE_CALL_SERVICE', join(version.bin, 'nacre-bridge'), folder, version.ui, `127.0.0.1:${port}`], { env })
       await answers(`http://127.0.0.1:${port}/`, `engine-${name}`)
     }
     await up()
@@ -115,6 +116,8 @@ keys: {${livekit.key}: ${livekit.secret}}
       /** The way a phone kills an app: at once, without a word. */
       kill: () => stop(`engine-${name}`, 'SIGKILL'),
       up,
+      /** Another version of the app, from the next start on. */
+      becomes: (bin, ui) => void Object.assign(version, { bin, ui }),
       clock: (seconds) => set('clock-own', seconds),
       fullDisk: (on) => set('full', on ? 1 : 0),
       close: async () => { await stop(`engine-${name}`, 'SIGKILL'); wire.close() },
