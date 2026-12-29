@@ -578,9 +578,10 @@ impl SessionManager {
                     // hold one with a single one. Nothing is wrong with the device. The next claim
                     // asks for the other kind, and doesn't have to wait.
                     Err(_)
-                        if key_map
-                            .keys()
-                            .all(|id| id.algorithm() != device.one_time_key_algorithm()) =>
+                        if !key_map.is_empty()
+                            && key_map
+                                .keys()
+                                .all(|id| id.algorithm() != device.one_time_key_algorithm()) =>
                     {
                         info!(?user_id, ?device_id, "The device signs its keys in another way by now");
                         continue;
