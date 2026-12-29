@@ -272,6 +272,8 @@ function wake() {
 addEventListener('online', wake)
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && Date.now() - awake > LONG) wake()
+  // Nothing of what was deleted stays behind on the device.
+  if (document.hidden && app.get().phase === 'ready') void run('app.rest').catch(() => {})
   awake = Date.now()
 })
 // A computer that slept shows the same page as before, only that its clock has jumped.

@@ -61,6 +61,38 @@ uniffi::setup_scaffolding!();
 #[cfg(test)]
 matrix_sdk_test_utils::init_tracing_for_tests!();
 
+/// Move what the write-ahead logs of the databases in a folder hold into the
+/// databases, and leave the logs empty.
+///
+/// A log keeps the pages of the database as they were after each change, so also
+/// what was deleted since, until it is full or the store is opened again. The
+/// stores can be in use meanwhile. This takes no key.
+pub fn empty_logs(folder: &Path) -> rusqlite::Result<()> {
+    let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut result = Ok(());
+
+    for path in files.map(|file| file.path()) {
+        let mut log = path.clone().into_os_string();
+        log.push("-wal");
+        if path.extension().is_none_or(|kind| kind != "sqlite3")
+            || std::fs::metadata(&log).map_or(0, |log| log.len()) == 0
+        {
+            continue;
+        }
+        let emptied = rusqlite::Connection::open(&path).and_then(|conn| {
+            // Whoever reads or writes right now goes first. This waits only for a
+            // moment, because nobody can write meanwhile.
+            conn.busy_timeout(std::time::Duration::from_millis(150))?;
+            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", (), |_| Ok(()))
+        });
+        if emptied.is_err() {
+            result = emptied;
+        }
+    }
+
+    result
+}
+
 /// An enum used to store the secret that gives access to a store
 #[derive(Clone, Debug, PartialEq, Zeroize, ZeroizeOnDrop)]
 pub enum Secret {
@@ -413,6 +445,7 @@ impl RuntimeConfig {
         format!(
             "PRAGMA synchronous = {}; \
              PRAGMA cache_size = -{cache_size_in_kib}; \
+             PRAGMA secure_delete = ON; \
              PRAGMA journal_size_limit = {};",
             self.synchronous.as_str(),
             self.journal_size_limit,

@@ -11,9 +11,11 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use futures_util::StreamExt;
 use matrix_sdk::{
     Room,
-    deserialized_responses::EncryptionInfo,
+    deserialized_responses::{EncryptionInfo, TimelineEvent},
+    event_cache::RedecryptorReport,
     event_handler::RawEvent,
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, RoomId,
@@ -34,6 +36,8 @@ const STORE_KEY: &[u8] = b"nacre.disappearing";
 /// How long the sender's own device has before others step in.
 const GRACE: u64 = 60 * 60 * 1000;
 const TRY_AGAIN: Duration = Duration::from_secs(30);
+/// A message whose key took longer than this isn't new any more.
+const LATEST: u64 = 24 * 60 * 60 * 1000;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Ending {
@@ -84,7 +88,8 @@ pub(crate) fn is_over<T>(event: &Raw<T>) -> bool {
     expires_at(event).is_some_and(|at| at <= now())
 }
 
-/// An edit carries no time of its own. The first version has it.
+/// An edit carries no time of its own. The first version has it. If that isn't here, the time that
+/// holds in this chat counts.
 pub(crate) async fn edits_what_is_over<T>(room: &Room, event: &Raw<T>) -> bool {
     let json: Value = event.deserialize_as_unchecked().unwrap_or_default();
     let relation = &json["content"]["m.relates_to"];
@@ -93,8 +98,21 @@ pub(crate) async fn edits_what_is_over<T>(room: &Room, event: &Raw<T>) -> bool {
         .filter(|_| relation["rel_type"] == "m.replace")
         .and_then(|id| EventId::parse(id).ok());
     let Some(first) = first else { return false };
-    let first = room.load_or_fetch_event(&first, None).await;
-    first.is_ok_and(|first| is_over(first.raw()))
+    if let Some(first) = on_this_device(room, &first).await {
+        return is_over(first.raw());
+    }
+    let sent = sane(json["origin_server_ts"].as_u64().unwrap_or(0));
+    let seconds = crate::rooms::disappearing(room).await;
+    seconds.is_some_and(|seconds| sent + seconds * 1000 <= crate::clock::there())
+}
+
+/// This device's own copy of a message. Asking the server for one that isn't here would tell it which
+/// messages belong together, or what someone was looking for.
+pub(crate) async fn on_this_device(room: &Room, event: &EventId) -> Option<TimelineEvent> {
+    let client = room.client();
+    let cache = client.event_cache()?;
+    let (cache, _guard) = cache.room(room.room_id()).await.ok()?;
+    cache.find_event(event).await.ok().flatten()
 }
 
 /// Delete a message for everyone, with every earlier version of it. The server
@@ -163,14 +181,7 @@ pub(crate) fn is_deleted<T>(event: &Raw<T>) -> bool {
 
 /// Whether this device's own copy of a message was deleted.
 pub(crate) async fn is_deleted_here(room: &Room, event: &EventId) -> bool {
-    let client = room.client();
-    let Some(cache) = client.event_cache() else {
-        return false;
-    };
-    let Ok((cache, _guard)) = cache.room(room.room_id()).await else {
-        return false;
-    };
-    let known = cache.find_event(event).await.ok().flatten();
+    let known = on_this_device(room, event).await;
     known.is_some_and(|known| is_deleted(known.raw()))
 }
 
@@ -207,6 +218,43 @@ impl Engine {
                 tokio::select! {
                     _ = tokio::time::sleep(wait) => (),
                     _ = endings.changed.notified() => (),
+                }
+            }
+        });
+    }
+
+    /// The key of a message can get here after the message, and then nobody is told that a message
+    /// arrived. It has its time and its files all the same, also while its chat stays closed.
+    pub(crate) fn watch_late_messages(&self, active: &Arc<Active>) {
+        let Some(cache) = active.client.event_cache() else {
+            return;
+        };
+        let mut reports = Box::pin(cache.subscribe_to_decryption_reports());
+        let (engine, weak) = (self.clone(), Arc::downgrade(active));
+        active.spawn(async move {
+            while let Some(report) = reports.next().await {
+                let Ok(RedecryptorReport::ResolvedUtds { room_id, events }) = report else {
+                    continue;
+                };
+                let Some(active) = weak.upgrade() else { return };
+                let Some(room) = active.client.get_room(&room_id) else {
+                    continue;
+                };
+                for id in events {
+                    let Some(event) = on_this_device(&room, &id).await else {
+                        continue;
+                    };
+                    active.remember_ending(&room, &id, event.raw()).await;
+                    // Older ones come from the history that a new device reads. Their files wait
+                    // until someone looks at them.
+                    let message = event
+                        .raw()
+                        .deserialize_as_unchecked::<OriginalSyncRoomMessageEvent>();
+                    if let Ok(message) = message
+                        && now().saturating_sub(message.origin_server_ts.get().into()) < LATEST
+                    {
+                        engine.keep_files_of(&active, &message, &room).await;
+                    }
                 }
             }
         });

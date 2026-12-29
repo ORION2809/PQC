@@ -189,6 +189,18 @@ pub(crate) trait SqliteAsyncConnExt {
         Ok(())
     }
 
+    /// Build the database anew, so that nothing stays of what was deleted or
+    /// replaced before. Says whether that worked.
+    async fn try_vacuum(&self) -> bool {
+        self.wal_checkpoint().await;
+        if let Err(error) = self.execute_batch("VACUUM").await {
+            tracing::warn!("Couldn't build the database anew: {error}");
+            return false;
+        }
+        self.wal_checkpoint().await;
+        true
+    }
+
     /// Defragment the database and free space on the filesystem.
     ///
     /// Only returns an error in tests, otherwise the error is only logged.

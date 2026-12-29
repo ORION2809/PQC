@@ -768,7 +768,7 @@ const BUGS = {
       await until(async () => (await ben.look()).heading === 'home', 60_000)
       const all = async (one) => {
         await run(one, 'timeline.open', {})
-        for (let page = 0; page < 60; page++) if ((await run(one, 'timeline.older', {})).at_start) break
+        for (let page = 0; page < 300; page++) if ((await run(one, 'timeline.older', {})).at_start) break
         await wait(500)
         return (await run(one, 'timeline.open', {})).items
       }

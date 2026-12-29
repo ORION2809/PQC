@@ -162,3 +162,33 @@ async fn test_an_event_says_whether_its_deletion_will_be_signed() {
     show(&machine, &identity, &[own, newer]).await;
     assert_eq!(says().await, Some(true));
 }
+
+#[async_test]
+async fn test_the_length_of_a_message_says_little() {
+    let room = room_id!("!room:localhost");
+    let machine = OlmMachine::new(alice(), device_id!("ALICE")).await;
+    machine
+        .share_room_key(room, [alice()].into_iter(), EncryptionSettings::default())
+        .await
+        .unwrap();
+    let length = async |kind: &str, content: serde_json::Value| {
+        let content: Raw<AnyMessageLikeEventContent> = Raw::new(&content).unwrap().cast_unchecked();
+        let encrypted = machine.encrypt_room_event_raw(room, kind, &content).await.unwrap();
+        encrypted.content.get_field::<String>("ciphertext").unwrap().unwrap().len()
+    };
+    let text = async |letters: usize| {
+        let content = json!({ "msgtype": "m.text", "body": "a".repeat(letters) });
+        length("m.room.message", content).await
+    };
+
+    let short = text(1).await;
+    assert_eq!(text(80).await, short);
+    let to = json!({ "event_id": "$0123456789012345678901234567890123456789012", "key": "👍", "rel_type": "m.annotation" });
+    assert_eq!(length("m.reaction", json!({ "m.relates_to": to })).await, short);
+    let lengths: std::collections::BTreeSet<_> =
+        futures_util::future::join_all((1..60).map(|tens| text(tens * 10))).await.into_iter().collect();
+    assert_eq!(lengths.len(), 3, "{lengths:?}");
+
+    // As long as an event may be, so nothing is added.
+    assert!(text(46_000).await < 65_000);
+}

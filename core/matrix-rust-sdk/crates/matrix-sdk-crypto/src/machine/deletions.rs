@@ -44,6 +44,16 @@ pub const SIGNED_DELETIONS: &str = "io.github.orion2809.signed_deletions";
 /// How the reason of a signed deletion begins.
 const PROOF: &str = "io.github.orion2809.deletion.1:";
 
+/// Whether the reason of a deletion has the form of a signature, whoever made
+/// it. That also limits how long it is.
+pub fn has_signature(reason: &str) -> bool {
+    signature_in(reason).is_some()
+}
+
+fn signature_in(reason: &str) -> Option<Ed25519Signature> {
+    Ed25519Signature::from_base64(reason.strip_prefix(PROOF)?).ok()
+}
+
 fn statement(user_id: &UserId, room_id: &RoomId, event_id: &EventId) -> String {
     format!("io.github.orion2809.nacre/deletion/1\n{user_id}\n{room_id}\n{event_id}")
 }
@@ -98,8 +108,7 @@ impl OlmMachine {
         event_id: &EventId,
         reason: &str,
     ) -> bool {
-        let Some(signature) = reason.strip_prefix(PROOF) else { return false };
-        let Ok(signature) = Ed25519Signature::from_base64(signature) else { return false };
+        let Some(signature) = signature_in(reason) else { return false };
         let identity = match self.inner.store.get_user_identity(user_id).await {
             Ok(Some(identity)) => identity,
             Ok(None) => return false,

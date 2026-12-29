@@ -770,6 +770,48 @@ async fn files_come_by_themselves_but_not_without_end() {
 
 /// Needs `NACRE_TEST_FILES` as above.
 #[tokio::test(flavor = "multi_thread")]
+async fn a_message_whose_key_comes_later_has_its_files_as_well() {
+    let Some(server) = server() else { return };
+    if std::env::var("NACRE_TEST_FILES").as_deref() != Ok("50000,120000") {
+        eprintln!("NACRE_TEST_FILES isn't set, so this test is skipped");
+        return;
+    }
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let line = Line::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&line.address, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    // Bob asks for keys once more, and from then on that gets lost. Messages still come.
+    *line.stuck.lock().unwrap() = Some(r#""conn_id":"encryption""#);
+    alice
+        .run("timeline.send", json!({ "room": room, "text": "Hello" }))
+        .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    // More than comes by itself, so it's listed as soon as Bob's device knows of it.
+    let file = json!({
+        "room": room, "name": "file.pdf", "mime": "application/pdf", "caption": "",
+        "data": STANDARD.encode([7; 60_000]),
+    });
+    carol.run("timeline.send_file", file).await;
+    // Nobody opens the chat meanwhile.
+    bob.until("something new", "rooms.list", json!({}), |list| {
+        let rooms = list["rooms"].as_array().unwrap();
+        rooms.iter().any(|r| r["unread"].as_u64() > Some(1))
+    })
+    .await;
+    assert_eq!(bob.run("media.waiting", json!({})).await, json!([]));
+    *line.stuck.lock().unwrap() = None;
+    bob.until("the file", "media.waiting", json!({}), |list| {
+        list.as_array().is_some_and(|all| all.len() == 1)
+    })
+    .await;
+}
+
+/// Needs `NACRE_TEST_FILES` as above.
+#[tokio::test(flavor = "multi_thread")]
 async fn files_that_cant_be_opened_count_as_well() {
     let Some(server) = server() else { return };
     if std::env::var("NACRE_TEST_FILES").as_deref() != Ok("50000,120000") {
@@ -826,6 +868,76 @@ async fn files_that_cant_be_opened_count_as_well() {
     assert_eq!(refused(&last, json!(45_000)).await, "later");
     let large = upload(3_000_000).await;
     assert_eq!(refused(&large, json!(null)).await, "too_big");
+}
+
+/// Who answers what is encrypted, so nobody may ask the server for an answered message.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quote_that_isnt_here_asks_the_server_for_nothing() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((alice, _, _), (carol, carol_id, _), (bob, bob_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "carol"),
+        register(&between.address, "bob")
+    );
+    let people = json!({ "name": "Crew", "people": [carol_id] });
+    let room = alice.run("rooms.start_group", people).await["room"].clone();
+    let room = room.as_str().unwrap();
+    let join = async |who: &Device| {
+        who.until("the invite", "rooms.list", json!({}), |list| {
+            list["rooms"][0]["id"] == *room
+        })
+        .await;
+        who.run("rooms.accept", json!({ "room": room })).await;
+    };
+    let write = async |text: &str, to: Value| {
+        let args = json!({ "room": room, "text": text, "reply_to": to });
+        alice.run("timeline.open", json!({ "room": room })).await;
+        alice.run("timeline.send", args).await;
+        alice
+            .messages(room, text, |items| {
+                find(items, text).is_some_and(|one| one["event"].is_string())
+            })
+            .await
+    };
+    join(&carol).await;
+    let items = write("Before Bob", Value::Null).await;
+    let old = find(&items, "Before Bob").unwrap()["event"].clone();
+
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    between.set(move |request| {
+        if request.contains("/event/") || request.contains("/context/") {
+            seen.lock().unwrap().push(request.to_owned());
+        }
+        None
+    });
+    let invite = json!({ "room": room, "user": bob_id });
+    alice.run("rooms.invite", invite).await;
+    join(&bob).await;
+    alice
+        .until("Bob", "rooms.info", json!({ "room": room }), |info| {
+            let people = info["people"].as_array().unwrap();
+            people.iter().filter(|one| one["invited"] == false).count() == 3
+        })
+        .await;
+
+    write("An answer to the old one", old.clone()).await;
+    let items = write("A new one", Value::Null).await;
+    let new = find(&items, "A new one").unwrap()["event"].clone();
+    write("An answer to the new one", new).await;
+
+    let items = bob
+        .messages(room, "both answers", |items| {
+            find(items, "An answer to the old one").is_some()
+                && find(items, "An answer to the new one")
+                    .is_some_and(|one| one["reply"]["content"]["text"] == "A new one")
+        })
+        .await;
+    let first = &find(&items, "An answer to the old one").unwrap()["reply"];
+    assert_eq!(first["event"], old);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(*asked.lock().unwrap(), [""; 0]);
 }
 
 /// Everyone in a chat can write the address of its files into a message of their own.
@@ -1112,6 +1224,38 @@ async fn chat_between_two_people() {
         .await;
     let new = bob.sees(&room, "MARKER from the laptop").await;
     assert_eq!(new["warning"], Value::Null);
+
+    // Whoever copies the app's folder can read nothing without the key.
+    for word in [
+        "MARKER",
+        &*bob_id,
+        &*room,
+        "mxc://",
+        "\"k\":",
+        "\"replaced\":",
+    ] {
+        assert_eq!(files_with(word, alice._dir.path()), [""; 0], "{word}");
+    }
+}
+
+fn files_with(word: &str, folder: &std::path::Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_with(word, &path));
+        } else {
+            // Files come and go while the app runs.
+            let bytes = std::fs::read(&path).unwrap_or_default();
+            if bytes
+                .windows(word.len())
+                .any(|part| part == word.as_bytes())
+            {
+                found.push(path.display().to_string());
+            }
+        }
+    }
+    found
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -729,6 +729,14 @@ async fn run_migrations(conn: &SqliteAsyncConn, version: u8) -> Result<()> {
         .await?;
     }
 
+    if version < 22 {
+        debug!("Upgrading database to version 22");
+        // Before `secure_delete` was on, deleted messages stayed in the pages. They
+        // are encrypted, so one try is enough if there's no room for a copy.
+        conn.try_vacuum().await;
+        conn.set_kv("version", vec![22]).await?;
+    }
+
     Ok(())
 }
 

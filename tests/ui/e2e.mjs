@@ -945,7 +945,11 @@ await step(['A2', 'P6'], 'A second device is approved with the recovery key and 
   await second.page.getByLabel('Recovery key').fill(key)
   await second.button('Approve with the key').click()
   await second.chat('Tomás').click({ timeout: 40_000 })
-  await second.sees('Did you find the boat?')
+  // A quote doesn't bring what it quotes: asking the server for it would say who answers what.
+  await until(async () => {
+    await second.page.locator('.timeline').evaluate((view) => { view.scrollTop = 0 })
+    return (await second.page.locator('.message:not(:has(.quoted)) .bubble', { hasText: 'Did you find the boat?' }).count()) > 0
+  }, 'the beginning of the chat didn’t come', 40_000)
   await second.say('Sent from my new phone')
   await tomas.chat('Mira').click()
   await tomas.sees('Sent from my new phone')
@@ -1113,8 +1117,13 @@ await step(['P5', 'C4'], 'A server can’t put its own words into a quote', asyn
   network.mode = 'forge'
   const reply = olaf.page.locator('.bubble', { hasText: 'Yes, do that' })
   await reply.waitFor({ timeout: 90_000 })
-  await until(() => network.forged > 0, 'the test never got to forge a quote')
-  await wait(1500)
+  // The server isn't even asked for that one message, because it would learn who answers what. A tap
+  // on the quote loads page after page until the message is there.
+  await wait(3000)
+  await reply.locator('.quoted').click()
+  await olaf.page.locator('.message:not(:has(.quoted)) .bubble', { hasText: 'Bring the spare key' }).waitFor({ timeout: 40_000 })
+  await until(async () => (await olaf.page.locator('.quoted', { hasText: 'Bring the spare key' }).count()) > 0, 'the quote stayed empty')
+  check(network.forged === 0, 'the server was asked for the quoted message')
   check(!(await olaf.page.locator('.timeline').textContent()).includes('Send the money'), 'the forged words are shown')
   await olaf.shot(join(out, '27-forged-quote.png'))
   network.mode = 'off'

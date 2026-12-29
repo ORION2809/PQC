@@ -100,6 +100,7 @@ pub use matrix_sdk_sqlite::SqliteCryptoStore;
 pub use matrix_sdk_sqlite::{
     EVENT_CACHE_STORE_DATABASE_NAME, MEDIA_STORE_DATABASE_NAME, STATE_STORE_DATABASE_NAME,
     SqliteEventCacheStore, SqliteMediaStore, SqliteStateStore, SqliteStoreConfig, Synchronous,
+    empty_logs,
 };
 pub use media::Media;
 pub use media_metrics::{MediaMetrics, MediaType, MediaUsage};

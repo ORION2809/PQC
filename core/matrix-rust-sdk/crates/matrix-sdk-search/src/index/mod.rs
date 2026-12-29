@@ -195,10 +195,18 @@ impl RoomIndex {
     /// Merge as soon as there are two segments of the same layer, so a room
     /// index usually stays at a single segment.
     fn writer(&self) -> Result<SearchIndexWriter, IndexError> {
+        self.writer_that_keeps(f32::MIN_POSITIVE)
+    }
+
+    /// The share of deleted messages that a segment may have.
+    fn writer_that_keeps(&self, deleted: f32) -> Result<SearchIndexWriter, IndexError> {
         let writer = self.index.writer(TANTIVY_INDEX_MEMORY_BUDGET)?;
 
         let mut merge_policy = LogMergePolicy::default();
         merge_policy.set_min_num_segments(2);
+        // A deleted message stays in its segment until that is merged. In a chat
+        // where nobody writes any more, that would be for ever.
+        merge_policy.set_del_docs_ratio_before_merge(deleted);
         writer.set_merge_policy(Box::new(merge_policy));
 
         Ok(SearchIndexWriter::new(writer, self.schema.clone()))
@@ -221,6 +229,18 @@ impl RoomIndex {
     /// opening all its segments.
     pub fn warm_up(&self) -> Result<(), IndexError> {
         self.reader().map(|_| ())
+    }
+
+    /// Remove what is left of deleted messages, from before every deletion did
+    /// that, or because the app was closed too early.
+    pub fn clean(&mut self) -> Result<(), IndexError> {
+        if self.index.searchable_segment_metas()?.iter().any(|one| one.num_deleted_docs() > 0) {
+            let mut writer = self.writer()?;
+            self.commit(&mut writer)?;
+            writer.wait_merging_threads()?;
+            self.reader()?.reload()?;
+        }
+        Ok(())
     }
 
     /// Commit added events to [`RoomIndex`]. The changes are not reflected in
@@ -449,6 +469,8 @@ impl RoomIndex {
         let mut writer = self.writer()?;
         self.execute_with_retry(&mut writer, &operation, 5)?;
         self.commit_and_reload(&mut writer)?;
+        // Otherwise a merge would be given up.
+        writer.wait_merging_threads()?;
         Ok(())
     }
 
@@ -478,8 +500,7 @@ impl RoomIndex {
     }
 
     fn contains(&self, event_id: &EventId) -> bool {
-        let search_result =
-            self.find(&with_id(self.schema.primary_key(), event_id), 1, None);
+        let search_result = self.find(&with_id(self.schema.primary_key(), event_id), 1, None);
         match search_result {
             Ok(results) => {
                 !self.uncommitted_removes.contains(event_id)
@@ -782,7 +803,10 @@ mod tests {
             .map(|n| ruma::OwnedEventId::try_from(format!("$event_{n}:localhost")).unwrap())
             .collect();
         for (text, id) in texts.iter().zip(&ids) {
-            index_message(&mut index, f.text_msg(*text).event_id(id).into_any_sync_message_like_event())?;
+            index_message(
+                &mut index,
+                f.text_msg(*text).event_id(id).into_any_sync_message_like_event(),
+            )?;
         }
         let found = |typed: &str| -> Vec<usize> {
             let result = index.search(typed, 10, None).expect("a search never fails");
@@ -799,7 +823,18 @@ mod tests {
         assert_eq!(found("the key"), [2]);
         assert_eq!(found("STATION see"), [1]);
         // Signs have no meaning.
-        for typed in ["(north", "gate (", "\"garden", "+gate", "gate AND", "station:", "7:30", "[garden TO", "gate^", "-gate"] {
+        for typed in [
+            "(north",
+            "gate (",
+            "\"garden",
+            "+gate",
+            "gate AND",
+            "station:",
+            "7:30",
+            "[garden TO",
+            "gate^",
+            "-gate",
+        ] {
             let wanted: &[usize] = match typed {
                 "station:" | "7:30" => &[1],
                 "gate AND" | "[garden TO" => &[],
@@ -910,6 +945,64 @@ mod tests {
         assert!(!index.contains(event_id), "Index should not contain event");
 
         Ok(())
+    }
+
+    #[test]
+    fn test_nothing_of_a_removed_event_stays_on_disk() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut index = RoomIndexBuilder::new_on_disk(folder.path().to_owned(), room_id!("!r"))
+            .unencrypted()
+            .build()
+            .unwrap();
+        let event = |id: &str, body: &str| {
+            let id = EventId::parse(id).unwrap();
+            let sender = user_id!("@mnt_io:matrix.org").to_owned();
+            IndexableEvent::new(id.clone(), id, sender, None, body.to_owned())
+        };
+        // No marks for what is deleted, and no files of a segment that was merged.
+        let is_clean = |index: &RoomIndex| {
+            let segments = index.index.searchable_segment_metas().unwrap();
+            let names: Vec<_> = segments.iter().map(|one| one.id().uuid_string()).collect();
+            let files = std::fs::read_dir(folder.path()).unwrap().flat_map(|entry| {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    std::fs::read_dir(path).unwrap().map(|one| one.unwrap().path()).collect()
+                } else {
+                    vec![path]
+                }
+            });
+            segments.iter().all(|one| one.num_deleted_docs() == 0)
+                && files
+                    .map(|file| file.file_name().unwrap().to_string_lossy().into_owned())
+                    .filter(|name| name.contains('.') && name.len() > 32 && !name.starts_with('.'))
+                    .all(|name| names.iter().any(|one| name.starts_with(one)))
+        };
+
+        let all = ["$1", "$2", "$3"].map(|id| {
+            RoomIndexOperation::Add(event(id, if id == "$3" { "lighthouse" } else { "harbour" }))
+        });
+        index.bulk_execute(all.to_vec()).unwrap();
+
+        // Nobody writes in this chat any more.
+        index.execute(RoomIndexOperation::Remove(EventId::parse("$3").unwrap())).unwrap();
+        assert!(is_clean(&index));
+        assert!(index.search("lighthouse", 10, None).unwrap().events.is_empty());
+
+        let edit = RoomIndexOperation::Edit(EventId::parse("$2").unwrap(), event("$4", "pier"));
+        index.bulk_execute(vec![edit]).unwrap();
+        assert_eq!(index.search("harbour", 10, None).unwrap().events.len(), 1);
+        assert_eq!(index.search("pier", 10, None).unwrap().events.len(), 1);
+        assert!(is_clean(&index));
+
+        // An earlier version left something.
+        let mut writer = index.writer_that_keeps(1.0).unwrap();
+        writer.remove(event_id!("$4"));
+        writer.commit().unwrap();
+        writer.wait_merging_threads().unwrap();
+        assert!(!is_clean(&index));
+        index.clean().unwrap();
+        assert!(is_clean(&index));
+        assert!(index.search("pier", 10, None).unwrap().events.is_empty());
     }
 
     #[test]

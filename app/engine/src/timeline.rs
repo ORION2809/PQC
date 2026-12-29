@@ -1,7 +1,7 @@
 //! Messages: reading, sending, changing them, and the files that go with them.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashSet},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -477,7 +477,17 @@ impl Engine {
                     }
                 };
                 let Some(diffs) = diffs else { return };
-                fetch_replies(&watched, diffs.iter().flat_map(new_items));
+                let new: Vec<_> = diffs.iter().flat_map(new_items).collect();
+                // The message that one of the others quotes may have come now.
+                let ids: HashSet<_> = new
+                    .iter()
+                    .filter_map(|item| item.as_event()?.event_id())
+                    .collect();
+                let quoting = shown.iter().filter(|item| {
+                    let quoted = item.as_event().and_then(missing_quote);
+                    quoted.is_some_and(|quoted| ids.contains(&*quoted))
+                });
+                fill_quotes(&watched, new.iter().copied().chain(quoting));
                 if let Some(active) = endings.upgrade() {
                     active.look_for_keys(watched.room(), diffs.iter().flat_map(new_items));
                     let new = diffs.iter().flat_map(new_items);
@@ -504,7 +514,7 @@ impl Engine {
                 );
             }
         });
-        fetch_replies(&timeline, items.iter());
+        fill_quotes(&timeline, items.iter());
         // The newest first.
         active.look_for_keys(&room, items.iter().rev());
         remember_endings(active, &room, items.iter()).await;
@@ -870,7 +880,7 @@ impl Engine {
                 None => continue,
             };
             for (at, event) in page.events.into_iter().take(20) {
-                let Ok(event) = room.load_or_fetch_event(&event, None).await else {
+                let Some(event) = disappearing::on_this_device(&room, &event).await else {
                     continue;
                 };
                 if event.encryption_info().is_none() || disappearing::is_over(event.raw()) {
@@ -929,7 +939,7 @@ async fn extra_content(
         extra.insert(FORWARDED.to_owned(), true.into());
     }
     if let Some(event) = reply_to
-        && let Ok(event) = room.load_or_fetch_event(event, None).await
+        && let Some(event) = disappearing::on_this_device(room, event).await
         && let Some(fingerprint) = fingerprint(event.raw())
     {
         extra.insert(ANSWERS.to_owned(), fingerprint.into());
@@ -939,7 +949,7 @@ async fn extra_content(
 
 /// Inside the encrypted reply: a fingerprint of the message that it answers.
 ///
-/// Whoever doesn't have that message asks the server for it, and the server could pick another one.
+/// Whoever doesn't have that message gets it from the server, and the server could pick another one.
 const ANSWERS: &str = "io.github.orion2809.answers";
 
 /// Who wrote a message and what it says, before any edit.
@@ -979,23 +989,36 @@ async fn remember_endings(
     }
 }
 
-/// Load the messages that new messages reply to.
-fn fetch_replies<'a>(timeline: &Arc<Timeline>, items: impl Iterator<Item = &'a Arc<TimelineItem>>) {
-    let missing: Vec<OwnedEventId> = items
+/// The message that this one replies to, if it isn't shown there yet.
+fn missing_quote(item: &EventTimelineItem) -> Option<OwnedEventId> {
+    let TimelineItemContent::MsgLike(message) = item.content() else {
+        return None;
+    };
+    let reply = message.in_reply_to.as_ref()?;
+    reply.event.is_unavailable().then(|| reply.event_id.clone())
+}
+
+/// Put the quoted messages into the replies to them, if this device has them.
+///
+/// Asking the server for one would tell it who answers what. The interface loads
+/// page after page instead, when someone taps on the quote.
+fn fill_quotes<'a>(timeline: &Arc<Timeline>, items: impl Iterator<Item = &'a Arc<TimelineItem>>) {
+    let missing: Vec<_> = items
         .filter_map(|item| item.as_event())
-        .filter(|item| {
-            matches!(item.content(), TimelineItemContent::MsgLike(message)
-                if message.in_reply_to.as_ref().is_some_and(|reply| reply.event.is_unavailable()))
-        })
-        .filter_map(|item| item.event_id().map(ToOwned::to_owned))
+        .filter_map(|item| Some((item.event_id()?.to_owned(), missing_quote(item)?)))
         .collect();
     if missing.is_empty() {
         return;
     }
     let timeline = timeline.clone();
     tokio::spawn(async move {
-        for event in missing {
-            let _ = timeline.fetch_details_for_event(&event).await;
+        for (event, quoted) in missing {
+            if disappearing::on_this_device(timeline.room(), &quoted)
+                .await
+                .is_some()
+            {
+                let _ = timeline.fetch_details_for_event(&event).await;
+            }
         }
     });
 }

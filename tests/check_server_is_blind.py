@@ -7,7 +7,8 @@ took over the server would, and fails when it finds
 - a message in a chat that isn't encrypted,
 - an encrypted device-to-device message that isn't Olm version 3,
 - a one-time key or key backup without the post-quantum part,
-- a one-time key without a post-quantum signature, or no device that shows a certificate.
+- a one-time key without a post-quantum signature, or no device that shows a certificate,
+- a kind of readable data that docs/PRIVACY.md doesn't know of.
 
     check_server_is_blind.py path/to/homeserver.db path/to/media_store [user name]
 
@@ -82,6 +83,33 @@ for kind, state_key, count in ask(
         seen[f"events of type {kind}"] = count
         if kind not in ALLOWED:
             problems.append(f"{count} events of type {kind} aren't encrypted")
+
+# Whatever is new here can be read on the server. If that's right, it belongs into docs/PRIVACY.md too.
+READABLE = {
+    "room settings": {
+        "m.room.create", "m.room.member", "m.room.power_levels", "m.room.join_rules", "m.room.guest_access",
+        "m.room.history_visibility", "m.room.encryption", "m.room.name", "m.room.topic", "m.room.avatar",
+        "org.matrix.msc3401.call.member", "io.github.orion2809.disappearing",
+    },
+    "account data": {
+        "m.direct", "m.ignored_user_list", "m.cross_signing.master", "m.cross_signing.self_signing",
+        "m.cross_signing.user_signing", "m.secret_storage.default_key", "m.secret_storage.key",
+        "io.github.orion2809.megolm_backup.v1", "io.github.orion2809.checked",
+    },
+    "data of a person about a chat": {"m.fully_read", "m.marked_unread"},
+    "marks of a chat": {"m.favourite", "u.nacre.archived"},
+}
+# These end in the number of a key or of a person.
+NUMBERED = ("m.secret_storage.key.", "io.github.orion2809.checked.")
+for what, query in {
+    "room settings": "SELECT DISTINCT type FROM events WHERE state_key IS NOT NULL",
+    "account data": "SELECT DISTINCT account_data_type FROM account_data",
+    "data of a person about a chat": "SELECT DISTINCT account_data_type FROM room_account_data",
+    "marks of a chat": "SELECT DISTINCT tag FROM room_tags",
+}.items():
+    kinds = {next((one[:-1] for one in NUMBERED if kind.startswith(one)), kind) for (kind,) in ask(query)}
+    seen[f"kinds of {what}"] = len(kinds)
+    problems += [f"{what}: {kind} can be read, and docs/PRIVACY.md doesn't know of it" for kind in kinds - READABLE[what]]
 
 for table in ("device_inbox",):
     for (message,) in ask(f"SELECT message_json FROM {table}"):
