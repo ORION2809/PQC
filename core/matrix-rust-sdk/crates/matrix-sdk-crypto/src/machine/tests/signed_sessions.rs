@@ -808,3 +808,21 @@ async fn test_a_request_holds_at_most_100_messages() {
     let size = requests.iter().map(|r| json!(r.messages).to_string().len()).max().unwrap();
     assert!((1_000_000..2_000_000).contains(&size), "{size}");
 }
+
+#[async_test]
+async fn test_a_signed_session_goes_on_after_a_day() {
+    let (alice, bob) = from_before().await;
+    require_certificates();
+    alice.show_to(&bob, true).await;
+    bob.show_to(&alice, true).await;
+
+    for (hours, kind) in [(23, CALL_KEY), (25, CALL_KEY), (25, "m.dummy"), (24 * 90, CALL_KEY)] {
+        let mut device = alice.device_of(&bob).await;
+        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 60 * 60);
+        device.set_signs_since(ruma::MilliSecondsSinceUnixEpoch::from_system_time(since).unwrap());
+        alice.machine.store().save_device_data(&[device]).await.unwrap();
+
+        let read = alice.read(bob.write(&alice, kind, json!({})).await).await;
+        assert!(read.is_some(), "{kind} after {hours} hours");
+    }
+}

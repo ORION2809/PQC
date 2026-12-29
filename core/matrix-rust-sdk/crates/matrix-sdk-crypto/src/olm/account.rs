@@ -1746,8 +1746,10 @@ impl Account {
         }
 
         match (session.proof(), &*result.event) {
-            (SessionProof::MlDsa, _)
-            | (
+            (SessionProof::MlDsa, _) => Ok(()),
+            // The limit is an arm of its own: for both it would close signed sessions
+            // after a day.
+            (
                 SessionProof::Classical,
                 AnyDecryptedOlmEvent::RoomKey(_) | AnyDecryptedOlmEvent::Dummy(_),
             ) if device.signs_since_today() => Ok(()),
