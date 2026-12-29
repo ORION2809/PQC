@@ -2269,8 +2269,10 @@ const BUGS = {
     async run({ ann, ben }, c) {
       const room = await c.together(ann.owner, [ben.owner], 'Counting')
       for (let n = 1; n < 25; n++) await c.move(ann, 'say', { room, text: `line ${n}\nand another\nand one more` })
-      await ann.enter(room); await wait(800)
-      await ann.page.locator('.timeline').evaluate((view) => view.scrollBy(0, -900)); await wait(600)
+      await ann.enter(room)
+      // Or what is still on its way stands below the news.
+      await until(async () => (await ann.messages()).every((one) => !one.own || one.state === 'sent'), 60_000)
+      await ann.page.locator('.timeline').hover(); await ann.page.mouse.wheel(0, -900); await wait(800)
       const say = async (text) => ben.page.evaluate(([room, text]) => window.ear.run('timeline.send', { room, text, mentions: [] }), [room, text])
       ann.engine.line.set('cut')
       await ben.enter(room)
