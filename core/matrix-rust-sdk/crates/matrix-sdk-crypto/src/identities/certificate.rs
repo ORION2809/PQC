@@ -1,0 +1,1185 @@
+// Copyright 2026 The PQC app contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The certificate a device carries: ML-DSA-65 signatures beside the Ed25519
+//! ones that tie it to its owner's identity.
+//!
+//! The certificate is an entry in the `signatures` of the device's own keys, as
+//! servers keep that and pass it on unchanged:
+//!
+//! ```text
+//! signatures → <user> → "io.github.orion2809.certificate:<device>" = base64(
+//!     0x02 || master ML-DSA key || self-signing ML-DSA key || identity: both signatures
+//!          || device ML-DSA key || device: both signatures)
+//! ```
+//!
+//! It holds two statements, each signed with Ed25519 and with ML-DSA. In the
+//! first, the master key names itself and the self-signing key. In the second,
+//! the self-signing key names the device, all the device says of itself, and
+//! the first statement. The Ed25519 and Curve25519 keys are in the same answer
+//! of the server and aren't repeated.
+//!
+//! A certificate is checked once, when the server shows it. What is stored is the
+//! result, with the device ([`HybridDevice`]) and with the identity
+//! ([`HybridIdentity`]).
+
+use std::collections::BTreeSet;
+
+use ruma::{
+    DeviceId, DeviceKeyAlgorithm, DeviceKeyId, MilliSecondsSinceUnixEpoch, OwnedDeviceKeyId,
+    OwnedUserId, UserId, uint,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+use vodozemac::{
+    Ed25519PublicKey, Ed25519SecretKey, Ed25519Signature, LabelledMessage, MlDsa65PublicKey,
+    MlDsa65SecretKey, MlDsa65Signature, MlDsaRole, base64_decode, base64_encode,
+};
+
+use crate::{
+    DeviceData,
+    error::SignatureError,
+    olm::SignedJsonObject,
+    types::{DeviceKeys, MasterPubkey, SelfSigningPubkey, Signature},
+};
+
+const ALGORITHM: &str = "io.github.orion2809.certificate";
+
+/// The version of a device that signs its one-time keys twice, and its Olm
+/// sessions with ML-DSA.
+const VERSION: u8 = 2;
+/// The version before, which only ties the device to its identity.
+const FIRST_VERSION: u8 = 1;
+
+/// Why a device isn't hybrid.
+#[derive(Debug, Error)]
+pub(crate) enum NotHybrid {
+    /// The certificate doesn't say yet that the device signs its one-time keys
+    /// twice. Only the device itself minds.
+    #[error("the certificate is of the first version")]
+    FirstVersion,
+
+    /// The device has no certificate.
+    #[error("the device has no certificate")]
+    NoCertificate,
+
+    /// What should be the certificate has another length, version or encoding.
+    #[error("the device's certificate can't be read")]
+    Unreadable,
+
+    /// The keys belong to different people.
+    #[error("the keys belong to different people")]
+    OtherUser,
+
+    /// The Ed25519 signatures that connect the device with the identity
+    /// aren't right. They have to be, with or without a certificate.
+    #[error("the Ed25519 signatures of the device or the identity aren't right: {0}")]
+    Ed25519(#[from] SignatureError),
+
+    /// The master key didn't sign this identity.
+    #[error("the certificate isn't for this identity")]
+    WrongIdentity,
+
+    /// The self-signing key didn't sign this device.
+    #[error("the certificate isn't for this device")]
+    WrongDevice,
+}
+
+/// Names an identity: a hash of the user ID and both master keys.
+pub type Fingerprint = [u8; 32];
+
+/// What a valid certificate adds to a device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HybridDevice {
+    /// The identity that the certificate ties the device to.
+    pub fingerprint: Fingerprint,
+    /// The device's own ML-DSA key.
+    pub ml_dsa_key: MlDsa65PublicKey,
+    /// Does the device sign its one-time keys and its sessions with that key?
+    /// From then on others don't count.
+    #[serde(default)]
+    pub signs_keys: bool,
+}
+
+/// What the certificates of someone's devices mean for sending them something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CertificateState {
+    /// They have certificates, and at least one device that counts.
+    Valid,
+    /// We know them from before there were certificates, and none of their
+    /// devices has one yet. The devices count all the same.
+    NotYet,
+    /// Their identity signed a device, but only with Ed25519. That's not enough
+    /// for someone who we met since. No device counts.
+    Missing,
+    /// The same with someone who had certificates before.
+    Gone,
+    /// They have no device that their identity signed.
+    NoDevice,
+}
+
+/// Is this device tied to this identity by both kinds of signatures?
+///
+/// This is the only place that decides it. It checks the Ed25519 signatures
+/// that the device needs without a certificate, too.
+pub(crate) fn check(
+    device_keys: &DeviceKeys,
+    master: &MasterPubkey,
+    self_signing: &SelfSigningPubkey,
+) -> Result<HybridDevice, NotHybrid> {
+    let user = &device_keys.user_id;
+
+    if master.user_id() != user || self_signing.user_id() != user {
+        return Err(NotHybrid::OtherUser);
+    }
+
+    let certificate = Certificate::of(device_keys)?;
+
+    device_keys.check_self_signature()?;
+    self_signing.verify_device_keys(device_keys)?;
+    master.verify_subkey(self_signing)?;
+
+    let master_ed25519 = master.get_first_key().ok_or(SignatureError::MissingSigningKey)?;
+    let self_signing_ed25519 =
+        self_signing.get_first_key().ok_or(SignatureError::MissingSigningKey)?;
+
+    let identity = identity_statement(
+        user,
+        (&master_ed25519, &certificate.master),
+        (&self_signing_ed25519, &certificate.self_signing),
+    );
+    if !certificate.identity.is_by((&master_ed25519, &certificate.master), &identity) {
+        return Err(NotHybrid::WrongIdentity);
+    }
+
+    let device =
+        device_statement(certificate.version, device_keys, &identity, &certificate.device_key)?;
+    if !certificate.device.is_by((&self_signing_ed25519, &certificate.self_signing), &device) {
+        return Err(NotHybrid::WrongDevice);
+    }
+
+    Ok(HybridDevice {
+        fingerprint: fingerprint(user, (&master_ed25519, &certificate.master)),
+        ml_dsa_key: certificate.device_key,
+        signs_keys: certificate.version == VERSION,
+    })
+}
+
+/// The ML-DSA side of an identity, as far as we have seen it.
+///
+/// It works like the Ed25519 master key and its pin. The first fingerprint that
+/// we see is pinned. If another one comes, someone has to accept it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct HybridIdentity {
+    /// What the certificates of the devices say.
+    fingerprint: Option<Fingerprint>,
+    /// What we have accepted.
+    pinned: Option<Fingerprint>,
+    /// We knew this identity before there were certificates and haven't seen
+    /// one yet. Only then does a device without a certificate count.
+    classical: bool,
+    /// How the pinned identity was compared.
+    #[serde(default)]
+    checked: Checked,
+    /// Did the user accept or compare the pinned identity? Otherwise it's just
+    /// the first one that we saw.
+    #[serde(default)]
+    by_user: bool,
+    /// When it was pinned.
+    #[serde(default = "epoch")]
+    since: MilliSecondsSinceUnixEpoch,
+}
+
+fn epoch() -> MilliSecondsSinceUnixEpoch {
+    MilliSecondsSinceUnixEpoch(uint!(0))
+}
+
+/// How two people compared their identities, if they did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Checked {
+    /// They didn't.
+    #[default]
+    No,
+    /// Before there were certificates. The Ed25519 key that they compared then
+    /// signed the ML-DSA key.
+    Before,
+    /// With the keys of both kinds.
+    Yes,
+}
+
+/// What one of our devices tells the others about the identity of someone. It's
+/// sealed, see [`OlmMachine::exchange_checked_note`].
+///
+/// [`OlmMachine::exchange_checked_note`]: crate::OlmMachine::exchange_checked_note
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Note {
+    pub(crate) user: OwnedUserId,
+    fingerprint: Fingerprint,
+    checked: Checked,
+    by_user: bool,
+    since: MilliSecondsSinceUnixEpoch,
+}
+
+impl Note {
+    pub(crate) fn says_the_same(&self, other: &Self) -> bool {
+        self.fingerprint == other.fingerprint
+            && self.checked == other.checked
+            && self.by_user == other.by_user
+    }
+}
+
+impl HybridIdentity {
+    /// An identity that we meet now.
+    pub(crate) fn new() -> Self {
+        Self { classical: !required(), ..Self::known_before() }
+    }
+
+    /// An identity that was stored before there were certificates.
+    pub(crate) fn known_before() -> Self {
+        Self {
+            fingerprint: None,
+            pinned: None,
+            classical: true,
+            checked: Checked::No,
+            by_user: false,
+            since: epoch(),
+        }
+    }
+
+    /// Our own identity, whose private keys we have.
+    pub(crate) fn ours(fingerprint: Fingerprint) -> Self {
+        Self {
+            fingerprint: Some(fingerprint),
+            pinned: Some(fingerprint),
+            classical: false,
+            ..Self::known_before()
+        }
+    }
+
+    /// Does a new device count, although it has no certificate?
+    pub(crate) fn is_classical(&self) -> bool {
+        self.classical
+    }
+
+    /// Did we, or another device of ours, ever see a valid certificate?
+    pub(crate) fn had_certificate(&self) -> bool {
+        self.fingerprint.is_some() || self.pinned.is_some()
+    }
+
+    /// The fingerprint that the devices show now.
+    pub(crate) fn fingerprint(&self) -> Option<&Fingerprint> {
+        self.fingerprint.as_ref()
+    }
+
+    /// Does the identity vouch for the device? The Ed25519 signatures have to
+    /// be checked as well.
+    ///
+    /// A device that was there before the first certificate still counts. Its
+    /// other keys can't change any more.
+    pub(crate) fn vouches_for(&self, device: &DeviceData) -> bool {
+        match device.hybrid() {
+            Some(hybrid) => self.fingerprint == Some(hybrid.fingerprint),
+            None => device.is_known_before(),
+        }
+    }
+
+    /// Have the identity's keys changed since we accepted them?
+    pub(crate) fn has_pin_violation(&self) -> bool {
+        self.pinned.is_some() && self.pinned != self.fingerprint
+    }
+
+    /// The Ed25519 master key is another one, so what we saw of the last one's
+    /// devices is no longer true.
+    pub(crate) fn master_key_changed(&mut self) {
+        self.fingerprint = None;
+    }
+
+    /// Was the pinned identity compared, whatever the devices show now?
+    pub(crate) fn was_compared(&self) -> bool {
+        self.checked > Checked::No
+    }
+
+    pub(crate) fn has_same_pin(&self, other: &Self) -> bool {
+        self.pinned == other.pinned
+    }
+
+    /// Take in what the certificates of all the user's devices say.
+    pub(crate) fn see(&mut self, fingerprints: &BTreeSet<Fingerprint>) {
+        let known = [self.fingerprint, self.pinned].into_iter().flatten();
+        let shown = known.into_iter().find(|known| fingerprints.contains(known)).or_else(|| {
+            // Two new ones at once tell nothing, so neither is taken.
+            fingerprints.first().copied().filter(|_| fingerprints.len() == 1)
+        });
+
+        if shown.is_some() {
+            self.fingerprint = shown;
+        }
+    }
+
+    /// The user accepts what the devices show now. From the first certificate on
+    /// nothing less will do.
+    pub(crate) fn pin(&mut self) {
+        self.pin_as(true);
+    }
+
+    /// Accept the first certificate without asking. If they compared pictures
+    /// before, that goes on to count: the key that they compared has signed the
+    /// certificate.
+    pub(crate) fn pin_first(&mut self, was_checked: bool) {
+        if self.pinned.is_none() && self.fingerprint.is_some() {
+            self.pin_as(was_checked);
+            if was_checked {
+                self.checked = Checked::Before;
+            }
+        }
+    }
+
+    fn pin_as(&mut self, by_user: bool) {
+        self.classical &= self.pinned.is_none() && self.fingerprint.is_none();
+        if self.pinned != self.fingerprint {
+            self.checked = Checked::No;
+        }
+        self.pinned = self.fingerprint;
+        self.by_user = by_user;
+        // Later than anything that was decided before, even if a clock is wrong.
+        self.since = MilliSecondsSinceUnixEpoch::now()
+            .max(MilliSecondsSinceUnixEpoch(self.since.0.saturating_add(uint!(1))));
+    }
+
+    /// The user compared the identity that the devices show now.
+    pub(crate) fn check(&mut self) {
+        self.pin();
+        if self.pinned.is_some() {
+            self.checked = Checked::Yes;
+        }
+    }
+
+    /// Did the user compare the identity that the devices show now? An Ed25519
+    /// signature that says so has to be there as well.
+    ///
+    /// Before the first certificate that signature is all there is.
+    pub(crate) fn is_checked(&self) -> bool {
+        match self.fingerprint {
+            Some(_) => self.checked > Checked::No && self.pinned == self.fingerprint,
+            None => self.classical,
+        }
+    }
+
+    /// Was it compared before there were certificates, and not since?
+    pub(crate) fn was_checked_before(&self) -> bool {
+        self.is_checked() && self.checked == Checked::Before
+    }
+
+    /// What our other devices should know.
+    pub(crate) fn note(&self, user: &UserId) -> Option<Note> {
+        Some(Note {
+            user: user.to_owned(),
+            fingerprint: self.pinned?,
+            checked: self.checked,
+            by_user: self.by_user,
+            since: self.since,
+        })
+    }
+
+    /// Take in what another device of ours knows. Returns `true` if that changed
+    /// anything.
+    ///
+    /// What the user decided counts more than what a device just saw first. Of
+    /// two decisions the later one counts, and of two first looks the earlier
+    /// one. A device that has seen no certificate yet waits for its own first
+    /// look, as it may have to carry over a comparison.
+    pub(crate) fn take_in(&mut self, note: &Note) -> bool {
+        let before = self.clone();
+
+        if self.pinned == Some(note.fingerprint) {
+            self.checked = self.checked.max(note.checked);
+            self.by_user |= note.by_user;
+        } else if match (note.by_user, self.by_user && self.pinned.is_some()) {
+            // The fingerprints are there so that two devices always agree.
+            (true, true) => (note.since, Some(note.fingerprint)) > (self.since, self.pinned),
+            (false, false) => match self.pinned {
+                Some(pinned) => (note.since, note.fingerprint) < (self.since, pinned),
+                None => !self.classical,
+            },
+            (note, _) => note,
+        } {
+            self.pinned = Some(note.fingerprint);
+            self.classical = false;
+            self.checked = note.checked;
+            self.by_user = note.by_user;
+            self.since = note.since;
+        }
+
+        *self != before
+    }
+}
+
+impl Default for HybridIdentity {
+    /// For what was stored without this field.
+    fn default() -> Self {
+        Self::known_before()
+    }
+}
+
+/// Do people and devices that we meet now need a certificate?
+///
+/// Only tests can say no, as most of them use keys that were made long before
+/// there were certificates.
+pub(crate) fn required() -> bool {
+    #[cfg(any(test, feature = "testing"))]
+    return testing::REQUIRED.get();
+
+    #[cfg(not(any(test, feature = "testing")))]
+    true
+}
+
+#[cfg(any(test, feature = "testing"))]
+pub(crate) mod testing {
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static REQUIRED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// From now on this test's thread works like the app.
+    #[cfg(test)]
+    pub(crate) fn require_certificates() {
+        REQUIRED.set(true);
+    }
+}
+
+/// Give the device a certificate, in place of one it may have.
+///
+/// Whoever calls this has made sure that the keys are the device's own, and that
+/// it signs its one-time keys twice.
+pub(crate) fn certify(
+    device_keys: &mut DeviceKeys,
+    device_key: &MlDsa65SecretKey,
+    master: &HybridSigner<'_>,
+    self_signing: &HybridSigner<'_>,
+) -> Result<(), SignatureError> {
+    certify_as(VERSION, device_keys, device_key, master, self_signing)
+}
+
+/// A certificate as the first apps made it.
+#[cfg(test)]
+pub(crate) fn certify_first_version(
+    device_keys: &mut DeviceKeys,
+    device_key: &MlDsa65SecretKey,
+    master: &HybridSigner<'_>,
+    self_signing: &HybridSigner<'_>,
+) -> Result<(), SignatureError> {
+    certify_as(FIRST_VERSION, device_keys, device_key, master, self_signing)
+}
+
+fn certify_as(
+    version: u8,
+    device_keys: &mut DeviceKeys,
+    device_key: &MlDsa65SecretKey,
+    master: &HybridSigner<'_>,
+    self_signing: &HybridSigner<'_>,
+) -> Result<(), SignatureError> {
+    let identity = identity_statement(
+        &device_keys.user_id,
+        (&master.ed25519.public_key(), master.ml_dsa.public_key()),
+        (&self_signing.ed25519.public_key(), self_signing.ml_dsa.public_key()),
+    );
+    let device = device_statement(version, device_keys, &identity, device_key.public_key())?;
+
+    let certificate = Certificate {
+        version,
+        master: master.ml_dsa.public_key().clone(),
+        self_signing: self_signing.ml_dsa.public_key().clone(),
+        identity: master.sign(&identity)?,
+        device_key: device_key.public_key().clone(),
+        device: self_signing.sign(&device)?,
+    };
+
+    device_keys.signatures.add_signature(
+        device_keys.user_id.clone(),
+        entry(&device_keys.device_id),
+        Signature::Other(certificate.to_base64()),
+    );
+
+    Ok(())
+}
+
+/// Take the certificate out, for places where the device's keys only name it.
+pub(crate) fn remove(device_keys: &mut DeviceKeys) {
+    device_keys.signatures.remove(&device_keys.user_id, &entry(&device_keys.device_id));
+}
+
+/// The name the certificate has among the device's signatures.
+fn entry(device_id: &DeviceId) -> OwnedDeviceKeyId {
+    DeviceKeyId::from_parts(DeviceKeyAlgorithm::from(ALGORITHM), device_id)
+}
+
+type HybridKey<'a> = (&'a Ed25519PublicKey, &'a MlDsa65PublicKey);
+
+fn identity_statement(
+    user: &UserId,
+    master: HybridKey<'_>,
+    self_signing: HybridKey<'_>,
+) -> LabelledMessage {
+    LabelledMessage::new(
+        "identity",
+        &[
+            user.as_bytes(),
+            master.0.as_bytes(),
+            master.1.as_bytes(),
+            self_signing.0.as_bytes(),
+            self_signing.1.as_bytes(),
+        ],
+    )
+}
+
+fn device_statement(
+    version: u8,
+    device_keys: &DeviceKeys,
+    identity: &LabelledMessage,
+    ml_dsa_key: &MlDsa65PublicKey,
+) -> Result<LabelledMessage, SignatureError> {
+    let ed25519 = device_keys.ed25519_key().ok_or(SignatureError::MissingSigningKey)?;
+    let curve25519 = device_keys.curve25519_key().ok_or(SignatureError::MissingSigningKey)?;
+
+    Ok(LabelledMessage::new(
+        if version == FIRST_VERSION { "device" } else { "device that signs its keys" },
+        &[
+            device_keys.user_id.as_bytes(),
+            device_keys.device_id.as_bytes(),
+            &identity.digest(),
+            ed25519.as_bytes(),
+            curve25519.as_bytes(),
+            ml_dsa_key.as_bytes(),
+            // All the device says of itself: what it signs with Ed25519.
+            &Sha256::digest(device_keys.to_canonical_json()?),
+        ],
+    ))
+}
+
+fn fingerprint(user: &UserId, master: HybridKey<'_>) -> Fingerprint {
+    LabelledMessage::new(
+        "fingerprint",
+        &[user.as_bytes(), master.0.as_bytes(), master.1.as_bytes()],
+    )
+    .digest()
+}
+
+/// An Ed25519 key together with its ML-DSA key.
+pub(crate) struct HybridSigner<'a> {
+    ed25519: &'a Ed25519SecretKey,
+    ml_dsa: MlDsa65SecretKey,
+}
+
+impl<'a> HybridSigner<'a> {
+    pub(crate) fn new(ed25519: &'a Ed25519SecretKey, role: MlDsaRole) -> Self {
+        Self { ed25519, ml_dsa: ed25519.ml_dsa_65(role) }
+    }
+
+    /// An Ed25519 key with an ML-DSA key that isn't its own.
+    #[cfg(test)]
+    pub(crate) fn with_other_key(ed25519: &'a Ed25519SecretKey, other: &Ed25519SecretKey) -> Self {
+        Self { ed25519, ml_dsa: other.ml_dsa_65(MlDsaRole::Master) }
+    }
+
+    /// The fingerprint of an identity with this master key.
+    pub(crate) fn fingerprint(&self, user: &UserId) -> Fingerprint {
+        fingerprint(user, (&self.ed25519.public_key(), self.ml_dsa.public_key()))
+    }
+
+    fn sign(&self, message: &LabelledMessage) -> Result<HybridSignature, SignatureError> {
+        Ok(HybridSignature {
+            ed25519: self.ed25519.sign(message.as_bytes()),
+            ml_dsa: self.ml_dsa.sign(message)?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HybridSignature {
+    ed25519: Ed25519Signature,
+    ml_dsa: MlDsa65Signature,
+}
+
+impl HybridSignature {
+    const LENGTH: usize = Ed25519Signature::LENGTH + MlDsa65Signature::LENGTH;
+
+    /// Both halves have to be right.
+    fn is_by(&self, key: HybridKey<'_>, message: &LabelledMessage) -> bool {
+        key.0.verify(message.as_bytes(), &self.ed25519).is_ok()
+            && key.1.verify(message, &self.ml_dsa).is_ok()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Certificate {
+    version: u8,
+    master: MlDsa65PublicKey,
+    self_signing: MlDsa65PublicKey,
+    identity: HybridSignature,
+    device_key: MlDsa65PublicKey,
+    device: HybridSignature,
+}
+
+impl Certificate {
+    const LENGTH: usize = 1 + 3 * MlDsa65PublicKey::LENGTH + 2 * HybridSignature::LENGTH;
+
+    /// Read the certificate of a device, without checking it.
+    fn of(device_keys: &DeviceKeys) -> Result<Self, NotHybrid> {
+        let signature = device_keys
+            .signatures
+            .get(&device_keys.user_id)
+            .and_then(|signatures| signatures.get(&entry(&device_keys.device_id)))
+            .ok_or(NotHybrid::NoCertificate)?;
+
+        match signature {
+            Ok(Signature::Other(text)) => base64_decode(text)
+                .ok()
+                .and_then(|bytes| Self::from_bytes(&bytes))
+                .ok_or(NotHybrid::Unreadable),
+            _ => Err(NotHybrid::Unreadable),
+        }
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != Self::LENGTH {
+            return None;
+        }
+
+        let mut parts = Parts(bytes);
+        let version = *parts.next(1)?.first()?;
+        if ![FIRST_VERSION, VERSION].contains(&version) {
+            return None;
+        }
+
+        Some(Self {
+            version,
+            master: parts.key()?,
+            self_signing: parts.key()?,
+            identity: parts.signature()?,
+            device_key: parts.key()?,
+            device: parts.signature()?,
+        })
+    }
+
+    fn to_base64(&self) -> String {
+        base64_encode(self.to_bytes())
+    }
+
+    fn to_bytes(&self) -> Vec<u8> {
+        [
+            &[self.version][..],
+            self.master.as_bytes(),
+            self.self_signing.as_bytes(),
+            &self.identity.ed25519.to_bytes(),
+            self.identity.ml_dsa.as_bytes(),
+            self.device_key.as_bytes(),
+            &self.device.ed25519.to_bytes(),
+            self.device.ml_dsa.as_bytes(),
+        ]
+        .concat()
+    }
+}
+
+/// The rest of the bytes that are being read.
+struct Parts<'a>(&'a [u8]);
+
+impl<'a> Parts<'a> {
+    fn next(&mut self, length: usize) -> Option<&'a [u8]> {
+        let (part, rest) = self.0.split_at_checked(length)?;
+        self.0 = rest;
+        Some(part)
+    }
+
+    fn key(&mut self) -> Option<MlDsa65PublicKey> {
+        MlDsa65PublicKey::from_slice(self.next(MlDsa65PublicKey::LENGTH)?).ok()
+    }
+
+    fn signature(&mut self) -> Option<HybridSignature> {
+        Some(HybridSignature {
+            ed25519: Ed25519Signature::from_slice(self.next(Ed25519Signature::LENGTH)?).ok()?,
+            ml_dsa: MlDsa65Signature::from_slice(self.next(MlDsa65Signature::LENGTH)?).ok()?,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use assert_matches::assert_matches;
+    use matrix_sdk_test::async_test;
+    use proptest::prelude::*;
+    use ruma::{canonical_json::to_canonical_value, device_id, serde::Raw, user_id};
+    use serde_json::{Value, json};
+    use vodozemac::Curve25519PublicKey;
+
+    use super::*;
+    use crate::{
+        Account,
+        olm::PrivateCrossSigningIdentity,
+        types::{DeviceKey, OneTimeKey, one_time_key_algorithm},
+    };
+
+    /// Someone with an identity and a device.
+    struct Person {
+        account: Account,
+        identity: PrivateCrossSigningIdentity,
+        master: MasterPubkey,
+        self_signing: SelfSigningPubkey,
+        /// The device as others see it.
+        device_keys: DeviceKeys,
+    }
+
+    impl Person {
+        async fn new(user: &UserId, device: &DeviceId) -> Self {
+            Self::with_identity(PrivateCrossSigningIdentity::new(user.to_owned()), device).await
+        }
+
+        async fn with_identity(identity: PrivateCrossSigningIdentity, device: &DeviceId) -> Self {
+            let account = Account::with_device_id(identity.user_id(), device);
+            let public = identity.to_public_identity().await.unwrap();
+            let mut device_keys = account.device_keys();
+            identity.sign_device_keys(&mut device_keys).await.unwrap();
+            identity
+                .certify_device(&mut device_keys, &account.ml_dsa_65_key().unwrap())
+                .await
+                .unwrap();
+
+            Self {
+                account,
+                identity,
+                master: public.master_key().clone(),
+                self_signing: public.self_signing_key().clone(),
+                device_keys,
+            }
+        }
+
+        async fn alice() -> Self {
+            Self::new(user_id!("@alice:example.org"), device_id!("ALICE")).await
+        }
+
+        fn check(&self, device_keys: &DeviceKeys) -> Result<HybridDevice, NotHybrid> {
+            check(device_keys, &self.master, &self.self_signing)
+        }
+
+        fn certificate(&self) -> Certificate {
+            Certificate::of(&self.device_keys).unwrap()
+        }
+
+        /// The device with this in place of its certificate.
+        fn with(&self, certificate: &str) -> DeviceKeys {
+            put(self.device_keys.clone(), certificate)
+        }
+
+        /// The device with something else in it, and with both Ed25519
+        /// signatures made anew.
+        async fn signed_again(&self, change: impl FnOnce(&mut DeviceKeys)) -> DeviceKeys {
+            let mut device_keys = self.device_keys.clone();
+            change(&mut device_keys);
+            let signature =
+                self.account.sign_json(to_canonical_value(&device_keys).unwrap()).unwrap();
+            device_keys.signatures.add_signature(
+                device_keys.user_id.clone(),
+                DeviceKeyId::from_parts(DeviceKeyAlgorithm::Ed25519, &device_keys.device_id),
+                signature,
+            );
+            self.identity.sign_device_keys(&mut device_keys).await.unwrap();
+            check_ed25519(&device_keys, self);
+
+            device_keys
+        }
+    }
+
+    fn put(mut device_keys: DeviceKeys, certificate: &str) -> DeviceKeys {
+        device_keys.signatures.add_signature(
+            device_keys.user_id.clone(),
+            entry(&device_keys.device_id),
+            Signature::Other(certificate.to_owned()),
+        );
+        device_keys
+    }
+
+    /// What counts today is right.
+    fn check_ed25519(device_keys: &DeviceKeys, person: &Person) {
+        device_keys.check_self_signature().unwrap();
+        person.self_signing.verify_device_keys(device_keys).unwrap();
+        person.master.verify_subkey(&person.self_signing).unwrap();
+    }
+
+    fn other_curve25519(device_keys: &mut DeviceKeys) {
+        let id = DeviceKeyId::from_parts(DeviceKeyAlgorithm::Curve25519, &device_keys.device_id);
+        let key = DeviceKey::Curve25519(Curve25519PublicKey::from([7; 32]));
+        assert!(device_keys.keys.insert(id, key).is_some());
+    }
+
+    #[async_test]
+    async fn test_a_device_with_a_certificate_is_hybrid() {
+        let alice = Person::alice().await;
+        check_ed25519(&alice.device_keys, &alice);
+        let hybrid = alice.check(&alice.device_keys).unwrap();
+        assert_eq!(&hybrid.ml_dsa_key, alice.account.ml_dsa_65_key().unwrap().public_key());
+
+        // Servers add a name to it, and it's the same after it was sent.
+        let mut json = serde_json::to_value(&alice.device_keys).unwrap();
+        json["unsigned"] = json!({ "device_display_name": "Phone" });
+        let received: DeviceKeys = serde_json::from_value(json).unwrap();
+        assert_eq!(alice.check(&received).unwrap(), hybrid);
+
+        // Another device of hers belongs to the same identity.
+        let laptop = Person::with_identity(alice.identity.clone(), device_id!("LAPTOP")).await;
+        let other = alice.check(&laptop.device_keys).unwrap();
+        assert_eq!(other.fingerprint, hybrid.fingerprint);
+        assert_ne!(other.ml_dsa_key, hybrid.ml_dsa_key);
+
+        // A new certificate has other signatures and says the same.
+        let again = Person::with_identity(alice.identity.clone(), device_id!("ALICE")).await;
+        assert_ne!(again.certificate(), alice.certificate());
+        assert_eq!(alice.check(&again.device_keys).unwrap().fingerprint, hybrid.fingerprint);
+    }
+
+    #[async_test]
+    async fn test_a_device_without_a_certificate_is_not_hybrid() {
+        let mut alice = Person::alice().await;
+        let signatures = alice.device_keys.signatures.signature_count();
+        remove(&mut alice.device_keys);
+        assert_eq!(alice.device_keys.signatures.signature_count(), signatures - 1);
+        check_ed25519(&alice.device_keys, &alice);
+        assert_matches!(alice.check(&alice.device_keys), Err(NotHybrid::NoCertificate));
+    }
+
+    #[async_test]
+    async fn test_the_ed25519_signatures_have_to_be_right_too() {
+        let alice = Person::alice().await;
+        let keys = [
+            DeviceKeyId::from_parts(DeviceKeyAlgorithm::Ed25519, &alice.device_keys.device_id),
+            DeviceKeyId::from_parts(
+                DeviceKeyAlgorithm::Ed25519,
+                alice.self_signing.get_first_key().unwrap().to_base64().as_str().into(),
+            ),
+        ];
+
+        for key in keys {
+            let mut device_keys = alice.device_keys.clone();
+            device_keys.signatures.remove(&alice.device_keys.user_id, &key);
+            assert_matches!(alice.check(&device_keys), Err(NotHybrid::Ed25519(_)));
+        }
+
+        let mut self_signing = alice.self_signing.clone();
+        self_signing.as_mut().signatures.clear();
+        assert_matches!(
+            check(&alice.device_keys, &alice.master, &self_signing),
+            Err(NotHybrid::Ed25519(_))
+        );
+    }
+
+    /// Each half of each signature, made with another key.
+    #[async_test]
+    async fn test_half_a_signature_is_not_enough() {
+        let alice = Person::alice().await;
+        let mallory = Person::new(user_id!("@alice:example.org"), device_id!("ALICE")).await;
+        let good = alice.certificate();
+        let other = mallory.certificate();
+
+        let mut identity_ed25519 = good.clone();
+        identity_ed25519.identity.ed25519 = other.identity.ed25519;
+        let mut identity_ml_dsa = good.clone();
+        identity_ml_dsa.identity.ml_dsa = other.identity.ml_dsa.clone();
+        for certificate in [identity_ed25519, identity_ml_dsa] {
+            let device_keys = alice.with(&certificate.to_base64());
+            assert_matches!(alice.check(&device_keys), Err(NotHybrid::WrongIdentity));
+        }
+
+        let mut device_ed25519 = good.clone();
+        device_ed25519.device.ed25519 = other.device.ed25519;
+        let mut device_ml_dsa = good.clone();
+        device_ml_dsa.device.ml_dsa = other.device.ml_dsa.clone();
+        for certificate in [device_ed25519, device_ml_dsa] {
+            let device_keys = alice.with(&certificate.to_base64());
+            assert_matches!(alice.check(&device_keys), Err(NotHybrid::WrongDevice));
+        }
+    }
+
+    /// A signature for one purpose is none for another.
+    #[async_test]
+    async fn test_the_statements_can_not_trade_places() {
+        let alice = Person::alice().await;
+        let mut certificate = alice.certificate();
+        std::mem::swap(&mut certificate.identity, &mut certificate.device);
+        let device_keys = alice.with(&certificate.to_base64());
+        assert_matches!(alice.check(&device_keys), Err(NotHybrid::WrongIdentity));
+    }
+
+    #[async_test]
+    async fn test_parts_of_two_certificates_do_not_mix() {
+        let alice = Person::alice().await;
+        let laptop = Person::with_identity(alice.identity.clone(), device_id!("LAPTOP")).await;
+        let mallory = Person::new(user_id!("@alice:example.org"), device_id!("ALICE")).await;
+        let good = alice.certificate();
+
+        // The certificate of her other device, or only its part about the device.
+        let mut mixed = good.clone();
+        mixed.device_key = laptop.certificate().device_key;
+        mixed.device = laptop.certificate().device;
+        for certificate in [laptop.certificate(), mixed] {
+            let device_keys = alice.with(&certificate.to_base64());
+            assert_matches!(alice.check(&device_keys), Err(NotHybrid::WrongDevice));
+        }
+
+        // The part about the identity, from someone else.
+        let mut mixed = good.clone();
+        mixed.master = mallory.certificate().master;
+        mixed.self_signing = mallory.certificate().self_signing;
+        mixed.identity = mallory.certificate().identity;
+        for certificate in [mallory.certificate(), mixed] {
+            let device_keys = alice.with(&certificate.to_base64());
+            assert_matches!(alice.check(&device_keys), Err(NotHybrid::WrongIdentity));
+        }
+
+        // Her own identity, stated with another self-signing key or device key.
+        let mut mixed = good.clone();
+        mixed.self_signing = mallory.certificate().self_signing;
+        let device_keys = alice.with(&mixed.to_base64());
+        assert_matches!(alice.check(&device_keys), Err(NotHybrid::WrongIdentity));
+        let mut mixed = good;
+        mixed.device_key = mallory.certificate().device_key;
+        let device_keys = alice.with(&mixed.to_base64());
+        assert_matches!(alice.check(&device_keys), Err(NotHybrid::WrongDevice));
+    }
+
+    /// The same self-signing key under two master keys. What it said about a
+    /// device below one of them doesn't count below the other.
+    #[async_test]
+    async fn test_a_device_belongs_to_one_identity() {
+        let alice = Person::alice().await;
+        let identity = PrivateCrossSigningIdentity::new(alice.device_keys.user_id.clone());
+        let seed = alice.identity.self_signing_key.lock().await.as_ref().unwrap().export_seed();
+        identity.import_secrets_unchecked(None, Some(&seed), None).await.unwrap();
+        let other = Person::with_identity(identity, device_id!("ALICE")).await;
+        assert_eq!(other.certificate().self_signing, alice.certificate().self_signing);
+
+        let mut mixed = other.certificate();
+        mixed.device_key = alice.certificate().device_key;
+        mixed.device = alice.certificate().device;
+        let device_keys = alice.with(&mixed.to_base64());
+        assert_matches!(other.check(&device_keys), Err(NotHybrid::WrongDevice));
+    }
+
+    #[async_test]
+    async fn test_a_certificate_is_for_one_person_and_device() {
+        let alice = Person::alice().await;
+        let bob = Person::new(user_id!("@bob:example.org"), device_id!("ALICE")).await;
+
+        assert_matches!(alice.check(&bob.device_keys), Err(NotHybrid::OtherUser));
+        assert_matches!(
+            check(&bob.device_keys, &bob.master, &alice.self_signing),
+            Err(NotHybrid::OtherUser)
+        );
+        let device_keys = bob.with(&alice.certificate().to_base64());
+        assert_matches!(bob.check(&device_keys), Err(NotHybrid::WrongIdentity));
+
+        // Under the name of another device it isn't looked at.
+        let laptop = Person::with_identity(alice.identity.clone(), device_id!("LAPTOP")).await;
+        let mut device_keys = alice.device_keys.clone();
+        remove(&mut device_keys);
+        device_keys.signatures.add_signature(
+            device_keys.user_id.clone(),
+            entry(&laptop.device_keys.device_id),
+            Signature::Other(laptop.certificate().to_base64()),
+        );
+        assert_matches!(alice.check(&device_keys), Err(NotHybrid::NoCertificate));
+    }
+
+    /// Someone who has all of Alice's Ed25519 keys, but not the seeds they
+    /// come from, can't use her certificate for anything else.
+    #[async_test]
+    async fn test_ed25519_alone_changes_nothing() {
+        let alice = Person::alice().await;
+
+        let device_keys = alice.signed_again(other_curve25519).await;
+        assert_matches!(alice.check(&device_keys), Err(NotHybrid::WrongDevice));
+        let device_keys = alice.signed_again(|keys| keys.algorithms.clear()).await;
+        assert_matches!(alice.check(&device_keys), Err(NotHybrid::WrongDevice));
+
+        // They can make a certificate with ML-DSA keys of their own. By itself it's valid, and
+        // only the fingerprint tells. So whoever relies on a certificate has to remember that.
+        let master = Ed25519SecretKey::from_base64(
+            &alice.identity.master_key.lock().await.as_ref().unwrap().export_seed(),
+        )
+        .unwrap();
+        let self_signing = Ed25519SecretKey::from_base64(
+            &alice.identity.self_signing_key.lock().await.as_ref().unwrap().export_seed(),
+        )
+        .unwrap();
+        let mallory = Ed25519SecretKey::new();
+        let [their_master, their_self_signing] =
+            [&master, &self_signing].map(|ed25519| HybridSigner::with_other_key(ed25519, &mallory));
+        let mut device_keys = alice.signed_again(other_curve25519).await;
+        certify(
+            &mut device_keys,
+            &mallory.ml_dsa_65(MlDsaRole::Device),
+            &their_master,
+            &their_self_signing,
+        )
+        .unwrap();
+        assert_ne!(
+            alice.check(&device_keys).unwrap().fingerprint,
+            alice.check(&alice.device_keys).unwrap().fingerprint
+        );
+    }
+
+    #[async_test]
+    async fn test_only_the_exact_format_is_read() {
+        let alice = Person::alice().await;
+        let bytes = alice.certificate().to_bytes();
+        assert_eq!(bytes.len(), 12_603);
+        assert_eq!(Certificate::LENGTH, bytes.len());
+        let text = base64_encode(&bytes);
+
+        let longer = [&bytes[..], &[0]].concat();
+        let version = [&[3], &bytes[1..]].concat();
+        for bytes in [&[][..], &bytes[1..], &bytes[..12_602], &longer, &version] {
+            let device_keys = alice.with(&base64_encode(bytes));
+            assert_matches!(alice.check(&device_keys), Err(NotHybrid::Unreadable));
+        }
+        for text in [
+            String::new(),
+            format!("{text}="),
+            format!("{text} "),
+            format!("{text}AA"),
+            text.replace('+', "-"),
+            "ä".repeat(8402),
+        ] {
+            assert_matches!(alice.check(&alice.with(&text)), Err(NotHybrid::Unreadable));
+        }
+        alice.check(&alice.with(&text)).unwrap();
+
+        // The version is part of what is signed.
+        let first_version = [&[FIRST_VERSION], &bytes[1..]].concat();
+        let device_keys = alice.with(&base64_encode(&first_version));
+        assert_matches!(alice.check(&device_keys), Err(NotHybrid::WrongDevice));
+    }
+
+    /// One change anywhere, and nonsense of every length.
+    #[async_test]
+    async fn test_no_other_bytes_are_a_certificate() {
+        let alice = Person::alice().await;
+        let bytes = alice.certificate().to_bytes();
+        let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig::with_cases(200));
+
+        runner
+            .run(&(0..bytes.len(), 1u8..), |(at, flip)| {
+                let mut changed = bytes.clone();
+                changed[at] ^= flip;
+                let device_keys = alice.with(&base64_encode(&changed));
+                prop_assert!(alice.check(&device_keys).is_err());
+                Ok(())
+            })
+            .unwrap();
+        runner
+            .run(&(any::<[u8; 32]>(), 0..=1 + 2 * bytes.len()), |(pattern, length)| {
+                let mut nonsense: Vec<u8> = pattern.into_iter().cycle().take(length).collect();
+                nonsense.first_mut().into_iter().for_each(|version| *version = VERSION);
+                let device_keys = alice.with(&base64_encode(&nonsense));
+                prop_assert!(alice.check(&device_keys).is_err());
+                Ok(())
+            })
+            .unwrap();
+        runner
+            .run(&any::<String>(), |text| {
+                prop_assert!(alice.check(&alice.with(&text)).is_err());
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// A certificate that stays valid. `contrib/check_certificate.py` in this
+    /// crate checks it without this code.
+    #[derive(Serialize, Deserialize)]
+    struct Stored {
+        master_seed: String,
+        self_signing_seed: String,
+        fingerprint: String,
+        device_ml_dsa_key: String,
+        master_key: MasterPubkey,
+        self_signing_key: SelfSigningPubkey,
+        device_keys: DeviceKeys,
+        /// A one-time key and a fallback key.
+        #[serde(default)]
+        one_time_keys: Vec<Value>,
+    }
+
+    #[test]
+    fn stored_certificates_stay_valid() {
+        for (version, stored) in [
+            (FIRST_VERSION, include_str!("testdata/certificate_1.json")),
+            (VERSION, include_str!("testdata/certificate.json")),
+        ] {
+            let stored: Stored = serde_json::from_str(stored).unwrap();
+            let hybrid =
+                check(&stored.device_keys, &stored.master_key, &stored.self_signing_key).unwrap();
+            assert_eq!(base64_encode(hybrid.fingerprint), stored.fingerprint);
+            assert_eq!(hybrid.ml_dsa_key.to_base64(), stored.device_ml_dsa_key);
+            assert_eq!(hybrid.signs_keys, version == VERSION);
+
+            assert_eq!(stored.one_time_keys.len(), if version == VERSION { 2 } else { 0 });
+            for key in stored.one_time_keys {
+                let key = Raw::new(&key).unwrap().cast_unchecked();
+                let OneTimeKey::SignedKey(key) =
+                    OneTimeKey::deserialize(one_time_key_algorithm(), &key).unwrap();
+                key.verify_with_ml_dsa(&stored.device_keys, &hybrid.ml_dsa_key).unwrap();
+                stored.device_keys.has_signed(&key).unwrap();
+            }
+        }
+    }
+
+    /// Run by hand to make the file anew. That is only right together with a
+    /// new version of the certificate.
+    #[async_test]
+    #[ignore = "writes a file"]
+    async fn test_write_certificate() {
+        let mut alice = Person::alice().await;
+        let hybrid = alice.check(&alice.device_keys).unwrap();
+        alice.account.update_key_counts(&BTreeMap::new(), Some(&[]), true);
+        let (_, one_time_keys, fallback_keys) = alice.account.keys_for_upload();
+        let one_time_keys = [one_time_keys, fallback_keys]
+            .into_iter()
+            .filter_map(|keys| {
+                keys.into_iter().find(|(id, _)| id.algorithm() == one_time_key_algorithm())
+            })
+            .map(|(_, key)| key.deserialize_as_unchecked().unwrap())
+            .collect();
+        let stored = Stored {
+            master_seed: alice.identity.master_key.lock().await.as_ref().unwrap().export_seed(),
+            self_signing_seed: alice
+                .identity
+                .self_signing_key
+                .lock()
+                .await
+                .as_ref()
+                .unwrap()
+                .export_seed(),
+            fingerprint: base64_encode(hybrid.fingerprint),
+            device_ml_dsa_key: hybrid.ml_dsa_key.to_base64(),
+            master_key: alice.master,
+            self_signing_key: alice.self_signing,
+            device_keys: alice.device_keys,
+            one_time_keys,
+        };
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/identities/testdata/certificate.json");
+        std::fs::write(path, serde_json::to_string_pretty(&stored).unwrap() + "\n").unwrap();
+    }
+}

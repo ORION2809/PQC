@@ -126,7 +126,19 @@ async fn may_replace(room: &Room, known: &Event, new: &Event) -> bool {
     }
 
     // For a message that we just sent, the server's copy is the complete one.
-    !is_decrypted || (known.waiting_on_remote_echo && new.encryption_info().is_some())
+    !is_decrypted || (known.waiting_on_remote_echo && is_same_message(known, new))
+}
+
+/// Whether two decrypted events are one message: from the same session, with the same content.
+fn is_same_message(one: &Event, other: &Event) -> bool {
+    let (Some(first), Some(second)) = (one.encryption_info(), other.encryption_info()) else {
+        return false;
+    };
+    let field = |event: &Event, name| event.raw().get_field::<Value>(name).ok().flatten();
+
+    first.sender == second.sender
+        && first.session_id() == second.session_id()
+        && ["type", "content"].iter().all(|name| field(one, name) == field(other, name))
 }
 
 /// If the event was redacted, the sender of the redaction.
@@ -309,7 +321,7 @@ mod tests {
             ("deleted by Alice", message("ours"), deleted_by(User::Alice.into()), None),
             ("deleted by Carol", message("ours"), deleted_by(User::Carol.into()), None),
             ("back again", deleted_by(User::Alice.into()), message("theirs"), None),
-            ("our own message", just_sent.clone(), message("theirs"), Some("theirs")),
+            ("another in place of our own", just_sent.clone(), message("theirs"), Some("ours")),
             ("our own message, garbage", just_sent, missing_key(), Some("ours")),
             ("the key arrived", missing_key(), message("theirs"), Some("theirs")),
         ] {
@@ -324,6 +336,27 @@ mod tests {
                 Some(text) => assert_event_matches_msg(&kept[0], text),
                 None => assert!(redacted_by(&kept[0]).is_some(), "{what}"),
             }
+        }
+
+        // The server's copy of our own message has its time.
+        let just_sent = || {
+            let mut event = message("ours");
+            event.waiting_on_remote_echo = true;
+            event
+        };
+        let echo = |sender: User| {
+            let event = f.text_msg("ours").sender(User::Alice).event_id(&id).server_ts(5);
+            decrypted(event, sender)
+        };
+        let theirs = echo(User::Alice);
+        for (new, replaced) in [(theirs, true), (echo(User::Bob), false)] {
+            let mut state = cache.state().write().await.unwrap();
+            state.save_events([just_sent()]).await.unwrap();
+
+            let kept = keep_known_events(&room, &state.store, vec![new]).await.unwrap();
+
+            let at = kept[0].raw().get_field::<u64>("origin_server_ts").unwrap();
+            assert_eq!(at == Some(5), replaced);
         }
     }
 

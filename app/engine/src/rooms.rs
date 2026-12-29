@@ -13,7 +13,12 @@ use matrix_sdk::{
     room::RoomMember,
     ruma::{
         Int, OwnedRoomId, OwnedUserId, UserId,
-        api::client::room::create_room::v3::{Request as CreateRoom, RoomPreset},
+        api::client::{
+            membership::joined_rooms,
+            room::create_room::v3::{Request as CreateRoom, RoomPreset},
+            state::get_state_event_for_key,
+        },
+        api::error::ErrorKind,
         assign,
         events::{
             StateEventType,
@@ -24,7 +29,9 @@ use matrix_sdk::{
         serde::Raw,
     },
 };
-use matrix_sdk_base::latest_event::LatestEventValue as BaseLatest;
+use matrix_sdk_base::{
+    RoomInfoNotableUpdateReasons, RoomStateFilter, latest_event::LatestEventValue as BaseLatest,
+};
 use matrix_sdk_ui::timeline::{
     LatestEventValue, LatestEventValueLocalState, RoomExt, TimelineDetails,
 };
@@ -34,6 +41,7 @@ use serde_json::{Value, json};
 use crate::{
     Active, Engine, Error, Result, done, ended, parse,
     timeline::{self, Reader},
+    trust::Keys,
 };
 
 const ARCHIVED: &str = "u.nacre.archived";
@@ -205,7 +213,7 @@ impl Engine {
                         let bytes = STANDARD
                             .decode(picture)
                             .map_err(|_| Error::bad_request("The picture is damaged"))?;
-                        room.upload_avatar(&mime, bytes, None).await?;
+                        crate::error::soon(room.upload_avatar(&mime, bytes, None)).await?;
                     }
                 }
                 if let Some(seconds) = disappearing {
@@ -351,6 +359,11 @@ impl Engine {
                 format!("{user} doesn’t have an account that can receive protected messages."),
             ));
         }
+        if let Some(keys) = Keys::of(&active.client, user).await?
+            && keys.stop_sending()
+        {
+            return Err(keys.error(user.as_str()));
+        }
         let devices = encryption.get_user_devices(user).await?;
         if !devices
             .devices()
@@ -392,8 +405,49 @@ impl Engine {
         });
     }
 
+    /// Looks for chats that the user deleted on another device, whenever the connection starts anew
+    /// and whenever someone, this user too, came or went.
+    fn watch_deleted(&self, active: &Arc<Active>) {
+        let engine = self.clone();
+        let mut changes = active.client.room_info_notable_update_receiver();
+        let mut state = active.sync.state();
+        let weak = Arc::downgrade(active);
+        active.spawn(async move {
+            use tokio::sync::broadcast::error::RecvError;
+            loop {
+                tokio::select! {
+                    change = changes.recv() => match change {
+                        Ok(change) if !change.reasons.contains(RoomInfoNotableUpdateReasons::MEMBERSHIP) => continue,
+                        Err(RecvError::Closed) => return,
+                        _ => (),
+                    },
+                    now = state.next() => match now {
+                        Some(matrix_sdk_ui::sync_service::State::Running) => (),
+                        Some(_) => continue,
+                        None => return,
+                    },
+                }
+                // An answer that left the server before the chat was deleted can come as late as
+                // answers do, and brings the chat back.
+                for pause in [3, 32] {
+                    tokio::time::sleep(Duration::from_secs(pause)).await;
+                    let Some(active) = weak.upgrade() else { return };
+                    match drop_deleted(&active).await {
+                        Ok(true) => match room_list(&active).await {
+                            Ok(list) => engine.emit("rooms.list", list),
+                            Err(error) => tracing::warn!("Couldn't list the chats: {error}"),
+                        },
+                        Ok(false) => (),
+                        Err(error) => tracing::debug!("Couldn't look for deleted chats: {error}"),
+                    }
+                }
+            }
+        });
+    }
+
     pub(crate) fn watch_rooms(&self, active: &Arc<Active>) {
         self.watch_muted(active);
+        self.watch_deleted(active);
         let engine = self.clone();
         let mut changes = active.client.room_info_notable_update_receiver();
         let mut sending = active.client.send_queue().subscribe();
@@ -510,22 +564,90 @@ fn new_room(
 }
 
 async fn room_list(active: &Active) -> Result<Value> {
-    let rooms: Vec<_> = active
-        .client
-        .rooms()
-        .into_iter()
-        .filter(|room| {
-            matches!(room.state(), RoomState::Joined | RoomState::Invited) && !room.is_space()
-        })
-        .collect();
+    let mut rooms = active.client.rooms();
+    rooms.retain(|room| !room.is_space());
+    let shown = join_all(rooms.iter().map(async |room| {
+        matches!(room.state(), RoomState::Joined | RoomState::Invited) || is_over(room).await
+    }));
+    let mut shown = shown.await.into_iter();
+    rooms.retain(|_| shown.next().unwrap_or(false));
     let mut rooms = join_all(rooms.iter().map(summary)).await;
     rooms.retain(|room| !room.is_null());
     rooms.sort_by_key(|room| std::cmp::Reverse(room["at"].as_u64().unwrap_or(0)));
     Ok(json!({ "rooms": rooms }))
 }
 
+/// Chats that the user deleted on another device go from this one too, with all that was said in
+/// them. The server mentions it only to devices that were listening when it happened. Says whether
+/// there was one.
+async fn drop_deleted(active: &Active) -> Result<bool> {
+    let client = &active.client;
+    // Looked up first, so that a chat that's joined meanwhile isn't taken for a deleted one.
+    let here = client.rooms_filtered(RoomStateFilter::JOINED | RoomStateFilter::LEFT);
+    let there = client.send(joined_rooms::v3::Request::new()).await?;
+    let mut found = false;
+    for room in here {
+        if there.joined_rooms.iter().any(|one| one == room.room_id()) {
+            continue;
+        }
+        if room.state() == RoomState::Joined {
+            // To whoever was taken out by someone else the server still answers. Then the chat stays
+            // to be read. It answers nothing about a chat that this user made it forget.
+            let me = room.own_user_id().to_string();
+            let ask = get_state_event_for_key::v3::Request::new(
+                room.room_id().to_owned(),
+                StateEventType::RoomMember,
+                me,
+            );
+            match client.send(ask).await {
+                Err(error)
+                    if matches!(error.client_api_error_kind(), Some(ErrorKind::Forbidden)) =>
+                {
+                    room.forget_here().await?;
+                }
+                _ => continue,
+            }
+        } else if left_by_choice(&room).await {
+            room.forget().await?;
+        } else {
+            continue;
+        }
+        active
+            .timelines
+            .lock()
+            .await
+            .remove(room.room_id().as_str());
+        found = true;
+    }
+    Ok(found)
+}
+
+async fn left_by_choice(room: &Room) -> bool {
+    let me = room.get_member_no_sync(room.own_user_id()).await;
+    me.ok().flatten().is_some_and(|me| {
+        *me.membership() == MembershipState::Leave && me.event().sender() == room.own_user_id()
+    })
+}
+
+/// Whether someone else took this user out of a chat. What was said until then is on this device,
+/// perhaps nowhere else, so the chat stays to be read until the user deletes it.
+pub(crate) async fn is_over(room: &Room) -> bool {
+    if !matches!(room.state(), RoomState::Left | RoomState::Banned) {
+        return false;
+    }
+    let last = std::ops::Deref::deref(room).latest_event();
+    if matches!(last, BaseLatest::None | BaseLatest::RemoteInvite { .. }) {
+        // An invitation that was taken back. There's nothing to read.
+        return false;
+    }
+    let me = room.get_member_no_sync(room.own_user_id()).await;
+    let me = me.ok().flatten();
+    me.is_none_or(|me| me.event().sender() != room.own_user_id())
+}
+
 async fn summary(room: &Room) -> Value {
     let invited = room.state() == RoomState::Invited;
+    let over = !invited && room.state() != RoomState::Joined;
     let (preview, at) = preview(room).await;
     let tags = room.tags().await.ok().flatten().unwrap_or_default();
     let is_dm = room.is_direct().await.unwrap_or(false) && is_for_two(room).await;
@@ -549,15 +671,17 @@ async fn summary(room: &Room) -> Value {
         "direct": is_dm,
         "contact": contact,
         "invited": invited,
+        "over": over,
         "inviter": inviter,
         "encrypted": room.encryption_state().is_encrypted(),
-        "unread": room.num_unread_messages(),
-        "mentions": room.num_unread_mentions(),
-        "marked_unread": room.is_marked_unread(),
+        // The server takes no word any more on what was read in a chat that is over.
+        "unread": if over { 0 } else { room.num_unread_messages() },
+        "mentions": if over { 0 } else { room.num_unread_mentions() },
+        "marked_unread": !over && room.is_marked_unread(),
         "pinned": tags.contains_key(&TagName::Favorite),
         "archived": tags.contains_key(&archived()),
         "muted": muted,
-        "in_call": room.has_active_room_call(),
+        "in_call": !over && room.has_active_room_call(),
         "people": room.active_members_count(),
         "preview": preview,
         "at": at.map(crate::disappearing::sane),
@@ -780,12 +904,14 @@ async fn info(room: &Room) -> Result<Value> {
     let own = room.own_user_id();
     let me = members.iter().find(|member| member.user_id() == own);
     let can = |check: fn(&matrix_sdk::room::RoomMember) -> bool| me.is_some_and(check);
-    let encryption = room.client().encryption();
+    let client = room.client();
 
     let people = join_all(members.iter().map(|member| {
-        let encryption = encryption.clone();
+        let client = client.clone();
         async move {
-            let identity = encryption
+            let keys = Keys::of(&client, member.user_id()).await.ok().flatten();
+            let identity = client
+                .encryption()
                 .get_user_identity(member.user_id())
                 .await
                 .ok()
@@ -801,7 +927,9 @@ async fn info(room: &Room) -> Result<Value> {
                 },
                 "invited": *member.membership() == MembershipState::Invite,
                 "me": member.user_id() == own,
-                "verified": identity.is_some_and(|identity| identity.is_verified()),
+                "keys": keys.filter(|_| member.user_id() != own),
+                "verified": identity.is_some_and(|identity| identity.is_verified())
+                    && !keys.is_some_and(Keys::stop_sending),
             })
         }
     }))

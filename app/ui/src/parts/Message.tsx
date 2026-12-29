@@ -4,7 +4,7 @@ import { run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, length, machine, membership, profileChange, size, thumbnail } from '../format'
 import { callWords, setting } from '../notes'
 import { hold, mediaUrl, useMedia, useNotHere } from '../media'
-import { elsewhere, plainName } from '../names'
+import { elsewhere, plainName, steady } from '../names'
 import { attempt, say } from '../store'
 import { openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote } from '../types'
@@ -32,6 +32,8 @@ const PROBLEMS: Record<string, string> = {
   someone_else: 'Not sent: this chat is for two, and someone else is in it now.',
   contact_left: 'Not sent: they aren’t in this chat any more.',
   contact_blocked: 'Not sent: you blocked them.',
+  needs_update: 'Not sent: they have to update Nacre first.',
+  keys_incomplete: 'Not sent: their security keys are incomplete.',
   other: 'Not sent.',
 }
 
@@ -47,6 +49,8 @@ type Props = {
   /** The chat's id, and whether it's for two. The summary itself changes with every message in it. */
   room: string
   direct: boolean
+  /** The chat can only be read. */
+  over: boolean
   me: string
   nameOf: (user: string) => string
   firstOfGroup: boolean
@@ -66,7 +70,7 @@ type Props = {
 
 /** In a long chat only the rows that changed are drawn again, so every prop has to stay the same
  *  thing for as long as it says the same. */
-export const MessageRow = memo(function MessageRow({ item, room, direct, me, nameOf, firstOfGroup, lastOfGroup, twin, readBy, read, quoteOver, ended, onReply, onEdit, onJump }: Props) {
+export const MessageRow = memo(function MessageRow({ item, room, direct, over, me, nameOf, firstOfGroup, lastOfGroup, twin, readBy, read, quoteOver, ended, onReply, onEdit, onJump }: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [forwarding, setForwarding] = useState(false)
@@ -80,7 +84,8 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, me, nam
   const isMessage = item.kind === 'message'
   const bare = isMessage && item.type === 'text' && /^(\p{Extended_Pictographic}(\p{Emoji_Modifier}|\uFE0F|\u200D\p{Extended_Pictographic})*\s*){1,3}$/u.test(item.text ?? '') && !item.reply
   const picture = isMessage && (item.type === 'image' || item.type === 'video')
-  const canAct = isMessage && Boolean(item.event)
+  const canForward = isMessage && Boolean(item.event)
+  const canAct = canForward && !over
 
   return (
     <div className="message" role="article" aria-label={`${item.own ? 'You' : name}, ${clock(item.at)}`} data-own={item.own} data-first={firstOfGroup} data-last={lastOfGroup} data-event={item.event ?? undefined} data-state={item.state}>
@@ -123,7 +128,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, me, nam
         {item.reactions?.length > 0 && (
           <div className="reactions">
             {item.reactions.slice(0, MOST).map(({ key, mine, people }) => (
-              <button key={key} type="button" aria-pressed={mine} onClick={() => react(key)} title={people.slice(0, MOST).map((one) => (one === me ? 'You' : nameOf(one))).join(', ')} aria-label={`${[...key].slice(0, 16).join('')}, ${people.slice(0, MOST).map((one) => (one === me ? 'you' : nameOf(one))).join(', ')}`}>
+              <button key={key} type="button" aria-pressed={mine} onClick={() => react(key)} disabled={over} title={people.slice(0, MOST).map((one) => (one === me ? 'You' : nameOf(one))).join(', ')} aria-label={`${[...key].slice(0, 16).join('')}, ${people.slice(0, MOST).map((one) => (one === me ? 'you' : nameOf(one))).join(', ')}`}>
                 {[...key].slice(0, 16).join('')}{people.length > 1 && <small>{people.length}</small>}
               </button>
             ))}
@@ -156,9 +161,9 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, me, nam
           entries={[
             canAct ? { icon: CornerUpLeft, label: 'Reply', run: () => onReply(item) } : null,
             item.text ? { icon: Copy, label: 'Copy text', run: () => navigator.clipboard.writeText(item.text!).then(() => say('Copied')) } : null,
-            canAct ? { icon: Forward, label: 'Forward', run: () => setForwarding(true) } : null,
+            canForward ? { icon: Forward, label: 'Forward', run: () => setForwarding(true) } : null,
             item.editable && item.type === 'text' && canAct ? { icon: Pencil, label: 'Edit', run: () => onEdit(item) } : null,
-            item.own && item.event ? { icon: Trash2, label: 'Delete for everyone', danger: true, run: () => setDeleting(true) } : null,
+            item.own && item.event && !over ? { icon: Trash2, label: 'Delete for everyone', danger: true, run: () => setDeleting(true) } : null,
             !item.event ? { icon: Trash2, label: 'Don’t send', danger: true, run: () => void attempt(run('timeline.cancel', which)) } : null,
           ]}
         />
@@ -219,7 +224,7 @@ function linked(text: string, mentions: string[] | undefined, nameOf: (user: str
   const names = (mentions ?? []).slice(0, 100).map((user) => `@${nameOf(user)}`).filter((name) => name.length > 1)
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const pattern = new RegExp(`(https?://[^\\s<>"]+[^\\s<>".,;:!?)\\]}'’]${names.length ? `|${names.map(escape).join('|')}` : ''})`, 'g')
-  return text.split(pattern).map((part, index) => {
+  return steady(text).split(pattern).map((part, index) => {
     if (index % 2 === 0) return part
     if (!part.startsWith('http')) return <span key={index} className="mention">{part}</span>
     const real = elsewhere(part)
@@ -283,15 +288,17 @@ export async function save(file: FileInfo) {
 function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boolean }) {
   const [open, setOpen] = useState(false)
   const small = thumbnail(file)
+  const smallAway = useNotHere(small ?? file.source)
   // Without a small picture the whole one is fetched. A large one only when someone asks for it.
-  const waits = !small && kind === 'image' && (away || !((file.info?.size ?? Infinity) <= 2e6))
-  const { url, failed } = useMedia(small ?? (kind === 'image' && !waits ? file.source : null), small ? 'image/jpeg' : file.info?.mimetype, true, small ? file.info?.thumbnail_info?.size : file.info?.size)
+  const waits = small ? smallAway : kind === 'image' && (away || !((file.info?.size ?? Infinity) <= 2e6))
+  const shown = small ?? (kind === 'image' ? file.source : null)
+  const { url, failed } = useMedia(waits ? null : shown, small ? 'image/jpeg' : file.info?.mimetype, true, small ? file.info?.thumbnail_info?.size : file.info?.size, true)
   const { w = 4, h = 3 } = file.info ?? {}
   const width = Math.min(320, Math.max(150, (w / h) * 340))
   return (
     <>
       <button type="button" className="picture-button" style={{ width, aspectRatio: `${w} / ${h}` }} onClick={() => setOpen(true)} aria-label={`Open ${FILE_WORDS[kind].toLowerCase()} ${file.name}${kind === 'video' && file.info?.duration ? `, ${length(file.info.duration)}` : ''}`}>
-        {url ? <img src={url} alt="" /> : failed ? <span className="picture-gone">Not shown</span> : waits ? <span className="picture-gone">Photo{file.info?.size ? `, ${size(file.info.size)}` : ''}</span> : !away && <span className="picture-wait" />}
+        {url ? <img src={url} alt="" /> : failed ? <span className="picture-gone">Not shown</span> : waits ? <span className="picture-gone">{FILE_WORDS[kind]}{file.info?.size ? `, ${size(file.info.size)}` : ''}</span> : !away && <span className="picture-wait" />}
         {kind === 'video' && <span className="play"><Play size={24} fill="currentColor" aria-hidden /></span>}
         {kind === 'video' && file.info?.duration && <span className="duration">{length(file.info.duration)}</span>}
       </button>

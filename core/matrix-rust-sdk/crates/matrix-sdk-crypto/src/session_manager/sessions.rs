@@ -39,7 +39,6 @@ use crate::{
     types::{
         EventEncryptionAlgorithm,
         events::EventType,
-        one_time_key_algorithm,
         requests::{OutgoingRequest, ToDeviceRequest},
     },
 };
@@ -239,7 +238,7 @@ impl SessionManager {
                     let sessions = self.store.get_sessions(&sender_key.to_base64()).await?;
 
                     let is_missing = if let Some(sessions) = sessions {
-                        sessions.lock().await.is_empty()
+                        !sessions.lock().await.iter().any(|session| device.can_use(session))
                     } else {
                         true
                     };
@@ -255,7 +254,7 @@ impl SessionManager {
                         missing_session_devices_by_user
                             .entry(user_id.to_owned())
                             .or_default()
-                            .insert(device_id, one_time_key_algorithm());
+                            .insert(device_id, device.one_time_key_algorithm());
                     }
                 } else {
                     failed_devices_by_user
@@ -269,10 +268,9 @@ impl SessionManager {
 
         // Add the list of sessions that for some reason automatically need to
         // create an Olm session.
-        for (user, device_ids) in self.users_for_key_claim.read().iter() {
-            missing_session_devices_by_user.entry(user.to_owned()).or_default().extend(
-                device_ids.iter().map(|device_id| (device_id.clone(), one_time_key_algorithm())),
-            );
+        let users_for_key_claim = self.users_for_key_claim.read().clone();
+        for (user, devices) in self.store.one_time_key_algorithms(users_for_key_claim).await? {
+            missing_session_devices_by_user.entry(user).or_default().extend(devices);
         }
 
         if tracing::level_enabled!(tracing::Level::DEBUG) {
@@ -342,7 +340,7 @@ impl SessionManager {
                     continue;
                 };
                 if let Some(sessions) = self.store.get_sessions(&sender_key.to_base64()).await? {
-                    reached |= !sessions.lock().await.is_empty();
+                    reached |= sessions.lock().await.iter().any(|session| device.can_use(session));
                 }
             }
             if !reached {

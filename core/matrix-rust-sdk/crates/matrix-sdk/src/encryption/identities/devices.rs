@@ -14,6 +14,8 @@
 
 use std::{collections::BTreeMap, ops::Deref};
 
+#[cfg(feature = "post-quantum")]
+use matrix_sdk_base::crypto::CertificateState;
 use matrix_sdk_base::crypto::{
     Device as BaseDevice, DeviceData, LocalTrust, UserDevices as BaseUserDevices,
     store::CryptoStoreError,
@@ -552,6 +554,13 @@ impl Device {
     pub fn is_cross_signed_by_owner(&self) -> bool {
         self.inner.is_cross_signed_by_owner()
     }
+
+    /// Does the device count by its certificate? Without one it can still count
+    /// if we have known it since before there were any.
+    #[cfg(feature = "post-quantum")]
+    pub fn has_certificate(&self) -> bool {
+        self.inner.hybrid().is_some() && self.inner.is_cross_signed_by_owner()
+    }
 }
 
 /// The collection of all the [`Device`]s a user has.
@@ -562,6 +571,13 @@ pub struct UserDevices {
 }
 
 impl UserDevices {
+    /// What the certificates of these devices mean for sending the user
+    /// something.
+    #[cfg(feature = "post-quantum")]
+    pub fn certificates(&self) -> CertificateState {
+        self.inner.certificates()
+    }
+
     /// Get the specific device with the given device ID.
     pub fn get(&self, device_id: &DeviceId) -> Option<Device> {
         self.inner.get(device_id).map(|d| Device { inner: d, client: self.client.clone() })

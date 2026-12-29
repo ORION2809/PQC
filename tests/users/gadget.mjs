@@ -182,7 +182,8 @@ export class Gadget {
   /** Asks the engine again what is in a chat. This cuts the interface off from its news, so only at the end. */
   diagnose(room, event) {
     return this.page.evaluate(async ([room, event]) => {
-      const all = window.ear.told[room] ?? {}
+      // On a real phone nobody listens in.
+      const all = window.ear?.told[room] ?? {}
       const last = Object.entries(all).at(-1)
       const from = last?.[1].items ?? []
       return { sessions: Object.keys(all), told: from.some((one) => one.event === event), toldCount: from.length, steps: last?.[1].steps.slice(-25), tail: from.slice(-4) }
@@ -271,10 +272,22 @@ export class Gadget {
       view.dispatchEvent(new Event('scroll'))
       return false
     }), limit, 150)
+    // What a person would see who keeps scrolling up in vain.
+    const how = whole ? null : await this.page.evaluate(async () => {
+      const looks = []
+      for (let time = 0; time < 8; time++) {
+        const view = document.querySelector('.timeline')
+        const drawn = view?.querySelectorAll('.message') ?? []
+        looks.push({ top: Math.round(view?.scrollTop ?? -1), height: view?.scrollHeight, inside: view?.clientHeight, drawn: drawn.length, first: drawn[0]?.dataset.event?.slice(0, 8), older: view?.querySelector('.older')?.className, toEnd: Boolean(document.querySelector('.to-end')) })
+        if (view) { view.scrollTop = 0; view.dispatchEvent(new Event('scroll')) }
+        await new Promise((next) => setTimeout(next, 250))
+      }
+      return looks
+    }).catch(() => null)
     // The beginning can be on the screen a moment before the last messages under it.
     let list = await this.messages()
     await until(async () => { const before = list.length; await wait(400); list = await this.messages(); return list.length === before }, 10_000, 0)
-    return { whole: Boolean(whole), list }
+    return { whole: Boolean(whole), how, list }
   }
   async toEnd() {
     await this.page.evaluate(() => { const view = document.querySelector('.timeline'); if (view) { view.scrollTop = view.scrollHeight; view.dispatchEvent(new Event('scroll')) } })

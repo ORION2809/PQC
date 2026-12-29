@@ -243,6 +243,18 @@ pub struct Client {
     pub(crate) inner: Arc<ClientInner>,
 }
 
+/// One lock for each room.
+#[cfg(feature = "e2e-encryption")]
+#[derive(Default)]
+pub(crate) struct RoomLocks(StdMutex<BTreeMap<OwnedRoomId, Arc<Mutex<()>>>>);
+
+#[cfg(feature = "e2e-encryption")]
+impl RoomLocks {
+    pub(crate) fn of(&self, room: &RoomId) -> Arc<Mutex<()>> {
+        self.0.lock().unwrap().entry(room.to_owned()).or_default().clone()
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ClientLocks {
     /// Lock ensuring that only a single room may be marked as a DM at once.
@@ -286,6 +298,11 @@ pub(crate) struct ClientLocks {
     /// flight per room.
     #[cfg(feature = "e2e-encryption")]
     pub(crate) group_session_deduplicated_handler: DeduplicatingHandler<OwnedRoomId>,
+
+    /// Locks making sure that only one message at a time is encrypted for a
+    /// room.
+    #[cfg(feature = "e2e-encryption")]
+    pub(crate) encrypting: RoomLocks,
 
     /// Lock making sure we're only doing one key claim request at a time.
     #[cfg(feature = "e2e-encryption")]
@@ -4692,6 +4709,17 @@ impl Client {
             sleep(Duration::from_millis(10)).await;
         }
         false
+    }
+
+    /// Send every request from now on with another HTTP client, and so over new
+    /// connections.
+    ///
+    /// After a change of the network or a long sleep, the old connections can
+    /// be dead without anyone knowing yet. A request that is sent over one of
+    /// them waits until it times out.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn use_new_connections(&self, client: reqwest::Client) {
+        *self.inner.http_client.newer.write().unwrap() = Some(client);
     }
 
     /// Wait until the server has told this client about its rooms at some point

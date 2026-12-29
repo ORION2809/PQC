@@ -9,14 +9,12 @@ concurrency: { group: "bugs-${{ github.ref }}", cancel-in-progress: true }
 permissions: { contents: read }
 
 jobs:
-  bugs:
+  engine:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 60
     env: { CARGO_INCREMENTAL: 0 }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with: { node-version: 22 }
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         id: built
         with:
@@ -30,6 +28,23 @@ jobs:
           cargo build --locked -p nacre-bridge -p nacre-call-token
           mkdir -p ../built && strip -o ../built/nacre-bridge target/debug/nacre-bridge && strip -o ../built/nacre-call-token target/debug/nacre-call-token
           cd ../core/matrix-rust-sdk && CARGO_TARGET_DIR=../../app/target cargo test -p matrix-sdk-search --lib
+  # Side by side, because one after the other takes longer than the time between two pushes.
+  bugs:
+    needs: engine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: { part: [0, 1, 2, 3] }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 22 }
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: built
+          key: test-users-${{ hashFiles('app/engine/**', 'app/bridge/**', 'app/call-token/**', 'app/Cargo.lock', 'core/**') }}
+          fail-on-cache-miss: true
       - name: Servers and interface
         run: |
           python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
@@ -41,4 +56,4 @@ jobs:
       - name: The steps of each bug
         run: |
           export NACRE_BIN=$PWD/built PYTHON=~/synapse/bin/python LIVEKIT=/usr/local/bin/livekit-server NACRE_SHIM_LIB=/tmp/shim.so
-          xvfb-run -a -s "-screen 0 1600x1200x24" node --no-warnings tests/users/bugs.mjs --out ~/bugs
+          xvfb-run -a -s "-screen 0 1600x1200x24" node --no-warnings tests/users/bugs.mjs --out ~/bugs --part ${{ matrix.part }}/4

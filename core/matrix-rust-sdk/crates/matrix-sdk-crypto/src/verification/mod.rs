@@ -13,6 +13,8 @@
 // limitations under the License.
 
 mod cache;
+#[cfg(feature = "post-quantum")]
+mod compared_keys;
 mod event_enums;
 mod machine;
 #[cfg(feature = "qrcode")]
@@ -23,6 +25,8 @@ mod sas;
 use std::{collections::HashMap, ops::Deref, sync::Arc};
 
 use as_variant::as_variant;
+#[cfg(feature = "post-quantum")]
+use compared_keys::ComparedKeys;
 use event_enums::OutgoingContent;
 pub use machine::VerificationMachine;
 #[cfg(feature = "qrcode")]
@@ -128,6 +132,13 @@ pub fn format_emojis(emojis: [Emoji; 7]) -> String {
 #[error("our private cross-signing keys don't match our public identity")]
 pub(crate) struct MismatchedCrossSigningIdentity;
 
+/// We don't have all the keys of the other device and its owner's identity, so
+/// comparing pictures would say nothing about them.
+#[cfg(feature = "post-quantum")]
+#[derive(Debug, thiserror::Error)]
+#[error("the other device or its owner's identity has no certificate")]
+pub(crate) struct MissingKeys;
+
 impl VerificationStore {
     pub async fn get_device(
         &self,
@@ -186,7 +197,23 @@ impl VerificationStore {
             );
             Err(CryptoStoreError::backend(MismatchedCrossSigningIdentity))
         } else {
+            #[cfg(feature = "post-quantum")]
+            let compared = {
+                let fingerprint = own_public_identity
+                    .as_ref()
+                    .and_then(|identity| identity.hybrid().fingerprint().copied());
+                ComparedKeys::new(
+                    &self.account,
+                    self.ml_dsa_key().as_ref(),
+                    fingerprint,
+                    &device_being_verified,
+                    identity_being_verified.as_ref(),
+                )
+            };
+
             Ok(IdentitiesBeingVerified {
+                #[cfg(feature = "post-quantum")]
+                compared,
                 private_identity: own_private_identity,
                 store: self.clone(),
                 device_being_verified,
@@ -218,6 +245,12 @@ impl VerificationStore {
 
     pub fn inner(&self) -> &CryptoStoreWrapper {
         self.inner.deref()
+    }
+
+    /// This device's ML-DSA key.
+    #[cfg(feature = "post-quantum")]
+    fn ml_dsa_key(&self) -> Option<vodozemac::MlDsa65PublicKey> {
+        self.inner.ml_dsa_key.get().map(|key| key.public_key().clone())
     }
 }
 
@@ -506,9 +539,18 @@ pub struct IdentitiesBeingVerified {
     device_being_verified: DeviceData,
     own_identity: Option<OwnUserIdentityData>,
     identity_being_verified: Option<UserIdentityData>,
+    /// The keys as they were when this began.
+    #[cfg(feature = "post-quantum")]
+    compared: Option<ComparedKeys>,
 }
 
 impl IdentitiesBeingVerified {
+    /// Do we have all the keys that the pictures have to depend on?
+    #[cfg(feature = "post-quantum")]
+    fn can_compare(&self) -> bool {
+        self.compared.is_some() || !crate::identities::certificate::required()
+    }
+
     #[cfg(feature = "qrcode")]
     async fn can_sign_devices(&self) -> bool {
         self.private_identity.can_sign_devices().await
@@ -675,11 +717,16 @@ impl IdentitiesBeingVerified {
         let identity = self.store.get_user_identity(self.other_user_id()).await?;
 
         Ok(if let Some(identity) = identity {
-            if self
-                .identity_being_verified
-                .as_ref()
-                .is_some_and(|i| i.master_key() == identity.master_key())
-            {
+            let is_same = |i: &UserIdentityData| i.is_same_identity(&identity);
+            #[cfg(feature = "post-quantum")]
+            let was_compared = match &self.compared {
+                Some(compared) => compared.is_about_identity(&identity),
+                None => self.can_compare(),
+            };
+            #[cfg(not(feature = "post-quantum"))]
+            let was_compared = true;
+
+            if was_compared && self.identity_being_verified.as_ref().is_some_and(is_same) {
                 if verified_identities.is_some_and(|i| {
                     i.iter().any(|verified| verified.user_id() == identity.user_id())
                 }) {
@@ -689,11 +736,16 @@ impl IdentitiesBeingVerified {
                         the remote user: marking as verified."
                     );
 
-                    let should_request_secrets = if let UserIdentityData::Own(i) = &identity {
-                        i.mark_as_verified();
-                        true
-                    } else {
-                        false
+                    let should_request_secrets = match &identity {
+                        UserIdentityData::Own(i) => {
+                            i.mark_as_verified();
+                            true
+                        }
+                        UserIdentityData::Other(_i) => {
+                            #[cfg(feature = "post-quantum")]
+                            _i.mark_as_checked();
+                            false
+                        }
                     };
 
                     (Some(identity), should_request_secrets)
@@ -752,6 +804,19 @@ impl IdentitiesBeingVerified {
                 device_id = ?device.device_id(),
                 "The device keys have changed while an interactive verification \
                  was going on, not marking the device as verified.",
+            );
+            return Ok(None);
+        }
+
+        #[cfg(feature = "post-quantum")]
+        let mut device = device;
+        #[cfg(feature = "post-quantum")]
+        if !self.compared.as_ref().map_or(self.can_compare(), |keys| keys.add_to(&mut device)) {
+            warn!(
+                user_id = ?device.user_id(),
+                device_id = ?device.device_id(),
+                "The device's ML-DSA key isn't the one that was compared, \
+                 not marking the device as verified.",
             );
             return Ok(None);
         }

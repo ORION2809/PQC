@@ -3,8 +3,8 @@
 
 #![recursion_limit = "512"]
 
-// ML-KEM is to run in libcrux's portable code only, so the rest of it stays out of the build. Cargo reads
-// that from app/.cargo/config.toml, and only when it's started in app/ or below.
+// ML-KEM and ML-DSA are to run in libcrux's portable code only, so the rest of it stays out of the build.
+// Cargo reads that from app/.cargo/config.toml, and only when it's started in app/ or below.
 const _: () = assert!(
     option_env!("LIBCRUX_DISABLE_SIMD128").is_some()
         && option_env!("LIBCRUX_DISABLE_SIMD256").is_some(),
@@ -31,7 +31,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use futures_util::future::BoxFuture;
@@ -70,7 +70,7 @@ struct Inner {
     /// How often the account was closed since the app started.
     closed: AtomicU64,
     short_passcode: AtomicBool,
-    /// When the user last gave their password or passcode for something that only they may do.
+    /// When the user last gave their password for something that only they may do.
     proven: std::sync::Mutex<Option<Instant>>,
     /// The server is being asked whether an ended session is over for good.
     asking: AtomicBool,
@@ -86,7 +86,8 @@ pub(crate) struct Active {
     pub verifications: Mutex<HashMap<String, trust::Flow>>,
     pub call: Mutex<Option<Arc<calls::OpenCall>>>,
     pub joining: calls::Joining,
-    pub rings: calls::Rings,
+    pub rings: calls::Lately,
+    pub comparisons: calls::Lately,
     pub news: timeline::News,
     /// When a check of people's keys last took too long.
     pub key_check: std::sync::Mutex<Option<Instant>>,
@@ -171,22 +172,68 @@ impl Engine {
     async fn answer(&self, command: &str, args: Value) -> Result<Value> {
         let closed = self.0.closed.load(Ordering::SeqCst);
         let area = command.split_once('.').map_or(command, |(area, _)| area);
-        let answer = match area {
-            // On the heap: these futures are too big for a phone thread's stack.
+        let mut tries = 0;
+        let answer = loop {
+            let from = Instant::now();
+            let answer = self.carry_out(area, command, args.clone()).await;
+            let brief = |error: &Error| {
+                ["offline", "slow_down"].contains(&error.code)
+                    && from.elapsed() < Duration::from_secs(2)
+            };
+            tries += 1;
+            if tries == 3
+                || !HARMLESS_TWICE.contains(&command)
+                || !answer.as_ref().is_err_and(brief)
+                || closed != self.0.closed.load(Ordering::SeqCst)
+            {
+                break answer;
+            }
+            tokio::time::sleep(tries * Duration::from_millis(600)).await;
+        };
+        // Someone locked the app or signed out meanwhile. What this found, or why it broke off, is no
+        // longer for the screen.
+        if closed != self.0.closed.load(Ordering::SeqCst) && !["account", "app"].contains(&area) {
+            return Err(Error::new("locked", "Unlock the app first."));
+        }
+        answer?.ok_or_else(|| Error::bad_request(format!("Unknown command {command}")))
+    }
+
+    async fn carry_out(&self, area: &str, command: &str, args: Value) -> Result<Option<Value>> {
+        // On the heap: these futures are too big for a phone thread's stack.
+        Ok(match area {
             "account" | "app" => Box::pin(self.account_command(command, args)).await?,
             "rooms" | "people" => Box::pin(self.rooms_command(command, args)).await?,
             "timeline" | "media" => Box::pin(self.timeline_command(command, args)).await?,
             "calls" => Box::pin(self.calls_command(command, args)).await?,
             "trust" => Box::pin(self.trust_command(command, args)).await?,
             _ => None,
-        };
-        // Someone locked the app or signed out meanwhile. What this found is no longer for the screen.
-        if closed != self.0.closed.load(Ordering::SeqCst) && !["account", "app"].contains(&area) {
-            return Err(Error::new("locked", "Unlock the app first."));
-        }
-        answer.ok_or_else(|| Error::bad_request(format!("Unknown command {command}")))
+        })
     }
 }
+
+/// What only asks, or sets something to what it already may be. When the connection breaks for a
+/// moment, the app tries these again by itself before it bothers anyone.
+const HARMLESS_TWICE: [&str; 19] = [
+    "account.profile",
+    "account.server_keeps",
+    "account.set_profile",
+    "people.block",
+    "people.blocked",
+    "people.search",
+    "rooms.accept",
+    "rooms.archive",
+    "rooms.change",
+    "rooms.info",
+    "rooms.leave",
+    "rooms.mark_unread",
+    "rooms.mute",
+    "rooms.pin",
+    "rooms.set_role",
+    "timeline.delete",
+    "trust.contact",
+    "trust.devices",
+    "trust.rename_device",
+];
 
 pub(crate) fn parse<T: DeserializeOwned>(args: Value) -> Result<T> {
     Ok(serde_json::from_value(args)?)

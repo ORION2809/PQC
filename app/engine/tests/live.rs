@@ -396,6 +396,81 @@ impl ByHand {
     }
 }
 
+/// Someone in a chat whose app sends whatever they like. Everything about their account is in order.
+struct Anyone {
+    client: matrix_sdk::Client,
+    user: String,
+}
+
+impl Anyone {
+    async fn new(server: &str) -> Self {
+        use matrix_sdk::{authentication::matrix::MatrixSession, encryption::EncryptionSettings};
+        let username = format!(
+            "anyone{:x}",
+            u32::from_be_bytes(random_secret()[..4].try_into().unwrap())
+        );
+        let made = matrix_sdk::reqwest::Client::new()
+            .post(format!("{server}/_matrix/client/v3/register"))
+            .body(
+                json!({
+                    "username": username, "password": PASSWORD, "auth": { "type": "m.login.dummy" },
+                })
+                .to_string(),
+            )
+            .send()
+            .await
+            .unwrap();
+        let session: Value = serde_json::from_str(&made.text().await.unwrap()).unwrap();
+        let client = matrix_sdk::Client::builder()
+            .homeserver_url(server)
+            .with_encryption_settings(EncryptionSettings {
+                auto_enable_cross_signing: true,
+                ..Default::default()
+            })
+            .build()
+            .await
+            .unwrap();
+        let user = session["user_id"].as_str().unwrap().to_owned();
+        let session: MatrixSession = serde_json::from_value(session).unwrap();
+        client.restore_session(session).await.unwrap();
+        client
+            .encryption()
+            .wait_for_e2ee_initialization_tasks()
+            .await;
+        let syncing = client.clone();
+        tokio::spawn(async move { syncing.sync(Default::default()).await });
+        Self { client, user }
+    }
+
+    /// Go into the group that they were invited to.
+    async fn join(&self, room: &str) {
+        let room = matrix_sdk::ruma::RoomId::parse(room).unwrap();
+        for _ in 0..120 {
+            if let Some(known) = self.client.get_room(&room)
+                && known.join().await.is_ok()
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        panic!("no invite");
+    }
+
+    async fn send(&self, room: &str, kind: &str, content: Value) -> String {
+        let id = matrix_sdk::ruma::RoomId::parse(room).unwrap();
+        let room = self.client.get_room(&id).unwrap();
+        let sent = room.send_raw(kind, content).await.unwrap();
+        sent.response.event_id.to_string()
+    }
+
+    async fn delete(&self, room: &str, event: &str) {
+        let id = matrix_sdk::ruma::RoomId::parse(room).unwrap();
+        let event = matrix_sdk::ruma::EventId::parse(event).unwrap();
+        let room = self.client.get_room(&id).unwrap();
+        room.redact(&event, None, None).await.unwrap();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn deleting_a_message_doesnt_depend_on_what_others_wrote_about_it() {
     let Some(server) = server() else { return };
@@ -613,15 +688,18 @@ async fn files_come_by_themselves_but_not_without_end() {
     }
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     let line = Line::new(&server).await;
-    let ((alice, _, _), (bob, bob_id, _)) =
-        tokio::join!(register(&server, "alice"), register(&line.address, "bob"));
-    let room = chat(&alice, &bob, &bob_id).await;
-    let send = async |name: &str, length: usize| {
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&line.address, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    let send = async |who: &Device, name: &str, length: usize| {
         let file = json!({
             "room": room, "name": "file.pdf", "mime": "application/pdf", "caption": name,
             "data": STANDARD.encode(name.as_bytes()[..1].repeat(length)),
         });
-        alice.run("timeline.send_file", file).await;
+        who.run("timeline.send_file", file).await;
         let message = bob.sees(&room, name).await;
         let file = message["file"].clone();
         // It comes by itself a moment later.
@@ -629,20 +707,18 @@ async fn files_come_by_themselves_but_not_without_end() {
         (message["event"].clone(), file)
     };
     let waiting = async |some: &[&Value]| {
-        let uris: Vec<_> = some
-            .iter()
-            .map(|file| &file["source"]["file"]["url"])
-            .collect();
+        let sources: Vec<_> = some.iter().map(|file| &file["source"]).collect();
         bob.until("what waits", "media.waiting", json!({}), |list| {
-            *list == json!(uris)
+            *list == json!(sources)
         })
         .await;
     };
-    let (_, large) = send("large", 60_000).await;
+    let (_, large) = send(&alice, "large", 60_000).await;
     waiting(&[&large]).await;
-    let (message, first) = send("a", 45_000).await;
-    let (_, second) = send("b", 45_000).await;
-    let (_, third) = send("c", 45_000).await;
+    let (message, first) = send(&alice, "a", 45_000).await;
+    // One person's files take half of the day at most.
+    let (_, third) = send(&alice, "b", 45_000).await;
+    let (_, second) = send(&carol, "c", 45_000).await;
     waiting(&[&large, &third]).await;
     // Alice has them: she sent them.
     assert_eq!(alice.run("media.waiting", json!({})).await, json!([]));
@@ -662,7 +738,7 @@ async fn files_come_by_themselves_but_not_without_end() {
     waiting(&[&third]).await;
 
     // What arrives has to be about as large as the message says.
-    let (_, huge) = send("huge", 100_000).await;
+    let (_, huge) = send(&alice, "huge", 100_000).await;
     let refused = get(&huge, &json!(1_000));
     let refused = bob.engine.dispatch("media.get", refused).await;
     assert_eq!(refused.unwrap_err().code, "too_big");
@@ -683,7 +759,187 @@ async fn files_come_by_themselves_but_not_without_end() {
     .await;
     *line.stuck.lock().unwrap() = Some("/media/download/");
     assert!(from_here(&second).await, "the other file went as well");
-    assert!(!from_here(&first).await, "the file is still on the device");
+    for _ in 0..10 {
+        if !from_here(&first).await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    panic!("the file is still on the device");
+}
+
+/// Needs `NACRE_TEST_FILES` as above.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_that_cant_be_opened_count_as_well() {
+    let Some(server) = server() else { return };
+    if std::env::var("NACRE_TEST_FILES").as_deref() != Ok("50000,120000") {
+        eprintln!("NACRE_TEST_FILES isn't set, so this test is skipped");
+        return;
+    }
+    let ((bob, _, _), carol) = tokio::join!(register(&server, "bob"), Anyone::new(&server));
+    let people = json!({ "name": "Crew", "people": [carol.user] });
+    let room = bob.run("rooms.start_group", people).await["room"].clone();
+    let room = room.as_str().unwrap();
+    carol.join(room).await;
+    bob.until("everyone", "rooms.info", json!({ "room": room }), |info| {
+        let people = info["people"].as_array().unwrap();
+        people.iter().filter(|one| one["invited"] == false).count() == 2
+    })
+    .await;
+    bob.run("timeline.open", json!({ "room": room })).await;
+    let upload = async |length: usize| {
+        let bytes = matrix_sdk::reqwest::Client::new()
+            .post(format!("{server}/_matrix/media/v3/upload"))
+            .bearer_auth(carol.client.access_token().unwrap())
+            .body(vec![7; length]);
+        let answer = bytes.send().await.unwrap().text().await.unwrap();
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        json!({
+            "url": answer["content_uri"], "v": "v2", "iv": "AAAAAAAAAAAAAAAAAAAAAA",
+            "hashes": { "sha256": "A".repeat(43) },
+            "key": { "kty": "oct", "key_ops": ["encrypt", "decrypt"], "alg": "A256CTR",
+                     "ext": true, "k": "A".repeat(43) },
+        })
+    };
+    let mut last = Value::Null;
+    for _ in 0..2 {
+        last = upload(45_000).await;
+        let content = json!({
+            "msgtype": "m.file", "body": "a file", "filename": "a file", "file": last,
+            "info": { "size": 45_000 },
+        });
+        carol.send(room, "m.room.message", content).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    let is_last = |one: &Value| one["file"]["url"] == last["url"];
+    bob.until("what waits", "media.waiting", json!({}), |list| {
+        list.as_array().unwrap().iter().any(is_last)
+    })
+    .await;
+
+    // The same for the small pictures that a chat shows by itself.
+    let refused = async |file: &Value, size: Value| {
+        let args = json!({ "source": { "file": file }, "size": size, "unasked": true });
+        let answer = bob.engine.dispatch("media.get", args).await;
+        answer.unwrap_err().code
+    };
+    assert_eq!(refused(&last, json!(45_000)).await, "later");
+    let large = upload(3_000_000).await;
+    assert_eq!(refused(&large, json!(null)).await, "too_big");
+}
+
+/// Everyone in a chat can write the address of its files into a message of their own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_goes_only_with_the_message_it_came_with() {
+    let Some(server) = server() else { return };
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let between = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _), carol) = tokio::join!(
+        register(&server, "alice"),
+        register(&between.address, "bob"),
+        Anyone::new(&server)
+    );
+    let people = json!({ "name": "Crew", "people": [bob_id, carol.user] });
+    let room = alice.run("rooms.start_group", people).await["room"].clone();
+    let room = room.as_str().unwrap();
+    bob.until("the invite", "rooms.list", json!({}), |list| {
+        list["rooms"][0]["id"] == *room
+    })
+    .await;
+    bob.run("rooms.accept", json!({ "room": room })).await;
+    carol.join(room).await;
+    for one in [&alice, &bob] {
+        one.until("everyone", "rooms.info", json!({ "room": room }), |info| {
+            let people = info["people"].as_array().unwrap();
+            people.iter().filter(|one| one["invited"] == false).count() == 3
+        })
+        .await;
+        one.run("timeline.open", json!({ "room": room })).await;
+    }
+    alice
+        .run(
+            "timeline.send_file",
+            json!({
+                "room": room, "name": "pier.pdf", "mime": "application/pdf", "caption": "The pier",
+                "data": STANDARD.encode(b"A picture".repeat(500)),
+            }),
+        )
+        .await;
+    let first = bob.sees(room, "The pier").await;
+    let source = &first["file"]["source"];
+    // It comes by itself. From then on the server doesn't have it any more.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let forgotten = |request: &str| {
+        let gone = json!({ "errcode": "M_NOT_FOUND", "error": "gone" });
+        request.contains("/media/").then_some((404, gone))
+    };
+    between.set(forgotten);
+    let is_here = async |who: &Device| {
+        let got = who
+            .engine
+            .dispatch("media.get", json!({ "source": source }));
+        got.await.is_ok()
+    };
+    assert!(is_here(&bob).await);
+
+    let mut other_key = source["file"].clone();
+    other_key["key"]["k"] = json!("A".repeat(43));
+    for file in [&source["file"], &other_key] {
+        let content = json!({
+            "msgtype": "m.file", "body": "mine", "filename": "mine", "file": file,
+            "info": { "size": 1_000_000_000 },
+        });
+        let event = carol.send(room, "m.room.message", content).await;
+        let of = |items: &[Value], kind: &str| {
+            let one = items.iter().find(|item| item["event"] == *event);
+            one.is_some_and(|one| one["kind"] == kind)
+        };
+        bob.messages(room, "Carol's message", |items| of(items, "message"))
+            .await;
+        carol.delete(room, &event).await;
+        bob.messages(room, "the deletion", |items| of(items, "deleted"))
+            .await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(is_here(&bob).await, "it went with Carol's message");
+    }
+
+    // A deletion that nobody asked for, or could ask for.
+    let event = first["event"].clone();
+    let answers = Mutex::new(0);
+    let invented = json!({ "pos": "0", "rooms": { room: { "timeline": [{
+        "type": "m.room.redaction", "event_id": "$invented", "sender": "@nobody:pqc.localhost",
+        "origin_server_ts": 1_700_000_000_000_u64, "redacts": event, "content": { "redacts": event },
+    }] } } });
+    between.set(move |request| {
+        let mut answers = answers.lock().unwrap();
+        if request.contains("/sync") && *answers < 6 {
+            *answers += 1;
+            return Some((200, invented.clone()));
+        }
+        forgotten(request)
+    });
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    bob.sees(room, "The pier").await;
+    assert!(
+        is_here(&bob).await,
+        "it went with a deletion that didn't count"
+    );
+
+    // With its own message it goes.
+    alice
+        .run("timeline.delete", json!({ "room": room, "event": event }))
+        .await;
+    bob.messages(room, "the deletion", |items| {
+        find(items, "The pier").is_none()
+    })
+    .await;
+    for _ in 0..40 {
+        if !is_here(&bob).await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    panic!("the file is still on the device");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -904,6 +1160,43 @@ async fn comparing_emoji_verifies_a_contact() {
     .await;
 }
 
+/// The question covers the whole app, so not everyone can ask it as often as they like.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_few_requests_to_compare_get_through_and_none_from_blocked_people() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    chat(&alice, &bob, &bob_id).await;
+    let alice_id = alice.run("app.state", json!({})).await["user_id"].clone();
+    let block = async |on: bool| {
+        bob.run("people.block", json!({ "user": alice_id, "on": on }))
+            .await;
+        bob.until("the list", "people.blocked", json!({}), |list| {
+            list["people"].as_array().unwrap().contains(&alice_id) == on
+        })
+        .await;
+    };
+    block(true).await;
+    let mut events = bob.engine.events();
+    let ask = async || {
+        let asked = alice.run("trust.verify", json!({ "user": bob_id })).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        alice.run("trust.verify_cancel", asked).await;
+    };
+    ask().await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    block(false).await;
+    for _ in 0..7 {
+        ask().await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let mut asked = 0;
+    while let Ok(event) = events.try_recv() {
+        asked += usize::from(event.event == "trust.verification" && event.data["step"] == "asked");
+    }
+    assert_eq!(asked, 5);
+}
+
 /// Bob gets a new identity while Alice still looks at the one before it.
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_identity_that_was_shown_is_accepted() {
@@ -914,6 +1207,8 @@ async fn only_the_identity_that_was_shown_is_accepted() {
     let new_identity = async |before: Value| {
         bob.run("trust.start_over", json!({ "password": PASSWORD }))
             .await;
+        // Without this it isn't finished, and starting over goes on with the same one.
+        bob.run("trust.create_recovery", json!({})).await;
         let changed = alice
             .until(
                 "the change",
@@ -928,7 +1223,30 @@ async fn only_the_identity_that_was_shown_is_accepted() {
         changed["people"][0]["identity"].clone()
     };
     let shown = new_identity(Value::Null).await;
+    let again = async || {
+        let changed = alice.run("trust.changed", json!({ "room": room })).await;
+        changed["people"][0]["again"].clone()
+    };
+    assert_eq!(again().await, false);
     let newer = new_identity(shown.clone()).await;
+    assert_eq!(again().await, true);
+    // Alice may come back to it much later, in an app that started again.
+    alice
+        .run("app.set_passcode", json!({ "passcode": "2718281" }))
+        .await;
+    alice.run("app.lock", json!({})).await;
+    alice
+        .run("app.unlock", json!({ "passcode": "2718281" }))
+        .await;
+    alice.run("timeline.open", json!({ "room": room })).await;
+    assert_eq!(again().await, true);
+    alice
+        .run(
+            "trust.ask_again",
+            json!({ "user": bob_id, "identity": newer }),
+        )
+        .await;
+    assert_eq!(again().await, false);
 
     let refused = alice
         .engine
@@ -953,6 +1271,66 @@ async fn only_the_identity_that_was_shown_is_accepted() {
         .await;
     alice.run("timeline.send", message).await;
     bob.sees(&room, "for Bob alone").await;
+}
+
+/// What anyone gets from the server about a device.
+async fn certificate(asker: &ByHand, user: &str, device: &str) -> Option<String> {
+    let query = json!({ "device_keys": { user: [device] } });
+    let answer = asker.ask("POST", "keys/query", query).await;
+    let signatures = &answer["device_keys"][user][device]["signatures"][user];
+    let name = format!("io.github.orion2809.certificate:{device}");
+    signatures[name].as_str().map(str::to_owned)
+}
+
+/// Each approved device shows its certificate to everyone, one that isn't approved has none.
+#[tokio::test(flavor = "multi_thread")]
+async fn approved_devices_publish_a_certificate() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, recovery), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let asker = ByHand::new(&server, &bob_id).await;
+    let id = async |device: &Device| {
+        let state = device.run("app.state", json!({})).await;
+        state["device_id"].as_str().unwrap().to_owned()
+    };
+    let published = async |device: &str| {
+        for _ in 0..240 {
+            if let Some(certificate) = certificate(&asker, &alice_id, device).await {
+                return certificate;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        panic!("{device} has no certificate");
+    };
+    let phone = id(&alice).await;
+    let first = published(&phone).await;
+    assert_eq!(first.len(), 16_804);
+
+    let laptop = Device::new().await;
+    laptop
+        .run(
+            "account.login",
+            json!({ "server": server, "username": alice_id, "password": PASSWORD }),
+        )
+        .await;
+    let laptop_id = id(&laptop).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(certificate(&asker, &alice_id, &laptop_id).await, None);
+    laptop
+        .run("trust.unlock_recovery", json!({ "recovery_key": recovery }))
+        .await;
+    published(&laptop_id).await;
+    let state = laptop.run("app.state", json!({})).await;
+    assert_eq!(state["protection"]["device_approved"], true);
+
+    // It doesn't come again and again, and nothing else changed.
+    let room = chat(&alice, &bob, &bob_id).await;
+    for (from, to, text) in [(&alice, &bob, "there"), (&bob, &laptop, "and back")] {
+        from.run("timeline.send", json!({ "room": room, "text": text }))
+            .await;
+        assert_eq!(to.sees(&room, text).await["warning"], Value::Null);
+    }
+    assert_eq!(certificate(&asker, &alice_id, &phone).await, Some(first));
 }
 
 /// An account that the server shows without an identity: the app closed while it was made, or the
@@ -1074,6 +1452,93 @@ async fn a_session_that_ends_for_now_keeps_what_the_device_holds() {
         .await;
 }
 
+/// The server's disk broke, and it runs again with the copy of last night. It knows none of today's
+/// sessions, and says the same about them as about a device that was removed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_was_put_back_clears_no_device() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((mut alice, alice_id, _), (bob, bob_id, _)) = tokio::join!(
+        register(&between.address, "alice"),
+        register(&server, "bob")
+    );
+    let device = alice.run("app.state", json!({})).await["device_id"].clone();
+    let room = chat(&alice, &bob, &bob_id).await;
+    let message = json!({ "room": room, "text": "from today" });
+    alice.run("timeline.send", message).await;
+    alice.sees(&room, "from today").await;
+
+    let now = || {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        since.unwrap().as_millis() as u64
+    };
+    let after = |restored: Option<(u16, Value)>| {
+        move |request: &str| {
+            if request.contains("/nacre/restored") {
+                return restored.clone();
+            }
+            (!request.ends_with("/login"))
+                .then(|| ended(false))
+                .flatten()
+        }
+    };
+    // While nobody can say whether that happened, nothing goes.
+    between.set(after(Some((502, json!({})))));
+    alice
+        .event("app.state", |state| state["phase"] == "needs_password")
+        .await;
+    let restored = now();
+    between.set(after(Some((200, json!(restored)))));
+    alice.run("app.start", json!({})).await;
+    tokio::time::sleep(Duration::from_secs(32)).await;
+    let state = alice.run("app.start", json!({})).await;
+    assert_eq!(state["phase"], "needs_password");
+
+    between.set(|_| None);
+    let state = alice
+        .run("account.sign_in_again", json!({ "password": PASSWORD }))
+        .await;
+    assert_eq!(state["phase"], "ready");
+    alice.sees(&room, "from today").await;
+
+    // The copy is from before this device was there, so its keys have to get to the server again.
+    let hand = ByHand::new(&server, &alice_id).await;
+    hand.remove_device(device.as_str().unwrap()).await;
+    between.set(|request| {
+        request
+            .contains("/nacre/restored")
+            .then(|| (200, json!(u64::MAX)))
+    });
+    alice
+        .event("app.state", |state| state["phase"] == "needs_password")
+        .await;
+    alice
+        .run("account.sign_in_again", json!({ "password": PASSWORD }))
+        .await;
+    alice.run("timeline.open", json!({ "room": room })).await;
+    let known = async || {
+        let keys = json!({ "device_keys": { &alice_id: [&device] } });
+        let answer = hand.ask("POST", "keys/query", keys).await;
+        answer["device_keys"][&alice_id][device.as_str().unwrap()]["signatures"][&alice_id]
+            .as_object()
+            .is_some_and(|signatures| signatures.len() == 3)
+    };
+    assert!(
+        known().await,
+        "its keys, with the signature that approves it and its certificate"
+    );
+    let message = json!({ "room": room, "text": "for every device" });
+    bob.run("timeline.send", message).await;
+    alice.sees(&room, "for every device").await;
+
+    // Whoever is removed after that is removed.
+    between.set(after(Some((200, json!(restored)))));
+    alice.event("account.signed_out_by_server", |_| true).await;
+    alice
+        .event("app.state", |state| state["phase"] == "signed_out")
+        .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_password_signs_other_devices_out_only_if_asked() {
     let Some(server) = server() else { return };
@@ -1153,12 +1618,17 @@ async fn the_lock_and_the_recovery_key_need_their_owner() {
         let wrong = json!({ "passcode": passcode, "current": "1111111" });
         assert_eq!(refused("app.set_passcode", wrong).await, "wrong_passcode");
     }
+    // The passcode belongs to this device and not to the account.
     assert_eq!(
-        refused("account.prove", json!({ "passcode": "1111111" })).await,
-        "wrong_passcode"
+        refused("account.prove", json!({ "passcode": "2718281" })).await,
+        "needs_proof"
+    );
+    assert_eq!(
+        refused("trust.create_recovery", nothing()).await,
+        "needs_proof"
     );
     alice
-        .run("account.prove", json!({ "passcode": "2718281" }))
+        .run("account.prove", json!({ "password": PASSWORD }))
         .await;
     alice.run("trust.create_recovery", nothing()).await;
     let off = json!({ "passcode": null, "current": "2718281" });
@@ -1836,6 +2306,62 @@ async fn blocking_someone_hides_their_messages_and_keeps_everything() {
     assert!(found(&alice.run("timeline.search", query).await));
 }
 
+/// Whoever is taken out of a group keeps what was said there until then, and can find it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_stays_to_be_read_when_someone_else_ends_it() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    let promise = json!({ "room": room, "text": "I promise" });
+    alice.run("timeline.send", promise).await;
+    bob.sees(&room, "I promise").await;
+    // An invitation that is taken back leaves nothing.
+    let other = json!({ "name": "Other crew", "people": [bob_id] });
+    let other = alice.run("rooms.start_group", other).await["room"].clone();
+    bob.until("the invite", "rooms.list", json!({}), |list| {
+        list["rooms"].as_array().unwrap().len() == 2
+    })
+    .await;
+    for room in [&json!(room), &other] {
+        alice
+            .run("rooms.remove", json!({ "room": room, "user": bob_id }))
+            .await;
+    }
+
+    let list = bob
+        .until("the end", "rooms.list", json!({}), |list| {
+            let rooms = list["rooms"].as_array().unwrap();
+            rooms.len() == 1 && rooms[0]["over"] == true
+        })
+        .await;
+    assert_eq!(list["rooms"][0]["id"], *room);
+    assert_eq!(list["rooms"][0]["unread"], 0);
+    let query = json!({ "query": "promise" });
+    let found = bob
+        .until("the words", "timeline.search", query, |found| {
+            !found["results"].as_array().unwrap().is_empty()
+        })
+        .await;
+    assert_eq!(found["results"][0]["room"], *room);
+    bob.sees(&room, "I promise").await;
+    let answer = json!({ "room": room, "text": "Really?" });
+    let refused = bob.engine.dispatch("timeline.send", answer).await;
+    assert_eq!(refused.unwrap_err().code, "removed");
+
+    // Until Bob deletes it. A chat that someone leaves by themselves goes at once.
+    for (one, id) in [(&bob, &room), (&carol, &room)] {
+        one.run("rooms.leave", json!({ "room": id })).await;
+        one.until("nothing", "rooms.list", json!({}), |list| {
+            list["rooms"].as_array().unwrap().is_empty()
+        })
+        .await;
+    }
+}
+
 /// The server deletes messages after a while. The phone's own copy has to stay, also for someone who
 /// was away in between and never got some of them.
 ///
@@ -1945,3 +2471,6 @@ async fn history_stays_on_the_phone_when_the_server_forgets_it() {
         picture
     );
 }
+
+#[path = "live/forger.rs"]
+mod forger;

@@ -19,9 +19,13 @@ use ruma::{
 use serde::{Deserialize, Serialize};
 use serde_json::Error as JsonError;
 use thiserror::Error;
+#[cfg(feature = "post-quantum")]
+use vodozemac::MlDsaRole;
 use vodozemac::{DecodeError, Ed25519PublicKey, Ed25519SecretKey, Ed25519Signature, KeyError};
 use zeroize::Zeroize;
 
+#[cfg(feature = "post-quantum")]
+use crate::identities::certificate::HybridSigner;
 use crate::{
     OtherUserIdentityData,
     error::SignatureError,
@@ -186,6 +190,12 @@ impl MasterSigning {
         self.inner.sign(message)
     }
 
+    /// The key that signs the first statement of a device's certificate.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn hybrid(&self) -> HybridSigner<'_> {
+        HybridSigner::new(&self.inner.inner, MlDsaRole::Master)
+    }
+
     pub fn sign_subkey(&self, subkey: &mut CrossSigningKey) {
         let json_subkey = to_canonical_value(&subkey).expect("Can't serialize cross signing key");
         let signature = self.inner.sign_json(json_subkey).expect("Can't sign cross signing keys");
@@ -289,6 +299,12 @@ impl SelfSigning {
             .expect("A self-signing key can always be imported from a base64 encoded value");
 
         Ok(Self { inner, public_key })
+    }
+
+    /// The key that signs the second statement of a device's certificate.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn hybrid(&self) -> HybridSigner<'_> {
+        HybridSigner::new(&self.inner.inner, MlDsaRole::SelfSigning)
     }
 
     pub(crate) fn sign_device(&self, device_keys: &mut DeviceKeys) -> Result<(), SignatureError> {

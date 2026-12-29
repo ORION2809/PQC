@@ -34,16 +34,19 @@ Changed:
 - `src/olm/session_config.rs`
 - `src/olm/session_keys.rs`
 - `src/olm/shared_secret.rs`
+- `src/types/ed25519.rs`
 - `src/types/mod.rs`
 
 Added:
 
 - `.cargo/config.toml`
 - `afl/olm-v3-decryption/`
+- `contrib/check_ml_dsa_vectors.py`
 - `contrib/check_olm_v3_conversation.py`
 - `contrib/check_olm_v3_vectors.py`
 - `src/olm/hybrid_tests.rs`
 - `src/olm/testdata/`
+- `src/types/mldsa.rs`
 - `src/types/mlkem.rs`
 - `src/types/testdata/`
 
@@ -65,6 +68,7 @@ Changed:
 - `crates/matrix-sdk-crypto/src/gossiping/machine.rs`
 - `crates/matrix-sdk-crypto/src/identities/device.rs`
 - `crates/matrix-sdk-crypto/src/identities/manager.rs`
+- `crates/matrix-sdk-crypto/src/identities/mod.rs`
 - `crates/matrix-sdk-crypto/src/identities/user.rs`
 - `crates/matrix-sdk-crypto/src/lib.rs`
 - `crates/matrix-sdk-crypto/src/machine/mod.rs`
@@ -72,17 +76,29 @@ Changed:
 - `crates/matrix-sdk-crypto/src/olm/account.rs`
 - `crates/matrix-sdk-crypto/src/olm/group_sessions/inbound.rs`
 - `crates/matrix-sdk-crypto/src/olm/group_sessions/outbound.rs`
+- `crates/matrix-sdk-crypto/src/olm/group_sessions/sender_data.rs`
 - `crates/matrix-sdk-crypto/src/olm/mod.rs`
 - `crates/matrix-sdk-crypto/src/olm/session.rs`
+- `crates/matrix-sdk-crypto/src/olm/signing/mod.rs`
+- `crates/matrix-sdk-crypto/src/olm/signing/pk_signing.rs`
 - `crates/matrix-sdk-crypto/src/secret_storage.rs`
 - `crates/matrix-sdk-crypto/src/session_manager/group_sessions/mod.rs`
 - `crates/matrix-sdk-crypto/src/session_manager/group_sessions/share_strategy.rs`
 - `crates/matrix-sdk-crypto/src/session_manager/sessions.rs`
 - `crates/matrix-sdk-crypto/src/store/crypto_store_wrapper.rs`
 - `crates/matrix-sdk-crypto/src/store/mod.rs`
+- `crates/matrix-sdk-crypto/src/types/device_keys.rs`
 - `crates/matrix-sdk-crypto/src/types/events/room/encrypted.rs`
 - `crates/matrix-sdk-crypto/src/types/mod.rs`
 - `crates/matrix-sdk-crypto/src/types/one_time_keys.rs`
+- `crates/matrix-sdk-crypto/src/types/signatures/mod.rs`
+- `crates/matrix-sdk-crypto/src/verification/machine.rs`
+- `crates/matrix-sdk-crypto/src/verification/mod.rs`
+- `crates/matrix-sdk-crypto/src/verification/requests.rs`
+- `crates/matrix-sdk-crypto/src/verification/sas/helpers.rs`
+- `crates/matrix-sdk-crypto/src/verification/sas/inner_sas.rs`
+- `crates/matrix-sdk-crypto/src/verification/sas/mod.rs`
+- `crates/matrix-sdk-crypto/src/verification/sas/sas_state.rs`
 - `crates/matrix-sdk-sqlite/src/media_store.rs`
 - `crates/matrix-sdk-ui/Cargo.toml`
 - `crates/matrix-sdk-ui/src/room_list_service/mod.rs`
@@ -113,6 +129,7 @@ Changed:
 - `crates/matrix-sdk/src/room/futures.rs`
 - `crates/matrix-sdk/src/room/mod.rs`
 - `crates/matrix-sdk/src/sliding_sync/mod.rs`
+- `crates/matrix-sdk/src/sync.rs`
 - `crates/matrix-sdk/tests/integration/event_cache/mod.rs`
 - `crates/matrix-sdk/tests/integration/event_cache/threads/mod.rs`
 - `crates/matrix-sdk/tests/integration/latest_event.rs`
@@ -122,8 +139,23 @@ Changed:
 
 Added:
 
+- `crates/matrix-sdk-crypto/contrib/check_certificate.py`
 - `crates/matrix-sdk-crypto/src/backups/symmetric.rs`
+- `crates/matrix-sdk-crypto/src/identities/certificate.rs`
+- `crates/matrix-sdk-crypto/src/identities/testdata/`
+- `crates/matrix-sdk-crypto/src/machine/own_certificate.rs`
+- `crates/matrix-sdk-crypto/src/machine/waiting_messages.rs`
+- `crates/matrix-sdk-crypto/src/machine/checked_notes.rs`
+- `crates/matrix-sdk-crypto/src/machine/tests/checked_notes.rs`
+- `crates/matrix-sdk-crypto/src/machine/tests/compared_keys.rs`
+- `crates/matrix-sdk-crypto/src/machine/tests/hybrid_identity.rs`
+- `crates/matrix-sdk-crypto/src/machine/tests/own_certificate.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/remembered.rs`
+- `crates/matrix-sdk-crypto/src/machine/tests/signed_keys.rs`
+- `crates/matrix-sdk-crypto/src/machine/tests/signed_sessions.rs`
+- `crates/matrix-sdk-crypto/src/olm/session_signature.rs`
 - `crates/matrix-sdk-crypto/src/store/remembered.rs`
+- `crates/matrix-sdk-crypto/src/verification/compared_keys.rs`
+- `crates/matrix-sdk/src/encryption/checked_notes.rs`
 - `crates/matrix-sdk/src/encryption/symmetric_backup.rs`
 - `crates/matrix-sdk/src/event_cache/known_events.rs`

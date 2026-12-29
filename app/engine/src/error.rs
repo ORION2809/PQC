@@ -29,6 +29,18 @@ impl Error {
     }
 }
 
+/// For what is small and has someone waiting for it, like a new picture of a group. A file may take
+/// as long as it needs instead.
+pub(crate) async fn soon<T, E: Into<Error>>(
+    work: impl IntoFuture<Output = std::result::Result<T, E>>,
+) -> Result<T> {
+    let limit = std::time::Duration::from_secs(45);
+    match tokio::time::timeout(limit, work.into_future()).await {
+        Ok(done) => done.map_err(Into::into),
+        Err(_) => Err(Error::new("offline", "The server can’t be reached.")),
+    }
+}
+
 impl From<VaultError> for Error {
     fn from(error: VaultError) -> Self {
         match error {

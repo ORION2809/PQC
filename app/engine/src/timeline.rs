@@ -13,7 +13,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use eyeball_im::VectorDiff;
 use futures_util::StreamExt;
 use matrix_sdk::{
-    Room, RoomMemberships,
+    Room, RoomMemberships, RoomState,
     attachment::{
         AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo, Thumbnail,
     },
@@ -54,6 +54,7 @@ use crate::{
     Active, Engine, Error, Result,
     disappearing::{self, EXPIRES_IN, delete_for_everyone},
     done, ended, parse, rooms,
+    trust::Keys,
 };
 
 /// How long a message waits for the check of its readers' keys, and when the next one asks again.
@@ -89,13 +90,14 @@ impl News {
         *self.since.lock().expect("not poisoned") = Some(Instant::now());
     }
 
-    async fn wait(&self, client: &matrix_sdk::Client) {
+    /// Says whether this device knows what happened meanwhile.
+    async fn wait(&self, client: &matrix_sdk::Client) -> bool {
         let since = *self.since.lock().expect("not poisoned");
         let in_vain = *self.in_vain.lock().expect("not poisoned");
-        let Some(break_at) = since.filter(|_| in_vain.is_none_or(|at| at.elapsed() > NEWS_AGAIN))
-        else {
-            return;
-        };
+        let Some(break_at) = since else { return true };
+        if in_vain.is_some_and(|at| at.elapsed() < NEWS_AGAIN) {
+            return false;
+        }
         let heard = tokio::time::timeout(NEWS_WAIT, client.heard_after(break_at)).await;
         if heard.is_err() {
             *self.in_vain.lock().expect("not poisoned") = Some(Instant::now());
@@ -106,6 +108,7 @@ impl News {
                 *since = None;
             }
         }
+        heard.is_ok()
     }
 }
 
@@ -316,7 +319,9 @@ impl Engine {
                 let timeline = self.timeline(&active, &args.room).await?;
                 match args.id()? {
                     TimelineEventItemId::EventId(event) => {
-                        if !delete_for_everyone(timeline.room(), &event).await? {
+                        let all = delete_for_everyone(timeline.room(), &event).await?;
+                        active.forget_files_of(&event).await;
+                        if !all {
                             active.finish_deleting(timeline.room(), &event).await;
                         }
                     }
@@ -398,9 +403,15 @@ impl Engine {
                 struct Get {
                     source: MediaSource,
                     size: Option<u64>,
+                    #[serde(default)]
+                    unasked: bool,
                 }
-                let Get { source, size } = parse(args)?;
-                let bytes = self.file(&active, source, size).await?;
+                let Get {
+                    source,
+                    size,
+                    unasked,
+                } = parse(args)?;
+                let bytes = self.file(&active, source, size, unasked).await?;
                 Some(json!({ "data": STANDARD.encode(bytes) }))
             }
             // Which files aren't on this device and only come when someone asks.
@@ -558,8 +569,12 @@ impl Engine {
         client.set_send_guard(Box::new(move |room| {
             let engine = engine.clone();
             Box::pin(async move {
-                if let Ok(active) = engine.active().await {
-                    active.news.wait(&active.client).await;
+                if let Ok(active) = engine.active().await
+                    && !active.news.wait(&active.client).await
+                {
+                    // The news can take longer than the message. Then the server is asked who is in
+                    // this chat, because someone new couldn't open it otherwise.
+                    room.mark_members_missing();
                 }
                 let fine = async {
                     let members = rooms::members(&room).await?;
@@ -574,12 +589,20 @@ impl Engine {
     /// Nothing is sent without encryption, to people whose identity changed
     /// and wasn't looked at, or to someone else than the chat is with.
     async fn is_as_it_should_be(&self, room: &Room, members: Vec<RoomMember>) -> Result<()> {
+        if matches!(room.state(), RoomState::Left | RoomState::Banned) {
+            return Err(Error::new("removed", "You’re no longer in this chat."));
+        }
         if !room.latest_encryption_state().await?.is_encrypted() {
             return Err(Error::new(
                 "not_protected",
                 "This chat isn’t encrypted, so nothing is sent to it.",
             ));
         }
+        let others: Vec<_> = members
+            .iter()
+            .map(|member| member.user_id().to_owned())
+            .filter(|user| user != room.own_user_id())
+            .collect();
         let changed = self.changed_identities(room, members).await?;
         if !changed.is_empty() {
             let names: Vec<_> = changed.iter().map(ToString::to_string).collect();
@@ -615,6 +638,18 @@ impl Engine {
                     format!("Not sent: you blocked {contact}."),
                 ));
             }
+        }
+        // Without one device that counts nobody could open it. In a group the others can.
+        let mut nobody = None;
+        for user in &others {
+            match Keys::of(&room.client(), user).await? {
+                Some(keys) if keys.stop_sending() => nobody = nobody.or(Some(keys)),
+                _ => return Ok(()),
+            }
+        }
+        if let Some(keys) = nobody {
+            let names: Vec<_> = others.iter().map(|user| user.as_str()).collect();
+            return Err(keys.error(&names.join(", ")));
         }
         Ok(())
     }
@@ -663,10 +698,20 @@ impl Engine {
                 "Not sent: they have no device right now that could open it. They may have signed out everywhere. Try again later.",
             ));
         }
-        if !unreachable.is_empty() {
+        // The chat says it already if someone's app is too old or their keys are incomplete.
+        let mut news = Vec::new();
+        for user in unreachable {
+            if !Keys::of(&room.client(), &user)
+                .await?
+                .is_some_and(Keys::stop_sending)
+            {
+                news.push(user);
+            }
+        }
+        if !news.is_empty() {
             self.emit(
                 "trust.unreachable",
-                json!({ "room": room.room_id(), "people": unreachable }),
+                json!({ "room": room.room_id(), "people": news }),
             );
         }
         Ok(())
@@ -790,14 +835,29 @@ impl Engine {
         }
         let rooms = match only {
             Some(room) => vec![self.room(active, &room)?],
-            None => active.client.joined_rooms(),
+            None => {
+                let mut rooms = active.client.joined_rooms();
+                for room in active.client.rooms() {
+                    if rooms::is_over(&room).await {
+                        rooms.push(room);
+                    }
+                }
+                rooms
+            }
         };
         let mut results = Vec::new();
+        let mut failed = false;
         for room in rooms {
             let reader = Reader::of(&room);
             let mut pages = std::pin::pin!(room.search_messages(query.to_owned()));
-            let Some(Ok(page)) = pages.next().await else {
-                continue;
+            let page = match pages.next().await {
+                Some(Ok(page)) => page,
+                Some(Err(error)) => {
+                    tracing::warn!("Couldn't search a chat: {error}");
+                    failed = true;
+                    continue;
+                }
+                None => continue,
             };
             for (at, event) in page.events.into_iter().take(20) {
                 let Ok(event) = room.load_or_fetch_event(&event, None).await else {
@@ -827,6 +887,10 @@ impl Engine {
                     "content": content,
                 }));
             }
+        }
+        // As on a full disk. "Nothing found" would be wrong.
+        if failed && results.is_empty() {
+            return Err(Error::new("search", "The search doesn’t work right now."));
         }
         results.sort_by_key(|result| std::cmp::Reverse(result["at"].as_u64()));
         Ok(json!({ "results": results }))
@@ -899,6 +963,7 @@ async fn remember_endings(
             continue;
         }
         if let (Some(id), Some(raw)) = (event.event_id(), event.original_json()) {
+            active.claim_files_in(event).await;
             active.remember_ending(room, id, raw).await;
         }
     }
@@ -1166,6 +1231,8 @@ fn problem(error: &matrix_sdk::Error) -> &'static str {
                 "someone_else",
                 "contact_left",
                 "contact_blocked",
+                "needs_update",
+                "keys_incomplete",
             ]
             .into_iter()
             .find(|code| code == msg)

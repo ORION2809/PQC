@@ -27,9 +27,10 @@ export function useNotHere(source: MediaSource): boolean {
     if (asked) return
     asked = true
     const mine = life
-    run<string[]>('media.waiting').then((all) => { if (mine === life) notHere.set(all) }, () => {})
+    run<MediaSource[]>('media.waiting').then((all) => { if (mine === life) notHere.set(all) }, () => {})
   }, [])
-  return useStore(notHere).includes('file' in source ? source.file.url : source.url)
+  const key = keyOf(source)
+  return useStore(notHere).some((one) => keyOf(one) === key)
 }
 
 function keep(key: string, get: () => Promise<Opened>): Kept {
@@ -75,12 +76,13 @@ export function forgetMedia() {
   notHere.set([])
 }
 
-async function fetched(source: MediaSource, mime?: string, size?: number): Promise<Opened> {
-  const { data } = await run<{ data: string }>('media.get', { source, size })
+/** `unasked` is what nobody opened. It has to be small, and there's only so much of it in a day. */
+async function fetched(source: MediaSource, mime?: string, size?: number, unasked = false): Promise<Opened> {
+  const { data } = await run<{ data: string }>('media.get', { source, size, unasked })
   const bytes = Uint8Array.from(atob(data), (letter) => letter.charCodeAt(0))
   return { blob: new Blob([bytes], { type: safeType(mime) }), size: sizeOf(bytes) }
 }
-const file = (source: MediaSource, mime?: string, size?: number) => keep(keyOf(source), () => fetched(source, mime, size))
+const file = (source: MediaSource, mime?: string, size?: number, unasked?: boolean) => keep(keyOf(source), () => fetched(source, mime, size, unasked))
 /** `size` is what the message says. */
 export const mediaUrl = (source: MediaSource, mime?: string, size?: number): Promise<string> => file(source, mime, size).url
 
@@ -119,7 +121,7 @@ function useKept(key: string | null, get: () => Kept, picture: boolean) {
         (problem) => {
           if (!current) return
           setState({ url: null, failed: true })
-          if (['not_found', 'forbidden', 'too_big', 'locked'].includes(problem?.code)) return
+          if (['not_found', 'forbidden', 'too_big', 'later', 'locked'].includes(problem?.code)) return
           again = window.setTimeout(() => {
             mine.uses--
             load(tries + 1)
@@ -140,14 +142,14 @@ function useKept(key: string | null, get: () => Kept, picture: boolean) {
   return state
 }
 
-export const useMedia = (source: MediaSource | null | undefined, mime: string | undefined, picture: boolean, size?: number) =>
-  useKept(source ? keyOf(source) : null, () => file(source!, mime, size), picture)
+export const useMedia = (source: MediaSource | null | undefined, mime: string | undefined, picture: boolean, size?: number, unasked?: boolean) =>
+  useKept(source ? keyOf(source) : null, () => file(source!, mime, size, unasked), picture)
 
 /** Profile pictures come from anyone, at any size. They are drawn small, one after the other. */
 let turn: Promise<unknown> = Promise.resolve()
 export const useFace = (url: string | null | undefined) =>
   useKept(url ? `face ${url}` : null, () => keep(`face ${url}`, async () => {
-    const { blob, size } = await fetched({ url: url! })
+    const { blob, size } = await fetched({ url: url! }, undefined, undefined, true)
     if (!size || size.width * size.height > FACE) throw { message: 'That picture is too large.' }
     const mine = turn.then(async () => {
       const picture = await createImageBitmap(blob)

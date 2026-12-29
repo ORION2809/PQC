@@ -23,8 +23,8 @@ use std::{
 
 use matrix_sdk_common::locks::RwLock;
 use ruma::{
-    DeviceId, DeviceKeyAlgorithm, DeviceKeyId, MilliSecondsSinceUnixEpoch, OwnedDeviceId,
-    OwnedDeviceKeyId, UInt, UserId,
+    DeviceId, DeviceKeyAlgorithm, DeviceKeyId, MilliSecondsSinceUnixEpoch, OneTimeKeyAlgorithm,
+    OwnedDeviceId, OwnedDeviceKeyId, UInt, UserId,
     api::client::keys::upload_signatures::v3::Request as SignatureUploadRequest,
     events::{AnyToDeviceEventContent, key::verification::VerificationMethod},
     serde::Raw,
@@ -32,11 +32,17 @@ use ruma::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::{instrument, trace};
+#[cfg(feature = "post-quantum")]
+use vodozemac::MlDsa65PublicKey;
 use vodozemac::{Curve25519PublicKey, Ed25519PublicKey, olm::SessionConfig};
 
+#[cfg(feature = "post-quantum")]
+use super::certificate::{self, CertificateState, HybridDevice};
 use super::{atomic_bool_deserializer, atomic_bool_serializer};
 #[cfg(any(test, feature = "testing", doc))]
 use crate::OlmMachine;
+#[cfg(feature = "post-quantum")]
+use crate::olm::SignedJsonObject;
 #[cfg(feature = "experimental-x509-identity-verification")]
 use crate::x509::X509Verifier;
 use crate::{
@@ -56,10 +62,13 @@ use crate::{
             EventType, forwarded_room_key::ForwardedRoomKeyContent,
             room::encrypted::ToDeviceEncryptedEventContent,
         },
+        one_time_key_algorithm,
         requests::{OutgoingVerificationRequest, ToDeviceRequest},
     },
     verification::VerificationMachine,
 };
+#[cfg(feature = "post-quantum")]
+use crate::{olm::SessionProof, types::HYBRID_ONE_TIME_KEY_ALGORITHM};
 
 pub enum MaybeEncryptedRoomKey {
     Encrypted {
@@ -101,6 +110,25 @@ pub struct DeviceData {
     /// us.
     #[serde(default)]
     pub(crate) olm_wedging_index: SequenceNumber,
+    /// What a valid certificate says about these device keys.
+    #[cfg(feature = "post-quantum")]
+    #[serde(default)]
+    hybrid: Option<HybridDevice>,
+    /// Since when we know that this device signs its keys and sessions, by our
+    /// own clock.
+    #[cfg(feature = "post-quantum")]
+    #[serde(default)]
+    signs_since: Option<MilliSecondsSinceUnixEpoch>,
+    /// We knew this device before its owner had a certificate, so it counts
+    /// without one. Devices that were stored without this field are older.
+    #[cfg(feature = "post-quantum")]
+    #[serde(default = "yes")]
+    known_before: bool,
+}
+
+#[cfg(feature = "post-quantum")]
+fn yes() -> bool {
+    true
 }
 
 fn default_timestamp() -> MilliSecondsSinceUnixEpoch {
@@ -623,6 +651,30 @@ impl UserDevices {
         })
     }
 
+    /// What the certificates of these devices mean for sending the user
+    /// something.
+    #[cfg(feature = "post-quantum")]
+    pub fn certificates(&self) -> CertificateState {
+        let Some(owner) = &self.device_owner_identity else {
+            return CertificateState::NoDevice;
+        };
+        let (hybrid, self_signing_key) = match owner {
+            UserIdentityData::Own(identity) => (identity.hybrid(), identity.self_signing_key()),
+            UserIdentityData::Other(identity) => (identity.hybrid(), identity.self_signing_key()),
+        };
+
+        if self.inner.values().any(|device| device.is_cross_signed_by_owner(owner)) {
+            if hybrid.is_classical() { CertificateState::NotYet } else { CertificateState::Valid }
+        } else if !self.inner.values().any(|device| self_signing_key.verify_device(device).is_ok())
+        {
+            CertificateState::NoDevice
+        } else if hybrid.had_certificate() {
+            CertificateState::Gone
+        } else {
+            CertificateState::Missing
+        }
+    }
+
     /// Iterator over all the device ids of the user devices.
     pub fn keys(&self) -> impl Iterator<Item = &DeviceId> {
         self.inner.keys().map(Deref::deref)
@@ -679,6 +731,12 @@ impl DeviceData {
             withheld_code_sent: Arc::new(AtomicBool::new(false)),
             first_time_seen_ts: MilliSecondsSinceUnixEpoch::now(),
             olm_wedging_index: Default::default(),
+            #[cfg(feature = "post-quantum")]
+            hybrid: None,
+            #[cfg(feature = "post-quantum")]
+            signs_since: None,
+            #[cfg(feature = "post-quantum")]
+            known_before: !certificate::required(),
         }
     }
 
@@ -780,7 +838,7 @@ impl DeviceData {
     }
 
     /// Find and return the most recently created Olm [`Session`] we are sharing
-    /// with this device.
+    /// with this device and can use to send something.
     pub(crate) async fn get_most_recent_session(
         &self,
         store: &CryptoStoreWrapper,
@@ -790,7 +848,7 @@ impl DeviceData {
                 let mut sessions = sessions.lock().await;
                 sessions.sort_by_key(|s| s.creation_time);
 
-                Ok(sessions.last().cloned())
+                Ok(sessions.iter().rfind(|session| self.can_use(session)).cloned())
             } else {
                 Ok(None)
             }
@@ -929,8 +987,16 @@ impl DeviceData {
         let session = self.get_most_recent_session(store).await?;
 
         if let Some(mut session) = session {
-            let message =
-                session.encrypt(self, event_type, content, Some(message_id.clone())).await?;
+            let message = session
+                .encrypt_and_sign(
+                    self,
+                    event_type,
+                    content,
+                    Some(message_id.clone()),
+                    #[cfg(feature = "post-quantum")]
+                    store.ml_dsa_key.get(),
+                )
+                .await?;
 
             Ok((session, message, message_id))
         } else {
@@ -980,6 +1046,11 @@ impl DeviceData {
                 self.ed25519_key().map(Box::new),
                 device_keys.ed25519_key().map(Box::new),
             ))
+        } else if self.curve25519_key() != device_keys.curve25519_key() {
+            Err(SignatureError::EncryptionKeyChanged(
+                self.curve25519_key(),
+                device_keys.curve25519_key(),
+            ))
         } else if self.device_keys.as_ref() != device_keys {
             trace!(
                 user_id = ?self.user_id(),
@@ -988,6 +1059,11 @@ impl DeviceData {
                 "Updated a device",
             );
 
+            #[cfg(feature = "post-quantum")]
+            if self.device_keys.to_canonical_json()? != device_keys.to_canonical_json()? {
+                // The certificate was for what the device said before.
+                self.hybrid = None;
+            }
             self.device_keys = device_keys.clone().into();
 
             Ok(true)
@@ -1027,6 +1103,11 @@ impl DeviceData {
         &self,
         one_time_key: &SignedKey,
     ) -> Result<(), SignatureError> {
+        #[cfg(feature = "post-quantum")]
+        if let Some(key) = self.ml_dsa_signing_key() {
+            one_time_key.verify_with_ml_dsa(&self.device_keys, key)?;
+        }
+
         self.device_keys.has_signed(one_time_key)
     }
 
@@ -1061,8 +1142,93 @@ impl DeviceData {
         let mut device = DeviceData::try_from(&device_keys)
             .expect("Creating a device from our own account should always succeed");
         device.first_time_seen_ts = account.creation_local_time();
+        #[cfg(feature = "post-quantum")]
+        device.mark_as_known_before();
 
         device
+    }
+
+    /// What the device's certificate says, if it had a valid one.
+    #[cfg(feature = "post-quantum")]
+    pub fn hybrid(&self) -> Option<&HybridDevice> {
+        self.hybrid.as_ref()
+    }
+
+    /// The key that the device signs its one-time keys and its sessions with, if
+    /// its certificate says that it does.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn ml_dsa_signing_key(&self) -> Option<&MlDsa65PublicKey> {
+        self.hybrid.as_ref().filter(|hybrid| hybrid.signs_keys).map(|hybrid| &hybrid.ml_dsa_key)
+    }
+
+    /// Can we send something to the device over this session?
+    ///
+    /// A device that signs its sessions gets nothing over one that has no
+    /// signature.
+    pub(crate) fn can_use(&self, _session: &Session) -> bool {
+        #[cfg(feature = "post-quantum")]
+        return self.ml_dsa_signing_key().is_none() || _session.proof() == SessionProof::MlDsa;
+
+        #[cfg(not(feature = "post-quantum"))]
+        true
+    }
+
+    /// The one-time keys that we ask for this device.
+    ///
+    /// Once its certificate says that it signs them twice, we never take any
+    /// others. So a server can refuse to give us a key, but it can't give us
+    /// one that only Ed25519 vouches for.
+    pub(crate) fn one_time_key_algorithm(&self) -> OneTimeKeyAlgorithm {
+        #[cfg(feature = "post-quantum")]
+        if self.ml_dsa_signing_key().is_none() {
+            return HYBRID_ONE_TIME_KEY_ALGORITHM.into();
+        }
+
+        one_time_key_algorithm()
+    }
+
+    /// Does the device count without a certificate?
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn is_known_before(&self) -> bool {
+        self.known_before
+    }
+
+    /// Our own device, or one of someone who doesn't have certificates yet.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn mark_as_known_before(&mut self) {
+        self.known_before = true;
+    }
+
+    /// Remember what the certificate says that came with these device keys.
+    ///
+    /// Returns `true` if it's something new. A device that had a certificate
+    /// for the same keys keeps it when the server no longer shows it, or shows
+    /// an older one that promised less.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn set_hybrid(&mut self, hybrid: Option<HybridDevice>) -> bool {
+        let promises = |hybrid: &Option<HybridDevice>| hybrid.as_ref().map(|h| h.signs_keys);
+        let new = hybrid != self.hybrid && promises(&hybrid) >= promises(&self.hybrid);
+        if new {
+            self.hybrid = hybrid;
+            if self.ml_dsa_signing_key().is_some() && self.signs_since.is_none() {
+                self.signs_since = Some(MilliSecondsSinceUnixEpoch::now());
+            }
+        }
+        new
+    }
+
+    /// Did we learn only in the last day that this device signs its sessions?
+    /// What it sent before that arrives within that time.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn signs_since_today(&self) -> bool {
+        const DAY: u64 = 24 * 60 * 60 * 1000;
+        let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
+        self.signs_since.is_some_and(|since| now.saturating_sub(since.get().into()) < DAY)
+    }
+
+    #[cfg(all(test, feature = "post-quantum"))]
+    pub(crate) fn set_signs_since(&mut self, since: MilliSecondsSinceUnixEpoch) {
+        self.signs_since = Some(since);
     }
 
     /// Get the local timestamp of when this device was first persisted, in
@@ -1089,6 +1255,12 @@ impl TryFrom<&DeviceKeys> for DeviceData {
             withheld_code_sent: Arc::new(AtomicBool::new(false)),
             first_time_seen_ts: MilliSecondsSinceUnixEpoch::now(),
             olm_wedging_index: Default::default(),
+            #[cfg(feature = "post-quantum")]
+            hybrid: None,
+            #[cfg(feature = "post-quantum")]
+            signs_since: None,
+            #[cfg(feature = "post-quantum")]
+            known_before: !certificate::required(),
         })
     }
 }
@@ -1142,12 +1314,16 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use ruma::{MilliSecondsSinceUnixEpoch, user_id};
+    use assert_matches::assert_matches;
+    use ruma::{
+        DeviceKeyAlgorithm, DeviceKeyId, MilliSecondsSinceUnixEpoch,
+        canonical_json::to_canonical_value, device_id, user_id,
+    };
     use serde_json::json;
     use vodozemac::{Curve25519PublicKey, Ed25519PublicKey};
 
     use super::testing::{device_keys, get_device};
-    use crate::{DeviceData, identities::LocalTrust};
+    use crate::{Account, DeviceData, error::SignatureError, identities::LocalTrust};
 
     #[test]
     fn create_a_device() {
@@ -1194,6 +1370,42 @@ pub(crate) mod tests {
         // A second call to `update_device` with the same data should return
         // `false`.
         assert!(!device.update_device(&device_keys).unwrap());
+    }
+
+    /// A device keeps its Curve25519 key, also when it signed another one.
+    #[test]
+    fn a_device_with_another_curve25519_key_is_refused() {
+        let account =
+            Account::with_device_id(user_id!("@example:localhost"), device_id!("BNYQQWUMXO"));
+        let known = account.device_keys();
+        let key_id = DeviceKeyId::from_parts(DeviceKeyAlgorithm::Curve25519, &known.device_id);
+        let mut device = DeviceData::try_from(&known).unwrap();
+
+        let update_with = |key: Option<Curve25519PublicKey>| {
+            let mut keys = account.unsigned_device_keys();
+            keys.keys.remove(&key_id);
+            keys.keys.extend(key.map(|key| (key_id.clone(), key.into())));
+            let signature = account.sign_json(to_canonical_value(&keys).unwrap()).unwrap();
+            keys.signatures.add_signature(
+                keys.user_id.clone(),
+                DeviceKeyId::from_parts(DeviceKeyAlgorithm::Ed25519, &keys.device_id),
+                signature,
+            );
+            keys.check_self_signature().unwrap();
+
+            keys
+        };
+
+        let other = Curve25519PublicKey::from([7; 32]);
+        assert_matches!(
+            device.update_device(&update_with(Some(other))),
+            Err(SignatureError::EncryptionKeyChanged(Some(_), Some(_)))
+        );
+        assert_matches!(
+            device.update_device(&update_with(None)),
+            Err(SignatureError::EncryptionKeyChanged(Some(_), None))
+        );
+        assert_eq!(device.as_device_keys(), &known);
     }
 
     #[test]

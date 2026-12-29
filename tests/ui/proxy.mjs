@@ -9,7 +9,7 @@ export const ALGORITHM = 'io.github.orion2809.olm.v3.curve25519-mlkem-aes-sha2'
 export async function proxy(target) {
   const { hostname, port, protocol, host } = new URL(target)
   const me = {
-    /** off, or one of: cut, withhold, strip, swap, nobody, outage, forge, lose */
+    /** off, or one of: cut, withhold, strip, swap, nobody, bare, outage, forge, lose */
     mode: 'off',
     /** What went through to other devices, by algorithm. */
     toDevices: [],
@@ -39,7 +39,7 @@ export async function proxy(target) {
       const headers = { ...request.headers, host, 'accept-encoding': 'identity' }
       const forward = (protocol === 'https:' ? https : http).request({ hostname, port, path: request.url, method: request.method, headers }, (from) => {
         if (me.mode === 'cut') return request.destroy()
-        const meddle = (['withhold', 'strip', 'swap', 'nobody'].includes(me.mode) && /\/keys\/(claim|query)/.test(request.url))
+        const meddle = (['withhold', 'strip', 'swap', 'nobody', 'bare'].includes(me.mode) && /\/keys\/(claim|query)/.test(request.url))
           || (me.mode === 'forge' && request.method === 'GET' && /\/rooms\/[^/]+\/(event|context)\//.test(request.url))
         if (!meddle) {
           answer.writeHead(from.statusCode, from.headers)
@@ -93,6 +93,13 @@ function tamper(me, url, answer) {
     return answer
   }
   if (me.mode === 'nobody') return url.includes('/keys/query') ? { ...answer, device_keys: {} } : { ...answer, one_time_keys: {} }
+  if (me.mode === 'bare') {
+    // As if no app made certificates.
+    for (const [user, devices] of Object.entries(answer.device_keys ?? {})) for (const device of Object.values(devices)) {
+      for (const name of Object.keys(device.signatures[user])) if (name.startsWith('io.github.orion2809.certificate:')) delete device.signatures[user][name]
+    }
+    return answer
+  }
   if (url.includes('/keys/claim')) {
     me.claims++
     if (me.mode === 'withhold') return { ...answer, one_time_keys: {} }

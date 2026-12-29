@@ -18,7 +18,7 @@ use std::{
     fmt::Debug,
     num::NonZeroUsize,
     sync::{
-        Arc,
+        Arc, RwLock as StdRwLock,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -87,6 +87,9 @@ impl MaybeSemaphore {
 #[derive(Clone, Debug)]
 pub struct HttpClient {
     pub(crate) inner: reqwest::Client,
+    /// Takes the place of `inner`, see
+    /// [`Client::use_new_connections()`][crate::Client::use_new_connections].
+    pub(crate) newer: Arc<StdRwLock<Option<reqwest::Client>>>,
     pub(crate) request_config: RequestConfig,
     concurrent_request_semaphore: MaybeSemaphore,
     next_request_id: Arc<AtomicU64>,
@@ -98,6 +101,7 @@ impl HttpClient {
     pub(crate) fn new(inner: reqwest::Client, request_config: RequestConfig) -> Self {
         HttpClient {
             inner,
+            newer: Default::default(),
             request_config,
             concurrent_request_semaphore: MaybeSemaphore::new(
                 request_config.max_concurrent_requests,
@@ -105,6 +109,12 @@ impl HttpClient {
             next_request_id: AtomicU64::new(0).into(),
             ended: CancellationToken::new(),
         }
+    }
+
+    /// What sends the next request.
+    #[cfg(not(target_family = "wasm"))]
+    fn sender(&self) -> reqwest::Client {
+        self.newer.read().unwrap().as_ref().unwrap_or(&self.inner).clone()
     }
 
     /// The underlying [`reqwest::Client`].

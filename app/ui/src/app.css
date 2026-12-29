@@ -126,7 +126,7 @@ body::before {
     radial-gradient(48% 48% at 72% 98%, rgb(192 209 242 / 0.42), transparent 70%),
     radial-gradient(30% 36% at 30% 90%, rgb(255 245 232 / 0.5), transparent 70%);
   /* In half-second steps of half a pixel. Smoothly, it kept a processor busy all the time. */
-  animation: drift 48s steps(96) infinite alternate;
+  animation: drift 48s steps(32) infinite alternate;
 }
 :root[data-theme='dark'] body::before {
   background:
@@ -156,6 +156,8 @@ small { font-size: 0.8125rem; }
 time { font-variant-numeric: tabular-nums; }
 a { color: inherit; text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px; }
 .unclear-link { font: inherit; color: inherit; text-align: start; text-decoration: underline wavy; text-underline-offset: 2px; text-decoration-thickness: 1px; overflow-wrap: anywhere; }
+/* Whatever is written around a link, it reads from left to right. */
+.body a, .unclear-link bdi { unicode-bidi: isolate; direction: ltr; }
 button, input, textarea, select { font: inherit; color: inherit; letter-spacing: inherit; }
 button { background: none; border: 0; padding: 0; cursor: pointer; text-align: inherit; touch-action: manipulation; }
 button:disabled { cursor: default; opacity: 0.5; }
@@ -358,10 +360,11 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .start-art { position: relative; overflow: hidden; color: #eef7f5; background: radial-gradient(120% 90% at 70% 100%, #14646a, #0d3b3e 55%, #072326); }
 .start-art::after { content: ''; position: absolute; inset: 0; background: linear-gradient(to top, rgb(7 35 38 / 0.65), transparent 45%); pointer-events: none; }
 .shell { position: absolute; width: max(118%, 46rem); left: 50%; top: 50%; translate: -56% -46%; }
-.shell ellipse { transform-box: view-box; animation: breathe 9s ease-in-out infinite alternate; }
+/* In steps, like the light behind it: a line that changes 60 times a second keeps a computer without a graphics card busy. */
+.shell ellipse { transform-box: view-box; animation: breathe 9s steps(12) infinite alternate; }
 .shell ellipse:nth-child(3n) { animation-delay: -3s; } .shell ellipse:nth-child(3n + 1) { animation-delay: -6s; }
 @keyframes breathe { to { stroke-opacity: 0.5; } }
-.shell-light { position: absolute; inset: -30%; background: radial-gradient(28% 32% at 36% 42%, rgb(255 244 230 / 0.26), transparent 70%); animation: glide 16s ease-in-out infinite alternate; pointer-events: none; }
+.shell-light { position: absolute; inset: -30%; background: radial-gradient(28% 32% at 36% 42%, rgb(255 244 230 / 0.26), transparent 70%); animation: glide 16s steps(24) infinite alternate; pointer-events: none; }
 @keyframes glide { to { translate: 14% 8%; } }
 .start-brand { position: absolute; inset: auto 2.5rem 2.5rem 2.75rem; z-index: 1; display: flex; flex-direction: column; gap: 0.75rem; max-width: 30rem; }
 .start-brand .wordmark { color: #eef7f5; margin: 0 0 auto; }
@@ -597,7 +600,8 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .changed > svg { color: var(--warn); flex: none; }
 .changed p { margin: 0.25rem 0 0.875rem; color: var(--soft); font-size: 0.875rem; }
 .changed .pair > * { flex: 0 1 auto; }
-.blocked { display: flex; align-items: center; justify-content: center; gap: 0.5rem; margin: 0.75rem 1.5rem calc(1rem + var(--bottom)); padding: 0.875rem 1.125rem; border-radius: var(--r-l); text-align: center; color: var(--steel); background: var(--steel-soft); font-size: 0.875rem; }
+.keys-line { margin: 0.5rem 1.5rem 0; text-align: center; color: var(--steel); font-size: 0.8125rem; }
+.blocked { display: flex; align-items: center; justify-content: center; gap: 0.5rem; margin: 0.75rem 1.5rem calc(1rem + var(--bottom)); padding: 0.875rem 1.125rem; border-radius: var(--r-l); text-align: center; color: var(--soft); background: var(--steel-soft); font-size: 0.875rem; }
 
 .composer { position: relative; flex: none; width: 100%; max-width: 56rem; margin: 0 auto; padding: 0.375rem 1.5rem calc(1rem + var(--bottom)); }
 .composer-line { display: flex; align-items: flex-end; gap: 0.375rem; }

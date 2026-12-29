@@ -49,7 +49,7 @@ use tracing::{Instrument, debug, error, info, instrument, trace, warn};
 use crate::types::events::room::encrypted::RoomEncryptedEventContent;
 use crate::{
     Device, DeviceData, EncryptionSettings, OlmError,
-    error::{EventError, MegolmResult, OlmResult},
+    error::{EventError, MegolmError, MegolmResult, OlmResult},
     identities::device::MaybeEncryptedRoomKey,
     olm::{
         InboundGroupSession, OutboundGroupSession, OutboundGroupSessionEncryptionResult,
@@ -152,7 +152,9 @@ pub(crate) struct GroupSessionManager {
 }
 
 impl GroupSessionManager {
-    const MAX_TO_DEVICE_MESSAGES: usize = 250;
+    /// The first messages of a session have a signature, so that 250 of them
+    /// would come close to what the server takes at once.
+    const MAX_TO_DEVICE_MESSAGES: usize = if cfg!(feature = "post-quantum") { 100 } else { 250 };
 
     pub fn new(store: Store) -> Self {
         Self { store: store.clone(), sessions: GroupSessionCache::new(store) }
@@ -207,16 +209,18 @@ impl GroupSessionManager {
         self.sessions.get(room_id)
     }
 
+    async fn session_to_encrypt(&self, room_id: &RoomId) -> MegolmResult<OutboundGroupSession> {
+        let session = self.sessions.get_or_load(room_id).await;
+        session.filter(|session| !session.expired()).ok_or(MegolmError::NoRoomKeyToEncrypt)
+    }
+
     pub async fn encrypt(
         &self,
         room_id: &RoomId,
         event_type: &str,
         content: &Raw<AnyMessageLikeEventContent>,
     ) -> MegolmResult<OutboundGroupSessionEncryptionResult> {
-        let session =
-            self.sessions.get_or_load(room_id).await.expect("Session wasn't created nor shared");
-
-        assert!(!session.expired(), "Session expired");
+        let session = self.session_to_encrypt(room_id).await?;
 
         let result = session.encrypt(event_type, content).await;
 
@@ -243,12 +247,8 @@ impl GroupSessionManager {
     ///
     /// # Errors
     ///
-    /// Returns an error if saving changes to the store fails.
-    ///
-    /// # Panics
-    ///
-    /// Panics if no session exists for the given room ID, or the session has
-    /// expired.
+    /// Returns an error if saving changes to the store fails, if no session
+    /// exists for the given room ID, or if the session has expired.
     #[cfg(feature = "experimental-encrypted-state-events")]
     pub async fn encrypt_state(
         &self,
@@ -257,10 +257,7 @@ impl GroupSessionManager {
         state_key: &str,
         content: &Raw<AnyStateEventContent>,
     ) -> MegolmResult<Raw<RoomEncryptedEventContent>> {
-        let session =
-            self.sessions.get_or_load(room_id).await.expect("Session wasn't created nor shared");
-
-        assert!(!session.expired(), "Session expired");
+        let session = self.session_to_encrypt(room_id).await?;
 
         let content = session.encrypt_state(event_type, state_key, content).await;
 

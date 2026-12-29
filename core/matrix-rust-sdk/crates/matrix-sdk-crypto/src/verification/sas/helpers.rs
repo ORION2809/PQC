@@ -31,6 +31,8 @@ use tracing::{trace, warn};
 use vodozemac::{Curve25519PublicKey, sas::EstablishedSas};
 
 use super::{FlowId, OutgoingContent, sas_state::SupportedMacMethod};
+#[cfg(feature = "post-quantum")]
+use crate::verification::compared_keys::ComparedKeys;
 use crate::{
     Emoji, OwnUserIdentityData,
     identities::{DeviceData, UserIdentityData},
@@ -44,6 +46,9 @@ pub struct SasIds {
     pub own_identity: Option<OwnUserIdentityData>,
     pub other_device: DeviceData,
     pub other_identity: Option<UserIdentityData>,
+    /// The keys that the pictures depend on.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) compared: Option<ComparedKeys>,
 }
 
 /// Calculate the commitment for a accept event from the public key and the
@@ -357,6 +362,11 @@ fn extra_info_sas(
         if we_started { (our_info, their_info) } else { (their_info, our_info) };
 
     let info = format!("MATRIX_KEY_VERIFICATION_SAS|{first_info}|{second_info}|{flow_id}");
+    #[cfg(feature = "post-quantum")]
+    let info = match &ids.compared {
+        Some(compared) => info + &compared.text(we_started),
+        None => info,
+    };
 
     trace!("Generated a SAS extra info: {}", info);
 

@@ -22,6 +22,8 @@ use std::{
     time::Duration,
 };
 
+#[cfg(feature = "post-quantum")]
+use eyeball::SharedObservable;
 use itertools::Itertools;
 #[cfg(feature = "experimental-send-custom-to-device")]
 use matrix_sdk_common::deserialized_responses::WithheldCode;
@@ -69,10 +71,14 @@ use tracing::{
 };
 use vodozemac::{Curve25519PublicKey, Ed25519Signature, megolm::DecryptionError};
 
+#[cfg(feature = "post-quantum")]
+use self::{own_certificate::OwnCertificate, waiting_messages::WaitingMessage};
 #[cfg(feature = "unstable-msc3814")]
 use crate::dehydrated_devices::{DehydratedDevices, DehydrationError};
 #[cfg(feature = "experimental-push-secrets")]
 use crate::error::SecretPushError;
+#[cfg(feature = "post-quantum")]
+use crate::identities::certificate;
 #[cfg(feature = "experimental-msc4350")]
 use crate::identities::impersonation::{MembershipCheck, is_validly_impersonated_by};
 #[cfg(feature = "experimental-send-custom-to-device")]
@@ -81,15 +87,16 @@ use crate::session_manager::split_devices_for_share_strategy;
 use crate::x509::{RawX509Signer, RawX509Verifier, X509Signer, X509Verifier};
 use crate::{
     CollectStrategy, CryptoStoreError, DecryptionSettings, DeviceData, LocalTrust,
-    OwnUserIdentityData, RoomEventDecryptionResult, SignatureError, TrustRequirement,
+    OwnUserIdentityData, RoomEventDecryptionResult, SignatureError, TrustRequirement, UserIdentityData,
     backups::{BackupMachine, MegolmV1BackupKey},
     error::{EventError, MegolmError, MegolmResult, OlmError, OlmResult, SetRoomSettingsError},
     gossiping::GossipMachine,
     identities::{Device, IdentityManager, UserDevices, user::UserIdentity},
     olm::{
         Account, CrossSigningStatus, EncryptionSettings, IdentityKeys, InboundGroupSession,
-        KnownSenderData, OlmDecryptionInfo, PrivateCrossSigningIdentity, SenderData,
-        SenderDataFinder, StaticAccountData, note_used_session,
+        KnownSenderData, OlmDecryptionInfo, PickledCrossSigningIdentity,
+        PrivateCrossSigningIdentity, SenderData, SenderDataFinder, StaticAccountData,
+        note_used_session,
     },
     session_manager::{GroupSessionManager, SessionManager},
     store::{
@@ -134,6 +141,9 @@ pub struct RawEncryptionResult {
     /// Information about the encryption that was performed.
     pub encryption_info: EncryptionInfo,
 }
+
+/// Where a new cross-signing identity is kept until its reset is finished.
+const UNFINISHED_RESET: &str = "unfinished_cross_signing_reset";
 
 /// A builder object to help creating an [`OlmMachine`] instance.
 pub struct OlmMachineBuilder {
@@ -272,6 +282,17 @@ pub struct OlmMachineInner {
     identity_manager: IdentityManager,
     /// A state machine that handles creating room key backups.
     backup_machine: BackupMachine,
+    /// Whether this device's certificate has to be uploaded.
+    #[cfg(feature = "post-quantum")]
+    own_certificate: Mutex<OwnCertificate>,
+    #[cfg(feature = "post-quantum")]
+    own_certificate_refused: SharedObservable<bool>,
+    /// Messages that just came, from devices that we can't judge yet.
+    #[cfg(feature = "post-quantum")]
+    new_waiting_messages: Mutex<Vec<WaitingMessage>>,
+    /// The notes that this run of the app has sent.
+    #[cfg(feature = "post-quantum")]
+    sent_notes: Mutex<BTreeMap<OwnedUserId, certificate::Note>>,
 }
 
 #[cfg(not(tarpaulin_include))]
@@ -407,6 +428,14 @@ impl OlmMachine {
             key_request_machine,
             identity_manager,
             backup_machine,
+            #[cfg(feature = "post-quantum")]
+            own_certificate: Default::default(),
+            #[cfg(feature = "post-quantum")]
+            own_certificate_refused: Default::default(),
+            #[cfg(feature = "post-quantum")]
+            new_waiting_messages: Default::default(),
+            #[cfg(feature = "post-quantum")]
+            sent_notes: Default::default(),
         });
 
         Self { inner }
@@ -431,6 +460,8 @@ impl OlmMachine {
 
         let store = store.unwrap_or_else(|| MemoryStore::new().into_crypto_store());
 
+        #[cfg(feature = "post-quantum")]
+        let ml_dsa_key;
         let static_account = match store.load_account().await? {
             Some(account) => {
                 if user_id != account.user_id()
@@ -448,6 +479,8 @@ impl OlmMachine {
                     .record("curve25519_key", display(account.identity_keys().curve25519));
                 debug!("Restored an Olm account");
 
+                #[cfg(feature = "post-quantum")]
+                (ml_dsa_key = account.ml_dsa_65_key());
                 account.static_data().clone()
             }
 
@@ -459,6 +492,8 @@ impl OlmMachine {
                 };
 
                 let static_account = account.static_data().clone();
+                #[cfg(feature = "post-quantum")]
+                (ml_dsa_key = account.ml_dsa_65_key());
 
                 Span::current()
                     .record("ed25519_key", display(account.identity_keys().ed25519))
@@ -516,6 +551,10 @@ impl OlmMachine {
 
         let identity = Arc::new(Mutex::new(identity));
         let store = Arc::new(CryptoStoreWrapper::new(&user_id, &device_id, store));
+        #[cfg(feature = "post-quantum")]
+        if let Some(key) = ml_dsa_key {
+            let _ = store.ml_dsa_key.set(key);
+        }
 
         let (verification_machine, store, identity_manager) = Self::new_helper_prelude(
             store,
@@ -530,6 +569,8 @@ impl OlmMachine {
         // FIXME: We might want in the future a more generic high-level data
         // migration mechanism (at the store wrapper layer).
         Self::migration_post_verified_latch_support(&store, &identity_manager).await?;
+        #[cfg(feature = "post-quantum")]
+        Self::ask_for_certificates_once(&store, &identity_manager).await?;
 
         Ok(Self::new_helper(
             &device_id,
@@ -559,6 +600,23 @@ impl OlmMachine {
 
             store.set_custom_value(Self::HAS_MIGRATED_VERIFICATION_LATCH, vec![0]).await?
         }
+        Ok(())
+    }
+
+    /// Have the server show us the devices of everyone we know again, as
+    /// certificates used to be thrown away.
+    #[cfg(feature = "post-quantum")]
+    async fn ask_for_certificates_once(
+        store: &Store,
+        identity_manager: &IdentityManager,
+    ) -> Result<(), CryptoStoreError> {
+        const ASKED: &str = "ASKED_FOR_CERTIFICATES";
+
+        if certificate::required() && store.get_custom_value(ASKED).await?.is_none() {
+            identity_manager.mark_all_tracked_users_as_dirty(store.cache().await?).await?;
+            store.set_custom_value(ASKED, vec![0]).await?;
+        }
+
         Ok(())
     }
 
@@ -656,17 +714,28 @@ impl OlmMachine {
     /// [`mark_request_as_sent`]: #method.mark_request_as_sent
     pub async fn outgoing_requests(&self) -> StoreResult<Vec<OutgoingRequest>> {
         let mut requests = Vec::new();
+        #[cfg(feature = "post-quantum")]
+        let shown = self.shown_own_keys().await?;
 
         {
             let store_cache = self.inner.store.cache().await?;
             let account = store_cache.account().await?;
-            if let Some(r) = self.keys_for_upload(&account).await.map(|r| OutgoingRequest {
-                request_id: TransactionId::new(),
-                request: Arc::new(r.into()),
-            }) {
+            let request_id = TransactionId::new();
+            #[cfg_attr(not(feature = "post-quantum"), allow(unused_mut))]
+            let mut request = self.keys_for_upload(&account).await;
+            #[cfg(feature = "post-quantum")]
+            if let Some(shown) = shown {
+                self.add_own_certificate(&account, shown, &request_id, &mut request).await;
+            }
+            if let Some(r) =
+                request.map(|r| OutgoingRequest { request_id, request: Arc::new(r.into()) })
+            {
                 requests.push(r);
             }
         }
+
+        #[cfg(feature = "post-quantum")]
+        self.ask_for_own_keys_once().await?;
 
         for request in self
             .inner
@@ -736,6 +805,8 @@ impl OlmMachine {
         match response.into() {
             AnyIncomingResponse::KeysUpload(response) => {
                 Box::pin(self.receive_keys_upload_response(response)).await?;
+                #[cfg(feature = "post-quantum")]
+                self.uploaded_own_keys(request_id).await;
             }
             AnyIncomingResponse::KeysQuery(response) => {
                 Box::pin(self.receive_keys_query_response(request_id, response)).await?;
@@ -878,6 +949,53 @@ impl OlmMachine {
         })
     }
 
+    /// The cross-signing reset that was kept with
+    /// [`UncommittedCrossSigningReset::remember`], if the identity that we know
+    /// for this user is the one from that reset.
+    ///
+    /// The answer to the upload can get lost, or the app can end before it
+    /// comes. The server has the new identity then, and only this device has
+    /// its private keys.
+    pub async fn unfinished_cross_signing_reset(
+        &self,
+    ) -> Result<Option<UncommittedCrossSigningReset>, BootstrapCrossSigningError> {
+        let kept: Option<PickledCrossSigningIdentity> =
+            self.store().get_value(UNFINISHED_RESET).await?;
+        let Some(identity) =
+            kept.and_then(|kept| PrivateCrossSigningIdentity::from_pickle(kept).ok())
+        else {
+            return Ok(None);
+        };
+        let (Ok(public), Some(UserIdentityData::Own(known))) = (
+            identity.to_public_identity().await,
+            self.inner.store.get_user_identity(self.user_id()).await?,
+        ) else {
+            return Ok(None);
+        };
+        if known.master_key().get_first_key() != public.master_key().get_first_key() {
+            return Ok(None);
+        }
+
+        Ok(Some(UncommittedCrossSigningReset {
+            upload_signing_keys_req: identity.as_upload_request().await,
+            upload_signatures_req: identity.sign_account(self.inner.store.static_account()).await?,
+            identity,
+            public,
+            olm_machine: self.clone(),
+        }))
+    }
+
+    /// Whether a cross-signing reset was kept, wherever it stands.
+    pub async fn has_kept_cross_signing_reset(&self) -> StoreResult<bool> {
+        Ok(self.store().get_custom_value(UNFINISHED_RESET).await?.is_some())
+    }
+
+    /// Forget the cross-signing reset that was kept: everything that belongs to
+    /// it is done, or it was given up.
+    pub async fn forget_cross_signing_reset(&self) -> StoreResult<()> {
+        Ok(self.store().remove_custom_value(UNFINISHED_RESET).await?)
+    }
+
     /// Upload the device keys for this [`OlmMachine`].
     ///
     /// **Warning**: Do not use this method if
@@ -978,7 +1096,18 @@ impl OlmMachine {
         request_id: &TransactionId,
         response: &KeysQueryResponse,
     ) -> OlmResult<(DeviceChanges, IdentityChanges)> {
-        self.inner.identity_manager.receive_keys_query_response(request_id, response).await
+        let changes =
+            self.inner.identity_manager.receive_keys_query_response(request_id, response).await?;
+        #[cfg(feature = "post-quantum")]
+        {
+            if response.device_keys.contains_key(self.user_id()) {
+                self.received_own_keys().await;
+            }
+            let people = response.device_keys.keys().map(|user| user.as_ref());
+            self.store().crypto_store().checked_notes.lock().await.add(people);
+        }
+
+        Ok(changes)
     }
 
     /// Get a request to upload E2EE keys to the server.
@@ -1010,6 +1139,13 @@ impl OlmMachine {
                     "We should be able to sign our device keys since we confirmed that we \
                      have a complete set of private cross-signing keys",
                 );
+                #[cfg(feature = "post-quantum")]
+                if account.signs_keys_twice()
+                    && let Some(key) = account.ml_dsa_65_key()
+                    && let Err(error) = guard.certify_device(device_keys, &key).await
+                {
+                    warn!("Couldn't make this device's certificate: {error}");
+                }
             }
         }
 
@@ -1229,9 +1365,8 @@ impl OlmMachine {
     /// - `content` - The plaintext content of the message that should be
     ///   encrypted.
     ///
-    /// # Panics
-    ///
-    /// Panics if a room key for the given room wasn't shared beforehand.
+    /// Returns an error if a room key for the given room wasn't shared
+    /// beforehand, or was used up since.
     pub async fn encrypt_room_event(
         &self,
         room_id: &RoomId,
@@ -1258,9 +1393,8 @@ impl OlmMachine {
     ///
     /// - `event_type` - The plaintext type of the event.
     ///
-    /// # Panics
-    ///
-    /// Panics if a group session for the given room wasn't shared beforehand.
+    /// Returns an error if a group session for the given room wasn't shared
+    /// beforehand, or was used up since.
     pub async fn encrypt_room_event_raw(
         &self,
         room_id: &RoomId,
@@ -1732,6 +1866,8 @@ impl OlmMachine {
                 .await
             }
             e => {
+                #[cfg(feature = "post-quantum")]
+                self.inner.verification_machine.look_for_key(&raw_event);
                 self.handle_to_device_event(changes, &e).await;
                 Some(ProcessedToDeviceEvent::PlainText(raw_event))
             }
@@ -1759,6 +1895,11 @@ impl OlmMachine {
         e: ToDeviceEvent<ToDeviceEncryptedEventContent>,
         decryption_settings: &DecryptionSettings,
     ) -> Option<ProcessedToDeviceEvent> {
+        #[cfg(feature = "post-quantum")]
+        if self.has_to_wait(transaction.cache(), &e, &raw_event).await {
+            return None;
+        }
+
         let decrypted = match self
             .decrypt_to_device_event(transaction, &e, changes, decryption_settings)
             .await
@@ -1796,6 +1937,8 @@ impl OlmMachine {
             error!(?error, "Couldn't look up the device that sent a message");
         }
 
+        #[cfg(feature = "post-quantum")]
+        changes.sessions.extend(decrypted.closed_sessions);
         changes.message_hashes.push(decrypted.message_hash);
 
         if let Some(group_session) = decrypted.inbound_group_session {
@@ -1943,11 +2086,18 @@ impl OlmMachine {
     /// and [`Account::update_key_counts`] for more info.
     async fn receive_sync_changes_impl(
         &self,
-        sync_changes: EncryptionSyncChanges<'_>,
+        #[cfg_attr(not(feature = "post-quantum"), allow(unused_mut))]
+        mut sync_changes: EncryptionSyncChanges<'_>,
         decryption_settings: &DecryptionSettings,
         is_missing_count_zero: bool,
     ) -> OlmResult<(Vec<ProcessedToDeviceEvent>, Vec<RoomKeyInfo>)> {
         let mut store_transaction = self.inner.store.transaction().await;
+
+        // What waited came before everything else.
+        #[cfg(feature = "post-quantum")]
+        let mut waiting = self.waiting_messages().await?;
+        #[cfg(feature = "post-quantum")]
+        sync_changes.to_device_events.splice(0..0, waiting.events());
 
         {
             let account = store_transaction.account().await?;
@@ -1967,8 +2117,12 @@ impl OlmMachine {
         let room_key_updates: Vec<_> =
             changes.inbound_group_sessions.iter().map(RoomKeyInfo::from).collect();
 
+        #[cfg(feature = "post-quantum")]
+        self.store_new_waiting_messages(&mut waiting).await;
         self.save_what_was_received(changes).await;
         store_transaction.commit().await?;
+        #[cfg(feature = "post-quantum")]
+        self.forget_opened_messages(waiting).await;
 
         Ok((events, room_key_updates))
     }
@@ -3649,6 +3803,13 @@ pub struct UncommittedCrossSigningReset {
 }
 
 impl UncommittedCrossSigningReset {
+    /// Keep the new identity on this device from before its keys are uploaded.
+    /// See [`OlmMachine::unfinished_cross_signing_reset`].
+    pub async fn remember(&self) -> Result<(), CryptoStoreError> {
+        let kept = self.identity.pickle().await;
+        self.olm_machine.store().set_value(UNFINISHED_RESET, &kept).await
+    }
+
     /// Get a reference to the request to upload the new cross-signing keys.
     pub fn upload_signing_keys_req(&self) -> &UploadSigningKeysRequest {
         &self.upload_signing_keys_req
@@ -3743,6 +3904,8 @@ fn megolm_error_to_utd_info(
         MismatchedIdentityKeys(_) => UnableToDecryptReason::MismatchedIdentityKeys,
         SenderIdentityNotTrusted(level) => UnableToDecryptReason::SenderIdentityNotTrusted(level),
         RepeatedMessage => UnableToDecryptReason::RepeatedMessage,
+        // Only encrypting says this.
+        NoRoomKeyToEncrypt => UnableToDecryptReason::Unknown,
         #[cfg(feature = "experimental-encrypted-state-events")]
         StateKeyVerificationFailed => UnableToDecryptReason::StateKeyVerificationFailed,
 
@@ -3797,6 +3960,13 @@ impl From<DecryptToDeviceError> for OlmError {
         }
     }
 }
+
+#[cfg(feature = "post-quantum")]
+pub(crate) mod checked_notes;
+#[cfg(feature = "post-quantum")]
+mod own_certificate;
+#[cfg(feature = "post-quantum")]
+mod waiting_messages;
 
 #[cfg(test)]
 pub(crate) mod test_helpers;

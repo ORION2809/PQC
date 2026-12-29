@@ -31,6 +31,8 @@ use ruma::{
 use tokio::sync::Mutex;
 use tracing::{Level, debug, enabled, info, instrument, trace, warn};
 
+#[cfg(feature = "post-quantum")]
+use crate::identities::certificate::{self, Fingerprint, HybridDevice};
 #[cfg(feature = "experimental-msc4350")]
 use crate::identities::impersonation::{ImpersonatableDevices, is_impersonatable};
 #[cfg(feature = "experimental-x509-identity-verification")]
@@ -138,6 +140,10 @@ struct KeysQueryRequestDetails {
     request_ids: HashSet<OwnedTransactionId>,
 }
 
+/// The devices of each user that have a valid certificate.
+#[cfg(feature = "post-quantum")]
+type Certified = BTreeMap<OwnedUserId, BTreeMap<OwnedDeviceId, HybridDevice>>;
+
 // Helper type to handle key query response
 struct KeySetInfo {
     user_id: OwnedUserId,
@@ -231,8 +237,22 @@ impl IdentityManager {
 
         let store = self.store.crypto_store();
         let identities_guard = store.identities_lock.lock().await;
-        let devices = self.handle_devices_from_key_query(response.device_keys.clone()).await?;
-        let (identities, cross_signing_identity) = self.handle_cross_signing_keys(response).await?;
+        #[cfg(feature = "post-quantum")]
+        let certified = Self::check_certificates(response).await;
+        let devices = self
+            .handle_devices_from_key_query(
+                response.device_keys.clone(),
+                #[cfg(feature = "post-quantum")]
+                &certified,
+            )
+            .await?;
+        let (identities, cross_signing_identity) = self
+            .handle_cross_signing_keys(
+                response,
+                #[cfg(feature = "post-quantum")]
+                &certified,
+            )
+            .await?;
 
         let changes = Changes {
             identities: identities.clone(),
@@ -297,15 +317,58 @@ impl IdentityManager {
         Ok((devices, identities))
     }
 
+    /// Check the certificates of all devices that the server shows us.
+    #[cfg(feature = "post-quantum")]
+    async fn check_certificates(response: &KeysQueryResponse) -> Certified {
+        let tasks = response.master_keys.iter().filter_map(|(user_id, master_key)| {
+            let (master_key, self_signing) =
+                Self::get_minimal_set_of_keys(master_key.cast_ref(), response)?;
+            let devices = response.device_keys.get(user_id)?.clone();
+            let user_id = user_id.clone();
+
+            Some(spawn(async move {
+                let devices = devices
+                    .into_iter()
+                    .filter_map(|(device_id, device_keys)| {
+                        let device_keys = device_keys.deserialize_as::<DeviceKeys>().ok()?;
+                        match certificate::check(&device_keys, &master_key, &self_signing) {
+                            Ok(hybrid) if device_keys.device_id == device_id => {
+                                Some((device_id, hybrid))
+                            }
+                            Ok(_) => None,
+                            Err(reason) => {
+                                debug!(?user_id, ?device_id, %reason, "Not a hybrid device");
+                                None
+                            }
+                        }
+                    })
+                    .collect();
+                (user_id, devices)
+            }))
+        });
+
+        join_all(tasks)
+            .await
+            .into_iter()
+            .map(|result| result.expect("Checking a certificate doesn't panic"))
+            .collect()
+    }
+
     async fn update_or_create_device(
         store: Store,
         device_keys: DeviceKeys,
+        #[cfg(feature = "post-quantum")] hybrid: Option<HybridDevice>,
+        #[cfg(feature = "post-quantum")] known_before: bool,
     ) -> StoreResult<DeviceChange> {
         let old_device =
             store.get_device_data(&device_keys.user_id, &device_keys.device_id).await?;
 
         if let Some(mut device) = old_device {
-            match device.update_device(&device_keys) {
+            let changed = device.update_device(&device_keys);
+            #[cfg(feature = "post-quantum")]
+            let changed = changed.map(|changed| device.set_hybrid(hybrid) || changed);
+
+            match changed {
                 Err(e) => {
                     warn!(
                         user_id = ?device.user_id(),
@@ -319,7 +382,21 @@ impl IdentityManager {
                 Ok(false) => Ok(DeviceChange::None),
             }
         } else {
-            match DeviceData::try_from(&device_keys) {
+            let device = DeviceData::try_from(&device_keys);
+            #[cfg(feature = "post-quantum")]
+            let device = device.map(|mut device| {
+                device.set_hybrid(hybrid);
+                // What the server says of our own device is compared with what we know below.
+                if known_before
+                    || (device.user_id() == store.user_id()
+                        && device.device_id() == store.device_id())
+                {
+                    device.mark_as_known_before();
+                }
+                device
+            });
+
+            match device {
                 Ok(d) => {
                     // If this is our own device, check that the server isn't
                     // lying about our keys, also mark the device as locally
@@ -372,7 +449,18 @@ impl IdentityManager {
         #[cfg(feature = "experimental-msc4350")] impersonatable: ImpersonatableDevices,
         user_id: OwnedUserId,
         device_map: BTreeMap<OwnedDeviceId, Raw<ruma::encryption::DeviceKeys>>,
+        #[cfg(feature = "post-quantum")] certified: BTreeMap<OwnedDeviceId, HybridDevice>,
     ) -> StoreResult<DeviceChanges> {
+        // New devices only count without a certificate if their owner is known from before there
+        // were any, and never had one.
+        #[cfg(feature = "post-quantum")]
+        let known_before = !certificate::required()
+            || match store.get_user_identity(&user_id).await? {
+                Some(UserIdentityData::Own(identity)) => identity.hybrid().is_classical(),
+                Some(UserIdentityData::Other(identity)) => identity.hybrid().is_classical(),
+                None => false,
+            };
+
         let own_device_id = store.static_account().device_id().to_owned();
 
         let mut changes = DeviceChanges::default();
@@ -404,7 +492,23 @@ impl IdentityManager {
                     impersonatable_devices.push(device_keys);
                     None
                 } else {
-                    Some(spawn(Self::update_or_create_device(store.clone(), device_keys)))
+                    // Only our own certificate is looked at again. In a big group those of others
+                    // would be most of what is read for each message.
+                    let device_keys = if user_id == store.user_id() {
+                        device_keys
+                    } else {
+                        device_keys.without_certificate()
+                    };
+                    #[cfg(feature = "post-quantum")]
+                    let hybrid = certified.get(&device_id).cloned();
+                    Some(spawn(Self::update_or_create_device(
+                        store.clone(),
+                        device_keys,
+                        #[cfg(feature = "post-quantum")]
+                        hybrid,
+                        #[cfg(feature = "post-quantum")]
+                        known_before,
+                    )))
                 }
             }
             Err(e) => {
@@ -472,16 +576,21 @@ impl IdentityManager {
             OwnedUserId,
             BTreeMap<OwnedDeviceId, Raw<ruma::encryption::DeviceKeys>>,
         >,
+        #[cfg(feature = "post-quantum")] certified: &Certified,
     ) -> StoreResult<DeviceChanges> {
         let mut changes = DeviceChanges::default();
 
         let tasks = device_keys_map.into_iter().map(|(user_id, device_keys_map)| {
+            #[cfg(feature = "post-quantum")]
+            let certified = certified.get(&user_id).cloned().unwrap_or_default();
             spawn(Self::update_user_devices(
                 self.store.clone(),
                 #[cfg(feature = "experimental-msc4350")]
                 self.impersonatable.clone(),
                 user_id,
                 device_keys_map,
+                #[cfg(feature = "post-quantum")]
+                certified,
             ))
         });
 
@@ -547,6 +656,24 @@ impl IdentityManager {
         }
     }
 
+    /// If we have the private keys of our identity, we don't have to believe
+    /// what its certificates say of it.
+    ///
+    /// Returns `true` if we knew it otherwise before.
+    #[cfg(feature = "post-quantum")]
+    async fn know_own_fingerprint(&self, identity: &OwnUserIdentityData) -> bool {
+        let private_identity = self.store.private_identity();
+        let private_identity = private_identity.lock().await;
+
+        if private_identity.get_public_identity_diff(identity).await.none_differ()
+            && let Some(fingerprint) = private_identity.fingerprint().await
+        {
+            identity.set_fingerprint(fingerprint)
+        } else {
+            false
+        }
+    }
+
     /// Process an identity received in a `/keys/query` response that we
     /// previously knew about.
     ///
@@ -585,11 +712,16 @@ impl IdentityManager {
         self_signing: SelfSigningPubkey,
         i: UserIdentityData,
         changed_private_identity: &mut Option<PrivateCrossSigningIdentity>,
+        #[cfg(feature = "post-quantum")] fingerprints: &BTreeSet<Fingerprint>,
     ) -> Result<IdentityUpdateResult, SignatureError> {
         match i {
             UserIdentityData::Own(mut identity) => {
                 let user_signing = self.get_user_signing_key_from_response(response)?;
                 let has_changed = identity.update(master_key, self_signing, user_signing)?;
+                #[cfg(feature = "post-quantum")]
+                let has_changed = identity.see_certificates(fingerprints) | has_changed;
+                #[cfg(feature = "post-quantum")]
+                let has_changed = self.know_own_fingerprint(&identity).await | has_changed;
                 *changed_private_identity = self.check_private_identity(&identity).await;
                 if has_changed {
                     Ok(IdentityUpdateResult::Updated(identity.into()))
@@ -598,11 +730,17 @@ impl IdentityManager {
                 }
             }
             UserIdentityData::Other(mut identity) => {
+                #[cfg(feature = "post-quantum")]
+                let was_checked = maybe_verified_own_identity
+                    .is_some_and(|own_identity| own_identity.is_identity_signed(&identity));
                 let has_changed = identity.update(
                     master_key,
                     self_signing,
                     maybe_verified_own_identity.map(|o| o.user_signing_key()),
                 )?;
+                #[cfg(feature = "post-quantum")]
+                let has_changed =
+                    identity.see_certificates(fingerprints, was_checked) | has_changed;
 
                 if has_changed {
                     Ok(IdentityUpdateResult::Updated(identity.into()))
@@ -648,17 +786,25 @@ impl IdentityManager {
         master_key: MasterPubkey,
         self_signing: SelfSigningPubkey,
         changed_private_identity: &mut Option<PrivateCrossSigningIdentity>,
+        #[cfg(feature = "post-quantum")] fingerprints: &BTreeSet<Fingerprint>,
     ) -> Result<UserIdentityData, SignatureError> {
         if master_key.user_id() == self.user_id() {
             // Own identity
             let user_signing = self.get_user_signing_key_from_response(response)?;
             let identity = OwnUserIdentityData::new(master_key, self_signing, user_signing)?;
+            #[cfg(feature = "post-quantum")]
+            {
+                identity.see_certificates(fingerprints);
+                self.know_own_fingerprint(&identity).await;
+            }
             *changed_private_identity = self.check_private_identity(&identity).await;
             Ok(identity.into())
         } else {
             // First time seen, create the identity. The current MSK will be
             // pinned.
             let identity = OtherUserIdentityData::new(master_key, self_signing)?;
+            #[cfg(feature = "post-quantum")]
+            identity.see_certificates(fingerprints, false);
             let is_verified = maybe_verified_own_identity
                 .is_some_and(|own_user_identity| own_user_identity.is_identity_signed(&identity));
             if is_verified {
@@ -781,8 +927,15 @@ impl IdentityManager {
         changed_private_identity: &mut Option<PrivateCrossSigningIdentity>,
         maybe_verified_own_identity: Option<&OwnUserIdentity>,
         key_set_info: KeySetInfo,
+        #[cfg(feature = "post-quantum")] certified: &Certified,
     ) -> StoreResult<()> {
         let KeySetInfo { user_id, master_key, self_signing } = key_set_info;
+        #[cfg(feature = "post-quantum")]
+        let fingerprints: BTreeSet<_> = certified
+            .get(&user_id)
+            .into_iter()
+            .flat_map(|devices| devices.values().map(|device| device.fingerprint))
+            .collect();
         if master_key.user_id() != user_id || self_signing.user_id() != user_id {
             warn!(?user_id, "User ID mismatch in one of the cross signing keys");
         } else if let Some(i) = self.store.get_user_identity(&user_id).await? {
@@ -795,6 +948,8 @@ impl IdentityManager {
                     self_signing,
                     i,
                     changed_private_identity,
+                    #[cfg(feature = "post-quantum")]
+                    &fingerprints,
                 )
                 .await
             {
@@ -819,6 +974,8 @@ impl IdentityManager {
                     master_key,
                     self_signing,
                     changed_private_identity,
+                    #[cfg(feature = "post-quantum")]
+                    &fingerprints,
                 )
                 .await
             {
@@ -853,6 +1010,7 @@ impl IdentityManager {
     async fn handle_cross_signing_keys(
         &self,
         response: &KeysQueryResponse,
+        #[cfg(feature = "post-quantum")] certified: &Certified,
     ) -> StoreResult<(IdentityChanges, Option<PrivateCrossSigningIdentity>)> {
         let mut changes = IdentityChanges::default();
         let mut changed_identity = None;
@@ -885,6 +1043,8 @@ impl IdentityManager {
                 &mut changed_identity,
                 maybe_own_verified_identity.as_ref(),
                 key_set_info,
+                #[cfg(feature = "post-quantum")]
+                certified,
             )
             .await?;
         }
@@ -1900,7 +2060,14 @@ pub(crate) mod tests {
         });
 
         let response = ruma_response_from_json(&response);
-        let (_, private_identity) = manager.handle_cross_signing_keys(&response).await.unwrap();
+        let (_, private_identity) = manager
+            .handle_cross_signing_keys(
+                &response,
+                #[cfg(feature = "post-quantum")]
+                &Default::default(),
+            )
+            .await
+            .unwrap();
 
         assert!(private_identity.is_some());
         let private_identity = manager.store.private_identity();

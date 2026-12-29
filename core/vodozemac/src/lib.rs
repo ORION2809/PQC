@@ -233,7 +233,8 @@ pub use base64::DecodeError as Base64DecodeError;
 pub use prost::DecodeError as ProtoBufDecodeError;
 pub use types::{
     Curve25519PublicKey, Curve25519SecretKey, Ed25519Keypair, Ed25519PublicKey, Ed25519SecretKey,
-    Ed25519Signature, KeyError, KeyId, MlKem768PublicKey, MlKem1024PublicKey, SharedSecret,
+    Ed25519Signature, KeyError, KeyId, LabelledMessage, MlDsa65PublicKey, MlDsa65SecretKey,
+    MlDsa65Signature, MlDsaRole, MlKem768PublicKey, MlKem1024PublicKey, SharedSecret,
     SignatureError,
 };
 pub use utilities::{base64_decode, base64_encode};

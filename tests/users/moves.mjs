@@ -8,7 +8,7 @@ import { EMOJI, GROUPS, words } from './people.mjs'
 import { TOKEN } from './book.mjs'
 import { REPO } from './stack.mjs'
 
-const chats = async (g) => ((await g.rooms()) ?? []).filter((one) => !one.invited)
+const chats = async (g) => ((await g.rooms()) ?? []).filter((one) => !one.invited && !one.over)
 const some = async (g, c) => { const all = await chats(g); return all.length ? c.dice.pick(all).id : null }
 /** The chat that is open, mostly. Now and then another one. */
 const here = async (g, c) => { const now = await g.look(); return now.open && c.dice.chance(0.75) ? now.room : some(g, c) }
@@ -255,7 +255,8 @@ export const MOVES = {
   remove: {
     often: 0.3, async plan(g, c) { const room = c.dice.pick((await chats(g)).filter((one) => !one.direct && one.people > 2)); return room && { room: room.id, nth: c.dice.between(0, 5) } },
     async go(g, { room, nth }) {
-      await person(g, room, nth, 'Remove from group')
+      const me = await person(g, room, nth, 'Remove from group')
+      if (me) return me
       await g.page.getByRole('dialog').getByRole('button', { name: 'Remove', exact: true }).click()
     },
   },
@@ -416,7 +417,7 @@ export const MOVES = {
         if (rest) await g.page.getByRole('switch', { name: /Sign out my other/ }).click()
         await g.button('Change password').click()
         const said = await until(async () => (await g.page.getByText('Your password is changed').count()) ? 'changed' : (await g.page.locator('.settings .field-error, .settings [role=alert]').allTextContents()).join(' ') || null, 60_000)
-        if (said !== 'changed') { await shut(g); return g.engine.line.mode === 'good' ? { finding: 'password-refused', words: 'A new password isn’t taken', seen: { said } } : { note: `no new password: ${said}` } }
+        if (said !== 'changed') { await shut(g); return g.engine.line.mode === 'good' && !/reached/.test(said) ? { finding: 'password-refused', words: 'A new password isn’t taken', seen: { said } } : { note: `no new password: ${said}` } }
         g.owner.password = next
         await shut(g)
         if (rest) for (const one of friends) await again(one, c)

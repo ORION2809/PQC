@@ -77,7 +77,7 @@ export class Phone extends Gadget {
 }
 
 /** The same shape as in moves.mjs. */
-const chats = async (g) => ((await g.rooms()) ?? []).filter((one) => !one.invited)
+const chats = async (g) => ((await g.rooms()) ?? []).filter((one) => !one.invited && !one.over)
 const some = async (g, c) => { const all = await chats(g); return all.length ? c.dice.pick(all).id : null }
 const text = (c, g) => `${words(g.owner.words, c.dice)} #${c.book.token(c.dice)}`.trim()
 async function at(g, room) {
@@ -97,6 +97,14 @@ async function send(g, room, words, then = null) {
   const { toasts } = await g.look()
   g.tell('timeline.send', { room, text: words }, done && taken !== 'back' && !toasts.some((one) => /Not sent/.test(one.text)) ? null : { code: 'gone', message: toasts.map((one) => one.text).join(' ') || 'unsure' })
 }
+/** Whether the chat shows that a change went through. If not, the app has to say so: then it's no surprise to anyone. */
+async function shows(g, command, args, test) {
+  const said = () => g.look().then(({ toasts }) => toasts.map((one) => one.text).join(' '))
+  let words = ''
+  const went = await until(async () => (words ||= await said(), test(await g.messages()) || (words && 'said')), 30_000, 300)
+  g.tell(command, args, went === true ? null : { code: 'gone', message: words || 'unsure' })
+  if (!went) return { finding: 'silent', words: 'A change to a message neither shows after half a minute, nor does the app say that it failed', seen: { command, ...args } }
+}
 async function one(g, c, test) {
   const room = await some(g, c)
   if (!room || !(await g.enter(room))) return null
@@ -114,10 +122,10 @@ export const PHONE_MOVES = {
   reply: { often: 4, plan: async (g, c) => { const to = await one(g, c, () => true); return to && { room: to.room, event: to.event, text: text(c, g) } }, async go(g, { room, event, text }) { await at(g, room); await g.menu(event, 'Reply'); await send(g, room, text) } },
   edit: {
     often: 3, plan: async (g, c) => { const to = await one(g, c, (message) => message.own && !message.file && TOKEN.test(message.text)); return to && { room: to.room, event: to.event, text: `${words(g.owner.words, c.dice)} (changed ${c.dice.between(1, 99)}) #${TOKEN.exec(to.text)[1]}`.trim() } },
-    async go(g, { room, event, text }) { await at(g, room); await g.menu(event, 'Edit'); await g.field.fill(text); await wait(150); await g.button('Save').click(); await until(async () => !(await g.look()).editing, 8000); g.tell('timeline.edit', { room, event, text }) },
+    async go(g, { room, event, text }) { await at(g, room); await g.menu(event, 'Edit'); await g.field.fill(text); await wait(150); await g.button('Save').click(); await until(async () => !(await g.look()).editing, 8000); return shows(g, 'timeline.edit', { room, event, text }, (all) => all.some((one) => one.event === event && one.text.includes(text.split('\n')[0].trim()))) },
   },
   react: { often: 4, plan: async (g, c) => { const to = await one(g, c, () => true); return to && { room: to.room, event: to.event, key: c.dice.pick(EMOJI) } }, async go(g, { room, event, key }) { await at(g, room); await g.menu(event, `React with ${key}`) } },
-  delete: { often: 1.5, plan: async (g, c) => { const to = await one(g, c, (message) => message.own); return to && { room: to.room, event: to.event } }, async go(g, { room, event }) { await at(g, room); await g.menu(event, 'Delete for everyone'); await g.button('Delete').click(); await until(async () => !(await g.look()).dialogs.length, 15_000); g.tell('timeline.delete', { room, event }) } },
+  delete: { often: 1.5, plan: async (g, c) => { const to = await one(g, c, (message) => message.own); return to && { room: to.room, event: to.event } }, async go(g, { room, event }) { await at(g, room); await g.menu(event, 'Delete for everyone'); await g.button('Delete').click(); await until(async () => !(await g.look()).dialogs.length, 15_000); return shows(g, 'timeline.delete', { room, event }, (all) => !all.some((one) => one.event === event && one.text.trim() && !one.quiet)) } },
   photo: {
     often: 2, plan: async (g, c) => { const room = await some(g, c); return room && { room, caption: text(c, g).replace(/\n/g, ' ') } },
     async go(g, { room, caption }) {

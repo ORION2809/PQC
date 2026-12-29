@@ -12,7 +12,7 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
   const list = useStore(rooms) ?? []
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
-  const shown = list.filter((room) => !room.invited && room.encrypted && room.name.toLowerCase().includes(query.trim().toLowerCase()))
+  const shown = list.filter((room) => !room.invited && !room.over && room.encrypted && room.name.toLowerCase().includes(query.trim().toLowerCase()))
 
   async function send(room: string, name: string) {
     setBusy(room)

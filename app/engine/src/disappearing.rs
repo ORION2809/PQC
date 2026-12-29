@@ -16,7 +16,7 @@ use matrix_sdk::{
     deserialized_responses::EncryptionInfo,
     event_handler::RawEvent,
     ruma::{
-        EventId, MxcUri, OwnedEventId, OwnedMxcUri, OwnedRoomId,
+        EventId, OwnedEventId, OwnedRoomId,
         events::{relation::RelationType, room::message::OriginalSyncRoomMessageEvent},
         serde::Raw,
     },
@@ -41,7 +41,6 @@ struct Ending {
     /// Milliseconds since 1970.
     at: u64,
     own: bool,
-    files: Vec<OwnedMxcUri>,
 }
 
 /// What is going to disappear, kept in the encrypted store.
@@ -52,10 +51,13 @@ pub(crate) struct Endings {
 }
 
 pub(crate) fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
+    millis(SystemTime::now())
+}
+
+/// Since 1970.
+pub(crate) fn millis(time: SystemTime) -> u64 {
+    let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+    since.as_millis() as u64
 }
 
 /// The time of an event, for the interface. The server writes it, and one that
@@ -94,18 +96,6 @@ pub(crate) async fn edits_what_is_over<T>(room: &Room, event: &Raw<T>) -> bool {
     first.is_ok_and(|first| is_over(first.raw()))
 }
 
-fn files(event: &Value) -> Vec<OwnedMxcUri> {
-    let content = &event["content"];
-    [
-        &content["file"]["url"],
-        &content["info"]["thumbnail_file"]["url"],
-    ]
-    .into_iter()
-    .filter_map(|url| url.as_str())
-    .map(|url| <&MxcUri>::from(url).to_owned())
-    .collect()
-}
-
 /// Delete a message for everyone, with every earlier version of it. The server
 /// can't tell which events are edits, so this device has to.
 ///
@@ -128,9 +118,6 @@ pub(crate) async fn delete_for_everyone(room: &Room, event: &EventId) -> Result<
     // On a second try the message itself may be gone already.
     if !is_deleted(message.raw()) {
         room.redact(event, None, None).await?;
-        for file in files(&message.raw().deserialize_as_unchecked().unwrap_or_default()) {
-            let _ = client.media().remove_media_content_for_uri(&file).await;
-        }
     }
     let mut all = true;
     for edit in edits {
@@ -157,6 +144,19 @@ fn is_final(error: &Error) -> bool {
 fn is_deleted<T>(event: &Raw<T>) -> bool {
     let content = event.get_field::<Value>("content").ok().flatten();
     content.is_some_and(|content| content.as_object().is_some_and(Map::is_empty))
+}
+
+/// Whether this device's own copy of a message was deleted.
+pub(crate) async fn is_deleted_here(room: &Room, event: &EventId) -> bool {
+    let client = room.client();
+    let Some(cache) = client.event_cache() else {
+        return false;
+    };
+    let Ok((cache, _guard)) = cache.room(room.room_id()).await else {
+        return false;
+    };
+    let known = cache.find_event(event).await.ok().flatten();
+    known.is_some_and(|known| is_deleted(known.raw()))
 }
 
 fn internal(error: impl ToString) -> Error {
@@ -213,13 +213,6 @@ impl Engine {
             }
             crate::ended::remember(&active.client, &id, ending.at).await;
             active.forget_files_of(&id).await;
-            for file in &ending.files {
-                let _ = active
-                    .client
-                    .media()
-                    .remove_media_content_for_uri(file)
-                    .await;
-            }
             let Some(room) = active.client.get_room(&ending.room) else {
                 gone.push(id);
                 continue;
@@ -275,7 +268,6 @@ impl Active {
             // The server writes the time of sending. It can't put the end off.
             at: at.min(now() + seconds * 1000),
             own: json["sender"] == json!(room.own_user_id()),
-            files: files(&json),
         };
         crate::ended::remember(&self.client, id, ending.at).await;
         self.change_endings(|all| drop(all.insert(id.to_owned(), ending)))
@@ -289,7 +281,6 @@ impl Active {
             room: room.room_id().to_owned(),
             at: now(),
             own: true,
-            files: Vec::new(),
         };
         self.change_endings(|all| drop(all.insert(id.to_owned(), ending)))
             .await;

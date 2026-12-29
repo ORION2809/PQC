@@ -14,6 +14,7 @@
 
 mod curve25519;
 mod ed25519;
+mod mldsa;
 mod mlkem;
 
 pub(crate) use curve25519::{Curve25519Keypair, Curve25519KeypairPickle};
@@ -22,6 +23,7 @@ pub(crate) use ed25519::Ed25519KeypairPickle;
 pub use ed25519::{
     Ed25519Keypair, Ed25519PublicKey, Ed25519SecretKey, Ed25519Signature, SignatureError,
 };
+pub use mldsa::{LabelledMessage, MlDsa65PublicKey, MlDsa65SecretKey, MlDsa65Signature, MlDsaRole};
 pub(crate) use mlkem::{
     KemSharedSecret, MlKem768Ciphertext, MlKem768SecretKey, MlKem1024Ciphertext, MlKem1024SecretKey,
 };

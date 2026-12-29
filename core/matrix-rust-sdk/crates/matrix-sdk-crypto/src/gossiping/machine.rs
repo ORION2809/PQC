@@ -59,7 +59,6 @@ use crate::{
             room_key_request::RoomKeyRequestEvent,
             secret_send::SecretSendContent,
         },
-        one_time_key_algorithm,
         requests::{OutgoingRequest, ToDeviceRequest},
     },
 };
@@ -179,18 +178,8 @@ impl GossipMachine {
             self.inner.outgoing_requests.read().values().cloned().collect();
         key_requests.extend(key_forwards);
 
-        let users_for_key_claim: BTreeMap<_, _> = self
-            .inner
-            .users_for_key_claim
-            .read()
-            .iter()
-            .map(|(key, value)| {
-                let device_map =
-                    value.iter().map(|d| (d.to_owned(), one_time_key_algorithm())).collect();
-
-                (key.to_owned(), device_map)
-            })
-            .collect();
+        let waiting = self.inner.users_for_key_claim.read().clone();
+        let users_for_key_claim = self.inner.store.one_time_key_algorithms(waiting).await?;
 
         if !users_for_key_claim.is_empty() {
             let key_claim_request = KeysClaimRequest::new(users_for_key_claim);

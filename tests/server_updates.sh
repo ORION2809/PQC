@@ -95,4 +95,15 @@ nacre-update && exit 1
 is "$(version)" "$next" "a version that breaks the database is taken back"
 nacre-check
 is "$(cd / && runuser -u synapse -- psql -qAtX -d synapse -c "select count(*) from registration_tokens where token = '$code'")" 1 "the data from before is there"
+restored() { curl -fsS --resolve "$name:443:127.0.0.1" "https://$name/.well-known/nacre/restored"; }
+before=$(restored)
+[ "$before" -gt 1700000000000 ] && echo "ok   and the apps can hear that the database went back"
+
+nacre-backup
+later=$(nacre-invite 5 1)
+nacre-restore
+nacre-check
+has() { (cd / && runuser -u synapse -- psql -qAtX -d synapse -c "select count(*) from registration_tokens where token = '$1'"); }
+is "$(has "$code") $(has "$later")" "1 0" "nacre-restore goes back to the newest copy"
+[ "$(restored)" -gt "$before" ] && echo "ok   and says so"
 cd / && rm -r "$work"

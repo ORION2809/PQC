@@ -6,7 +6,7 @@ import { Composer, type Editing } from '../parts/Composer'
 import { MessageRow, Note } from '../parts/Message'
 import { call, joinCall } from '../call'
 import { run, words } from '../engine'
-import { people, day, shortName, shownState } from '../format'
+import { people, day, keysOf, OVER, shortName, shownState } from '../format'
 import { twins } from '../names'
 import { howCallsEnded } from '../notes'
 import { inView } from '../system'
@@ -25,20 +25,15 @@ export function useRoomInfo(room: string) {
   return [info, load] as const
 }
 
-type ChangedPerson = { user: string; identity: string }
-/** The identity that someone was first told about. Only that one gets accepted, not one that comes after it. */
-const told = new Map<string, string>()
+/** `again`: it isn't the identity that the user was told about before, and maybe asked them about. */
+type ChangedPerson = { user: string; identity: string; again: boolean }
 
 /** People in the chat whose security identity changed and wasn't looked at yet. */
 function useChanged(room: string) {
   const [changed, setChanged] = useState<ChangedPerson[]>([])
   const seen = useStore(identities)
   useEffect(() => {
-    run<{ people: ChangedPerson[] }>('trust.changed', { room }).then(({ people }) => setChanged((before) => {
-      before.filter(({ user }) => !people.some((one) => one.user === user)).forEach(({ user }) => told.delete(user))
-      people.filter(({ user }) => !told.has(user)).forEach(({ user, identity }) => told.set(user, identity))
-      return people
-    }), () => {})
+    run<{ people: ChangedPerson[] }>('trust.changed', { room }).then(({ people }) => setChanged(people), () => {})
   }, [room, seen])
   return changed
 }
@@ -60,6 +55,14 @@ export function Conversation({ room }: { room: RoomSummary }) {
   const same = useMemo(() => twins((info?.people ?? []).map((person) => ({ user: person.user_id, name: person.name ?? shortName(person.user_id) }))), [info])
   const contact = info?.direct ? info.people.find((person) => !person.me) : undefined
 
+  const keys = keysOf(info?.people ?? [], room.direct, nameOf)
+  const wary = changed.length > 0 || keys.nobody
+
+  // Perhaps the keys are there by now. If so, `identities` says it.
+  useEffect(() => {
+    if (keys.nobody) info?.people.filter((person) => !person.me).forEach(({ user_id: user }) => run('trust.contact', { user }).catch(() => {}))
+  }, [keys.nobody, room.id])
+
   // Who joined or left changes what the header and the member list say. So does what others change,
   // and a chat that was accepted a moment ago isn't known as one for two yet.
   const memberEvents = chat?.items.filter((item) => ['membership', 'state', 'profile'].includes(item.kind)).length
@@ -68,7 +71,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
   const status = writing.length
     ? writing.length === 1 ? `${room.direct ? '' : `${nameOf(writing[0])} is `}typing` : `${writing.length} people are typing`
     : room.direct ? `${contact?.verified ? 'Verified · ' : ''}${contact?.user_id ?? room.contact ?? ''}` : people(info?.people.length ?? room.people)
-  const tone = writing.length ? 'writing' : changed.length ? 'wary' : contact?.verified ? 'safe' : ''
+  const tone = writing.length ? 'writing' : wary ? 'wary' : contact?.verified ? 'safe' : ''
 
   return (
     <>
@@ -80,14 +83,14 @@ export function Conversation({ room }: { room: RoomSummary }) {
             <span>
               <b>{room.name}</b>
               <small className={tone}>
-                {!writing.length && (changed.length ? <ShieldAlert size={13} aria-hidden /> : contact?.verified ? <ShieldCheck size={13} aria-hidden /> : <Shield size={13} aria-hidden />)}
+                {!writing.length && (wary ? <ShieldAlert size={13} aria-hidden /> : contact?.verified ? <ShieldCheck size={13} aria-hidden /> : <Shield size={13} aria-hidden />)}
                 {status}
                 {writing.length > 0 && <Dots />}
               </small>
             </span>
           </button></h1>
-          <IconButton icon={Phone} label="Voice call" onClick={() => attempt(joinCall(room, false))} />
-          <IconButton icon={Video} label="Video call" onClick={() => attempt(joinCall(room, true))} />
+          {!room.over && <IconButton icon={Phone} label="Voice call" onClick={() => attempt(joinCall(room, false))} />}
+          {!room.over && <IconButton icon={Video} label="Video call" onClick={() => attempt(joinCall(room, true))} />}
           <IconButton icon={Info} label="Chat details" aria-pressed={details} onClick={() => setDetails(!details)} />
         </header>
         {online === 'offline' && <p className="offline in-chat"><WifiOff size={15} aria-hidden /> Offline. Messages are sent when you’re back.</p>}
@@ -99,12 +102,21 @@ export function Conversation({ room }: { room: RoomSummary }) {
         ) : (
           <Timeline room={room} items={chat.items} atStart={chat.atStart} me={me} nameOf={nameOf} same={same} onEdit={setEditing} />
         )}
-        {changed.length > 0 ? (
+        {room.over ? (
+          <p className="blocked">{OVER} You can read it until you delete it.</p>
+        ) : changed.length > 0 ? (
           <Changed people={changed} nameOf={nameOf} />
         ) : !room.encrypted ? (
           <p className="blocked">This chat isn’t encrypted, so Nacre doesn’t send anything to it.</p>
+        ) : keys.nobody ? (
+          <p className="blocked" role="alert" data-testid="keys-missing">{keys.lines.join(' ')}</p>
         ) : (
-          chat && !chat.loading && <Composer key={room.id} room={room} info={info} editing={editing} onEditing={setEditing} nameOf={nameOf} />
+          chat && !chat.loading && (
+            <>
+              {keys.lines.map((line) => <p key={line} className="keys-line">{line}</p>)}
+              <Composer key={room.id} room={room} info={info} editing={editing} onEditing={setEditing} nameOf={nameOf} />
+            </>
+          )
         )}
       </main>
       {details && <Details room={room} info={info} onChange={reload} onClose={() => setDetails(false)} />}
@@ -130,9 +142,8 @@ function OngoingCall({ room, nameOf }: { room: RoomSummary; nameOf: (user: strin
 }
 
 function Changed({ people, nameOf }: { people: ChangedPerson[]; nameOf: (user: string) => string }) {
-  const [, askedAgain] = useState(0)
   const names = people.map(({ user }) => `${nameOf(user)} (${user})`).join(', ')
-  const again = people.some(({ user, identity }) => told.get(user) !== identity)
+  const again = people.some((one) => one.again)
   return (
     <section className="changed" role="alert" data-testid="identity-changed">
       <ShieldAlert size={22} aria-hidden />
@@ -143,8 +154,8 @@ function Changed({ people, nameOf }: { people: ChangedPerson[]; nameOf: (user: s
           : 'That happens when someone starts over with a new account identity. It would also happen if someone got in between you. Nothing is sent until you decide.'}</p>
         <div className="pair">
           {again
-            ? <Button onClick={() => { people.forEach(({ user, identity }) => told.set(user, identity)); askedAgain((n) => n + 1) }}>I’ll ask again</Button>
-            : <Button onClick={() => people.forEach(({ user }) => void attempt(run('trust.accept_identity', { user, identity: told.get(user) })))}>I asked them, it’s fine</Button>}
+            ? <Button onClick={() => people.forEach(({ user, identity }) => void attempt(run('trust.ask_again', { user, identity })))}>I’ll ask again</Button>
+            : <Button onClick={() => people.forEach(({ user, identity }) => void attempt(run('trust.accept_identity', { user, identity })))}>I asked them, it’s fine</Button>}
           <Button look="main" onClick={() => attempt(run('trust.verify', { user: people[0].user }))}>Compare pictures</Button>
         </div>
       </div>
@@ -325,6 +336,7 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
                 item={item}
                 room={room.id}
                 direct={room.direct}
+                over={Boolean(room.over)}
                 me={me}
                 nameOf={nameOf}
                 firstOfGroup={!together(before)}

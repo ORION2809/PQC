@@ -3,6 +3,8 @@ export type Protection = {
   device_approved: boolean
   recovery: boolean
   backup: boolean
+  /** False once the server has refused to show this device's certificate to others. */
+  certificate_shown: boolean
   key_exchange: string
 }
 
@@ -84,6 +86,8 @@ export type RoomSummary = {
   direct: boolean
   contact: string | null
   invited: boolean
+  /** Someone else took the user out of it. It can only be read. */
+  over?: boolean
   inviter: { user_id?: string; name?: string } | null
   encrypted: boolean
   unread: number
@@ -98,6 +102,9 @@ export type RoomSummary = {
   at: number | null
 }
 
+/** What is missing in someone's security keys. With all but `older`, nothing is sent to them. */
+export type Keys = 'older' | 'needs_update' | 'incomplete'
+
 export type Person = {
   user_id: string
   name: string | null
@@ -106,6 +113,7 @@ export type Person = {
   invited?: boolean
   me?: boolean
   verified?: boolean
+  keys?: Keys | null
 }
 
 export type RoomInfo = {
@@ -128,6 +136,8 @@ export type Verification = {
   emoji?: [string, string][]
   numbers?: [number, number, number]
   reason?: string
+  /** It was cancelled because one of the two apps doesn't know this way to compare. */
+  update?: boolean
 }
 
 export type Ringing = {

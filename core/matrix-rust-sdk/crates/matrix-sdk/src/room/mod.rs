@@ -3947,6 +3947,21 @@ impl Room {
             warn!(?room_id, "failed to remove room from m.direct account data: {e}");
         }
 
+        self.drop_from_stores().await
+    }
+
+    /// Forget this room on this device only.
+    ///
+    /// For a room that the user left and forgot on another device: a homeserver
+    /// tells that only to the devices that were syncing at the time.
+    pub async fn forget_here(&self) -> Result<()> {
+        self.client.base_client().room_left(self.room_id()).await?;
+        self.drop_from_stores().await
+    }
+
+    async fn drop_from_stores(&self) -> Result<()> {
+        let room_id = self.room_id();
+
         self.client.base_client().forget_room(room_id).await?;
 
         if let Some(event_cache) = self.client.event_cache() {
@@ -5278,6 +5293,52 @@ mod tests {
             .encrypt_room_event_raw(room.room_id(), "test-event", &message_like_event_content!({}))
             .await
             .unwrap();
+    }
+
+    #[async_test]
+    async fn test_messages_sent_at_the_same_moment_each_have_a_room_key() {
+        use std::future::IntoFuture;
+
+        use futures_util::future::join_all;
+        use ruma::{
+            EventEncryptionAlgorithm, RoomId, event_id,
+            events::room::{
+                encryption::RoomEncryptionEventContent, message::RoomMessageEventContent,
+            },
+            uint,
+        };
+
+        let server = MatrixMockServer::new().await;
+        server.mock_crypto_endpoints_preset().await;
+        let (client, bob) = server.set_up_alice_and_bob_for_encryption().await;
+
+        let f = EventFactory::new()
+            .room(<&RoomId>::from(TestRoom::Default))
+            .sender(client.user_id().unwrap());
+        // In this room, each message gets a new room key.
+        let mut encryption =
+            RoomEncryptionEventContent::new(EventEncryptionAlgorithm::MegolmV1AesSha2);
+        encryption.rotation_period_msgs = Some(uint!(1));
+        let bob = f.member(bob.user_id().unwrap());
+        server.mock_get_members().ok(vec![bob.into_raw()]).mount().await;
+        server.mock_send_to_device().expect_any_access_token().ok().mount().await;
+        server.mock_room_send().ok(event_id!("$one")).mount().await;
+        let room = server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::default()
+                    .add_state_event(f.member(client.user_id().unwrap()))
+                    .add_state_event(f.power_levels())
+                    .add_state_event(f.event(encryption).state_key("")),
+            )
+            .await;
+
+        let sends = (0..10).map(|n| {
+            room.send(RoomMessageEventContent::text_plain(format!("message {n}"))).into_future()
+        });
+        for sent in join_all(sends).await {
+            assert!(sent.unwrap().encryption_info.is_some());
+        }
     }
 
     #[async_test]

@@ -28,8 +28,12 @@ use ruma::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use vodozemac::Ed25519Signature;
+#[cfg(feature = "post-quantum")]
+use vodozemac::MlDsa65SecretKey;
 
 use super::StaticAccountData;
+#[cfg(feature = "post-quantum")]
+use crate::identities::certificate;
 #[cfg(feature = "experimental-x509-identity-verification")]
 use crate::x509::X509Signer;
 use crate::{
@@ -469,6 +473,10 @@ impl PrivateCrossSigningIdentity {
 
         let identity = OwnUserIdentityData::new(master, self_signing, user_signing)?;
         identity.mark_as_verified();
+        #[cfg(feature = "post-quantum")]
+        if let Some(fingerprint) = self.fingerprint().await {
+            identity.set_fingerprint(fingerprint);
+        }
 
         Ok(identity)
     }
@@ -536,6 +544,29 @@ impl PrivateCrossSigningIdentity {
 
         let signed_keys = [(self.user_id.clone(), user_signed_keys)].into();
         Ok(SignatureUploadRequest::new(signed_keys))
+    }
+
+    /// Give one of our devices a certificate. This needs the private master and
+    /// self-signing keys and the device's own ML-DSA key.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn certify_device(
+        &self,
+        device_keys: &mut DeviceKeys,
+        device_key: &MlDsa65SecretKey,
+    ) -> Result<(), SignatureError> {
+        let master = self.master_key.lock().await;
+        let master = master.as_ref().ok_or(SignatureError::MissingSigningKey)?;
+        let self_signing = self.self_signing_key.lock().await;
+        let self_signing = self_signing.as_ref().ok_or(SignatureError::MissingSigningKey)?;
+
+        certificate::certify(device_keys, device_key, &master.hybrid(), &self_signing.hybrid())
+    }
+
+    /// The fingerprint that a valid certificate has to show for this identity.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn fingerprint(&self) -> Option<[u8; 32]> {
+        let master = self.master_key.lock().await;
+        master.as_ref().map(|master| master.hybrid().fingerprint(&self.user_id))
     }
 
     pub(crate) async fn sign(&self, message: &str) -> Result<Ed25519Signature, SignatureError> {

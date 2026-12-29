@@ -31,7 +31,12 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 use zeroize::Zeroizing;
 
-use crate::{Active, Engine, Error, Result, done, parse, vault::Secret};
+use crate::{
+    Active, Engine, Error, Result,
+    disappearing::{millis, now},
+    done, parse,
+    vault::Secret,
+};
 
 /// What someone asked for when the connection broke off.
 #[derive(PartialEq)]
@@ -70,6 +75,10 @@ struct SavedSession {
     /// the user gives the password again.
     #[serde(default)]
     ended: bool,
+    /// When the server last gave this device tokens, in milliseconds since 1970 by this device's
+    /// clock. It does so every few minutes.
+    #[serde(default)]
+    seen: u64,
 }
 
 #[derive(Deserialize)]
@@ -103,11 +112,11 @@ struct NewPasscode {
     current: Option<String>,
 }
 
-/// What shows that the owner holds the device, and not someone who found it open.
+/// What shows that the owner holds the device, and not someone who found it open. Not the passcode,
+/// which belongs to this device alone and can be changed on it.
 #[derive(Deserialize)]
 struct Prove {
     password: Option<String>,
-    passcode: Option<String>,
 }
 
 /// How long the owner has after that.
@@ -157,6 +166,17 @@ impl Engine {
                 let _guard = self.0.switching.lock().await;
                 self.wipe().await?;
                 Some(self.state().await?)
+            }
+            // The device slept, or is in another network. The old connection can be dead by now, and
+            // nothing would come over it until it's given up.
+            "app.wake" => {
+                let active = self.active().await?;
+                active.client.use_new_connections(crate::http::client());
+                active.sync.stop().await;
+                active.news.missed();
+                active.sync.start().await;
+                active.client.send_queue().set_enabled(true).await;
+                done()
             }
             "app.lock" => {
                 let _guard = self.0.switching.lock().await;
@@ -283,22 +303,10 @@ impl Engine {
             }
             // Before something that only the owner may do.
             "account.prove" => {
-                match parse(args)? {
-                    Prove {
-                        passcode: Some(passcode),
-                        ..
-                    } if self.0.vault.has_passcode()? => {
-                        self.check_passcode(Some(passcode)).await?;
-                    }
-                    Prove {
-                        password: Some(password),
-                        ..
-                    } => {
-                        let client = self.active().await?.client.clone();
-                        check_password(&client, &password).await?;
-                    }
-                    _ => return Err(not_proven()),
-                }
+                let Prove { password } = parse(args)?;
+                let password = password.ok_or_else(not_proven)?;
+                let client = self.active().await?.client.clone();
+                check_password(&client, &password).await?;
                 self.set_proven(true);
                 done()
             }
@@ -351,7 +359,7 @@ impl Engine {
                         let bytes = STANDARD
                             .decode(picture)
                             .map_err(|_| Error::bad_request("The picture is damaged"))?;
-                        account.upload_avatar(&mime, bytes).await?;
+                        crate::error::soon(account.upload_avatar(&mime, bytes)).await?;
                     }
                     None => (),
                 }
@@ -755,6 +763,10 @@ impl Engine {
         saved.ended = false;
         Box::pin(client.restore_session(saved.session)).await?;
         self.save_session(&client, &saved.server).await?;
+        let encryption = client.encryption();
+        if let Err(error) = patiently!(encryption.continue_after_login()) {
+            tracing::warn!("The server may not know this device's keys: {error}");
+        }
         Box::pin(self.open(client)).await
     }
 
@@ -814,6 +826,7 @@ impl Engine {
             homeserver: Some(client.homeserver()),
             session,
             ended: false,
+            seen: now(),
         };
         Ok(self.0.vault.save(&self.key().await?, "session", &saved)?)
     }
@@ -824,7 +837,10 @@ impl Engine {
     fn keep_tokens(&self, tokens: &SessionTokens) -> Result<()> {
         let key = self.0.key.try_read().ok().and_then(|key| key.clone());
         let key = key.ok_or_else(|| Error::new("locked", "Unlock the app first."))?;
-        self.change_saved(&key, |saved| saved.session.tokens = tokens.clone())
+        self.change_saved(&key, |saved| {
+            saved.session.tokens = tokens.clone();
+            saved.seen = now();
+        })
     }
 
     /// Only one at a time, or an older one would come back. Nothing is saved yet while someone
@@ -894,6 +910,7 @@ impl Engine {
             call: Default::default(),
             joining: Default::default(),
             rings: Default::default(),
+            comparisons: Default::default(),
             news: Default::default(),
             key_check: Default::default(),
             endings: Default::default(),
@@ -985,8 +1002,9 @@ impl Engine {
 
     /// The server doesn't take this device's session any more. If the device
     /// was removed elsewhere, what it holds goes too, but only when the server
-    /// says so a second time. Otherwise everything stays, and is closed until
-    /// the user gives the password again.
+    /// says so a second time, and not when it was put back from a copy since.
+    /// Otherwise everything stays, and is closed until the user gives the
+    /// password again.
     async fn session_ended(&self, for_now: bool) -> Result<()> {
         let active = self.active().await?;
         let Some(mut saved) = self.saved_session().await else {
@@ -1062,20 +1080,42 @@ impl Engine {
         let held = weak.clone();
         let mut failures = client.send_queue().subscribe_errors();
         active.spawn(async move {
-            while let Ok(failure) = failures.recv().await {
-                if failure.is_recoverable {
-                    let Some(active) = held.upgrade() else { return };
-                    active.news.missed();
-                    drop(active);
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                    client.send_queue().set_enabled(true).await;
+            // Short at first: most breaks are over in a moment.
+            let (shortest, longest) = (Duration::from_secs(1), Duration::from_secs(5));
+            let (mut pause, mut last) = (shortest, Instant::now());
+            loop {
+                // A full disk stops the queue without a word, so it's started again now and then.
+                let next = tokio::time::timeout(Duration::from_secs(60), failures.recv());
+                match next.await {
+                    Ok(Ok(failure)) if !failure.is_recoverable => continue,
+                    Ok(Err(RecvError::Closed)) => return,
+                    // With messages waiting in many chats more fail than are read here.
+                    Ok(Ok(_) | Err(RecvError::Lagged(_))) => {
+                        let Some(active) = held.upgrade() else { return };
+                        active.news.missed();
+                        drop(active);
+                        if last.elapsed() > 4 * longest {
+                            pause = shortest;
+                        }
+                        tokio::time::sleep(pause).await;
+                        (pause, last) = (longest.min(2 * pause), Instant::now());
+                    }
+                    Err(_) => (),
                 }
+                // One new start is for all that failed until now.
+                failures = failures.resubscribe();
+                client.send_queue().set_enabled(true).await;
             }
         });
         let client = active.client.clone();
         active.spawn(async move {
             loop {
-                let now = state.get();
+                let mut now = state.get();
+                if matches!(now, SyncState::Idle) {
+                    // Most of the time it only starts anew.
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    now = state.get();
+                }
                 if matches!(now, SyncState::Running) {
                     client.send_queue().set_enabled(true).await;
                 }
@@ -1096,6 +1136,9 @@ impl Engine {
 
 /// Does the server say that this session is over for good, and not only until
 /// the next sign-in? Nothing when it can't be reached.
+///
+/// A server that was put back from last night's copy knows no session of today, and says the same
+/// about all of them. It has to say that this happened, or every device would clear itself.
 async fn device_is_gone(saved: &SavedSession) -> Option<bool> {
     #[derive(Default, Deserialize)]
     struct Answer {
@@ -1116,7 +1159,32 @@ async fn device_is_gone(saved: &SavedSession) -> Option<bool> {
     }
     let refused = answer.status() == 401;
     let answer: Answer = serde_json::from_str(&answer.text().await.ok()?).unwrap_or_default();
-    Some(refused && answer.errcode == "M_UNKNOWN_TOKEN" && !answer.soft_logout)
+    if !refused || answer.errcode != "M_UNKNOWN_TOKEN" || answer.soft_logout {
+        return Some(false);
+    }
+    let restored = crate::http::client()
+        .get(server.join("/.well-known/nacre/restored").ok()?)
+        .send()
+        .await
+        .ok()?;
+    if restored.status().is_server_error() {
+        return None;
+    }
+    let date = restored.headers().get("date");
+    let date = date.and_then(|date| httpdate::parse_http_date(date.to_str().ok()?).ok());
+    let server_time = date.map(millis);
+    let known = restored.status().is_success();
+    let text = restored.text().await.ok()?;
+    let at = text.trim().parse().ok().filter(|_| known);
+    Some(!was_put_back(at, server_time, saved.seen))
+}
+
+/// Whether the server was put back from a copy, at `restored`, after it last knew this device.
+fn was_put_back(restored: Option<u64>, server_time: Option<u64>, seen: u64) -> bool {
+    // Two clocks. What passed since then is the same on both.
+    let since = now().saturating_sub(seen);
+    let seen = server_time.unwrap_or_else(now).saturating_sub(since);
+    restored.is_some_and(|restored| restored > seen)
 }
 
 pub(crate) fn password_auth(client: &Client, password: &str, session: Option<String>) -> AuthData {
@@ -1129,7 +1197,7 @@ pub(crate) fn password_auth(client: &Client, password: &str, session: Option<Str
 
 /// Ask the server whether this is the password. It checks one before it removes
 /// devices, also when there are none to remove.
-async fn check_password(client: &Client, password: &str) -> Result<()> {
+pub(crate) async fn check_password(client: &Client, password: &str) -> Result<()> {
     let auth = password_auth(client, password, None);
     client
         .delete_devices(&[], Some(auth))
@@ -1278,6 +1346,31 @@ mod tests {
         let state = engine.dispatch("app.state", json!({})).await.unwrap();
         assert_eq!(state["phase"], "signed_out");
         assert_eq!(state["has_passcode"], false);
+    }
+
+    #[test]
+    fn a_server_that_was_put_back_is_told_from_one_that_removed_the_device() {
+        const HOUR: u64 = 60 * 60 * 1000;
+        let seen = now() - HOUR;
+        assert!(!was_put_back(None, None, seen));
+        assert!(was_put_back(Some(seen + 1000), None, seen));
+        assert!(!was_put_back(Some(seen - 1000), None, seen));
+        // This device's clock is a day ahead of the server's.
+        let server_time = now() - 24 * HOUR;
+        let seen_there = server_time - HOUR;
+        assert!(was_put_back(
+            Some(seen_there + 1000),
+            Some(server_time),
+            seen
+        ));
+        assert!(!was_put_back(
+            Some(seen_there - 1000),
+            Some(server_time),
+            seen
+        ));
+        // Saved before this was remembered.
+        assert!(was_put_back(Some(seen), None, 0));
+        assert!(!was_put_back(None, None, 0));
     }
 
     #[test]

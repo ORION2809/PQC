@@ -107,6 +107,16 @@ impl DeviceKeys {
         }
     }
 
+    /// These keys without the certificate, which is far bigger than all the
+    /// rest. For places where they only say which device it is.
+    #[cfg_attr(not(feature = "post-quantum"), allow(unused_mut))]
+    pub(crate) fn without_certificate(mut self) -> Self {
+        #[cfg(feature = "post-quantum")]
+        crate::identities::certificate::remove(&mut self);
+
+        self
+    }
+
     /// Serialize the device keys key into a Raw version.
     pub fn to_raw<T>(&self) -> Raw<T> {
         Raw::from_json(to_raw_value(&self).expect("Couldn't serialize device keys"))

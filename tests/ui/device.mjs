@@ -96,11 +96,15 @@ function toolbox() {
   }
   return {
     count: (steps) => find(steps).length,
+    one: (steps) => find(steps)[0],
     shows: (steps) => find(steps).some(visible),
     texts: (steps) => find(steps).map((one) => one.textContent),
     value: (steps) => find(steps)[0].value,
     /** Says what's in the way, or null when it was done. */
-    act(steps, what, arg) {
+    act(steps, what, arg, turn) {
+      // On a busy phone the answer can come too late, and the test asks again. One tap stays one tap.
+      const done = (window.nacreDone ??= new Set())
+      if (done.has(turn)) return null
       const all = find(steps).filter((one) => what === 'files' || visible(one))
       if (all.length !== 1) return `${all.length} elements`
       const [one] = all
@@ -110,6 +114,7 @@ function toolbox() {
         for (const { name, type, data } of arg) list.items.add(new File([Uint8Array.from(atob(data), (letter) => letter.charCodeAt(0))], name, { type }))
         one.files = list.files
         one.dispatchEvent(new Event('change', { bubbles: true }))
+        done.add(turn)
         return null
       }
       one.scrollIntoView({ block: 'nearest' })
@@ -128,6 +133,7 @@ function toolbox() {
         set(one, arg)
       }
       if (what === 'key') one.dispatchEvent(new KeyboardEvent('keydown', { key: arg, bubbles: true, cancelable: true }))
+      done.add(turn)
       return null
     },
   }
@@ -148,6 +154,8 @@ class Locator {
   nth(at) { return this.with({ at }) }
   or(other) { return new Locator(this.page, [{ either: [this.steps, other.steps] }]) }
   ask(what, ...args) { return this.page.tool(what, this.steps, ...args) }
+  /** Works on the one element, as in a window. */
+  async evaluate(work, arg) { await this.waitFor(); return this.page.evaluate(`([steps, arg]) => (${work})(window.nacreTools.one(steps), arg)`, [this.steps, arg]) }
   count() { return this.ask('count') }
   allTextContents() { return this.ask('texts') }
   async textContent() { await this.waitFor(); return (await this.ask('texts'))[0] }
@@ -156,14 +164,18 @@ class Locator {
     await this.until(timeout, state === 'detached' ? 'it’s still there' : 'it isn’t there', async () => (state === 'detached' ? !(await this.ask('count')) : this.ask('shows')))
   }
   async until(timeout, problem, test) {
-    for (const end = Date.now() + timeout * (process.env.NACRE_PHONE === 'ios' ? 2 : 1); ; await wait(200)) {
+    for (const end = Date.now() + timeout * (process.env.NACRE_PHONE === 'ios' ? 3 : 1); ; await wait(200)) {
       if (await test().catch(() => false)) return
-      if (Date.now() > end) throw new Error(`${problem}: ${JSON.stringify(this.steps)}`)
+      if (Date.now() > end) {
+        const page = await this.page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ').slice(0, 300)).catch(() => null)
+        throw new Error(`${problem}: ${JSON.stringify(this.steps)} on the page “${page}”`)
+      }
     }
   }
   async act(what, arg) {
     let problem
-    await this.until(45_000, `couldn’t ${what}`, async () => !(problem = await this.ask('act', what, arg))).catch((error) => { throw new Error(`${error.message} (${problem})`) })
+    const turn = `${Date.now()} ${Math.random()}`
+    await this.until(45_000, `couldn’t ${what}`, async () => !(problem = await this.ask('act', what, arg, turn))).catch((error) => { throw new Error(`${error.message} (${problem})`) })
   }
   click({ button } = {}) { return this.act(button === 'right' ? 'menu' : 'click') }
   fill(text) { return this.act('fill', text) }

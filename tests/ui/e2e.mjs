@@ -175,6 +175,17 @@ await step(['C4'], 'Reply, react, edit, delete, copy', async () => {
   await mira.button('Save').click()
   await tomas.sees('Which color?')
   await T.locator('.meta', { hasText: 'edited' }).waitFor()
+  // Nothing that stands before a link turns it around.
+  await mira.say('The map \u202ehttps://example.org/pier')
+  const link = T.locator('.bubble a', { hasText: 'example.org' })
+  await link.waitFor()
+  const [start, end] = await link.evaluate((link) => [0, 23].map((at) => {
+    const letter = new Range()
+    letter.setStart(link.firstChild, at)
+    letter.setEnd(link.firstChild, at + 1)
+    return letter.getBoundingClientRect().left
+  }))
+  if (!(start < end)) throw new Error('the link reads from right to left')
   await mira.say('oops, wrong chat')
   await tomas.sees('oops, wrong chat')
   await menu(mira, 'oops', 'Delete for everyone')
@@ -558,7 +569,9 @@ if (!phone && !outside) await step(['P5'], 'Nobody joins a call under someone el
   await T.getByText('someone else’s place').waitFor({ timeout: 40_000 })
   await T.getByTestId('call').waitFor({ state: 'detached' })
   await T.evaluate(() => { JSON.parse = window.parse })
-  if (await mira.button('Leave the call').count()) await mira.button('Leave the call').click()
+  // Her call can end by itself before the button is found.
+  await mira.button('Leave the call').click({ timeout: 5000 }).catch(() => {})
+  await M.getByTestId('call').waitFor({ state: 'detached' })
   tomas.problems.length = 0
 })
 await step(['P5', 'FORGE'], 'Someone in the media room without a key receives the call but can’t open the picture', async () => {
@@ -827,6 +840,11 @@ await step(['C7', 'P5'], 'Someone removed from the group gets nothing that is wr
   await ines.sees('A surprise for Tomás')
   await wait(1500)
   check((await T.getByText('A surprise for Tomás').count()) === 0, 'the removed person got the message')
+  // What was said until then stays, to be read.
+  await T.locator('.blocked', { hasText: 'You’re no longer in this chat.' }).waitFor()
+  await tomas.sees('blue pot')
+  check((await T.getByRole('textbox', { name: 'Message', exact: true }).count()) === 0, 'the removed person can still write')
+  await tomas.button('Back to chats').click()
 })
 await step(['C9'], 'Disappearing messages go for everyone', async () => {
   await mira.button('Chat details').click()
@@ -896,6 +914,12 @@ await step(['P7', 'U6'], 'The protection screen follows the live state, and the 
   await picture('mira', '21-settings')
   await M.locator('.settings .row', { hasText: 'Licences' }).click()
   await until(async () => (await M.locator('.licences').textContent()).includes('vodozemac'), 'the licence list is empty')
+  await mira.button('Back to settings').click()
+  // A new recovery key takes the account's password, also with app lock on.
+  await M.locator('.settings .row', { hasText: 'Account' }).click()
+  await M.locator('.settings .row', { hasText: 'Make a new recovery key' }).click()
+  await M.getByLabel('Your password').waitFor()
+  await mira.button('Cancel').click()
   await mira.button('Back to settings').click()
   // A window that a busy computer leaves in the background for a while would lock itself.
   await M.locator('.settings .row', { hasText: 'App lock' }).click()
@@ -979,7 +1003,7 @@ await step(['C3', 'U3'], 'Without a connection messages wait, and go out when it
 await step(['P3'], 'A server that withholds, strips or swaps keys gets no classical message out of the app', async () => {
   const olaf = (people.olaf ??= await person(`olaf${id}`, PHONE, network.url))
   if (only) await olaf.keepRecovery(await olaf.register(`olaf${id}`, 'Olaf Brandt', PASS))
-  for (const mode of ['withhold', 'strip', 'swap', 'outage', 'nobody']) {
+  for (const mode of ['withhold', 'strip', 'swap', 'outage', 'nobody', 'bare']) {
     // Every time a new person, so that new keys have to be fetched.
     const name = `eve${mode}`
     const other = await person(`${name}${id}`, PHONE)
@@ -1024,6 +1048,45 @@ await step(['P3'], 'A server that withholds, strips or swaps keys gets no classi
     }
     await other.app.close()
   }
+})
+await step(['P3', 'P7'], 'A server that shows no certificates: nothing is sent, and the app says why', async () => {
+  const hiding = await proxy(SERVER)
+  hiding.mode = 'bare'
+  const ulla = (people.ulla = await person(`ulla${id}`, DESKTOP, hiding.url))
+  await ulla.keepRecovery(await ulla.register(`ulla${id}`, 'Ulla Berg', PASS))
+  await ulla.button('New chat').first().click()
+  await ulla.page.getByLabel('Find people').fill(address('tomas'))
+  await ulla.page.locator('.person', { hasText: address('tomas') }).click()
+  await ulla.page.locator('.dialog .field-error', { hasText: 'must update Nacre' }).waitFor()
+  await close(ulla)
+  // Others don't see Ulla's own certificate either, as far as she can tell.
+  await settings(ulla, 'Protection')
+  await ulla.page.locator('.settings .row', { hasText: 'Others can see your security keys' }).getByText('No', { exact: true }).waitFor({ timeout: 60_000 })
+  await picture('ulla', '25-certificate-hidden')
+  await close(ulla)
+
+  // The steps before may have left a chat open on the phone.
+  if (await tomas.button('Back to chats').isVisible()) await tomas.button('Back to chats').click()
+  await invite(tomas, 'ulla', 'Ulla')
+  await tomas.say('Can you read this?')
+  await ulla.button('Accept').click()
+  await ulla.page.getByTestId('keys-missing').waitFor()
+  await picture('ulla', '25-needs-update')
+  check((await ulla.page.getByRole('textbox', { name: 'Message', exact: true }).count()) === 0, 'one can still write')
+  check(hiding.messages === 0 && hiding.toDevices.every(({ kind }) => kind !== 'm.room.encrypted'), 'something was sent')
+  await tomas.button('Back to chats').click()
+
+  // The server tells the truth again. Whoever opens the chat looks for the keys once more.
+  hiding.mode = 'off'
+  await ulla.page.reload()
+  await ulla.chat('Tomás').click()
+  await ulla.say('Now I can')
+  await tomas.chat('Ulla').click()
+  await tomas.sees('Now I can')
+  await tomas.button('Back to chats').click()
+  await ulla.app.close()
+  delete people.ulla
+  hiding.close()
 })
 await step(['P5', 'C4'], 'A server can’t put its own words into a quote', async () => {
   const olaf = (people.olaf ??= await person(`olaf${id}`, PHONE, network.url))

@@ -1,4 +1,4 @@
-import type { Content, FileInfo } from './types'
+import type { Content, FileInfo, Keys, Person } from './types'
 
 const time = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: 'long' })
@@ -65,6 +65,9 @@ export const FILE_WORDS: Record<string, string> = {
   audio: 'Audio',
   file: 'File',
 }
+
+/** Someone else took the user out of a chat. */
+export const OVER = 'You’re no longer in this chat.'
 
 export const disappearChoices: [number, string][] = [
   [0, 'Off'],
@@ -153,3 +156,24 @@ export const thumbnail = (file: FileInfo) =>
       : null
 
 export const people = (count: number) => (count === 1 ? 'Only you' : `${count} people`)
+
+const list = (names: string[]) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0])
+
+/** What is missing in the security keys of these people, for a chat with them. */
+export function keysMissing(keys: Keys, names: string[], direct: boolean): string {
+  const [who, one] = [list(names), names.length === 1]
+  const theirs = names.map((name) => `${name}’s`)
+  if (keys === 'older') return `${who} ${one ? 'uses' : 'use'} an older version. It’s encrypted, but ${who} should update soon.`
+  if (keys === 'needs_update') return `${who} ${one ? 'has' : 'have'} to update Nacre ${direct ? 'before you can write' : 'to read what is written here'}.`
+  return `${list(theirs)} security keys are incomplete. ${direct ? 'Nothing is sent until that’s fixed.' : `Nothing goes to ${who} until that’s fixed.`} If it lasts, ask ${who} some other way.`
+}
+
+/** The lines for a chat, and whether nobody in it would get anything. */
+export function keysOf(everyone: Person[], direct: boolean, nameOf: (user: string) => string): { nobody: boolean; lines: string[] } {
+  const others = everyone.filter((person) => !person.me)
+  const lines = (['incomplete', 'needs_update', 'older'] as const).flatMap((keys) => {
+    const names = others.filter((person) => person.keys === keys).map((person) => nameOf(person.user_id))
+    return names.length ? [keysMissing(keys, names, direct)] : []
+  })
+  return { nobody: others.length > 0 && others.every(({ keys }) => keys === 'needs_update' || keys === 'incomplete'), lines }
+}

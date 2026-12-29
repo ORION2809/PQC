@@ -4,10 +4,11 @@
  *     npm run dev        then        http://127.0.0.1:5173/?demo
  *
  * `?demo=welcome|recovery|approve|locked|empty|offline|changed|typing|verify|incoming|call`
- * picks a scene. `&open=tomas` opens a chat right away. Development builds only: `import.meta.env.DEV`
+ * picks a scene. `&open=tomas` opens a chat right away, and `&keys=older|needs_update|incomplete` says
+ * what is missing in Olaf's and Jonas's security keys. Development builds only: `import.meta.env.DEV`
  * guards the import in engine.ts, so no production build carries this file or its made-up people.
  */
-import type { AppState, Content, Item, Person, RoomInfo, RoomSummary, Verification } from './types'
+import type { AppState, Content, Item, Keys, Person, RoomInfo, RoomSummary, Verification } from './types'
 
 type Deliver = (event: string, data: unknown) => void
 
@@ -135,6 +136,7 @@ const INFO: Record<string, RoomInfo> = {
   '!tomas': { id: '!tomas', name: 'Tomás Reyes', topic: null, direct: true, encrypted: true, disappearing: 86_400, people: [who('mira'), who('tomas')], can: { rename: false, invite: false, remove: false, set_roles: false, set_disappearing: true } },
   '!club': { id: '!club', name: 'Boat club', topic: 'Saturdays at the slip. Paint, coffee, and the occasional sail.', direct: false, encrypted: true, disappearing: null, people: [who('mira'), who('ines'), who('tomas'), who('olaf'), who('amara'), who('priya')], can: { rename: true, invite: true, remove: true, set_roles: true, set_disappearing: true } },
 }
+const keysOfPeople = () => new URLSearchParams(location.search).get('keys') as Keys | null
 const info = (room: string): RoomInfo => INFO[room] ?? { id: room, name: ROOMS[room.slice(1)]?.name ?? 'Chat', topic: null, direct: true, encrypted: true, disappearing: null, people: [who('mira'), who(room.slice(1)) ?? who('olaf')], can: { rename: false, invite: false, remove: false, set_roles: false, set_disappearing: true } }
 
 const EMOJI: [string, string][] = [['🐴', 'Horse'], ['🔨', 'Hammer'], ['🍎', 'Apple'], ['🌵', 'Cactus'], ['🐰', 'Rabbit'], ['✂️', 'Scissors'], ['🐶', 'Dog']]
@@ -144,7 +146,7 @@ export function demo(deliver: Deliver, scene: string) {
   const phase: AppState['phase'] = ({ welcome: 'signed_out', recovery: 'needs_recovery', approve: 'needs_approval', locked: 'locked' } as Record<string, AppState['phase']>)[scene] ?? 'ready'
   const state: AppState = {
     phase, has_passcode: scene === 'locked' || phase === 'ready', user_id: phase === 'signed_out' ? undefined : ME, device_id: 'NACREDEMO1', server: 'https://harbour.example',
-    protection: { identity: true, device_approved: true, recovery: true, backup: true, key_exchange: 'X25519 and ML-KEM-1024 together' },
+    protection: { identity: true, device_approved: true, recovery: true, backup: true, certificate_shown: true, key_exchange: 'X25519 and ML-KEM-1024 together' },
     connection: scene === 'offline' ? 'offline' : 'online',
   }
   const rooms = () => (scene === 'empty' ? [] : Object.values(ROOMS))
@@ -182,16 +184,16 @@ export function demo(deliver: Deliver, scene: string) {
         case 'app.start': case 'app.state': return settle(state, 200)
         case 'app.unlock': if (args.passcode === '1234') { state.phase = 'ready'; return state } throw { code: 'wrong_passcode', message: 'That isn’t the passcode.' }
         case 'rooms.list': return scene === 'loading' ? new Promise(() => {}) : settle({ rooms: rooms() }, 300)
-        case 'rooms.info': return settle(info(args.room))
+        case 'rooms.info': return settle({ ...info(args.room), people: info(args.room).people.map((one) => ([who('olaf'), who('jonas')].includes(one) ? { ...one, keys: keysOfPeople() } : one)) })
         case 'timeline.open': return settle({ items: shown(args.room), draft: args.room === '!olaf' ? 'Thanks, I’ll look at the comments ton' : null, session: 1 }, 250)
         case 'timeline.older': return { at_start: true }
         case 'timeline.search': return settle({ results: Object.values(timelines).flat().filter((one) => one.text?.toLowerCase().includes(String(args.query).toLowerCase())).map((one) => ({ room: one.sender === who('ines').user_id ? '!club' : '!tomas', room_name: one.sender === who('ines').user_id ? 'Boat club' : 'Tomás Reyes', event: one.event, sender: one.sender, at: one.at, content: one })) })
-        case 'trust.changed': return { people: scene === 'changed' && args.room === '!tomas' ? [who('tomas').user_id] : [] }
-        case 'trust.contact': return { known: true, verified: args.user !== who('olaf').user_id && args.user !== who('jonas').user_id, changed: false }
+        case 'trust.changed': return { people: scene === 'changed' && args.room === '!tomas' ? [{ user: who('tomas').user_id, identity: '', again: false }] : [] }
+        case 'trust.contact': return { known: true, verified: args.user !== who('olaf').user_id && args.user !== who('jonas').user_id, changed: false, keys: [who('olaf').user_id, who('jonas').user_id].includes(args.user) ? keysOfPeople() : null, compared_before: args.user === who('ines').user_id }
         case 'trust.devices': return settle({ devices: [
-          { id: 'NACREDEMO1', name: 'MacBook Air', last_seen: now, this: true, approved: true },
-          { id: 'PHONE01', name: 'iPhone', last_seen: hours(3), this: false, approved: true },
-          { id: 'OLD02', name: null, last_seen: days(12), this: false, approved: false },
+          { id: 'NACREDEMO1', name: 'MacBook Air', last_seen: now, this: true, approved: true, certificate: true },
+          { id: 'PHONE01', name: 'iPhone', last_seen: hours(3), this: false, approved: true, certificate: true },
+          { id: 'OLD02', name: null, last_seen: days(12), this: false, approved: false, certificate: false },
         ] })
         case 'account.profile': return who('mira')
         case 'account.server_keeps': return { days: 30 }

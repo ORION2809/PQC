@@ -38,6 +38,9 @@ pub enum SignatureError {
     /// The signature failed to be verified.
     #[error("The signature was invalid: {0}")]
     Signature(#[from] ed25519_dalek::SignatureError),
+    /// The ML-DSA signature failed to be verified or couldn't be made.
+    #[error("The ML-DSA signature was invalid")]
+    MlDsa,
 }
 
 /// A struct collecting both a public, and a secret, Ed25519 key.

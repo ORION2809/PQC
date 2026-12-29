@@ -60,6 +60,8 @@ turn_back_database() {
     -c "create database synapse_before owner synapse encoding 'UTF8' locale 'C' template template0" &&
     (cd / && runuser -u postgres -- pg_restore --exit-on-error -d synapse_before < "$copy") || return
   systemctl stop synapse
+  # Before it starts again, see nacre-restore.
+  date +%s%3N > /var/www/nacre/about/restored || return
   sql -c 'drop database if exists synapse_failed' -c 'alter database synapse rename to synapse_failed' \
     -c 'alter database synapse_before rename to synapse' || return
   apply "$have" put || {

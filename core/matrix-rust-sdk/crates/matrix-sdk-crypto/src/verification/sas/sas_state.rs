@@ -46,6 +46,8 @@ use vodozemac::{
     sas::{EstablishedSas, Mac, Sas},
 };
 
+#[cfg(feature = "post-quantum")]
+use super::super::compared_keys::{ComparedKeys, PROTOCOL};
 use super::{
     OutgoingContent,
     helpers::{
@@ -67,8 +69,15 @@ use crate::{
     },
 };
 
-const KEY_AGREEMENT_PROTOCOLS: &[KeyAgreementProtocol] =
-    &[KeyAgreementProtocol::Curve25519HkdfSha256];
+/// The one way of agreeing on pictures that we know.
+fn key_agreement_protocol() -> KeyAgreementProtocol {
+    #[cfg(feature = "post-quantum")]
+    return PROTOCOL.into();
+
+    #[cfg(not(feature = "post-quantum"))]
+    KeyAgreementProtocol::Curve25519HkdfSha256
+}
+
 const HASHES: &[HashAlgorithm] = &[HashAlgorithm::Sha256];
 const STRINGS: &[ShortAuthenticationString] =
     &[ShortAuthenticationString::Decimal, ShortAuthenticationString::Emoji];
@@ -78,7 +87,7 @@ fn the_protocol_definitions(
 ) -> SasV1Content {
     SasV1ContentInit {
         short_authentication_string: short_auth_strings.unwrap_or_else(|| STRINGS.to_owned()),
-        key_agreement_protocols: KEY_AGREEMENT_PROTOCOLS.to_vec(),
+        key_agreement_protocols: vec![key_agreement_protocol()],
         message_authentication_codes: vec![
             #[allow(deprecated)]
             MessageAuthenticationCode::HkdfHmacSha256,
@@ -205,7 +214,7 @@ impl TryFrom<AcceptV1Content> for AcceptedProtocols {
     type Error = CancelCode;
 
     fn try_from(content: AcceptV1Content) -> Result<Self, Self::Error> {
-        if !KEY_AGREEMENT_PROTOCOLS.contains(&content.key_agreement_protocol)
+        if content.key_agreement_protocol != key_agreement_protocol()
             || !HASHES.contains(&content.hash)
             || (!content.short_authentication_string.contains(&ShortAuthenticationString::Emoji)
                 && !content
@@ -232,9 +241,7 @@ impl TryFrom<&SasV1Content> for AcceptedProtocols {
     type Error = CancelCode;
 
     fn try_from(method_content: &SasV1Content) -> Result<Self, Self::Error> {
-        if !method_content
-            .key_agreement_protocols
-            .contains(&KeyAgreementProtocol::Curve25519HkdfSha256)
+        if !method_content.key_agreement_protocols.contains(&key_agreement_protocol())
             || !method_content.hashes.contains(&HashAlgorithm::Sha256)
             || (!method_content
                 .short_authentication_string
@@ -279,7 +286,7 @@ impl TryFrom<&SasV1Content> for AcceptedProtocols {
 
             Ok(Self {
                 hash: HashAlgorithm::Sha256,
-                key_agreement_protocol: KeyAgreementProtocol::Curve25519HkdfSha256,
+                key_agreement_protocol: key_agreement_protocol(),
                 message_auth_code,
                 short_auth_string,
             })
@@ -292,7 +299,7 @@ impl Default for AcceptedProtocols {
     fn default() -> Self {
         AcceptedProtocols {
             hash: HashAlgorithm::Sha256,
-            key_agreement_protocol: KeyAgreementProtocol::Curve25519HkdfSha256,
+            key_agreement_protocol: key_agreement_protocol(),
             message_auth_code: SupportedMacMethod::HkdfHmacSha256V2,
             short_auth_string: vec![
                 ShortAuthenticationString::Decimal,
@@ -481,6 +488,12 @@ pub struct Done {
 }
 
 impl<S: Clone> SasState<S> {
+    /// Have the pictures depend on these keys.
+    #[cfg(feature = "post-quantum")]
+    pub(super) fn set_compared_keys(&mut self, compared: Option<ComparedKeys>) {
+        self.ids.compared = compared;
+    }
+
     /// Get our own user id.
     #[cfg(test)]
     pub fn user_id(&self) -> &UserId {
@@ -587,7 +600,14 @@ impl SasState<Created> {
         SasState {
             inner: Arc::new(Mutex::new(Some(sas))),
             our_public_key,
-            ids: Box::new(SasIds { account, other_device, other_identity, own_identity }),
+            ids: Box::new(SasIds {
+                account,
+                other_device,
+                other_identity,
+                own_identity,
+                #[cfg(feature = "post-quantum")]
+                compared: None,
+            }),
             verification_flow_id: flow_id.into(),
 
             creation_time: Arc::new(Instant::now()),
@@ -698,6 +718,8 @@ impl SasState<Started> {
                 other_device: other_device.clone(),
                 own_identity: own_identity.clone(),
                 other_identity: other_identity.clone(),
+                #[cfg(feature = "post-quantum")]
+                compared: None,
             }),
 
             verification_flow_id: flow_id.clone(),
@@ -732,7 +754,14 @@ impl SasState<Started> {
             inner: Arc::new(Mutex::new(Some(sas))),
             our_public_key,
 
-            ids: Box::new(SasIds { account, other_device, other_identity, own_identity }),
+            ids: Box::new(SasIds {
+                account,
+                other_device,
+                other_identity,
+                own_identity,
+                #[cfg(feature = "post-quantum")]
+                compared: None,
+            }),
 
             creation_time: Arc::new(Instant::now()),
             last_event_time: Arc::new(Instant::now()),
@@ -1591,7 +1620,7 @@ mod tests {
     fn start_content_accepting() {
         let mut start_content: SasV1Content = SasV1ContentInit {
             key_agreement_protocols: vec![
-                KeyAgreementProtocol::Curve25519HkdfSha256,
+                super::key_agreement_protocol(),
                 KeyAgreementProtocol::Curve25519,
             ],
             hashes: vec![HashAlgorithm::Sha256],
@@ -1611,10 +1640,7 @@ mod tests {
         let accepted_protocols = AcceptedProtocols::try_from(&start_content).unwrap();
 
         assert_eq!(accepted_protocols.message_auth_code, SupportedMacMethod::HkdfHmacSha256V2);
-        assert_eq!(
-            accepted_protocols.key_agreement_protocol,
-            KeyAgreementProtocol::Curve25519HkdfSha256
-        );
+        assert_eq!(accepted_protocols.key_agreement_protocol, super::key_agreement_protocol());
 
         start_content.message_authentication_codes = vec![
             #[allow(deprecated)]

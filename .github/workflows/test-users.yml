@@ -163,7 +163,8 @@ jobs:
         id: built
         with:
           path: built
-          key: built-macos-15-${{ hashFiles('app/**', 'core/**') }}
+          # Not all of app/: this is worked out once more after the round, and by then there's a lot in there that was built.
+          key: built-macos-15-${{ hashFiles('app/engine/**', 'app/bridge/**', 'app/call-token/**', 'app/shell/src/**', 'app/shell/mobile/**', 'app/shell/*.*', 'app/shell/capabilities/**', 'app/ui/src/**', 'app/ui/*.*', 'app/Cargo.lock', 'core/**') }}
       - name: Interface
         working-directory: app/ui
         run: npm ci && npm run build && node node_modules/electron/install.js
