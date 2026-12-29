@@ -1589,8 +1589,16 @@ const BUGS = {
       }
       await until(async () => !(await unfound()).length, 30_000, 2000)
       const hidden = await unfound()
+      // Is what the search doesn't know there to read, at least?
+      const where = {}
+      if (hidden.length) for (const [k, room] of rooms.entries()) {
+        for (let page = 0; page < 12 && !(await ask(ben, 'timeline.older', { room })).at_start; page++);
+        const all = await items(ben, room)
+        where[k] = { items: all.length, closed: all.filter((one) => one.kind === 'undecryptable').length, missing: hidden.filter(([part, n]) => !all.some((one) => one.text?.includes(`word${part}x${n}x`))).map(([part, n]) => `${part}x${n}`) }
+        where[k].found = (await Promise.all(hidden.map(([part, n]) => ask(ben, 'timeline.search', { query: `word${part}x${n}x` })))).map((one) => one.results?.filter((one) => JSON.stringify(one).includes(room)).length)
+      }
       if (lost.length) await ben.crash(100)
-      return { there: lost.length > 0 || old.length > 0 || hidden.length > 0 || said.some((one) => one.error), seen: { lost, old, hidden, said, of: rooms.length } }
+      return { there: lost.length > 0 || old.length > 0 || hidden.length > 0 || said.some((one) => one.error), seen: { lost, old, hidden, where, said, of: rooms.length } }
     },
   },
   B75: {

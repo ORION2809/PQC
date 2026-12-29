@@ -13,21 +13,42 @@ import { SWIPE, words } from './person.mjs'
 const APP = 'io.github.orion2809.nacre'
 const wait = (ms) => new Promise((done) => setTimeout(done, ms))
 
+const PORTS = [8018, 7880, 7881, 4999]
+/** How long the phone was away until now, in milliseconds. Whoever waits for something adds it. */
+export let phoneAway = 0
+/**
+ * Asks the phone. On a busy computer the emulator can be "offline" for a minute, which says nothing
+ * about the app: then this waits until it's back and asks again.
+ */
+export function adb(args, options = {}) {
+  for (let turn = 0; ; turn++) {
+    try { return execFileSync('adb', args, options) } catch (problem) {
+      if (turn === 4 || !/device offline|no devices|device '.*' not found|device still/.test(`${problem.message} ${problem.stderr ?? ''}`)) throw problem
+      const start = Date.now()
+      console.log('     the phone is away for a moment')
+      try { execFileSync('adb', ['reconnect', 'offline'], { timeout: 10_000, stdio: 'ignore' }) } catch {}
+      try { execFileSync('adb', ['wait-for-device'], { timeout: 90_000, stdio: 'ignore' }) } catch {}
+      for (const port of PORTS) try { execFileSync('adb', ['reverse', `tcp:${port}`, `tcp:${port}`], { timeout: 10_000, stdio: 'ignore' }) } catch {}
+      phoneAway += Date.now() - start
+    }
+  }
+}
+
 const PLATFORMS = {
   android: {
     start() {
-      for (const port of [8018, 7880, 7881, 4999]) execFileSync('adb', ['reverse', `tcp:${port}`, `tcp:${port}`])
-      for (const one of ['CAMERA', 'RECORD_AUDIO', 'POST_NOTIFICATIONS']) execFileSync('adb', ['shell', 'pm', 'grant', APP, `android.permission.${one}`])
-      execFileSync('adb', ['shell', 'am', 'start', '-n', `${APP}/.MainActivity`])
+      for (const port of PORTS) adb(['reverse', `tcp:${port}`, `tcp:${port}`])
+      for (const one of ['CAMERA', 'RECORD_AUDIO', 'POST_NOTIFICATIONS']) adb(['shell', 'pm', 'grant', APP, `android.permission.${one}`])
+      adb(['shell', 'am', 'start', '-n', `${APP}/.MainActivity`])
     },
-    back: async () => void execFileSync('adb', ['shell', 'input', 'keyevent', 'BACK']),
-    picture: () => execFileSync('adb', ['exec-out', 'screencap', '-p'], { maxBuffer: 1 << 26 }),
-    stop: () => execFileSync('adb', ['shell', 'am', 'force-stop', APP]),
+    back: async () => void adb(['shell', 'input', 'keyevent', 'BACK']),
+    picture: () => adb(['exec-out', 'screencap', '-p'], { maxBuffer: 1 << 26 }),
+    stop: () => adb(['shell', 'am', 'force-stop', APP]),
     /** What sweeping it out of the list of open apps does: the screen goes, the process may stay. */
     sweep: () => {
-      const task = execFileSync('adb', ['shell', 'am', 'stack', 'list']).toString().match(new RegExp(`taskId=(\\d+): ${APP}/`))?.[1]
+      const task = adb(['shell', 'am', 'stack', 'list']).toString().match(new RegExp(`taskId=(\\d+): ${APP}/`))?.[1]
       if (!task) throw new Error('The app has no screen to sweep away')
-      execFileSync('adb', ['shell', 'am', 'stack', 'remove', task])
+      adb(['shell', 'am', 'stack', 'remove', task])
     },
   },
   ios: {

@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { device } from './device.mjs'
+import { adb as askPhone, device, phoneAway } from './device.mjs'
 import { DESKTOP, person, PHONE, SERVER } from './person.mjs'
 import { listenIn, speakAs, switchOn, newestRoom, ticket } from './outsider.mjs'
 import { ALGORITHM, proxy } from './proxy.mjs'
@@ -96,7 +96,7 @@ const wait = (ms) => new Promise((done) => setTimeout(done, ms))
 const SLOW = phone === 'ios' ? 3 : 1
 /** Try until it holds, for what arrives over the network. */
 async function until(test, words, ms = 20_000) {
-  for (const end = Date.now() + ms * SLOW; Date.now() < end; await wait(250)) if (await test()) return
+  for (const end = Date.now() + ms * SLOW - phoneAway; Date.now() < end + phoneAway; await wait(250)) if (await test()) return
   throw new Error(words)
 }
 
@@ -226,7 +226,7 @@ await step(['U2', 'U5'], 'The back button closes what lies on top, then the chat
 })
 if (phone === 'android') {
   await step(['U5'], 'On Android the bars and the keyboard cover nothing, and back leaves the app open', async () => {
-    const adb = (...args) => execFileSync('adb', ['shell', ...args]).toString()
+    const adb = (...args) => askPhone(['shell', ...args]).toString()
     const size = () => T.evaluate(() => {
       const box = document.querySelector('.composer textarea').getBoundingClientRect()
       const style = (css, what) => parseFloat(getComputedStyle(document.querySelector(css))[what])
@@ -262,7 +262,7 @@ if (phone === 'android') {
     await tomas.chat('Mira').click()
   })
   await step(['U5'], 'Larger letters, larger things and dark colours in Android’s settings leave the app open, and it follows', async () => {
-    const adb = (...args) => execFileSync('adb', ['shell', ...args]).toString()
+    const adb = (...args) => askPhone(['shell', ...args]).toString()
     const height = () => T.evaluate(() => {
       const line = document.createElement('p')
       line.textContent = 'x'
@@ -390,7 +390,7 @@ if (phone) {
 }
 if (phone === 'android') {
   await step(['U4', 'U5'], 'Messages and calls reach an Android phone while another app is open', async () => {
-    const adb = (...args) => execFileSync('adb', ['shell', ...args], { maxBuffer: 1 << 26 }).toString()
+    const adb = (...args) => askPhone(['shell', ...args], { maxBuffer: 1 << 26 }).toString()
     const app = 'io.github.orion2809.nacre'
     const notices = () => adb('dumpsys', 'notification', '--noredact').split('NotificationRecord(').slice(1).filter((one) => one.includes(`pkg=${app}`)).map((one) => ['title', 'text'].map((part) => one.match(new RegExp(`android\\.${part}=\\w+ \\((.*)\\)`))?.[1]).join(': '))
     const notice = (words) => until(async () => notices().some((one) => words.test(one)), `no notice with ${words}`, 30_000).catch((error) => { throw new Error(`${error.message}: ${notices().join(' | ')}`) })
@@ -464,7 +464,7 @@ await step(['V1', 'V3', 'P5'], 'A voice call rings, is answered, becomes a video
   if (phone === 'android') {
     // Another app comes to the front, and Android is told at once what it otherwise decides after
     // a minute: that this one isn't in use. The microphone has to stay on.
-    const adb = (...args) => execFileSync('adb', ['shell', ...args], { maxBuffer: 1 << 26 }).toString()
+    const adb = (...args) => askPhone(['shell', ...args], { maxBuffer: 1 << 26 }).toString()
     const app = 'io.github.orion2809.nacre'
     const recording = () => adb('dumpsys', 'audio').split('\n').filter((line) => /pack:io\.github\.orion2809\.nacre/.test(line) && /silenced/.test(line))
     adb('input', 'keyevent', 'HOME')
