@@ -386,6 +386,24 @@ export const MOVES = {
       await shut(g)
     },
   },
+  /** Stays in a window for a while, as people do. Whoever calls meanwhile has to reach them. */
+  linger: {
+    often: 0.8, plan: async (g, c) => ({ where: c.dice.pick(['Account', 'Appearance', 'New chat']), ms: c.dice.between(2000, 9000), answers: c.dice.chance(0.7) }),
+    async go(g, { where, ms, answers }) {
+      if (where === 'New chat') { await g.home(); await g.button('New chat').first().click() } else await settings(g, where)
+      for (const end = Date.now() + ms; Date.now() < end; await wait(400)) {
+        if (!(await g.look()).incoming) continue
+        await wait(600)
+        const card = g.page.getByTestId('incoming').last().getByRole('button', { name: answers ? 'Answer' : 'Decline' })
+        const reached = await card.click({ timeout: 4000 }).then(() => true, () => false)
+        // It can have ended in that moment.
+        if (!reached && (await g.look()).incoming) throw new Error('a call can’t be answered over an open window')
+        if (reached && answers) await until(async () => (await g.look()).call, 8000)
+        break
+      }
+      await shut(g)
+    },
+  },
   textsize: { often: 0.15, plan: async (g, c) => ({ to: c.dice.pick(['0.85', '1', '1.2', '1.4']) }), async go(g, { to }) { await settings(g, 'Appearance'); await g.page.getByLabel('Text size').fill(to); await shut(g); if ((await g.look()).wide) return { finding: 'too-wide', words: `The page is wider than the screen with text size ${to}`, seen: await g.look() } } },
   myname: { often: 0.2, plan: async (g, c) => ({ name: `${g.owner.name}${c.dice.pick(['', ' ', ' 🌙', ' (away)'])}`.trim() }), async go(g, { name }) { await settings(g); await g.page.locator('.profile-row').click(); const box = g.page.getByLabel('Name', { exact: true }); await until(async () => (await box.inputValue()) !== '', 6000); await box.fill(name); const save = g.button('Save'); if (await save.isEnabled()) await save.click(); await wait(500); await shut(g) } },
   mypicture: { often: 0.15, plan: async () => ({}), async go(g) { await settings(g); await g.page.locator('.profile-row').click(); await g.page.locator('.settings input[type=file]').setInputFiles(join(FILES, 'pier.jpg')); await until(async () => (await g.page.locator('.settings .avatar img').count()) > 0, 10_000); await shut(g) } },
