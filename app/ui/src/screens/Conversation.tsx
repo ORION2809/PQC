@@ -286,8 +286,14 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
       goTo.current = wanted
       tick((n) => n + 1)
       wantedEvent.set(null)
-    } else if (atStart) wantedEvent.set(null)
-    else {
+    } else if (atStart) {
+      // That this is the beginning can be known before the messages that came with it are here.
+      const wait = setTimeout(() => {
+        wantedEvent.set(null)
+        say('That message isn’t on this device.')
+      }, 3000)
+      return () => clearTimeout(wait)
+    } else {
       // Look again afterwards. The messages can come before the loading is over, and then nothing
       // else changes that would start the next part.
       let current = true

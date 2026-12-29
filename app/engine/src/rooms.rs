@@ -581,16 +581,18 @@ async fn room_list(active: &Active) -> Result<Value> {
 async fn drop_deleted(active: &Active) -> Result<bool> {
     let client = &active.client;
     // Looked up first, so that a chat that's joined meanwhile isn't taken for a deleted one.
-    let here = client.rooms_filtered(RoomStateFilter::JOINED | RoomStateFilter::LEFT);
+    let here = client
+        .rooms_filtered(RoomStateFilter::JOINED | RoomStateFilter::LEFT | RoomStateFilter::BANNED);
     let there = client.send(joined_rooms::v3::Request::new()).await?;
     let mut found = false;
     for room in here {
         if there.joined_rooms.iter().any(|one| one == room.room_id()) {
             continue;
         }
-        let gone = if room.state() == RoomState::Joined {
+        let gone = left_by_choice(&room).await || {
             // To whoever was taken out by someone else the server still answers. Then the chat stays
-            // to be read. It answers nothing about a chat that this user made it forget.
+            // to be read, until they delete it, on whichever device. It answers nothing about a chat
+            // that this user made it forget.
             let ask = get_state_event_for_key::v3::Request::new(
                 room.room_id().to_owned(),
                 StateEventType::RoomMember,
@@ -600,8 +602,6 @@ async fn drop_deleted(active: &Active) -> Result<bool> {
             answer.is_err_and(|error| {
                 matches!(error.client_api_error_kind(), Some(ErrorKind::Forbidden))
             })
-        } else {
-            left_by_choice(&room).await
         };
         if !gone {
             continue;
@@ -629,6 +629,9 @@ async fn drop_deleted(active: &Active) -> Result<bool> {
 }
 
 async fn left_by_choice(room: &Room) -> bool {
+    if room.state() != RoomState::Left {
+        return false;
+    }
     let me = room.get_member_no_sync(room.own_user_id()).await;
     me.ok().flatten().is_some_and(|me| {
         *me.membership() == MembershipState::Leave && me.event().sender() == room.own_user_id()

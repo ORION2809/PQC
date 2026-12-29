@@ -1394,6 +1394,53 @@ const BUGS = {
       return { there: back > 0, seen: { thrownBack: back, of: 12 } }
     },
   },
+  B68: {
+    words: 'Someone who was taken out of a chat deletes it on one device: it stays for ever on the other one, with nothing in it',
+    async run({ ann: g, ben }, c) {
+      const mei = c.people.mei ?? await c.add('mei', ['phone', 'desktop'])
+      const [phone, desktop] = mei.gadgets
+      const room = await c.together(g.owner, [mei, ben.owner], 'Without Mei')
+      await many(ben, room, 3, 'said before')
+      const has = async (one) => (await one.rooms())?.find((chat) => chat.id === room)
+      await until(async () => (await has(phone)) && (await has(desktop)), 20_000)
+      await g.page.evaluate(([room, user]) => window.ear.run('rooms.remove', { room, user }), [room, mei.user])
+      if (!(await until(async () => (await has(phone))?.over && (await has(desktop))?.over, 45_000))) return { there: null, seen: 'the devices never heard of it' }
+      await phone.page.evaluate((room) => window.ear.run('rooms.leave', { room }), room)
+      const here = await until(async () => !(await has(phone)), 5000)
+      // The app starts again, or someone opens the chat.
+      await desktop.crash(100); await until(async () => (await desktop.look()).heading === 'home', 60_000)
+      const gone = await until(async () => (await desktop.rooms()) && !(await has(desktop)), 20_000)
+      return { there: !here || !gone, seen: { onTheFirst: !here, onTheOther: !gone } }
+    },
+  },
+  B69: {
+    words: 'Someone taps an old quoted message, and the news that the chat’s beginning is reached comes before the messages: nothing happens',
+    async run({ ann: g, ben }, c) {
+      const room = await c.together(g.owner, [ben.owner], 'Late news')
+      await many(ben, room, 1, 'the first of these')
+      const old = await until(() => ben.page.evaluate(async (room) => (await window.ear.run('timeline.open', { room })).items.filter((item) => item.kind === 'message' && item.event).at(-1), room), 20_000)
+      await many(ben, room, 50, 'later')
+      await ben.page.evaluate(([room, reply]) => window.ear.run('timeline.send', { room, text: 'about that', mentions: [], reply_to: reply }), [room, old.event])
+      await g.enter(room)
+      if (!(await until(async () => (await g.messages()).at(-1)?.text === 'about that', 40_000))) return { there: null, seen: 'the messages didn’t come' }
+      await g.page.addInitScript(() => {
+        const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(WebSocket.prototype), 'onmessage').set
+        Object.defineProperty(WebSocket.prototype, 'onmessage', { set(listen) { set.call(this, (one) => (sessionStorage.lateNews && String(one.data).includes('"timeline.changes"') ? setTimeout(listen, 900, one) : listen(one))) } })
+      })
+      await g.page.evaluate(() => (sessionStorage.lateNews = 'yes'))
+      await g.crash(100); await until(async () => (await g.look()).heading === 'home', 60_000); await g.enter(room)
+      await until(async () => (await g.messages()).at(-1)?.text === 'about that', 20_000)
+      const drawn = await g.page.locator(`[data-event="${old.event}"]`).count()
+      await g.page.locator('.message').last().locator('.quoted').click()
+      const seen = await until(() => g.page.evaluate((event) => {
+        const [row, view] = [document.querySelector(`[data-event="${event}"]`), document.querySelector('.timeline').getBoundingClientRect()]
+        const at = row?.getBoundingClientRect()
+        return Boolean(at && at.top >= view.top - 1 && at.bottom <= view.bottom + 1)
+      }, old.event), 15_000)
+      await g.page.evaluate(() => sessionStorage.removeItem('lateNews'))
+      return { there: !seen, seen: { drawnBefore: drawn, oldMessageShown: Boolean(seen) } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
