@@ -442,11 +442,17 @@ impl Engine {
                 let added = crate::devices::added(client).await?;
                 let listed = client.devices().await?.devices;
                 // An approved device gets keys whether the server lists it here or not.
-                let hidden = own_other_devices(client).await?;
-                let hidden = hidden
-                    .into_iter()
-                    .filter(|device| listed.iter().all(|one| one.device_id != device.device_id()));
+                let is_listed =
+                    |device: &Device| listed.iter().any(|one| one.device_id == device.device_id());
+                let mut hidden = own_other_devices(client).await?;
+                // One that was signed out a moment ago isn't hidden. Only this device hasn't heard.
+                if !hidden.iter().all(is_listed) {
+                    encryption.request_user_identity(user).await?;
+                    hidden = own_other_devices(client).await?;
+                }
+                hidden.retain(|device| !is_listed(device));
                 let hidden: Vec<_> = hidden
+                    .into_iter()
                     .map(|device| {
                         json!({
                             "id": device.device_id(),
