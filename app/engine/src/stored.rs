@@ -21,7 +21,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::{
     Active, Engine,
-    disappearing::{edits_of, internal, is_deleted, is_deleted_here, is_over, now, on_this_device},
+    disappearing::{edits_of, is_deleted, is_deleted_here, is_over, now, on_this_device},
 };
 
 /// The server has no files of older messages.
@@ -184,9 +184,7 @@ impl Active {
             && let Ok(first) = EventId::parse(first)
             && let Some(first) = on_this_device(room, &first).await
             && (is_deleted(first.raw()) || is_over(first.raw()))
-            && let Some(cache) = self.client.event_cache()
-            && let Ok((cache, _guard)) = cache.room(room.room_id()).await
-            && let Err(error) = cache.empty_our_copies(&[id.to_owned()]).await
+            && let Err(error) = self.empty_copies(room, &[id.to_owned()]).await
         {
             tracing::warn!("The edit of a message that is gone is still here: {error}");
         }
@@ -201,10 +199,7 @@ impl Active {
             if edits.is_empty() {
                 return Ok(());
             }
-            let cache = self.client.event_cache();
-            let cache = cache.ok_or_else(|| internal("There’s no event cache"))?;
-            let (cache, _guard) = cache.room(room.room_id()).await.map_err(internal)?;
-            cache.empty_our_copies(&edits).await.map_err(internal)
+            self.empty_copies(room, &edits).await
         };
         if let Err(error) = emptied.await {
             tracing::warn!("The edits of a deleted message are still here: {error}");

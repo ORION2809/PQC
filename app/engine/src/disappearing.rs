@@ -398,12 +398,22 @@ impl Active {
         }
         let mut events = ending.edits.clone();
         events.push(id.to_owned());
+        self.empty_copies(room, &events).await?;
+        ending.emptied = true;
+        Ok(())
+    }
+
+    pub(crate) async fn empty_copies(&self, room: &Room, events: &[OwnedEventId]) -> Result<()> {
+        // The record of the chat has its newest message too, and is made again only while someone
+        // listens. After a start nobody does until the chat has news or is opened.
+        if let Some(latest) = self.client.latest_events().await {
+            let heard = latest.listen_to_room(room.room_id()).await;
+            heard.map_err(internal)?;
+        }
         let cache = self.client.event_cache();
         let cache = cache.ok_or_else(|| internal("There’s no event cache"))?;
         let (cache, _guard) = cache.room(room.room_id()).await.map_err(internal)?;
-        cache.empty_our_copies(&events).await.map_err(internal)?;
-        ending.emptied = true;
-        Ok(())
+        cache.empty_our_copies(events).await.map_err(internal)
     }
 
     /// Call `save_endings` after the last one.
