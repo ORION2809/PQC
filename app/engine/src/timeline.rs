@@ -536,7 +536,7 @@ impl Engine {
         let weak = Arc::downgrade(active);
         active.spawn(async move {
             let (_guard, mut typing) = room.subscribe_to_typing_notifications();
-            while let Ok(people) = typing.recv().await {
+            while let Ok(mut people) = typing.recv().await {
                 let Some(active) = weak.upgrade() else { return };
                 if !active
                     .timelines
@@ -546,6 +546,8 @@ impl Engine {
                 {
                     return;
                 }
+                let reader = Reader::of(&room);
+                people.retain(|person| !reader.blocked.contains(person));
                 engine.emit(
                     "timeline.typing",
                     json!({ "room": room.room_id(), "people": people }),
@@ -1132,6 +1134,7 @@ fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
         .read_receipts()
         .keys()
         .filter(|user| **user != reader.own && *user != event.sender())
+        .filter(|user| !reader.blocked.contains(user))
         .collect();
 
     let extra = [
