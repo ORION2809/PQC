@@ -132,6 +132,7 @@ export function writePages(out) {
   // for feed readers, and for the services that watch feeds
   const x = (s) => esc(s).replace(/&(?!(amp|quot|lt);)/g, '&amp;'), when = (d) => d + 'T12:00:00Z'
   put('feed.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en">\n<title>Nacre Chat: new pages</title><subtitle>${x(site.description)}</subtitle><id>${SITE}</id><link href="${SITE}"/><link rel="self" type="application/atom+xml" href="${SITE}feed.xml"/><updated>${when(CHANGED)}</updated><author><name>Nacre Chat</name><uri>${SITE}</uri></author><icon>${SITE}icon.svg</icon>\n${pages.map((p) => `<entry><title>${x(p.h1)}</title><id>${url(p.slug)}</id><link href="${url(p.slug)}"/><published>${when(p.published || PUBLISHED)}</published><updated>${when(p.changed || CHANGED)}</updated><summary>${x(p.description)}</summary></entry>`).join('\n')}\n</feed>\n`)
+  put('sitemap.txt', ['', ...pages.map((p) => p.slug)].map(url).join('\n') + '\n') // the same list, plain, for an engine that has trouble with the other
   put('robots.txt', `User-agent: *\nAllow: /\n\nSitemap: ${SITE}sitemap.xml\n`)
   put('llms.txt', readFileSync(at('src/llms.md'), 'utf8').replace('{{pages}}', pages.map((p) => `- [${p.h1}](${url(p.slug)}): ${plain(p.body.match(/<p class="answer">([\s\S]*?)<\/p>/)[1])}`).join('\n')).replace(/\{\{site\}\}/g, SITE).replace(/\{\{repo\}\}/g, REPO))
   return pages
