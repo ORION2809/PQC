@@ -74,7 +74,14 @@ async fn an_app_that_was_put_back_uses_no_key_twice() {
         })
         .await;
     alice.run("timeline.open", json!({ "room": room })).await;
-    alice.sees(&room, "later 3").await;
+    // Her own words from the lost time: she may not have their keys any more.
+    alice
+        .messages(&room, "her later messages", |items| {
+            items
+                .iter()
+                .any(|item| item["kind"] == "undecryptable" || item["text"] == "later 3")
+        })
+        .await;
     for text in ["again 1", "again 2"] {
         alice.says(&room, text).await;
         bob.sees(&room, text).await;
@@ -133,14 +140,15 @@ async fn an_app_that_was_put_back_gives_out_new_one_time_keys() {
         .run("account.sign_in_again", json!({ "password": PASSWORD }))
         .await;
 
-    // Enough of them to go through all that the server had.
+    // The server has none of the old ones any more, and it took the new ones.
     tokio::time::sleep(Duration::from_secs(5)).await;
-    for _ in 0..60 {
+    for _ in 0..20 {
         let (name, is_fallback) = next_key().await;
-        assert!(!is_fallback, "no fresh ones come after {}", seen.len());
+        assert!(!is_fallback, "the server has no fresh ones");
+        // The old numbers were small, and they are written with eleven letters.
+        assert!(!name.contains(":AAAAAAAA"), "{name} is an old one");
         assert!(!seen.contains(&name), "{name} twice");
         seen.push(name);
-        tokio::time::sleep(Duration::from_millis(400)).await;
     }
     let room = chat(&dave, &alice, &alice_id).await;
     dave.says(&room, "hello from someone new").await;
