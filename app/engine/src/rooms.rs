@@ -126,10 +126,13 @@ impl Engine {
                         break;
                     }
                 }
+                if existing.is_none() {
+                    self.must_be_reachable(&active, &user).await?;
+                    existing = accept_from(&active, &user).await;
+                }
                 let room = match existing {
                     Some(room) => room,
                     None => {
-                        self.must_be_reachable(&active, &user).await?;
                         change_begun(client, |all| all.push(user.clone())).await;
                         let made = create(client, None, None, vec![user.clone()]).await;
                         change_begun(client, |all| all.retain(|one| *one != user)).await;
@@ -157,22 +160,7 @@ impl Engine {
             "rooms.accept" => {
                 let RoomArg { room } = parse(args)?;
                 let room = self.room(&active, &room)?;
-                let details = room.invite_details().await.ok();
-                // Asked before joining: only the invitation says so until the account data is there.
-                let direct = room.is_direct().await.unwrap_or(false);
-                // First, because joining can work without an answer coming back. Then the chat is
-                // there, and nothing would say any more that it's one for two.
-                if direct && let Some(inviter) = details.and_then(|details| details.inviter) {
-                    let inviter = inviter.user_id().to_owned();
-                    client
-                        .account()
-                        .mark_as_dm(room.room_id(), &[inviter])
-                        .await?;
-                }
-                // Someone who taps twice, or taps again after a lost answer, is in already.
-                if room.state() != RoomState::Joined {
-                    room.join().await?;
-                }
+                accept(client, &room).await?;
                 active.is_back(&room).await?;
                 done()
             }
@@ -552,6 +540,49 @@ pub(crate) async fn mark_begun_chats(client: Client) {
     }
     // The room was never made.
     change_begun(&client, |all| all.retain(|one| !people.contains(one))).await;
+}
+
+async fn accept(client: &Client, room: &Room) -> Result<()> {
+    let details = room.invite_details().await.ok();
+    // Asked before joining: only the invitation says so until the account data is there.
+    let direct = room.is_direct().await.unwrap_or(false);
+    // First, because joining can work without an answer coming back. Then the chat is there, and
+    // nothing would say any more that it's one for two.
+    if direct && let Some(inviter) = details.and_then(|details| details.inviter) {
+        let inviter = inviter.user_id().to_owned();
+        client
+            .account()
+            .mark_as_dm(room.room_id(), &[inviter])
+            .await?;
+    }
+    // Someone who taps twice, or taps again after a lost answer, is in already.
+    if room.state() != RoomState::Joined {
+        room.join().await?;
+    }
+    Ok(())
+}
+
+/// Whoever starts a chat with someone who has just invited them to one gets into that chat. With a
+/// second one, each would write in their own.
+async fn accept_from(active: &Active, user: &UserId) -> Option<Room> {
+    for room in active.client.invited_rooms() {
+        let details = room.invite_details().await.ok();
+        let from_them = details
+            .and_then(|details| details.inviter)
+            .is_some_and(|inviter| inviter.user_id() == user);
+        if from_them
+            && room.is_direct().await.unwrap_or(false)
+            && room.encryption_state().is_encrypted()
+            // The server can make an invitation out of an old chat.
+            && !crate::gone::has_messages(&room).await
+            // It may be gone since. Then a new one is made.
+            && accept(&active.client, &room).await.is_ok()
+            && active.is_back(&room).await.is_ok()
+        {
+            return Some(room);
+        }
+    }
+    None
 }
 
 async fn create(

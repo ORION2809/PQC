@@ -1815,6 +1815,21 @@ const BUGS = {
       return { there: said.some((one) => one.gone === false || one.words === 0), seen: { said } }
     },
   },
+  B91: {
+    words: 'Someone starts a chat with a person who has just invited them to one: now there are two chats, and each writes in their own',
+    async run({ ben }, c) {
+      const otto = await c.add('otto', ['desktop']), [g] = otto.gadgets
+      const ask = (who, command, args = {}) => who.page.evaluate(([command, args]) => window.ear.run(command, args).catch((error) => ({ error: error.message })), [command, args])
+      const first = (await ask(ben, 'rooms.start_chat', { user: otto.user })).room
+      const invited = await until(async () => (await ask(g, 'rooms.list')).rooms?.some((one) => one.id === first && one.invited), 20_000)
+      const second = (await ask(g, 'rooms.start_chat', { user: ben.owner.user })).room
+      await ask(g, 'timeline.open', { room: second }); await ask(ben, 'timeline.open', { room: first })
+      await ask(g, 'timeline.send', { room: second, text: 'hello ben', mentions: [] })
+      const came = await until(async () => ((await ask(ben, 'timeline.open', { room: first })).items ?? []).some((one) => one.text === 'hello ben'), 20_000, 500)
+      const again = (await ask(ben, 'rooms.start_chat', { user: otto.user })).room
+      return { there: first && invited ? !(came && second === first && again === first) : null, seen: { invited, same: second === first, came, again: again === first } }
+    },
+  },
   B90: {
     words: 'Each time a chat is opened one more task watches who types there, and it stays when the chat is closed: the app hears each news many times over',
     async run({ ann, ben, pair }) {
