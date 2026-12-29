@@ -44,6 +44,7 @@ not "we store nothing about you".
 ## On the media server
 
 Encrypted sound and pictures, IP addresses, times, and who takes part, by their chat address.
+It sees who is muted and when a camera is on, but not who speaks when.
 It learns a hash in place of the chat's name.
 
 ## Not there at all
