@@ -1245,7 +1245,13 @@ const BUGS = {
         await g.page.locator('.settings .row', { hasText: 'Someone saw my recovery key' }).click()
         await g.page.getByLabel('Your password').fill(password)
         if (how === 'unheard') { g.engine.line.set('unheard'); await g.button('Get new keys').click(); await wait(4000); g.engine.line.set('good') }
-        else { await g.button('Get new keys').click(); await wait(200); await g.crash(300) }
+        else {
+          // The app dies when the server has just taken the new keys. Earlier nothing has changed yet, and the old recovery key still counts.
+          const { counts } = g.engine.line, before = counts.newKeys ?? 0
+          await g.button('Get new keys').click()
+          if (!(await until(async () => (counts.newKeys ?? 0) > before, 20_000, 10))) return { there: null, seen: { ...seen, closed: 'the server never got new keys' } }
+          await g.crash(300)
+        }
         const make = g.button('Create recovery key')
         seen[how] = await until(async () => (await make.count()) > 0, 25_000) ? 'goes on' : await g.page.locator('h1').first().textContent()
         if (seen[how] !== 'goes on') return { there: true, seen }
