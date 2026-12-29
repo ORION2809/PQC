@@ -121,6 +121,15 @@ struct Prove {
 
 /// How long the owner has after that.
 const PROOF_LASTS: Duration = Duration::from_secs(5 * 60);
+/// How long the logs of the databases may keep what was deleted.
+const LOGS_LAST: Duration = Duration::from_secs(60);
+
+async fn empty_logs(store: std::path::PathBuf) {
+    let emptied = tokio::task::spawn_blocking(move || matrix_sdk::empty_logs(&store)).await;
+    if let Ok(Err(error)) = emptied {
+        tracing::debug!("A log couldn't be emptied, so later: {error}");
+    }
+}
 
 #[derive(Deserialize)]
 struct ChangePassword {
@@ -176,6 +185,11 @@ impl Engine {
                 active.news.missed();
                 active.sync.start().await;
                 active.client.send_queue().set_enabled(true).await;
+                done()
+            }
+            // A phone lets an app run on only for a moment once it isn't shown.
+            "app.rest" => {
+                empty_logs(self.store_dir()).await;
                 done()
             }
             "app.lock" => {
@@ -932,6 +946,7 @@ impl Engine {
         self.watch_calls(&active);
         self.watch_disappearing(&active);
         self.watch_files(&active).await;
+        self.empty_logs_now_and_then(&active);
         client
             .send_queue()
             .respawn_tasks_for_rooms_with_unsent_requests()
@@ -957,7 +972,19 @@ impl Engine {
             if !client.end().await {
                 tracing::warn!("Something still holds the account that was closed");
             }
+            empty_logs(self.store_dir()).await;
         }
+    }
+
+    /// What was deleted shouldn't stay in the logs of the databases.
+    fn empty_logs_now_and_then(&self, active: &Active) {
+        let store = self.store_dir();
+        active.spawn(async move {
+            loop {
+                tokio::time::sleep(LOGS_LAST).await;
+                empty_logs(store.clone()).await;
+            }
+        });
     }
 
     /// Forget everything about the account on this device, with the key to it.
