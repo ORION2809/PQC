@@ -38,7 +38,7 @@
   <h2>Two public keys, drawn to scale</h2>
   <p>The small disc is an <b>X25519</b> key: 32 bytes. The large one is an <b>ML-KEM-1024</b> key: 1,568. Both do the same job, which is to agree on a secret with someone you’ve never met.</p>
   <p>X25519 has protected chats for years, but a large quantum computer could undo it. None is known to exist. A recording made today can wait for one, or for a better idea: since December 2026, some experts suspect that curves of this size are weaker than thought.</p>
-  <p>ML-KEM is made to withstand that machine, but it’s young. So Nacre never picks one. It uses both for every message key. <a href="{{p:harvest-now-decrypt-later}}">Which chat apps do this already?</a></p>
+  <p>ML-KEM is made to withstand that machine, but it’s young. So Nacre never picks one. It uses both for every message key. <a href="{{p:post-quantum-messaging-apps}}">Which chat apps do this already?</a></p>
   <p class="hint">Point at any plate, or press it, to read its byte.</p>
   <p class="src"><a href="https://csrc.nist.gov/pubs/fips/203/final">FIPS 203</a> <a href="https://github.com/ORION2809/PQC/blob/235b98e/core/vodozemac/src/types/mlkem.rs#L69">mlkem.rs</a></p>
   </div>
@@ -209,6 +209,8 @@
   </section>
   <section aria-labelledby="h-ask"><h2 id="h-ask">Questions you might have</h2>
     <details><summary>Signal and iMessage already do this. Why another one?</summary><p>They do, and WhatsApp has begun to. If you want a private messenger today, use Signal. Nacre’s point is to have chats and calls on a server of your own, with code that anyone can check.</p></details>
+    <details><summary>Is Nacre a quantum-encrypted chat app?</summary><p>That’s what many people call it. The exact word is post-quantum: ordinary software on ordinary phones, whose keys come from X25519 and ML-KEM together, for chats, groups, files and calls. It’s an early, open-source project without an outside review. <a href="{{p:post-quantum-messaging-apps}}">Twelve apps are compared here.</a></p></details>
+    <details><summary>Is this the Nacre on Google Play?</summary><p>No. That app checks the certificates of seafarers and has nothing to do with this one. This Nacre is on GitHub as ORION2809/PQC and on Instagram as building_nacre, and it isn’t in any app store yet.</p></details>
     <details><summary>Why a full ML-KEM exchange at every turn?</summary><p>Apple’s PQ3 uses the same two sizes but renews about every 50 messages. Signal spreads the bytes over many messages. Both save data. These sessions carry keys and not chat text, so messages are few, and the simple form is far easier to review. It costs about 3 KB a message.</p></details>
     <details><summary>Can a server talk the app into older encryption?</summary><p>There’s no older mode to talk it into. If a server withholds keys, offers older ones, or changes a contact’s identity later, the message isn’t sent, and the app says so. At the very first contact, comparing seven pictures is what shows that the keys are really theirs. The price: Nacre can’t chat with ordinary Matrix apps.</p></details>
     <details><summary>What was changed in the libraries?</summary><p>Two forks. <code>vodozemac</code> got version 3 of the Olm protocol, next to the versions it had. <code>matrix-rust-sdk</code> got a mode that allows nothing else. <a href="https://github.com/ORION2809/PQC/blob/235b98e/UPSTREAM.md">Every changed file is listed.</a> Synapse and LiveKit run as they come.</p></details>
@@ -216,7 +218,7 @@
     <details><summary>What happens to old messages?</summary><p>The server deletes messages and files after 30 days, and its nightly copies are gone two days later. Your devices keep theirs. Very large files are kept once you’ve opened them. Whoever loses their only phone loses what’s older. That was a choice: a break-in should find little.</p></details>
   </section>
   <section aria-labelledby="h-deep"><h2 id="h-deep">Read the long version</h2>
-    <p class="wide">Six pages, without the 3D. Each answers one question in depth.</p>
+    <p class="wide">Seven pages, without the 3D. Each answers one question in depth.</p>
     <!--cards-->
   </section>
   <section aria-labelledby="h-run"><h2 id="h-run">Run it</h2>

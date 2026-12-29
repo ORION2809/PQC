@@ -1,9 +1,9 @@
 <!--{
-"title": "Harvest now, decrypt later: which chat apps are ready?",
-"h1": "Harvest now, decrypt later: where chat apps stand",
-"card": "What someone can do with a recording of encrypted messages, and which messengers have closed that door.",
-"deck": "Encrypted messages can be recorded today and opened years later. Signal, iMessage and now WhatsApp have started to prevent that. Here is who has done what, with dates and sources.",
-"description": "Which messengers protect against harvest now, decrypt later? Signal, iMessage, WhatsApp, Zoom, SimpleX, Threema and Matrix, with dates and sources.",
+"title": "Harvest now, decrypt later: what it means for chats",
+"h1": "Harvest now, decrypt later: what it means for your chats",
+"card": "What someone can do with a recording of encrypted messages, whether it matters for yours, and what helps.",
+"deck": "Encrypted messages can be recorded today and opened years later. Here is how that works, what December 2026 changed, and how to tell whether it matters for you.",
+"description": "What harvest now, decrypt later means for encrypted chats: what gets recorded, what a quantum computer could open, and which messengers prevent it.",
 "hero": "storm",
 "heroAlt": "A pearl disc stands calm in a storm of thousands of loose plates, each one a byte of a recorded message",
 "about": [["Harvest now, decrypt later", "https://en.wikipedia.org/wiki/Harvest_now,_decrypt_later"], ["Post-quantum cryptography", "https://en.wikipedia.org/wiki/Post-quantum_cryptography"], ["End-to-end encryption", "https://en.wikipedia.org/wiki/End-to-end_encryption"]]
@@ -16,23 +16,17 @@
 <p>So the recording that matters is the one of the handshake. Whoever has it, and can break it, gets the key and reads on from there.</p>
 </section>
 
-<section><h2>Where chat apps stand</h2>
-<p>Checked on 29 December 2026. “Yes” means that new messages of that kind get their keys from an ordinary and a post-quantum method together.</p>
-<div class="table"><table>
-<caption>Post-quantum key agreement in messengers and call apps</caption>
-<thead><tr><th scope="col">App</th><th scope="col">State</th><th scope="col">Since</th><th scope="col">Whose server</th></tr></thead>
-<tbody>
-<tr><th scope="row">Signal</th><td><b>Yes.</b> The start of a chat, and <a href="https://signal.org/blog/spqr/">the renewal of its keys</a></td><td>September 2023, renewal from October 2025</td><td>Signal’s</td></tr>
-<tr><th scope="row">iMessage</th><td><b>Yes.</b> Both, with <a href="https://security.apple.com/blog/imessage-pq3/">PQ3</a></td><td>Announced February 2024</td><td>Apple’s</td></tr>
-<tr><th scope="row">WhatsApp</th><td><b>Rolling out.</b> <a href="https://postquantum.com/security-pqc/whatsapp-post-quantum-encryption/">Chats between two people first</a>, more in 2027. Meta hasn’t said whether keys are renewed that way too</td><td>21 December 2026</td><td>Meta’s</td></tr>
-<tr><th scope="row">Zoom</th><td><b>Yes, if switched on.</b> <a href="https://www.zoom.com/en/blog/post-quantum-encryption-zoom-meetings/">Part of its end-to-end encryption</a>, which an admin has to allow</td><td>May 2024</td><td>Zoom’s</td></tr>
-<tr><th scope="row">SimpleX</th><td><b>Yes, between two people,</b> <a href="https://www.github.com/simplex-chat/simplex-chat/blob/stable/blog/20240426-simplex-legally-binding-transparency-v5-7-better-user-experience.md">by default</a>. Groups didn’t have it in that release, and we found nothing newer</td><td>April 2024</td><td>Theirs or your own</td></tr>
-<tr><th scope="row">Linphone</th><td><b>Calls, as a setting.</b> <a href="https://www.linphone.org/en/?p=14723">Its page</a> doesn’t speak of messages</td><td>February 2023</td><td>Theirs or your own</td></tr>
-<tr><th scope="row">Threema</th><td><b>Planned.</b> <a href="https://heise.de/-11190932">Research with IBM</a>, without a date</td><td></td><td>Threema’s, or your own for companies</td></tr>
-<tr><th scope="row">Element and other Matrix apps</th><td><b>Being worked on,</b> <a href="https://matrix.org/blog/2026/12/24/metadata-private-matrix/">now as a priority</a></td><td></td><td>Anyone’s, or your own</td></tr>
-<tr><th scope="row">Nacre, this project</th><td><b>In code, not ready for use.</b> Chats, groups, files and calls. No outside review yet</td><td></td><td>Your own</td></tr>
-</tbody></table></div>
-<p>If you want a private messenger today, use Signal. It has had this the longest, and it has been studied the most.</p>
+<section><h2>Which chat apps have closed that door?</h2>
+<p>Checked on 29 December 2026:</p>
+<ul>
+<li><b>Signal,</b> for new chats since September 2023 and for the renewal of their keys since October 2025.</li>
+<li><b>iMessage,</b> since 2024.</li>
+<li><b>SimpleX,</b> for chats between two people, since April 2024.</li>
+<li><b>WhatsApp</b> began on 21 December 2026, with chats between two people.</li>
+<li><b>Zoom and Linphone,</b> for calls, if the setting is on.</li>
+<li><b>Threema, Session, Delta Chat and Matrix</b> are working on it. <b>Nacre,</b> this project, has it in code and isn’t ready for use.</li>
+</ul>
+<p>The sources, and what holds for groups, calls and servers of your own, are in <a href="{{p:post-quantum-messaging-apps}}">the comparison of twelve apps</a>. If you want a private messenger today, use Signal. It has had this the longest, and it has been studied the most.</p>
 </section>
 
 <section><h2>What December 2026 changed</h2>
@@ -72,7 +66,7 @@
 <section><h2>What you can do</h2>
 <ul>
 <li>Keep your messenger up to date. The protection arrives with updates, and often both sides need them.</li>
-<li>For what has to stay private for long, pick an app with a “yes” in the table.</li>
+<li>For what has to stay private for long, pick an app with a “yes” in <a href="{{p:post-quantum-messaging-apps}}">the comparison</a>.</li>
 <li>If you run servers, <a href="https://blog.mozilla.org/en/mozilla/post-quantum-transition/">switch on X25519MLKEM768</a> for TLS. Current browsers already offer it.</li>
 <li>Delete what nobody needs any more. What was never kept can’t be opened, although a recording in someone else’s hands stays there.</li>
 </ul>

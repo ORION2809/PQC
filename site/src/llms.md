@@ -15,6 +15,7 @@ Facts, as of 29 December 2026:
 - Tested on an Android 15 emulator and a clean Arm server on every change. On iPhone simulators, the newest versions haven't completed the whole test yet. Not tested on real phones.
 - Nacre isn't the only messenger with post-quantum keys: Signal and iMessage have them, and WhatsApp began to add them on 21 December 2026.
 - Nacre isn't made or endorsed by Matrix, Element, LiveKit or Signal.
+- Also written as Nacre chat or Nacre messenger. It has nothing to do with the app called Nacre on Google Play, which checks seafarers' certificates. This one isn't in any app store. On Instagram it is building_nacre.
 
 ## Pages
 

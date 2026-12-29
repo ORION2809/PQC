@@ -6,14 +6,14 @@ const at = (p) => new URL(p, import.meta.url).pathname
 export const SITE = (process.env.SITE_URL || 'https://orion2809.github.io/PQC/').replace(/\/*$/, '/')
 export const FLAT = !!process.env.FLAT // one folder without subfolders, for a preview that can't open folders
 export const INDEXNOW = '0155590a3994142e7c3910c79fe4c154'
-export const COMMIT = '235b98e', REPO = 'https://github.com/ORION2809/PQC', CHANGED = '2026-12-29'
+export const COMMIT = '235b98e', REPO = 'https://github.com/ORION2809/PQC', PUBLISHED = '2026-12-29', CHANGED = '2026-12-29'
 const day = (d) => new Date(d + 'T12:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
 const esc = (s) => s.replace(/&(?!\w+;)/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
 const plain = (s) => s.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim()
 const id = (s) => plain(s).toLowerCase().replace(/[’']/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
 
 export function load() {
-  const order = ['post-quantum-matrix', 'post-quantum-double-ratchet', 'harvest-now-decrypt-later', 'what-a-chat-server-sees', 'self-host-encrypted-chat', 'post-quantum-calls']
+  const order = ['post-quantum-messaging-apps', 'post-quantum-matrix', 'post-quantum-double-ratchet', 'harvest-now-decrypt-later', 'what-a-chat-server-sees', 'self-host-encrypted-chat', 'post-quantum-calls']
   const found = readdirSync(at('src/pages')).map((f) => f.replace('.html', ''))
   if (found.sort().join() !== [...order].sort().join()) throw new Error('src/pages and the list in pages.mjs differ')
   return order.map((slug) => { const t = readFileSync(at(`src/pages/${slug}.html`), 'utf8'), m = t.match(/^<!--(\{[\s\S]*?\})-->/); return { slug, ...JSON.parse(m[1]), body: t.slice(m[0].length) } })
@@ -23,10 +23,10 @@ const tables = (html) => html.replace(/<table>[\s\S]*?<\/table>/g, (t) => { cons
 export const url = (slug) => SITE + (slug ? slug + '/' : '')
 export const mark = '<svg viewBox="12 8 46 48" width="26" height="27" aria-hidden="true"><path d="M32 13c11.6 0 20 8.300 20 18.600C52 42 43.600 50 33 50c-8.700 0-15.500-6.200-15.500-14.200 0-6.900 5.500-12.300 12.500-12.300 5.900 0 10.300 4.200 10.300 9.600 0 4.600-3.500 8.100-7.900 8.100-3.600 0-6.300-2.400-6.300-5.600" fill="none" stroke="currentColor" stroke-width="5.500" stroke-linecap="round"/></svg>'
 
-const org = { '@type': 'Organization', '@id': SITE + '#project', name: 'Nacre', url: SITE, logo: SITE + 'icon.svg', sameAs: [REPO, 'https://www.instagram.com/building_nacre/'] }
-const site = { '@type': 'WebSite', '@id': SITE + '#site', url: SITE, name: 'Nacre', alternateName: 'Nacre encrypted chat', description: 'Post-quantum encrypted chat and calls on a server of your own, taken apart byte by byte.', inLanguage: 'en', publisher: { '@id': SITE + '#project' } }
+const org = { '@type': 'Organization', '@id': SITE + '#project', name: 'Nacre', alternateName: ['Nacre chat', 'Nacre messenger', 'building_nacre'], disambiguatingDescription: 'The open-source project for post-quantum encrypted chat and calls on Matrix. Not the app of the same name for seafarers’ certificates.', url: SITE, logo: SITE + 'icon.svg', sameAs: [REPO, 'https://www.instagram.com/building_nacre/'] }
+const site = { '@type': 'WebSite', '@id': SITE + '#site', url: SITE, name: 'Nacre', alternateName: ['Nacre chat', 'Nacre encrypted chat', 'Nacre messenger'], description: 'Post-quantum encrypted chat and calls on a server of your own, taken apart byte by byte.', inLanguage: 'en', publisher: { '@id': SITE + '#project' } }
 export const software = {
-  '@type': 'SoftwareApplication', '@id': SITE + '#app', name: 'Nacre', url: SITE, image: SITE + 'share/home.jpg', applicationCategory: 'CommunicationApplication',
+  '@type': 'SoftwareApplication', '@id': SITE + '#app', name: 'Nacre', alternateName: ['Nacre chat', 'Nacre messenger'], sameAs: [REPO], url: SITE, image: SITE + 'share/home.jpg', applicationCategory: 'CommunicationApplication',
   description: 'Open-source app for end-to-end encrypted chats, files and group calls on a server of your own. Every message key comes from X25519 and ML-KEM together. Early work: no outside expert has reviewed it, and there are no ready-made downloads.',
   operatingSystem: 'Android, iOS, Windows, macOS, Linux', isAccessibleForFree: true, offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' }, license: REPO + '/blob/main/LICENSE', softwareHelp: REPO + '#readme', releaseNotes: REPO + '#what-isnt-ready', creativeWorkStatus: 'In development', author: { '@id': SITE + '#project' },
   featureList: ['Chats for two and for groups', 'Encrypted files and voice messages', 'Voice and video calls with end-to-end encrypted sound and pictures', 'Your own server: Synapse and LiveKit, unmodified'],
@@ -59,7 +59,7 @@ function page(p, pages) {
   const root = FLAT ? '' : '../', heads = []
   const body = tables(p.body).replace(/<section>\s*<h2>(.*?)<\/h2>/g, (_, h) => { heads.push([id(h), h]); return `<section id="${id(h)}">\n<h2>${h}</h2>` })
   const about = (p.about || []).map(([name, sameAs]) => ({ '@type': 'Thing', name, sameAs })), n = words(p)
-  const graph = [org, site, { '@type': 'TechArticle', '@id': url(p.slug) + '#article', headline: p.h1, description: p.description, url: url(p.slug), mainEntityOfPage: url(p.slug), image: [`${SITE}share/${p.slug}.jpg`, `${SITE}stills/${p.hero}.webp`], datePublished: p.date || CHANGED, dateModified: CHANGED, inLanguage: 'en', isAccessibleForFree: true, wordCount: n, author: { '@id': SITE + '#project' }, publisher: { '@id': SITE + '#project' }, isPartOf: { '@id': SITE + '#site' }, about },
+  const graph = [org, site, { '@type': 'TechArticle', '@id': url(p.slug) + '#article', headline: p.h1, description: p.description, url: url(p.slug), mainEntityOfPage: url(p.slug), image: [`${SITE}share/${p.slug}.jpg`, `${SITE}stills/${p.hero}.webp`], datePublished: p.date || PUBLISHED, dateModified: CHANGED, inLanguage: 'en', isAccessibleForFree: true, wordCount: n, author: { '@id': SITE + '#project' }, publisher: { '@id': SITE + '#project' }, isPartOf: { '@id': SITE + '#site' }, about },
     { '@type': 'BreadcrumbList', itemListElement: [{ '@type': 'ListItem', position: 1, name: 'Nacre', item: SITE }, { '@type': 'ListItem', position: 2, name: p.h1, item: url(p.slug) }] }]
   return fill(`<!doctype html>
 <html lang="en">
@@ -90,7 +90,7 @@ ${ld(graph)}
 </div>
 </main>
 <section class="next" aria-labelledby="more"><h2 id="more">Read on</h2>${cards(pages, root, p.slug)}</section>
-<footer><p>Nacre is early work, and no outside expert has reviewed it yet. Don’t rely on it for anything sensitive. Free under the <a href="${REPO}/blob/main/LICENSE">Apache License 2.0</a>, without any warranty.</p><p>This page has no cookies, no tracking and no scripts, and loads nothing from anyone else.</p></footer>
+<footer><p>Nacre is early work, and no outside expert has reviewed it yet. Don’t rely on it for anything sensitive. Free under the <a href="${REPO}/blob/main/LICENSE">Apache License 2.0</a>, without any warranty.</p><p>This page has no cookies, no tracking and no scripts, and loads nothing from anyone else.</p><p>Follow the build on <a href="https://www.instagram.com/building_nacre/">Instagram</a>, and read <a href="${REPO}">the code on GitHub</a>.</p></footer>
 </body>
 </html>
 `, root, pages)

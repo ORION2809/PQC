@@ -1,0 +1,88 @@
+<!--{
+"title": "Post-quantum chat and calling apps compared (2026)",
+"h1": "Post-quantum chat and calling apps, compared",
+"card": "Signal, iMessage, WhatsApp and nine more: which protect chats, groups and calls, and which run on a server of your own.",
+"deck": "Twelve apps, four questions: are chats protected, are groups, are calls, and can you run the server yourself? With a source for each answer, and what nobody has published yet.",
+"description": "Which chat and calling apps are quantum-safe? Signal, iMessage, WhatsApp, SimpleX, Zoom, Linphone, Matrix and others: chats, groups, calls, own server.",
+"hero": "scale",
+"heroAlt": "Two discs of mother-of-pearl plates over dark water at sunset: the small one is an X25519 key, the large one an ML-KEM key",
+"date": "2026-12-29",
+"about": [["Post-quantum cryptography", "https://en.wikipedia.org/wiki/Post-quantum_cryptography"], ["End-to-end encryption", "https://en.wikipedia.org/wiki/End-to-end_encryption"], ["ML-KEM", "https://en.wikipedia.org/wiki/ML-KEM"], ["Instant messaging", "https://en.wikipedia.org/wiki/Instant_messaging"]]
+}-->
+<p class="answer">As of 29 December 2026, Signal and iMessage protect chats with post-quantum keys by default, SimpleX does for chats between two people, and WhatsApp has begun to. For calls, Zoom and Linphone offer it as a setting. We found no finished, independently reviewed app that covers chats, groups and calls and runs on a server of your own. Nacre, the open-source project behind this page, is being built for that, and isn’t ready for real use.</p>
+<p>That last sentence is why you should read this page with care: we compare others with something we make. So every state below links to where we read it, and where we found nothing, it says so. If you need a private messenger today, use Signal.</p>
+
+<section><h2>The comparison</h2>
+<p>“Yes” means that new messages or calls of that kind get their keys from an ordinary method and a post-quantum one together. “Not published” means that the pages we read say nothing about it. It doesn’t mean “no”.</p>
+<div class="table"><table>
+<caption>Post-quantum protection in chat and calling apps, checked on 29 December 2026</caption>
+<thead><tr><th scope="col">App</th><th scope="col">Chats</th><th scope="col">Groups</th><th scope="col">Calls</th><th scope="col">Your own server</th></tr></thead>
+<tbody>
+<tr><th scope="row">Signal</th><td><b>Yes.</b> <a href="https://signal.org/blog/pqxdh/">The start</a> since 2023, <a href="https://signal.org/blog/spqr/">the renewal</a> since October 2025</td><td>Their keys travel <a href="https://en.wikipedia.org/wiki/Sender_Keys">through the same sessions</a>. <a href="https://research.ibm.com/blog/signal-threema-quantum-safe">The system for members</a> is being redesigned</td><td>Set up inside protected messages. The call’s own exchange <a href="https://qdaycountdown.com/is-signal-quantum-safe/">is X25519</a></td><td>No</td></tr>
+<tr><th scope="row">iMessage, FaceTime</th><td><b>Yes,</b> with <a href="https://security.apple.com/blog/imessage-pq3/">PQ3</a>, since 2024</td><td>Each message goes <a href="https://security.apple.com/blog/imessage-pq3/">to each device by itself</a></td><td><a href="https://appleinsider.com/articles/26/12/04/where-and-how-apple-has-already-implemented-post-quantum-encryption">No</a> for FaceTime</td><td>No</td></tr>
+<tr><th scope="row">WhatsApp</th><td><b>Rolling out</b> <a href="https://engineering.fb.com/2026/12/21/security/accelerating-metas-migration-to-post-quantum-cryptography/">since 21 December 2026</a>, for two people</td><td>Not published. Meta says that more follows in the first half of 2027</td><td>Not published</td><td>No</td></tr>
+<tr><th scope="row">SimpleX</th><td><b>Yes,</b> <a href="https://www.github.com/simplex-chat/simplex-chat/blob/stable/blog/20240426-simplex-legally-binding-transparency-v5-7-better-user-experience.md">by default</a> since 2024</td><td>Not in that release, and we found nothing newer</td><td>Not published</td><td>Yes, the relays</td></tr>
+<tr><th scope="row">Zoom</th><td>We only looked at meetings</td><td>We only looked at meetings</td><td><b>Yes, if switched on.</b> <a href="https://www.zoom.com/en/blog/post-quantum-encryption-zoom-meetings/">Part of its end-to-end encryption</a> since 2024</td><td>No</td></tr>
+<tr><th scope="row">Linphone</th><td><a href="https://www.linphone.org/en/?p=13474">Its page</a> speaks of calls only</td><td>Not published</td><td><b>Yes, as a setting,</b> <a href="https://www.linphone.org/en/?p=13474">since 2023</a></td><td>Yes</td></tr>
+<tr><th scope="row">monocles chat</th><td><b>Rolling out</b> <a href="https://codeberg.org/monocles/pq-omemo-2">with a form of OMEMO</a> of its own, on XMPP</td><td>Not published</td><td>Not published</td><td>Yes, an XMPP server</td></tr>
+<tr><th scope="row">Threema</th><td><a href="https://research.ibm.com/blog/signal-threema-quantum-safe">Planned,</a> with IBM</td><td>Planned</td><td>Not published</td><td>For companies</td></tr>
+<tr><th scope="row">Session</th><td><a href="https://getsession.org/blog/session-protocol-v2-update">In development.</a> No date in October 2026</td><td>In development</td><td>Not published</td><td>No, a network of nodes</td></tr>
+<tr><th scope="row">Delta Chat</th><td><a href="https://delta.chat/en/help">“Not yet, but it’s coming”</a></td><td>Not yet</td><td>Not published</td><td>Yes, a relay</td></tr>
+<tr><th scope="row">Element and other Matrix apps</th><td><a href="https://matrix.org/blog/2026/12/24/metadata-private-matrix/">Being worked on</a>, now as a priority</td><td>With it, since group keys travel through chats</td><td>Not published</td><td>Yes</td></tr>
+<tr><th scope="row">Nacre, our project</th><td><b>In code, not ready for use</b></td><td>In code</td><td>In code</td><td>Yes, that’s the only way</td></tr>
+</tbody></table></div>
+<p>Telegram isn’t in the table. Its ordinary chats aren’t end-to-end encrypted, and <a href="https://core.telegram.org/api/end-to-end">its secret chats</a> agree on their key with a classic Diffie–Hellman exchange. We left out Wire and Google Meet, because we couldn’t confirm from their own words what is switched on.</p>
+</section>
+
+<section><h2>Which one should you use?</h2>
+<ul>
+<li><b>For private chats today:</b> Signal. It has had post-quantum keys the longest, it’s free on every common phone, and it’s the most studied.</li>
+<li><b>Among people who all have Apple devices:</b> iMessage is protected already. Remember that a green bubble is a text message, and those aren’t.</li>
+<li><b>For meetings:</b> Zoom, with end-to-end encryption switched on by an admin. The shield in the meeting says “post-quantum” when it works.</li>
+<li><b>On a server of your own, for calls:</b> Linphone, with the setting on “mandatory”, so that a call without it doesn’t connect.</li>
+<li><b>On a server of your own, for chats:</b> SimpleX for two people. Element is the mature choice for teams, still without post-quantum keys.</li>
+<li><b>To test, read and break something new:</b> <a href="{{home}}">Nacre</a>. Not for anything sensitive.</li>
+</ul>
+</section>
+
+{{still:mix|Streams of glowing plates, the secrets from X25519 and ML-KEM, run down into one dark whirl|A hybrid mixes an ordinary secret with a post-quantum one. Someone would have to break both.}}
+
+<section><h2>Quantum-encrypted, quantum-safe, post-quantum: which is it?</h2>
+<p>People search for a “quantum-encrypted” chat app. What they want is nearly always <b>post-quantum</b> encryption, also called quantum-safe or quantum-resistant: ordinary software on ordinary phones, with mathematics that a quantum computer isn’t known to undo. All the apps above mean this.</p>
+<p><b>Quantum encryption</b> in the strict sense is something else. It sends single particles of light through special equipment to agree on a key. No phone can do that, so an app that claims it deserves a second look.</p>
+<p>And nobody can honestly promise that an app will withstand every future computer. The new methods are standards, studied for years, and still young. That’s why good designs use them together with an older one.</p>
+</section>
+
+<section><h2>Five questions to ask any app</h2>
+<ol>
+<li><b>Does it name the method?</b> ML-KEM, formerly Kyber, is the usual one. “Military-level” isn’t a method.</li>
+<li><b>Is it mixed with an ordinary one?</b> If the new method alone breaks, the old one should still hold.</li>
+<li><b>Are keys renewed that way too?</b> Protecting only the start leaves a long chat hanging on one moment. <a href="{{p:post-quantum-double-ratchet}}">Here is what a renewal looks like.</a></li>
+<li><b>Does it cover groups and calls?</b> Many announcements mean chats between two people.</li>
+<li><b>Who checked it?</b> Look for a published review by people who don’t work on it. Ours doesn’t have one yet.</li>
+</ol>
+</section>
+
+<section><h2>Signatures: the half that most still lack</h2>
+<p>Post-quantum keys protect what’s recorded today. A second question is who you’re talking to. Signal says that <a href="https://signal.org/docs/specifications/pqxdh/">its way of proving identity isn’t quantum-secure</a>, and iMessage signs with elliptic curves too. That’s a reasonable order: a signature can’t be broken after the fact, so it only has to change before such a machine exists.</p>
+<p>Two projects in the table already add the new standard for signatures, ML-DSA: monocles chat, and Nacre for people, devices and the keys that start a chat. In Nacre, single messages in groups are still signed with Ed25519 alone.</p>
+</section>
+
+<section><h2>What Nacre adds, and what it doesn’t have</h2>
+<p>Nacre runs chats, files, groups and calls through post-quantum sessions, on Synapse and LiveKit servers that you host. It takes both kinds of key at every step and has no older mode. It’s free under the Apache License 2.0, and <a href="https://github.com/ORION2809/PQC">all code is public</a>.</p>
+<p>It has no outside review, no proof for its exact protocol, no ready-made downloads, and no tests on real phones. It can’t talk to Element, Signal or anything else. <a href="{{home}}#facts">The full list of what isn’t ready is here.</a></p>
+<p>Two other things share the name. “Nacre” is the word for mother-of-pearl, and <a href="https://play.google.com/store/apps/details?id=com.electiconsulting.nacre">an app called Nacre on Google Play</a> checks the certificates of seafarers. Neither has to do with this project.</p>
+</section>
+
+<section><h2>Questions and short answers</h2>
+<h3>Is Signal quantum-safe?</h3>
+<p>For recorded messages, yes, as far as anyone knows today: it has mixed post-quantum keys into new chats since 2023 and into their renewal since 2025. Its proof of identity is still classical.</p>
+<h3>Is WhatsApp quantum-safe?</h3>
+<p>Partly, and only just. The rollout for chats between two people began on 21 December 2026. You can’t see in the app whether a chat has it already.</p>
+<h3>Is there a quantum-safe app for video calls?</h3>
+<p>Zoom and Linphone, if the setting is on. <a href="{{p:post-quantum-calls}}">How such a call is sealed</a> has a page of its own.</p>
+<h3>Can I host a quantum-safe messenger myself?</h3>
+<p>SimpleX for chats between two people, and Linphone for calls. Nacre aims at chats, groups and calls together, and <a href="{{p:self-host-encrypted-chat}}">can be tried on one Ubuntu server</a>, but please wait for its outside review before you rely on it.</p>
+<h3>What about my old messages?</h3>
+<p>An update can’t protect what was recorded before it. <a href="{{p:harvest-now-decrypt-later}}">That’s the point of “harvest now, decrypt later”.</a></p>
+</section>
