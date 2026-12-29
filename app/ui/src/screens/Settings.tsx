@@ -154,9 +154,10 @@ function ProtectionPage() {
       <section>
         <h3>What the server can still see</h3>
         <ul className="bullets">
-          <li>Your address, name and picture, and when you’re online.</li>
+          <li>Your address, name and picture, the names of your devices, your internet address, and when you’re online.</li>
           <li>Who is in which chat, the names of groups, and when messages are sent and how big they are.</li>
           <li>When there’s a call and who is in it.</li>
+          <li>How far you’ve read, whom you blocked, and which chats you muted, pinned or archived.</li>
         </ul>
       </section>
       <section>
@@ -201,7 +202,9 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
         if (name !== null) await attempt(run('trust.rename_device', { device: renaming.id, name }))
         setRenaming(null)
         await load()
-      }} />}
+      }}>
+        <p>Everyone on your server can look this name up.</p>
+      </OneField>}
       {removing && <OneField title={`Remove ${removing.name || 'this device'}?`} label="Your password" action="Remove" secret danger onDone={async (password) => {
         if (password !== null) {
           if (!(await attempt(run('trust.remove_device', { device: removing.id, password }).then(() => true)))) return
