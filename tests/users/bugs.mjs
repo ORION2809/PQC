@@ -2200,6 +2200,47 @@ const BUGS = {
       return { there: told || !shown, seen: { told, shown } }
     },
   },
+  B107: {
+    words: 'A text that is too long for the server: it only says “Not sent”, and trying again never helps',
+    async run({ ann: g, ben }, c) {
+      const room = await c.together(g.owner, [ben.owner], 'Long letters')
+      await g.enter(room); await ben.enter(room)
+      const put = (text) => g.page.evaluate((text) => { const box = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, text); box.dispatchEvent(new Event('input', { bubbles: true })); box.focus() }, text)
+      const send = async (text) => { await put(text); await wait(200); await g.page.keyboard.press('Enter') }
+      const long = `${'word '.repeat(9000)}#fits`, longer = `${'word '.repeat(9400)}#over`
+      await send(long); const fits = await until(async () => (await texts(ben)).some((one) => one.endsWith('#fits')), 20_000)
+      await send(longer)
+      const said = await until(async () => (await g.look()).toasts.map((one) => one.text ?? one).find((one) => /too long/.test(one)), 5000)
+      const kept = await until(async () => (await g.look()).draft?.endsWith('#over'), 5000)
+      const failed = (await g.messages()).filter((one) => one.state === 'failed').length
+      return { there: !fits || !said || !kept || failed > 0, seen: { fits, said, kept, failed } }
+    },
+  },
+  B108: {
+    words: 'The app is locked right after “Send”: the message goes out, and stands in the box again as if it hadn’t',
+    async run({ ann: g, ben }, c) {
+      const room = await c.together(g.owner, [ben.owner], 'Behind the lock')
+      const run = (command, args = {}) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const passcode = 'long enough 8'
+      await run('app.set_passcode', { passcode }); const seen = []
+      for (const [at, pause] of [0, 5, 15, 30, 45, 60, 80, 120].entries()) {
+        await g.enter(room); const text = `behind ${at}.`
+        await g.field.fill(text)
+        await g.page.evaluate(() => document.querySelector('.composer textarea').focus())
+        const pressed = g.page.keyboard.press('Enter').catch(() => {})
+        await wait(pause); await run('app.lock'); await pressed; await wait(300)
+        await run('app.unlock', { passcode })
+        await until(async () => (await g.look()).state === 'ready', 20_000); await g.enter(room)
+        await until(async () => (await g.look()).draft !== null, 10_000)
+        const went = Boolean(await until(async () => (await texts(ben)).includes(text) || (await run('timeline.open', { room })).items.some((one) => one.text === text), 2500))
+        const { draft } = await run('timeline.open', { room }); seen.push([pause, went, draft?.includes(text) ?? false])
+        await g.enter(room); await g.field.fill(''); await wait(900)
+      }
+      await run('app.set_passcode', { passcode: null, current: passcode })
+      // Once, wherever it is.
+      return { there: seen.some(([, went, kept]) => went === kept), seen }
+    },
+  },
   B82: {
     words: 'A device was off while many messages came: the list of chats says that one message is new',
     async run({ ann: g, ben }, c) {
