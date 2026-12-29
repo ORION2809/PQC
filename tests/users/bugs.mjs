@@ -2963,6 +2963,27 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: early.length > 0 || !opened || !said, seen: { early: early.slice(0, 2), opened: Boolean(opened), said: Boolean(said) } }
     },
   },
+  B136: {
+    words: 'What someone reads without a connection counts as unread again once there is one, on all their devices',
+    async run({ ann, ben, cleo, pair, second }, c) {
+      await ann.enter(second); await wait(1000)
+      await c.move(ben, 'say', { room: pair, text: 'Before the tunnel' })
+      const unread = () => ann.page.evaluate((room) => (window.ear?.rooms ?? []).find((one) => one.id === room)?.unread, pair)
+      const came = await until(async () => (await unread()) === 1, 20_000)
+      ann.engine.line.set('cut'); await wait(2500)
+      await ann.enter(pair)
+      const read = await until(async () => (await ann.messages()).some((one) => one.text?.includes('Before the tunnel')), 15_000)
+      await wait(4000); await ann.enter(second); await wait(500)
+      await c.move(ben, 'say', { room: pair, text: 'And this one is new' })
+      ann.engine.line.set('good')
+      await until(async () => (await ann.page.locator('.offline').count()) === 0, 60_000)
+      // Only the one that nobody has read yet.
+      const right = await until(async () => (await unread()) === 1, 30_000); await wait(4000)
+      const after = await unread()
+      await ann.enter(pair); await until(async () => (await unread()) === 0, 15_000)
+      return { there: !came || !read ? null : !right || after !== 1, seen: { came, read: Boolean(read), right: Boolean(right), after } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

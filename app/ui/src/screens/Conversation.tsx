@@ -5,12 +5,12 @@ import { Boundary } from '../parts/Boundary'
 import { Composer, type Editing } from '../parts/Composer'
 import { MessageRow, Note } from '../parts/Message'
 import { call, joinCall } from '../call'
-import { run, words } from '../engine'
+import { run } from '../engine'
 import { people, day, keysOf, OVER, shortName, shownState } from '../format'
 import { twins } from '../names'
 import { howCallsEnded } from '../notes'
 import { inView } from '../system'
-import { app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, openChat, openRoom, readReceipts, say, typing, useStore, wantedEvent } from '../store'
+import { app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, markRead, openChat, openRoom, say, typing, useStore, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -272,7 +272,7 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
     const read = () => {
       // Nobody reads a chat under a call that covers it.
       if (covered) return
-      if (atEnd && inView()) run('timeline.read', { room: room.id, quietly: !readReceipts.get() }).catch((error) => console.warn('Not marked as read', words(error)))
+      if (atEnd && inView()) markRead(room.id, shown.findLast((item) => item.event)?.event ?? undefined)
     }
     read()
     addEventListener('focus', read)

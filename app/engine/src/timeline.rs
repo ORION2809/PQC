@@ -391,8 +391,11 @@ impl Engine {
                     room: OwnedRoomId,
                     #[serde(default)]
                     quietly: bool,
+                    /// Up to here and no further. What was read without a connection is told later,
+                    /// and more can have arrived by then.
+                    event: Option<OwnedEventId>,
                 }
-                let Read { room, quietly } = parse(args)?;
+                let Read { room, quietly, event } = parse(args)?;
                 let timeline = self.timeline(&active, &room).await?;
                 // Without read receipts nobody else hears of it. The person's own devices have to,
                 // or what was read would count as unread for ever.
@@ -401,8 +404,12 @@ impl Engine {
                 } else {
                     ReceiptType::Read
                 };
-                timeline.mark_as_read(kind).await?;
-                timeline.room().set_unread_flag(false).await?;
+                if let Some(event) = event {
+                    timeline.send_single_receipt(kind, event).await?;
+                } else {
+                    timeline.mark_as_read(kind).await?;
+                    timeline.room().set_unread_flag(false).await?;
+                }
                 done()
             }
             "timeline.typing" => {
