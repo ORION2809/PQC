@@ -310,8 +310,10 @@ impl Caches {
         mut timeline: matrix_sdk_base::sync::Timeline,
     ) -> Result<matrix_sdk_base::sync::Timeline> {
         // The user forgot the room while this was on its way. That's no reason to drop
-        // what the homeserver says about the other rooms.
+        // what the homeserver says about the other rooms. Of this one nothing is kept
+        // any more, and nothing goes in unchecked.
         let Some(room) = self.room.weak_room().get() else {
+            timeline.events.clear();
             return Ok(timeline);
         };
         let store = &self.room.state().read().await?.store;
