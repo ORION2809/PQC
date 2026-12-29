@@ -3245,6 +3245,38 @@ async fn a_deleted_message_leaves_neither_edits_nor_files_that_were_on_their_way
     got.await.expect_err("the file is still here");
 }
 
+/// The app ends when the server has made the room and doesn't know yet that it's one for two.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_for_two_that_was_cut_short_is_one_for_two_later() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((alice, _, _), (_bob, bob_id, _)) = tokio::join!(
+        register(&between.address, "alice"),
+        register(&server, "bob")
+    );
+    let gone = json!({ "errcode": "M_UNKNOWN", "error": "gone" });
+    between.set(move |request| request.contains("/m.direct").then(|| (502, gone.clone())));
+    let start = alice
+        .engine
+        .dispatch("rooms.start_chat", json!({ "user": bob_id }));
+    timeout(Duration::from_secs(5), start)
+        .await
+        .expect_err("the server never heard that it's for two");
+    between.set(|_| None);
+    let alice = alice.starts_again().await;
+    let list = alice
+        .until("the chat", "rooms.list", json!({}), |list| {
+            let rooms = list["rooms"].as_array().unwrap();
+            rooms.iter().any(|room| room["contact"] == *bob_id)
+        })
+        .await;
+    // And the next try finds it.
+    let again = alice
+        .run("rooms.start_chat", json!({ "user": bob_id }))
+        .await;
+    assert_eq!(again["room"], list["rooms"][0]["id"]);
+}
+
 /// Whoever closes the app before they wrote the new recovery key down has none.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_recovery_key_that_nobody_kept_doesnt_count() {

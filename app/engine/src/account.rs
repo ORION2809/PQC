@@ -954,6 +954,7 @@ impl Engine {
         self.watch_connection(&active);
         crate::clock::watch(&active);
         self.watch_rooms(&active);
+        active.spawn(crate::rooms::mark_begun_chats(client.clone()));
         self.watch_gone(&active);
         self.watch_trust(&active);
         self.watch_calls(&active);

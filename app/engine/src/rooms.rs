@@ -130,7 +130,10 @@ impl Engine {
                     Some(room) => room,
                     None => {
                         self.must_be_reachable(&active, &user).await?;
-                        create(client, None, None, vec![user]).await?
+                        change_begun(client, |all| all.push(user.clone())).await;
+                        let made = create(client, None, None, vec![user.clone()]).await;
+                        change_begun(client, |all| all.retain(|one| *one != user)).await;
+                        made?
                     }
                 };
                 Some(json!({ "room": room.room_id() }))
@@ -487,6 +490,70 @@ fn archived() -> TagName {
 /// Make a chat for two, or a group when it has a name. The server can make it although its answer
 /// gets lost on the way. Then it's there a moment later, and whoever heard “can't be reached” would
 /// make a second one.
+/// The people with whom a chat for two is being made. The server makes the room first, and only
+/// then hears that it's one for two. If the app ends in between, nothing else would say so.
+const BEGUN: &[u8] = b"nacre.rooms.begun";
+
+async fn begun(client: &Client) -> Vec<OwnedUserId> {
+    let saved = client.state_store().get_custom_value(BEGUN).await;
+    let saved = saved.ok().flatten();
+    saved
+        .and_then(|saved| serde_json::from_slice(&saved).ok())
+        .unwrap_or_default()
+}
+
+async fn change_begun(client: &Client, change: impl FnOnce(&mut Vec<OwnedUserId>)) {
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
+    let mut all = begun(client).await;
+    change(&mut all);
+    let all = serde_json::to_vec(&all).unwrap_or_default();
+    if let Err(error) = client.state_store().set_custom_value(BEGUN, all).await {
+        tracing::warn!("Couldn't note who a new chat is with: {error}");
+    }
+}
+
+/// Finish what was cut short.
+pub(crate) async fn mark_begun_chats(client: Client) {
+    let people = begun(&client).await;
+    // The new room comes with the first news.
+    for wait in [2, 5, 20, 60] {
+        if people.is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        for room in client.joined_rooms() {
+            let is_ours = room
+                .creators()
+                .is_some_and(|all| all.iter().any(|one| one == room.own_user_id()));
+            if !is_ours
+                || contact(&room).is_some()
+                || room.name().is_some_and(|name| !name.is_empty())
+            {
+                continue;
+            }
+            for person in &people {
+                let there = room.get_member_no_sync(person).await;
+                if !there.is_ok_and(|there| there.is_some()) {
+                    continue;
+                }
+                let account = client.account();
+                match account
+                    .mark_as_dm(room.room_id(), std::slice::from_ref(person))
+                    .await
+                {
+                    Ok(()) => {
+                        return change_begun(&client, |all| all.retain(|one| one != person)).await;
+                    }
+                    Err(error) => tracing::warn!("A chat for two isn't marked yet: {error}"),
+                }
+            }
+        }
+    }
+    // The room was never made.
+    change_begun(&client, |all| all.retain(|one| !people.contains(one))).await;
+}
+
 async fn create(
     client: &Client,
     name: Option<String>,
