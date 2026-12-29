@@ -32,6 +32,8 @@ const PROBLEMS: Record<string, string> = {
   someone_else: 'Not sent: this chat is for two, and someone else is in it now.',
   contact_left: 'Not sent: they aren’t in this chat any more.',
   contact_blocked: 'Not sent: you blocked them.',
+  needs_update: 'Not sent: they have to update Nacre first.',
+  keys_incomplete: 'Not sent: their security keys are incomplete.',
   other: 'Not sent.',
 }
 

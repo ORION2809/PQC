@@ -112,6 +112,8 @@ use crate::{
 };
 
 pub mod backups;
+#[cfg(feature = "post-quantum")]
+mod checked_notes;
 #[cfg(feature = "unstable-msc3814")]
 pub mod dehydrated_devices;
 pub mod futures;
@@ -689,8 +691,36 @@ impl Client {
         let response = self.send(request).with_request_config(self.key_request_config()).await?;
         self.mark_request_as_sent(request_id, &response).await?;
         self.encryption().update_state_after_keys_query(&response).await;
+        #[cfg(feature = "post-quantum")]
+        {
+            self.open_waiting_messages().await;
+            self.exchange_checked_notes().await;
+        }
 
         Ok(response)
+    }
+
+    /// Handle the messages that came before the server had shown us their
+    /// sender's device, as if they came now.
+    #[cfg(feature = "post-quantum")]
+    async fn open_waiting_messages(&self) {
+        let opened = {
+            let olm = self.olm_machine().await;
+            let Some(olm) = olm.as_ref() else { return };
+            olm.receive_waiting_messages(self.decryption_settings()).await
+        };
+
+        match opened {
+            Ok(events) => {
+                // There may be new room keys among them.
+                self.encryption().backups().maybe_trigger_backup();
+                if let Err(error) = self.handle_sync_to_device_events(&events).await {
+                    warn!(?error, "Couldn't handle a message that waited");
+                }
+            }
+            // They are still there when the next answer to a sync comes.
+            Err(error) => warn!(?error, "Couldn't open the messages that waited"),
+        }
     }
 
     /// Construct a [`EncryptedFile`][ruma::events::room::EncryptedFile] by
@@ -806,7 +836,8 @@ impl Client {
         {
             // Whoever sends a message waits for this, and everyone after them for the lock.
             // With the usual settings a failing server would be asked for 15 minutes.
-            let response = self.send(request).with_request_config(self.key_request_config()).await?;
+            let response =
+                self.send(request).with_request_config(self.key_request_config()).await?;
             self.mark_request_as_sent(&request_id, &response).await?;
         }
 
@@ -1074,6 +1105,8 @@ impl Client {
                 }
             })
             .await;
+        #[cfg(feature = "post-quantum")]
+        self.exchange_checked_notes().await;
 
         Ok(())
     }
@@ -1368,6 +1401,14 @@ impl Encryption {
     /// ```
     pub fn verification_state(&self) -> Subscriber<VerificationState> {
         self.client.inner.verification_state.subscribe_reset()
+    }
+
+    /// Whether the server keeps this device's certificate from others, so that
+    /// new contacts can't write to us. `None` before the user has signed in.
+    #[cfg(feature = "post-quantum")]
+    pub async fn own_certificate_refused(&self) -> Option<Subscriber<bool>> {
+        let olm = self.client.olm_machine().await;
+        olm.as_ref().map(|olm| olm.own_certificate_refused())
     }
 
     /// Get a verification object with the given flow id.

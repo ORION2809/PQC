@@ -435,6 +435,16 @@ impl UserIdentity {
         self.inner.is_verified()
     }
 
+    /// Is this identity of another user verified by a comparison from before it
+    /// had ML-DSA keys, and by none since?
+    #[cfg(feature = "post-quantum")]
+    pub fn was_verified_without_ml_dsa(&self) -> bool {
+        match &self.inner {
+            CryptoUserIdentity::Own(_) => false,
+            CryptoUserIdentity::Other(identity) => identity.was_verified_without_ml_dsa(),
+        }
+    }
+
     /// True if we verified this identity at some point in the past.
     ///
     /// To reset this latch back to `false`, one must call
@@ -488,11 +498,16 @@ impl UserIdentity {
         self.inner.pin().await
     }
 
-    /// Accept this user's identity if its master key is still the given one,
-    /// in unpadded base64. Returns `false`, and changes nothing, if the
+    /// Accept this user's identity if it's still the one that was shown, by its
+    /// [`UserIdentity::name`]. Returns `false`, and changes nothing, if the
     /// identity is another one by now.
-    pub async fn pin_if_master_key(&self, shown: &str) -> Result<bool, CryptoStoreError> {
-        self.inner.pin_if_master_key(shown).await
+    pub async fn pin_if_shown(&self, shown: &str) -> Result<bool, CryptoStoreError> {
+        self.inner.pin_if_shown(shown).await
+    }
+
+    /// What tells this identity from another one of the same person.
+    pub fn name(&self) -> Option<String> {
+        self.inner.name()
     }
 
     /// Get the public part of the Master key of this user identity.

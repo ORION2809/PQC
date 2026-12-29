@@ -20,23 +20,33 @@
 
 use std::collections::BTreeMap;
 
+#[cfg(feature = "post-quantum")]
+use ruma::DeviceKeyId;
 use ruma::{OneTimeKeyAlgorithm, serde::Raw};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, value::to_raw_value};
 use vodozemac::Curve25519PublicKey;
 #[cfg(feature = "post-quantum")]
-use vodozemac::{MlKem1024PublicKey, olm::HybridPreKey};
+use vodozemac::{
+    LabelledMessage, MlDsa65PublicKey, MlDsa65SecretKey, MlDsa65Signature, MlKem1024PublicKey,
+    olm::HybridPreKey,
+};
 
+#[cfg(feature = "post-quantum")]
+use super::{DeviceKeys, Signature};
 use super::{Signatures, deserialize_curve_key, serialize_curve_key};
+#[cfg(feature = "post-quantum")]
+use crate::SignatureError;
 
 /// The algorithm of the one-time and fallback keys we publish and claim.
 ///
 /// With the `post-quantum` feature it's the one for keys that have an ML-KEM
-/// part, and we never ask for any other. That way a server can refuse to give
-/// us a key, but it can't talk us into a classical session.
+/// part and two signatures. See also [`DeviceData::one_time_key_algorithm`].
+///
+/// [`DeviceData::one_time_key_algorithm`]: crate::DeviceData::one_time_key_algorithm
 pub(crate) fn one_time_key_algorithm() -> OneTimeKeyAlgorithm {
     #[cfg(feature = "post-quantum")]
-    return HYBRID_ONE_TIME_KEY_ALGORITHM.into();
+    return SIGNED_HYBRID_ONE_TIME_KEY_ALGORITHM.into();
 
     #[cfg(not(feature = "post-quantum"))]
     OneTimeKeyAlgorithm::SignedCurve25519
@@ -44,8 +54,21 @@ pub(crate) fn one_time_key_algorithm() -> OneTimeKeyAlgorithm {
 
 /// The algorithm name of one-time keys that have a Curve25519 and an
 /// ML-KEM-1024 part under one signature.
+///
+/// Only for devices that have no certificate yet, and until all have one.
 #[cfg(feature = "post-quantum")]
 pub const HYBRID_ONE_TIME_KEY_ALGORITHM: &str = "io.github.orion2809.signed_curve25519_mlkem1024";
+
+/// The algorithm name of the same keys with a second signature by ML-DSA-65.
+///
+/// It needs a name of its own. A server that already has a key under the old
+/// name keeps the old signatures without a word.
+#[cfg(feature = "post-quantum")]
+pub const SIGNED_HYBRID_ONE_TIME_KEY_ALGORITHM: &str =
+    "io.github.orion2809.signed_curve25519_mlkem1024_mldsa65";
+
+#[cfg(feature = "post-quantum")]
+const ML_DSA_65: &str = "io.github.orion2809.ml_dsa_65";
 
 /// A key for the SignedCurve25519 algorithm, or for its hybrid post-quantum
 /// counterpart.
@@ -109,6 +132,62 @@ impl SignedKey {
         Some(HybridPreKey { curve25519: self.key, ml_kem: self.kem_key.clone()? })
     }
 
+    /// What ML-DSA signs of this key. Ed25519 signs its JSON.
+    #[cfg(feature = "post-quantum")]
+    fn statement(&self, device_keys: &DeviceKeys) -> Result<LabelledMessage, SignatureError> {
+        let ed25519 = device_keys.ed25519_key().ok_or(SignatureError::MissingSigningKey)?;
+        let kem_key = self.kem_key.as_ref().ok_or(SignatureError::MissingSigningKey)?;
+
+        Ok(LabelledMessage::new(
+            if self.fallback() { "fallback key" } else { "one-time key" },
+            &[
+                device_keys.user_id.as_bytes(),
+                device_keys.device_id.as_bytes(),
+                ed25519.as_bytes(),
+                self.key.as_bytes(),
+                kem_key.as_bytes(),
+            ],
+        ))
+    }
+
+    /// Add the second signature of the device that the key belongs to.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn sign_with_ml_dsa(
+        &mut self,
+        device_keys: &DeviceKeys,
+        ml_dsa_key: &MlDsa65SecretKey,
+    ) -> Result<(), SignatureError> {
+        let signature = ml_dsa_key.sign(&self.statement(device_keys)?)?;
+        self.signatures.add_signature(
+            device_keys.user_id.clone(),
+            DeviceKeyId::from_parts(ML_DSA_65.into(), &device_keys.device_id),
+            Signature::Other(signature.to_base64()),
+        );
+
+        Ok(())
+    }
+
+    /// Check the second signature. The first one has to be checked as well.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn verify_with_ml_dsa(
+        &self,
+        device_keys: &DeviceKeys,
+        ml_dsa_key: &MlDsa65PublicKey,
+    ) -> Result<(), SignatureError> {
+        let id = DeviceKeyId::from_parts(ML_DSA_65.into(), &device_keys.device_id);
+        let signature = self
+            .signatures
+            .get(&device_keys.user_id)
+            .and_then(|signatures| signatures.get(&id))
+            .ok_or(SignatureError::NoSignatureFound)?;
+        let Ok(Signature::Other(signature)) = signature else {
+            return Err(SignatureError::InvalidSignature);
+        };
+
+        Ok(ml_dsa_key
+            .verify(&self.statement(device_keys)?, &MlDsa65Signature::from_base64(signature)?)?)
+    }
+
     /// Creates a new `SignedKey`, that represents a fallback key, with the
     /// given key and signatures.
     pub fn new_fallback(key: Curve25519PublicKey) -> Self {
@@ -165,7 +244,9 @@ impl OneTimeKey {
         key: &Raw<ruma::encryption::OneTimeKey>,
     ) -> Result<Self, serde_json::Error> {
         #[cfg(feature = "post-quantum")]
-        if algorithm == one_time_key_algorithm() {
+        if algorithm == one_time_key_algorithm()
+            || algorithm.as_str() == HYBRID_ONE_TIME_KEY_ALGORITHM
+        {
             let key: SignedKey = key.deserialize_as_unchecked()?;
 
             return if key.kem_key.is_some() {

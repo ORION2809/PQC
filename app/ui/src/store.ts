@@ -244,6 +244,7 @@ function applyChanges({ room, session, changes }: Changes) {
 /** Then nothing of a chat stays in memory here. */
 const CLOSED = ['locked', 'signed_out', 'needs_password']
 listen('app.state', (state: AppState) => {
+  if (state.protection?.certificate_shown === false && app.get().protection?.certificate_shown !== false) say('Your server doesn’t show your security keys to others. New contacts can’t write to you.', 'error')
   app.set(state)
   if (CLOSED.includes(state.phase)) forget()
   else if (state.phase === 'ready' && !rooms.get()) void loadRooms()

@@ -152,7 +152,9 @@ pub(crate) struct GroupSessionManager {
 }
 
 impl GroupSessionManager {
-    const MAX_TO_DEVICE_MESSAGES: usize = 250;
+    /// The first messages of a session have a signature, so that 250 of them
+    /// would come close to what the server takes at once.
+    const MAX_TO_DEVICE_MESSAGES: usize = if cfg!(feature = "post-quantum") { 100 } else { 250 };
 
     pub fn new(store: Store) -> Self {
         Self { store: store.clone(), sessions: GroupSessionCache::new(store) }

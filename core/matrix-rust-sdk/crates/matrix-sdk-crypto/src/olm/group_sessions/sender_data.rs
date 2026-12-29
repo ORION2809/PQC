@@ -187,7 +187,7 @@ impl SenderData {
 
     /// Create a [`SenderData`] which contains device info.
     pub fn device_info(device_keys: DeviceKeys) -> Self {
-        Self::DeviceInfo { device_keys, legacy_session: false }
+        Self::DeviceInfo { device_keys: device_keys.without_certificate(), legacy_session: false }
     }
 
     /// Create a [`SenderData`] with a known but unverified sender, where the

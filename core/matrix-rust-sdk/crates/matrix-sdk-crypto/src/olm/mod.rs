@@ -20,6 +20,8 @@
 mod account;
 mod group_sessions;
 mod session;
+#[cfg(feature = "post-quantum")]
+mod session_signature;
 mod signing;
 pub(crate) mod utility;
 
@@ -36,6 +38,10 @@ pub(crate) use group_sessions::{
     sender_data_finder::{self, SenderDataFinder},
 };
 pub use session::{PickledSession, Session};
+#[cfg(feature = "post-quantum")]
+pub(crate) use session_signature::SessionProof;
+#[cfg(feature = "post-quantum")]
+pub use session_signature::SessionTrust;
 pub use signing::{CrossSigningStatus, PickledCrossSigningIdentity, PrivateCrossSigningIdentity};
 pub(crate) use utility::{SignedJsonObject, VerifyJson};
 pub use vodozemac::{Curve25519PublicKey, olm::IdentityKeys};

@@ -77,8 +77,8 @@ export function VerificationDialog() {
         )}
         {flow.step === 'cancelled' && compared.current !== flow.flow && (
           <div className="verdict">
-            <h3>The check was stopped</h3>
-            <p>No pictures were compared, so nothing has changed. You can start again at any time.</p>
+            <h3>{flow.update ? 'Update both apps first, then compare' : 'The check was stopped'}</h3>
+            <p>No pictures were compared, so nothing has changed. {flow.update ? 'One of you has an older version, which compares fewer keys.' : 'You can start again at any time.'}</p>
             <Button look="main" onClick={close}>Close</Button>
           </div>
         )}

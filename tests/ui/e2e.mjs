@@ -1003,7 +1003,7 @@ await step(['C3', 'U3'], 'Without a connection messages wait, and go out when it
 await step(['P3'], 'A server that withholds, strips or swaps keys gets no classical message out of the app', async () => {
   const olaf = (people.olaf ??= await person(`olaf${id}`, PHONE, network.url))
   if (only) await olaf.keepRecovery(await olaf.register(`olaf${id}`, 'Olaf Brandt', PASS))
-  for (const mode of ['withhold', 'strip', 'swap', 'outage', 'nobody']) {
+  for (const mode of ['withhold', 'strip', 'swap', 'outage', 'nobody', 'bare']) {
     // Every time a new person, so that new keys have to be fetched.
     const name = `eve${mode}`
     const other = await person(`${name}${id}`, PHONE)
@@ -1048,6 +1048,45 @@ await step(['P3'], 'A server that withholds, strips or swaps keys gets no classi
     }
     await other.app.close()
   }
+})
+await step(['P3', 'P7'], 'A server that shows no certificates: nothing is sent, and the app says why', async () => {
+  const hiding = await proxy(SERVER)
+  hiding.mode = 'bare'
+  const ulla = (people.ulla = await person(`ulla${id}`, DESKTOP, hiding.url))
+  await ulla.keepRecovery(await ulla.register(`ulla${id}`, 'Ulla Berg', PASS))
+  await ulla.button('New chat').first().click()
+  await ulla.page.getByLabel('Find people').fill(address('tomas'))
+  await ulla.page.locator('.person', { hasText: address('tomas') }).click()
+  await ulla.page.locator('.dialog .field-error', { hasText: 'must update Nacre' }).waitFor()
+  await close(ulla)
+  // Others don't see Ulla's own certificate either, as far as she can tell.
+  await settings(ulla, 'Protection')
+  await ulla.page.locator('.settings .row', { hasText: 'Others can see your security keys' }).getByText('No', { exact: true }).waitFor({ timeout: 60_000 })
+  await picture('ulla', '25-certificate-hidden')
+  await close(ulla)
+
+  // The steps before may have left a chat open on the phone.
+  if (await tomas.button('Back to chats').isVisible()) await tomas.button('Back to chats').click()
+  await invite(tomas, 'ulla', 'Ulla')
+  await tomas.say('Can you read this?')
+  await ulla.button('Accept').click()
+  await ulla.page.getByTestId('keys-missing').waitFor()
+  await picture('ulla', '25-needs-update')
+  check((await ulla.page.getByRole('textbox', { name: 'Message', exact: true }).count()) === 0, 'one can still write')
+  check(hiding.messages === 0 && hiding.toDevices.every(({ kind }) => kind !== 'm.room.encrypted'), 'something was sent')
+  await tomas.button('Back to chats').click()
+
+  // The server tells the truth again. Whoever opens the chat looks for the keys once more.
+  hiding.mode = 'off'
+  await ulla.page.reload()
+  await ulla.chat('Tomás').click()
+  await ulla.say('Now I can')
+  await tomas.chat('Ulla').click()
+  await tomas.sees('Now I can')
+  await tomas.button('Back to chats').click()
+  await ulla.app.close()
+  delete people.ulla
+  hiding.close()
 })
 await step(['P5', 'C4'], 'A server can’t put its own words into a quote', async () => {
   const olaf = (people.olaf ??= await person(`olaf${id}`, PHONE, network.url))

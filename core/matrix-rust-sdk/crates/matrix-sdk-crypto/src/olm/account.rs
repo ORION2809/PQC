@@ -26,6 +26,8 @@ use js_option::JsOption;
 use matrix_sdk_common::deserialized_responses::{
     AlgorithmInfo, DeviceLinkProblem, EncryptionInfo, VerificationLevel, VerificationState,
 };
+#[cfg(feature = "post-quantum")]
+use matrix_sdk_common::locks::RwLock;
 #[cfg(feature = "unstable-msc3814")]
 use ruma::api::client::dehydrated_device::{DehydratedDeviceData, DehydratedDeviceV2};
 use ruma::{
@@ -47,6 +49,8 @@ use serde_json::value::to_raw_value;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 use tracing::{Span, debug, field::debug, info, instrument, trace, warn};
+#[cfg(feature = "post-quantum")]
+use vodozemac::MlDsa65SecretKey;
 use vodozemac::{
     Curve25519PublicKey, Ed25519Signature, KeyId, PickleError, base64_encode,
     olm::{
@@ -59,8 +63,12 @@ use super::{
     EncryptionSettings, InboundGroupSession, OutboundGroupSession, PrivateCrossSigningIdentity,
     Session, SessionCreationError as MegolmSessionCreationError, utility::SignJson,
 };
+#[cfg(feature = "post-quantum")]
+use super::{SessionProof, SessionTrust, session_signature::without_fields};
 #[cfg(feature = "unstable-msc3814")]
 use crate::dehydrated_devices::DehydrationError;
+#[cfg(feature = "post-quantum")]
+use crate::types::HYBRID_ONE_TIME_KEY_ALGORITHM;
 #[cfg(not(feature = "post-quantum"))]
 use crate::types::events::room::encrypted::OlmV1Curve25519AesSha2Content;
 #[cfg(feature = "experimental-algorithms")]
@@ -73,10 +81,7 @@ use crate::{
     error::{EventError, OlmResult, SessionCreationError},
     identities::DeviceData,
     olm::SenderData,
-    store::{
-        Store,
-        types::Changes,
-    },
+    store::{Store, types::Changes},
     types::{
         CrossSigningKey, DeviceKeys, EventEncryptionAlgorithm, OneTimeKey, SignedKey,
         events::{
@@ -105,6 +110,13 @@ pub struct InboundCreationResult {
 }
 
 impl SessionType {
+    #[cfg(feature = "post-quantum")]
+    fn get(&self) -> &Session {
+        match self {
+            SessionType::New(session) | SessionType::Existing(session) => session,
+        }
+    }
+
     #[cfg(test)]
     pub fn session(self) -> Session {
         match self {
@@ -125,6 +137,9 @@ pub(crate) struct OlmDecryptionInfo {
     pub message_hash: OlmMessageHash,
     pub inbound_group_session: Option<InboundGroupSession>,
     pub result: DecryptionResult,
+    /// Other sessions with the same device that don't count any more.
+    #[cfg(feature = "post-quantum")]
+    pub closed_sessions: Vec<Session>,
 }
 
 #[derive(Debug)]
@@ -372,6 +387,10 @@ pub struct Account {
     /// Will be `None` if we never created a fallback key, or if we're migrating
     /// from a `AccountPickle` that didn't use time-based fallback key rotation.
     fallback_creation_timestamp: Option<MilliSecondsSinceUnixEpoch>,
+    /// Do the one-time keys that we made have a second signature? If not, they
+    /// were made before there was one, and new ones are needed.
+    #[cfg(feature = "post-quantum")]
+    signs_keys_twice: bool,
 }
 
 impl Deref for Account {
@@ -409,6 +428,10 @@ pub struct PickledAccount {
     /// The timestamp of the last time we generated a fallback key.
     #[serde(default)]
     pub fallback_key_creation_timestamp: Option<MilliSecondsSinceUnixEpoch>,
+    /// Do the one-time keys have an ML-DSA signature too?
+    #[cfg(feature = "post-quantum")]
+    #[serde(default)]
+    pub signs_keys_twice: bool,
 }
 
 fn default_account_creation_time() -> MilliSecondsSinceUnixEpoch {
@@ -461,6 +484,8 @@ impl Account {
             shared: false,
             uploaded_signed_key_count: 0,
             fallback_creation_timestamp: None,
+            #[cfg(feature = "post-quantum")]
+            signs_keys_twice: true,
         }
     }
 
@@ -574,6 +599,9 @@ impl Account {
         unused_fallback_keys: Option<&[OneTimeKeyAlgorithm]>,
         is_missing_count_zero: bool,
     ) {
+        #[cfg(feature = "post-quantum")]
+        self.replace_keys_with_one_signature();
+
         let count = if is_missing_count_zero {
             Some(one_time_key_counts.get(&one_time_key_algorithm()).copied().unwrap_or(uint!(0)))
         } else {
@@ -603,6 +631,38 @@ impl Account {
         if unused_fallback_keys.is_some() || self.fallback_creation_timestamp.is_some() {
             self.generate_fallback_key_if_needed();
         }
+    }
+
+    /// After the update that brought the second signature, make new keys, as the
+    /// server has none under the new name and wouldn't say so.
+    ///
+    /// It has to happen here, where the account is saved with the new keys
+    /// before they are uploaded. The old keys stay, for those who got one.
+    #[cfg(feature = "post-quantum")]
+    fn replace_keys_with_one_signature(&mut self) {
+        if !self.signs_keys_twice {
+            self.signs_keys_twice = true;
+            // The server may already have those that wait here, under the old name.
+            self.mark_keys_as_published();
+            self.update_uploaded_key_count(0);
+            self.generate_one_time_keys_if_needed();
+
+            if self.fallback_creation_timestamp.take().is_some() {
+                self.generate_fallback_key_if_needed();
+            }
+        }
+    }
+
+    /// Do our one-time keys have a second signature? Our certificate says so.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn signs_keys_twice(&self) -> bool {
+        self.signs_keys_twice
+    }
+
+    /// Be like an account from before the second signature.
+    #[cfg(all(test, feature = "post-quantum"))]
+    pub(crate) fn sign_keys_once(&mut self) {
+        self.signs_keys_twice = false;
     }
 
     /// Generate new one-time keys that need to be uploaded to the server.
@@ -745,6 +805,8 @@ impl Account {
             uploaded_signed_key_count: self.uploaded_key_count(),
             creation_local_time: self.static_data.creation_local_time,
             fallback_key_creation_timestamp: self.fallback_creation_timestamp,
+            #[cfg(feature = "post-quantum")]
+            signs_keys_twice: self.signs_keys_twice,
         }
     }
 
@@ -832,7 +894,17 @@ impl Account {
             shared: pickle.shared,
             uploaded_signed_key_count: pickle.uploaded_signed_key_count,
             fallback_creation_timestamp: pickle.fallback_key_creation_timestamp,
+            #[cfg(feature = "post-quantum")]
+            signs_keys_twice: pickle.signs_keys_twice,
         })
+    }
+
+    /// The device's ML-DSA key, which stands beside its Ed25519 key.
+    ///
+    /// Accounts that were imported from libolm have none.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn ml_dsa_65_key(&self) -> Option<MlDsa65SecretKey> {
+        self.inner.ml_dsa_65_key()
     }
 
     /// Sign the device keys of the account and return them so they can be
@@ -942,20 +1014,50 @@ impl Account {
     /// Sign and prepare fallback keys to be uploaded.
     ///
     /// If no fallback keys need to be uploaded returns an empty BTreeMap.
+    ///
+    /// The fallback key is there under both names, so that those who don't know
+    /// yet that we sign our keys twice can write to us.
     pub fn signed_fallback_keys(&self) -> FallbackKeys {
         #[cfg(feature = "post-quantum")]
         let fallback_key = self.inner.hybrid_fallback_key();
         #[cfg(not(feature = "post-quantum"))]
         let fallback_key = self.fallback_key();
 
-        if fallback_key.is_empty() { BTreeMap::new() } else { self.signed_keys(fallback_key, true) }
+        #[cfg(feature = "post-quantum")]
+        let for_older_apps: OneTimeKeys = fallback_key
+            .iter()
+            .map(|(key_id, key)| {
+                let id = OneTimeKeyId::from_parts(
+                    HYBRID_ONE_TIME_KEY_ALGORITHM.into(),
+                    key_id.to_base64().as_str().into(),
+                );
+                (id, self.sign_key(key.to_owned(), true).into_raw())
+            })
+            .collect();
+
+        #[cfg_attr(not(feature = "post-quantum"), allow(unused_mut))]
+        let mut keys = self.signed_keys(fallback_key, true);
+        #[cfg(feature = "post-quantum")]
+        keys.extend(for_older_apps);
+
+        keys
     }
 
     fn signed_keys(&self, keys: HashMap<KeyId, PublishedKey>, fallback: bool) -> OneTimeKeys {
         let mut keys_map = BTreeMap::new();
 
+        #[cfg(feature = "post-quantum")]
+        let (device_keys, ml_dsa_key) = (self.unsigned_device_keys(), self.ml_dsa_65_key());
+
         for (key_id, key) in keys {
-            let signed_key = self.sign_key(key, fallback);
+            #[cfg_attr(not(feature = "post-quantum"), allow(unused_mut))]
+            let mut signed_key = self.sign_key(key, fallback);
+            #[cfg(feature = "post-quantum")]
+            if let Some(ml_dsa_key) = &ml_dsa_key {
+                signed_key
+                    .sign_with_ml_dsa(&device_keys, ml_dsa_key)
+                    .expect("Newly created one-time keys can always be signed");
+            }
 
             keys_map.insert(
                 OneTimeKeyId::from_parts(
@@ -1053,10 +1155,12 @@ impl Account {
             inner: Arc::new(Mutex::new(session)),
             session_id: session_id.into(),
             sender_key: identity_key,
-            our_device_keys,
+            our_device_keys: our_device_keys.without_certificate(),
             created_using_fallback_key: fallback_used,
             creation_time: now,
             last_use_time: now,
+            #[cfg(feature = "post-quantum")]
+            trust: Default::default(),
         }
     }
 
@@ -1136,12 +1240,21 @@ impl Account {
                 let is_fallback = key.fallback();
 
                 #[cfg(feature = "post-quantum")]
-                return Ok(self.create_outbound_hybrid_session_helper(
-                    identity_key,
-                    &key.hybrid_key().ok_or(vodozemac::olm::SessionCreationError::MissingKemKey)?,
-                    is_fallback,
-                    our_device_keys,
-                )?);
+                {
+                    let session = self.create_outbound_hybrid_session_helper(
+                        identity_key,
+                        &key.hybrid_key()
+                            .ok_or(vodozemac::olm::SessionCreationError::MissingKemKey)?,
+                        is_fallback,
+                        our_device_keys,
+                    )?;
+                    // We've just checked that the key has the device's ML-DSA signature.
+                    if device.ml_dsa_signing_key().is_some() {
+                        session.set_proof(SessionProof::MlDsa);
+                    }
+
+                    Ok(session)
+                }
 
                 #[cfg(not(feature = "post-quantum"))]
                 let one_time_key = key.key();
@@ -1203,10 +1316,13 @@ impl Account {
             inner: Arc::new(Mutex::new(result.session)),
             session_id: session_id.into(),
             sender_key: their_identity_key,
-            our_device_keys,
+            our_device_keys: our_device_keys.without_certificate(),
             created_using_fallback_key: false,
             creation_time: now,
             last_use_time: now,
+            // Until its first message was looked at.
+            #[cfg(feature = "post-quantum")]
+            trust: Arc::new(RwLock::new(SessionTrust::new(SessionProof::Missing))),
         };
 
         let plaintext = String::from_utf8_lossy(&result.plaintext).to_string();
@@ -1293,7 +1409,17 @@ impl Account {
             .await
         {
             Ok((session, result)) => {
-                Ok(OlmDecryptionInfo { session, message_hash, result, inbound_group_session: None })
+                #[cfg(feature = "post-quantum")]
+                let closed_sessions = Self::close_classical_sessions(store, &session).await?;
+
+                Ok(OlmDecryptionInfo {
+                    session,
+                    message_hash,
+                    result,
+                    inbound_group_session: None,
+                    #[cfg(feature = "post-quantum")]
+                    closed_sessions,
+                })
             }
             Err(OlmError::SessionWedged(user_id, sender_key)) => {
                 if store.is_message_known(&message_hash).await? {
@@ -1543,7 +1669,7 @@ impl Account {
 
         trace!("Successfully decrypted an Olm message");
 
-        match self
+        let result = self
             .parse_decrypted_to_device_event(
                 store,
                 sender,
@@ -1551,8 +1677,21 @@ impl Account {
                 plaintext,
                 decryption_settings,
             )
-            .await
-        {
+            .await;
+        #[cfg(feature = "post-quantum")]
+        let result = match result {
+            Ok(mut result) => {
+                let checked = Self::check_session(store, sender, &session, &result).await;
+                // The app sees other kinds of messages as they are.
+                if let AnyDecryptedOlmEvent::Custom(_) = *result.event {
+                    result.raw_event = without_fields(result.raw_event);
+                }
+                checked.map(|_| result)
+            }
+            Err(error) => Err(error),
+        };
+
+        match result {
             Ok(result) => Ok((session, result)),
             Err(e) => {
                 // We might have created a new session but decryption might
@@ -1571,6 +1710,74 @@ impl Account {
                 Err(e)
             }
         }
+    }
+
+    /// Is the session of this message really with the device it seems to be
+    /// with?
+    ///
+    /// A device that signs its sessions has to have signed this one. Sessions
+    /// from before we knew that go on for a day, for what may still be on its
+    /// way: room keys, which nobody sends a second time. The server decides when
+    /// the first signed message gets here, so that alone would be no limit.
+    #[cfg(feature = "post-quantum")]
+    async fn check_session(
+        store: &Store,
+        sender: &UserId,
+        session: &SessionType,
+        result: &DecryptionResult,
+    ) -> OlmResult<()> {
+        let session = session.get();
+        let message = result.raw_event.json().get();
+        session.note_if_other_is_sure(message);
+
+        let device = store.get_device_from_curve_key(sender, result.sender_key).await?;
+        let Some((device, key)) = device
+            .as_ref()
+            .and_then(|device| Some((&device.inner, device.inner.ml_dsa_signing_key()?)))
+        else {
+            // It can't go back to this once it had a certificate.
+            session.set_proof(SessionProof::Classical);
+            return Ok(());
+        };
+
+        if session.proof() != SessionProof::MlDsa && !session.check_signature(message, device, key)
+        {
+            return Err(EventError::UnsignedSession.into());
+        }
+
+        match (session.proof(), &*result.event) {
+            (SessionProof::MlDsa, _)
+            | (
+                SessionProof::Classical,
+                AnyDecryptedOlmEvent::RoomKey(_) | AnyDecryptedOlmEvent::Dummy(_),
+            ) if device.signs_since_today() => Ok(()),
+            _ => Err(EventError::UnsignedSession.into()),
+        }
+    }
+
+    /// A device that used a session with a signature has the new app, so
+    /// nothing more comes over its older sessions without one.
+    #[cfg(feature = "post-quantum")]
+    async fn close_classical_sessions(
+        store: &Store,
+        session: &SessionType,
+    ) -> OlmResult<Vec<Session>> {
+        let session = session.get();
+        if session.proof() != SessionProof::MlDsa {
+            return Ok(vec![]);
+        }
+
+        let mut closed = Vec::new();
+        if let Some(sessions) = store.get_sessions(&session.sender_key().to_base64()).await? {
+            for other in sessions.lock().await.iter() {
+                if other.proof() == SessionProof::Classical {
+                    other.set_proof(SessionProof::Missing);
+                    closed.push(other.clone());
+                }
+            }
+        }
+
+        Ok(closed)
     }
 
     /// Parse the decrypted plaintext as JSON and verify that it wasn't
@@ -2211,7 +2418,7 @@ mod tests {
     #[cfg(feature = "post-quantum")]
     #[test]
     fn test_hybrid_key_signing() {
-        use crate::types::{HYBRID_ONE_TIME_KEY_ALGORITHM, OneTimeKey};
+        use crate::types::OneTimeKey;
 
         let mut account = Account::with_device_id(user_id(), device_id());
         account.generate_fallback_key_if_needed();
@@ -2219,11 +2426,10 @@ mod tests {
 
         let (_, one_time_keys, fallback_keys) = account.keys_for_upload();
         assert_eq!(one_time_keys.len(), account.max_one_time_keys());
-        assert_eq!(fallback_keys.len(), 1);
+        assert_eq!(fallback_keys.len(), 2);
 
         let mut decoded = Vec::new();
         for (key_id, key) in one_time_keys.iter().take(2).chain(&fallback_keys) {
-            assert_eq!(key_id.algorithm().as_str(), HYBRID_ONE_TIME_KEY_ALGORITHM);
             let OneTimeKey::SignedKey(signed) =
                 OneTimeKey::deserialize(key_id.algorithm(), key).unwrap();
             device.verify_one_time_key(&signed).unwrap();

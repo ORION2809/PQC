@@ -39,7 +39,7 @@ keys that leak later open everything they protected.
 | **Server key backup** (`m.megolm_backup.v1.curve25519-aes-sha2`) | **No.** The server holds every message key wrapped to an X25519 key | **Refused.** Replaced by a symmetric backup: section 6a |
 | Secret storage (recovery key) | Symmetric | Keep, for cross-signing keys only |
 | **Sign-in by QR code** (X25519 channel that carries account secrets) | **No** | **Off in v1** |
-| Emoji verification (X25519) | Authenticates, carries no content key | Keep |
+| Emoji verification (X25519) | Authenticates, carries no content key | Keep the exchange, and have the emoji depend on all keys: section 8a |
 | Encrypted files | AES-256 key inside the message | Keep |
 | Reactions, and which message something answers | Ordinary Matrix sends both in the clear | Encrypted like messages; unencrypted ones are ignored |
 | Shared room history bundles | Key travels in Olm | Safe once Olm is v3 |
@@ -193,10 +193,160 @@ Calls, two people included, go through LiveKit with its frame encryption on.
 
 Ed25519 device keys and cross-signing stay. A forged signature is only useful at the moment
 of attack, so it cannot open recordings afterwards. ML-DSA alongside Ed25519 is the next
-version's work: it adds roughly 5 KB per signed key and changes verification.
+version's work, and most of it is done: approved devices publish a certificate, the app wants one
+from new contacts and new devices, one-time keys have both signatures, devices sign the sessions
+that they open, the emoji that people compare depend on all of these keys, and "checked" needs a sealed
+note besides the signature (section 8a). **Each message in a group is still signed with Ed25519 alone.**
+To write in another member's name someone would need the group's key, control of the server and a way to
+break Ed25519.
 
 Only devices signed by their owner's identity receive keys (the SDK's identity-based
 strategy). A changed identity stops sending until the user accepts it.
+
+## 8a. Certificates
+
+Beside each Ed25519 key of an identity or device stands an ML-DSA-65 key (FIPS 204), made from the
+same 32-byte seed, so there is nothing more to store, back up or hand over:
+
+    seed = HKDF-SHA-256(salt = none, ikm = Ed25519 seed,
+                        info = "io.github.orion2809.nacre/ml-dsa-65/seed/1/" || role, 32 bytes)
+    role = "master", "self-signing" or "device"
+
+These keys only sign labelled messages, with the label as ML-DSA's context and fresh randomness in
+each signature. Ed25519 signs the same bytes. Lengths are 4 bytes, big-endian.
+
+    M = "io.github.orion2809.nacre/signature/1" || 0x00 || len(purpose) || purpose
+        || len(field 1) || field 1 || ...
+
+| Purpose | Fields | Signed by |
+|---|---|---|
+| `identity` | user ID, then Ed25519 and ML-DSA key of the master, then of the self-signing key | Master key, both kinds |
+| `device` | user ID, device ID, SHA-256 of the `identity` message, the device's Ed25519, Curve25519 and ML-DSA keys, SHA-256 of what the device signs with Ed25519 (canonical JSON of its keys) | Self-signing key, both kinds |
+| `device that signs its keys` | The same | The same |
+| `one-time key`, `fallback key` | user ID, device ID, the device's Ed25519 key, the Curve25519 and the ML-KEM part of the key | The device's ML-DSA key. Its Ed25519 key signs the JSON as before |
+| `session` | user ID, device ID, Ed25519 and Curve25519 key of the signer, the same of the other device, session ID | The signer's device, ML-DSA only. X25519 proves it inside Olm as before |
+| `fingerprint` | user ID, Ed25519 and ML-DSA key of the master | Not signed. Its SHA-256 names the identity |
+
+The certificate is one more entry in the `signatures` of a device's keys, named
+`io.github.orion2809.certificate:<device ID>`. It is unpadded base64 of 12,603 bytes: version `0x02`,
+the ML-DSA keys of the master and the self-signing key, Ed25519 and ML-DSA signature of `identity`,
+the device's ML-DSA key, Ed25519 and ML-DSA signature of `device that signs its keys`. An ordinary Synapse keeps it and shows it to everyone.
+Version `0x01` has a `device` statement in its place. The first apps with certificates made it, before their
+one-time keys had two signatures.
+
+A device makes its own certificate as soon as it has the private master and self-signing keys. At
+every start and after every upload it looks at what the server shows of it, and uploads the certificate
+again if it's missing or wrong, at most three times until the next start. After that the app says that the
+server doesn't show the user's security keys to others. It certifies only what it says of itself, not what
+the server shows. The certificate stays out of encrypted messages, which would grow by 22 KB each.
+
+What the app does with the certificates of others, always on top of the Ed25519 checks:
+
+- **New contact:** only devices with a valid certificate count, from the first day.
+- **Contact from before:** goes on as before until the first certificate comes. That one is accepted
+  without asking, like the first master key, and its fingerprint is pinned. Later devices need one
+  too. Devices that were there before still count without one, as their keys can't change any more.
+- **Another fingerprint** counts as a new identity: sending stops until the user accepts it, and an
+  earlier comparison no longer counts.
+- **A certificate that is gone:** what was checked once still holds for the same device keys. So a server
+  that throws certificates away changes nothing for devices that the app has seen.
+- **One-time keys:** from a device with version `0x02` the app asks only for keys under the name
+  `io.github.orion2809.signed_curve25519_mlkem1024_mldsa65`, and takes one only with both signatures.
+  Once it has seen that version, it never goes back to the older name for that device. So a server can
+  refuse to give a key, and nothing else. A server that shows a device for the first time can still
+  show its older certificate, for as long as version `0x01` counts.
+
+- **Sessions:** a device with version `0x02` also signs its Olm sessions. Without its signature nothing
+  that comes over a session counts, and nothing is sent over it.
+
+An Olm session ID is a hash of both devices' keys and all that the first message chose, so a signature
+over it is good for that session only. It travels inside the encrypted messages as
+`io.github.orion2809.session_signature`, in each one until the other side says with
+`io.github.orion2809.session_proven` that it knows. That's when it has checked the signature, or when
+it opened the session itself with a one-time key that had both signatures. The other device then holds a
+lasting proof that the two had a session, though of nothing that was said. The server never sees it.
+
+Sessions from before a device had its certificate aren't used to send it anything; the app opens a new one.
+They may still deliver room keys, which nobody sends a second time, until the first message arrives
+over a signed session, and for one day at most after the app learned that the device signs. Nothing else
+is taken from them, neither call keys nor secrets.
+
+Such messages come only once, and often before the server has shown the sender's device. The app then
+keeps them closed and asks for the device. It opens them in their order as soon as the sender's identity
+vouches for it, also after a restart. It keeps up to 100 for one person and 1,000 in all, for 30 days, and
+if there are more, the oldest of whoever has the most go.
+What a new contact's older app sent before the update stays closed, since nothing proves it.
+
+While older apps count, a device of one's own that was there before still gets the account's secrets without
+a certificate, as it does today. Someone who can break Ed25519 and X25519 at that very time could take its
+place. This ends together with the older apps.
+
+A device publishes its one-time keys under the new name only, and its fallback key also under the
+older one, for the apps that know no other. After the update it makes new keys in the same step as
+the new certificate, which then never promises keys that aren't there.
+
+**What the app says and does** when someone's keys lack something (`trust.rs`, `Keys`):
+
+| Their devices | In the chat | Messages and calls | Shown as verified |
+|---|---|---|---|
+| Known from before, no certificate yet | A quiet line: they use an older version | Go on | If they were compared, yes |
+| New, approved with Ed25519 alone | They have to update first | Not sent | No |
+| They had certificates, and no device that counts is left | Their security keys are incomplete | Not sent | No, also if they were compared |
+| At least one counts | Nothing | To the devices that count, and no others | If they were compared |
+
+In a group the others go on, and the chat names who gets nothing. The check runs before a message goes into the
+queue and again when it leaves it. Whoever was compared before the certificates came stays verified, and
+their page says which comparison it was and offers a new one.
+
+**Comparing emoji.** In Matrix the emoji depend only on an X25519 exchange, so someone who can break that
+could sit in between and give both sides the same ones. Here two hashes go into the text that the emoji
+and the numbers are made from, one for the device that started and one for the other:
+
+    ... | flow ID | H(starter) | H(other)
+    H = SHA-256 of a labelled message, "compared device", with fingerprint of the owner's identity,
+        user ID, device ID, the device's Ed25519, Curve25519 and ML-DSA keys
+
+- Each side makes both from what it holds when the comparison starts. If the emoji are the same, so are
+  the keys. The other messages stay as they are: one side commits to its X25519 key before it sees the
+  other's, so whoever is in between has one try in 2^42.
+- Only what went into H gets marked as checked. If the server shows other keys meanwhile, nothing is.
+- This way has a name of its own, `io.github.orion2809.curve25519-hkdf-sha256.hybrid.1`, and the app offers
+  and takes no other. With an older app, or a contact who has no certificate, the comparison ends with
+  "unknown method" before any emoji show up.
+- A new device of one's own has no certificate yet. It shows its ML-DSA key in its request for a
+  comparison or in its answer, as `io.github.orion2809.ml_dsa_65`. The key needs no signature, as H covers
+  it. After the comparison the older device treats it like one with a certificate, so the account's
+  secrets reach it over signed sessions only. With these it makes its certificate.
+
+**Who was compared.** In Matrix that is an Ed25519 signature on the person's master key, and a server
+throws away any other signature there. It's still needed. In addition, each device wants a note that it wrote
+itself or that another device of the user has sealed. These are in the account's data, one for each contact:
+
+    type:       "io.github.orion2809.checked." || hex(HMAC-SHA-256(name key, user ID), first 16 bytes)
+    content:    { "nonce", "ciphertext" }, XChaCha20-Poly1305 with the type as associated data
+    keys:       HKDF-SHA-256(salt = none, ikm = seed of the user-signing key,
+                             info = "io.github.orion2809.nacre/checked/1/" || "name" or "seal", 32 bytes)
+    plaintext:  JSON with the user ID, the fingerprint, whether it was compared, whether the user decided
+                it or a device just saw it first, and when; padded to 1,024 bytes
+
+- **Without a note, or with one that can't be opened, nobody is shown as checked,** whoever has signed
+  what. Such a signature doesn't stop anything either.
+- **Notes about people who were only seen** let a new device start with the fingerprints that the others
+  know, and not with what the server shows first. If the server shows another one, the app asks. A decision
+  of the user counts for all their devices. Of two decisions the later one counts, and a decision
+  counts more than what a device just saw.
+- **A comparison from before the certificates** carries over when a device that knows of it sees the
+  first certificate: the key that was compared has signed the ML-DSA key. The note says that it was made
+  before, and a new comparison replaces it. This is as good as that comparison if nobody could forge
+  Ed25519 at that time.
+- **The server** can hold a note back or show an older one. It can't make one, change one, or put one in
+  another's place. It sees how many there are and when they change, and no names.
+
+Only the user's own approved devices have the seed that these keys come from. Who makes a new identity
+begins with new notes.
+
+The app stores the result of the check and not the certificate, which would be read for each message.
+After the update it asks the server once for the devices of everyone it knows.
 
 ## 9. No silent downgrade
 
@@ -231,10 +381,13 @@ There are no old sessions to migrate: a new app starts with new devices.
 | Fixed cost of a normal key message, base64 | under 0.1 KB | about 3.1 KB |
 | Fixed cost of a first message, base64 | about 0.2 KB | about 3.9 KB |
 
+A session's signature adds about 5.9 KB to each message that has it, so the app puts at most 100 such
+messages into one request, and not 250.
+
 Measured before base64: an empty first message is 2,951 bytes and an empty later one 2,365. A
 group key adds about 1.5 KB. All fit below Matrix's 65,536-byte figure. Synapse accepts
 unknown one-time-key algorithms by name, which is how it stays unmodified; the tests run against
-an ordinary Synapse 1.167.1. Sharing one group key with 300 devices is about 1.8 MB.
+an ordinary Synapse 1.167.1. Sharing one group key with 300 devices is about 1.8 MB, and twice that if all the sessions are new.
 
 Speed, on one core of the test computer, with the portable ML-KEM code:
 
@@ -258,6 +411,7 @@ whom, when and for how long. The app must not claim otherwise.
 |---|---|---|
 | ML-KEM | `libcrux-ml-kem` | Partly verified by machine proof: most of the portable and AVX2 arithmetic, only some of the shared high-level code, almost none of the ARM NEON code (its own status table). Pre-1.0. A 2025 bug on some ARM chips gave wrong secrets (RUSTSEC-2025-0133, fixed) |
 | ML-KEM cross-check, tests only | RustCrypto `ml-kem` | States it was never independently audited |
+| ML-DSA | `libcrux-ml-dsa` | Machine proofs for the arithmetic, not for the top level of signing and checking. Pre-1.0. Two mistakes in checking signatures were found in 2026 and fixed before the version in use. Checked here against NIST's vectors, RustCrypto and OpenSSL |
 | X25519, Ed25519, AES, HMAC, HKDF | those vodozemac uses | vodozemac had one audit, by Least Authority, of an earlier version; our changes have had none |
 
 Phones are ARM and would by default run the unverified NEON code. Building phones with the

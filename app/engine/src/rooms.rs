@@ -41,6 +41,7 @@ use serde_json::{Value, json};
 use crate::{
     Active, Engine, Error, Result, done, ended, parse,
     timeline::{self, Reader},
+    trust::Keys,
 };
 
 const ARCHIVED: &str = "u.nacre.archived";
@@ -358,6 +359,11 @@ impl Engine {
                 format!("{user} doesn’t have an account that can receive protected messages."),
             ));
         }
+        if let Some(keys) = Keys::of(&active.client, user).await?
+            && keys.stop_sending()
+        {
+            return Err(keys.error(user.as_str()));
+        }
         let devices = encryption.get_user_devices(user).await?;
         if !devices
             .devices()
@@ -585,11 +591,12 @@ async fn drop_deleted(active: &Active) -> Result<bool> {
         .rooms_filtered(RoomStateFilter::JOINED | RoomStateFilter::LEFT | RoomStateFilter::BANNED);
     let there = client.send(joined_rooms::v3::Request::new()).await?;
     let mut found = false;
+    let mut may_have_forgotten = None;
     for room in here {
         if there.joined_rooms.iter().any(|one| one == room.room_id()) {
             continue;
         }
-        let gone = left_by_choice(&room).await || {
+        if !left_by_choice(&room).await {
             // To whoever was taken out by someone else the server still answers. Then the chat stays
             // to be read, until they delete it, on whichever device. It answers nothing about a chat
             // that this user made it forget.
@@ -599,12 +606,19 @@ async fn drop_deleted(active: &Active) -> Result<bool> {
                 room.own_user_id().to_string(),
             );
             let answer = client.send(ask).await;
-            answer.is_err_and(|error| {
+            if !answer.is_err_and(|error| {
                 matches!(error.client_api_error_kind(), Some(ErrorKind::Forbidden))
-            })
-        };
-        if !gone {
-            continue;
+            }) {
+                continue;
+            }
+            // Nor about one that began after the copy that the server was put back from. What was
+            // said there is on the devices alone.
+            if may_have_forgotten.is_none() {
+                may_have_forgotten = Some(crate::account::may_have_forgotten(client).await);
+            }
+            if may_have_forgotten == Some(true) {
+                continue;
+            }
         }
         active
             .timelines
@@ -913,12 +927,14 @@ async fn info(room: &Room) -> Result<Value> {
     let own = room.own_user_id();
     let me = members.iter().find(|member| member.user_id() == own);
     let can = |check: fn(&matrix_sdk::room::RoomMember) -> bool| me.is_some_and(check);
-    let encryption = room.client().encryption();
+    let client = room.client();
 
     let people = join_all(members.iter().map(|member| {
-        let encryption = encryption.clone();
+        let client = client.clone();
         async move {
-            let identity = encryption
+            let keys = Keys::of(&client, member.user_id()).await.ok().flatten();
+            let identity = client
+                .encryption()
                 .get_user_identity(member.user_id())
                 .await
                 .ok()
@@ -934,7 +950,9 @@ async fn info(room: &Room) -> Result<Value> {
                 },
                 "invited": *member.membership() == MembershipState::Invite,
                 "me": member.user_id() == own,
-                "verified": identity.is_some_and(|identity| identity.is_verified()),
+                "keys": keys.filter(|_| member.user_id() != own),
+                "verified": identity.is_some_and(|identity| identity.is_verified())
+                    && !keys.is_some_and(Keys::stop_sending),
             })
         }
     }))

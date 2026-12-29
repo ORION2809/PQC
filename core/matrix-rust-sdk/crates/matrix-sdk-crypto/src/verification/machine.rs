@@ -35,6 +35,8 @@ use super::{
     requests::VerificationRequest,
     sas::Sas,
 };
+#[cfg(feature = "post-quantum")]
+use super::{MissingKeys, compared_keys::ShownKey};
 use crate::{
     DeviceData, OtherUserIdentityData,
     olm::{PrivateCrossSigningIdentity, StaticAccountData},
@@ -49,6 +51,9 @@ pub struct VerificationMachine {
     pub(crate) store: VerificationStore,
     verifications: VerificationCache,
     requests: Arc<StdRwLock<HashMap<OwnedUserId, HashMap<String, VerificationRequest>>>>,
+    /// The ML-DSA key in the message that is handled now.
+    #[cfg(feature = "post-quantum")]
+    shown_key: Arc<StdRwLock<Option<ShownKey>>>,
 }
 
 impl VerificationMachine {
@@ -61,7 +66,38 @@ impl VerificationMachine {
             store: VerificationStore { account, private_identity: identity, inner: store },
             verifications: VerificationCache::new(),
             requests: Default::default(),
+            #[cfg(feature = "post-quantum")]
+            shown_key: Default::default(),
         }
+    }
+
+    /// A message for this device came. If it's one from a new device of ours
+    /// that shows its ML-DSA key, remember that for when the message is handled.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn look_for_key(&self, event: &Raw<AnyToDeviceEvent>) {
+        let key = ShownKey::in_event(event).filter(|key| key.sender == self.own_user_id());
+        *self.shown_key.write() = key;
+    }
+
+    /// Add the key that came with the message to a new device of ours. Only the
+    /// comparison that follows gets to see it.
+    #[cfg(feature = "post-quantum")]
+    async fn with_shown_key(
+        &self,
+        device: DeviceData,
+        flow_id: &FlowId,
+    ) -> Result<DeviceData, CryptoStoreError> {
+        let shown = self.shown_key.write().take();
+        let shown = shown.filter(|key| key.is_from(&device, flow_id.as_str()));
+
+        // What a certificate says counts more.
+        let (Some(shown), None) = (shown, device.hybrid()) else { return Ok(device) };
+        let ours = self.store.get_user_identity(self.own_user_id()).await?;
+
+        Ok(match ours.and_then(|identity| identity.into_own()) {
+            Some(ours) => shown.of_device(device, &ours),
+            None => device,
+        })
     }
 
     pub(crate) fn own_user_id(&self) -> &UserId {
@@ -132,6 +168,10 @@ impl VerificationMachine {
         device: DeviceData,
     ) -> Result<(Sas, OutgoingVerificationRequest), CryptoStoreError> {
         let identities = self.store.get_identities(device.clone()).await?;
+        #[cfg(feature = "post-quantum")]
+        if !identities.can_compare() {
+            return Err(CryptoStoreError::backend(MissingKeys));
+        }
         let (sas, content) = Sas::start(identities, TransactionId::new(), true, None, None);
 
         let request = match content {
@@ -398,6 +438,8 @@ impl VerificationMachine {
                     );
                     return Ok(());
                 };
+                #[cfg(feature = "post-quantum")]
+                let device_data = self.with_shown_key(device_data, &flow_id).await?;
 
                 let request = VerificationRequest::from_request(
                     self.verifications.clone(),
@@ -436,6 +478,8 @@ impl VerificationMachine {
                     if let Some(device_data) =
                         self.store.get_device(event.sender(), c.from_device()).await?
                     {
+                        #[cfg(feature = "post-quantum")]
+                        let device_data = self.with_shown_key(device_data, &flow_id).await?;
                         request.receive_ready(event.sender(), c, device_data);
                     } else {
                         warn!("Could not retrieve the data for the accepting device, ignoring it");
@@ -608,6 +652,8 @@ mod tests {
             store,
             verifications: VerificationCache::new(),
             requests: Default::default(),
+            #[cfg(feature = "post-quantum")]
+            shown_key: Default::default(),
         };
 
         (machine, bob_store)

@@ -101,14 +101,26 @@ use crate::{
     verification::tests::bob_id,
 };
 
+#[cfg(feature = "post-quantum")]
+mod checked_notes;
+#[cfg(feature = "post-quantum")]
+mod compared_keys;
 mod decryption_verification_state;
+#[cfg(feature = "post-quantum")]
+mod hybrid_identity;
 mod interactive_verification;
 mod megolm_sender_data;
 mod olm_encryption;
 #[cfg(feature = "post-quantum")]
+mod own_certificate;
+#[cfg(feature = "post-quantum")]
 mod remembered;
 mod room_settings;
 mod send_encrypted_to_device;
+#[cfg(feature = "post-quantum")]
+mod signed_keys;
+#[cfg(feature = "post-quantum")]
+mod signed_sessions;
 
 fn alice_id() -> &'static UserId {
     user_id!("@alice:example.org")

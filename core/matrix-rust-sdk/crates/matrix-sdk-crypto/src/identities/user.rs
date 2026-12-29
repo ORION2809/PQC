@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#[cfg(feature = "post-quantum")]
+use std::collections::BTreeSet;
 use std::{
     collections::HashMap,
     ops::{Deref, DerefMut},
@@ -32,6 +34,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use tracing::{error, info};
 
+#[cfg(feature = "post-quantum")]
+use super::certificate::{Fingerprint, HybridIdentity, Note};
 #[cfg(feature = "experimental-x509-identity-verification")]
 use crate::x509::X509Verifier;
 use crate::{
@@ -174,12 +178,21 @@ impl UserIdentity {
         }
     }
 
-    /// Accept the identity of another user if its master key is still the
-    /// given one. See [`OtherUserIdentity::pin_if_master_key`].
-    pub async fn pin_if_master_key(&self, shown: &str) -> Result<bool, CryptoStoreError> {
+    /// What tells this identity from another one of the same person. It covers
+    /// the ML-DSA master key too, once there was a certificate.
+    pub fn name(&self) -> Option<String> {
+        match self {
+            UserIdentity::Own(u) => Some(u.master_key().get_first_key()?.to_base64()),
+            UserIdentity::Other(u) => u.name(),
+        }
+    }
+
+    /// Accept the identity of another user if it's still the one that was shown.
+    /// See [`OtherUserIdentity::pin_if_shown`].
+    pub async fn pin_if_shown(&self, shown: &str) -> Result<bool, CryptoStoreError> {
         match self {
             UserIdentity::Own(_) => Ok(false),
-            UserIdentity::Other(u) => u.pin_if_master_key(shown).await,
+            UserIdentity::Other(u) => u.pin_if_shown(shown).await,
         }
     }
 
@@ -403,14 +416,26 @@ impl OtherUserIdentity {
     /// verified.
     pub async fn verify(&self) -> Result<SignatureUploadRequest, SignatureError> {
         if self.user_id() != self.verification_machine.own_user_id() {
-            Ok(self
+            let request = self
                 .verification_machine
                 .store
                 .private_identity
                 .lock()
                 .await
                 .sign_user(&self.inner)
-                .await?)
+                .await?;
+            #[cfg(feature = "post-quantum")]
+            {
+                self.inner.mark_as_checked();
+                let changed = vec![self.inner.clone().into()];
+                let changes = Changes {
+                    identities: IdentityChanges { changed, ..Default::default() },
+                    ..Default::default()
+                };
+                self.verification_machine.store.inner().save_changes(changes).await?;
+            }
+
+            Ok(request)
         } else {
             Err(SignatureError::UserIdMismatch)
         }
@@ -487,21 +512,22 @@ impl OtherUserIdentity {
         Ok(())
     }
 
-    /// Accept the user's identity, provided that its master key is still the
-    /// one that was shown to the person who accepts it (in unpadded base64).
+    /// Accept the user's identity, provided that it's still the one that was
+    /// shown to the person who accepts it: `shown` is what
+    /// [`OtherUserIdentityData::name`] said then.
     ///
     /// The stored identity is compared, not this copy of it, and no answer of
     /// the server can replace it between the comparison and the pinning.
     /// Returns `false`, and changes nothing, if the identity is another one by
     /// now.
-    pub async fn pin_if_master_key(&self, shown: &str) -> Result<bool, CryptoStoreError> {
+    pub async fn pin_if_shown(&self, shown: &str) -> Result<bool, CryptoStoreError> {
         let store = self.verification_machine.store.inner();
         let _guard = store.identities_lock.lock().await;
         let Some(UserIdentityData::Other(now)) = store.get_user_identity(self.user_id()).await?
         else {
             return Ok(false);
         };
-        if now.master_key().get_first_key().is_none_or(|key| key.to_base64() != shown) {
+        if now.name().is_none_or(|name| name != shown) {
             return Ok(false);
         }
         let current = Self { inner: now, ..self.clone() };
@@ -512,6 +538,13 @@ impl OtherUserIdentity {
             current.withdraw_verification().await?;
         }
         Ok(true)
+    }
+
+    /// Is this identity verified by a comparison from before it had ML-DSA keys,
+    /// and by none since? The Ed25519 key that was compared then has signed them.
+    #[cfg(feature = "post-quantum")]
+    pub fn was_verified_without_ml_dsa(&self) -> bool {
+        self.is_verified() && self.inner.hybrid().was_checked_before()
     }
 
     /// Has the identity changed in a way that requires approval from the user?
@@ -657,6 +690,26 @@ impl UserIdentityData {
         }
     }
 
+    /// Do both have the same master keys, of both kinds?
+    pub(crate) fn is_same_identity(&self, other: &Self) -> bool {
+        #[cfg(feature = "post-quantum")]
+        if self.fingerprint() != other.fingerprint() {
+            return false;
+        }
+
+        self.master_key() == other.master_key()
+    }
+
+    /// What names the identity with its master keys of both kinds.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn fingerprint(&self) -> Option<Fingerprint> {
+        let hybrid = match self {
+            UserIdentityData::Own(i) => i.hybrid(),
+            UserIdentityData::Other(i) => i.hybrid(),
+        };
+        hybrid.fingerprint().copied()
+    }
+
     /// Convert the enum into a reference [`OwnUserIdentityData`] if it's of the
     /// correct type.
     pub fn own(&self) -> Option<&OwnUserIdentityData> {
@@ -711,6 +764,9 @@ pub struct OtherUserIdentityData {
     /// become unverified for any reason. This can be reset using
     /// [`OtherUserIdentityData::withdraw_verification()`].
     previously_verified: Arc<AtomicBool>,
+    /// The ML-DSA side of the identity, with its own pin.
+    #[cfg(feature = "post-quantum")]
+    hybrid: Arc<RwLock<HybridIdentity>>,
 }
 
 /// Intermediate struct to help serialize OtherUserIdentityData and support
@@ -747,6 +803,10 @@ struct OtherUserIdentityDataSerializerV2 {
     self_signing_key: SelfSigningPubkey,
     pinned_master_key: MasterPubkey,
     previously_verified: bool,
+    /// Not a new version, so that an older app can still open the store.
+    #[cfg(feature = "post-quantum")]
+    #[serde(default)]
+    hybrid: HybridIdentity,
 }
 
 impl TryFrom<OtherUserIdentityDataSerializer> for OtherUserIdentityData {
@@ -765,6 +825,8 @@ impl TryFrom<OtherUserIdentityDataSerializer> for OtherUserIdentityData {
                     // We migrate by pinning the current master key
                     pinned_master_key: Arc::new(RwLock::new(v0.master_key)),
                     previously_verified: Arc::new(false.into()),
+                    #[cfg(feature = "post-quantum")]
+                    hybrid: Default::default(),
                 })
             }
             Some(v) if v == "1" => {
@@ -778,6 +840,8 @@ impl TryFrom<OtherUserIdentityDataSerializer> for OtherUserIdentityData {
                     // users as dirty, so we will receive an update for the
                     // identity that will correctly set up the value.
                     previously_verified: Arc::new(false.into()),
+                    #[cfg(feature = "post-quantum")]
+                    hybrid: Default::default(),
                 })
             }
             Some(v) if v == "2" => {
@@ -788,6 +852,8 @@ impl TryFrom<OtherUserIdentityDataSerializer> for OtherUserIdentityData {
                     self_signing_key: Arc::new(v2.self_signing_key),
                     pinned_master_key: Arc::new(RwLock::new(v2.pinned_master_key)),
                     previously_verified: Arc::new(v2.previously_verified.into()),
+                    #[cfg(feature = "post-quantum")]
+                    hybrid: Arc::new(RwLock::new(v2.hybrid)),
                 })
             }
             _ => Err(serde::de::Error::custom(format!("Unsupported Version {:?}", value.version))),
@@ -803,6 +869,8 @@ impl From<OtherUserIdentityData> for OtherUserIdentityDataSerializer {
             self_signing_key: value.self_signing_key().to_owned(),
             pinned_master_key: value.pinned_master_key.read().clone(),
             previously_verified: value.previously_verified.load(Ordering::SeqCst),
+            #[cfg(feature = "post-quantum")]
+            hybrid: value.hybrid.read().clone(),
         };
         OtherUserIdentityDataSerializer {
             version: Some("2".to_owned()),
@@ -854,6 +922,8 @@ impl OtherUserIdentityData {
             self_signing_key: self_signing_key.into(),
             pinned_master_key: RwLock::new(master_key).into(),
             previously_verified: Arc::new(false.into()),
+            #[cfg(feature = "post-quantum")]
+            hybrid: Arc::new(RwLock::new(HybridIdentity::new())),
         })
     }
 
@@ -906,6 +976,8 @@ impl OtherUserIdentityData {
             self_signing_key,
             pinned_master_key: Arc::new(RwLock::new(master_key.clone())),
             previously_verified: Arc::new(false.into()),
+            #[cfg(feature = "post-quantum")]
+            hybrid: Arc::new(RwLock::new(HybridIdentity::new())),
         }
     }
 
@@ -941,7 +1013,9 @@ impl OtherUserIdentityData {
     /// [`OtherUserIdentity::identity_needs_user_approval`].
     pub(crate) fn pin(&self) {
         let mut m = self.pinned_master_key.write();
-        *m = self.master_key.as_ref().clone()
+        *m = self.master_key.as_ref().clone();
+        #[cfg(feature = "post-quantum")]
+        self.hybrid.write().pin();
     }
 
     /// Remember that this identity used to be verified at some point.
@@ -980,8 +1054,87 @@ impl OtherUserIdentityData {
     /// accept and pin the new identity, perform a verification, or stop
     /// communications.
     pub(crate) fn has_pin_violation(&self) -> bool {
+        #[cfg(feature = "post-quantum")]
+        if self.hybrid.read().has_pin_violation() {
+            return true;
+        }
+
+        self.has_other_master_key()
+    }
+
+    /// Is the master key another one than the one we pinned?
+    fn has_other_master_key(&self) -> bool {
         let pinned_master_key = self.pinned_master_key.read();
         pinned_master_key.get_first_key() != self.master_key().get_first_key()
+    }
+
+    /// Take in what the certificates of all of the user's devices say about the
+    /// identity. The first one is accepted without asking, like the first
+    /// master key.
+    ///
+    /// `was_checked` says that this identity was marked as checked before the
+    /// answer that showed these certificates.
+    ///
+    /// Returns `true` if that changed anything.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn see_certificates(
+        &self,
+        fingerprints: &BTreeSet<Fingerprint>,
+        was_checked: bool,
+    ) -> bool {
+        let mut hybrid = self.hybrid.write();
+        let before = hybrid.clone();
+        hybrid.see(fingerprints);
+        if !self.has_other_master_key() {
+            hybrid.pin_first(was_checked);
+        }
+
+        *hybrid != before
+    }
+
+    /// The user compared the identity as it is now, with the keys of both kinds.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn mark_as_checked(&self) {
+        self.hybrid.write().check();
+    }
+
+    /// Take in what another device of ours knows about this identity. Returns
+    /// `true` if that changed anything.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn take_in(&self, note: &Note) -> bool {
+        let mut hybrid = self.hybrid.write();
+        let (before, changed) = (hybrid.clone(), hybrid.take_in(note));
+
+        let is_pinned = hybrid.fingerprint().is_some() && !hybrid.has_pin_violation();
+        if changed && is_pinned {
+            // The fingerprint covers this key.
+            *self.pinned_master_key.write() = self.master_key.as_ref().clone();
+        }
+        if changed && !hybrid.has_same_pin(&before) {
+            // The user has seen on another device that the last one was replaced, or this one has
+            // yet to tell them.
+            self.previously_verified.store(hybrid.was_compared(), Ordering::SeqCst);
+        }
+
+        changed
+    }
+
+    /// The ML-DSA side of the identity.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn hybrid(&self) -> HybridIdentity {
+        self.hybrid.read().clone()
+    }
+
+    /// What names the identity that we see now, for people and for
+    /// [`OtherUserIdentity::pin_if_shown`]. That's the fingerprint, or the
+    /// master key as long as there was no certificate.
+    pub fn name(&self) -> Option<String> {
+        #[cfg(feature = "post-quantum")]
+        if let Some(fingerprint) = self.hybrid.read().fingerprint() {
+            return Some(vodozemac::base64_encode(fingerprint));
+        }
+
+        Some(self.master_key().get_first_key()?.to_base64())
     }
 
     /// Update the identity with a new master key and self signing key.
@@ -1017,6 +1170,11 @@ impl OtherUserIdentityData {
                 own_user_signing_key.verify_master_key(&master_key).is_ok()
             });
 
+        #[cfg(feature = "post-quantum")]
+        let hybrid = hybrid_after(&self.hybrid, &self.master_key, &master_key);
+        #[cfg(feature = "post-quantum")]
+        let updated_is_verified = updated_is_verified && hybrid.read().is_checked();
+
         let new = Self {
             user_id: master_key.user_id().into(),
             master_key: master_key.clone().into(),
@@ -1025,6 +1183,8 @@ impl OtherUserIdentityData {
             previously_verified: Arc::new(
                 (self.was_previously_verified() || updated_is_verified).into(),
             ),
+            #[cfg(feature = "post-quantum")]
+            hybrid,
         };
         let changed = new != *self;
 
@@ -1044,8 +1204,28 @@ impl OtherUserIdentityData {
     ///
     /// Returns `true` if the signature check succeeded, otherwise `false`.
     pub(crate) fn is_device_signed(&self, device: &DeviceData) -> bool {
+        #[cfg(feature = "post-quantum")]
+        if !self.hybrid.read().vouches_for(device) {
+            return false;
+        }
+
         self.user_id() == device.user_id() && self.self_signing_key.verify_device(device).is_ok()
     }
+}
+
+/// The ML-DSA side of an identity after the server showed us its master key.
+#[cfg(feature = "post-quantum")]
+fn hybrid_after(
+    hybrid: &RwLock<HybridIdentity>,
+    before: &MasterPubkey,
+    after: &MasterPubkey,
+) -> Arc<RwLock<HybridIdentity>> {
+    let mut hybrid = hybrid.read().clone();
+    if before.get_first_key() != after.get_first_key() {
+        hybrid.master_key_changed();
+    }
+
+    Arc::new(RwLock::new(hybrid))
 }
 
 /// Struct representing a cross signing identity of our own user.
@@ -1063,6 +1243,10 @@ pub struct OwnUserIdentityData {
     user_signing_key: Arc<UserSigningPubkey>,
     #[serde(deserialize_with = "deserialize_own_user_identity_data_verified")]
     verified: Arc<RwLock<OwnUserIdentityVerifiedState>>,
+    /// The ML-DSA side of the identity.
+    #[cfg(feature = "post-quantum")]
+    #[serde(default)]
+    hybrid: Arc<RwLock<HybridIdentity>>,
 }
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1128,6 +1312,8 @@ impl OwnUserIdentityData {
             self_signing_key: self_signing_key.into(),
             user_signing_key: user_signing_key.into(),
             verified: Default::default(),
+            #[cfg(feature = "post-quantum")]
+            hybrid: Arc::new(RwLock::new(HybridIdentity::new())),
         })
     }
 
@@ -1145,6 +1331,8 @@ impl OwnUserIdentityData {
             self_signing_key: self_signing_key.into(),
             user_signing_key: user_signing_key.into(),
             verified: Default::default(),
+            #[cfg(feature = "post-quantum")]
+            hybrid: Arc::new(RwLock::new(HybridIdentity::new())),
         }
     }
 
@@ -1181,6 +1369,17 @@ impl OwnUserIdentityData {
     ///
     /// Returns `true` if the signature check succeeded, otherwise `false`.
     pub(crate) fn is_identity_signed(&self, identity: &OtherUserIdentityData) -> bool {
+        // The signature is only for the Ed25519 master key. With other ML-DSA keys than the ones we
+        // accepted it's another identity.
+        #[cfg(feature = "post-quantum")]
+        {
+            // And a signature alone doesn't say that someone compared them, see `checked_notes`.
+            let hybrid = identity.hybrid.read();
+            if hybrid.has_pin_violation() || !hybrid.is_checked() {
+                return false;
+            }
+        }
+
         self.user_signing_key.verify_master_key(&identity.master_key).is_ok()
     }
 
@@ -1196,7 +1395,43 @@ impl OwnUserIdentityData {
     ///
     /// Returns `true` if the signature check succeeded, otherwise `false`.
     pub(crate) fn is_device_signed(&self, device: &DeviceData) -> bool {
+        #[cfg(feature = "post-quantum")]
+        if !self.hybrid.read().vouches_for(device) {
+            return false;
+        }
+
         self.user_id() == device.user_id() && self.self_signing_key.verify_device(device).is_ok()
+    }
+
+    /// Take in what the certificates of all of our devices say.
+    ///
+    /// Returns `true` if that changed anything.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn see_certificates(&self, fingerprints: &BTreeSet<Fingerprint>) -> bool {
+        let mut hybrid = self.hybrid.write();
+        let before = hybrid.clone();
+        hybrid.see(fingerprints);
+        hybrid.pin_first(false);
+
+        *hybrid != before
+    }
+
+    /// We have the private master key, so we know the fingerprint ourselves.
+    ///
+    /// Returns `true` if that changed anything.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn set_fingerprint(&self, fingerprint: Fingerprint) -> bool {
+        let ours = HybridIdentity::ours(fingerprint);
+        let changed = *self.hybrid.read() != ours;
+        *self.hybrid.write() = ours;
+
+        changed
+    }
+
+    /// The ML-DSA side of the identity.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn hybrid(&self) -> HybridIdentity {
+        self.hybrid.read().clone()
     }
 
     /// Mark our identity as verified.
@@ -1331,6 +1566,11 @@ impl OwnUserIdentityData {
 
         if self.master_key.as_ref() != &master_key {
             self.mark_as_unverified()
+        }
+
+        #[cfg(feature = "post-quantum")]
+        {
+            self.hybrid = hybrid_after(&self.hybrid, &self.master_key, &master_key);
         }
 
         self.master_key = master_key.into();
@@ -2033,18 +2273,18 @@ pub(crate) mod tests {
         assert_ne!(first, second);
 
         // What was shown is the first one, but it's the second by now.
-        assert!(!shown.pin_if_master_key(&first).await.unwrap());
+        assert!(!shown.pin_if_shown(&first).await.unwrap());
         assert!(identity().await.identity_needs_user_approval());
 
         // The identity changes once more after it was shown. The new one stays,
         // and isn't replaced by the old copy.
         answer(DataSet::key_query_with_identity_a()).await;
-        assert!(!shown.pin_if_master_key(&second).await.unwrap());
+        assert!(!shown.pin_if_shown(&second).await.unwrap());
         assert_eq!(key(&identity().await), first);
 
         answer(DataSet::key_query_with_identity_b()).await;
         identity().await.mark_as_previously_verified().await.unwrap();
-        assert!(shown.pin_if_master_key(&second).await.unwrap());
+        assert!(shown.pin_if_shown(&second).await.unwrap());
         let accepted = identity().await;
         assert!(!accepted.identity_needs_user_approval());
         assert!(!accepted.has_verification_violation());

@@ -38,3 +38,22 @@ test('Changes that don’t fit the list leave it as it is', () => {
     { op: 'insert', at: 0, item: 'text' }, { op: 'remove', at: 2 }, { op: 'remove', at: -1 }, { op: 'truncate', length: -5 }, { op: 'truncate', length: 9 }, { op: 'append', items: [null, 7] },
   ]) assert.equal(ids(changed([a, b], [change])), 'ab', JSON.stringify(change))
 })
+
+test('what is missing in people’s security keys', () => {
+  const nameOf = (user) => user.toUpperCase()
+  const chat = (...keys) => format.keysOf([{ user_id: 'me', me: true }, ...keys.map((one, index) => ({ user_id: 'mno'[index], keys: one }))], keys.length === 1, nameOf)
+  assert.deepEqual(chat(null), { nobody: false, lines: [] })
+  assert.deepEqual(chat(), { nobody: false, lines: [] })
+  assert.deepEqual(chat('older'), { nobody: false, lines: ['M uses an older version. It’s encrypted, but M should update soon.'] })
+  assert.deepEqual(chat('needs_update'), { nobody: true, lines: ['M has to update Nacre before you can write.'] })
+  assert.equal(chat('incomplete').nobody, true)
+  assert.match(chat('incomplete').lines[0], /^M’s security keys are incomplete\. Nothing is sent/)
+  // In a group the others go on, and everyone who gets nothing is named.
+  const group = chat('needs_update', null, 'incomplete')
+  assert.equal(group.nobody, false)
+  assert.equal(group.lines.length, 2)
+  assert.match(group.lines[0], /Nothing goes to O until/)
+  assert.equal(chat('needs_update', 'needs_update').lines[0], 'M and N have to update Nacre to read what is written here.')
+  assert.equal(chat('needs_update', 'incomplete').nobody, true)
+  assert.equal(chat('needs_update', 'older').nobody, false)
+})

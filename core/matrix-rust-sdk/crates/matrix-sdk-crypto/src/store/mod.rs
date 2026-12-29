@@ -55,8 +55,8 @@ use futures_core::Stream;
 use futures_util::StreamExt;
 use itertools::{Either, Itertools};
 use ruma::{
-    DeviceId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId, RoomId, UserId,
-    encryption::KeyUsage, events::secret::request::SecretName,
+    DeviceId, MilliSecondsSinceUnixEpoch, OneTimeKeyAlgorithm, OwnedDeviceId, OwnedUserId, RoomId,
+    UserId, encryption::KeyUsage, events::secret::request::SecretName,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use thiserror::Error;
@@ -82,7 +82,7 @@ use crate::{
     store::types::{RoomKeyWithheldEntry, SecretsInboxItem},
     types::{
         BackupSecrets, CrossSigningSecrets, MegolmBackupV1Curve25519AesSha2Secrets, RoomKeyExport,
-        SecretsBundle,
+        SecretsBundle, one_time_key_algorithm,
     },
     verification::VerificationMachine,
 };
@@ -950,6 +950,25 @@ impl Store {
         } else {
             Ok(None)
         }
+    }
+
+    /// Which one-time keys to ask for each of these devices.
+    pub(crate) async fn one_time_key_algorithms(
+        &self,
+        users: BTreeMap<OwnedUserId, BTreeSet<OwnedDeviceId>>,
+    ) -> Result<BTreeMap<OwnedUserId, BTreeMap<OwnedDeviceId, OneTimeKeyAlgorithm>>> {
+        let mut algorithms = BTreeMap::<_, BTreeMap<_, _>>::new();
+
+        for (user, devices) in users {
+            for device_id in devices {
+                let device = self.inner.store.get_device(&user, &device_id).await?;
+                let algorithm = device
+                    .map_or_else(one_time_key_algorithm, |device| device.one_time_key_algorithm());
+                algorithms.entry(user.clone()).or_default().insert(device_id, algorithm);
+            }
+        }
+
+        Ok(algorithms)
     }
 
     /// Create a new device using the supplied [`DeviceData`]. Normally we would

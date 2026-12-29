@@ -11,8 +11,9 @@ and not an emulator. The Android emulator and iPhone simulator runs are listed a
 | Item | What the test does | Runs in | State |
 |---|---|---|---|
 | P1 | 210 library tests; an independent Python version agrees byte for byte | vodozemac | passed |
-| P2 | 475 crypto tests in post-quantum mode, 479 in the ordinary one | matrix-sdk-crypto | passed |
-| P3 | A proxy withholds, strips or swaps keys, lists no devices, or answers with errors. The app says "Not sent", nothing leaves it, and only version 3 goes to devices | Interface test | passed |
+| P2 | 557 crypto tests in post-quantum mode, 483 in the ordinary one | matrix-sdk-crypto | passed |
+| P3 | A proxy withholds, strips or swaps keys, lists no devices, shows no certificates, or answers with errors. The app says "Not sent", nothing leaves it, and only version 3 goes to devices | Interface test | passed |
+| P3 | A server that also has someone's Ed25519 and X25519 keys, but not their ML-DSA keys: false, foreign and missing certificates, added devices, swapped one-time keys, sessions, notes and pictures. Nothing goes to it, and nobody looks compared who isn't | `tests/live/forger.rs`, 9 tests | passed |
 | P4 | Search of the server's database and files for everything the tests wrote | [result](evidence/interface/server-is-blind.txt) | passed |
 | P5 | Keys change on join and leave; someone removed gets none; a listener on the media server receives data but no picture; the media server can't speak under anyone's name; no forged quote; nothing goes to a third person in a chat for two | Interface test, `tests/live.rs`, [listener](evidence/interface/outsider.json), [forged media](evidence/interface/forged-media.json) | passed |
 | P6 | A second device reads old messages with the recovery key | Interface test | passed |

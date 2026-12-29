@@ -23,6 +23,10 @@
 compile_error!(
     "dehydrated devices (`unstable-msc3814`) publish classical keys, don't combine them with `post-quantum`"
 );
+#[cfg(all(feature = "post-quantum", feature = "qrcode"))]
+compile_error!(
+    "comparing by `qrcode` leaves out the ML-DSA keys, don't combine it with `post-quantum`"
+);
 
 pub mod backups;
 mod ciphers;
@@ -101,10 +105,14 @@ pub use file_encryption::{
     decrypt_room_key_export, encrypt_room_key_export,
 };
 pub use gossiping::{GossipRequest, GossippedSecret};
+#[cfg(feature = "post-quantum")]
+pub use identities::certificate::{CertificateState, Fingerprint, HybridDevice};
 pub use identities::{
     Device, DeviceData, LocalTrust, OtherUserIdentity, OtherUserIdentityData, OwnUserIdentity,
     OwnUserIdentityData, UserDevices, UserIdentity, UserIdentityData,
 };
+#[cfg(feature = "post-quantum")]
+pub use machine::checked_notes::CHECKED_NOTE_PREFIX;
 pub use machine::{
     BootstrapCrossSigningError, CrossSigningBootstrapRequests, EncryptionSyncChanges, OlmMachine,
     OlmMachineBuilder, UncommittedCrossSigningReset,

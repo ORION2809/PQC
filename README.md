@@ -91,10 +91,10 @@ sequenceDiagram
     participant A as Mira's phone
     participant S as Your server
     participant B as Tomás' phone
-    B->>S: Public keys, signed: X25519 + ML-KEM-1024
+    B->>S: Public keys, signed with Ed25519 + ML-DSA-65: X25519 + ML-KEM-1024
     A->>S: Asks for Tomás' keys
     S-->>A: Passes them on
-    Note over A: Checks the signature and<br/>mixes both secrets into one key
+    Note over A: Checks both signatures and<br/>mixes both secrets into one key
     A->>S: Encrypted message
     S->>B: Passes it on, can't open it
     Note over B: Makes the same key and opens it
@@ -102,14 +102,16 @@ sequenceDiagram
     S->>A: Passes it on
 ```
 
-- **Starting a chat.** Two devices agree on a key by X25519 and ML-KEM-1024 together. One signature covers both halves, so the server can't take one away.
+- **Starting a chat.** Two devices agree on a key by X25519 and ML-KEM-1024 together. Each signature covers both halves, so the server can't take one away.
 - **Every change of direction.** Whenever the other side answers, both keys are renewed, now with ML-KEM-768. A key that leaks once doesn't open what comes later.
 - **Groups.** Messages use AES-256. Each sender's key goes to every approved device over the protected path above, and changes at least daily, after at most 100 messages, and when someone leaves.
 - **Calls.** Sound and picture are encrypted on the device with 256-bit keys, which change when someone joins or leaves. The media server passes on data that it can't play.
 - **No way back.** If a server hides, swaps or withholds keys, the app says that the message wasn't sent. It never uses weaker encryption instead.
 
-Identities are still signed with Ed25519, which isn't post-quantum. That matters only against someone who has a
-quantum computer *while* you connect, not against recordings.
+People, their devices and the keys that start a chat are signed twice, with Ed25519 and ML-DSA-65 (FIPS 204), and both
+must be right. Each message in a group is still signed with Ed25519 alone: writing in another member's name would take the
+group's key, control of the server and a way to break Ed25519. Contacts with an older version of the app keep working for
+now, and their chat says so. No outside expert has reviewed this yet.
 
 The full story: [design](docs/DESIGN.md) · [decisions and reasons](docs/DECISIONS.md) · [what we claim, and what we don't](docs/CLAIMS.md)
 

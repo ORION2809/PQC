@@ -1,5 +1,6 @@
-# ML-KEM runs in libcrux's portable code only, see docs/DECISIONS.md #4. Without these two its build
-# also compiles the code for Arm's and Intel's vector units into the app, where nothing should call it.
+# ML-KEM and ML-DSA run in libcrux's portable code only, see docs/DECISIONS.md #4. Without these two
+# their build also compiles the code for Arm's and Intel's vector units into the app, where nothing
+# should call it.
 [env]
 LIBCRUX_DISABLE_SIMD128 = "1"
 LIBCRUX_DISABLE_SIMD256 = "1"
