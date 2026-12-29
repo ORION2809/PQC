@@ -110,9 +110,12 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
   /** Starts a chat for two, or a group, and waits until everyone is in it. */
   const together = async (first, others, name) => {
     const [g] = first.gadgets
-    await move(g, name ? 'newgroup' : 'newchat', name ? { name, who: others.map((one) => one.user) } : { who: others[0].user })
-    await until(async () => (await g.look()).open, 15_000)
-    const { room } = await g.look()
+    // On a wide window the chat before it stays open for a moment.
+    const before = (await g.look()).room
+    const said = await move(g, name ? 'newgroup' : 'newchat', name ? { name, who: others.map((one) => one.user) } : { who: others[0].user })
+    if (said?.note) throw new Error(said.note)
+    const room = await until(async () => { const now = await g.look(); return now.open && now.room !== before && now.room }, name ? 15_000 : 6000) || (!name && before)
+    if (!room) throw new Error('the new chat didn’t open')
     for (const one of others) {
       const [phone] = one.gadgets
       if (!(await until(async () => (await phone.look()).invites, 20_000))) throw new Error(`${one.id} got no invitation`)

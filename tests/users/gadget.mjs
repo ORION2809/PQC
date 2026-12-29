@@ -24,7 +24,12 @@ function ear({ skew }) {
   const tell = (one) => window.told?.(one)
   ear.asked = (id, command, args) => {
     ear.pending.set(id, { command, args: short(args), at: performance.now() })
-    if (command === 'timeline.open') ear.opened = [...ear.opened.filter((room) => room !== args.room), args.room]
+    if (command === 'timeline.open') {
+      const others = ear.opened.filter((room) => room !== args.room)
+      // Forwarding opens a chat behind the one on the screen.
+      const behind = [...document.querySelectorAll('.dialog')].some((one) => one.textContent.startsWith('Forward to'))
+      ear.opened = behind ? [args.room, ...others] : [...others, args.room]
+    }
     if (command === 'timeline.close') ear.opened = ear.opened.filter((room) => room !== args.room)
   }
   // What the engine told the interface about each open chat, put together without any hurry. When a

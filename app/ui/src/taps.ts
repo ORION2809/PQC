@@ -22,7 +22,7 @@ export function repeats(at: number, x: number, y: number) {
 export const anew = () => void (last.at = -Infinity)
 
 export function listenForTaps() {
-  for (const other of ['keydown', 'input']) addEventListener(other, anew, true)
+  for (const other of ['keydown', 'input', 'contextmenu']) addEventListener(other, anew, true)
   addEventListener('click', (event) => {
     // The keyboard has no place on the screen, and a program knows what it does.
     if (!event.isTrusted || !event.detail || !(event.target instanceof Element)) return

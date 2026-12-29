@@ -106,6 +106,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
             }}
             onTouchMove={() => clearTimeout(hold.current)}
             onTouchEnd={() => clearTimeout(hold.current)}
+            onTouchCancel={() => clearTimeout(hold.current)}
             onDoubleClick={() => canAct && onReply(item)}
           >
             {item.forwarded && isMessage && <span className="forwarded"><Forward size={13} aria-hidden /> Forwarded</span>}

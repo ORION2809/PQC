@@ -2243,6 +2243,28 @@ const BUGS = {
       return { there: !(back && changed && !texts.includes('a secret') && !texts.includes('the first plan')), seen: { texts } }
     },
   },
+  B119: {
+    words: 'Someone forwards a message, doesn’t wait for it and opens the chat it goes to: from then on that chat shows nothing new',
+    async run({ ann, ben }, c) {
+      const from = await c.together(ann.owner, [ben.owner], 'From here'), to = await c.together(ann.owner, [ben.owner], 'To there')
+      await c.move(ann, 'say', { room: from, text: 'take this along' })
+      await ann.enter(from)
+      await ann.page.evaluate(() => {
+        const { send } = WebSocket.prototype
+        WebSocket.prototype.send = function (data) { if (/"timeline.send"/.test(data)) { WebSocket.prototype.send = send; setTimeout(() => send.call(this, data), 2500) } else send.call(this, data) }
+      })
+      await ann.page.locator('.bubble', { hasText: 'take this along' }).last().click({ button: 'right' })
+      await ann.page.getByRole('menuitem', { name: 'Forward' }).click()
+      await ann.page.locator('.dialog .person', { hasText: 'To there' }).click(); await wait(300)
+      await ann.page.keyboard.press('Escape'); await wait(300)
+      await ann.page.locator('.chat-row', { hasText: 'To there' }).first().click()
+      const went = await until(async () => (await ann.look()).title === 'To there' && (await texts(ann)).includes('take this along'), 10_000); await wait(1500)
+      await c.move(ben, 'say', { room: to, text: 'and now?' })
+      const came = await until(async () => (await texts(ann)).includes('and now?'), 12_000)
+      await ann.home()
+      return { there: went ? !came : null, seen: { went: Boolean(went), came: Boolean(came) } }
+    },
+  },
   B118: {
     words: 'Someone who clicks everything twice: “Send” turns the microphone on, a name in “New chat” starts two chats, the details of a chat open and close again',
     async run({ ann, ben, cleo }, c) {
