@@ -864,6 +864,8 @@ await step(['C7', 'P5'], 'Someone removed from the group gets nothing that is wr
   await tomas.button('Back to chats').click()
 })
 await step(['C9'], 'Disappearing messages go for everyone', async () => {
+  const deleted = async () => (await I.getByText('Message deleted').count()) + (await M.getByText('Message deleted').count())
+  const before = await deleted()
   await mira.button('Chat details').click()
   await M.locator('.details .row', { hasText: 'Disappearing messages' }).click()
   await M.getByRole('radio', { name: '30 seconds' }).click()
@@ -876,7 +878,7 @@ await step(['C9'], 'Disappearing messages go for everyone', async () => {
   await until(async () => (await M.getByText('4711').count()) === 0, 'the sender still sees it', 10_000)
   // That the server deletes it too is B33 in tests/users/bugs.mjs.
   await wait(4000)
-  check((await I.getByText('Message deleted').count()) + (await M.getByText('Message deleted').count()) === 0, 'it says that somebody deleted it')
+  check((await deleted()) === before, 'it says that somebody deleted it')
 })
 await step(['A6'], 'App lock hides everything and opens with the passcode', async () => {
   await settings(mira, 'App lock')
