@@ -260,7 +260,10 @@ async fn register(server: &str, name: &str) -> (Device, String, String) {
         .as_str()
         .unwrap()
         .to_owned();
+    // Until the user says that they have it, it doesn't count.
     let state = device.run("app.state", json!({})).await;
+    assert_eq!(state["phase"], "needs_recovery");
+    let state = device.run("trust.recovery_kept", json!({})).await;
     assert_eq!(state["phase"], "ready");
     assert_eq!(state["protection"]["backup"], true);
     let user = state["user_id"].as_str().unwrap().to_owned();
@@ -3128,6 +3131,138 @@ async fn a_deletion_that_was_cut_short_is_finished_at_the_next_start() {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     panic!("the edit is still on the server");
+}
+
+/// Everyone in a chat may write call entries, and could write over someone else's twice, so that the
+/// server no longer says what stood there. Whoever comes later would never see that person.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_entry_in_a_call_that_was_written_over_comes_back() {
+    let Some(server) = server() else { return };
+    if std::env::var("NACRE_CALL_SERVICE").is_err() {
+        eprintln!("NACRE_CALL_SERVICE isn't set, so this test is skipped");
+        return;
+    }
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    bob.run("calls.join", json!({ "room": room })).await;
+    let phone = bob.run("app.state", json!({})).await["device_id"].clone();
+    let entry = format!(
+        "rooms/{room}/state/org.matrix.msc3401.call.member/_{bob_id}_{}_m.call",
+        phone.as_str().unwrap()
+    );
+    let hand = ByHand::new(&server, &carol_id).await;
+    for number in [1, 2] {
+        hand.ask("PUT", &entry, json!({ "x": number })).await;
+    }
+    for _ in 0..80 {
+        let now = hand.ask("GET", &entry, Value::Null).await;
+        if now["device_id"] == phone {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    panic!("Bob's entry is gone");
+}
+
+/// Two taps, one right after the other. The second one mustn't undo the first.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_people_who_are_blocked_at_once_are_both_blocked() {
+    let Some(server) = server() else { return };
+    let (alice, _, _) = register(&server, "alice").await;
+    let people = ["@one:pqc.localhost", "@two:pqc.localhost"];
+    let block = |user: &str| alice.run("people.block", json!({ "user": user, "on": true }));
+    tokio::join!(block(people[0]), block(people[1]));
+    alice
+        .until("both", "people.blocked", json!({}), |list| {
+            let list = list.to_string();
+            people.iter().all(|user| list.contains(user))
+        })
+        .await;
+}
+
+/// A deleted message takes what is on its way along, and its edits, even if their own deletion never
+/// comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_message_leaves_neither_edits_nor_files_that_were_on_their_way() {
+    let Some(server) = server() else { return };
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let (to_alice, to_bob) = (Between::new(&server).await, Between::new(&server).await);
+    let ((alice, _, _), (bob, bob_id, _)) = tokio::join!(
+        register(&to_alice.address, "alice"),
+        register(&to_bob.address, "bob")
+    );
+    let room = chat(&alice, &bob, &bob_id).await;
+    // Bob's line is slow.
+    to_bob.set(|request| {
+        if request.contains("/media/download") {
+            std::thread::sleep(Duration::from_secs(4));
+        }
+        None
+    });
+    let picture = json!({
+        "room": room, "name": "pier.png", "mime": "image/png", "width": 40, "height": 30,
+        "data": STANDARD.encode("pier".repeat(5000)), "caption": "The pier",
+    });
+    alice.run("timeline.send_file", picture).await;
+    let seen = bob.sees(&room, "The pier").await;
+    let (event, file) = (seen["event"].clone(), seen["file"]["source"].clone());
+    alice.sees(&room, "The pier").await;
+    let edit = json!({ "room": room, "event": event, "text": "The lighthouse" });
+    alice.run("timeline.edit", edit).await;
+    bob.sees(&room, "The lighthouse").await;
+
+    // Only the message itself is deleted.
+    let first = Mutex::new(true);
+    let gone = json!({ "errcode": "M_UNKNOWN", "error": "gone" });
+    to_alice.set(move |request| {
+        if !request.contains("/redact/") {
+            return None;
+        }
+        let mut first = first.lock().unwrap();
+        let answer = !std::mem::take(&mut *first);
+        answer.then(|| (400, gone.clone()))
+    });
+    let delete = json!({ "room": room, "event": event });
+    alice.run("timeline.delete", delete).await;
+    bob.messages(&room, "the deletion", |items| {
+        items.iter().any(|item| item["kind"] == "deleted")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    let found = bob
+        .run("timeline.search", json!({ "query": "lighthouse" }))
+        .await;
+    assert_eq!(found["results"].as_array().unwrap().len(), 0, "{found}");
+    to_bob.set(|request| {
+        let gone = json!({ "errcode": "M_NOT_FOUND", "error": "gone" });
+        request.contains("/media/").then_some((404, gone))
+    });
+    let got = bob.engine.dispatch("media.get", json!({ "source": file }));
+    got.await.expect_err("the file is still here");
+}
+
+/// Whoever closes the app before they wrote the new recovery key down has none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recovery_key_that_nobody_kept_doesnt_count() {
+    let Some(server) = server() else { return };
+    let (alice, _, _) = register(&server, "alice").await;
+    alice
+        .run("account.prove", json!({ "password": PASSWORD }))
+        .await;
+    alice.run("trust.create_recovery", json!({})).await;
+    let alice = alice.starts_again().await;
+    let state = alice.run("app.state", json!({})).await;
+    assert_eq!(state["phase"], "needs_recovery");
+    alice
+        .run("account.prove", json!({ "password": PASSWORD }))
+        .await;
+    alice.run("trust.create_recovery", json!({})).await;
+    let state = alice.run("trust.recovery_kept", json!({})).await;
+    assert_eq!(state["phase"], "ready");
 }
 
 #[path = "live/forger.rs"]

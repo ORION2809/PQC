@@ -26,11 +26,13 @@ static HEARD: Mutex<Option<(SystemTime, Instant)>> = Mutex::new(None);
 /// Whether the clock of this device just went on since the server last told the
 /// time. Not if someone set it, or if the device slept meanwhile.
 pub fn ran_on_since() -> bool {
-    const A_LITTLE: Duration = Duration::from_secs(5 * 60);
     let heard = *HEARD.lock().unwrap_or_else(|broken| broken.into_inner());
-    let Some((shown, at)) = heard else { return false };
-    let expected = shown + at.elapsed();
-    let now = SystemTime::now();
+    heard.is_some_and(|(shown, at)| ran_on(shown, at.elapsed(), SystemTime::now()))
+}
+
+fn ran_on(shown: SystemTime, passed: Duration, now: SystemTime) -> bool {
+    const A_LITTLE: Duration = Duration::from_secs(5 * 60);
+    let expected = shown + passed;
     now.duration_since(expected).unwrap_or_else(|earlier| earlier.duration()) < A_LITTLE
 }
 
@@ -99,9 +101,15 @@ mod tests {
         start_with(5 * 3_600_000);
         assert!(ahead().unwrap() < 4 * 3_600_000);
         assert!(ran_on_since());
-        *HEARD.lock().unwrap() = Some((SystemTime::now() - hour, Instant::now()));
-        let set = !ran_on_since();
-        // Another test may have heard an answer in between.
-        assert!(set || HEARD.lock().unwrap().is_some());
+    }
+
+    #[test]
+    fn test_a_clock_that_was_set_did_not_run_on() {
+        let (then, hour) = (SystemTime::now(), Duration::from_secs(60 * 60));
+        assert!(ran_on(then, hour, then + hour));
+        // It was set forward or back, or the device slept.
+        assert!(!ran_on(then, hour, then + 200 * hour));
+        assert!(!ran_on(then, hour, then - 2 * hour));
+        assert!(!ran_on(then, Duration::ZERO, then + hour));
     }
 }

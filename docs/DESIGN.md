@@ -150,8 +150,10 @@ older history with it. The owner chose that, so that a break-in at the server ha
 ## 6b. Messages that disappear
 
 The time is inside each encrypted message. When it's over, every device takes the message, its edits
-and its files off itself, by the time that it wrote down when the message came. It waits for nobody
-with that, so a server that keeps deletions back or tells a wrong time can't bring anything back. The
+and its files off itself, by the time that it wrote down when the message came. A server that keeps
+deletions back can't bring anything back. If the server's clock says that it isn't over yet, or the
+device hasn't heard from the server since its own clock was set, the message is only hidden, for a day
+at most. A clock that is wrong for a moment would empty it for good otherwise. The
 sender's device also deletes the message for everyone, and in a two-person chat the other device
 does so an hour later if the sender's hasn't. The setting itself is a room
 setting that the server can read and write, so a message gets the time that its sender saw above the

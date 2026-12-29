@@ -209,6 +209,9 @@ pub(crate) fn is_from_own_device(client: &Client, message: &ToDeviceMessage) -> 
     message.encryption_info.as_ref().is_some_and(own)
 }
 
+/// There as long as a new recovery key was made and nobody said that they have it.
+const NEW_RECOVERY: &[u8] = b"nacre.recovery.new";
+
 #[derive(Default, Deserialize)]
 struct New {
     /// The old recovery key is lost, and with it what only the backup has.
@@ -257,6 +260,13 @@ impl Engine {
                 }
                 // The old recovery key still works if this fails.
                 backup.prepare_renewal().await?;
+                // From here on it doesn't, and nobody has seen the new one until the interface says
+                // so. If the app ends before that, it asks for another one.
+                let store = client.state_store();
+                store
+                    .set_custom_value(NEW_RECOVERY, vec![1])
+                    .await
+                    .map_err(matrix_sdk::Error::from)?;
                 let store = encryption
                     .secret_storage()
                     .create_secret_store()
@@ -280,6 +290,17 @@ impl Engine {
                     self.emit("app.state", state);
                 }
                 Some(json!({ "recovery_key": key }))
+            }
+            // The user has the new recovery key.
+            "trust.recovery_kept" => {
+                let store = client.state_store();
+                store
+                    .remove_custom_value(NEW_RECOVERY)
+                    .await
+                    .map_err(matrix_sdk::Error::from)?;
+                let state = self.state().await?;
+                self.emit("app.state", &state);
+                Some(state)
             }
             // Approves this device and brings the history back.
             "trust.unlock_recovery" => {
@@ -332,6 +353,8 @@ impl Engine {
                         0
                     }
                 };
+                // This one works, whatever became of a new one.
+                let _ = client.state_store().remove_custom_value(NEW_RECOVERY).await;
                 self.emit("app.state", self.state().await?);
                 Some(json!({ "restored": restored }))
             }
@@ -539,7 +562,13 @@ impl Engine {
         let recovery = has_recovery(client).await.or(backup.then_some(true));
         // The recovery key from before opens nothing of a new identity.
         let unfinished = encryption.has_unfinished_cross_signing_reset().await?;
-        let recovery = if unfinished { Some(false) } else { recovery };
+        let store = client.state_store();
+        let unseen = store.get_custom_value(NEW_RECOVERY).await.ok().flatten();
+        let recovery = if unfinished || unseen.is_some() {
+            Some(false)
+        } else {
+            recovery
+        };
         let refused = self.0.identity_refused.load(Ordering::Relaxed);
         Ok(Protection {
             identity: !refused && encryption.get_user_identity(user).await?.is_some(),

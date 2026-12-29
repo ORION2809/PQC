@@ -368,12 +368,14 @@ impl EventCache {
         let (generic_update_sender, _) = channel(128);
         #[cfg(feature = "experimental-search")]
         let (search_index_sender, search_index_receiver) = mpsc::unbounded_channel();
+        let weak_client = WeakClient::from_inner(client);
         let linked_chunk_update_sender = LinkedChunkUpdateSender::new(
             #[cfg(feature = "experimental-search")]
             search_index_sender,
+            #[cfg(feature = "experimental-search")]
+            weak_client.clone(),
         );
 
-        let weak_client = WeakClient::from_inner(client);
         let client =
             weak_client.get().expect("Unreachable: `client` is still alive, it can be upgraded");
 
@@ -611,6 +613,21 @@ impl EventCache {
         &self,
     ) -> Receiver<(OwnedRoomId, Vec<matrix_sdk_base::event_cache::Event>)> {
         self.inner.linked_chunk_update_sender.subscribe_to_stored_events()
+    }
+
+    /// Not part of the upstream SDK: whoever got a batch of events from
+    /// [`Self::subscribe_to_stored_events`] has done what follows from them.
+    #[cfg(feature = "experimental-search")]
+    pub async fn has_seen_stored_events(&self, room_id: &RoomId) {
+        self.inner.linked_chunk_update_sender.has_seen(room_id).await
+    }
+
+    /// Not part of the upstream SDK: the rooms with events that nobody had seen
+    /// yet when the process ended the last time. To be asked once, after
+    /// subscribing. Each of them needs [`Self::has_seen_stored_events`] too.
+    #[cfg(feature = "experimental-search")]
+    pub async fn rooms_with_unseen_events(&self) -> Vec<OwnedRoomId> {
+        self.inner.linked_chunk_update_sender.unseen_from_before().await
     }
 
     /// Cleanly clear all the rooms' event caches.

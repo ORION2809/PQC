@@ -416,7 +416,11 @@ impl Engine {
             return self.is_here(active, file).await;
         }
         if !enough {
+            let claimed = active.is_claimed(file).await;
             let (result, fetched) = fetch(&active.client, one.source.clone(), most).await;
+            if claimed {
+                active.forget_if_unclaimed(file).await;
+            }
             active.add_to_today(one.from.clone(), fetched).await;
             match result {
                 Ok(_) => return self.is_here(active, file).await,
@@ -475,7 +479,11 @@ impl Engine {
             }
         }
         let most = at_most(&source, size, unasked);
+        let claimed = active.is_claimed(&source).await;
         let (bytes, fetched) = fetch(&active.client, source.clone(), most).await;
+        if claimed {
+            active.forget_if_unclaimed(&source).await;
+        }
         if unasked {
             let from = from.and_then(|one| one.from);
             active.add_to_today(from, fetched).await;
@@ -631,6 +639,20 @@ impl Active {
         }
         self.forget_files_of(&id).await;
         crate::ended::forget(&self.client, &id).await;
+    }
+
+    /// Whether a message here names this file.
+    async fn is_claimed(&self, file: &MediaSource) -> bool {
+        let key = format!("{CAME_WITH}{}", name(file));
+        self.saved::<CameWith>(key.as_bytes()).await.is_some()
+    }
+
+    /// Its message was deleted, or ended, while the file was on its way.
+    async fn forget_if_unclaimed(&self, file: &MediaSource) {
+        let _guard = self.files.owners.lock().await;
+        if !self.is_claimed(file).await {
+            remove(&self.client, file).await;
+        }
     }
 
     pub(crate) async fn forget_files_of(&self, message: &EventId) {

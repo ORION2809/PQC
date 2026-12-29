@@ -20,7 +20,8 @@ use matrix_sdk_base::{
     linked_chunk::{self, OwnedLinkedChunkId},
 };
 use ruma::{
-    OwnedEventId, OwnedMxcUri, OwnedRoomId, OwnedUserId, events::receipt::ReceiptEventContent,
+    OwnedEventId, OwnedMxcUri, OwnedRoomId, OwnedUserId, RoomId,
+    events::receipt::ReceiptEventContent,
 };
 use tokio::sync::broadcast::{Receiver, Sender};
 
@@ -135,6 +136,41 @@ pub struct LinkedChunkUpdateSender {
     /// Not part of the upstream SDK: the same for the app.
     #[cfg(feature = "experimental-search")]
     stored_events_sender: Sender<(OwnedRoomId, Vec<Event>)>,
+    #[cfg(feature = "experimental-search")]
+    unseen: std::sync::Arc<Unseen>,
+}
+
+/// Not part of the upstream SDK: the rooms with events that were stored, or
+/// are about to be, and that the app hasn't looked at yet.
+///
+/// The list is in the state store before the events are in theirs. So if the
+/// process ends in between, the app finds out at the next start.
+#[cfg(feature = "experimental-search")]
+#[derive(Debug)]
+struct Unseen {
+    client: crate::client::WeakClient,
+    /// How many batches of each room are under way.
+    rooms: tokio::sync::Mutex<BTreeMap<OwnedRoomId, usize>>,
+}
+
+#[cfg(feature = "experimental-search")]
+impl Unseen {
+    const KEY: &[u8] = b"stored_events_unseen";
+
+    async fn load(&self) -> Vec<OwnedRoomId> {
+        let Some(client) = self.client.get() else { return vec![] };
+        let saved = client.state_store().get_custom_value(Self::KEY).await;
+        let saved = saved.ok().flatten();
+        saved.and_then(|saved| serde_json::from_slice(&saved).ok()).unwrap_or_default()
+    }
+
+    async fn save(&self, rooms: &BTreeMap<OwnedRoomId, usize>) {
+        let Some(client) = self.client.get() else { return };
+        let list = serde_json::to_vec(&rooms.keys().collect::<Vec<_>>()).expect("a list of names");
+        if let Err(error) = client.state_store().set_custom_value_no_read(Self::KEY, list).await {
+            tracing::warn!("Couldn't note that events are being stored: {error}");
+        }
+    }
 }
 
 impl LinkedChunkUpdateSender {
@@ -143,6 +179,7 @@ impl LinkedChunkUpdateSender {
     pub fn new(
         #[cfg(feature = "experimental-search")]
         search_index_sender: tokio::sync::mpsc::UnboundedSender<(OwnedRoomId, Vec<Event>)>,
+        #[cfg(feature = "experimental-search")] client: crate::client::WeakClient,
     ) -> Self {
         Self {
             sender: Sender::new(128),
@@ -150,7 +187,49 @@ impl LinkedChunkUpdateSender {
             search_index_sender,
             #[cfg(feature = "experimental-search")]
             stored_events_sender: Sender::new(1024),
+            #[cfg(feature = "experimental-search")]
+            unseen: std::sync::Arc::new(Unseen { client, rooms: Default::default() }),
         }
+    }
+
+    /// To be called before events of a room are stored. Each call needs
+    /// [`Self::send_to_search_index`] or [`Self::has_seen`] afterwards.
+    #[cfg(feature = "experimental-search")]
+    pub async fn will_store(&self, room_id: &RoomId) {
+        if self.stored_events_sender.receiver_count() == 0 {
+            return;
+        }
+        let mut rooms = self.unseen.rooms.lock().await;
+        let batches = rooms.entry(room_id.to_owned()).or_default();
+        *batches += 1;
+        if *batches == 1 {
+            self.unseen.save(&rooms).await;
+        }
+    }
+
+    /// Whoever subscribed is done with one batch of events of this room.
+    #[cfg(feature = "experimental-search")]
+    pub async fn has_seen(&self, room_id: &RoomId) {
+        let mut rooms = self.unseen.rooms.lock().await;
+        let Some(batches) = rooms.get_mut(room_id) else { return };
+        *batches -= 1;
+        if *batches == 0 {
+            rooms.remove(room_id);
+            self.unseen.save(&rooms).await;
+        }
+    }
+
+    /// The rooms that weren't looked at when the process ended.
+    ///
+    /// They stay on the list, with one more batch each.
+    #[cfg(feature = "experimental-search")]
+    pub async fn unseen_from_before(&self) -> Vec<OwnedRoomId> {
+        let mut rooms = self.unseen.rooms.lock().await;
+        let before = self.unseen.load().await;
+        for room in &before {
+            *rooms.entry(room.clone()).or_default() += 1;
+        }
+        before
     }
 
     /// Send an update to all the observers.

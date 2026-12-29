@@ -252,7 +252,7 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
         newRecovery.set({ busy: false, key: null })
         recoveryKept.set(true)
         onDone?.()
-        const state = await attempt(run('app.state'))
+        const state = await attempt(run('trust.recovery_kept'))
         if (state) app.set(state)
       }}>
         <Field label="Last group" hint={`It has ${last.length} characters.`} error={wrong ? 'That’s not the last group. Look at your copy again.' : null}>

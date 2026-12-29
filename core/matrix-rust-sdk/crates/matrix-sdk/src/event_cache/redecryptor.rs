@@ -563,6 +563,8 @@ impl EventCacheInner {
             // are saved by then go on, here, to the search and to the caches.
             // The next try leaves them out, as they aren't UTDs any more, and
             // nobody would ever hear of them.
+            #[cfg(feature = "experimental-search")]
+            self.linked_chunk_update_sender.will_store(room_id).await;
             for (nth, event) in maybe_resolved_events
                 .iter()
                 .enumerate()
@@ -584,6 +586,12 @@ impl EventCacheInner {
                 maybe_resolved_in_memory_events
                     .retain(|event| event.event_id().is_none_or(|id| !unsaved.contains(id)));
                 event_ids.retain(|event_id| !unsaved.contains(event_id));
+            }
+
+            // Nothing is on its way to whoever sees new events.
+            #[cfg(feature = "experimental-search")]
+            if !maybe_resolved_events.iter().any(|event| event.as_resolved().is_some()) {
+                self.linked_chunk_update_sender.has_seen(room_id).await;
             }
 
             // Saving events doesn't notify the linked chunk update observers,

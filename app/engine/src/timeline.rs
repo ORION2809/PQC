@@ -988,6 +988,7 @@ async fn remember_endings(
             active.remember_ending(room, id, raw).await;
         }
     }
+    active.save_endings().await;
 }
 
 /// The message that this one replies to, if it isn't shown there yet.

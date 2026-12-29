@@ -262,6 +262,9 @@ pub(crate) struct ClientLocks {
     /// explanation.
     pub(crate) mark_as_dm_lock: Mutex<()>,
 
+    /// The same for the list of ignored users.
+    pub(crate) ignored_users_lock: Mutex<()>,
+
     /// Lock ensuring that only a single image pack may be enabled or disabled
     /// globally at once. Look at the
     /// [`Account::set_image_pack_enabled_globally()`] method for a more

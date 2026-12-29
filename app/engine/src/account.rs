@@ -455,6 +455,10 @@ impl Engine {
     async fn open_saved(&self) -> Result<()> {
         let key = self.key().await?;
         let Some(saved) = self.0.vault.load::<SavedSession>(&key, "session")? else {
+            // The app may have ended while it cleared this device.
+            if self.store_dir().exists() || self.0.dir.join("search").exists() {
+                self.wipe().await?;
+            }
             return Ok(());
         };
         if saved.ended {
@@ -782,8 +786,11 @@ impl Engine {
         saved.session.tokens.refresh_token = answer.refresh_token;
         saved.ended = false;
         Box::pin(client.restore_session(saved.session)).await?;
-        self.save_session(&client, &saved.server).await?;
         let encryption = client.encryption();
+        // Before the new session is saved. If the app ends in between, it asks for the password
+        // once more. The other way round nobody would do this any more.
+        encryption.write_with_new_keys().await?;
+        self.save_session(&client, &saved.server).await?;
         if let Err(error) = patiently!(encryption.continue_after_login()) {
             tracing::warn!("The server may not know this device's keys: {error}");
         }
@@ -1046,6 +1053,8 @@ impl Engine {
     /// Otherwise everything stays, and is closed until the user gives the
     /// password again.
     async fn session_ended(&self, for_now: bool) -> Result<()> {
+        // The server can say so while the account is still being opened. That comes only once.
+        drop(self.0.switching.lock().await);
         let active = self.active().await?;
         let Some(mut saved) = self.saved_session().await else {
             return Ok(());
@@ -1363,6 +1372,25 @@ mod tests {
         let state = engine.dispatch("app.clear", json!({})).await.unwrap();
         assert_eq!(state["phase"], "signed_out");
         assert!(!dir.path().join("store").exists());
+    }
+
+    #[tokio::test]
+    async fn what_a_sign_out_left_behind_goes_at_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = crate::vault::random_secret();
+        let engine = Engine::new(dir.path(), secret.clone()).unwrap();
+        engine.dispatch("app.start", json!({})).await.unwrap();
+        drop(engine);
+        for folder in ["store", "search"] {
+            std::fs::create_dir(dir.path().join(folder)).unwrap();
+            std::fs::write(dir.path().join(folder).join("words"), "hello").unwrap();
+        }
+        let engine = Engine::new(dir.path(), secret).unwrap();
+        let state = engine.dispatch("app.start", json!({})).await.unwrap();
+        assert_eq!(state["phase"], "signed_out");
+        for folder in ["store", "search"] {
+            assert!(!dir.path().join(folder).exists());
+        }
     }
 
     #[tokio::test]

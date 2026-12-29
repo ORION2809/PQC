@@ -12,8 +12,10 @@ struct Emptied<A>(A);
 
 /// Linux moves pieces from this size on without a copy, see `give_back`. They are parts of files, and
 /// making them grow by copying would take twice the memory. Elsewhere that's what happens anyway.
+/// Smaller ones than this can come from the heap, when it has a hole of that size. They'd be copied
+/// and left as they are.
 const LARGE: usize = if cfg!(all(target_os = "linux", target_env = "gnu")) {
-    256 * 1024
+    4 * 1024 * 1024
 } else {
     usize::MAX
 };
@@ -52,7 +54,8 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Emptied<A> {
         // SAFETY: the caller promises that `size` isn't zero and fits the alignment. What's cut off
         // is theirs until the memory is given back.
         unsafe {
-            if kept >= LARGE {
+            // For an alignment that is out of the ordinary, `System` copies by itself.
+            if kept >= LARGE && layout.align() <= 16 {
                 empty(start.add(kept), layout.size() - kept);
                 return self.0.realloc(start, layout, size);
             }
@@ -128,8 +131,15 @@ mod tests {
     fn nothing_stays_in_memory_that_is_given_back() {
         let memory = Emptied(Looks);
         let layout = |size| Layout::from_size_align(size, 8).unwrap();
-        let large = 256 * 1024;
-        for (size, new) in [(32, 64), (32, 16), (large, 2 * large), (large, 100)] {
+        let large = 4 * 1024 * 1024;
+        let some = 300 * 1024;
+        for (size, new) in [
+            (32, 64),
+            (32, 16),
+            (some, 2 * some),
+            (large, 2 * large),
+            (large, 100),
+        ] {
             // SAFETY: the sizes and the alignment are those that the memory was asked for with.
             unsafe {
                 let start = memory.alloc(layout(size));

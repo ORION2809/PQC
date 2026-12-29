@@ -7,7 +7,10 @@
 
 use std::{
     collections::{BTreeMap, HashSet},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -61,11 +64,21 @@ struct Ending {
 
 impl Ending {
     /// Whether the server's clock says that it's over too, or nobody has to ask it.
-    fn agrees(&self) -> bool {
+    fn agrees(&self, there: Option<u64>) -> bool {
         // The clocks differ a little, and the server tells its time in whole seconds.
         const A_LITTLE: u64 = 60_000;
         let Some(end) = self.there else { return true };
-        crate::clock::there_for_sure().is_some_and(|there| end <= there + A_LITTLE)
+        there.is_some_and(|there| end <= there + A_LITTLE)
+    }
+
+    /// Whether to leave the message alone for now, though this device's clock says that it's over.
+    /// The server can't put the end off for more than a day.
+    fn is_doubtful(&mut self, now: u64, there: Option<u64>) -> bool {
+        if self.emptied || self.agrees(there) {
+            return false;
+        }
+        let since = *self.doubt.get_or_insert(now);
+        (since..since + DAY).contains(&now)
     }
 }
 
@@ -74,6 +87,9 @@ impl Ending {
 pub(crate) struct Endings {
     list: tokio::sync::Mutex<Option<BTreeMap<OwnedEventId, Ending>>>,
     changed: tokio::sync::Notify,
+    /// Something in the list isn't saved yet. A long history brings many at once, and the list is
+    /// written as a whole.
+    unsaved: AtomicBool,
     /// What someone is taking back right now.
     at_work: std::sync::Mutex<HashSet<OwnedEventId>>,
 }
@@ -166,7 +182,7 @@ pub(crate) async fn on_this_device(room: &Room, event: &EventId) -> Option<Timel
 /// Anyone can say that they edited it. The sender can't delete what others wrote. And this device
 /// signs that its owner deletes the event, so the server can't be the one who says which: what isn't
 /// from inside the encryption doesn't count.
-async fn edits_of(room: &Room, event: &EventId) -> Result<Vec<OwnedEventId>> {
+pub(crate) async fn edits_of(room: &Room, event: &EventId) -> Result<Vec<OwnedEventId>> {
     let client = room.client();
     let cache = client.event_cache();
     let cache = cache.ok_or_else(|| internal("There’s no event cache"))?;
@@ -279,14 +295,13 @@ impl Engine {
             }
             // What is emptied here can't be brought back. A clock that is wrong for a moment, with
             // a battery that was empty or a date set by hand, is no reason for that.
-            if !ending.emptied && !ending.agrees() {
-                let since = *ending.doubt.get_or_insert_with(now);
-                if (since..since + DAY).contains(&now()) {
-                    let ending = ending.clone();
+            let before = ending.doubt;
+            if ending.is_doubtful(now(), crate::clock::there_for_sure()) {
+                if ending.doubt != before {
                     active.put_ending(&id, Some(ending)).await;
-                    wait = wait.min(TRY_AGAIN);
-                    continue;
                 }
+                wait = wait.min(TRY_AGAIN);
+                continue;
             }
             let Some(room) = active.client.get_room(&ending.room) else {
                 active.forget_files_of(&id).await;
@@ -391,6 +406,7 @@ impl Active {
         Ok(())
     }
 
+    /// Call `save_endings` after the last one.
     pub(crate) async fn remember_ending<T>(&self, room: &Room, id: &EventId, event: &Raw<T>) {
         let Some(at) = expires_at(event) else { return };
         if self.endings().await.contains_key(id) {
@@ -415,8 +431,11 @@ impl Active {
             doubt: None,
         };
         crate::ended::remember(&self.client, id, ending.at).await;
-        self.change_endings(|all| drop(all.insert(id.to_owned(), ending)))
-            .await;
+        // `endings` has read them.
+        if let Some(all) = self.endings.list.lock().await.as_mut() {
+            all.insert(id.to_owned(), ending);
+            self.endings.unsaved.store(true, Ordering::Relaxed);
+        }
         self.endings.changed.notify_one();
     }
 
@@ -508,6 +527,17 @@ impl Active {
         let mut list = self.endings.list.lock().await;
         let Some(all) = list.as_mut() else { return };
         change(all);
+        self.write_endings(all).await;
+    }
+
+    pub(crate) async fn save_endings(&self) {
+        if self.endings.unsaved.load(Ordering::Relaxed) {
+            self.change_endings(|_| ()).await;
+        }
+    }
+
+    async fn write_endings(&self, all: &BTreeMap<OwnedEventId, Ending>) {
+        self.endings.unsaved.store(false, Ordering::Relaxed);
         let saved = serde_json::to_vec(all).unwrap_or_default();
         if let Err(error) = self
             .client
@@ -523,6 +553,32 @@ impl Active {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clock_that_is_wrong_for_a_moment_empties_nothing() {
+        let end = 1_000 * DAY;
+        let mut ending = Ending {
+            room: OwnedRoomId::try_from("!room:example.org").unwrap(),
+            at: end,
+            own: false,
+            taken_back: false,
+            if_begun: false,
+            emptied: false,
+            edits: vec![],
+            there: Some(end),
+            doubt: None,
+        };
+        // Both clocks agree.
+        assert!(!ending.clone().is_doubtful(end, Some(end)));
+        // This one is nine days ahead, or the server hasn't said anything yet.
+        assert!(ending.is_doubtful(end + 2 * DAY, Some(end - 7 * DAY)));
+        assert!(ending.clone().is_doubtful(end + 2 * DAY, None));
+        // Whatever the server says a day later, it's over.
+        assert!(!ending.clone().is_doubtful(end + 3 * DAY, Some(0)));
+        // What someone took back doesn't wait for a time.
+        ending.there = None;
+        assert!(!ending.is_doubtful(end, None));
+    }
 
     #[test]
     fn a_time_that_no_calendar_knows_becomes_now() {

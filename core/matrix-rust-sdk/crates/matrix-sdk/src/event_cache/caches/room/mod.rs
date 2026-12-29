@@ -361,18 +361,21 @@ impl RoomEventCache {
         }
 
         // The words go from the search index as well.
+        if !redactions.is_empty() {
+            state.linked_chunk_update_sender.will_store(&self.inner.room_id).await;
+        }
         state.linked_chunk_update_sender.send_to_search_index(self.inner.room_id.clone(), redactions);
 
+        // Also when nothing of it is loaded: the room's record holds the words of its
+        // newest message, and is made again after this.
         let diffs = state.room_linked_chunk_mut().updates_as_vector_diffs();
-        if !diffs.is_empty() {
-            state.update_sender.send(
-                RoomEventCacheUpdate::UpdateTimelineEvents(TimelineVectorDiffs {
-                    diffs,
-                    origin: EventsOrigin::Cache,
-                }),
-                Some(RoomEventCacheGenericUpdate { room_id: self.inner.room_id.clone() }),
-            );
-        }
+        state.update_sender.send(
+            RoomEventCacheUpdate::UpdateTimelineEvents(TimelineVectorDiffs {
+                diffs,
+                origin: EventsOrigin::Cache,
+            }),
+            Some(RoomEventCacheGenericUpdate { room_id: self.inner.room_id.clone() }),
+        );
 
         Ok(())
     }

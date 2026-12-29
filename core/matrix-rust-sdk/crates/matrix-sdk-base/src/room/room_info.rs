@@ -1420,7 +1420,7 @@ pub fn apply_redaction(
 ) -> Option<Raw<AnySyncTimelineEvent>> {
     use ruma::canonical_json::{RedactedBecause, redact_in_place};
 
-    let mut event_json = match event.deserialize_as() {
+    let mut event_json = match event.deserialize_as().or_else(|_| without_content(event)) {
         Ok(json) => json,
         Err(e) => {
             warn!("Failed to deserialize latest event: {e}");
@@ -1445,6 +1445,20 @@ pub fn apply_redaction(
 
     let raw = Raw::new(&event_json).expect("CanonicalJsonObject must be serializable");
     Some(raw.cast_unchecked())
+}
+
+/// Not part of the upstream SDK: an event whose content isn't canonical JSON,
+/// with a number like 0.5 for example. Nobody checks that inside the
+/// encryption, and the event could never be redacted.
+fn without_content(
+    event: &Raw<AnySyncTimelineEvent>,
+) -> serde_json::Result<ruma::CanonicalJsonObject> {
+    let event: serde_json::Map<String, serde_json::Value> = event.deserialize_as_unchecked()?;
+    let kept = ["type", "event_id", "sender", "state_key", "origin_server_ts", "room_id"];
+    let mut kept: serde_json::Map<_, _> =
+        event.into_iter().filter(|(key, _)| kept.contains(&key.as_str())).collect();
+    kept.insert("content".to_owned(), serde_json::json!({}));
+    serde_json::from_value(kept.into())
 }
 
 /// Indicates that a notable update of `RoomInfo` has been applied, and why.
