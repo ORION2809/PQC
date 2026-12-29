@@ -2913,6 +2913,29 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !rang ? null : !gone || !missed, seen: { was, rang, gone: Boolean(gone), missed: Boolean(missed) } }
     },
   },
+  B134: {
+    words: 'While messages keep arriving, looking for a person asks the server again with each of them, or never',
+    async run({ ann, ben, pair }) {
+      await ann.enter(pair); await ben.enter(pair); await ann.home()
+      await ann.page.evaluate(() => {
+        window.asked = 0
+        const send = WebSocket.prototype.send
+        WebSocket.prototype.send = function (what) { if (String(what).includes('"people.search"')) window.asked++; return send.call(this, what) }
+      })
+      let on = true
+      const box = ben.page.getByRole('textbox', { name: /^Message/ })
+      const busy = (async () => { for (let n = 0; on; n++) { await box.fill(`line ${n}`); await box.press('Enter'); await wait(100) } })()
+      await wait(1500)
+      await ann.button('New chat').first().click()
+      await ann.page.getByRole('searchbox', { name: 'Find people' }).fill('cleo')
+      const found = await until(() => ann.page.locator('.dialog .person', { hasText: '@cleo:' }).count(), 6000)
+      await wait(3000)
+      const asked = await ann.page.evaluate(() => window.asked)
+      on = false; await busy
+      await ann.page.keyboard.press('Escape')
+      return { there: !found || asked !== 1, seen: { found: Boolean(found), asked } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

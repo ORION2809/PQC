@@ -17,8 +17,11 @@ export function usePeople(query: string) {
       const people = new Map<string, Person>()
       for (const { contact, invited, name, avatar } of known ?? []) if (contact && !invited && !people.has(contact)) people.set(contact, { user_id: contact, name, avatar })
       setPeople([...people.values()].slice(0, 12))
-      return
     }
+  }, [wanted, known])
+  // The chats change with every message that arrives, and nobody is looked for again because of that.
+  useEffect(() => {
+    if (!wanted) return
     let current = true
     const wait = setTimeout(async () => {
       const answer = await attempt(run<{ people: Person[] }>('people.search', { query: wanted }))
@@ -29,7 +32,7 @@ export function usePeople(query: string) {
       current = false
       clearTimeout(wait)
     }
-  }, [wanted, known])
+  }, [wanted])
   return people
 }
 
