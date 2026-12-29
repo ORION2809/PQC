@@ -4106,6 +4106,7 @@ dependencies = [
  "libc",
  "nacre-engine",
  "objc2",
+ "objc2-app-kit",
  "objc2-foundation",
  "objc2-ui-kit",
  "security-framework 3.5.1",

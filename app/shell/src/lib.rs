@@ -9,6 +9,9 @@ compile_error!("the test driver lets other programs use the app, so a release ca
 
 #[cfg(windows)]
 mod clipboard;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[path = "clipboard_apple.rs"]
+mod clipboard;
 #[cfg(target_os = "ios")]
 mod cover;
 #[cfg(feature = "test-driver")]
@@ -89,7 +92,7 @@ fn came_from_elsewhere(app: AppHandle, path: std::path::PathBuf) {
     let _ = (app, path);
 }
 
-/// Copies the recovery key so that the system doesn't keep it. False where it can't be told, and the
+/// Copies the recovery key so that the system neither keeps it nor passes it on. False where it can't be told, and the
 /// page copies it by itself then.
 #[tauri::command]
 fn copy_secret(window: tauri::WebviewWindow, text: String) -> bool {
@@ -100,6 +103,10 @@ fn copy_secret(window: tauri::WebviewWindow, text: String) -> bool {
     {
         Ok(Ok(())) => return true,
         problem => tracing::warn!("The clipboard doesn't take the marks: {problem:?}"),
+    }
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    if clipboard::copy_secret(&text) {
+        return true;
     }
     #[cfg(not(windows))]
     let _ = (window, text);
