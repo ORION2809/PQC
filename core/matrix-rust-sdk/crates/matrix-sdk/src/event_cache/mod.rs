@@ -146,6 +146,10 @@ pub enum EventCacheError {
     #[error(transparent)]
     PaginationError(Arc<crate::Error>),
 
+    /// The task that ran a pagination ended before the pagination did.
+    #[error("The pagination stopped before it was over.")]
+    PaginationStopped,
+
     /// An error has been observed while initiating an event-focused timeline.
     #[error(transparent)]
     InitialPaginationError(#[from] PaginatorError),
