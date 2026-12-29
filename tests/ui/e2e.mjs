@@ -122,7 +122,10 @@ const tomas = (people.tomas = await (phone ? device(phone, FRONT) : person(`toma
 const [M, T] = [mira.page, tomas.page]
 const settings = async (one, page) => {
   await one.button('Settings').last().click()
-  if (page) await one.page.locator('.settings .row', { hasText: page }).first().click()
+  if (!page) return
+  await one.page.locator('.settings .row', { hasText: page }).first().click()
+  // What stands at the same place on that page doesn't hear a second press right after the first.
+  await wait(400)
 }
 const close = (one) => one.page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).last().click()
 const menu = async (one, text, entry) => {

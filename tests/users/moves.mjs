@@ -43,7 +43,10 @@ async function own(g, c, test) {
 const settings = async (g, page) => {
   await g.home()
   await g.button('Settings').last().click()
-  if (page) await g.page.locator('.settings .row', { hasText: page }).first().click()
+  if (!page) return
+  await g.page.locator('.settings .row', { hasText: page }).first().click()
+  // What stands at the same place on that page doesn't hear a second press right after the first.
+  await wait(400)
 }
 const shut = async (g) => { for (let tries = 0; tries < 4 && (await g.look()).dialogs.length; tries++) { await g.page.keyboard.press('Escape'); await wait(120) } }
 async function details(g, room) {
