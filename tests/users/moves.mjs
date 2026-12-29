@@ -351,7 +351,14 @@ export const MOVES = {
       const other = await g.look()
       if (other.query) { if (other.open && g.size !== 'desktop') await g.button('Back to chats').click().catch(() => {}); await g.button('Clear search').click().catch(() => {}) }
       // The newest twenty of a chat are shown, so only no result at all is wrong.
-      if (there && !found && g.since < Date.now() - 120_000) return { finding: 'search-misses', words: 'Search finds nothing for a word that this person wrote themselves', seen: { word, token, list } }
+      if (there && !found && g.since < Date.now() - 120_000) {
+        // What helps to find out why: when it reached the server, what the engine finds, and whether it's found a little later.
+        const ask = () => g.page.evaluate((query) => window.ear.run('timeline.search', { query }).then((one) => JSON.stringify(one).slice(0, 300), (one) => one.message), word)
+        const event = [...c.book.events].filter(([, key]) => key.endsWith(` ${token}`)).map(([id]) => id)
+        const sent = [...(c.book.server?.() ?? new Map()).values()].flat().find((one) => event.includes(one.id))?.at
+        const engine = [await ask()]; await wait(20_000); engine.push(await ask())
+        return { finding: 'search-misses', words: 'Search finds nothing for a word that this person wrote themselves', seen: { word, token, list, sent: sent ? c.book.now() - sent : null, engine } }
+      }
     },
   },
   // ---------------------------------------------------------------- calls

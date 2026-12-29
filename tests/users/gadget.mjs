@@ -10,14 +10,15 @@ export const SIZES = { phone: '390x844', small: '320x568', desktop: '1280x820', 
 
 /** Runs in the page before the app does. */
 function ear({ skew }) {
-  // The page's own idea of the time follows the clock of its device.
-  if (skew) {
-    const Real = Date
+  // The page's own idea of the time follows the clock of its device, also when a day passes at once.
+  const Real = Date
+  window.shiftClock = (skew) => {
     window.Date = class extends Real {
       constructor(...rest) { rest.length ? super(...rest) : super(Real.now() + skew) }
       static now() { return Real.now() + skew }
     }
   }
+  if (skew) window.shiftClock(skew)
   const ear = (window.ear = { pending: new Map(), rooms: null, opened: [], state: null, online: null, writing: {} })
   const short = (args) => JSON.parse(JSON.stringify(args ?? {}, (key, value) => (typeof value === 'string' && value.length > 6000 ? `${value.length} letters` : value)))
   const tell = (one) => window.told?.(one)
@@ -222,7 +223,8 @@ export class Gadget {
   async tidy() {
     for (let tries = 0; tries < 8; tries++) {
       const now = await this.look()
-      if (now.recording) { await this.button('Throw away').click().catch(() => {}); continue }
+      // Someone's request to compare can lie on top of it.
+      if (now.recording && !now.dialogs.length) { await this.button('Throw away').click().catch(() => {}); continue }
       if (now.menu || now.picker) { await this.page.keyboard.press('Escape'); await wait(80); if ((await this.look()).menu) await this.page.locator('.menu-back').click({ position: { x: 2, y: 2 } }).catch(() => {}); continue }
       if (now.dialogs.length) {
         // The last one is on top. Escape is what the system offers everywhere.

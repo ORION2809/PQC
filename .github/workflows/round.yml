@@ -10,11 +10,11 @@ jobs:
   plan:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    outputs: { linux: "${{ steps.read.outputs.linux }}", minutes: "${{ steps.read.outputs.minutes }}", phones: "${{ steps.read.outputs.phones }}", round: "${{ steps.read.outputs.round }}" }
+    outputs: { linux: "${{ steps.read.outputs.linux }}", minutes: "${{ steps.read.outputs.minutes }}", phones: "${{ steps.read.outputs.phones }}", round: "${{ steps.read.outputs.round }}", iphones: "${{ steps.read.outputs.iphones }}" }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - id: read
-        run: for key in linux minutes phones round; do echo "$key=$(jq -c .$key tests/users/round.json)" >> "$GITHUB_OUTPUT"; done
+        run: for key in linux minutes phones round iphones; do echo "$key=$(jq -c .$key tests/users/round.json)" >> "$GITHUB_OUTPUT"; done
   linux:
     needs: plan
     strategy:
@@ -139,7 +139,8 @@ jobs:
           adb shell top -b -n 1 -m 12 | cut -c1-150 || true
   iphone:
     needs: plan
-    if: needs.plan.outputs.phones != '0'
+    # Macs are few, and the iPhone test needs them too.
+    if: needs.plan.outputs.phones != '0' && needs.plan.outputs.iphones == 'true'
     runs-on: macos-15
     timeout-minutes: 170
     env: { CARGO_INCREMENTAL: 0 }

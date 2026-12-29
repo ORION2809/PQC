@@ -189,6 +189,8 @@ async function line(ports, seed, port = 0) {
         if (request.socket.stale) return void from.resume()
         answer.writeHead(from.statusCode, from.headers)
         from.pipe(answer)
+        // For whoever wants to see what the server said.
+        if (me.heard) { const parts = []; from.on('data', (part) => parts.push(part)); from.on('end', () => me.heard(request, from, Buffer.concat(parts))) }
         from.on('error', () => answer.destroy())
       })
       forward.on('error', () => answer.destroy())

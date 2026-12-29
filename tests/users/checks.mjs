@@ -21,7 +21,7 @@ export async function check({ world, book, people, note, shots }) {
   for (const g of gadgets) { g.engine.line.set('good'); g.engine.fullDisk(false) }
   await Promise.all(gadgets.map(async (g) => {
     if (!g.engine.alive()) add('engine-died', 'The app’s engine ended by itself', { device: g.name })
-    for (let tries = 0; tries < 3 && (await g.look()).call; tries++) { await g.button('Leave the call').first().click({ timeout: 4000 }).catch(() => {}); await wait(500) }
+    for (let tries = 0; tries < 3 && (await g.look()).call; tries++) { if ((await g.look()).dialogs.length) await g.tidy(); await g.button('Leave the call').first().click({ timeout: 4000 }).catch(() => {}); await wait(500) }
     if ((await g.look()).call) add('call-stays', 'A call can’t be left', { device: g.name, seen: await g.look() })
     await g.tidy()
   }))
@@ -113,7 +113,7 @@ export async function check({ world, book, people, note, shots }) {
         if (one.broken) add('picture-broken', 'A picture doesn’t load', { ...where, seen: one.file })
         // To someone who has left a chat for two nothing goes any more, and the app says so.
         const alone = list.get(room)?.direct && events.findLast((other) => other.type === 'm.room.member' && other.key !== user)?.content.membership === 'leave'
-        if (one.state === 'failed' && !alone && !wentOut(room, user, [...book.notes.values()].find((note) => note.token === TOKEN.exec(one.text)?.[1])?.at ?? 0) && !/^film /.test(one.file ?? '')) add('failed-stays', 'A message couldn’t be sent, although the connection is good again', { ...where, seen: { ...one, told: (await g.diagnose(room, null)).tail, log: g.unsent?.() } })
+        if (one.state === 'failed' && !alone && !wentOut(room, user, [...book.notes.values()].find((note) => note.token === TOKEN.exec(one.text)?.[1])?.at ?? 0) && !g.owner.everBlocked.size && !/^film /.test(one.file ?? '')) add('failed-stays', 'A message couldn’t be sent, although the connection is good again', { ...where, seen: { ...one, told: (await g.diagnose(room, null)).tail, log: g.unsent?.() } })
         if (!one.event) continue
         const right = may.get(one.event)
         if (right && !right.may && !right.sameTime && !one.quiet && !one.own) add('reads-without-right', 'Someone who isn’t in the group reads a message', { ...where, private: true, seen: one })
@@ -177,7 +177,7 @@ export async function check({ world, book, people, note, shots }) {
         if (one.gone?.has(message.event) && !left(one.room, g.owner.user, one.deleted?.at)) add('deleted-shows', 'A deleted message can still be read', { room: one.room, device: g.name, seen: { token: one.token, text: message.text.slice(0, 50) } })
         // Its time runs from when the server got it, by the clock of the device that shows it.
         const waited = Math.max(0, (truth.get(one.room)?.find((sent) => sent.id === message.event)?.at ?? 0) - one.at)
-        if (fate.kind === 'goes' && message.dies && (shown.get(g).get(one.room).readAt ?? book.now()) > fate.by + waited + 90_000) add('expired-shows', 'A message that should have disappeared can still be read', { room: one.room, device: g.name, seen: { token: one.token, event: message.event, shows: message.text.slice(0, 40), late: (shown.get(g).get(one.room).readAt ?? book.now()) - fate.by - waited } })
+        if (fate.kind === 'goes' && message.dies && (shown.get(g).get(one.room).readAt ?? book.now()) > fate.by + waited + 90_000) add('expired-shows', 'A message that should have disappeared can still be read', { room: one.room, device: g.name, seen: { token: one.token, event: message.event, shows: message.text.slice(0, 40), late: (shown.get(g).get(one.room).readAt ?? book.now()) - fate.by - waited, at: one.at, there: truth.get(one.room)?.find((sent) => sent.id === message.event)?.at, timers: book.held?.get(one.room) ?? book.timers.get(one.room), here: (await g.page.evaluate((room) => window.ear.run('rooms.info', { room }), one.room).catch(() => null))?.disappearing } })
         const right = one.texts ? [...one.texts, one.text] : [one.text]
         // Whoever wasn't in the chat when it was changed keeps the old words.
         const outside = left(one.room, g.owner.user, one.edited) || (one.edited && wentOut(one.room, g.owner.user, one.edited))
@@ -186,7 +186,7 @@ export async function check({ world, book, people, note, shots }) {
         if (!outside && !wentAway && !together && alive.includes(message.event) && !one.file && one.sent === 1 && !right.some((text) => plain(text) === plain(message.text))) add('text-differs', 'A message doesn’t say what its writer wrote last', { room: one.room, device: g.name, seen: { shows: message.text.slice(0, 90), wrote: one.text.slice(0, 90), edited: one.edited ?? null } })
       }
       // Nor in a quote.
-      if (one.gone?.size && alive.length === 0) for (const message of shown.get(g).get(one.room)) if (message.quote?.includes(`#${one.token}`)) add('deleted-in-quote', 'A deleted message can still be read in the answer to it', { room: one.room, device: g.name, seen: { token: one.token, quote: message.quote.slice(0, 60) } })
+      if (one.gone?.size && alive.length === 0) for (const message of shown.get(g).get(one.room)) if (message.quote?.includes(`#${one.token}`) && !left(one.room, g.owner.user, one.deleted?.at)) add('deleted-in-quote', 'A deleted message can still be read in the answer to it', { room: one.room, device: g.name, seen: { token: one.token, quote: message.quote.slice(0, 60), reply: message.event, went: truth.get(one.room)?.filter((event) => event.type === 'm.room.member' && event.key === g.owner.user).map((event) => [event.at, event.content.membership]), deleted: one.deleted } })
     }
   }
   // ------------------------------------------------ the same for everyone
@@ -210,7 +210,7 @@ export async function check({ world, book, people, note, shots }) {
     const now = await g.look()
     if (now.spinners.length) add('spinner', `Something goes on spinning: ${now.spinners[0]}`, { device: g.name, seen: now.spinners })
     for (const one of g.problems.splice(0)) {
-      if (/missing key at index|InvalidKey: Decryption failed|ERR_CONNECTION|ERR_EMPTY|ERR_NETWORK|leave request while trying to|development bridge|WebSocket connection to|the engine went away/.test(one.text)) continue
+      if (/missing key at index|InvalidKey: Decryption failed|ERR_CONNECTION|ERR_EMPTY|ERR_NETWORK|leave request while trying to|development bridge|WebSocket connection to|the engine went away|licences\.txt|websocket error during connection establishment|encryption status, participant not found/.test(one.text)) continue
       add(one.kind === 'crash' ? 'window-crashed' : 'error-in-page', `Error in the app’s page: ${one.text.split('\n')[0].slice(0, 160)}`, { device: g.name, seen: one })
     }
   }

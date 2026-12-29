@@ -558,7 +558,20 @@ async fn accept(client: &Client, room: &Room) -> Result<()> {
     }
     // Someone who taps twice, or taps again after a lost answer, is in already.
     if room.state() != RoomState::Joined {
-        room.join().await?;
+        room.join().await.map_err(|error| {
+            // Everyone has left, or it was taken back and this device hasn't heard yet.
+            let said = error
+                .as_client_api_error()
+                .map(|said| said.status_code.as_u16());
+            if matches!(said, Some(403 | 404)) {
+                Error::new(
+                    "invitation_over",
+                    "This invitation isn’t good any more. Ask for a new one.",
+                )
+            } else {
+                error.into()
+            }
+        })?;
     }
     Ok(())
 }
@@ -747,10 +760,16 @@ async fn summary(room: &Room) -> Value {
     };
     let muted = room.cached_user_defined_notification_mode() == Some(RoomNotificationMode::Mute);
 
+    let left = match &contact {
+        Some(contact) if !invited && !over => has_left(room, contact).await,
+        _ => false,
+    };
+
     json!({
         "id": room.room_id(),
         "name": name(room).await,
         "avatar": avatar(room, contact.as_deref()).await,
+        "left": left,
         "direct": is_dm,
         "contact": contact,
         "invited": invited,
@@ -999,6 +1018,7 @@ fn is_admin(member: &RoomMember) -> bool {
 
 /// Who has to become admin when this person goes, because no other admin would be left: whoever
 /// joined first. Nobody could rename the group, take someone out or name an admin ever again.
+/// Someone I've blocked only gets it if nobody else is there.
 async fn heir(room: &Room, members: &[RoomMember]) -> Option<OwnedUserId> {
     if room.state() != RoomState::Joined || is_direct(room).await {
         return None;
@@ -1009,13 +1029,21 @@ async fn heir(room: &Room, members: &[RoomMember]) -> Option<OwnedUserId> {
         member.user_id() != own && *member.membership() == MembershipState::Join
     };
     if !me.can_send_state(StateEventType::RoomPowerLevels)
-        || members.iter().filter(there).any(is_admin)
+        || members
+            .iter()
+            .filter(there)
+            .any(|member| member.can_send_state(StateEventType::RoomPowerLevels))
     {
         return None;
     }
     let since = |member: &&RoomMember| {
         let at = member.event().origin_server_ts();
-        (at.is_none(), at, member.user_id().to_owned())
+        (
+            member.is_ignored(),
+            at.is_none(),
+            at,
+            member.user_id().to_owned(),
+        )
     };
     let first = members.iter().filter(there).min_by_key(since)?;
     Some(first.user_id().to_owned())

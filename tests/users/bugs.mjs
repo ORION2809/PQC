@@ -1518,8 +1518,11 @@ const BUGS = {
       await g.button('Voice call').click()
       const rang = await until(() => mia.page.getByTestId('incoming').isVisible(), 12_000)
       await g.button('Leave the call').first().click({ timeout: 3000 }).catch(() => {})
+      // Her own message goes in time too, by the clock that she sees.
+      const own = (await run(mia, 'timeline.open', { room })).items?.findLast((one) => one.own && one.expires_at)
+      const left = own && Math.round((own.expires_at - await mia.page.evaluate(() => Date.now())) / 1000)
       mia.engine.clock(0)
-      return { there: !rang || Object.values(read).some((all) => all.split(', ').length !== 2), seen: { rang: Boolean(rang), read } }
+      return { there: !rang || !(left > 200 && left < 310) || Object.values(read).some((all) => all.split(', ').length !== 2), seen: { rang: Boolean(rang), read, left } }
     },
   },
   B73: {
@@ -1821,6 +1824,35 @@ const BUGS = {
       return { there: said.some((one) => one.gone === false || one.words === 0), seen: { said } }
     },
   },
+  B97: {
+    words: 'The other one of a chat for two has left: the text box is still there, and nothing that’s written there can be sent',
+    async run({ ben, cleo }) {
+      const run = (g, command, args = {}) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const { room } = await run(cleo, 'rooms.start_chat', { user: ben.owner.user })
+      if (!(await until(async () => (await ben.rooms())?.some((one) => one.id === room), 20_000))) return { there: null, seen: 'the invitation didn’t come' }
+      if ((await ben.rooms()).find((one) => one.id === room).invited) await run(ben, 'rooms.accept', { room })
+      await until(() => ben.enter(room), 12_000); await until(async () => (await ben.look()).draft !== null, 12_000)
+      await ben.field.fill('not finished yet'); await wait(900)
+      await run(cleo, 'rooms.leave', { room })
+      const told = await until(async () => /left this chat/.test(await ben.page.locator('.blocked').innerText({ timeout: 300 }).catch(() => '')), 12_000)
+      const box = await ben.page.getByRole('textbox', { name: 'Message', exact: true }).count()
+      if (told) await ben.button('Start a new one').click()
+      const next = told && await until(async () => { const now = await ben.look(); return now.room && now.room !== room && now.draft !== null && now }, 20_000)
+      return { there: !(told && !box && next?.draft === 'not finished yet'), seen: { told: Boolean(told), box, draft: next?.draft } }
+    },
+  },
+  B96: {
+    words: '“Accept” on an invitation to a group that everyone has left only says “The server answered: M_UNKNOWN”',
+    async run({ ann, ben }) {
+      const run = (g, command, args = {}) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const { room } = await run(ann, 'rooms.start_group', { name: 'Nobody left', people: [ben.owner.user] })
+      if (!(await until(async () => (await ben.rooms())?.some((one) => one.id === room && one.invited), 20_000))) return { there: null, seen: 'the invitation didn’t come' }
+      await run(ann, 'rooms.leave', { room }); await wait(1000)
+      const { error } = await run(ben, 'rooms.accept', { room })
+      await run(ben, 'rooms.leave', { room }); await wait(1000)
+      return { there: !/isn’t good any more/.test(error ?? ''), seen: { error } }
+    },
+  },
   B95: {
     words: 'The only admin leaves a group, and nobody can rename it, take someone out or name an admin ever again',
     async run({ ann, ben, cleo }) {
@@ -1832,6 +1864,11 @@ const BUGS = {
         await run(g, 'rooms.accept', { room }); await wait(1500)
       }
       await until(async () => (await run(ann, 'rooms.info', { room })).people?.filter((one) => !one.invited).length === 3, 15_000)
+      // But not someone the admin has blocked.
+      const heir = async () => (await run(ann, 'rooms.info', { room })).heir
+      const block = (on) => run(ann, 'people.block', { user: cleo.owner.user, on })
+      await block(true); const instead = await until(async () => (await heir()) === ben.owner.user, 10_000)
+      await block(false); await until(async () => (await heir()) === cleo.owner.user, 10_000)
       await until(() => ann.enter(room), 12_000)
       await ann.button('Chat details').click(); await ann.page.locator('.details .row', { hasText: 'Leave group' }).click()
       const said = await ann.page.locator('.dialog').innerText()
@@ -1842,7 +1879,7 @@ const BUGS = {
       const lines = await cleo.page.locator('.timeline .note').allInnerTexts()
       const renamed = await run(cleo, 'rooms.change', { room, name: 'Not alone' })
       const name = await until(async () => { const { name } = await run(ben, 'rooms.info', { room }); return name === 'Not alone' && name }, 10_000)
-      return { there: !(people?.some(([, admin]) => admin) && !renamed.error && name && /Cleo becomes one/.test(said) && lines.some((one) => /Ann left/.test(one))), seen: { said, people, lines, renamed, name } }
+      return { there: !(instead && people?.some(([, admin]) => admin) && !renamed.error && name && /Cleo becomes one/.test(said) && lines.some((one) => /Ann left/.test(one))), seen: { instead: Boolean(instead), said, people, lines, renamed, name } }
     },
   },
   B94: {

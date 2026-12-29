@@ -90,6 +90,8 @@ export type RoomSummary = {
   invited: boolean
   /** Someone else took the user out of it. It can only be read. */
   over?: boolean
+  /** The other one of a chat for two went out of it. Nothing is sent there any more. */
+  left?: boolean
   inviter: { user_id?: string; name?: string } | null
   encrypted: boolean
   unread: number
