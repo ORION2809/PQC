@@ -186,7 +186,7 @@ export async function check({ world, book, people, note, shots }) {
         if (!outside && !wentAway && !together && alive.includes(message.event) && !one.file && one.sent === 1 && !right.some((text) => plain(text) === plain(message.text))) add('text-differs', 'A message doesn’t say what its writer wrote last', { room: one.room, device: g.name, seen: { shows: message.text.slice(0, 90), wrote: one.text.slice(0, 90), edited: one.edited ?? null } })
       }
       // Nor in a quote.
-      if (one.gone?.size && alive.length === 0) for (const message of shown.get(g).get(one.room)) if (message.quote?.includes(`#${one.token}`)) add('deleted-in-quote', 'A deleted message can still be read in the answer to it', { room: one.room, device: g.name, seen: { token: one.token, quote: message.quote.slice(0, 60) } })
+      if (one.gone?.size && alive.length === 0) for (const message of shown.get(g).get(one.room)) if (message.quote?.includes(`#${one.token}`) && !left(one.room, g.owner.user, one.deleted?.at)) add('deleted-in-quote', 'A deleted message can still be read in the answer to it', { room: one.room, device: g.name, seen: { token: one.token, quote: message.quote.slice(0, 60), reply: message.event, went: truth.get(one.room)?.filter((event) => event.type === 'm.room.member' && event.key === g.owner.user).map((event) => [event.at, event.content.membership]), deleted: one.deleted } })
     }
   }
   // ------------------------------------------------ the same for everyone
