@@ -148,6 +148,7 @@ export function demo(deliver: Deliver, scene: string) {
     phase, has_passcode: scene === 'locked' || phase === 'ready', user_id: phase === 'signed_out' ? undefined : ME, device_id: 'NACREDEMO1', server: 'https://harbour.example',
     protection: { identity: true, device_approved: true, recovery: true, backup: true, certificate_shown: true, key_exchange: 'X25519 and ML-KEM-1024 together' },
     connection: scene === 'offline' ? 'offline' : 'online',
+    new_devices: scene === 'added' ? [{ id: 'PHONE01', name: 'iPhone', at: Date.now() - 4_000_000 }] : [],
   }
   const rooms = () => (scene === 'empty' ? [] : Object.values(ROOMS))
   const timelines: Record<string, Item[]> = { '!tomas': tomasChat(), '!club': clubChat() }
@@ -192,9 +193,10 @@ export function demo(deliver: Deliver, scene: string) {
         case 'trust.contact': return { known: true, verified: args.user !== who('olaf').user_id && args.user !== who('jonas').user_id, changed: false, keys: [who('olaf').user_id, who('jonas').user_id].includes(args.user) ? keysOfPeople() : null, compared_before: args.user === who('ines').user_id }
         case 'trust.devices': return settle({ devices: [
           { id: 'NACREDEMO1', name: 'MacBook Air', last_seen: now, this: true, approved: true, certificate: true },
-          { id: 'PHONE01', name: 'iPhone', last_seen: hours(3), this: false, approved: true, certificate: true },
+          { id: 'PHONE01', name: 'iPhone', last_seen: hours(3), this: false, approved: true, certificate: true, added: scene === 'added' ? Date.now() - 4_000_000 : null },
           { id: 'OLD02', name: null, last_seen: days(12), this: false, approved: false, certificate: false },
         ] })
+        case 'trust.know_devices': deliver('app.state', { ...state, new_devices: [] }); return {}
         case 'account.profile': return who('mira')
         case 'account.server_keeps': return { days: 30 }
         case 'people.blocked': return { people: [] }
