@@ -10,8 +10,8 @@
 "heroAlt": "Small bundles of coloured plates float through a bronze ring over a calm sea: messages on their way through a chat server",
 "about": [["Matrix (protocol)", "https://en.wikipedia.org/wiki/Matrix_(protocol)"], ["Element (software)", "https://en.wikipedia.org/wiki/Element_(software)"], ["Post-quantum cryptography", "https://en.wikipedia.org/wiki/Post-quantum_cryptography"]]
 }-->
-<p class="answer">No, not yet. On 29 December 2026, no released version of Element or the Matrix encryption libraries has post-quantum keys. Messages are encrypted with AES-256, which is fine. The keys for them travel under X25519 alone, which a large quantum computer could undo. The Matrix team has made the repair its priority this month, without naming a date.</p>
-<p>Nobody is known to have such a computer. What matters today is that encrypted messages can be copied now and opened later. This page says who should care about that, and what to do.</p>
+<p class="answer">No, not yet. On 29 December 2026, no released version of Element or the Matrix encryption libraries has post-quantum keys. Messages are encrypted with AES-256, <a href="https://csrc.nist.gov/projects/post-quantum-cryptography/faqs">which NIST expects to hold</a>. The keys for them travel under X25519 alone, which a large quantum computer could undo. The Matrix team has made the repair its priority this month, without naming a date.</p>
+<p>Nobody is known to have such a computer. What matters today is that encrypted messages can be copied now and opened later. That isn’t a small matter for Matrix: <a href="https://itsfoss.com/news/matrix-winning-european-governments/">France’s government messenger Tchap has more than 650,000 users</a>, and the German armed forces have one of their own.</p>
 
 <section><h2>What is at risk, and what isn’t</h2>
 <div class="table"><table>
@@ -22,9 +22,10 @@
 <tr><th scope="row">The keys for them, sent to each device</th><td>Olm, with X25519</td><td><b>No.</b> This is the gap</td></tr>
 <tr><th scope="row">The backup of those keys on the server</th><td>X25519 again</td><td><b>No,</b> and it holds many keys in one place</td></tr>
 <tr><th scope="row">Element Call</th><td>Keys that travel the same way</td><td>No better than the chat</td></tr>
-<tr><th scope="row">Who someone is</th><td>Ed25519 signatures</td><td>Old recordings don’t get weaker by it. A forger would need the machine while you’re connecting</td></tr>
+<tr><th scope="row">Who someone is, and which of their devices are real</th><td>Ed25519 signatures</td><td>Not against a forger who has the machine. But that opens no old recording</td></tr>
+<tr><th scope="row">What servers tell each other</th><td>Ed25519 signatures again</td><td>The same. These stand in the history of each room, so they take long to replace</td></tr>
 </tbody></table></div>
-<p>The Matrix project lists the same places itself, in <a href="https://github.com/matrix-org/matrix-spec/issues/2491">an overview that it opened on 4 December 2026</a>. The independent register isitpq.com gives <a href="https://isitpq.com/matrix/">Matrix</a> and <a href="https://isitpq.com/element/">Element</a> a “no” for both keys and signatures, checked on 22 December.</p>
+<p>The Matrix project lists the same places itself, in <a href="https://github.com/matrix-org/matrix-spec/issues/2491">an overview that it opened on 4 December 2026</a>. The register isitpq.com, which volunteers keep in public, gives <a href="https://isitpq.com/matrix/">Matrix</a> and <a href="https://isitpq.com/element/">Element</a> a “no” for both keys and signatures, checked on 22 December.</p>
 </section>
 
 <section><h2>Who could have a recording?</h2>
@@ -40,47 +41,53 @@
 <section><h2>How far the work is</h2>
 <ul class="dates">
 <li><b>January 2024:</b> a first draft of PQXDH, Signal’s post-quantum way to start a session, <a href="https://github.com/matrix-org/vodozemac/pull/120">for vodozemac</a>, the encryption library of Matrix.</li>
-<li><b>June 2026:</b> its author writes there that the draft is still on hold and waits for funding, and that finishing it should include an independent audit.</li>
+<li><b>June 2026:</b> its author writes that <a href="https://github.com/matrix-org/vodozemac/pull/120#issuecomment-4622576768">it’s still on hold and waits for funding</a>, and that finishing it would ideally include an independent audit.</li>
 <li><b>October 2026:</b> a team that works on Brazil’s government messenger <a href="https://cfp.2026.matrix.org/matrix-conference-2026/talk/TZ8ZYX/">shows a post-quantum extension of vodozemac</a> at the Matrix Conference.</li>
-<li><b>4 December 2026,</b> two days after the NSA’s warning about elliptic curves: Matrix opens <a href="https://github.com/matrix-org/matrix-spec/issues/2492">a plan for quantum-resistant key agreement in Olm</a>, based on PQXDH.</li>
+<li><b>4 December 2026,</b> two days after <a href="https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/">the NSA told the owners of sensitive US systems to speed up</a>: Matrix opens <a href="https://github.com/matrix-org/matrix-spec/issues/2492">a plan for quantum-resistant key agreement in Olm</a>, based on PQXDH.</li>
 <li><b>24 December 2026:</b> Matrix says that Element’s crypto team <a href="https://matrix.org/blog/2026/12/24/metadata-private-matrix/">works on PQXDH as a priority</a> and wants to finish it as fast as it can.</li>
 </ul>
-<p>Then it still has to reach people. A new kind of key only helps once both sides have an app that knows it, and Matrix has many apps from many makers.</p>
-<p>Signatures come later. Matrix treats them as a separate and less urgent matter, which is the usual order: a signature can’t be forged after the fact, but a recording can be opened after the fact.</p>
+<p>Signatures come later. <a href="https://github.com/matrix-org/matrix-spec/issues/2491">Matrix treats them as a separate matter</a>, which is the usual order: a recording can be opened years later, but nobody can go back and take part in an old conversation.</p>
+</section>
+
+<section><h2>Why Signal had it three years earlier</h2>
+<p>Signal makes the app and runs the server, so one team can change both in one update. <a href="https://signal.org/blog/pqxdh/">It did that in 2023.</a> Matrix is a language that many apps and thousands of servers speak. If one app changes how it agrees on keys, it can’t talk to the others any more, until all of them have learned the new way. So the change has to be written down, agreed on and rolled out by many makers, and it needs a rule for people whose app is old.</p>
+<p>That’s the price of not depending on one company. It also means that the day Element has it won’t be the day your rooms have it. Bridges are a case of their own: behind a bridge to another chat service, only that service’s encryption counts.</p>
 </section>
 
 {{still:agree|Two discs of mother-of-pearl plates stand on a calm evening sea, joined by a short bright chain|What has to change is the moment in which two devices agree on a secret. The messages themselves can stay as they are.}}
 
 <section><h2>What an admin can do now</h2>
 <ol>
-<li><b>Make the outer connection post-quantum.</b> A web server in front of Synapse can offer X25519MLKEM768, a hybrid key exchange that current browsers already use. <a href="https://isitpq.com/caddy/">Caddy does it by default</a>, and <a href="https://isitpq.com/nginx/">nginx depends on its version and OpenSSL</a>. It keeps someone on the network from collecting anything useful. It doesn’t help against a copied server.</li>
+<li><b>Make the outer connection post-quantum.</b> A web server in front of Synapse can offer X25519MLKEM768, <a href="https://www.rfc-editor.org/rfc/rfc10024.html">a hybrid key exchange</a> that current browsers already use. <a href="https://isitpq.com/caddy/">Caddy does it by default</a>, and <a href="https://isitpq.com/nginx/">nginx depends on its version and OpenSSL</a>. To check it, open your server’s address in Chrome and look at the security panel of its developer tools: it should name X25519MLKEM768. On a Mac with macOS 26, <a href="https://support.apple.com/en-bw/122756"><code>nscurl --tls-diagnostics</code> and the address</a> says it too. This helps against someone on the network, but not against a copied server.</li>
 <li><b>Keep less.</b> Synapse can delete old messages by itself. <a href="https://element-hq.github.io/synapse/latest/message_retention_policies.html">Its manual says how.</a> What’s gone can’t be copied.</li>
 <li><b>Look after the backups.</b> A stolen copy of the database is the recording that everyone talks about. Encrypt it, and throw old ones away.</li>
 <li><b>Close rooms to other servers</b> where nobody from outside takes part.</li>
 <li><b>Update the apps when it comes.</b> Old recordings stay as weak as they were, so each month earlier counts.</li>
 </ol>
-<p>And <a href="{{p:check-what-your-matrix-server-can-read}}">check that your rooms are encrypted at all</a>. An open room is a bigger hole than any quantum computer.</p>
+<p>And <a href="{{p:check-what-your-matrix-server-can-read}}">check that your rooms are encrypted at all</a>. In a room without encryption, the server can read everything today, with no quantum computer at all.</p>
 </section>
 
 <section><h2>Should you leave Matrix over this?</h2>
-<p>For most teams, no. Element is mature, its encryption has been studied for years, and the repair is on its way. A lunch order doesn’t need to stay secret until 2040.</p>
-<p>If what you write has to stay private for ten or twenty years, don’t send it there until the new keys have arrived. Signal has had them since 2023, but not on a server of your own. <a href="{{p:self-hosted-post-quantum-messenger}}">What exists for your own server</a> is a short list.</p>
+<p>For most teams we don’t think so. Element is widely used, researchers have looked at its encryption for years, and the repair is on its way. A lunch order doesn’t need to stay secret until 2040.</p>
+<p>If what you write has to stay private for ten or twenty years, don’t send it there until the new keys have arrived. <a href="https://signal.org/blog/pqxdh/">Signal has had them since 2023</a>, but not on a server of your own. <a href="{{p:self-hosted-post-quantum-messenger}}">What exists for your own server</a> is a short list.</p>
 </section>
 
 <section><h2>And Nacre?</h2>
-<p>Nacre, the project behind this site, took the same libraries and changed them: each session starts and renews its keys with X25519 and ML-KEM together. It shows that Matrix’s servers don’t need any change for this. <a href="{{p:post-quantum-matrix}}">Here’s what had to change in the apps</a>, path by path.</p>
-<p>It isn’t a replacement for Element today. Nobody outside the project has reviewed it, there’s nothing to download, and it can’t talk to other Matrix apps. Matrix neither made nor endorsed it.</p>
+<p>Nacre, the project behind this site, took the same libraries and changed them: each session starts and renews its keys with X25519 and ML-KEM together. In our tests that runs on an ordinary Synapse, without a change to the server. It’s one small project that nobody outside has reviewed, so take it as a sign and not as proof. <a href="{{p:post-quantum-matrix}}">Here’s what had to change in the apps</a>, path by path.</p>
+<p>It isn’t a replacement for Element today. There’s nothing to download, and it can’t talk to other Matrix apps. Matrix neither made nor endorsed it.</p>
 </section>
 
 <section><h2>Questions and short answers</h2>
 <h3>Is Element quantum-safe?</h3>
-<p>No. Element uses Matrix’s Olm and Megolm, and Olm agrees on keys with X25519 alone. That holds for Element on every device, and for other Matrix apps with the same libraries.</p>
+<p>No. Element uses Matrix’s Olm and Megolm, and Olm agrees on keys with X25519 alone. That holds for Element on every device, and for other Matrix apps with the same encryption.</p>
 <h3>When will Matrix get post-quantum encryption?</h3>
-<p>There’s no date. On 24 December 2026 the team called it a priority. The plan is PQXDH, the method that Signal has used since 2023.</p>
+<p>There’s no date. On 24 December 2026 the team called it a priority. The plan is PQXDH, the method that Signal brought out in 2023.</p>
 <h3>Can someone read my old Matrix messages with a quantum computer?</h3>
 <p>Not today, since no such computer is known. Whoever holds a copy of the encrypted messages and of the keys that were sent with them could try once one exists.</p>
+<h3>Olm changes its keys all the time. Doesn’t that help?</h3>
+<p>Not here. Each change is again an exchange with X25519, so someone with a recording and the machine could undo them one after the other. Changing keys helps against a thief who gets one key, and not against someone who can work out each of them.</p>
 <h3>Does running my own server help?</h3>
 <p>Yes. The recording has to come from somewhere, and with your own server and closed rooms there are fewer places to get it. It doesn’t replace post-quantum keys.</p>
 <h3>Is Megolm quantum-safe?</h3>
-<p>By itself, yes, as far as anyone knows: it’s built from AES-256 and HMAC-SHA-256. Its keys travel through Olm, and that’s where the gap is.</p>
+<p>The part that hides the text is, as far as anyone knows: it’s built from AES-256 and HMAC-SHA-256. Its keys travel through Olm, and that’s where the gap is. Its signatures are Ed25519.</p>
 </section>

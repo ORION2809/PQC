@@ -18,10 +18,10 @@
 <caption>Chat software for your own server, and its post-quantum encryption between people, checked on 29 December 2026</caption>
 <thead><tr><th scope="col">Software</th><th scope="col">Post-quantum between people?</th><th scope="col">What to know</th></tr></thead>
 <tbody>
-<tr><th scope="row">SimpleX</th><td><b>Yes, for chats for two</b></td><td><a href="https://simplex.chat/blog/20240426-simplex-legally-binding-transparency-v5-7-better-user-experience.html">By default since April 2024</a>, with sntrup761. For groups and calls we found no such statement. No accounts at all, so no list of staff to manage</td></tr>
+<tr><th scope="row">SimpleX</th><td><b>Yes, for chats for two</b></td><td><a href="https://simplex.chat/blog/20240426-simplex-legally-binding-transparency-v5-7-better-user-experience.html">By default since April 2024</a>, with sntrup761. In 2024 groups were still to come, and we found nothing newer. <a href="https://simplex.chat/docs/server.html">Its own guide</a> shows how to run a relay, with or without Docker. No accounts at all, so no list of staff to manage</td></tr>
 <tr><th scope="row">Linphone and Flexisip</th><td><b>Yes, for calls</b></td><td><a href="https://www.linphone.org/en/resources/secure-voice-video-ip-post-quantum-encryption/">Kyber beside an elliptic curve</a>, as a setting. A phone system first, and a chat second</td></tr>
 <tr><th scope="row">Rocket.Chat</th><td><b>January 2027, says the maker</b></td><td>Announced <a href="https://rocketchat.com/blog/nsa-post-quantum-advisory">for version 9.3</a>. Today its end-to-end encryption <a href="https://docs.rocket.chat/docs/end-to-end-encryption-specifications">hands out keys with RSA</a>. The connection to the server can be post-quantum already</td></tr>
-<tr><th scope="row">Element, Matrix</th><td><b>Being worked on</b></td><td>End-to-end encrypted by default, mature, with calls. <a href="{{p:is-matrix-quantum-safe}}">Post-quantum keys are a priority</a> since December, without a date</td></tr>
+<tr><th scope="row">Element, Matrix</th><td><b>Being worked on</b></td><td>End-to-end encrypted by default, widely used, with calls. <a href="{{p:is-matrix-quantum-safe}}">Post-quantum keys are a priority</a> since December, without a date</td></tr>
 <tr><th scope="row">Wire</th><td><b>Being prepared</b></td><td>New suites <a href="https://isitpq.com/wire/">are in the code</a>, with the advice to leave them off</td></tr>
 <tr><th scope="row">XMPP with OMEMO</th><td><b>No</b></td><td>OMEMO <a href="https://isitpq.com/omemo/">uses elliptic curves</a>. There are trials of a new version</td></tr>
 <tr><th scope="row">Mattermost, Zulip</th><td><b>No end-to-end encryption</b></td><td>The server can read everything, <a href="https://blogs.lupyd.com/blog/open-source-team-chat-end-to-end-encryption-compared/">by design</a>. If you alone run it, that may be fine</td></tr>
@@ -37,12 +37,12 @@
 <li><b>From the app to your server.</b> That’s TLS. With a current web server in front it’s post-quantum already, whatever chat software runs behind it.</li>
 <li><b>From person to person.</b> That’s the end-to-end encryption inside the app. It decides what someone gets who copies your server.</li>
 </ol>
-<p>Do the first one today, since it costs an update. <a href="https://isitpq.com/caddy/">Caddy has it switched on since version 2.10.</a> <a href="https://isitpq.com/nginx/">nginx needs OpenSSL 3.5 or newer</a>, and an old line in its settings can switch it off. It takes the network out of the picture: your provider, a hotel, a cable. For the second one you depend on the app.</p>
+<p>The first one costs only an update, so it’s worth doing today. <a href="https://isitpq.com/caddy/">Caddy has it switched on since version 2.10.</a> <a href="https://isitpq.com/nginx/">nginx needs OpenSSL 3.5 or newer</a>, and an old line in its settings can switch it off. It takes the network out of the picture: your provider, a hotel, a cable. For the second one you depend on the app.</p>
 </section>
 
 <section><h2>Which one for whom</h2>
 <ul>
-<li><b>A family or a few friends:</b> SimpleX with your own relay, if mostly two people talk at a time. Otherwise Signal, without a server of your own. It’s post-quantum for groups too.</li>
+<li><b>A family or a few friends:</b> SimpleX with your own relay, if mostly two people talk at a time. Otherwise Signal, without a server of your own. <a href="{{p:post-quantum-group-chats}}">It’s post-quantum for groups too.</a></li>
 <li><b>A team that needs channels, search and a user list:</b> Element on Synapse, or Rocket.Chat. Both have a way to post-quantum keys. Keep the server closed to others, delete old messages, and update early.</li>
 <li><b>Something that must stay secret for decades:</b> not a chat server that somebody set up on an evening. Ask someone who does this for a living, and look at whether it has to be written in a chat at all.</li>
 <li><b>Curious people:</b> take one of the young projects, put it on a test machine and try to break it. They need that more than praise.</li>
@@ -69,7 +69,7 @@
 <li>Who has reviewed it, and can you read the report?</li>
 <li>Can you get your data out if the project ends?</li>
 </ol>
-<p>If a vendor answers the first with a paragraph about TLS, the answer is no.</p>
+<p>If a vendor answers the first with a paragraph about TLS, ask again. TLS only reaches as far as the server.</p>
 </section>
 
 <section><h2>Questions and short answers</h2>

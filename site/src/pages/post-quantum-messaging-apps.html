@@ -23,7 +23,7 @@
 <tr><th scope="row">Signal</th><td><b>Yes.</b> <a href="https://signal.org/blog/pqxdh/">The start</a> since 2023, <a href="https://signal.org/blog/spqr/">the renewal</a> since October 2025</td><td>Their keys travel <a href="https://en.wikipedia.org/wiki/Sender_Keys">through the same sessions</a>. <a href="https://research.ibm.com/blog/signal-threema-quantum-safe">The system for members</a> is being redesigned</td><td>Set up inside protected messages. The call’s own exchange <a href="https://qdaycountdown.com/is-signal-quantum-safe/">is X25519</a></td><td>No</td></tr>
 <tr><th scope="row">iMessage, FaceTime</th><td><b>Yes,</b> with <a href="https://security.apple.com/blog/imessage-pq3/">PQ3</a>, since 2024</td><td>Each message goes <a href="https://security.apple.com/blog/imessage-pq3/">to each device by itself</a></td><td><a href="https://appleinsider.com/articles/26/12/04/where-and-how-apple-has-already-implemented-post-quantum-encryption">No</a> for FaceTime</td><td>No</td></tr>
 <tr><th scope="row">WhatsApp</th><td><b>Rolling out</b> <a href="https://engineering.fb.com/2026/12/21/security/accelerating-metas-migration-to-post-quantum-cryptography/">since 21 December 2026</a>, for two people</td><td><a href="https://wabetainfo.com/whatsapp-is-rolling-out-post-quantum-encryption-for-messages/">Reported for certain groups</a> on 24 December. Meta itself speaks of more to follow in the first half of 2027</td><td>Not yet</td><td>No</td></tr>
-<tr><th scope="row">SimpleX</th><td><b>Yes,</b> <a href="https://www.github.com/simplex-chat/simplex-chat/blob/stable/blog/20240426-simplex-legally-binding-transparency-v5-7-better-user-experience.md">by default</a> since 2024</td><td>Not in that release, and we found nothing newer</td><td>Not published</td><td>Yes, the relays</td></tr>
+<tr><th scope="row">SimpleX</th><td><b>Yes,</b> <a href="https://simplex.chat/blog/20240426-simplex-legally-binding-transparency-v5-7-better-user-experience.html">by default</a> since 2024</td><td>Not in that release, and we found nothing newer</td><td>Not published</td><td>Yes, the relays</td></tr>
 <tr><th scope="row">Zoom</th><td>We only looked at meetings</td><td>We only looked at meetings</td><td><b>Yes, if switched on.</b> <a href="https://www.zoom.com/en/blog/post-quantum-encryption-zoom-meetings/">Part of its end-to-end encryption</a> since 2024</td><td>No</td></tr>
 <tr><th scope="row">Google Meet</th><td>We only looked at calls</td><td>We only looked at calls</td><td><b>Yes, on the web and room devices,</b> <a href="https://workspaceupdates.googleblog.com/2026/10/google-meet-now-uses-post-quantum-cryptography.html">since October 2026</a>. Ordinary calls aren’t end-to-end encrypted</td><td>No</td></tr>
 <tr><th scope="row">Linphone</th><td><a href="https://www.linphone.org/en/?p=13474">Its page</a> speaks of calls only</td><td>Not published</td><td><b>Yes, as a setting,</b> <a href="https://www.linphone.org/en/?p=13474">since 2023</a></td><td>Yes</td></tr>
@@ -42,11 +42,11 @@
 
 <section><h2>Which one should you use?</h2>
 <ul>
-<li><b>For private chats today:</b> Signal. It has had post-quantum keys the longest, it’s free on every common phone, and it’s the most studied.</li>
+<li><b>For private chats today:</b> Signal. It has had post-quantum keys the longest, it’s free on every common phone, and its protocol has been studied in public for years.</li>
 <li><b>Among people who all have Apple devices:</b> iMessage is protected already. Remember that a green bubble is a text message, and those aren’t.</li>
 <li><b>For meetings:</b> Zoom, with end-to-end encryption switched on by an admin. The shield in the meeting says “post-quantum” when it works.</li>
 <li><b>On a server of your own, for calls:</b> Linphone, with the setting on “mandatory”, so that a call without it doesn’t connect.</li>
-<li><b>On a server of your own, for chats:</b> SimpleX for two people. Element is the mature choice for teams, still without post-quantum keys.</li>
+<li><b>On a server of your own, for chats:</b> SimpleX for two people. Element is the widely used choice for teams, still without post-quantum keys.</li>
 <li><b>To test, read and break something new:</b> <a href="{{home}}">Nacre</a>. Not for anything sensitive.</li>
 </ul>
 </section>
@@ -70,7 +70,7 @@
 </section>
 
 <section><h2>Signatures: the half that most still lack</h2>
-<p>Post-quantum keys protect what’s recorded today. A second question is who you’re talking to. Signal says that <a href="https://signal.org/docs/specifications/pqxdh/">its way of proving identity isn’t quantum-secure</a>, and iMessage signs with elliptic curves too. That’s a reasonable order: a signature can’t be broken after the fact, so it only has to change before such a machine exists.</p>
+<p>Post-quantum keys protect what’s recorded today. A second question is who you’re talking to. Signal says that <a href="https://signal.org/docs/specifications/pqxdh/">its way of proving identity isn’t quantum-secure</a>, and <a href="https://security.apple.com/blog/imessage-pq3/">iMessage signs with elliptic curves too</a>. That’s a reasonable order: nobody can pose as someone in a conversation that’s long over, so signatures only have to change before such a machine exists.</p>
 <p>Two projects in the table already add the new standard for signatures, ML-DSA: monocles chat, and Nacre for people, devices and the keys that start a chat. In Nacre, single messages in groups are still signed with Ed25519 alone.</p>
 </section>
 

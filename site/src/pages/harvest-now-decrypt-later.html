@@ -14,7 +14,7 @@
 <p>Nobody has to break into anything for the first half. A copy of what passes through a cable, a data centre or a server is enough. That’s why this is a problem of today, even though no quantum computer is known that could do the second half.</p>
 
 <section><h2>What gets recorded, and what gets broken</h2>
-<p>An encrypted message has two locks. The inner one is a cipher such as AES-256, and quantum computers barely scratch it. The outer one is the step before: how two phones that have never met agreed on the key. In messengers, that has mostly been done with elliptic curves, and a large quantum computer would undo those.</p>
+<p>An encrypted message has two locks. The inner one is a cipher such as AES-256, and <a href="https://csrc.nist.gov/projects/post-quantum-cryptography/faqs">NIST expects that to hold for a very long time</a>. The outer one is the step before: how two phones that have never met agreed on the key. In messengers, that has mostly been done with elliptic curves, and a large quantum computer would undo those.</p>
 <p>So the recording that matters is the one of the handshake. Whoever has it, and can break it, gets the key and reads on from there.</p>
 </section>
 
@@ -23,19 +23,19 @@
 <section><h2>Which chat apps have closed that door?</h2>
 <p>Checked on 29 December 2026:</p>
 <ul>
-<li><b>Signal,</b> for new chats since September 2023 and for the renewal of their keys since October 2025.</li>
-<li><b>iMessage,</b> since 2024.</li>
+<li><b>Signal,</b> for new chats <a href="https://signal.org/blog/pqxdh/">since September 2023</a> and for the renewal of their keys <a href="https://signal.org/blog/spqr/">since October 2025</a>.</li>
+<li><b>iMessage,</b> <a href="https://security.apple.com/blog/imessage-pq3/">since 2024</a>.</li>
 <li><b>SimpleX,</b> for chats between two people, since April 2024.</li>
-<li><b>WhatsApp</b> began on 21 December 2026, with chats between two people.</li>
+<li><b>WhatsApp</b> <a href="https://engineering.fb.com/2026/12/21/security/accelerating-metas-migration-to-post-quantum-cryptography/">began on 21 December 2026</a>, with chats between two people.</li>
 <li><b>Zoom and Linphone,</b> for calls, if the setting is on.</li>
 <li><b>Threema, Session, Delta Chat and Matrix</b> are working on it. <b>Nacre,</b> this project, has it in code and isn’t ready for use.</li>
 </ul>
-<p>The sources, and what holds for groups, calls and servers of your own, are in <a href="{{p:post-quantum-messaging-apps}}">the comparison of sixteen apps</a>. If you want a private messenger today, use Signal. It has had this the longest, and it has been studied the most.</p>
+<p>The sources, and what holds for groups, calls and servers of your own, are in <a href="{{p:post-quantum-messaging-apps}}">the comparison of sixteen apps</a>. If you want a private messenger today, use Signal. Of the big apps it has had this the longest, and its protocol has been studied in public for years.</p>
 </section>
 
 <section><h2>What December 2026 changed</h2>
 <p>Until this month, the whole subject rested on one question: when will there be a large quantum computer? Now there’s a second one.</p>
-<p>On 2 December, the NSA told the owners of sensitive US systems to move faster, and to look in particular for certain elliptic curves. Three days later <a href="https://openai.com/index/joint-statement-recent-advances-cryptography/">OpenAI and Anthropic confirmed</a> that their researchers had found weaknesses in the mathematics of some cryptography that protects the internet. They haven’t named it. They say that it isn’t an immediate threat to the public, and that NIST’s post-quantum standards aren’t affected.</p>
+<p>On 2 December, <a href="https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/">the NSA told the owners of sensitive US systems to move faster</a>, and <a href="https://postquantum.com/security-pqc/nsa-post-quantum-advisory/">to look in particular for certain elliptic curves</a>. Three days later <a href="https://openai.com/index/joint-statement-recent-advances-cryptography/">OpenAI and Anthropic confirmed</a> that their researchers had found weaknesses in the mathematics of some cryptography that protects the internet. They haven’t named it. They say that it isn’t an immediate threat to the public, and that NIST’s post-quantum standards aren’t affected.</p>
 <p>Many read this as being about elliptic curves of 256 bits. <a href="https://blog.mozilla.org/en/mozilla/post-quantum-transition/">Firefox will prefer a larger curve</a> where no post-quantum exchange is available. <a href="https://postquantum.com/security-pqc/256-bit-elliptic-curves-broken/">Others</a>, among them a former head of cybersecurity at the NSA, say that these curves are still sound. Nothing published so far settles it.</p>
 <p>For a recording it makes little difference who turns out to be right. An exchange that uses both methods stays shut as long as one of the two holds.</p>
 </section>
@@ -44,7 +44,7 @@
 
 <section><h2>Why both, and not just the new one?</h2>
 <p>ML-KEM was made to withstand quantum computers and became a standard in August 2024. X25519 has been in wide use for much longer, but wasn’t made for that. One might fall to a machine that doesn’t exist yet, the other to an idea that nobody has had yet.</p>
-<p>A hybrid runs both and mixes the results into one key. It costs some bytes, and it means that a mistake about one of them isn’t a disaster. Signal, Apple and Zoom all do it this way. So does Nacre.</p>
+<p>A hybrid runs both and mixes the results into one key. It costs some bytes, and it means that a mistake about one of them isn’t a disaster. <a href="https://signal.org/blog/pqxdh/">Signal</a>, <a href="https://security.apple.com/blog/imessage-pq3/">Apple</a> and <a href="https://engineering.fb.com/2026/12/21/security/accelerating-metas-migration-to-post-quantum-cryptography/">Meta</a> all do it this way. So does Nacre.</p>
 <a class="go-see" href="{{home}}#mix">Break one of the two halves yourself</a>
 </section>
 

@@ -1,8 +1,8 @@
 <!--{
 "title": "Check what your Matrix (Synapse) server can read",
 "h1": "Check for yourself what your Matrix server can read",
-"card": "A test for Synapse admins: send a secret word, search the whole server for it, and find every room that isn’t encrypted. With commands to copy.",
-"deck": "You don’t have to believe anyone that chats are end-to-end encrypted. With a made-up word and a few commands, you can look for it on your own server.",
+"card": "A test for Synapse admins: send a secret word, search the whole server for it, and find every room that isn’t encrypted. One script, or commands to copy.",
+"deck": "You don’t have to believe anyone that chats are end-to-end encrypted. With a made-up word and one small script, you can look for yourself on your own server.",
 "description": "Test end-to-end encryption on your own Synapse server: search the database and files for a canary word, list rooms without encryption, and close the gaps.",
 "group": "ask", "published": "2026-12-29",
 "related": ["what-a-chat-server-sees", "is-matrix-quantum-safe", "self-host-encrypted-chat", "self-hosted-post-quantum-messenger", "harvest-now-decrypt-later"],
@@ -10,12 +10,12 @@
 "heroAlt": "A long corridor of grey server racks built from thousands of plates, with a few coloured messages passing through that stay sealed",
 "about": [["End-to-end encryption", "https://en.wikipedia.org/wiki/End-to-end_encryption"], ["Matrix (protocol)", "https://en.wikipedia.org/wiki/Matrix_(protocol)"], ["Database dump", "https://en.wikipedia.org/wiki/Database_dump"]]
 }-->
-<p class="answer">Send a made-up word in the chat that you want to check. Then copy the database with pg_dump and search the copy and the media folder for it. In an encrypted room you’ll find nothing. In an open room the word shows up in plain text, at least twice. Then list all rooms that have no encryption: on many servers there are more than people think.</p>
-<p>It takes about ten minutes, and it only reads. You need to be the admin of the server. The database commands were tried for this page on Synapse 1.167.1 with PostgreSQL 16, on 29 December 2026.</p>
+<p class="answer">Send a made-up word in the chat that you want to check. Then search the whole database and the media folder for it, by hand or with the script on this page. In an encrypted room you’ll find nothing. In an open room the word shows up in plain text, at least twice. Then list all rooms that have no encryption: on many servers there are more than people think.</p>
+<p>It takes about ten minutes, and it only reads. You need to be the admin of the server. The script and the commands were tried for this page on Synapse 1.167.1 with PostgreSQL 16, on 29 December 2026.</p>
 
 <section><h2>Before you start</h2>
 <p>Tell the people on the server what you’re doing, and use a chat of your own for the test. The search looks for one word that you made up, and shows you no message of anyone else. The list of rooms does show their names.</p>
-<p>The commands use a database called <code>synapse</code>. If yours has another name, it’s in <code>homeserver.yaml</code> under <code>database</code>. With Docker, put <code>docker exec</code> and the name of the database container in front.</p>
+<p>The commands use a database called <code>synapse</code>. If yours has another name, it’s in <code>homeserver.yaml</code> under <code>database</code>. With Docker, put <code>docker exec</code> and the name of the database container in front of the single commands. The script needs a database that it can reach directly, or its address in <code>PGHOST</code> and <code>PGUSER</code>.</p>
 </section>
 
 <section><h2>1. Send the word</h2>
@@ -26,16 +26,39 @@
 </ul>
 </section>
 
-<section><h2>2. Search the database</h2>
-<pre tabindex="0"><code>sudo -u postgres pg_dump synapse &gt; dump.sql
-grep -c canary-7f3k dump.sql</code></pre>
-<p>The number says in how many lines the word stands. On our test server there were two, both from the open room: the message itself, and the index for the server’s own search. To see where they are:</p>
-<pre tabindex="0"><code>awk '/^COPY/ {t=$2} /canary-7f3k/ {print t}' dump.sql</code></pre>
-<p>Now search for something that the server has to know, like your own user name. It will turn up dozens of times. That’s the second proof that the search works, and a look at what encryption doesn’t hide.</p>
-<p>Delete the copy when you’re done, with <code>rm dump.sql</code>. It holds everything your server knows.</p>
+<section><h2>2. Let the script look</h2>
+<p><a href="{{site}}check-matrix-server.sh">check-matrix-server.sh</a> does all the rest in one go. It’s about 70 lines of ordinary shell. It writes no file, sends nothing anywhere, and shows no message. Read it before you run it, as you should with any script that wants to be root:</p>
+<pre tabindex="0"><code>curl -O {{site}}check-matrix-server.sh
+less check-matrix-server.sh
+sudo bash check-matrix-server.sh canary-7f3k synapse</code></pre>
+<p>This is what it said on our test server, with one open and one encrypted room:</p>
+<pre tabindex="0"><code>1. The word "canary-7f3k" in the database "synapse"
+        1  public.event_json
+        1  public.event_search
+
+2. The word in the files under …/media_store
+   …/media_store/local_content/ie/mK/CxiEEZplheufpIGSTnPq
+
+3. Rooms without encryption, with the readable messages in each
+        1  !mU7uMHwjgjPMSOU8…  Plain room
+
+4. What kinds of messages the server holds
+        1  m.reaction
+        1  m.room.encrypted
+        1  m.room.message</code></pre>
+<p>Both hits come from the open room, and so does the file. If you’d rather do each step by hand, the next four sections are the same thing in single commands.</p>
 </section>
 
-<section><h2>3. Search the files</h2>
+<section><h2>3. By hand: search the database</h2>
+<pre tabindex="0"><code>sudo -u postgres pg_dump synapse | grep -c canary-7f3k</code></pre>
+<p>The number says in how many lines the word stands. On our test server there were two, both from the open room: the message itself, and the index for the server’s own search. To see where they are:</p>
+<pre tabindex="0"><code>sudo -u postgres pg_dump synapse |
+  awk '/^COPY/ {t=$2} /canary-7f3k/ {print t}'</code></pre>
+<p>Now search for something that the server has to know, like your own user name. It will turn up dozens of times. That’s the second proof that the search works, and a look at what encryption doesn’t hide.</p>
+<p>Nothing is saved that way. If you do write such a copy to a file, delete it afterwards: it holds everything your server knows.</p>
+</section>
+
+<section><h2>4. By hand: search the files</h2>
 <pre tabindex="0"><code>sudo grep -rl canary-7f3k /var/lib/matrix-synapse/media/</code></pre>
 <p>That’s the usual folder on Debian and Ubuntu. Yours is in <code>homeserver.yaml</code> under <code>media_store_path</code>. A text file sent in an open room lies there as it was. One from an encrypted room is there too, but as noise.</p>
 <p>This works with a text file. Pictures and PDFs are packed inside, so the word wouldn’t show even without encryption.</p>
@@ -43,7 +66,7 @@ grep -c canary-7f3k dump.sql</code></pre>
 
 {{film:search-the-server}}
 
-<section><h2>4. Find the rooms without encryption</h2>
+<section><h2>5. By hand: find the rooms without encryption</h2>
 <p>This is the part that finds real problems. Open the database with <code>sudo -u postgres psql synapse</code> and ask:</p>
 <pre tabindex="0"><code>SELECT room_id, name, encryption
 FROM room_stats_state
@@ -65,7 +88,7 @@ GROUP BY type ORDER BY 2 DESC;</code></pre>
 <p><code>m.room.message</code> is readable text. <code>m.room.encrypted</code> is sealed. <code>m.reaction</code> is an emoji under a message, and Matrix leaves those readable even in encrypted rooms.</p>
 </section>
 
-<section><h2>5. Look at a sealed message</h2>
+<section><h2>6. Look at a sealed message</h2>
 <pre tabindex="0"><code>SELECT json FROM event_json
 JOIN events USING (event_id)
 WHERE type = 'm.room.encrypted'
@@ -95,7 +118,7 @@ ORDER BY origin_server_ts DESC LIMIT 1;</code></pre>
 </section>
 
 <section><h2>What this test can’t show</h2>
-<p>It shows what lies on the disk today. It doesn’t show what a changed server could try: adding a device in someone’s name, or a person to a room. Against that, people verify each other’s devices in the app.</p>
+<p>It shows what lies on the disk today. It doesn’t show what an admin or a changed server could try. Synapse has, for example, <a href="https://element-hq.github.io/synapse/latest/admin_api/user_admin_api.html">a command that lets an admin act as any user</a>. That gives no keys for old encrypted messages, but it does let someone write in that person’s name. A server could also add a device or a person to a room. Against that, people verify each other’s devices in the app.</p>
 <p>It also doesn’t say anything about the future. The sealed messages were sealed with keys that travelled <a href="{{p:is-matrix-quantum-safe}}">under elliptic curves</a>, which a large quantum computer could undo one day. For that, the kind of key has to change.</p>
 <p>Nacre, the project behind this site, runs such a search by itself: on every change, made-up people chat and send files, and then the server’s database and folders are searched for all of it. <a href="{{code:docs/TESTS.md}}">What was tested is written down here.</a> It’s still early work, and no outside expert has reviewed it. A search that finds nothing is a good sign, and not a proof.</p>
 </section>
@@ -103,6 +126,8 @@ ORDER BY origin_server_ts DESC LIMIT 1;</code></pre>
 <section><h2>Questions and short answers</h2>
 <h3>Can a Matrix admin read my messages?</h3>
 <p>In a room without encryption, yes, all of them. In an encrypted one, no. They still see who writes in which room and when.</p>
+<h3>Can an admin log in as me?</h3>
+<p>On many servers, yes, and act in your name. Your old encrypted messages stay closed to them, since the keys are on your devices and not on the server. Open rooms they can read anyway.</p>
 <h3>Are Matrix rooms encrypted by default?</h3>
 <p>In Element, new private chats and rooms are. Public rooms usually aren’t, and rooms made by bots, bridges or old apps often aren’t either.</p>
 <h3>Can I encrypt old messages afterwards?</h3>

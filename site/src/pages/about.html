@@ -10,7 +10,7 @@
 "heroAlt": "A closed nautilus shell of mother-of-pearl plates stands alone on a calm sea at first light",
 "about": [["Post-quantum cryptography", "https://en.wikipedia.org/wiki/Post-quantum_cryptography"], ["Matrix (protocol)", "https://en.wikipedia.org/wiki/Matrix_(protocol)"], ["Secure messaging", "https://en.wikipedia.org/wiki/Secure_messaging"]]
 }-->
-<p class="answer">Nacre Chat is an open-source app for post-quantum encrypted chats and calls, on a server of your own. For short it’s called Nacre. It builds on Matrix and LiveKit, comes under the Apache License 2.0 and costs nothing. It’s early work: the code is public, there are no ready-made downloads, and no outside expert has reviewed it yet.</p>
+<p class="answer">Nacre Chat is an open-source app for post-quantum encrypted chats and calls, on a server of your own. For short it’s called Nacre. It builds on Matrix, an open standard for chat servers that anyone may run, and on LiveKit, an open-source server for calls. It costs nothing, and everyone may use and change the code. It’s early work: the code is public, there are no ready-made downloads, and no outside expert has reviewed it yet.</p>
 
 <section><h2>The facts</h2>
 <div class="table"><table>
@@ -19,7 +19,8 @@
 <tbody>
 <tr><th scope="row">Name</th><td>Nacre Chat, or Nacre for short</td></tr>
 <tr><th scope="row">Kind of app</th><td>Messenger with chats for two, groups, files, voice messages, voice and video calls</td></tr>
-<tr><th scope="row">Encryption</th><td>End to end. Every message key comes from X25519 and ML-KEM together</td></tr>
+<tr><th scope="row">Encryption</th><td>End to end. Every message key comes from X25519 and ML-KEM together: ML-KEM-1024 to start a session, ML-KEM-768 each time it turns</td></tr>
+<tr><th scope="row">Signatures</th><td>Ed25519 and ML-DSA-65 together for people, devices and the keys that start a chat. Single messages in groups: Ed25519 alone</td></tr>
 <tr><th scope="row">Server</th><td>Your own, with Synapse and LiveKit, both unmodified</td></tr>
 <tr><th scope="row">Systems</th><td>Android, iOS, Windows, macOS, Linux, built from the code</td></tr>
 <tr><th scope="row">Licence</th><td><a href="{{code:LICENSE}}">Apache License 2.0</a></td></tr>
@@ -49,7 +50,7 @@
 {{still:ratchet|A nautilus shell of dark plates seen in section, with a line of light running from chamber to chamber|The same shell from inside. Each chamber is one turn of a conversation, with a new key of two kinds.}}
 
 <section><h2>What it’s for</h2>
-<p>There are good private messengers. Signal has had post-quantum keys since 2023, and if you want something for today, use it. What’s hard to find is the combination: post-quantum keys for chats and calls, on a server that you run yourself, with code that anyone may read, change and use. Nacre is meant for associations, small firms, families and schools who want their chats on their own machine, and for people who’d like to see how such a thing is built.</p>
+<p>There are good private messengers. <a href="https://signal.org/blog/pqxdh/">Signal has had post-quantum keys since 2023</a>, and if you want something for today, use it. What’s hard to find is the combination: post-quantum keys for chats and calls, on a server that you run yourself, with code that anyone may read, change and use. Nacre is meant for associations, small firms, families and schools who want their chats on their own machine, and for people who’d like to see how such a thing is built.</p>
 <p>It’s a small project, built in the open and with a lot of help from AI: for the code, the tests, and the words on this site. That’s a reason to look closely, and a reason why an outside review matters so much here.</p>
 </section>
 

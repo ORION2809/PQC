@@ -56,7 +56,7 @@ export const head = ({ slug, title, description, image, alt, type = 'article' })
 export function fill(html, root, pages) {
   const link = (slug) => { if (!pages.some((p) => p.slug === slug)) throw new Error('no page ' + slug); return FLAT ? slug + '.html' : `${root}${slug}/` }
   return html.replace(/\{\{home\}\}/g, FLAT ? 'index.html' : root || './').replace(/\{\{p:([\w-]+)\}\}/g, (_, s) => link(s))
-    .replace(/\{\{code:([^}]+)\}\}/g, (_, p) => `${REPO}/blob/${COMMIT}/${p}`)
+    .replace(/\{\{site\}\}/g, SITE).replace(/\{\{code:([^}]+)\}\}/g, (_, p) => `${REPO}/blob/${COMMIT}/${p}`)
     .replace(/\{\{film:([\w-]+)\}\}/g, (_, n) => film(n, FLAT ? '' : root))
     .replace(/\{\{still:([^|]+)\|([^|]+)\|([^}]+)\}\}/g, (_, n, alt, cap) => `<figure class="pic"><img src="${FLAT ? '' : root}stills/${n}.webp" width="1600" height="1000" loading="lazy" decoding="async" alt="${esc(alt)}"><figcaption>${cap}</figcaption></figure>`)
 }

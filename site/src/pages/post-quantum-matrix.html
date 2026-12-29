@@ -21,7 +21,7 @@
 
 <section><h2>Megolm isn’t the weak part</h2>
 <p>Matrix uses two protocols, one inside the other.</p>
-<p><b>Megolm</b> encrypts what people write. A group shares one key, and each message moves it a step on. It’s built from AES-256 and HMAC-SHA-256. These are symmetric, and the best known quantum attack on them still leaves AES-256 far out of reach.</p>
+<p><b>Megolm</b> encrypts what people write. A group shares one key, and each message moves it a step on. It’s built from AES-256 and HMAC-SHA-256. These are symmetric, and <a href="https://csrc.nist.gov/projects/post-quantum-cryptography/faqs">NIST expects AES-256 to stay safe for a very long time</a>, quantum computers included.</p>
 <p><b>Olm</b> carries that group key to each device, through a separate session with each one. Olm starts with three X25519 exchanges and renews its keys with more of them. X25519 is what a large quantum computer would break.</p>
 <p>That makes the repair smaller than it sounds. Megolm can stay as it is, as long as everything that ever carries one of its keys is changed. The word that matters is <em>everything</em>.</p>
 </section>
@@ -95,7 +95,7 @@ R0 || C0 = HKDF-SHA-256(salt = 32 zero bytes,
 <li><b>Sessions:</b> a device also signs each session that it opens. That adds about 5.9 KB to its messages until the other side has confirmed it.</li>
 <li><b>Nothing new to store:</b> the ML-DSA keys are made from the seeds of the Ed25519 keys, so the recovery key stays as it was.</li>
 </ul>
-<p>The reason got stronger in December 2026. On the 2nd, the NSA asked the owners of its most sensitive systems to speed up their move and to look for elliptic curves other than P-384 and P-521, and for the family that Ed25519 belongs to. On the 5th, <a href="https://openai.com/index/joint-statement-recent-advances-cryptography/">OpenAI and Anthropic said</a> that they had found weaknesses in the mathematics of some cryptography in use. They didn’t name it, and said that NIST’s post-quantum standards aren’t affected. Several cryptographers suspect curves of 256 bits, like the ones behind X25519 and Ed25519. Others doubt it, and nothing has been published that proves it.</p>
+<p>The reason got stronger in December 2026. On the 2nd, <a href="https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/">the NSA asked the owners of sensitive US systems to speed up their move</a>. They should also <a href="https://postquantum.com/security-pqc/nsa-post-quantum-advisory/">look for elliptic curves other than P-384 and P-521</a>, and for the family that Ed25519 belongs to. On the 5th, <a href="https://openai.com/index/joint-statement-recent-advances-cryptography/">OpenAI and Anthropic said</a> that they had found weaknesses in the mathematics of some cryptography in use. They didn’t name it, and said that NIST’s post-quantum standards aren’t affected. Several cryptographers suspect curves of 256 bits, like the ones behind X25519 and Ed25519. <a href="https://postquantum.com/security-pqc/256-bit-elliptic-curves-broken/">Others doubt it</a>, and nothing has been published that proves it.</p>
 <p>For message keys, this is what a hybrid is for: if X25519 fell, ML-KEM would still have to be broken. For signatures, ML-DSA next to Ed25519 does the same.</p>
 </section>
 

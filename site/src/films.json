@@ -6,7 +6,7 @@
   "note": "One thing to be exact about: “every key” means every message key. Single messages in groups are still signed the old way.",
   "youtube": null,
   "seconds": 35,
-  "words": "Somebody could copy your private messages. They can’t read them. They’re scrambled. So they keep them. And wait. For a quantum computer, big enough to undo today’s locks. Nobody has one yet. But a copied message doesn’t expire. A diagnosis. A contract. A secret you told one person. So we’re building a chat app where every key is two keys in one. One from the maths we trust today. One made to withstand that machine. To read your messages, they’d have to break both. It’s called Nacre. Open source, and early. No outside expert has checked it yet. We’re building it in public. Because tonight,"
+  "words": "Somebody could copy your private messages. They can’t read them. They’re scrambled. So they keep them. And wait. For a quantum computer, big enough to undo today’s locks. Nobody has one yet. But a copied message doesn’t expire. A diagnosis. A contract. A secret you told one person. So we’re building a chat app where every key is two keys in one. One from the maths we trust today. One made to withstand that machine. To read your messages, they’d have to break both. It’s called Nacre. Open source, and early. No outside expert has checked it yet. We’re building it in public."
  },
  "break-the-lock": {
   "title": "Two locks, melted into one",
@@ -33,6 +33,15 @@
   "note": null,
   "youtube": "https://www.youtube.com/shorts/igS-RrZ88YI",
   "seconds": 44,
-  "words": "A quantum computer won’t guess your password. So what would it open on your phone? Three doors. Door one. Your screen lock. No. Your phone counts the tries, whoever is guessing. Door two. Your locked files. No. It would barely help. Door three. The signature on an update. Your phone checks it, to know who the update comes from. The old kind, a big quantum computer could forge. Nobody has one yet. And nobody can forge it in advance. So there’s time to change them. New kinds are already here. That was on our own list, too. Today, we crossed it off. Our app now signs who’s who twice. The old way, and the new one. Both have to be right. Follow to see what we cross off next. And your password? Still not one two three four. Because,"
+  "words": "A quantum computer won’t guess your password. So what would it open on your phone? Three doors. Door one. Your screen lock. No. Your phone counts the tries, whoever is guessing. Door two. Your locked files. No. It would barely help. Door three. The signature on an update. Your phone checks it, to know who the update comes from. The old kind, a big quantum computer could forge. Nobody has one yet. And nobody can forge it in advance. So there’s time to change them. New kinds are already here. That was on our own list, too. Today, we crossed it off. Our app now signs who’s who twice. The old way, and the new one. Both have to be right. Follow to see what we cross off next. And your password? Still not one two three four."
+ },
+ "read-the-envelope": {
+  "title": "We can guess when you’re not sleeping",
+  "about": "What metadata gives away: a chat server that can’t read a single message still sees who writes to whom, and when.",
+  "date": "2026-12-29",
+  "note": null,
+  "youtube": null,
+  "seconds": 39,
+  "words": "We can’t read your messages. But we can guess when you’re not sleeping. Here’s how. One message, at two at night. The next night, too. Always to the same person. And then, for a week, nothing. What happened? He thinks he knows. He pins it on his wall. But it’s a guess. The envelope says who, and when. It never says why. A guess like that needs no fancy machine. Any chat server could make it. Ours, too. So we put our list in the open, where you can read it. And she did the one thing that takes it away from him. She put the server in her own room. Now he’s standing in front of nothing. So he stops reading, and starts throwing. Follow to see if her door holds."
  }
 }
