@@ -558,9 +558,11 @@ fn new_room(
 pub(crate) async fn room_list(active: &Active) -> Result<Value> {
     let mut rooms = active.client.rooms();
     rooms.retain(|room| !room.is_space());
-    rooms.retain(|room| {
-        matches!(room.state(), RoomState::Joined | RoomState::Invited) || is_over(room)
-    });
+    let shown = join_all(rooms.iter().map(async |room| {
+        matches!(room.state(), RoomState::Joined | RoomState::Invited) || is_over(room).await
+    }));
+    let mut shown = shown.await.into_iter();
+    rooms.retain(|_| shown.next().unwrap_or(false));
     let mut rooms = join_all(rooms.iter().map(summary)).await;
     rooms.retain(|room| !room.is_null());
     rooms.sort_by_key(|room| std::cmp::Reverse(room["at"].as_u64().unwrap_or(0)));
@@ -594,13 +596,15 @@ pub(crate) fn was_only_an_invitation(room: &Room) -> bool {
 
 /// Whether this user isn't in a chat any more that has something to read. What was said until then is
 /// on this device, perhaps nowhere else, so the chat stays until the user deletes it.
-pub(crate) fn is_over(room: &Room) -> bool {
+pub(crate) async fn is_over(room: &Room) -> bool {
     if !matches!(room.state(), RoomState::Left | RoomState::Banned) {
         return false;
     }
-    // Without a message there's nothing to read, as in an invitation that was taken back.
+    // Without a message there's nothing to read, as in an invitation that was taken back. The server
+    // can send one for a chat that is there already.
     let last = std::ops::Deref::deref(room).latest_event();
     !matches!(last, BaseLatest::None | BaseLatest::RemoteInvite { .. })
+        || crate::gone::has_messages(room).await
 }
 
 async fn summary(room: &Room) -> Value {

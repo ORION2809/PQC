@@ -10,6 +10,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use futures_util::StreamExt;
 use matrix_sdk::{
     Client, Room, RoomState, ToDeviceMessage,
+    deserialized_responses::TimelineEvent,
     ruma::{
         OwnedRoomId, api::client::membership::joined_rooms, events::AnyToDeviceEventContent,
         serde::Raw,
@@ -17,8 +18,13 @@ use matrix_sdk::{
 };
 use matrix_sdk_base::crypto::CollectStrategy;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use crate::{Active, Engine, Error, Result, disappearing::now, rooms, trust};
+use crate::{
+    Active, Engine, Error, Result,
+    disappearing::{now, sane},
+    rooms, trust,
+};
 
 const EVENT: &str = "io.github.orion2809.chat_deleted";
 const STORE_KEY: &[u8] = b"nacre.gone";
@@ -27,14 +33,17 @@ const LATE: u64 = 60 * 60 * 1000;
 /// No word waits longer than this, whether it could be passed on or not.
 const LONGEST: u64 = 90 * 24 * 60 * 60 * 1000;
 
+/// How often another device that can't be told is tried.
+const TRIES: u8 = 20;
+
 /// A chat that this person deleted, here or on another device.
 #[derive(Clone, Serialize, Deserialize)]
 struct Gone {
-    /// When this device learned it, in milliseconds since 1970.
+    /// When they did, in milliseconds since 1970.
     at: u64,
-    /// The other devices don't know yet.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    tell: bool,
+    /// The other devices don't know yet. Counts down with each try.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tell: Option<u8>,
     /// When it went from this device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     done: Option<u64>,
@@ -47,6 +56,8 @@ pub(crate) struct GoneChats(tokio::sync::Mutex<()>);
 #[derive(Serialize, Deserialize)]
 struct Word {
     room: OwnedRoomId,
+    /// When it was deleted, in milliseconds since 1970. What was said later is from another time.
+    at: u64,
 }
 
 type All = BTreeMap<OwnedRoomId, Gone>;
@@ -54,9 +65,32 @@ type All = BTreeMap<OwnedRoomId, Gone>;
 async fn all(client: &Client) -> All {
     let saved = client.state_store().get_custom_value(STORE_KEY).await;
     let saved = saved.ok().flatten();
-    saved
+    let mut gone: All = saved
         .and_then(|saved| serde_json::from_slice(&saved).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let now = now();
+    gone.retain(|_, one| {
+        let done = one.done.is_some_and(|done| now > done + LATE);
+        now < one.at + LONGEST && (one.tell.is_some() || !done)
+    });
+    gone
+}
+
+/// Whether something was said in a chat. An invitation has nothing.
+pub(crate) async fn has_messages(room: &Room) -> bool {
+    let client = room.client();
+    let Some(cache) = client.event_cache() else {
+        return true;
+    };
+    match cache.stored_events(room.room_id()).await {
+        Ok(events) => events.iter().any(is_message),
+        Err(_) => true,
+    }
+}
+
+fn is_message(event: &TimelineEvent) -> bool {
+    let state = event.raw().get_field::<Value>("state_key");
+    state.ok().flatten().is_none()
 }
 
 impl Active {
@@ -64,11 +98,6 @@ impl Active {
         let _turn = self.gone.0.lock().await;
         let mut gone = all(&self.client).await;
         change(&mut gone);
-        let now = now();
-        gone.retain(|_, one| {
-            let done = one.done.is_some_and(|done| now > done + LATE);
-            now < one.at + LONGEST && (one.tell || !done)
-        });
         let saved = serde_json::to_vec(&gone)?;
         let store = self.client.state_store();
         store
@@ -92,18 +121,49 @@ impl Active {
 
     /// Delete a chat here, with everything that belongs to it, and let the other devices know.
     pub(crate) async fn delete_chat(&self, room: &Room) -> Result<()> {
-        if room.state() != RoomState::Left {
+        // The server can make an invitation out of a chat. Whoever turns that down doesn't mean what
+        // was said before.
+        if room.state() == RoomState::Invited && has_messages(room).await {
             room.leave().await?;
+            return Ok(());
         }
         let word = Gone {
-            at: now(),
-            tell: true,
+            // Whoever's clock is behind means everything that was said until now all the same.
+            at: now().max(self.newest(room).await),
+            tell: Some(TRIES),
             done: None,
         };
-        let id = room.room_id().to_owned();
-        self.change_gone(|gone| drop(gone.insert(id, word))).await?;
+        // Before and after, because the app can be closed in between, and until it's left the server
+        // still lists it.
+        for left in [false, true] {
+            let (id, word) = (room.room_id().to_owned(), word.clone());
+            self.change_gone(|gone| drop(gone.insert(id, word))).await?;
+            if !left && room.state() != RoomState::Left {
+                room.leave().await?;
+            }
+        }
         self.clear(room).await?;
         self.gone_now(room).await
+    }
+
+    /// Whether there are messages from after that time, going by what this device has. Clocks differ
+    /// a little, and what was on its way may still have come.
+    async fn goes_on_after(&self, room: &Room, at: u64) -> bool {
+        const A_LITTLE: u64 = 10 * 60 * 1000;
+        self.newest(room).await > at.saturating_add(A_LITTLE)
+    }
+
+    /// When the newest message that this device could read was sent.
+    async fn newest(&self, room: &Room) -> u64 {
+        let Some(cache) = self.client.event_cache() else {
+            return 0;
+        };
+        let events = cache.stored_events(room.room_id()).await;
+        let events = events.unwrap_or_default().into_iter();
+        let sent = events
+            .filter(|event| event.encryption_info().is_some())
+            .filter_map(|event| event.timestamp());
+        sent.map(|sent| sane(sent.get().into())).max().unwrap_or(0)
     }
 
     async fn gone_now(&self, room: &Room) -> Result<()> {
@@ -141,10 +201,15 @@ impl Active {
     /// Tell this person's other devices what was deleted, unless they know.
     pub(crate) async fn tell_what_is_gone(&self) -> Result<()> {
         let gone = all(&self.client).await;
-        for (room, _) in gone.into_iter().filter(|(_, one)| one.tell) {
-            let content: Raw<AnyToDeviceEventContent> =
-                Raw::new(&Word { room: room.clone() })?.cast_unchecked();
+        for (room, one) in gone {
+            let Some(tries) = one.tell else { continue };
+            let word = Word {
+                room: room.clone(),
+                at: one.at,
+            };
+            let content: Raw<AnyToDeviceEventContent> = Raw::new(&word)?.cast_unchecked();
             let devices = trust::own_other_devices(&self.client).await?;
+            let mut left = None;
             if !devices.is_empty() {
                 let failed = self
                     .client
@@ -158,11 +223,12 @@ impl Active {
                     .await?;
                 if !failed.is_empty() {
                     tracing::info!("{} devices can't be told that a chat is gone", failed.len());
+                    left = tries.checked_sub(1).filter(|tries| *tries > 0);
                 }
             }
             self.change_gone(|gone| {
                 if let Some(one) = gone.get_mut(&room) {
-                    one.tell = false;
+                    one.tell = left;
                 }
             })
             .await?;
@@ -175,13 +241,14 @@ impl Active {
         if !trust::is_from_own_device(&self.client, &message) {
             return Err(Error::bad_request("It isn’t from an approved device."));
         }
-        let Word { room } = message
+        let Word { room, at } = message
             .raw
             .get_field("content")?
             .ok_or_else(|| Error::bad_request("It’s empty."))?;
         let word = Gone {
-            at: now(),
-            tell: false,
+            // A clock that is ahead doesn't reach into the future.
+            at: at.min(now()),
+            tell: None,
             done: None,
         };
         self.change_gone(|gone| {
@@ -211,6 +278,10 @@ impl Active {
             match (before, gone.contains_key(id)) {
                 // Joined again since then.
                 (_, true) if joined => self.is_back(&room).await?,
+                // Something was said there since. The word is about an earlier time.
+                (_, true) if self.goes_on_after(&room, gone[id].at).await => {
+                    self.is_back(&room).await?;
+                }
                 (RoomState::Joined | RoomState::Left | RoomState::Banned, true) => {
                     // One that can't be cleared now doesn't keep the others here.
                     match self.clear(&room).await {
@@ -230,7 +301,9 @@ impl Active {
                     changed = true;
                 }
                 // An invitation that was answered with no elsewhere. There's nothing in it.
-                (RoomState::Left, false) if rooms::was_only_an_invitation(&room) => {
+                (RoomState::Left, false)
+                    if rooms::was_only_an_invitation(&room) && !has_messages(&room).await =>
+                {
                     match room.forget().await {
                         Ok(()) => changed = true,
                         Err(error) => tracing::info!("An old invitation stays: {error}"),

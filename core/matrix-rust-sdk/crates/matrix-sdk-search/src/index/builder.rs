@@ -4,7 +4,8 @@ use std::{
     sync::Arc,
 };
 
-use ruma::OwnedRoomId;
+use ruma::{OwnedRoomId, RoomId};
+use sha2::{Digest as _, Sha256};
 use tantivy::{
     Index,
     directory::{MmapDirectory, error::OpenDirectoryError},
@@ -18,6 +19,24 @@ use crate::{
     index::RoomIndex,
     schema::{MatrixSearchIndexSchema, RoomMessageSchema},
 };
+
+/// The name of the directory for a room's index.
+///
+/// The server chooses the ID, and hardly anything in it is ruled out. As it is
+/// it could lead out of the directory for all indexes, so an ID with anything
+/// but the usual letters gets a name made from its hash.
+pub fn directory_name(room_id: &RoomId) -> String {
+    let id = room_id.as_str();
+    let is_usual = |letter: char| letter.is_ascii_alphanumeric() || "!:._-".contains(letter);
+
+    if id.len() <= 128 && id.chars().all(is_usual) {
+        id.to_owned()
+    } else {
+        let hash = Sha256::digest(id.as_bytes());
+        // It begins like a room ID, so that it's found among other files.
+        hash.iter().fold("!".to_owned(), |name, byte| format!("{name}{byte:02x}"))
+    }
+}
 
 /// Builder for [`RoomIndex`].
 pub struct RoomIndexBuilder {}
@@ -76,7 +95,7 @@ pub struct UnencryptedPhysicalRoomIndexBuilder {
 impl UnencryptedPhysicalRoomIndexBuilder {
     /// Build the [`RoomIndex`]
     pub fn build(&self) -> Result<RoomIndex, IndexError> {
-        let path = self.path.join(self.room_id.as_str());
+        let path = self.path.join(directory_name(&self.room_id));
         let mmap_dir = match MmapDirectory::open(path) {
             Ok(dir) => Ok(dir),
             Err(err) => match err {
@@ -111,7 +130,7 @@ impl EncryptedPhysicalRoomIndexBuilder {
     /// An existing index that can't be opened, e.g. because it was encrypted
     /// with another key or in an older format, is deleted and recreated.
     pub fn build(&self) -> Result<RoomIndex, IndexError> {
-        let path = self.path.join(self.room_id.as_str());
+        let path = self.path.join(directory_name(&self.room_id));
 
         // Any failure to open recreates the index, as it can't tell a wrong
         // key from other errors.
@@ -146,5 +165,30 @@ impl MemoryRoomIndexBuilder {
         let schema = RoomMessageSchema::new();
         let index = Index::create_in_ram(schema.as_tantivy_schema());
         RoomIndex::new_with(index, schema, &self.room_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Component, Path};
+
+    use ruma::RoomId;
+
+    use super::directory_name;
+
+    #[test]
+    fn test_an_index_stays_in_its_directory() {
+        let name = |id: &str| directory_name(<&RoomId>::try_from(id).unwrap());
+
+        for usual in ["!abc:example.org", "!0Zcm6tg5J4yXsAAOnvWPpDKaS6QTIoUnCJlkhYMF98o"] {
+            assert_eq!(name(usual), usual);
+        }
+        for strange in ["!a/../../..", "!a\\..\\..", "!a/b", "!/etc", "!a b", "!\u{202e}a", "!a%2f"] {
+            let name = name(strange);
+            assert_eq!(name.len(), 65, "{strange}");
+            let mut parts = Path::new(&name).components();
+            assert!(matches!(parts.next(), Some(Component::Normal(_))) && parts.next().is_none());
+        }
+        assert_ne!(name("!a/b"), name("!a/c"));
     }
 }

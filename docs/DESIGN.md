@@ -364,16 +364,19 @@ goes. The signature of an identity that isn't the one that was known doesn't cou
 accepted.
 
 Next to the content of each event, inside the encryption, stands `"io.github.orion2809.signed_deletions": true`.
-For such an event a deletion without a right signature changes nothing on the device. The mark is left out
+For such an event only a deletion with its sender's signature counts. That of a member who may delete what
+others wrote doesn't: who may is what the server says, and it could make such a member up. They can still
+clear away a disappearing message whose time is over, because no app shows it any more. The mark is left out
 while another approved device of the sender shows no certificate: that one has an older app, which couldn't
 delete the message for the others. Events without the mark are treated as before: a deletion counts if it
 comes in the name of the sender, or of a member who may delete messages.
 
 What the server can still do: hold a deletion back, and drop a message that a device hasn't seen yet. It
 also numbers the events. If it shows someone two messages under each other's number, and their sender
-then deletes one of them, the other goes. Like
-messages in a group, deletions are signed with Ed25519 alone. Whoever breaks that and also controls the
-server could delete, and still read nothing.
+then deletes one of them, the other goes. A device that was removed keeps the key until its owner starts
+over with a new identity, so together with the server it can sign deletions. Like messages in a group,
+deletions are signed with Ed25519 alone. Whoever breaks that and also controls the server could delete, and
+still read nothing.
 
 ## 9. No silent downgrade
 
@@ -389,7 +392,7 @@ The app speaks v3 only. There is no negotiation to attack.
 | Room set to another algorithm | App refuses to send |
 | Server shows a message once more, as another event | Left out: the device remembers which event each message came as |
 | Someone passes a group session's key on as their own | Changes nothing for its real owner: each person's messages are held to the device that sent us the key in their name |
-| Server deletes a message that the device has, or sends it with other content | It stays as it is. A deletion needs the signature of its sender, or of a member who may delete messages (8b) |
+| Server deletes a message that the device has, or sends it with other content | It stays as it is. A deletion needs the signature of its sender (8b) |
 | Server says that someone isn't in a chat any more | The chat stays on the device, read only. It goes only when its owner deletes it there, or another approved device of theirs says, encrypted, that it was deleted |
 | Server answers with another message when the app asks for a quoted one | Refused if it has another ID. An encrypted reply also carries a fingerprint of the message it answers, and one that doesn't fit isn't shown |
 | Server switches key backup on | Ignored |

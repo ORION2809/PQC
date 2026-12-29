@@ -23,12 +23,15 @@ use matrix_sdk_base::{
     event_cache::{Event, store::EventCacheStoreLockGuard},
 };
 use matrix_sdk_common::serde_helpers::extract_redaction_target;
-use ruma::{OwnedUserId, UserId, events::room::member::MembershipState};
+use ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedUserId, UserId, events::room::member::MembershipState};
 use serde_json::Value;
 use tracing::warn;
 
 use super::Result;
 use crate::Room;
+
+/// Inside the encrypted message: seconds until it disappears.
+const EXPIRES_IN: &str = "io.github.orion2809.expires_in";
 
 /// Go through events from the server, before any cache gets them.
 ///
@@ -53,6 +56,11 @@ pub(super) async fn keep_known_events(
         }
 
         if let Some(target_id) = extract_redaction_target(event.raw(), &redaction_rules) {
+            if names_another(event, &target_id) {
+                warn!(event_id = ?event.event_id(), "Ignoring a redaction of two events");
+                continue;
+            }
+
             // Rather ask our own copy who sent it.
             let target = match store.find_event(room.room_id(), &target_id).await? {
                 Some(target) => Some(target),
@@ -147,11 +155,26 @@ fn is_same_message(one: &Event, other: &Event) -> bool {
         && ["type", "content"].iter().all(|name| field(one, name) == field(other, name))
 }
 
-/// Whether a redaction comes from the one in whose name it is, as far as the
-/// event asks for that.
+/// Where a redaction says which event it's about depends on the room's version.
+/// Not everyone who reads it may know the same version, so it can't say two
+/// different things.
+fn names_another(redaction: &Event, target_id: &EventId) -> bool {
+    let field = |name| redaction.raw().get_field::<Value>(name).ok().flatten();
+    let names = [
+        field("redacts"),
+        field("content").and_then(|content| content.get("redacts").cloned()),
+    ];
+
+    names.into_iter().flatten().any(|name| name.as_str() != Some(target_id.as_str()))
+}
+
+/// Whether a redaction comes from the event's own sender, as far as the event
+/// asks for that.
 ///
-/// The server can put any name on a redaction. An event that we could decrypt
-/// says inside the encryption whether its redaction will be signed. If it says
+/// The server can put any name on a redaction, and it can make up people who
+/// may redact everything. An event that we could decrypt says inside the
+/// encryption whether its sender signs redactions. Then nobody else's counts,
+/// except when the event was going to disappear by now anyway. If it says
 /// nothing, it was sent by an older app.
 async fn is_signed(
     room: &Room,
@@ -164,14 +187,31 @@ async fn is_signed(
             && target.raw().get_field::<bool>(SIGNED_DELETIONS).ok().flatten() == Some(true)
     };
     let Some(target) = target.filter(asks_for_it) else { return true };
+    if is_over(target) {
+        return true;
+    }
     let (Some(event_id), Some(sender), Some(reason)) = (target.event_id(), sender, reason) else {
         return false;
     };
+    if target.sender().as_ref() != Some(&sender) {
+        return false;
+    }
     let client = room.client();
     let machine = client.olm_machine().await;
     let Some(machine) = machine.as_ref() else { return false };
 
     machine.is_deletion_signed(&sender, room.room_id(), &event_id, &reason).await
+}
+
+/// Whether the time of a disappearing message is over. The app no longer shows
+/// it then, and others may clear it away.
+fn is_over(event: &Event) -> bool {
+    let content = event.raw().get_field::<Value>("content").ok().flatten();
+    let seconds = content.and_then(|content| content.get(EXPIRES_IN)?.as_u64());
+    let Some((seconds, sent)) = seconds.zip(event.timestamp()) else { return false };
+    let end = u64::from(sent.get()).saturating_add(seconds.saturating_mul(1000));
+
+    end <= u64::from(MilliSecondsSinceUnixEpoch::now().get())
 }
 
 /// The reason that a redaction event gives.
@@ -423,5 +463,63 @@ mod tests {
 
         let kept = keep_known_events(&room, &state.store, events).await.unwrap();
         assert_eq!(kept.len(), 1);
+    }
+    #[async_test]
+    async fn test_a_marked_message_goes_only_with_its_senders_signature() {
+        let server = MatrixMockServer::new().await;
+        let (client, room) = room(&server).await;
+        let (cache, _drop_handles) =
+            client.event_cache().unwrap().room(room.room_id()).await.unwrap();
+        let raw = |event: Value| Raw::from_json_string(event.to_string()).unwrap();
+        let message = |id: &str, marked: bool, expires_in: Option<u64>| {
+            let mut event = serde_json::json!({
+                "type": "m.room.message", "event_id": id, "origin_server_ts": 1_000,
+                "sender": OwnedUserId::from(User::Alice),
+                "content": { "msgtype": "m.text", "body": "ours" },
+            });
+            if marked {
+                event[SIGNED_DELETIONS] = true.into();
+            }
+            if let Some(seconds) = expires_in {
+                event["content"][EXPIRES_IN] = seconds.into();
+            }
+            decrypted(raw(event), User::Alice)
+        };
+        let deletion = |by: User, first: &str, second: &str| {
+            let event = serde_json::json!({
+                "type": "m.room.redaction", "event_id": "$deletion", "origin_server_ts": 2_000,
+                "sender": OwnedUserId::from(by), "redacts": first,
+                "content": { "redacts": second, "reason": "io.github.orion2809.deletion.1:AAAA" },
+            });
+            Event::from_plaintext(raw(event).cast_unchecked())
+        };
+
+        let state = cache.state().write().await.unwrap();
+        for event in [
+            message("$plain", false, None),
+            message("$marked", true, None),
+            message("$over", true, Some(30)),
+            message("$later", true, Some(u64::MAX)),
+        ] {
+            state.store.save_event(room.room_id(), event).await.unwrap();
+        }
+        for (by, first, second, counts) in [
+            (User::Alice, "$plain", "$plain", true),
+            (User::Carol, "$plain", "$plain", true),
+            // Without the signature of the one who sent it, whatever power the server gives them.
+            (User::Alice, "$marked", "$marked", false),
+            (User::Carol, "$marked", "$marked", false),
+            // Others may clear away what has disappeared.
+            (User::Carol, "$over", "$over", true),
+            (User::Bob, "$over", "$over", false),
+            (User::Carol, "$later", "$later", false),
+            // Which one it means mustn't depend on who reads it.
+            (User::Alice, "$plain", "$marked", false),
+            (User::Alice, "$marked", "$plain", false),
+        ] {
+            let events = vec![deletion(by, first, second)];
+            let kept = keep_known_events(&room, &state.store, events).await.unwrap();
+            assert_eq!(!kept.is_empty(), counts, "{by:?} deletes {first} {second}");
+        }
     }
 }

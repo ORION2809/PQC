@@ -3988,15 +3988,17 @@ impl Room {
     async fn drop_from_stores(&self) -> Result<()> {
         let room_id = self.room_id();
 
-        self.client.base_client().forget_room(room_id).await?;
+        // The words of its messages are in the search index too.
+        #[cfg(feature = "experimental-search")]
+        self.client.search_index().forget_room(room_id).await?;
 
         if let Some(event_cache) = self.client.event_cache() {
             event_cache.forget_room(room_id).await?;
         }
 
-        // The words of its messages are in the search index too.
-        #[cfg(feature = "experimental-search")]
-        self.client.search_index().forget_room(room_id).await?;
+        // The room itself is last: if something before it fails, or the app is
+        // closed, the rest can still be found and forgotten later.
+        self.client.base_client().forget_room(room_id).await?;
 
         Ok(())
     }

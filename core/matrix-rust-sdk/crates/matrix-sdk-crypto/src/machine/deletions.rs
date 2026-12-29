@@ -68,6 +68,12 @@ pub(crate) async fn are_signed(store: &Store) -> bool {
 }
 
 impl OlmMachine {
+    /// Whether the events that we encrypt say that their deletion is signed.
+    #[cfg(feature = "post-quantum")]
+    pub async fn signs_deletions(&self) -> bool {
+        are_signed(&self.inner.store).await
+    }
+
     /// The reason to give when this user deletes an event. It proves that it
     /// was them.
     ///

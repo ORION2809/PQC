@@ -2425,6 +2425,62 @@ async fn a_chat_that_the_server_denies_stays_to_be_read() {
     alice.sees(&room, "Yes").await;
 }
 
+/// The server turns a chat into an invitation, and then says that it was declined.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_isnt_taken_for_an_old_invitation() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((alice, alice_id, _), (bob, bob_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&between.address, "bob")
+    );
+    let room = chat(&alice, &bob, &bob_id).await;
+    let text = json!({ "room": room, "text": "Remember this" });
+    alice.run("timeline.send", text).await;
+    bob.sees(&room, "Remember this").await;
+
+    let member = |sender: &str, membership: &str| {
+        json!([{
+            "type": "m.room.member", "state_key": bob_id, "sender": sender,
+            "event_id": format!("${membership}"), "origin_server_ts": 1_700_000_000_000_u64,
+            "content": { "membership": membership },
+        }])
+    };
+    let mut left = member(&bob_id, "leave");
+    left[0]["unsigned"] = json!({});
+    let answers = [
+        json!({ "invite_state": member(&alice_id, "invite") }),
+        json!({ "required_state": left, "timeline": [] }),
+    ];
+    let answers = answers.map(|answer| json!({ "pos": "0", "rooms": { &room: answer } }));
+    let turn = Mutex::new(0);
+    between.set(move |request| {
+        if request.contains("/joined_rooms") {
+            return Some((200, json!({ "joined_rooms": [] })));
+        }
+        if !request.contains("/sync") {
+            return None;
+        }
+        let mut turn = turn.lock().unwrap();
+        *turn += 1;
+        (*turn <= 12).then(|| (200, answers[usize::from(*turn > 6)].clone()))
+    });
+    let mine = |list: &Value| {
+        let rooms = list["rooms"].as_array().unwrap();
+        rooms.iter().find(|one| one["id"] == *room).cloned()
+    };
+    let list = bob
+        .until("the end", "rooms.list", json!({}), |list| {
+            mine(list).is_none_or(|one| one["over"] == true)
+        })
+        .await;
+    assert!(mine(&list).is_some(), "the chat is hidden");
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let list = bob.run("rooms.list", json!({})).await;
+    assert!(mine(&list).is_some(), "the server took the chat away");
+    bob.sees(&room, "Remember this").await;
+}
+
 /// Deleting a chat takes everything that belongs to it, from all devices of the one who does.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deleted_chat_goes_from_all_own_devices_with_its_files() {

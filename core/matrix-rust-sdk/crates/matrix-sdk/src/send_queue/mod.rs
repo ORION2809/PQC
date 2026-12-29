@@ -953,13 +953,24 @@ impl RoomSendQueue {
                                 && let Ok((room_event_cache, _drop_handles)) =
                                     event_cache.room(room.room_id()).await
                             {
-                                let event = build_timeline_event(
+                                #[cfg_attr(not(feature = "post-quantum"), allow(unused_mut))]
+                                let mut event = build_timeline_event(
                                     &event_id,
                                     MilliSecondsSinceUnixEpoch::now().get(),
                                     room.client().user_id().expect("Client must be logged-in"),
                                     &event_type,
                                     event.into_json(),
                                 );
+                                // As it stands in what the others get.
+                                #[cfg(feature = "post-quantum")]
+                                if encryption_info.is_some()
+                                    && let Some(machine) =
+                                        room.client().olm_machine().await.as_ref()
+                                    && machine.signs_deletions().await
+                                {
+                                    use matrix_sdk_base::crypto::SIGNED_DELETIONS;
+                                    event[SIGNED_DELETIONS] = true.into();
+                                }
 
                                 let timeline_event = match serde_json::value::to_raw_value(&event)
                                     .map(Raw::from_json)
