@@ -64,8 +64,13 @@ const parts = {
   }
   },
   async pictures() {
-  const all = await open({ live: false, width: 240, height: 160 }); await all.wait(200); assert.ok(all.d.documentElement.classList.contains('still'), '?still shows the pictures'); await all.go('ratchet'); for (const [k, f] of [['source', '-tall'], ['source + source', '-wide']]) assert.ok(all.d.querySelector('#stage ' + k).srcset.includes(`ratchet${f}.webp`)); all.w.close()
-  const q = await open({ webgl: false }); await q.wait(200); assert.ok(q.d.documentElement.classList.contains('still')); await q.go('mix'); await q.click('#breakX'); assert.match(q.text('#mixSays'), /stays shut/); assert.match(q.d.querySelector('#stage img').src, /mix\.webp/); await marks(q); assert.match(q.text('.hint'), /still pictures/); assert.doesNotMatch(q.text('#turnSays') + q.text('#stormSays'), /Gold|plate/); assert.deepEqual(q.errors, []); console.log('page: works without WebGL, with pictures'); q.w.close()
+  const all = await open({ live: false, width: 240, height: 160 }); await all.wait(200); assert.ok(all.d.documentElement.classList.contains('still'), '?still shows the pictures')
+  // Even scenes hang in the lower frame, odd ones in the upper, which alone fades. jsdom loads no pictures, so say when one arrives.
+  const [low, high] = all.d.querySelectorAll('#stage picture'), arrive = () => { for (const p of [low, high]) p.querySelector('img').dispatchEvent(new all.w.Event('load')) }, seen = () => +high.querySelector('img').style.opacity
+  await all.go('ratchet'); for (const [k, f] of [['source', '-tall'], ['source + source', '-wide']]) assert.ok(low.querySelector(k).srcset.includes(`ratchet${f}.webp`)); arrive(); assert.equal(seen(), 0, 'the ratchet is in the lower frame')
+  await all.go('mix'); assert.match(high.querySelector('img').src, /mix\.webp/); assert.equal(seen(), 0, 'waits for a picture that is on its way'); arrive(); assert.equal(seen(), 1, 'then shows it'); assert.match(high.querySelector('img').style.transform, /scale\(1\.\d+\)/); all.w.close()
+  const calm = await open({ live: false, reduced: true, width: 240, height: 160 }); await calm.go('mix'); for (const i of calm.d.querySelectorAll('#stage img')) { i.dispatchEvent(new calm.w.Event('load')); assert.equal(i.style.transform, '', 'reduced motion: a fade and nothing else') } calm.w.close()
+  const q = await open({ webgl: false }); await q.wait(200); assert.ok(q.d.documentElement.classList.contains('still')); await q.go('mix'); await q.click('#breakX'); assert.match(q.text('#mixSays'), /stays shut/); assert.match(q.d.querySelectorAll('#stage img')[1].src, /mix\.webp/); await marks(q); assert.match(q.text('.hint'), /still pictures/); assert.doesNotMatch(q.text('#turnSays') + q.text('#stormSays'), /Gold|plate/); assert.deepEqual(q.errors, []); console.log('page: works without WebGL, with pictures'); q.w.close()
   },
   async reduced() {
   const r = await open({ reduced: true, width: 240, height: 160, phone: true }); await r.wait(500); await r.go('ratchet', 800); await r.click('#stealAll'); assert.deepEqual(r.errors, []); console.log('page: works with reduced motion'); r.w.close()

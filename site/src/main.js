@@ -38,10 +38,26 @@ try {
   canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); still(); picture() })
 } catch (e) { console.info('Showing still pictures:', e.message); still() }
 
-let shownStill = 'open'
+// The pictures take turns in two frames, one above the other: even scenes below, odd ones on top. So only the upper one ever
+// has to fade. Each picture grows a little as you scroll, like a camera moving in. With reduced motion there is only the fade.
+const frames = []
+function hang(k) {
+  const f = frames[k % 2]; if (f.k === k) return; f.k = k; f.ready = false
+  const to = `stills/${scenes[k].dataset.still}`, [tall, wide] = $$('source', f.el)
+  tall.srcset = `${to}-tall.webp`; wide.srcset = `${to}-wide.webp`; f.img.srcset = `${to}.webp 1600w, ${to}-large.webp 2880w`; f.img.src = `${to}.webp`
+}
 function picture() { // for .still
-  const s = scenes[clamp(Math.round(where().u), 0, scenes.length - 1)].dataset.still; if (s === shownStill) return
-  shownStill = s; const [tall, wide] = $$('#stage source'), img = $('#stage img'), to = `stills/${s}`; tall.srcset = `${to}-tall.webp`; wide.srcset = `${to}-wide.webp`; img.srcset = `${to}.webp 1600w, ${to}-large.webp 2880w`; img.src = `${to}.webp`
+  if (!frames.length) {
+    const el = $('#stage picture'); el.after(el.cloneNode(true))
+    $$('#stage picture').forEach((el, n) => { const f = { el, img: $('img', el), k: n ? -1 : 0, ready: !n }; f.img.addEventListener('load', () => { f.ready = true; picture() }); frames.push(f) })
+  }
+  const w = where(), a = quiet.matches ? w.i : Math.floor(w.u), f = quiet.matches ? 0 : w.u - a, next = a + 1 < scenes.length ? a + 1 : a - 1
+  hang(a); hang(next)
+  const here = frames[a % 2], there = frames[next % 2]
+  const mix = !here.ready ? 1 : !there.ready ? 0 : f // Never fade to a picture that hasn't arrived.
+  frames[1].img.style.opacity = a % 2 ? 1 - mix : mix
+  const size = (x) => quiet.matches ? '' : `scale(${x.toFixed(4)})`
+  here.img.style.transform = size(1.04 + .08 * w.v + .2 * f); there.img.style.transform = size(next > a ? 1 + .04 * f : 1.12)
 }
 
 // ---- 3. Where the reader is. A scene settles while its words stand still, and changes while they move on.
