@@ -514,6 +514,7 @@ impl Engine {
             "device_id": client.device_id(),
             "server": client.homeserver(),
             "protection": protection,
+            "new_devices": crate::devices::to_ask_about(client).await?,
             "connection": connection_name(&active.sync.state().get()),
         }))
     }
@@ -944,6 +945,7 @@ impl Engine {
             key_check: Default::default(),
             endings: Default::default(),
             backup: Default::default(),
+            own_devices: Default::default(),
             files: Default::default(),
             gone: Default::default(),
             missing: Default::default(),
@@ -958,6 +960,7 @@ impl Engine {
         active.spawn(crate::rooms::mark_begun_chats(client.clone()));
         self.watch_gone(&active);
         self.watch_trust(&active);
+        self.watch_own_devices(&active);
         self.watch_calls(&active);
         self.watch_disappearing(&active);
         self.watch_files(&active).await;
