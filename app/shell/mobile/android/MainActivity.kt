@@ -1,9 +1,12 @@
 package io.github.orion2809.nacre
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.os.PersistableBundle
 import android.view.View
 import android.view.WindowManager
 import android.view.contentcapture.ContentCaptureManager
@@ -110,6 +113,14 @@ class MainActivity : TauriActivity() {
         fun shield(on: Boolean) = runOnUiThread {
             if (on) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             web?.filterTouchesWhenObscured = on
+        }
+
+        /** Says that it's a secret: the system then doesn't show it, and keyboards that keep what was copied leave it out. */
+        @JavascriptInterface
+        fun copySecret(text: String) = runOnUiThread {
+            val secret = ClipData.newPlainText("", text)
+            secret.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+            getSystemService(ClipboardManager::class.java).setPrimaryClip(secret)
         }
 
         /** The clock and the signs in the bars have to stand out from the app's own colors. */

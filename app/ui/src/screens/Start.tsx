@@ -233,7 +233,8 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
         <div className="recovery-key" data-testid="recovery-key">{parts.map((part, index) => <span key={index}>{part}</span>)}</div>
         <div className="pair">
           <Button onClick={async () => {
-            await navigator.clipboard.writeText(key)
+            if (window.NacreScreen) window.NacreScreen.copySecret(key)
+            else await navigator.clipboard.writeText(key)
             setCopied(true)
             say('Copied. Other apps can read it until you come back here.')
           }}><Copy size={17} aria-hidden /> Copy</Button>

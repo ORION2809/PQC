@@ -143,6 +143,10 @@ await step(['A1', 'A2', 'U1'], 'Two people create accounts and prove they kept t
   const keys = await Promise.all([mira.register(`mira${id}`, 'Mira Lindqvist', PASS), tomas.register(`tomas${id}`, 'Tomás Reyes', PASS)])
   key = keys[0]
   check(key.length > 40, 'the recovery key looks too short')
+  if (phone === 'android') {
+    await tomas.button('Copy').click()
+    await T.getByText('Copied. Other apps can read it').waitFor()
+  }
   await M.getByRole('button', { name: 'I kept it' }).click()
   await M.getByLabel('Last group').fill('nope')
   await mira.button('Done').click()
