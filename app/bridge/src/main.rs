@@ -172,6 +172,16 @@ async fn main() -> anyhow::Result<()> {
         .fallback_service(tower_http::services::ServeDir::new(interface));
     let listener = tokio::net::TcpListener::bind(&address).await?;
     println!("Development bridge on http://{address}/?profile=alice");
+    tokio::spawn(async {
+        let mut asked = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined2()).unwrap();
+        while asked.recv().await.is_some() {
+            let handle = tokio::runtime::Handle::current();
+            match tokio::time::timeout(std::time::Duration::from_secs(20), handle.dump()).await {
+                Ok(dump) => for (n, task) in dump.tasks().iter().enumerate() { println!("TASK {n}\n{}", task.trace()); },
+                Err(_) => println!("no dump"),
+            }
+        }
+    });
     axum::serve(listener, app).await?;
     Ok(())
 }

@@ -1,15 +1,44 @@
-# A push to a branch under try/ has all checks run on it before it goes to main. Each is a run of its
-# own under Actions. A failure there is news for whoever pushed the try, and mails nobody.
-name: Try before main
+# Only on this branch: looks for an engine that stands still.
+name: Hunt
 on:
   push:
-    branches: ["try/**"]
-permissions: { contents: read, actions: write }
-
+    branches: [try/hang]
+permissions: { contents: read }
 jobs:
-  start:
+  engine:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 60
+    env: { CARGO_INCREMENTAL: 0, RUSTFLAGS: "--cfg tokio_unstable" }
     steps:
-      - run: for one in checks server bugs android; do gh workflow run $one.yml --repo ${{ github.repository }} --ref "$GITHUB_REF_NAME"; done
-        env: { GH_TOKEN: "${{ github.token }}" }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: built
+        with: { path: built, key: "hunt-${{ hashFiles('app/engine/**', 'app/bridge/**', 'app/Cargo.lock', 'core/**') }}" }
+      - if: steps.built.outputs.cache-hit != 'true'
+        working-directory: app
+        run: |
+          rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+          cargo build --locked -p nacre-bridge -p nacre-call-token
+          mkdir -p ../built && cp target/debug/nacre-bridge target/debug/nacre-call-token ../built/ && ls -la ../built
+  hunt:
+    needs: engine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy: { fail-fast: false, matrix: { part: [0, 1, 2, 3, 4, 5] } }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 22 }
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with: { path: built, key: "hunt-${{ hashFiles('app/engine/**', 'app/bridge/**', 'app/Cargo.lock', 'core/**') }}", fail-on-cache-miss: true }
+      - name: Servers and interface
+        run: |
+          python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
+          curl -fsSL https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz | sudo tar xz -C /usr/local/bin livekit-server
+          cc -shared -fPIC -O2 -o /tmp/shim.so tests/users/shim.c -ldl
+          sudo apt-get update -q && sudo apt-get install -qy xvfb gdb > /dev/null
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null || true
+          cd app/ui && npm ci && npx vite build && node node_modules/electron/install.js
+      - run: |
+          export NACRE_BIN=$PWD/built PYTHON=~/synapse/bin/python LIVEKIT=/usr/local/bin/livekit-server NACRE_SHIM_LIB=/tmp/shim.so
+          tests/hunt/hunt.sh 20
