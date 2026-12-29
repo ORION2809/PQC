@@ -1123,7 +1123,9 @@ const BUGS = {
           await eli.field.fill(text)
           await eli.button('Send').click()
         }
-        if (busy) { process.kill(busy, 'SIGCONT'); await wait(60) }
+        if (busy) process.kill(busy, 'SIGCONT')
+        // Nobody closes an app sooner than that after a tap.
+        await wait(150)
         await eli.crash(300)
         await until(async () => (await eli.look()).heading === 'home', 30_000)
         await until(() => eli.enter(room), 20_000, 500)

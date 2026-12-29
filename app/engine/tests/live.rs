@@ -2479,6 +2479,10 @@ async fn a_chat_isnt_taken_for_an_old_invitation() {
         *turn += 1;
         (*turn <= 12).then(|| (200, answers[usize::from(*turn > 6)].clone()))
     });
+    // The request that waits at the server already is answered by it, at the latest after half a
+    // minute. This is sooner.
+    let text = json!({ "room": room, "text": "And this" });
+    alice.run("timeline.send", text).await;
     let mine = |list: &Value| {
         let rooms = list["rooms"].as_array().unwrap();
         rooms.iter().find(|one| one["id"] == *room).cloned()
