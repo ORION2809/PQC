@@ -206,6 +206,13 @@ async function rest(label) {
   for (const g of all) g.borrowed = false
   say(`${label}: everyone stops, now comparing`)
   write({ kind: 'rest', label })
+  // The line broke while someone signed in on a new phone, and then everyone stopped. They try again.
+  for (const g of all) {
+    if (!g.owner.key || !g.engine.alive() || (await g.look().catch(() => ({}))).state !== 'signed_out') continue
+    g.engine.line.set('good'); g.engine.fullDisk(false)
+    await g.reload()
+    await signIn(g).then(() => write({ kind: 'note', gadget: g.name, note: 'signed in again' }), async (error) => finding({ check: 'no-sign-in', words: 'On a good line nobody can sign in on a new phone', device: g.name, seen: { error: error.message.split('\n')[0], ...(await g.look().catch(() => ({}))) } }))
+  }
   const list = await check({ world, book, people, shots: join(out, 'shots'), note: (one) => write({ kind: 'checked', ...one }) })
   // The same thing on ten messages is one finding with ten examples.
   const grouped = new Map()
