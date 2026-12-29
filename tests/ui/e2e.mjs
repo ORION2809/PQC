@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { adb as askPhone, device, phoneAway } from './device.mjs'
+import { adb as askPhone, device, phoneAway, phoneThere } from './device.mjs'
 import { DESKTOP, person, PHONE, SERVER } from './person.mjs'
 import { listenIn, speakAs, switchOn, newestRoom, ticket } from './outsider.mjs'
 import { ALGORITHM, proxy } from './proxy.mjs'
@@ -51,6 +51,7 @@ async function step(items, name, work) {
     await work()
   } catch (problem) {
     error = problem.message.replace(/\u001b\[\d+m/g, '').split('\n').filter(Boolean).slice(0, 14).join(' | ').slice(0, 1200)
+    if (phone === 'android') phoneThere()
     // Before the pictures: when the phone itself hangs, taking one can bring the emulator down.
     if (phone === 'android') for (const ask of ['uptime', 'top -b -n 1 -m 12', 'dumpsys window | grep -E "mCurrentFocus|mDreaming|mAwake"', 'dumpsys activity lastanr | head -40']) {
       try { console.log(execFileSync('adb', ['shell', ask], { timeout: 15_000 }).toString().replace(/^/gm, '     > ')) } catch (problem) { console.log(`     > ${ask}: ${problem.message}`) }

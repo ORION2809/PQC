@@ -22,16 +22,30 @@ export let phoneAway = 0
  */
 export function adb(args, options = {}) {
   for (let turn = 0; ; turn++) {
-    try { return execFileSync('adb', args, options) } catch (problem) {
-      if (turn === 4 || !/device offline|no devices|device '.*' not found|device still/.test(`${problem.message} ${problem.stderr ?? ''}`)) throw problem
+    // A whole emulator can stop moving. Without a limit the test would wait for it for ever.
+    try { return execFileSync('adb', args, { timeout: 60_000, ...options }) } catch (problem) {
+      const away = /device offline|no devices|device '.*' not found|device still/.test(`${problem.message} ${problem.stderr ?? ''}`)
+      if (turn === 4 || !(away || problem.code === 'ETIMEDOUT')) throw problem
       const start = Date.now()
       console.log('     the phone is away for a moment')
-      try { execFileSync('adb', ['reconnect', 'offline'], { timeout: 10_000, stdio: 'ignore' }) } catch {}
-      try { execFileSync('adb', ['wait-for-device'], { timeout: 90_000, stdio: 'ignore' }) } catch {}
+      if (away) try { execFileSync('adb', ['reconnect', 'offline'], { timeout: 10_000, stdio: 'ignore' }) } catch {}
+      phoneThere()
       for (const port of PORTS) try { execFileSync('adb', ['reverse', `tcp:${port}`, `tcp:${port}`], { timeout: 10_000, stdio: 'ignore' }) } catch {}
       phoneAway += Date.now() - start
     }
   }
+}
+/**
+ * Android itself has to answer, whatever the app does. When it says nothing for three minutes, the
+ * emulator is gone or stands still: the test says so with the code 75, and starts again elsewhere.
+ */
+export function phoneThere() {
+  for (const end = Date.now() + 180_000; Date.now() < end; ) {
+    try { if (execFileSync('adb', ['shell', 'echo', 'here'], { timeout: 20_000, stdio: ['ignore', 'pipe', 'ignore'] }).toString().includes('here')) return } catch {}
+    execFileSync('sleep', ['2'])
+  }
+  console.log('     the phone itself answers nothing for three minutes')
+  process.exit(75)
 }
 
 const PLATFORMS = {
