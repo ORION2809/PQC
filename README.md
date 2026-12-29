@@ -45,12 +45,17 @@ code that anyone can check.
 
 **[See the encryption in 3D, byte by byte, on the website](https://orion2809.github.io/PQC/)**, or read how Nacre
 [compares with Signal, iMessage, WhatsApp and other post-quantum apps](https://orion2809.github.io/PQC/post-quantum-messaging-apps/).
+People also ask [whether Matrix is quantum-safe](https://orion2809.github.io/PQC/is-matrix-quantum-safe/),
+[which video calls are](https://orion2809.github.io/PQC/quantum-safe-video-calls/),
+[whether group chats are](https://orion2809.github.io/PQC/post-quantum-group-chats/),
+[what you can host yourself](https://orion2809.github.io/PQC/self-hosted-post-quantum-messenger/) and
+[what it all costs in bytes](https://orion2809.github.io/PQC/post-quantum-encryption-cost/). Who, what and where in short:
+[What is Nacre Chat?](https://orion2809.github.io/PQC/about/)
 Short films about how it's built are on [Instagram](https://www.instagram.com/building_nacre/) and
 [YouTube](https://www.youtube.com/@building_nacre), both as building_nacre.
 
 It's meant for teams and businesses that want their conversations on their own machine, and for people
-who like to look inside. "Nacre" is a working name: it's the layer inside a shell, laid down one sheet
-at a time. It has nothing to do with the app called Nacre on Google Play, which checks seafarers' certificates.
+who like to look inside. Nacre is the layer inside a shell, laid down one sheet at a time. It has nothing to do with the app called Nacre on Google Play, which checks seafarers' certificates.
 
 <p align="center">
   <picture>
