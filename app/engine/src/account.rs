@@ -898,6 +898,7 @@ impl Engine {
 
     async fn open(&self, client: Client) -> Result<()> {
         self.guard_sending(&client);
+        crate::clock::start(&client).await;
         let sync = SyncService::builder(client.clone())
             .with_offline_mode()
             .build()
@@ -916,12 +917,17 @@ impl Engine {
             endings: Default::default(),
             backup: Default::default(),
             files: Default::default(),
+            gone: Default::default(),
+            missing: Default::default(),
+            reacting: Default::default(),
             tasks: Default::default(),
         });
 
         self.watch_session(&active);
         self.watch_connection(&active);
+        crate::clock::watch(&active);
         self.watch_rooms(&active);
+        self.watch_gone(&active);
         self.watch_trust(&active);
         self.watch_calls(&active);
         self.watch_disappearing(&active);
@@ -1162,6 +1168,13 @@ async fn device_is_gone(saved: &SavedSession) -> Option<bool> {
     if !refused || answer.errcode != "M_UNKNOWN_TOKEN" || answer.soft_logout {
         return Some(false);
     }
+    let (at, server_time) = put_back_at(server).await?;
+    Some(!was_put_back(at, server_time, saved.seen))
+}
+
+/// When the server was last put back from a copy, if ever, and what time it is there. Nothing when
+/// it can't be reached.
+async fn put_back_at(server: &url::Url) -> Option<(Option<u64>, Option<u64>)> {
     let restored = crate::http::client()
         .get(server.join("/.well-known/nacre/restored").ok()?)
         .send()
@@ -1176,7 +1189,7 @@ async fn device_is_gone(saved: &SavedSession) -> Option<bool> {
     let known = restored.status().is_success();
     let text = restored.text().await.ok()?;
     let at = text.trim().parse().ok().filter(|_| known);
-    Some(!was_put_back(at, server_time, saved.seen))
+    Some((at, server_time))
 }
 
 /// Whether the server was put back from a copy, at `restored`, after it last knew this device.

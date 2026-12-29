@@ -10,11 +10,11 @@ use matrix_sdk_base::crypto::backups::symmetric::{
     ALGORITHM, SECRET_NAME, SymmetricBackupError, SymmetricBackupKey,
 };
 use ruma::{
-    OwnedRoomId,
+    OwnedRoomId, RoomId,
     api::{
         client::backup::{
             RoomKeyBackup, add_backup_keys, create_backup_version, delete_backup_version,
-            get_backup_keys, get_latest_backup_info,
+            get_backup_keys, get_backup_keys_for_session, get_latest_backup_info,
         },
         error::ErrorKind,
     },
@@ -304,6 +304,33 @@ impl SymmetricBackup {
         let result = olm.store().import_from_symmetric_backup(sessions, &version).await?;
         info!(imported = result.imported_count, total = result.total_count, "Backup restored");
         Ok(result.imported_count)
+    }
+
+    /// Look for one room key that this device doesn't have, or only a later part
+    /// of. Another device can upload it at any time after [`Self::restore()`].
+    /// Returns whether there was something new.
+    pub async fn restore_one(&self, room_id: &RoomId, session_id: &str) -> Result<bool> {
+        let state = self.state().await?.ok_or(BackupError::NotEnabled)?;
+        let key = SymmetricBackupKey::from_base64(&state.key)?;
+        let request = get_backup_keys_for_session::v3::Request::new(
+            state.version.clone(),
+            room_id.to_owned(),
+            session_id.to_owned(),
+        );
+        let entry = match self.client.send(request).await {
+            Ok(answer) => answer.key_data,
+            Err(error) if is_not_found(&error) => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        let entry = entry
+            .deserialize_as_unchecked::<Value>()
+            .map_err(|_| SymmetricBackupError::Malformed)?;
+        let session = key.open(room_id, session_id, &entry)?;
+
+        let olm = self.client.olm_machine().await;
+        let olm = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?;
+        let result = olm.store().import_from_symmetric_backup(vec![session], &state.version).await?;
+        Ok(result.imported_count > 0)
     }
 
     /// Delete the backup from the server and forget its key.

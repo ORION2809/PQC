@@ -307,6 +307,10 @@ impl SelfSigning {
         HybridSigner::new(&self.inner.inner, MlDsaRole::SelfSigning)
     }
 
+    pub(crate) fn sign(&self, message: &str) -> Ed25519Signature {
+        self.inner.sign(message)
+    }
+
     pub(crate) fn sign_device(&self, device_keys: &mut DeviceKeys) -> Result<(), SignatureError> {
         let serialized = to_canonical_value(&device_keys)?;
         let signature = self.inner.sign_json(serialized)?;

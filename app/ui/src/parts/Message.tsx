@@ -295,10 +295,11 @@ function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boo
   const { url, failed } = useMedia(waits ? null : shown, small ? 'image/jpeg' : file.info?.mimetype, true, small ? file.info?.thumbnail_info?.size : file.info?.size, true)
   const { w = 4, h = 3 } = file.info ?? {}
   const width = Math.min(320, Math.max(150, (w / h) * 340))
+  const instead = url ? '' : failed ? 'Not shown' : waits ? `${FILE_WORDS[kind]}${file.info?.size ? `, ${size(file.info.size)}` : ''}` : ''
   return (
     <>
-      <button type="button" className="picture-button" style={{ width, aspectRatio: `${w} / ${h}` }} onClick={() => setOpen(true)} aria-label={`Open ${FILE_WORDS[kind].toLowerCase()} ${file.name}${kind === 'video' && file.info?.duration ? `, ${length(file.info.duration)}` : ''}`}>
-        {url ? <img src={url} alt="" /> : failed ? <span className="picture-gone">Not shown</span> : waits ? <span className="picture-gone">{FILE_WORDS[kind]}{file.info?.size ? `, ${size(file.info.size)}` : ''}</span> : !away && <span className="picture-wait" />}
+      <button type="button" className="picture-button" style={{ width, aspectRatio: `${w} / ${h}` }} onClick={() => setOpen(true)} aria-label={`Open ${FILE_WORDS[kind].toLowerCase()} ${file.name}${kind === 'video' && file.info?.duration ? `, ${length(file.info.duration)}` : ''}${instead && `, ${instead}`}`}>
+        {url ? <img src={url} alt="" /> : instead ? <span className="picture-gone">{instead}</span> : !away && <span className="picture-wait" />}
         {kind === 'video' && <span className="play"><Play size={24} fill="currentColor" aria-hidden /></span>}
         {kind === 'video' && file.info?.duration && <span className="duration">{length(file.info.duration)}</span>}
       </button>

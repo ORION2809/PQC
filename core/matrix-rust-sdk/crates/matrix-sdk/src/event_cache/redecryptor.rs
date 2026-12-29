@@ -119,6 +119,7 @@ use std::{
     mem,
     pin::pin,
     sync::{Arc, Weak},
+    time::Duration,
 };
 
 use as_variant::as_variant;
@@ -130,11 +131,14 @@ use matrix_sdk_base::deserialized_responses::UnableToDecryptReason;
 use matrix_sdk_base::{BaseClient, crypto::OlmMachine};
 use matrix_sdk_base::{
     crypto::{
+        MegolmError,
         store::types::{RoomKeyInfo, RoomKeyWithheldInfo},
         types::events::room::encrypted::EncryptedEvent,
     },
     deserialized_responses::{DecryptedRoomEvent, TimelineEvent, TimelineEventKind},
+    executor::spawn,
     locks::Mutex,
+    sleep::sleep,
     task_monitor::BackgroundTaskHandle,
     timer,
 };
@@ -331,6 +335,8 @@ pub(super) struct RedecryptorChannels {
     pub(super) decryption_request_sender: UnboundedSender<DecryptionRetryRequest>,
     pub(super) decryption_request_receiver:
         Mutex<Option<UnboundedReceiver<DecryptionRetryRequest>>>,
+    /// Not part of the upstream SDK, see `EventCacheInner::try_again_later`.
+    trying_again: Arc<Mutex<BTreeSet<(OwnedRoomId, OwnedSessionId, bool)>>>,
 }
 
 impl RedecryptorChannels {
@@ -342,8 +348,22 @@ impl RedecryptorChannels {
             utd_reporter,
             decryption_request_sender,
             decryption_request_receiver: Mutex::new(Some(decryption_request_receiver)),
+            trying_again: Default::default(),
         }
     }
+}
+
+/// How long to wait before trying again what the store couldn't do.
+const PAUSE_AFTER_A_STORE_ERROR: Duration = Duration::from_secs(5);
+
+/// The session with which an event was encrypted.
+fn session_id_of(event: &Raw<AnySyncTimelineEvent>) -> Option<OwnedSessionId> {
+    #[derive(serde::Deserialize)]
+    struct Content {
+        session_id: OwnedSessionId,
+    }
+
+    event.get_field::<Content>("content").ok().flatten().map(|content| content.session_id)
 }
 
 /// A function which can be used to filter and map [`TimelineEvent`]s into a
@@ -635,6 +655,7 @@ impl EventCacheInner {
         room: Option<&Room>,
         push_context: Option<&PushContext>,
         event: &Raw<EncryptedEvent>,
+        store_failed: &mut bool,
     ) -> Option<(DecryptedRoomEvent, Option<Vec<Action>>)> {
         if let Some(room) = room {
             match room
@@ -657,6 +678,8 @@ impl EventCacheInner {
                     }
                 }
                 Err(e) => {
+                    // A missing key isn't an error here, so this is the store.
+                    *store_failed = true;
                     warn!(
                         "Failed to redecrypt an event despite receiving a room key or request to redecrypt {e:?}"
                     );
@@ -671,6 +694,7 @@ impl EventCacheInner {
             match machine.decrypt_room_event(event, room_id, client.decryption_settings()).await {
                 Ok(decrypted) => Some((decrypted, None)),
                 Err(e) => {
+                    *store_failed |= matches!(e, MegolmError::Store(_));
                     warn!(
                         "Failed to redecrypt an event despite receiving a room key or a request to redecrypt {e:?}"
                     );
@@ -689,7 +713,10 @@ impl EventCacheInner {
         session_id: SessionId<'_>,
     ) -> Result<(), EventCacheError> {
         // Get all the relevant UTDs.
-        let events = self.all_encrypted_events(room_id, session_id).await?;
+        let events = self
+            .all_encrypted_events(room_id, session_id)
+            .await
+            .inspect_err(|_| self.try_again_later(room_id, [session_id.to_owned()], false))?;
         self.retry_decryption_for_events(room_id, events).await
     }
 
@@ -740,8 +767,12 @@ impl EventCacheInner {
 
         // Let's attempt to decrypt them them.
         let mut decrypted_events = Vec::with_capacity(events.len());
+        let sessions: Vec<_> = events.iter().map(|(_, event)| session_id_of(event)).collect();
+        let mut again = BTreeSet::new();
 
-        for (event_id, event) in events {
+        for ((event_id, event), session_id) in events.into_iter().zip(&sessions) {
+            let mut store_failed = false;
+
             // If we managed to decrypt the event, and we should have to since
             // we received the room key for this specific event, then replace
             // the event.
@@ -751,10 +782,15 @@ impl EventCacheInner {
                     room.as_ref(),
                     push_context.as_ref(),
                     event.cast_ref_unchecked(),
+                    &mut store_failed,
                 )
                 .await
             {
                 decrypted_events.push(ResolvedUtd { event_id, decrypted_event, actions });
+            }
+
+            if store_failed {
+                again.extend(session_id.clone());
             }
         }
 
@@ -767,9 +803,61 @@ impl EventCacheInner {
 
         // Replace the events and notify listeners that UTDs have been replaced
         // with decrypted events.
-        self.on_resolved_utds(room_id, decrypted_events).await?;
+        let result = self.on_resolved_utds(room_id, decrypted_events).await;
 
-        Ok(())
+        if result.is_err() {
+            again.extend(sessions.into_iter().flatten());
+        }
+
+        self.try_again_later(room_id, again, false);
+
+        result
+    }
+
+    /// Not part of the upstream SDK: decrypt the events of some sessions a
+    /// little later, because the store couldn't be read or written just now, on
+    /// a full disk for example. The key is there already, so nothing else would
+    /// bring that up again, and the events would stay closed for ever.
+    ///
+    /// `refresh_info` is for events that are decrypted, and whose encryption
+    /// info has to be renewed.
+    fn try_again_later(
+        &self,
+        room_id: &RoomId,
+        session_ids: impl IntoIterator<Item = OwnedSessionId>,
+        refresh_info: bool,
+    ) {
+        for session_id in session_ids {
+            let one = (room_id.to_owned(), session_id, refresh_info);
+            let trying_again = self.redecryption_channels.trying_again.clone();
+
+            if !trying_again.lock().insert(one.clone()) {
+                continue;
+            }
+
+            let sender = self.redecryption_channels.decryption_request_sender.clone();
+
+            spawn(async move {
+                sleep(PAUSE_AFTER_A_STORE_ERROR).await;
+                trying_again.lock().remove(&one);
+
+                let (room_id, session_id, refresh_info) = one;
+                let mut request = DecryptionRetryRequest {
+                    room_id,
+                    utd_session_ids: BTreeSet::new(),
+                    refresh_info_session_ids: BTreeSet::new(),
+                };
+                let session_ids = if refresh_info {
+                    &mut request.refresh_info_session_ids
+                } else {
+                    &mut request.utd_session_ids
+                };
+                session_ids.insert(session_id);
+
+                // If nobody listens any more, the event cache is gone.
+                let _ = sender.send(request);
+            });
+        }
     }
 
     /// Attempt to update the encryption info for the given list of events.
@@ -828,7 +916,10 @@ impl EventCacheInner {
         };
 
         // Get all the relevant events.
-        let events = self.all_decrypted_events(room_id, session_id).await?;
+        let events = self
+            .all_decrypted_events(room_id, session_id)
+            .await
+            .inspect_err(|_| self.try_again_later(room_id, [session_id.to_owned()], true))?;
 
         if events.is_empty() {
             trace!("No relevant events found.");
@@ -836,7 +927,9 @@ impl EventCacheInner {
         }
 
         // Let's attempt to update their encryption info.
-        self.update_encryption_info_for_events(&room, events).await
+        self.update_encryption_info_for_events(&room, events)
+            .await
+            .inspect_err(|_| self.try_again_later(room_id, [session_id.to_owned()], true))
     }
 
     async fn retry_update_encryption_info_for_in_memory_events(&self) {
@@ -1801,6 +1894,47 @@ mod tests {
         );
         assert_eq!(expected_room_id, room_id);
         assert!(generic_stream.is_empty());
+    }
+
+    /// Not part of the upstream SDK: as on a disk that is full just then.
+    #[async_test]
+    async fn test_event_is_redecrypted_after_the_store_failed() {
+        let room_id = room_id!("!test:localhost");
+        let event_id = event_id!("$some_id");
+        let (alice, bob, matrix_mock_server, store) = set_up_clients(room_id, true, true).await;
+        let store = store.unwrap();
+        store.unblock_writes();
+
+        let (event, room_key) = send_encrypted(
+            &matrix_mock_server,
+            &alice,
+            room_id,
+            event_id,
+            RoomMessageEventContent::text_plain("It's a secret to everybody"),
+        )
+        .await;
+
+        let joined_room = JoinedRoomBuilder::new(room_id).add_timeline_event(event);
+        sync_room(&matrix_mock_server, &bob, joined_room).await;
+        assert_matches!(
+            get_cached_timeline_event_kind(&bob, room_id, event_id).await,
+            Some(TimelineEventKind::UnableToDecrypt { .. })
+        );
+
+        store.fail_writes();
+        sync_room_keys(&matrix_mock_server, &bob, &[room_key]).await;
+        sleep(Duration::from_millis(500)).await;
+        store.stop_failing_writes();
+        assert_matches!(
+            get_cached_timeline_event_kind(&bob, room_id, event_id).await,
+            Some(TimelineEventKind::UnableToDecrypt { .. })
+        );
+
+        sleep(super::PAUSE_AFTER_A_STORE_ERROR + Duration::from_millis(500)).await;
+        assert_matches!(
+            get_cached_timeline_event_kind(&bob, room_id, event_id).await,
+            Some(TimelineEventKind::Decrypted { .. })
+        );
     }
 
     #[cfg(feature = "experimental-search")]

@@ -1059,9 +1059,9 @@ await step(['P3', 'P7'], 'A server that shows no certificates: nothing is sent, 
   await ulla.page.locator('.person', { hasText: address('tomas') }).click()
   await ulla.page.locator('.dialog .field-error', { hasText: 'must update Nacre' }).waitFor()
   await close(ulla)
-  // Others don't see Ulla's own certificate either, as far as she can tell.
+  // Others don't see Ulla's own certificate either, as far as the app can tell. It asks three times first.
   await settings(ulla, 'Protection')
-  await ulla.page.locator('.settings .row', { hasText: 'Others can see your security keys' }).getByText('No', { exact: true }).waitFor({ timeout: 60_000 })
+  await ulla.page.locator('.settings .row', { hasText: 'Others can see your security keys' }).getByText('No', { exact: true }).waitFor({ timeout: 150_000 })
   await picture('ulla', '25-certificate-hidden')
   await close(ulla)
 

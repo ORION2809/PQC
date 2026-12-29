@@ -522,6 +522,14 @@ async fn while_it_moves<T>(
     }
 }
 
+/// Whether something couldn't be stored, because there was no room for it. The
+/// store's own error is below several others that hide its type, and the send
+/// guard only gives a reason.
+fn is_full_disk(error: &crate::Error) -> bool {
+    let words = error.to_string();
+    ["disk is full", "No space left", "disk_full"].iter().any(|full| words.contains(full))
+}
+
 impl SendQueueData {
     /// Mark the whole send queue as shutting down, then wake up all the room
     /// queues so they're stopped too.
@@ -953,13 +961,24 @@ impl RoomSendQueue {
                                 && let Ok((room_event_cache, _drop_handles)) =
                                     event_cache.room(room.room_id()).await
                             {
-                                let event = build_timeline_event(
+                                #[cfg_attr(not(feature = "post-quantum"), allow(unused_mut))]
+                                let mut event = build_timeline_event(
                                     &event_id,
                                     MilliSecondsSinceUnixEpoch::now().get(),
                                     room.client().user_id().expect("Client must be logged-in"),
                                     &event_type,
                                     event.into_json(),
                                 );
+                                // As it stands in what the others get.
+                                #[cfg(feature = "post-quantum")]
+                                if encryption_info.is_some()
+                                    && let Some(machine) =
+                                        room.client().olm_machine().await.as_ref()
+                                    && machine.signs_deletions().await
+                                {
+                                    use matrix_sdk_base::crypto::SIGNED_DELETIONS;
+                                    event[SIGNED_DELETIONS] = true.into();
+                                }
 
                                 let timeline_event = match serde_json::value::to_raw_value(&event)
                                     .map(Raw::from_json)
@@ -1163,6 +1182,11 @@ impl RoomSendQueue {
                         // observers decide to retry it or not. At some point
                         // we'll get the actual underlying error.
                         crate::Error::ConcurrentRequestFailed => true,
+
+                        // Not part of the upstream SDK: a full disk has room
+                        // again later, and nobody has to look at the message
+                        // for that.
+                        ref error if is_full_disk(error) => true,
 
                         // As of 2024-06-27, all other error types are
                         // considered unrecoverable.

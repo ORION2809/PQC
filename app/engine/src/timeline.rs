@@ -241,7 +241,14 @@ impl Engine {
             "timeline.older" => {
                 let RoomArg { room } = parse(args)?;
                 let timeline = self.timeline(&active, &room).await?;
-                let at_start = Box::pin(timeline.paginate_backwards(40)).await?;
+                let older = Box::pin(timeline.paginate_backwards(40)).await;
+                let older = older.map_err(Error::from);
+                if older.as_ref().is_err_and(|error| error.code == "forbidden") {
+                    // As for a chat that was deleted on another device.
+                    drop(timeline);
+                    self.look_for_deleted(&active).await;
+                }
+                let at_start = older?;
                 Some(json!({ "at_start": at_start }))
             }
             "timeline.send" => {
@@ -311,7 +318,7 @@ impl Engine {
                 if key.is_empty() || key.chars().count() > 12 {
                     return Err(Error::bad_request("Pick an emoji."));
                 }
-                timeline.toggle_reaction(&args.id()?, key).await?;
+                active.react(&timeline, &args.id()?, key).await?;
                 done()
             }
             "timeline.delete" => {
@@ -472,6 +479,7 @@ impl Engine {
                 let Some(diffs) = diffs else { return };
                 fetch_replies(&watched, diffs.iter().flat_map(new_items));
                 if let Some(active) = endings.upgrade() {
+                    active.look_for_keys(watched.room(), diffs.iter().flat_map(new_items));
                     let new = diffs.iter().flat_map(new_items);
                     remember_endings(&active, watched.room(), new).await;
                 }
@@ -497,6 +505,8 @@ impl Engine {
             }
         });
         fetch_replies(&timeline, items.iter());
+        // The newest first.
+        active.look_for_keys(&room, items.iter().rev());
         remember_endings(active, &room, items.iter()).await;
         ended::mark(&room, first.iter_mut()).await;
         let open = OpenTimeline {

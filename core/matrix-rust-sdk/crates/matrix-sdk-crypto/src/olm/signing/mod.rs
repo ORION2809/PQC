@@ -579,6 +579,14 @@ impl PrivateCrossSigningIdentity {
             .sign(message))
     }
 
+    /// Every approved device of the user has this key.
+    pub(crate) async fn sign_with_self_signing_key(
+        &self,
+        message: &str,
+    ) -> Option<Ed25519Signature> {
+        self.self_signing_key.lock().await.as_ref().map(|key| key.sign(message))
+    }
+
     fn new_helper(user_id: &UserId, master: MasterSigning) -> Self {
         let (user, self_signing) = master.new_subkeys();
 

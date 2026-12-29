@@ -393,6 +393,44 @@ mod tests {
     use super::GLOBAL_SEARCH_PAGE_SIZE;
     use crate::{sleep::sleep, test_utils::mocks::MatrixMockServer};
 
+    // Not part of the upstream SDK: as on a full disk.
+    #[cfg(not(target_family = "wasm"))]
+    #[async_test]
+    async fn test_what_could_not_be_indexed_is_tried_again() {
+        use crate::search_index::SearchIndexStoreKind;
+
+        let dir = tempfile::tempdir().unwrap();
+        // A file is in the way of the directory.
+        let path = dir.path().join("index");
+        std::fs::write(&path, "").unwrap();
+
+        let server = MatrixMockServer::new().await;
+        let kind = SearchIndexStoreKind::UnencryptedDirectory(path.clone());
+        let client =
+            server.client_builder().on_builder(|b| b.search_index_store(kind)).build().await;
+
+        let room_id = room_id!("!room_id:localhost");
+        let room = server.sync_joined_room(&client, room_id).await;
+        let f = EventFactory::new().room(room_id).sender(user_id!("@user_id:localhost"));
+
+        for text in ["hello world", "world of wonders"] {
+            server
+                .sync_room(
+                    &client,
+                    JoinedRoomBuilder::new(room_id).add_timeline_event(f.text_msg(text)),
+                )
+                .await;
+            sleep(Duration::from_millis(200)).await;
+        }
+
+        std::fs::remove_file(&path).unwrap();
+        sleep(Duration::from_secs(3)).await;
+
+        let results: Vec<SearchResult> =
+            room.search_messages("world".to_owned()).try_collect().await.unwrap();
+        assert_eq!(results[0].events.len(), 2);
+    }
+
     #[async_test]
     async fn test_room_message_search() {
         let server = MatrixMockServer::new().await;

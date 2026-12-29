@@ -1,0 +1,164 @@
+// Copyright 2026 The PQC app contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Tests for deletions that prove who asked for them.
+
+use matrix_sdk_test::{async_test, ruma_response_from_json};
+use ruma::{
+    DeviceId, TransactionId, UserId, api::client::keys::get_keys::v3::Response, device_id,
+    event_id, events::AnyMessageLikeEventContent, room_id, serde::Raw, user_id,
+};
+use serde_json::{Value, json};
+
+use crate::{
+    Account, EncryptionSettings, OlmMachine, SIGNED_DELETIONS,
+    olm::PrivateCrossSigningIdentity,
+    types::{DeviceKeys, events::room::encrypted::EncryptedEvent},
+};
+
+fn alice() -> &'static UserId {
+    user_id!("@alice:localhost")
+}
+
+fn bob() -> &'static UserId {
+    user_id!("@bob:localhost")
+}
+
+/// The server shows someone's identity and devices.
+async fn show(
+    machine: &OlmMachine,
+    identity: &PrivateCrossSigningIdentity,
+    devices: &[DeviceKeys],
+) {
+    let user = identity.user_id();
+    let public = identity.to_public_identity().await.unwrap();
+    let devices: serde_json::Map<String, Value> =
+        devices.iter().map(|device| (device.device_id.to_string(), json!(device))).collect();
+    let mut answer = json!({
+        "device_keys": { user: devices },
+        "master_keys": { user: public.master_key() },
+        "self_signing_keys": { user: public.self_signing_key() },
+    });
+    if user == machine.user_id() {
+        answer["user_signing_keys"] = json!({ user: public.user_signing_key() });
+    }
+    let response: Response = ruma_response_from_json(&answer);
+    machine.mark_request_as_sent(&TransactionId::new(), &response).await.unwrap();
+}
+
+async fn device(
+    identity: &PrivateCrossSigningIdentity,
+    name: &DeviceId,
+    certificate: bool,
+) -> DeviceKeys {
+    let account = Account::with_device_id(identity.user_id(), name);
+    let mut keys = account.device_keys();
+    identity.sign_device_keys(&mut keys).await.unwrap();
+    if certificate {
+        let key = account.ml_dsa_65_key().unwrap();
+        identity.certify_device(&mut keys, &key).await.unwrap();
+    }
+    keys
+}
+
+#[async_test]
+async fn test_only_the_person_can_sign_a_deletion() {
+    let (room, event) = (room_id!("!room:localhost"), event_id!("$message"));
+    let machine = OlmMachine::new(alice(), device_id!("ALICE")).await;
+    let bobs = OlmMachine::new(bob(), device_id!("BOB")).await;
+    assert!(bobs.sign_deletion(room, event).await.is_none(), "it isn't approved yet");
+    bobs.bootstrap_cross_signing(true).await.unwrap();
+    let bobs_identity = bobs.inner.user_identity.lock().await.clone();
+    let proof = bobs.sign_deletion(room, event).await.unwrap();
+
+    let signed = async |user: &UserId, room, event, proof: &str| {
+        machine.is_deletion_signed(user, room, event, proof).await
+    };
+    assert!(!signed(bob(), room, event, &proof).await, "nobody knows Bob yet");
+    show(&machine, &bobs_identity, &[device(&bobs_identity, device_id!("BOB"), true).await]).await;
+    assert!(signed(bob(), room, event, &proof).await);
+
+    // It's for this event, in this room, from this person.
+    assert!(!signed(bob(), room, event_id!("$other"), &proof).await);
+    assert!(!signed(bob(), room_id!("!other:localhost"), event, &proof).await);
+    assert!(!signed(alice(), room, event, &proof).await);
+    let carol = PrivateCrossSigningIdentity::new(user_id!("@carol:localhost").to_owned());
+    show(&machine, &carol, &[]).await;
+    assert!(!signed(carol.user_id(), room, event, &proof).await);
+    for reason in ["", "a typo", &proof[..proof.len() - 4], &proof.replace("deletion.1", "x")] {
+        assert!(!signed(bob(), room, event, reason).await, "{reason}");
+    }
+
+    // The server invents another identity for Bob and signs with that.
+    let invented = OlmMachine::new(bob(), device_id!("SERVER")).await;
+    invented.bootstrap_cross_signing(true).await.unwrap();
+    let invented_identity = invented.inner.user_identity.lock().await.clone();
+    show(
+        &machine,
+        &invented_identity,
+        &[device(&invented_identity, device_id!("SERVER"), true).await],
+    )
+    .await;
+    let forged = invented.sign_deletion(room, event).await.unwrap();
+    assert!(!signed(bob(), room, event, &forged).await);
+
+    // Alice accepts that Bob started over.
+    let identity = machine.get_identity(bob(), None).await.unwrap().unwrap().other().unwrap();
+    identity.pin_current_master_key().await.unwrap();
+    assert!(signed(bob(), room, event, &forged).await);
+}
+
+#[async_test]
+async fn test_an_event_says_whether_its_deletion_will_be_signed() {
+    let room = room_id!("!room:localhost");
+    let machine = OlmMachine::new(alice(), device_id!("ALICE")).await;
+    let says = async || {
+        machine
+            .share_room_key(room, [alice()].into_iter(), EncryptionSettings::default())
+            .await
+            .unwrap();
+        let content = json!({ "msgtype": "m.text", "body": "Hello" });
+        let content: Raw<AnyMessageLikeEventContent> = Raw::new(&content).unwrap().cast_unchecked();
+        let encrypted =
+            machine.encrypt_room_event_raw(room, "m.room.message", &content).await.unwrap();
+        let event: Raw<EncryptedEvent> = Raw::new(&json!({
+            "type": "m.room.encrypted", "event_id": "$message", "sender": alice(),
+            "origin_server_ts": 1, "content": encrypted.content,
+        }))
+        .unwrap()
+        .cast_unchecked();
+        let outside = event.json().get().contains(SIGNED_DELETIONS);
+        assert!(!outside, "it belongs inside the encryption");
+        let settings = crate::DecryptionSettings {
+            sender_device_trust_requirement: crate::TrustRequirement::Untrusted,
+        };
+        let decrypted = machine.decrypt_room_event(&event, room, &settings).await.unwrap();
+        decrypted.event.get_field::<bool>(SIGNED_DELETIONS).unwrap()
+    };
+
+    assert_eq!(says().await, None, "this device isn't approved yet");
+    machine.bootstrap_cross_signing(true).await.unwrap();
+    let identity = machine.inner.user_identity.lock().await.clone();
+    let own = device(&identity, device_id!("ALICE"), true).await;
+    show(&machine, &identity, &[own.clone()]).await;
+    assert_eq!(says().await, Some(true));
+
+    // Another of Alice's devices has an older app, and couldn't delete it for others.
+    let older = device(&identity, device_id!("TABLET"), false).await;
+    show(&machine, &identity, &[own.clone(), older]).await;
+    assert_eq!(says().await, None);
+    let newer = device(&identity, device_id!("PHONE"), true).await;
+    show(&machine, &identity, &[own, newer]).await;
+    assert_eq!(says().await, Some(true));
+}

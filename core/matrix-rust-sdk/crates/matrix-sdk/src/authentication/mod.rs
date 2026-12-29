@@ -18,7 +18,7 @@ use std::{fmt, sync::Arc};
 
 use matrix_sdk_base::{SessionMeta, locks::Mutex};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex as AsyncMutex, OnceCell, broadcast};
+use tokio::sync::{Mutex as AsyncMutex, OnceCell, broadcast, watch};
 
 pub mod matrix;
 pub mod oauth;
@@ -83,6 +83,9 @@ pub(crate) type ReloadSessionCallback =
 pub(crate) type ReloadSessionCallback =
     dyn Fn(Client) -> Result<SessionTokens, SessionCallbackError>;
 
+/// How a token refresh ended. Nothing yet while it's under way.
+pub(crate) type RefreshResult = Option<Result<(), RefreshTokenError>>;
+
 /// All the data relative to authentication, and that must be shared between a
 /// client and all its children.
 pub(crate) struct AuthCtx {
@@ -94,6 +97,10 @@ pub(crate) struct AuthCtx {
 
     /// Lock making sure we're only doing one token refresh at a time.
     refresh_token_lock: Arc<AsyncMutex<Result<(), RefreshTokenError>>>,
+
+    /// The refresh through the native Matrix API that is under way, if any, and
+    /// where its result will be.
+    pub(crate) refreshing: Mutex<Option<watch::Receiver<RefreshResult>>>,
 
     /// Session change publisher. Allows the subscriber to handle changes to the
     /// session such as logging out when the access token is invalid or
@@ -134,6 +141,7 @@ impl AuthCtx {
         Self {
             handle_refresh_tokens,
             refresh_token_lock: Arc::new(AsyncMutex::new(Ok(()))),
+            refreshing: Mutex::new(None),
             session_change_sender: broadcast::Sender::new(1),
             auth_data: OnceCell::default(),
             tokens: OnceCell::default(),

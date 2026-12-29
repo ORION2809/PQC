@@ -14,7 +14,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -24,7 +24,7 @@ use matrix_sdk::{
     encryption::identities::Device,
     ruma::{
         MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
-        UserId,
+        UInt, UserId,
         api::client::delayed_events::update_delayed_event::UpdateAction,
         events::{
             AnyToDeviceEvent, AnyToDeviceEventContent, Mentions, StateEventType,
@@ -46,7 +46,9 @@ use tokio::{sync::Mutex, task::AbortHandle};
 use url::Url;
 
 use crate::{
-    Active, Engine, Error, Result, done, parse,
+    Active, Engine, Error, Result,
+    clock::{here, there as now},
+    done, parse,
     rooms::CALL_MEMBER,
     vault::{Secret, random_secret},
 };
@@ -859,7 +861,8 @@ impl Engine {
     }
 
     async fn ring(&self, active: &Active, room: &Room, video: bool) -> Result<OwnedEventId> {
-        let now = MilliSecondsSinceUnixEpoch::now();
+        // The others compare it with the server's clock too.
+        let now = MilliSecondsSinceUnixEpoch(UInt::new_saturating(now()));
         let mut content = RtcNotificationEventContent::new(now, RING_FOR, NotificationType::Ring);
         content.call_intent = Some(if video {
             CallIntent::Video
@@ -916,7 +919,35 @@ impl Engine {
         }
     }
 
+    /// Hang up wherever the chat says that this device is in a call and it isn't: the app was closed
+    /// during a call, or a word from a bad connection came after everything that could take it back.
+    /// Everyone else would see that call going on for hours.
+    fn watch_forgotten_calls(&self, active: &Arc<Active>) {
+        let mut changes = active.client.room_info_notable_update_receiver();
+        let mut state = active.sync.state();
+        let weak = Arc::downgrade(active);
+        active.spawn(async move {
+            use tokio::sync::broadcast::error::RecvError;
+            loop {
+                tokio::select! {
+                    change = changes.recv() => if matches!(change, Err(RecvError::Closed)) { return },
+                    now = state.next() => match now {
+                        Some(matrix_sdk_ui::sync_service::State::Running) => (),
+                        Some(_) => continue,
+                        None => return,
+                    },
+                }
+                // The news of the last goodbye may be on its way.
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                changes = changes.resubscribe();
+                let Some(active) = weak.upgrade() else { return };
+                leave_forgotten_calls(&active).await;
+            }
+        });
+    }
+
     pub(crate) fn watch_calls(&self, active: &Arc<Active>) {
+        self.watch_forgotten_calls(active);
         // Keys from the other devices in a call.
         let (engine, weak) = (self.clone(), Arc::downgrade(active));
         let mut messages = Box::pin(active.client.subscribe_to_custom_to_device_messages(vec![
@@ -1051,7 +1082,7 @@ impl Engine {
                 "from": caller.user,
                 "me": room.own_user_id(),
                 "video": ring.video,
-                "until": ring.until.min(latest),
+                "until": here(ring.until.min(latest)),
             }),
         );
     }
@@ -1085,6 +1116,46 @@ struct InCall {
 }
 
 /// Who is in the call in this chat, oldest first, and which call it is.
+async fn leave_forgotten_calls(active: &Active) {
+    let (Some(user), Some(device)) = (active.client.user_id(), active.client.device_id()) else {
+        return;
+    };
+    let me = Member {
+        user: user.to_owned(),
+        device: device.to_owned(),
+    };
+    for room in active.client.joined_rooms() {
+        if !room.has_active_room_call() {
+            continue;
+        }
+        // Nobody joins or leaves meanwhile.
+        let _turn = active.joining.turn.lock().await;
+        let open = active.call.lock().await.clone();
+        if open.is_some_and(|open| open.room.room_id() == room.room_id()) {
+            continue;
+        }
+        let there = everyone_in_calls(&room).await;
+        if !there.is_ok_and(|all| all.iter().any(|one| one.member == me)) {
+            continue;
+        }
+        tracing::warn!("Leaving a call that this device isn't in any more");
+        let key = state_key(&me);
+        let leave = room.send_state_event_raw(CALL_MEMBER, &key, json!({}));
+        let _ = tokio::time::timeout(LEAVE_WITHIN, leave.into_future()).await;
+    }
+}
+
+/// Whether someone is in a call there.
+pub(crate) async fn goes_on(room: &Room) -> bool {
+    if crate::clock::is_right() && !room.has_active_room_call() {
+        return false;
+    }
+    // The library compares the end of each membership with the clock of this device, and it also
+    // counts those who were taken out of the chat, or left it, in the middle of the call.
+    let all = everyone_in_calls(room).await;
+    all.is_ok_and(|all| !all.is_empty())
+}
+
 async fn members(room: &Room) -> Result<(Option<String>, Vec<Member>)> {
     let all = everyone_in_calls(room).await?;
     // If two calls start at the same moment, everyone picks the older one.
@@ -1188,13 +1259,6 @@ fn call_name(room: &Room, call: &str) -> String {
 
 fn random_name() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&random_secret()[..16])
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
 }
 
 #[cfg(test)]

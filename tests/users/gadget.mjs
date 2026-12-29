@@ -172,6 +172,8 @@ export class Gadget {
     await this.page.exposeBinding('told', (_, one) => this.heard(this, one))
     await this.page.addInitScript(ear, { skew: this.skew * 1000 })
     await this.page.goto(this.engine.url)
+    // Some have an old phone. A page that is always quick here never shows what goes wrong there.
+    if (process.env.NACRE_OLD_PHONES && this.owner.processor) await (await this.page.context().newCDPSession(this.page)).send('Emulation.setCPUThrottlingRate', { rate: this.owner.processor })
   }
   trouble(kind, text) {
     this.problems.push({ at: Date.now(), kind, text: text.replace(/access_token=[^&\s]+/g, 'access_token=…').slice(0, 400) })
@@ -186,7 +188,7 @@ export class Gadget {
       const all = window.ear?.told[room] ?? {}
       const last = Object.entries(all).at(-1)
       const from = last?.[1].items ?? []
-      return { sessions: Object.keys(all), told: from.some((one) => one.event === event), toldCount: from.length, steps: last?.[1].steps.slice(-25), tail: from.slice(-4) }
+      return { sessions: Object.keys(all), told: from.some((one) => one.event === event), toldCount: from.length, steps: last?.[1].steps.slice(-25), tail: from.slice(-4), is: from.find((one) => one.event === event) ?? null, drawn: Boolean(document.querySelector(`[data-event="${event}"]`)) }
     }, [room, event])
   }
   /** Asks the engine itself for older messages, and tells what it says and how long that takes. */

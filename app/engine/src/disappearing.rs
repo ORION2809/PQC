@@ -16,7 +16,7 @@ use matrix_sdk::{
     deserialized_responses::EncryptionInfo,
     event_handler::RawEvent,
     ruma::{
-        EventId, OwnedEventId, OwnedRoomId,
+        EventId, OwnedEventId, OwnedRoomId, RoomId,
         events::{relation::RelationType, room::message::OriginalSyncRoomMessageEvent},
         serde::Raw,
     },
@@ -63,7 +63,7 @@ pub(crate) fn millis(time: SystemTime) -> u64 {
 /// The time of an event, for the interface. The server writes it, and one that
 /// no calendar knows would stop the interface from drawing anything.
 pub(crate) fn sane(at: u64) -> u64 {
-    let now = now();
+    let now = crate::clock::there();
     // Clocks differ a little.
     if at > now + 24 * 60 * 60 * 1000 {
         now
@@ -72,11 +72,12 @@ pub(crate) fn sane(at: u64) -> u64 {
     }
 }
 
-/// When this message disappears, in milliseconds since 1970.
+/// When this message disappears by the clock of this device, in milliseconds since 1970.
 pub(crate) fn expires_at<T>(event: &Raw<T>) -> Option<u64> {
     let json: Value = event.deserialize_as_unchecked().ok()?;
     let seconds = json["content"][EXPIRES_IN].as_u64()?.min(LONGEST);
-    Some(sane(json["origin_server_ts"].as_u64()?) + seconds * 1000)
+    let end = sane(json["origin_server_ts"].as_u64()?) + seconds * 1000;
+    Some(crate::clock::here(end))
 }
 
 pub(crate) fn is_over<T>(event: &Raw<T>) -> bool {
@@ -106,6 +107,14 @@ pub(crate) async fn delete_for_everyone(room: &Room, event: &EventId) -> Result<
     let cache = client
         .event_cache()
         .ok_or_else(|| internal("There’s no event cache"))?;
+    // Without it the others wouldn't believe that the message was deleted.
+    let keys = client.encryption().cross_signing_status().await;
+    if !keys.is_some_and(|keys| keys.has_self_signing) {
+        return Err(Error::new(
+            "device_not_approved",
+            "Approve this device first.",
+        ));
+    }
     let (cache, _guard) = cache.room(room.room_id()).await.map_err(internal)?;
     let related = cache
         .find_event_with_relations(event, Some(vec![RelationType::Replacement]))
@@ -121,8 +130,14 @@ pub(crate) async fn delete_for_everyone(room: &Room, event: &EventId) -> Result<
     }
     let mut all = true;
     for edit in edits {
-        // Anyone can say that they edited it. The sender can't delete what others wrote.
-        if edit.sender() != message.sender() || is_deleted(edit.raw()) {
+        // Anyone can say that they edited it. The sender can't delete what others wrote. And this
+        // device signs that its owner deletes the event, so the server can't be the one who says
+        // which: what isn't from inside the encryption doesn't count.
+        let encrypted = edit.encryption_info();
+        if encrypted.is_none_or(|info| Some(&info.sender) != message.sender().as_ref())
+            || edit.sender() != message.sender()
+            || is_deleted(edit.raw())
+        {
             continue;
         }
         let Some(id) = edit.event_id() else { continue };
@@ -141,7 +156,7 @@ fn is_final(error: &Error) -> bool {
     ["forbidden", "not_found"].contains(&error.code)
 }
 
-fn is_deleted<T>(event: &Raw<T>) -> bool {
+pub(crate) fn is_deleted<T>(event: &Raw<T>) -> bool {
     let content = event.get_field::<Value>("content").ok().flatten();
     content.is_some_and(|content| content.as_object().is_some_and(Map::is_empty))
 }
@@ -159,7 +174,7 @@ pub(crate) async fn is_deleted_here(room: &Room, event: &EventId) -> bool {
     known.is_some_and(|known| is_deleted(known.raw()))
 }
 
-fn internal(error: impl ToString) -> Error {
+pub(crate) fn internal(error: impl ToString) -> Error {
     Error::new("internal", error.to_string())
 }
 
@@ -285,6 +300,19 @@ impl Active {
         self.change_endings(|all| drop(all.insert(id.to_owned(), ending)))
             .await;
         self.endings.changed.notify_one();
+    }
+
+    /// In a chat that is deleted nothing has to disappear any more.
+    pub(crate) async fn forget_endings_in(&self, room: &RoomId) {
+        if self
+            .endings()
+            .await
+            .values()
+            .any(|ending| ending.room == room)
+        {
+            self.change_endings(|all| all.retain(|_, ending| ending.room != room))
+                .await;
+        }
     }
 
     async fn endings(&self) -> BTreeMap<OwnedEventId, Ending> {

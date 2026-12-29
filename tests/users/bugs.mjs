@@ -1318,6 +1318,350 @@ const BUGS = {
       return { there: !left || !(await has(stays)), seen: { gone, left: Boolean(left), other: await has(stays) } }
     },
   },
+  B65: {
+    words: 'One lost answer while two people compare emoji: one of them waits for ever or reads “Not confirmed”, and the other is told that it worked',
+    async run({ ann: g }, c) {
+      const omar = (c.people.omar ?? await c.add('omar', ['phone'])).gadgets[0]
+      const room = await c.together(g.owner, [omar.owner])
+      await g.enter(room); await wait(1000)
+      await g.page.locator('.conversation-title').click(); await g.button('Verify').waitFor()
+      const press = (one, name, ms) => until(async () => (await one.button(name).count()) && one.button(name).click({ timeout: 2000 }).then(() => true, () => false), ms)
+      for (const one of [g, omar]) one.engine.line.set('lost')
+      await g.button('Verify').click()
+      await press(omar, 'Start', 20_000)
+      await until(async () => (await g.page.getByTestId('emoji').count()) && (await omar.page.getByTestId('emoji').count()), 30_000)
+      await Promise.all([press(g, 'They match', 5000), press(omar, 'They match', 5000)])
+      const verified = (one, other) => one.page.evaluate((user) => window.ear.run('trust.contact', { user }).then(({ verified }) => verified), other.owner.user)
+      const both = await until(async () => (await g.button('Done').count()) && (await omar.button('Done').count()) && (await verified(g, omar)) && (await verified(omar, g)), 30_000)
+      const seen = { ann: await verified(g, omar), omar: await verified(omar, g), says: await Promise.all([g, omar].map((one) => one.page.locator('dialog[open], [role=dialog]').first().innerText({ timeout: 1000 }).then((text) => text.replace(/\s+/g, ' ').slice(0, 90), () => ''))) }
+      for (const one of [g, omar]) one.engine.line.set('good')
+      return { there: !both, seen }
+    },
+  },
+  B66: {
+    words: 'Someone opens a chat while the app is still starting and taps an old quoted message: a moment later the app forgets the tap',
+    async run({ ann: g, ben, cleo }, c) {
+      const room = await c.together(g.owner, [ben.owner, cleo.owner], 'Early tap')
+      await many(ben, room, 1, 'the first of these')
+      const old = await until(() => ben.page.evaluate(async (room) => (await window.ear.run('timeline.open', { room })).items.filter((item) => item.kind === 'message' && item.event).at(-1), room), 20_000)
+      await many(ben, room, 135, 'later')
+      await ben.page.evaluate(([room, reply]) => window.ear.run('timeline.send', { room, text: 'about that', mentions: [], reply_to: reply }), [room, old.event])
+      await g.enter(room)
+      if (!(await until(async () => (await g.messages()).at(-1)?.text === 'about that', 60_000))) return { there: null, seen: 'the messages didn’t come' }
+      // The list of chats, which the start waits for, comes late once. News of the chats show it before that.
+      await g.page.addInitScript(() => {
+        const send = WebSocket.prototype.send
+        WebSocket.prototype.send = function (text) {
+          if (!window.wasSlow && String(text).includes('"rooms.list"')) { window.wasSlow = Date.now(); setTimeout(() => { send.call(this, text); window.wasSlow = 'over' }, 6000) } else send.call(this, text)
+        }
+      })
+      await g.crash(100)
+      const shown = await until(async () => { await ben.page.evaluate((room) => window.ear.run('timeline.typing', { room, on: true }), room); await cleo.page.evaluate((room) => window.ear.run('rooms.info', { room }), room); return (await g.look()).heading === 'home' && (await g.rooms())?.some((one) => one.id === room) }, 5500)
+      const early = Boolean(shown) && (await g.enter(room)) && (await g.page.evaluate(() => window.wasSlow !== 'over'))
+      await g.page.locator('.message').last().locator('.quoted').click()
+      const seen = await until(() => g.page.evaluate((event) => {
+        const [row, view] = [document.querySelector(`[data-event="${event}"]`), document.querySelector('.timeline').getBoundingClientRect()]
+        const at = row?.getBoundingClientRect()
+        return Boolean(at && at.top >= view.top - 1 && at.bottom <= view.bottom + 1)
+      }, old.event), 12_000)
+      return { there: !seen, seen: { early, oldMessageShown: Boolean(seen) } }
+    },
+  },
+  B67: {
+    words: 'On a slow device, someone who scrolls up from the end of a long chat is thrown back to the end, and never gets to the older messages',
+    async run({ ann: g, ben, cleo }, c) {
+      const room = await c.together(g.owner, [ben.owner, cleo.owner], 'Long way up')
+      await many(ben, room, 150, 'row')
+      await g.enter(room)
+      if (!(await until(async () => (await g.messages()).at(-1)?.text === 'row 150', 75_000))) return { there: null, seen: 'the messages didn’t come' }
+      const slow = await g.page.context().newCDPSession(g.page)
+      await slow.send('Emulation.setCPUThrottlingRate', { rate: 6 })
+      const back = await g.page.evaluate(async () => {
+        const view = document.querySelector('.timeline'), left = () => view.scrollHeight - view.scrollTop - view.clientHeight
+        let back = 0
+        for (let time = 0; time < 12; time++) {
+          document.querySelector('.to-end')?.click()
+          view.scrollTop = view.scrollHeight
+          await new Promise((next) => setTimeout(next, 500))
+          view.scrollTop = 0
+          await new Promise((next) => setTimeout(next, 900))
+          if (left() < 60) back++
+        }
+        return back
+      })
+      await slow.send('Emulation.setCPUThrottlingRate', { rate: 1 })
+      await slow.detach()
+      return { there: back > 0, seen: { thrownBack: back, of: 12 } }
+    },
+  },
+  B68: {
+    words: 'Someone who was taken out of a chat deletes it on one device: it stays for ever on the other one, with nothing in it',
+    async run({ ann: g, ben }, c) {
+      const mei = c.people.mei ?? await c.add('mei', ['phone', 'desktop'])
+      const [phone, desktop] = mei.gadgets
+      const room = await c.together(g.owner, [mei, ben.owner], 'Without Mei')
+      await many(ben, room, 3, 'said before')
+      const has = async (one) => (await one.rooms())?.find((chat) => chat.id === room)
+      await until(async () => (await has(phone)) && (await has(desktop)), 20_000)
+      await g.page.evaluate(([room, user]) => window.ear.run('rooms.remove', { room, user }), [room, mei.user])
+      if (!(await until(async () => (await has(phone))?.over && (await has(desktop))?.over, 45_000))) return { there: null, seen: 'the devices never heard of it' }
+      await phone.page.evaluate((room) => window.ear.run('rooms.leave', { room }), room)
+      const here = await until(async () => !(await has(phone)), 5000)
+      // The app starts again, or someone opens the chat.
+      await desktop.crash(100); await until(async () => (await desktop.look()).heading === 'home', 60_000)
+      const gone = await until(async () => (await desktop.rooms()) && !(await has(desktop)), 20_000)
+      return { there: !here || !gone, seen: { onTheFirst: !here, onTheOther: !gone } }
+    },
+  },
+  B69: {
+    words: 'Someone taps an old quoted message, and the news that the chat’s beginning is reached comes before the messages: nothing happens',
+    async run({ ann: g, ben }, c) {
+      const room = await c.together(g.owner, [ben.owner], 'Late news')
+      await many(ben, room, 1, 'the first of these')
+      const old = await until(() => ben.page.evaluate(async (room) => (await window.ear.run('timeline.open', { room })).items.filter((item) => item.kind === 'message' && item.event).at(-1), room), 20_000)
+      await many(ben, room, 50, 'later')
+      await ben.page.evaluate(([room, reply]) => window.ear.run('timeline.send', { room, text: 'about that', mentions: [], reply_to: reply }), [room, old.event])
+      await g.enter(room)
+      if (!(await until(async () => (await g.messages()).at(-1)?.text === 'about that', 40_000))) return { there: null, seen: 'the messages didn’t come' }
+      await g.page.addInitScript(() => {
+        const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(WebSocket.prototype), 'onmessage').set
+        Object.defineProperty(WebSocket.prototype, 'onmessage', { set(listen) { set.call(this, (one) => (sessionStorage.lateNews && String(one.data).includes('"timeline.changes"') ? setTimeout(listen, 900, one) : listen(one))) } })
+      })
+      await g.page.evaluate(() => (sessionStorage.lateNews = 'yes'))
+      await g.crash(100); await until(async () => (await g.look()).heading === 'home', 60_000); await g.enter(room)
+      await until(async () => (await g.messages()).at(-1)?.text === 'about that', 20_000)
+      const drawn = await g.page.locator(`[data-event="${old.event}"]`).count()
+      await g.page.locator('.message').last().locator('.quoted').click()
+      const seen = await until(() => g.page.evaluate((event) => {
+        const [row, view] = [document.querySelector(`[data-event="${event}"]`), document.querySelector('.timeline').getBoundingClientRect()]
+        const at = row?.getBoundingClientRect()
+        return Boolean(at && at.top >= view.top - 1 && at.bottom <= view.bottom + 1)
+      }, old.event), 15_000)
+      await g.page.evaluate(() => sessionStorage.removeItem('lateNews'))
+      return { there: !seen, seen: { drawnBefore: drawn, oldMessageShown: Boolean(seen) } }
+    },
+  },
+  B70: {
+    words: 'Someone’s app is closed during a call, and the server misses its moment to take them out: the chat says for hours that a call is going on, also after the app starts again',
+    async run({ ben, cleo }, c) {
+      const eli = (c.people.eli ?? await c.add('eli', ['phone'])).gadgets[0]
+      const room = await c.together(cleo.owner, [eli.owner], 'Left behind')
+      const run = (one, command, args) => one.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? {}, (error) => ({ error: error.message })), [command, args])
+      const began = await run(eli, 'calls.join', { room, video: false })
+      const seen = await until(async () => (await run(cleo, 'calls.members', { room })).members?.length, 10_000)
+      await eli.engine.kill()
+      await c.world.stopServer()
+      const db = new DatabaseSync(c.world.db)
+      const lost = db.prepare('DELETE FROM delayed_events').run().changes
+      db.close()
+      await c.world.startServer()
+      await eli.engine.up(); await eli.reload()
+      await until(async () => (await eli.look()).heading === 'home', 60_000)
+      const over = await until(async () => (await run(cleo, 'calls.members', { room })).members?.length === 0, 25_000, 500)
+      if (!over) await run(eli, 'calls.join', { room, video: false }).then(() => run(eli, 'calls.leave', {}))
+      return { there: seen && lost ? !over : null, seen: { began: began.error ?? 'joined', lost, over: Boolean(over) } }
+    },
+  },
+  B71: {
+    words: 'Every letter someone types in a long chat arranges the whole chat anew: on a slow phone each one takes a fifth of a second to show',
+    async run({ ann, ben: g }, c) {
+      const room = await c.together(ann.owner, [g.owner], 'Typing')
+      await many(ann, room, 130, 'A message with enough words to fill a line or two on most screens, number')
+      await g.enter(room)
+      if (!(await until(async () => (await g.messages()).at(-1)?.text.endsWith(' 130'), 75_000))) return { there: null, seen: 'the messages didn’t come' }
+      await wait(1500)
+      const tools = await g.page.context().newCDPSession(g.page)
+      await tools.send('Performance.enable')
+      const spent = async () => (await tools.send('Performance.getMetrics')).metrics.find((one) => one.name === 'LayoutDuration').value * 1000
+      await g.page.locator('.composer textarea').click()
+      await g.page.keyboard.type('a'); await wait(500)
+      const before = await spent()
+      for (let n = 0; n < 15; n++) { await g.page.keyboard.type('b'); await wait(60) }
+      const each = (await spent() - before) / 15
+      await tools.detach()
+      await g.page.keyboard.press('Control+A'); await g.page.keyboard.press('Delete')
+      return { there: each > 6, seen: { millisecondsPerLetter: Math.round(each * 10) / 10 } }
+    },
+  },
+  B72: {
+    words: 'Someone’s clock is an hour ahead: their phone never rings, and messages that disappear after five minutes are gone before they can be read',
+    async run({ ann: g }, c) {
+      const mia = (await c.add('mia', ['phone'])).gadgets[0]
+      const room = await c.together(g.owner, [mia.owner])
+      const run = (one, command, args) => one.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? {}, (error) => ({ error: error.message })), [command, args])
+      await run(g, 'rooms.change', { room, disappearing: 300 })
+      await mia.engine.kill(); mia.engine.clock(3600)
+      // Her app and its engine go by the same wrong clock.
+      await mia.page.addInitScript(() => { const Real = Date; window.Date = class extends Real { constructor(...rest) { rest.length ? super(...rest) : super(Real.now() + 3_600_000) } static now() { return Real.now() + 3_600_000 } } })
+      await mia.engine.up(); await mia.reload(); await until(async () => (await mia.look()).heading === 'home', 60_000)
+      await g.enter(room); await mia.enter(room); await wait(2500)
+      for (const [one, text] of [[g, 'from ann'], [mia, 'from mia']]) { await one.field.fill(text); await one.page.keyboard.press('Enter') }
+      await wait(6000)
+      const words = async (one) => (await one.messages()).map(({ text }) => text).filter((text) => /^from (ann|mia)$/.test(text)).join(', ')
+      const read = { ann: await words(g), mia: await words(mia) }
+      await g.button('Voice call').click()
+      const rang = await until(() => mia.page.getByTestId('incoming').isVisible(), 12_000)
+      await g.button('Leave the call').first().click({ timeout: 3000 }).catch(() => {})
+      mia.engine.clock(0)
+      return { there: !rang || Object.values(read).some((all) => all.split(', ').length !== 2), seen: { rang: Boolean(rang), read } }
+    },
+  },
+  B73: {
+    words: 'During a call someone opens the page about the chat: the small window of the call lies over a person or a button there, and scrolling doesn’t help',
+    async run({ ann: g, ben, group }) {
+      await g.enter(group)
+      await g.button('Voice call').click()
+      await until(async () => ['waiting', 'on'].includes((await g.look()).call), 15_000)
+      await g.button('Make the call small').click()
+      await g.page.locator('.conversation-title').click(); await g.page.locator('.details .person').first().waitFor()
+      const covered = new Set()
+      const size = await g.page.evaluate(() => [innerWidth, innerHeight])
+      const tools = await g.page.context().newCDPSession(g.page)
+      for (let height = 560; height <= 1100; height += 45) {
+        await tools.send('Emulation.setDeviceMetricsOverride', { width: 1280, height, deviceScaleFactor: 1, mobile: false }); await wait(150)
+        const now = await g.page.evaluate(() => [...document.querySelectorAll('.details button')].filter((one) => one.checkVisibility()).flatMap((one) => {
+          // Scrolled to where the hand would bring it.
+          const reach = ['center', 'start', 'end'].some((block) => { one.scrollIntoView({ block, behavior: 'instant' }); const { x, y, width, height } = one.getBoundingClientRect(); return one.contains(document.elementFromPoint(x + width / 2, y + height / 2)) })
+          return reach ? [] : [one.textContent.trim().slice(0, 30) || one.getAttribute('aria-label')]
+        }))
+        for (const one of now) covered.add(`${one} at ${height}`)
+      }
+      await tools.send('Emulation.clearDeviceMetricsOverride'); await tools.detach()
+      await g.button('Close details').click().catch(() => {})
+      await g.button('Leave the call').first().click().catch(() => {})
+      await ben.button('Decline').click({ timeout: 1000 }).catch(() => {})
+      return { there: covered.size > 0, seen: { size, covered: [...covered] } }
+    },
+  },
+  B74: {
+    words: 'The disk is full for a moment while many messages come in: in some chats nothing new arrives any more until the app is started again',
+    async run({ ann: g, ben }, c) {
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).catch((error) => ({ error: error.message })), [command, args])
+      const rooms = []
+      for (let n = 0; n < 4; n++) rooms.push(await c.together(g.owner, [ben.owner], `Full ${n}`))
+      const items = async (who, room) => (await ask(who, 'timeline.open', { room })).items ?? []
+      for (const room of rooms) for (const text of ['to change', 'to delete']) await ask(g, 'timeline.send', { room, text, mentions: [] })
+      const first = {}, said = []
+      for (const room of rooms) await until(async () => (first[room] = (await items(ben, room)).filter((one) => /^to /.test(one.text ?? ''))).length === 2, 20_000)
+      let go = true
+      const flicker = (async () => { while (go) { ben.engine.fullDisk(true); await wait(20 + Math.random() * 150); ben.engine.fullDisk(false); await wait(20 + Math.random() * 150) } })()
+      for (let part = 0; part < 3; part++) {
+        ben.engine.line.set('cut')
+        for (let n = 0; n < 24; n++) await Promise.all(rooms.map((room) => ask(g, 'timeline.send', { room, text: `part ${part} ${n} word${part}x${n}x`, mentions: [] })))
+        if (part === 1) for (const room of rooms) for (const one of first[room]) {
+          if (one.text === 'to change') said.push(await ask(g, 'timeline.edit', { room, event: one.event, text: 'changed', mentions: [] }))
+          if (one.text === 'to delete') await ask(g, 'timeline.delete', { room, event: one.event })
+        }
+        ben.engine.line.set('good'); await wait(5000)
+      }
+      go = false; await flicker; await wait(11_000)
+      const lost = []
+      for (const [n, room] of rooms.entries()) {
+        await ask(g, 'timeline.send', { room, text: 'after that', mentions: [] })
+        if (!(await until(async () => (await ask(ben, 'timeline.open', { room })).items?.some((one) => one.text === 'after that'), 30_000))) lost.push(n)
+      }
+      // What was changed and deleted meanwhile: an open chat goes as far back as it's asked to.
+      const old = []
+      for (const [n, room] of rooms.entries()) {
+        if (lost.includes(n)) continue
+        for (let page = 0; page < 12 && !(await items(ben, room)).some((one) => /^to |^changed$/.test(one.text ?? '')); page++) await ask(ben, 'timeline.older', { room })
+        const texts = (await items(ben, room)).map((one) => one.text)
+        if (!texts.includes('changed') || texts.some((text) => /^to /.test(text ?? ''))) old.push([n, texts.filter((text) => /^to |^changed$/.test(text ?? ''))])
+      }
+      // And what came meanwhile can be found.
+      const unfound = async () => {
+        const all = []
+        for (let part = 0; part < 3; part++) for (const n of [0, 5, 10, 15, 20]) {
+          const found = (await ask(ben, 'timeline.search', { query: `word${part}x${n}x` })).results?.length ?? 0
+          if (found < rooms.length) all.push([part, n, found])
+        }
+        return all
+      }
+      await until(async () => !(await unfound()).length, 30_000, 2000)
+      const hidden = await unfound()
+      if (lost.length) await ben.crash(100)
+      return { there: lost.length > 0 || old.length > 0 || hidden.length > 0 || said.some((one) => one.error), seen: { lost, old, hidden, said, of: rooms.length } }
+    },
+  },
+  B75: {
+    words: 'The key of a message gets to the backup only after a new device was signed in: the new device can never open the message',
+    async run({ ben }, c) {
+      const tara = await c.add('tara', ['phone', 'desktop'])
+      const room = await c.together(ben.owner, [tara], 'Late keys')
+      await many(ben, room, 1, 'before'); await wait(6000)
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).catch((error) => ({ error: error.message })), [command, args])
+      for (const one of tara.gadgets) one.engine.line.set('cut')
+      // Opened again, the app writes with a new key.
+      await ben.crash(100); await until(async () => (await ben.look()).heading === 'home', 40_000)
+      await many(ben, room, 1, 'late')
+      const other = await c.another(tara, 'small', `tara-new-${Date.now() % 1000}`)
+      const shown = async () => (await ask(other, 'timeline.open', { room })).items?.at(-1)
+      const closed = await until(async () => (await shown())?.kind === 'undecryptable', 30_000)
+      for (const one of tara.gadgets) one.engine.line.set('good')
+      const opened = await until(async () => (await shown())?.text === 'late 1', 100_000, 2000)
+      return { there: closed ? !opened : null, seen: { closed: Boolean(closed), last: await shown() } }
+    },
+  },
+  B76: {
+    words: 'Someone is taken out of a group in the middle of a call, as the last one in it: the list of chats says for hours that a call is going on',
+    async run({ ann: g, ben }, c) {
+      const mia = (c.people.mia ?? await c.add('mia', ['phone'])).gadgets[0]
+      const room = await c.together(g.owner, [mia.owner, ben.owner], 'Taken out')
+      const inCall = async () => (await g.rooms())?.find((one) => one.id === room)?.in_call
+      await mia.enter(room)
+      await mia.button('Voice call').click()
+      if (!(await until(inCall, 20_000))) return { there: null, seen: 'no call began' }
+      for (const one of [g, ben]) await one.button('Decline').click({ timeout: 3000 }).catch(() => {})
+      await g.page.evaluate(([room, user]) => window.ear.run('rooms.remove', { room, user }), [room, mia.owner.user])
+      const over = await until(async () => !(await inCall()), 20_000)
+      return { there: !over, seen: { over: Boolean(over) } }
+    },
+  },
+  B77: {
+    words: 'The disk is full when a waiting message is about to go: it says that it couldn’t be sent, and stays there when there’s room again',
+    async run({ ann: g, ben, pair }) {
+      await g.enter(pair); await ben.enter(pair)
+      const lost = []
+      for (let n = 1; n <= 3; n++) {
+        g.engine.line.set('cut')
+        await g.move('say', { room: pair, text: `when there’s room ${n}` }); await wait(2500)
+        g.engine.fullDisk(true); g.engine.line.set('good'); await wait(9000)
+        g.engine.fullDisk(false)
+        if (!(await until(async () => (await texts(ben)).includes(`when there’s room ${n}`), 75_000, 1000))) lost.push(n)
+      }
+      const state = (await g.messages()).filter((one) => /when there’s room/.test(one.text)).map((one) => one.state)
+      return { there: lost.length > 0, seen: { lost, state } }
+    },
+  },
+  B78: {
+    words: 'Someone taps a reaction twice quickly, or gives it from two devices, and takes it back: the others see it for ever',
+    async run({ ben }, c) {
+      const tara = c.people.tara ?? await c.add('tara', ['phone', 'desktop'])
+      const room = await c.together(ben.owner, [tara], 'Reactions')
+      const [phone, desktop] = tara.gadgets
+      await many(ben, room, 3, 'like')
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).catch((error) => ({ error: error.message })), [command, args])
+      const item = async (who, text) => (await ask(who, 'timeline.open', { room })).items?.find((one) => one.text === text)
+      const events = []
+      for (let n = 1; n <= 3; n++) { await until(async () => (await item(phone, `like ${n}`))?.event && (await item(desktop, `like ${n}`))?.event, 20_000); events.push((await item(phone, `like ${n}`)).event) }
+      const react = (who, event) => ask(who, 'timeline.react', { room, event, key: '👍' })
+      const seen = async () => { const all = []; for (const who of [ben, phone, desktop]) all.push([1, 2, 3].map(() => 0)); let at = 0; for (const who of [ben, phone, desktop]) { for (let n = 1; n <= 3; n++) all[at][n - 1] = (await item(who, `like ${n}`))?.reactions.length ?? -1; at++ } return all }
+      // On and off, and on, off and on.
+      await Promise.all([react(phone, events[0]), react(phone, events[0])])
+      await Promise.all([react(phone, events[1]), react(phone, events[1]), react(phone, events[1])])
+      // From two devices that don't know of each other.
+      phone.engine.line.set('cut'); await wait(300)
+      await react(phone, events[2]); await react(desktop, events[2]); await wait(1500)
+      phone.engine.line.set('good')
+      const same = (all, want) => all.every((one) => JSON.stringify(one) === JSON.stringify(want))
+      await until(async () => same(await seen(), [0, 1, 1]), 20_000, 1000)
+      const first = await seen(); await wait(4000)
+      await react(phone, events[1]); await react(desktop, events[2])
+      await until(async () => same(await seen(), [0, 0, 0]), 20_000, 1000)
+      const last = await seen()
+      return { there: !same(first, [0, 1, 1]) || !same(last, [0, 0, 0]), seen: { first, last } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

@@ -24,5 +24,20 @@ for (const line of read('findings.jsonl').split('\n').filter(Boolean)) {
   console.log('FINDING', JSON.stringify(one).slice(0, 1800))
   if (!one.private) for (const line of before(one)) console.log('  before', line)
 }
+// What the engine of a device said that got stuck: each thing once, with its first time and how often.
+const stuck = read('findings.jsonl').split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter((one) => /^(endless-wait|missing|stays-offline|history-won’t-load|unreadable|never-leaves|order)$/.test(one.check) && !one.private)
+for (const device of new Set(stuck.map((one) => one.device).filter(Boolean))) {
+  const said = new Map()
+  // eslint-disable-next-line no-control-regex
+  for (const line of read(`world/logs/engine-${device}.log`).replace(/\x1b\[[0-9;]*m/g, '').split(/\n(?=\d{4}-\d\d-\d\dT)/)) {
+    const found = /^\S+T(\S+?)\.\d+Z\s+(WARN|ERROR)\s+([^]*)/.exec(line)
+    if (!found) continue
+    const what = found[3].replace(/\s+/g, ' ').slice(0, 330), same = what.replace(/[\d$!][\w:.-]*/g, '').slice(0, 90)
+    const one = said.get(same)
+    said.set(same, one ? { ...one, times: one.times + 1, last: found[1] } : { first: found[1], times: 1, what })
+  }
+  console.log(`ENGINE ${device}`)
+  for (const one of [...said.values()].slice(-40)) console.log('  ', one.first, one.times > 1 ? `${one.times}x until ${one.last}` : '', one.what)
+}
 const failed = log.filter((one) => one.kind === 'failed')
 for (const one of failed.slice(0, 60)) console.log('FAILED', JSON.stringify({ t: one.t, gadget: one.gadget, move: one.move, calm: one.calm, words: one.words?.slice(0, 700), heading: one.seen?.heading, call: one.seen?.call, toasts: one.seen?.toasts }))

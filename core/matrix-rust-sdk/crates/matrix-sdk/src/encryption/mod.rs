@@ -928,7 +928,22 @@ impl Client {
             request.messages.clone(),
         );
 
+        // Part of a verification goes out this way, too.
+        if request.event_type.to_string().starts_with("m.key.verification.") {
+            return self.send(request).with_request_config(self.patient_request_config()).await;
+        }
+
         self.send(request).await
+    }
+
+    /// For what two people wait for in front of their screens. One answer that
+    /// gets lost would end their verification, or leave one of them waiting,
+    /// although the server takes a repeated request for what it is.
+    pub(crate) fn patient_request_config(&self) -> RequestConfig {
+        self.request_config()
+            .timeout(Duration::from_secs(8))
+            .max_retry_time(Duration::from_secs(4))
+            .retry_limit(6)
     }
 
     pub(crate) async fn send_verification_request(

@@ -90,6 +90,7 @@ impl HttpClient {
             let response = execute_request(http_client, request, timeout, observer).await?;
 
             let request_duration = ruma::time::Instant::now().saturating_duration_since(before);
+            crate::server_clock::heard(response.headers(), request_duration);
 
             let status_code = response.status();
             let response_size = ByteSize(response.body().len().try_into().unwrap_or(u64::MAX));

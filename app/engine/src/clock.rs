@@ -1,0 +1,90 @@
+//! What time it is.
+//!
+//! Someone's clock can be wrong by minutes, or by hours with the wrong time zone. Their phone
+//! wouldn't ring then, and their disappearing messages would go at once or much too late.
+
+use std::{sync::Arc, time::Duration};
+
+use matrix_sdk::{Client, server_clock};
+
+use crate::{Active, disappearing::now};
+
+/// Clocks differ a little, and the server tells its time in whole seconds.
+const A_LITTLE: i64 = 5_000;
+/// No time zone is further away. A server that says so isn't believed.
+const TOO_FAR: i64 = 26 * 60 * 60 * 1000;
+const STORE_KEY: &[u8] = b"nacre.clock";
+
+/// Milliseconds that the server's clock is ahead of the one here.
+fn ahead() -> i64 {
+    believed(server_clock::ahead())
+}
+
+fn believed(ahead: Option<i64>) -> i64 {
+    ahead
+        .filter(|ahead| (A_LITTLE..=TOO_FAR).contains(&ahead.abs()))
+        .unwrap_or(0)
+}
+
+pub(crate) fn is_right() -> bool {
+    ahead() == 0
+}
+
+/// The time now by the server's clock, in milliseconds since 1970.
+pub(crate) fn there() -> u64 {
+    now().saturating_add_signed(ahead())
+}
+
+/// A time by the server's clock as the clock here shows it at that moment.
+pub(crate) fn here(there: u64) -> u64 {
+    there.saturating_add_signed(-ahead())
+}
+
+/// Without a connection the last known difference counts.
+pub(crate) async fn start(client: &Client) {
+    let saved = client.state_store().get_custom_value(STORE_KEY).await;
+    if let Ok(Some(saved)) = saved
+        && let Ok(saved) = serde_json::from_slice(&saved)
+    {
+        server_clock::start_with(saved);
+    }
+}
+
+pub(crate) fn watch(active: &Arc<Active>) {
+    let client = active.client.clone();
+    active.spawn(async move {
+        let mut saved = None;
+        loop {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let now = believed(server_clock::ahead());
+            if server_clock::ahead().is_none()
+                || saved.is_some_and(|saved: i64| (saved - now).abs() < A_LITTLE)
+            {
+                continue;
+            }
+            let bytes = now.to_string().into_bytes();
+            let kept = client
+                .state_store()
+                .set_custom_value_no_read(STORE_KEY, bytes)
+                .await;
+            if kept.is_ok() {
+                saved = Some(now);
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_clock_that_is_really_wrong_counts() {
+        assert_eq!(believed(None), 0);
+        assert_eq!(believed(Some(1_200)), 0);
+        assert_eq!(believed(Some(-70_000)), -70_000);
+        assert_eq!(believed(Some(6 * 3_600_000)), 6 * 3_600_000);
+        assert_eq!(believed(Some(i64::MAX)), 0);
+        assert_eq!(believed(Some(-40 * 24 * 3_600_000)), 0);
+    }
+}

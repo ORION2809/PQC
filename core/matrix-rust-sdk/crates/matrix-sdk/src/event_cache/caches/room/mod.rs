@@ -331,6 +331,24 @@ impl RoomEventCache {
         self.inner.insert_sent_event_from_send_queue(event).await
     }
 
+    /// Not part of the upstream SDK. Handle a redaction that came earlier and
+    /// was found to be right only now.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn insert_redaction(&self, redaction: Event) -> Result<()> {
+        let state = self.inner.state.write().await?;
+        let timeline = Timeline { limited: false, prev_batch: None, events: vec![redaction] };
+
+        self.inner
+            .handle_timeline_inner(
+                state,
+                timeline,
+                MaybeReceiptEventContent::none(),
+                BTreeMap::new(),
+                None,
+            )
+            .await
+    }
+
     /// Return a nice debug string (a vector of lines) for the linked chunk of
     /// events for this room.
     pub async fn debug_string(&self) -> Vec<String> {
@@ -1640,6 +1658,65 @@ mod timed_tests {
         // Once it's in place, it stays there.
         sync_events(&room_event_cache, vec![ev_y, ev_a]).await;
         assert_eq!(event_ids(&room_event_cache).await, ["$y", "$a"]);
+    }
+
+    /// Not part of the upstream SDK.
+    #[async_test]
+    async fn test_a_sent_event_from_a_gap_goes_into_the_gap() {
+        use ruma::room_id;
+
+        use crate::test_utils::mocks::{MatrixMockServer, RoomMessagesResponseTemplate};
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let own_user_id = client.user_id().unwrap().to_owned();
+        let room_id = room_id!("!r:localhost");
+
+        server.sync_joined_room(&client, room_id).await;
+        let (room_event_cache, _drop_handles) = 
+            client.event_cache().unwrap().room(room_id).await.unwrap();
+
+        let f = EventFactory::new().room(room_id);
+        let ev_x = f.text_msg("x").sender(User::Alice).event_id(event_id!("$x")).into_event();
+        let ev_y = f.text_msg("y").sender(User::Alice).event_id(event_id!("$y")).into_event();
+        let ev_a = f.text_msg("a").sender(&own_user_id).event_id(event_id!("$a")).into_event();
+
+        sync_events(&room_event_cache, vec![ev_x.clone()]).await;
+
+        // `$a` reaches the server before `$y`. The next sync is gappy and only has
+        // `$y`, and the answer to `$a` comes after that.
+        room_event_cache
+            .handle_joined_room_update(
+                Timeline {
+                    limited: true,
+                    prev_batch: Some("gap".to_owned()),
+                    events: vec![ev_y],
+                },
+                MaybeReceiptEventContent::none(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        room_event_cache.insert_sent_event_from_send_queue(ev_a.clone()).await.unwrap();
+        assert_eq!(event_ids(&room_event_cache).await, ["$y", "$a"]);
+
+        // Both events in the gap are known.
+        server
+            .mock_room_messages()
+            .match_from("gap")
+            .ok(RoomMessagesResponseTemplate::default()
+                .end_token("older")
+                .events(vec![
+                    ev_a.raw().clone().cast_unchecked(),
+                    ev_x.raw().clone().cast_unchecked(),
+                ]))
+            .mock_once()
+            .mount()
+            .await;
+        room_event_cache.pagination().run_backwards_once(20).await.unwrap();
+        assert_eq!(event_ids(&room_event_cache).await, ["$x", "$a", "$y"]);
     }
 
     #[async_test]

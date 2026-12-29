@@ -14,7 +14,6 @@ use matrix_sdk::{
     ruma::{
         Int, OwnedRoomId, OwnedUserId, UserId,
         api::client::{
-            membership::joined_rooms,
             room::create_room::v3::{Request as CreateRoom, RoomPreset},
             state::get_state_event_for_key,
         },
@@ -29,9 +28,7 @@ use matrix_sdk::{
         serde::Raw,
     },
 };
-use matrix_sdk_base::{
-    RoomInfoNotableUpdateReasons, RoomStateFilter, latest_event::LatestEventValue as BaseLatest,
-};
+use matrix_sdk_base::{RoomInfoNotableUpdateReasons, latest_event::LatestEventValue as BaseLatest};
 use matrix_sdk_ui::timeline::{
     LatestEventValue, LatestEventValueLocalState, RoomExt, TimelineDetails,
 };
@@ -173,18 +170,20 @@ impl Engine {
                 if room.state() != RoomState::Joined {
                     room.join().await?;
                 }
+                active.is_back(&room).await?;
                 done()
             }
             "rooms.leave" => {
                 let RoomArg { room } = parse(args)?;
-                let open = active.timelines.lock().await.remove(room.as_str());
-                drop(open);
                 let room = self.room(&active, &room)?;
-                if room.state() != RoomState::Left {
-                    room.leave().await?;
-                }
-                room.forget().await?;
+                active.delete_chat(&room).await?;
                 self.emit("rooms.list", room_list(&active).await?);
+                let (engine, account) = (self.clone(), Arc::downgrade(&active));
+                active.spawn(async move {
+                    if let Some(active) = account.upgrade() {
+                        engine.look_for_deleted(&active).await;
+                    }
+                });
                 done()
             }
             "rooms.change" => {
@@ -432,14 +431,7 @@ impl Engine {
                 for pause in [3, 32] {
                     tokio::time::sleep(Duration::from_secs(pause)).await;
                     let Some(active) = weak.upgrade() else { return };
-                    match drop_deleted(&active).await {
-                        Ok(true) => match room_list(&active).await {
-                            Ok(list) => engine.emit("rooms.list", list),
-                            Err(error) => tracing::warn!("Couldn't list the chats: {error}"),
-                        },
-                        Ok(false) => (),
-                        Err(error) => tracing::debug!("Couldn't look for deleted chats: {error}"),
-                    }
+                    engine.look_for_deleted(&active).await;
                 }
             }
         });
@@ -563,7 +555,7 @@ fn new_room(
     })
 }
 
-async fn room_list(active: &Active) -> Result<Value> {
+pub(crate) async fn room_list(active: &Active) -> Result<Value> {
     let mut rooms = active.client.rooms();
     rooms.retain(|room| !room.is_space());
     let shown = join_all(rooms.iter().map(async |room| {
@@ -577,72 +569,42 @@ async fn room_list(active: &Active) -> Result<Value> {
     Ok(json!({ "rooms": rooms }))
 }
 
-/// Chats that the user deleted on another device go from this one too, with all that was said in
-/// them. The server mentions it only to devices that were listening when it happened. Says whether
-/// there was one.
-async fn drop_deleted(active: &Active) -> Result<bool> {
-    let client = &active.client;
-    // Looked up first, so that a chat that's joined meanwhile isn't taken for a deleted one.
-    let here = client.rooms_filtered(RoomStateFilter::JOINED | RoomStateFilter::LEFT);
-    let there = client.send(joined_rooms::v3::Request::new()).await?;
-    let mut found = false;
-    for room in here {
-        if there.joined_rooms.iter().any(|one| one == room.room_id()) {
-            continue;
-        }
-        if room.state() == RoomState::Joined {
-            // To whoever was taken out by someone else the server still answers. Then the chat stays
-            // to be read. It answers nothing about a chat that this user made it forget.
-            let me = room.own_user_id().to_string();
-            let ask = get_state_event_for_key::v3::Request::new(
-                room.room_id().to_owned(),
-                StateEventType::RoomMember,
-                me,
-            );
-            match client.send(ask).await {
-                Err(error)
-                    if matches!(error.client_api_error_kind(), Some(ErrorKind::Forbidden)) =>
-                {
-                    room.forget_here().await?;
-                }
-                _ => continue,
-            }
-        } else if left_by_choice(&room).await {
-            room.forget().await?;
-        } else {
-            continue;
-        }
-        active
-            .timelines
-            .lock()
-            .await
-            .remove(room.room_id().as_str());
-        found = true;
-    }
-    Ok(found)
-}
-
-async fn left_by_choice(room: &Room) -> bool {
-    let me = room.get_member_no_sync(room.own_user_id()).await;
-    me.ok().flatten().is_some_and(|me| {
-        *me.membership() == MembershipState::Leave && me.event().sender() == room.own_user_id()
+/// Whether the server has nothing more to say about a chat that this user was in. To whoever was
+/// taken out by someone else it still answers.
+pub(crate) async fn is_shut_out(room: &Room) -> bool {
+    let ask = get_state_event_for_key::v3::Request::new(
+        room.room_id().to_owned(),
+        StateEventType::RoomMember,
+        room.own_user_id().to_string(),
+    );
+    let answer = room.client().send(ask).await;
+    let error = answer.err();
+    error.is_some_and(|error| {
+        matches!(
+            error.client_api_error_kind(),
+            Some(ErrorKind::Forbidden | ErrorKind::NotFound)
+        )
     })
 }
 
-/// Whether someone else took this user out of a chat. What was said until then is on this device,
-/// perhaps nowhere else, so the chat stays to be read until the user deletes it.
+pub(crate) fn was_only_an_invitation(room: &Room) -> bool {
+    matches!(
+        std::ops::Deref::deref(room).latest_event(),
+        BaseLatest::RemoteInvite { .. }
+    )
+}
+
+/// Whether this user isn't in a chat any more that has something to read. What was said until then is
+/// on this device, perhaps nowhere else, so the chat stays until the user deletes it.
 pub(crate) async fn is_over(room: &Room) -> bool {
     if !matches!(room.state(), RoomState::Left | RoomState::Banned) {
         return false;
     }
+    // Without a message there's nothing to read, as in an invitation that was taken back. The server
+    // can send one for a chat that is there already.
     let last = std::ops::Deref::deref(room).latest_event();
-    if matches!(last, BaseLatest::None | BaseLatest::RemoteInvite { .. }) {
-        // An invitation that was taken back. There's nothing to read.
-        return false;
-    }
-    let me = room.get_member_no_sync(room.own_user_id()).await;
-    let me = me.ok().flatten();
-    me.is_none_or(|me| me.event().sender() != room.own_user_id())
+    !matches!(last, BaseLatest::None | BaseLatest::RemoteInvite { .. })
+        || crate::gone::has_messages(room).await
 }
 
 async fn summary(room: &Room) -> Value {
@@ -681,7 +643,7 @@ async fn summary(room: &Room) -> Value {
         "pinned": tags.contains_key(&TagName::Favorite),
         "archived": tags.contains_key(&archived()),
         "muted": muted,
-        "in_call": !over && room.has_active_room_call(),
+        "in_call": !over && crate::calls::goes_on(room).await,
         "people": room.active_members_count(),
         "preview": preview,
         "at": at.map(crate::disappearing::sane),

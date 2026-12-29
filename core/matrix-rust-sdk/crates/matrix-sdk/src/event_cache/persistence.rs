@@ -21,7 +21,7 @@ use matrix_sdk_base::{
     linked_chunk::{ChunkMetadata, LinkedChunkId, OwnedLinkedChunkId, Update},
 };
 use ruma::{EventId, RoomId, events::relation::RelationType, serde::Raw};
-use tracing::trace;
+use tracing::{error, trace};
 
 use super::{
     EventCacheError, Result,
@@ -226,6 +226,44 @@ pub(super) async fn send_updates_to_store(
     linked_chunk_update_sender.send(RoomEventCacheLinkedChunkUpdate { linked_chunk_id, updates });
 
     Ok(())
+}
+
+/// Not part of the upstream SDK: start again from what the store holds.
+///
+/// To be called after [`send_updates_to_store`] has failed, on a full disk for
+/// example. The changes are in memory already, and all later ones would build
+/// on something that the store doesn't know, so that none of them could ever be
+/// stored. What is lost here comes again, because the sync that brought it
+/// failed as well.
+pub(super) async fn go_back_to_what_is_stored(
+    store: &EventCacheStoreLockGuard,
+    linked_chunk_id: LinkedChunkId<'_>,
+    event_linked_chunk: &mut EventLinkedChunk,
+) {
+    let stored = async {
+        let metadata = load_linked_chunk_metadata(store, linked_chunk_id).await?;
+        let (last_chunk, chunk_identifier_generator) =
+            store.load_last_chunk(linked_chunk_id).await?;
+        event_linked_chunk.shrink_to_last_reloaded_chunk(
+            last_chunk,
+            chunk_identifier_generator,
+            metadata,
+        )?;
+        Result::Ok(())
+    };
+
+    if let Err(error) = stored.await {
+        // What is stored can't be used either. All of it can be asked for again.
+        error!(?linked_chunk_id, %error, "Couldn't go back to the stored events, clearing them");
+
+        if let Err(error) =
+            store.handle_linked_chunk_updates(linked_chunk_id, vec![Update::Clear]).await
+        {
+            error!(?linked_chunk_id, %error, "Couldn't clear the stored events");
+        }
+        event_linked_chunk.reset();
+        let _ = event_linked_chunk.store_updates().take();
+    }
 }
 
 /// Strips the bundled relations from a collection of events.

@@ -340,7 +340,8 @@ export async function refresh() {
     const { inCall } = await import('./call')
     if (!inCall()) void run('calls.leave').catch(() => {})
     await loadRooms()
+    // On a busy phone someone can be reading in it already, on the way to a message they tapped.
     const room = openRoom.get()
-    if (room) void openChat(room)
+    if (room) void openChat(room, wantedEvent.get())
   }
 }

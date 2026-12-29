@@ -3303,6 +3303,8 @@ mod tests {
             event_cache::store::{ControlledMemoryStore, EventCacheStore},
             store::StoreConfig,
         };
+        use assert_matches::assert_matches;
+        use matrix_sdk_base::linked_chunk::{ChunkContent, LinkedChunkId};
         use matrix_sdk_common::{
             cross_process_lock::CrossProcessLockConfig, executor::spawn, sleep::sleep,
         };
@@ -3436,6 +3438,39 @@ mod tests {
             // the events again.
             assert_eq!(persisted_pos(&client, &sliding_sync).await, None);
             assert_eq!(sliding_sync.inner.position.lock().await.pos, None);
+
+            Ok(())
+        }
+
+        /// The disk was full, and has room again: the server sends the same
+        /// events once more, and they get to the store with all that come
+        /// later.
+        #[async_test]
+        async fn test_the_event_cache_goes_on_after_the_store_failed() -> Result<()> {
+            let server = MatrixMockServer::new().await;
+            let store = ControlledMemoryStore::new();
+            let room_id = room_id!("!r0:example.org");
+            store.fail_writes();
+
+            let (client, sliding_sync) = set_up(&server, &store, &[room_id]).await?;
+            for _ in 0..3 {
+                assert!(sliding_sync.sync_once().await.is_err());
+            }
+
+            store.stop_failing_writes();
+            sliding_sync.sync_once().await?;
+
+            assert_eq!(persisted_pos(&client, &sliding_sync).await.as_deref(), Some("0"));
+            assert!(store.find_event(room_id, event_id!("$ev0")).await?.is_some());
+            let (last_chunk, _) = store.load_last_chunk(LinkedChunkId::Room(room_id)).await?;
+            assert_matches!(
+                last_chunk.expect("the room has a chunk in the store").content,
+                ChunkContent::Items(events) => assert_eq!(events.len(), 1)
+            );
+
+            let (room_event_cache, _drop_handles) =
+                client.event_cache().unwrap().room(room_id).await.unwrap();
+            assert_eq!(room_event_cache.events().await.unwrap().len(), 1);
 
             Ok(())
         }

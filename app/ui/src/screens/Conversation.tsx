@@ -206,8 +206,10 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
 
   // Keep the place: stay at the end for new messages, and don't jump when
   // older ones are added above.
+  const stays = useRef(atEnd)
   useLayoutEffect(() => {
     const view = box.current!
+    stays.current = atEnd
     if (atEnd) view.scrollTop = view.scrollHeight
     else if (anchor.current.first && anchor.current.first !== first) view.scrollTop = anchor.current.top + (view.scrollHeight - anchor.current.height)
     anchor.current = { height: view.scrollHeight, top: view.scrollTop, first }
@@ -216,13 +218,15 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
   // Pictures that load make the content taller.
   useEffect(() => {
     const view = box.current!
+    // It can hear of older messages that are drawn above before React runs the next effect. Someone
+    // who has just left the end would be thrown back there.
     const observer = new ResizeObserver(() => {
-      if (atEnd) view.scrollTop = view.scrollHeight
+      if (stays.current) view.scrollTop = view.scrollHeight
     })
     observer.observe(view)
     observer.observe(view.firstElementChild!)
     return () => observer.disconnect()
-  }, [atEnd])
+  }, [])
 
   useEffect(() => {
     if (atEnd) setMissed(0)
@@ -260,6 +264,7 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
     const end = view.scrollHeight - view.scrollTop - view.clientHeight < 60
     if (atEnd && !end) setTop(topNow.current ?? null)
     setAtEnd(end)
+    stays.current = end
     anchor.current.top = view.scrollTop
     anchor.current.height = view.scrollHeight
     if (view.scrollTop < 700 && !end && start > 0) setTop(shown[Math.max(0, start - MORE)].id)
@@ -280,7 +285,10 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
   // As soon as it's drawn, before the browser tells of a place at the end of the chat.
   const goTo = useRef<string | null>(null)
   useLayoutEffect(() => {
-    if (goTo.current && show(goTo.current, 'instant')) goTo.current = null
+    if (!goTo.current || !show(goTo.current, 'instant')) return
+    goTo.current = null
+    // The browser tells of the new place only later. More messages above can come before that.
+    anchor.current = { ...anchor.current, height: box.current!.scrollHeight, top: box.current!.scrollTop }
   })
   const wanted = useStore(wantedEvent)
   const [looked, setLooked] = useState(0)
@@ -293,8 +301,14 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
       goTo.current = wanted
       tick((n) => n + 1)
       wantedEvent.set(null)
-    } else if (atStart) wantedEvent.set(null)
-    else {
+    } else if (atStart) {
+      // That this is the beginning can be known before the messages that came with it are here.
+      const wait = setTimeout(() => {
+        wantedEvent.set(null)
+        say('That message isn’t on this device.')
+      }, 3000)
+      return () => clearTimeout(wait)
+    } else {
       // Look again afterwards. The messages can come before the loading is over, and then nothing
       // else changes that would start the next part.
       let current = true

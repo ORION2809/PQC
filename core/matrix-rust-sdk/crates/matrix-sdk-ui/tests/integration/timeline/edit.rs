@@ -1192,7 +1192,9 @@ async fn test_send_edit_non_existing_item() {
         .await
         .err()
         .unwrap();
-    assert_matches!(error, Error::EventNotInTimeline(_));
+    // Changed from the upstream SDK: what isn't loaded is looked up, and the server
+    // doesn't know this one.
+    assert_matches!(error, Error::EditError(_));
 
     let error = timeline
         .edit(

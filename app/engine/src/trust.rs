@@ -8,6 +8,7 @@ use std::{
 use futures_util::StreamExt;
 use matrix_sdk::{
     Client, Room, ToDeviceMessage,
+    encryption::identities::Device,
     encryption::{
         VerificationState,
         identities::UserIdentity,
@@ -188,6 +189,24 @@ async fn has_recovery(client: &Client) -> Option<bool> {
         Ok(Ok(enabled)) => Some(enabled),
         _ => None,
     }
+}
+
+/// This person's other devices, as far as they're approved.
+pub(crate) async fn own_other_devices(client: &Client) -> Result<Vec<Device>> {
+    let user = client.user_id().expect("signed in");
+    let all = client.encryption().get_user_devices(user).await?;
+    let devices = all.devices().filter(|device| {
+        device.is_cross_signed_by_owner() && Some(device.device_id()) != client.device_id()
+    });
+    Ok(devices.collect())
+}
+
+/// Whether an approved device of this person sent it, encrypted. The server can't say so.
+pub(crate) fn is_from_own_device(client: &Client, message: &ToDeviceMessage) -> bool {
+    let own = |info: &EncryptionInfo| {
+        Some(&*info.sender) == client.user_id() && info.verification_state == MessageState::Verified
+    };
+    message.encryption_info.as_ref().is_some_and(own)
 }
 
 impl Engine {
@@ -427,10 +446,13 @@ impl Engine {
                 let methods = vec![VerificationMethod::SasV1];
                 let own = client.user_id().expect("signed in").to_owned();
                 let user = user.unwrap_or_else(|| own.clone());
-                let identity = encryption
-                    .request_user_identity(&user)
-                    .await?
-                    .ok_or_else(|| Error::not_found("person"))?;
+                // What is known here is nearly always the newest, so nobody waits long for the server.
+                let newest = encryption.request_user_identity(&user);
+                let identity = match timeout(Duration::from_secs(4), newest).await {
+                    Ok(Ok(identity)) => identity,
+                    _ => encryption.get_user_identity(&user).await?,
+                };
+                let identity = identity.ok_or_else(|| Error::not_found("person"))?;
                 if user != own && Keys::of(client, &user).await?.is_some() {
                     return Err(Error::new(
                         "update_first",
@@ -507,19 +529,12 @@ impl Engine {
     /// would have none otherwise until they get the new recovery key.
     async fn share_backup_key(&self, client: &Client) {
         let encryption = client.encryption();
-        let user = client.user_id().expect("signed in");
-        let (Ok(Some(key)), Ok(all)) = (
+        let (Ok(Some(key)), Ok(devices)) = (
             encryption.symmetric_backup().key().await,
-            encryption.get_user_devices(user).await,
+            own_other_devices(client).await,
         ) else {
             return;
         };
-        let devices: Vec<_> = all
-            .devices()
-            .filter(|device| {
-                device.is_cross_signed_by_owner() && Some(device.device_id()) != client.device_id()
-            })
-            .collect();
         if devices.is_empty() {
             return;
         }
@@ -544,11 +559,7 @@ impl Engine {
 
     /// Another device of ours made a new backup and sends its key.
     async fn receive_backup_key(&self, active: &Active, message: ToDeviceMessage) -> Result<()> {
-        let own = |info: &EncryptionInfo| {
-            Some(&*info.sender) == active.client.user_id()
-                && info.verification_state == MessageState::Verified
-        };
-        if !message.encryption_info.as_ref().is_some_and(own) {
+        if !is_from_own_device(&active.client, &message) {
             return Err(Error::bad_request("It isn’t from an approved device."));
         }
         let BackupKey { key } = message
@@ -768,10 +779,18 @@ impl Engine {
                     VerificationRequestState::Requested { .. } => tell("asked", json!({})),
                     VerificationRequestState::Ready { .. } => {
                         // Both sides may start. The SDK settles who goes first.
-                        if request.we_started()
-                            && let Ok(Some(sas)) = request.start_sas().await
-                        {
-                            return engine.follow_sas(weak, flow.clone(), sas, tell).await;
+                        if request.we_started() {
+                            match request.start_sas().await {
+                                Ok(Some(sas)) => {
+                                    return engine.follow_sas(weak, flow.clone(), sas, tell).await;
+                                }
+                                Ok(None) => (),
+                                // Nobody waits for pictures that can't come any more.
+                                Err(error) => {
+                                    tracing::warn!("Couldn't start the check: {error}");
+                                    let _ = request.cancel().await;
+                                }
+                            }
                         }
                         tell("starting", json!({}));
                     }
@@ -818,6 +837,7 @@ impl Engine {
                 SasState::Started { .. } if !sas.we_started() => {
                     if let Err(error) = sas.accept().await {
                         tracing::warn!("Couldn't accept the check: {error}");
+                        let _ = sas.cancel().await;
                     }
                 }
                 SasState::KeysExchanged { emojis, decimals } => {
@@ -932,6 +952,7 @@ impl Engine {
 
         // Tell the interface when someone's identity or our own approval changes.
         let (engine, encryption) = (self.clone(), client.encryption());
+        let account = weak.clone();
         let own = client.user_id().expect("signed in").to_owned();
         active.spawn(async move {
             let Ok(changes) = encryption.user_identities_stream().await else {
@@ -939,6 +960,12 @@ impl Engine {
             };
             let mut changes = std::pin::pin!(changes);
             while let Some(change) = changes.next().await {
+                // What someone deleted with an identity that wasn't known here.
+                if let Some(active) = account.upgrade()
+                    && let Some(cache) = active.client.event_cache()
+                {
+                    cache.look_at_waiting_redactions(&active.client).await;
+                }
                 let people: Vec<_> = change.new.keys().chain(change.changed.keys()).collect();
                 engine.emit("trust.identities", json!({ "people": people }));
                 if people.contains(&&own)

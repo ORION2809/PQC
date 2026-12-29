@@ -31,7 +31,8 @@ use matrix_sdk_base::{
 use matrix_sdk_search::{
     error::IndexError,
     index::{
-        IndexableEvent, RoomIndex, RoomIndexOperation, SearchResult, builder::RoomIndexBuilder,
+        IndexableEvent, RoomIndex, RoomIndexOperation, SearchResult,
+        builder::{RoomIndexBuilder, directory_name},
     },
 };
 use ruma::{
@@ -155,6 +156,20 @@ impl SearchIndex {
         Ok(())
     }
 
+    /// Delete the index of a room, from memory and from disk.
+    pub(crate) async fn forget_room(&self, room_id: &RoomId) -> std::io::Result<()> {
+        // Hold the lock, so the index isn't opened or written to meanwhile.
+        let mut room_indexes = self.room_indexes.lock().await;
+        // Its files are closed before deletion.
+        room_indexes.remove(room_id);
+
+        let Some(directory) = self.directory() else { return Ok(()) };
+        match std::fs::remove_dir_all(directory.join(directory_name(room_id))) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+
     /// Acquire [`SearchIndexGuard`] for this [`SearchIndex`].
     pub async fn lock(&self) -> SearchIndexGuard<'_> {
         SearchIndexGuard {
@@ -274,7 +289,7 @@ impl SearchIndexGuard<'_> {
             || match self.search_index_store_kind {
                 SearchIndexStoreKind::UnencryptedDirectory(path)
                 | SearchIndexStoreKind::EncryptedDirectory(path, _) => {
-                    path.join(room_id.as_str()).exists()
+                    path.join(directory_name(room_id)).exists()
                 }
                 SearchIndexStoreKind::InMemory => false,
             }

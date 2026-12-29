@@ -596,15 +596,31 @@ impl OutboundGroupSession {
         event_type: &str,
         content: &Raw<AnyMessageLikeEventContent>,
     ) -> OutboundGroupSessionEncryptionResult {
+        self.encrypt_with_deletions(event_type, content, false).await
+    }
+
+    /// The same, and say whether a deletion of the event is going to be signed.
+    pub(crate) async fn encrypt_with_deletions(
+        &self,
+        event_type: &str,
+        content: &Raw<AnyMessageLikeEventContent>,
+        signed_deletions: bool,
+    ) -> OutboundGroupSessionEncryptionResult {
         #[derive(Serialize)]
         struct Payload<'a> {
             #[serde(rename = "type")]
             event_type: &'a str,
             content: &'a Raw<AnyMessageLikeEventContent>,
             room_id: &'a RoomId,
+            // The name is `SIGNED_DELETIONS`.
+            #[serde(
+                rename = "io.github.orion2809.signed_deletions",
+                skip_serializing_if = "std::ops::Not::not"
+            )]
+            signed_deletions: bool,
         }
 
-        let payload = Payload { event_type, content, room_id: &self.room_id };
+        let payload = Payload { event_type, content, room_id: &self.room_id, signed_deletions };
 
         // The relation tells which message this one reacts to, replies to or
         // changes, and for a reaction also the emoji. The post-quantum mode

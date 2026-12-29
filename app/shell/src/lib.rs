@@ -7,6 +7,8 @@
 #[cfg(all(feature = "test-driver", not(debug_assertions)))]
 compile_error!("the test driver lets other programs use the app, so a release can't have it");
 
+#[cfg(target_os = "ios")]
+mod cover;
 #[cfg(feature = "test-driver")]
 mod driver;
 mod secret;
@@ -67,6 +69,40 @@ async fn engine(
     shell.engine(&app).await?.dispatch(&command, args).await
 }
 
+/// Whether this is the app's own page. The engine's events go to whatever page the window shows, so
+/// it never shows another.
+fn is_own_page(url: &tauri::Url) -> bool {
+    let secure = cfg!(any(windows, target_os = "android"));
+    match url.scheme() {
+        // The interface is served inside the app, under a name that depends on the system.
+        "tauri" => url.host_str() == Some("localhost"),
+        "https" => secure && url.host_str() == Some("tauri.localhost") && url.port().is_none(),
+        _ => false,
+    }
+}
+
+/// The system's window for saving a file gets an empty one with its name, and leaves it behind.
+#[cfg(target_os = "ios")]
+fn remove_empty_files(app: &AppHandle) {
+    let Ok(dir) = app.path().document_dir() else {
+        return;
+    };
+    for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if file
+            .metadata()
+            .is_ok_and(|about| about.is_file() && about.len() == 0)
+        {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
+}
+
+fn own_pages_only<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("own-pages-only")
+        .on_navigation(|_, url| is_own_page(url))
+        .build()
+}
+
 /// The servers of a test stand on this computer, and an Android emulator knows it as 10.0.2.2.
 /// The page of a release only talks to servers with a certificate.
 #[cfg(debug_assertions)]
@@ -114,7 +150,42 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(secret::plugin())
+        .plugin(own_pages_only())
         .manage(Shell::default())
-        .run(context)
-        .expect("the window can be opened");
+        .build(context)
+        .expect("the window can be opened")
+        .run(|_app, _event| {
+            #[cfg(target_os = "ios")]
+            if matches!(_event, tauri::RunEvent::Ready) {
+                cover::install();
+                remove_empty_files(_app);
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_own_page;
+
+    #[test]
+    fn the_window_shows_only_the_apps_own_page() {
+        let own = |url: &str| is_own_page(&url.parse().unwrap());
+        assert!(own(if cfg!(windows) {
+            "https://tauri.localhost/"
+        } else {
+            "tauri://localhost/index.html#chat"
+        }));
+        for other in [
+            "https://example.org/",
+            "http://127.0.0.1:8666/",
+            "http://tauri.localhost/",
+            "https://tauri.localhost:8443/",
+            "https://tauri.localhost.example.org/",
+            "tauri://example.org/",
+            "data:text/html,hello",
+            "file:///etc/hosts",
+        ] {
+            assert!(!own(other), "{other}");
+        }
+    }
 }

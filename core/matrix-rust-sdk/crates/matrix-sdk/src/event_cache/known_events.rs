@@ -18,20 +18,25 @@
 //! they aren't a mere cache of what the server has.
 
 use matrix_sdk_base::{
+    crypto::SIGNED_DELETIONS,
     deserialized_responses::{TimelineEventKind, UnableToDecryptReason},
     event_cache::{Event, store::EventCacheStoreLockGuard},
 };
 use matrix_sdk_common::serde_helpers::extract_redaction_target;
-use ruma::{OwnedUserId, UserId, events::room::member::MembershipState};
+use ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedUserId, UserId, events::room::member::MembershipState};
 use serde_json::Value;
 use tracing::warn;
 
 use super::Result;
 use crate::Room;
 
+/// Inside the encrypted message: seconds until it disappears.
+const EXPIRES_IN: &str = "io.github.orion2809.expires_in";
+
 /// Go through events from the server, before any cache gets them.
 ///
-/// - A redaction only stays if its sender [may redact](may_redact) the event.
+/// - A redaction only stays if its sender [may redact](may_redact) the event,
+///   and [signed](is_signed) it if the event asks for that.
 /// - An encrypted event that we already have stays the way we have it.
 /// - An encrypted message that came before as another event is left out.
 pub(super) async fn keep_known_events(
@@ -51,15 +56,27 @@ pub(super) async fn keep_known_events(
         }
 
         if let Some(target_id) = extract_redaction_target(event.raw(), &redaction_rules) {
+            if names_another(event, &target_id) {
+                warn!(event_id = ?event.event_id(), "Ignoring a redaction of two events");
+                continue;
+            }
+
             // Rather ask our own copy who sent it.
             let target = match store.find_event(room.room_id(), &target_id).await? {
                 Some(target) => Some(target),
                 None => events.iter().find(|event| event.event_id() == Some(&target_id)).cloned(),
             };
-            let target_sender = target.and_then(|target| target.sender());
+            let target_sender = target.as_ref().and_then(|target| target.sender());
 
             if !may_redact(room, event.sender(), target_sender.as_deref()).await {
                 warn!(event_id = ?event.event_id(), ?target_id, "Ignoring a redaction");
+                continue;
+            }
+            if !is_signed(room, target.as_ref(), event.sender(), reason_of(event)).await {
+                warn!(event_id = ?event.event_id(), ?target_id, "Ignoring an unsigned redaction");
+                if event.sender() == target_sender {
+                    waiting::keep(room, event).await;
+                }
                 continue;
             }
         }
@@ -122,7 +139,9 @@ async fn may_replace(room: &Room, known: &Event, new: &Event) -> bool {
     }
 
     if let Some(redaction_sender) = redacted_by(new) {
-        return may_redact(room, redaction_sender, known.sender().as_deref()).await;
+        let reason = redaction_of(new).and_then(|redaction| reason_in(&redaction));
+        return may_redact(room, redaction_sender.clone(), known.sender().as_deref()).await
+            && is_signed(room, Some(known), redaction_sender, reason).await;
     }
 
     // For a message that we just sent, the server's copy is the complete one.
@@ -141,10 +160,204 @@ fn is_same_message(one: &Event, other: &Event) -> bool {
         && ["type", "content"].iter().all(|name| field(one, name) == field(other, name))
 }
 
+/// Where a redaction says which event it's about depends on the room's version.
+/// Not everyone who reads it may know the same version, so it can't say two
+/// different things.
+fn names_another(redaction: &Event, target_id: &EventId) -> bool {
+    let field = |name| redaction.raw().get_field::<Value>(name).ok().flatten();
+    let names = [
+        field("redacts"),
+        field("content").and_then(|content| content.get("redacts").cloned()),
+    ];
+
+    names.into_iter().flatten().any(|name| name.as_str() != Some(target_id.as_str()))
+}
+
+/// Whether a redaction comes from the event's own sender, as far as the event
+/// asks for that.
+///
+/// The server can put any name on a redaction, and it can make up people who
+/// may redact everything. An event that we could decrypt says inside the
+/// encryption whether its sender signs redactions. Then nobody else's counts,
+/// except when the event was going to disappear by now anyway. If it says
+/// nothing, it was sent by an older app.
+async fn is_signed(
+    room: &Room,
+    target: Option<&Event>,
+    sender: Option<OwnedUserId>,
+    reason: Option<String>,
+) -> bool {
+    let asks_for_it = |target: &&Event| {
+        target.encryption_info().is_some()
+            && target.raw().get_field::<bool>(SIGNED_DELETIONS).ok().flatten() == Some(true)
+    };
+    let Some(target) = target.filter(asks_for_it) else { return true };
+    if is_over(target) {
+        return true;
+    }
+    let (Some(event_id), Some(sender), Some(reason)) = (target.event_id(), sender, reason) else {
+        return false;
+    };
+    if target.sender().as_ref() != Some(&sender) {
+        return false;
+    }
+    let client = room.client();
+    let machine = client.olm_machine().await;
+    let Some(machine) = machine.as_ref() else { return false };
+
+    machine.is_deletion_signed(&sender, room.room_id(), &event_id, &reason).await
+}
+
+/// Whether the time of a disappearing message is over. The app no longer shows
+/// it then, and others may clear it away.
+fn is_over(event: &Event) -> bool {
+    let content = event.raw().get_field::<Value>("content").ok().flatten();
+    let seconds = content.and_then(|content| content.get(EXPIRES_IN)?.as_u64());
+    let Some((seconds, sent)) = seconds.zip(event.timestamp()) else { return false };
+    let end = u64::from(sent.get()).saturating_add(seconds.saturating_mul(1000));
+
+    end <= u64::from(MilliSecondsSinceUnixEpoch::now().get())
+}
+
+/// Signed redactions that may be right, though we can't say so yet.
+///
+/// Someone who starts over with a new identity signs with that from then on.
+/// Until we have it, and the user accepted it, their redactions don't count.
+pub(super) mod waiting {
+    use matrix_sdk_base::event_cache::Event;
+    use ruma::{
+        MilliSecondsSinceUnixEpoch, OwnedRoomId, events::AnySyncTimelineEvent, serde::Raw,
+    };
+    use serde::{Deserialize, Serialize};
+    use tracing::warn;
+
+    use super::{extract_redaction_target, is_signed, reason_of, redacted_by};
+    use crate::{Client, Room, event_cache::EventCache};
+
+    const STORE_KEY: &[u8] = b"io.github.orion2809.waiting_deletions";
+    /// The server could make up any number of them.
+    const MOST: usize = 500;
+    const LONGEST: u64 = 90 * 24 * 60 * 60 * 1000;
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[derive(Serialize, Deserialize)]
+    struct Waiting {
+        room: OwnedRoomId,
+        redaction: Raw<AnySyncTimelineEvent>,
+        /// In milliseconds since 1970.
+        since: u64,
+    }
+
+    async fn load(client: &Client) -> Vec<Waiting> {
+        let saved = client.state_store().get_custom_value(STORE_KEY).await.ok().flatten();
+        saved.and_then(|saved| serde_json::from_slice(&saved).ok()).unwrap_or_default()
+    }
+
+    async fn save(client: &Client, all: &[Waiting]) {
+        let Ok(value) = serde_json::to_vec(all) else { return };
+        if let Err(error) = client.state_store().set_custom_value(STORE_KEY, value).await {
+            warn!("Couldn't save the redactions that wait: {error}");
+        }
+    }
+
+    fn now() -> u64 {
+        MilliSecondsSinceUnixEpoch::now().get().into()
+    }
+
+    pub(super) async fn keep(room: &Room, redaction: &Event) {
+        // Without a signature there's nothing to wait for.
+        if !reason_of(redaction).is_some_and(|reason| reason.contains(':')) {
+            return;
+        }
+        let client = room.client();
+        let _turn = TURN.lock().await;
+        let mut all = load(&client).await;
+        let id = |event: &Raw<AnySyncTimelineEvent>| event.get_field::<String>("event_id").ok();
+        if all.iter().any(|one| id(&one.redaction) == id(redaction.raw())) {
+            return;
+        }
+        if all.len() >= MOST {
+            all.remove(0);
+        }
+        all.push(Waiting {
+            room: room.room_id().to_owned(),
+            redaction: redaction.raw().clone(),
+            since: now(),
+        });
+        save(&client, &all).await;
+    }
+
+    impl EventCache {
+        /// Look again at the redactions that couldn't be checked when they
+        /// came. Something about somebody's identity changed since.
+        pub async fn look_at_waiting_redactions(&self, client: &Client) {
+            let _turn = TURN.lock().await;
+            let all = load(client).await;
+            if all.is_empty() {
+                return;
+            }
+            let count = all.len();
+            let mut still = Vec::new();
+            for one in all {
+                let waits = self.redact_now(client, &one).await.unwrap_or_else(|error| {
+                    warn!("Couldn't look at a redaction again: {error}");
+                    true
+                });
+                if waits && now() < one.since.saturating_add(LONGEST) {
+                    still.push(one);
+                }
+            }
+            if still.len() != count {
+                save(client, &still).await;
+            }
+        }
+
+        /// Whether it still can't be said.
+        async fn redact_now(&self, client: &Client, one: &Waiting) -> super::Result<bool> {
+            let Some(room) = client.get_room(&one.room) else { return Ok(false) };
+            let rules = room.clone_info().room_version_rules_or_default().redaction;
+            let redaction = Event::from_plaintext(one.redaction.clone());
+            let Some(target_id) = extract_redaction_target(redaction.raw(), &rules) else {
+                return Ok(false);
+            };
+            let (cache, _drop_handles) = self.room(&one.room).await?;
+            let target = cache.find_event(&target_id).await?;
+            let Some(target) = target.filter(|target| redacted_by(target).is_none()) else {
+                return Ok(false);
+            };
+            if target.sender() != redaction.sender() {
+                return Ok(false);
+            }
+            if !is_signed(&room, Some(&target), redaction.sender(), reason_of(&redaction)).await {
+                return Ok(true);
+            }
+            cache.insert_redaction(redaction).await?;
+            Ok(false)
+        }
+    }
+}
+
+/// The reason that a redaction event gives.
+fn reason_of(redaction: &Event) -> Option<String> {
+    reason_in(&serde_json::json!({
+        "content": redaction.raw().get_field::<Value>("content").ok().flatten()?
+    }))
+}
+
+fn reason_in(redaction: &Value) -> Option<String> {
+    redaction.get("content")?.get("reason")?.as_str().map(ToOwned::to_owned)
+}
+
+/// If the event was redacted, the redaction.
+fn redaction_of(event: &Event) -> Option<Value> {
+    let mut unsigned = event.raw().get_field::<Value>("unsigned").ok().flatten()?;
+    let redaction = unsigned.get_mut("redacted_because")?.take();
+    (!redaction.is_null()).then_some(redaction)
+}
+
 /// If the event was redacted, the sender of the redaction.
 fn redacted_by(event: &Event) -> Option<Option<OwnedUserId>> {
-    let unsigned = event.raw().get_field::<Value>("unsigned").ok().flatten()?;
-    let redaction = unsigned.get("redacted_because").filter(|redaction| !redaction.is_null())?;
+    let redaction = redaction_of(event)?;
     let sender = redaction.get("sender").and_then(Value::as_str);
 
     Some(sender.and_then(|sender| UserId::parse(sender).ok()))
@@ -373,5 +586,63 @@ mod tests {
 
         let kept = keep_known_events(&room, &state.store, events).await.unwrap();
         assert_eq!(kept.len(), 1);
+    }
+    #[async_test]
+    async fn test_a_marked_message_goes_only_with_its_senders_signature() {
+        let server = MatrixMockServer::new().await;
+        let (client, room) = room(&server).await;
+        let (cache, _drop_handles) =
+            client.event_cache().unwrap().room(room.room_id()).await.unwrap();
+        let raw = |event: Value| Raw::from_json_string(event.to_string()).unwrap();
+        let message = |id: &str, marked: bool, expires_in: Option<u64>| {
+            let mut event = serde_json::json!({
+                "type": "m.room.message", "event_id": id, "origin_server_ts": 1_000,
+                "sender": OwnedUserId::from(User::Alice),
+                "content": { "msgtype": "m.text", "body": "ours" },
+            });
+            if marked {
+                event[SIGNED_DELETIONS] = true.into();
+            }
+            if let Some(seconds) = expires_in {
+                event["content"][EXPIRES_IN] = seconds.into();
+            }
+            decrypted(raw(event), User::Alice)
+        };
+        let deletion = |by: User, first: &str, second: &str| {
+            let event = serde_json::json!({
+                "type": "m.room.redaction", "event_id": "$deletion", "origin_server_ts": 2_000,
+                "sender": OwnedUserId::from(by), "redacts": first,
+                "content": { "redacts": second, "reason": "io.github.orion2809.deletion.1:AAAA" },
+            });
+            Event::from_plaintext(raw(event).cast_unchecked())
+        };
+
+        let state = cache.state().write().await.unwrap();
+        for event in [
+            message("$plain", false, None),
+            message("$marked", true, None),
+            message("$over", true, Some(30)),
+            message("$later", true, Some(u64::MAX)),
+        ] {
+            state.store.save_event(room.room_id(), event).await.unwrap();
+        }
+        for (by, first, second, counts) in [
+            (User::Alice, "$plain", "$plain", true),
+            (User::Carol, "$plain", "$plain", true),
+            // Without the signature of the one who sent it, whatever power the server gives them.
+            (User::Alice, "$marked", "$marked", false),
+            (User::Carol, "$marked", "$marked", false),
+            // Others may clear away what has disappeared.
+            (User::Carol, "$over", "$over", true),
+            (User::Bob, "$over", "$over", false),
+            (User::Carol, "$later", "$later", false),
+            // Which one it means mustn't depend on who reads it.
+            (User::Alice, "$plain", "$marked", false),
+            (User::Alice, "$marked", "$plain", false),
+        ] {
+            let events = vec![deletion(by, first, second)];
+            let kept = keep_known_events(&room, &state.store, events).await.unwrap();
+            assert_eq!(!kept.is_empty(), counts, "{by:?} deletes {first} {second}");
+        }
     }
 }

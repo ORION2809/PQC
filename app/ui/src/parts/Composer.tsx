@@ -59,11 +59,20 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     setVoice(voice ?? null)
   }
 
+  // To see whether the box can be lower, it has to start again from one line. That moves the whole
+  // chat above twice, which a slow phone feels at every letter. So only when it can be.
+  const sized = useRef<{ field: HTMLTextAreaElement | null; text: string; width: number }>({ field: null, text: '', width: 0 })
   useLayoutEffect(() => {
     const field = box.current
+    const was = sized.current
+    sized.current = { field, text, width: field?.clientWidth ?? 0 }
     if (!field) return
-    field.style.height = 'auto'
-    field.style.height = `${Math.min(field.scrollHeight, 180)}px`
+    const { lineHeight, paddingTop, paddingBottom } = getComputedStyle(field)
+    const isOneLine = field.clientHeight < parseFloat(lineHeight) * 1.5 + parseFloat(paddingTop) + parseFloat(paddingBottom)
+    const canBeLower = field !== was.field || field.clientWidth !== was.width || !(text.startsWith(was.text) || isOneLine)
+    if (canBeLower) field.style.height = 'auto'
+    const height = `${Math.min(field.scrollHeight, 180)}px`
+    if (field.style.height !== height) field.style.height = height
   }, [text, voice])
 
   // While a message is being changed its text is in the box. What was there before comes back

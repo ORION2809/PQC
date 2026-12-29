@@ -18,6 +18,7 @@ export function useContact(user: string | undefined) {
 }
 
 export function Details({ room, info, onChange, onClose }: { room: RoomSummary; info: RoomInfo | null; onChange: () => Promise<void>; onClose: () => void }) {
+  const [asked, setAsked] = useState(false)
   const [asking, setAsking] = useState<null | 'leave' | Person | 'block' | 'rename' | 'invite' | 'timer'>(null)
   const [menu, setMenu] = useState<{ person: Person; x: number; y: number } | null>(null)
   const picture = useRef<HTMLInputElement>(null)
@@ -65,7 +66,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
 
         {other && (
           <section className="card">
-            <Checked contact={contact} name={other.name ?? shortName(other.user_id)} compare={() => attempt(run('trust.verify', { user: other.user_id }))} />
+            <Checked contact={contact} name={other.name ?? shortName(other.user_id)} asked={asked} compare={async () => { setAsked(true); await attempt(run('trust.verify', { user: other.user_id })); setAsked(false) }} />
           </section>
         )}
         <section className="card">
@@ -144,7 +145,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
 }
 
 /** Whether the user compared pictures with this person, and whether they can. */
-function Checked({ contact, name, compare }: { contact: ReturnType<typeof useContact>; name: string; compare: () => void }) {
+function Checked({ contact, name, asked, compare }: { contact: ReturnType<typeof useContact>; name: string; asked: boolean; compare: () => void }) {
   const keys = contact?.keys
   if (keys === 'needs_update' || keys === 'incomplete') {
     return <Row icon={ShieldAlert} title={keys === 'incomplete' ? 'Security keys incomplete' : 'Needs the new version'} hint={keysMissing(keys, [name], true)} />
@@ -154,14 +155,14 @@ function Checked({ contact, name, compare }: { contact: ReturnType<typeof useCon
       ? (
         <>
           <Row icon={ShieldCheck} title="Verified" hint="You compared pictures before the new keys came. The identity you checked has signed them. Compare again to be sure of both." />
-          <div className="card-actions"><Button look="plain" onClick={compare}>Compare again</Button></div>
+          <div className="card-actions"><Button look="plain" busy={asked} onClick={compare}>Compare again</Button></div>
         </>
       )
       : <Row icon={ShieldCheck} title="Verified" hint={`You compared pictures with this person.${keys ? ` ${keysMissing(keys, [name], true)}` : ''}`} />
   }
   return keys
     ? <Row icon={ShieldQuestion} title="Not verified yet" hint={`${keysMissing(keys, [name], true)} Update both apps first, then compare.`} />
-    : <Row icon={ShieldQuestion} title="Not verified yet" hint="Compare seven pictures, in person or on a call, to be sure nobody is in between." end={<Button onClick={compare}>Verify</Button>} />
+    : <Row icon={ShieldQuestion} title="Not verified yet" hint="Compare seven pictures, in person or on a call, to be sure nobody is in between." end={<Button busy={asked} onClick={compare}>Verify</Button>} />
 }
 
 function Rename({ now, onDone }: { now: string; onDone: (name: string | null) => void }) {

@@ -14,7 +14,7 @@ use std::{
 use matrix_sdk::{
     BoxFuture, Client, Room, SharedObservable, TransmissionProgress,
     config::RequestConfig,
-    deserialized_responses::EncryptionInfo,
+    deserialized_responses::{EncryptionInfo, TimelineEvent},
     media::{
         DefaultMediaFetcher, MediaFetcher, MediaFormat, MediaRequestParameters,
         MediaRetentionPolicy,
@@ -630,6 +630,23 @@ impl Active {
             let at = event.timestamp().get().into();
             self.claim_files(id, at, event.is_own(), files).await;
         }
+    }
+
+    /// Everything that is kept about a message apart from the message itself, which is going too.
+    pub(crate) async fn forget_all_of(&self, event: &TimelineEvent) {
+        let Some(id) = event.event_id() else { return };
+        // A message from before this was remembered, or that nobody has looked at yet.
+        let content = event.raw().get_field::<RoomMessageEventContent>("content");
+        if let Ok(Some(message)) = content {
+            let files = everything_in(&message.msgtype);
+            let files: Vec<_> = files.into_iter().map(|one| one.source).collect();
+            if !files.is_empty() {
+                let at = event.timestamp().map_or(0, |at| at.get().into());
+                self.claim_files(&id, at, false, files).await;
+            }
+        }
+        self.forget_files_of(&id).await;
+        crate::ended::forget(&self.client, &id).await;
     }
 
     pub(crate) async fn forget_files_of(&self, message: &EventId) {

@@ -27,6 +27,10 @@ pub(crate) async fn remember(client: &Client, event: &EventId, at: u64) {
     }
 }
 
+pub(crate) async fn forget(client: &Client, event: &EventId) {
+    let _ = client.state_store().remove_custom_value(&key(event)).await;
+}
+
 /// When this message ended or will end, in milliseconds since 1970.
 pub(crate) async fn end_of(client: &Client, event: &EventId) -> Option<u64> {
     let saved = client.state_store().get_custom_value(&key(event)).await;

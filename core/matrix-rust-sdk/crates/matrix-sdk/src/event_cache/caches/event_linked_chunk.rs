@@ -250,6 +250,26 @@ impl EventLinkedChunk {
         places.is_sorted()
     }
 
+    /// Whether one of these events stands behind this gap.
+    ///
+    /// Not part of the upstream SDK. What the server tells about a gap belongs
+    /// into it. One of our events that was sent during the gap, and whose
+    /// answer came only after the gappy sync, stands at the end instead.
+    pub fn is_any_behind_gap(
+        &self,
+        gap: ChunkIdentifier,
+        duplicates: &[(ruma::OwnedEventId, Position)],
+    ) -> bool {
+        self.chunks()
+            .skip_while(|chunk| chunk.identifier() != gap)
+            .skip(1)
+            .any(|chunk| {
+                duplicates
+                    .iter()
+                    .any(|(_, position)| position.chunk_identifier() == chunk.identifier())
+            })
+    }
+
     #[cfg(any(test, debug_assertions))]
     #[allow(dead_code)] // Temporarily, until we figure out why it's crashing production builds.
     fn assert_event_ordering(&self) {
