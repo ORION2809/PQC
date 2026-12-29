@@ -612,6 +612,11 @@ impl Account {
         #[cfg(feature = "post-quantum")]
         self.replace_keys_with_one_signature();
 
+        // A server that names other kinds of keys has none of ours. If that meant
+        // "no news", whoever takes the last one would leave us without for good.
+        #[cfg(feature = "post-quantum")]
+        let is_missing_count_zero = is_missing_count_zero || !one_time_key_counts.is_empty();
+
         let count = if is_missing_count_zero {
             Some(one_time_key_counts.get(&one_time_key_algorithm()).copied().unwrap_or(uint!(0)))
         } else {
@@ -2358,6 +2363,26 @@ mod tests {
 
         assert_ne!(one_time_key_ids, fourth_one_time_key_ids);
         Ok(())
+    }
+
+    /// Sliding sync names a kind of keys only if there are some. Whoever takes all
+    /// of ours at once must not leave us without for good.
+    #[test]
+    #[cfg(feature = "post-quantum")]
+    fn test_a_server_without_our_keys_gets_new_ones() {
+        let counts = |name: &str, count: u32| {
+            BTreeMap::from([(OneTimeKeyAlgorithm::from(name), ruma::UInt::from(count))])
+        };
+        let ours = one_time_key_algorithm();
+        let mut account = Account::with_device_id(user_id(), device_id());
+        account.mark_keys_as_published();
+        account.update_key_counts(&counts(ours.as_str(), 50), None, false);
+        assert!(account.one_time_keys().is_empty());
+
+        account.update_key_counts(&BTreeMap::new(), None, false);
+        assert!(account.one_time_keys().is_empty(), "no news");
+        account.update_key_counts(&counts("signed_curve25519", 0), None, false);
+        assert_eq!(account.one_time_keys().len(), 50);
     }
 
     #[test]
