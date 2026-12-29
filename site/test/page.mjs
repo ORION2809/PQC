@@ -12,7 +12,7 @@ const require = createRequire(import.meta.url), createGL = require('gl'), at = (
 export async function open({ webgl = true, reduced = false, width = 1280, height = 800, phone = false, live = true, ratio = 1 } = {}) {
   const errors = [], vc = new VirtualConsole(); vc.on('jsdomError', (e) => { if (!/Not implemented/.test(e.message)) errors.push(e.message) }); vc.on('error', (e) => errors.push(String(e)))
   const html = readFileSync(at('../dist/index.html'), 'utf8').replace(/<script src[^>]*><\/script>/, '').replace(/<link rel="(stylesheet|preload)"[^>]*>/g, '')
-  const dom = new JSDOM(html, { url: 'http://localhost/' + (live ? '?live' : ''), runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: vc }), w = dom.window, d = w.document
+  const dom = new JSDOM(html, { url: 'http://localhost/' + (live ? '' : '?still'), runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: vc }), w = dom.window, d = w.document
   Object.defineProperty(w, 'innerWidth', { value: width }); Object.defineProperty(w, 'innerHeight', { value: height }); Object.defineProperty(w, 'devicePixelRatio', { value: ratio }); Object.defineProperty(w, 'crypto', { value: webcrypto })
   let y = 0; Object.defineProperty(w, 'scrollY', { get: () => y })
   const order = [...d.querySelectorAll('.scene, .paper')], tall = new Map(order.map((s) => [s, s.matches('.paper') ? 4000 : s.matches('.first') ? 1.7 * height : 2.4 * height])); const top = (s) => order.slice(0, order.indexOf(s)).reduce((n, x) => n + tall.get(x), 0)
@@ -64,7 +64,7 @@ const parts = {
   }
   },
   async pictures() {
-  const all = await open({ live: false, width: 240, height: 160 }); await all.wait(200); assert.ok(all.d.documentElement.classList.contains('still'), 'everyone gets the pictures for now'); assert.equal(all.d.querySelector('meta[name=robots][content=noindex]'), null); await all.go('ratchet'); for (const [k, f] of [['source', '-tall'], ['source + source', '-wide']]) assert.ok(all.d.querySelector('#stage ' + k).srcset.includes(`ratchet${f}.webp`)); all.w.close()
+  const all = await open({ live: false, width: 240, height: 160 }); await all.wait(200); assert.ok(all.d.documentElement.classList.contains('still'), '?still shows the pictures'); await all.go('ratchet'); for (const [k, f] of [['source', '-tall'], ['source + source', '-wide']]) assert.ok(all.d.querySelector('#stage ' + k).srcset.includes(`ratchet${f}.webp`)); all.w.close()
   const q = await open({ webgl: false }); await q.wait(200); assert.ok(q.d.documentElement.classList.contains('still')); await q.go('mix'); await q.click('#breakX'); assert.match(q.text('#mixSays'), /stays shut/); assert.match(q.d.querySelector('#stage img').src, /mix\.webp/); await marks(q); assert.match(q.text('.hint'), /still pictures/); assert.doesNotMatch(q.text('#turnSays') + q.text('#stormSays'), /Gold|plate/); assert.deepEqual(q.errors, []); console.log('page: works without WebGL, with pictures'); q.w.close()
   },
   async reduced() {

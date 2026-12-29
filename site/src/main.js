@@ -22,9 +22,8 @@ const theirs = O.respond(talk.IB, talk.EB, talk.KB, O.parseFirst(talk.first))
 const keys = { alice: talk.setup.root, bob: theirs.root, root: O.join(talk.setup.root, talk.setup.chain) }
 $$('[data-hex]').forEach((el) => words(el, hex(keys[el.dataset.hex], 32)))
 
-// ---- 2. The world. Without WebGL2 each scene is a picture. Until the moving scenes have been seen on more real
-// computers, everyone gets the pictures, and ?live shows the moving ones.
-const LIVE = new URLSearchParams(location.search).has('live')
+// ---- 2. The world. Without WebGL2, or with ?still in the address, each scene is a picture.
+const STILL = new URLSearchParams(location.search).has('still')
 let world = null, level = 0
 const still = () => {
   root.classList.add('still'); root.classList.remove('live'); world = null
@@ -32,8 +31,7 @@ const still = () => {
   words($('#turnSays'), 'Steal something and see how far it gets you.'); words($('#stormSays'), 'Break something and see whether it opens.')
 }
 try {
-  if (!LIVE) throw new Error('the moving scenes are off for now')
-  document.head.append(Object.assign(document.createElement('meta'), { name: 'robots', content: 'noindex' }))
+  if (STILL) throw new Error('asked for')
   const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' })
   if (!gl) throw new Error('no WebGL2')
   world = createWorld(gl, P, small ? 'low' : 'high')
