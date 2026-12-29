@@ -3297,5 +3297,36 @@ async fn a_recovery_key_that_nobody_kept_doesnt_count() {
     assert_eq!(state["phase"], "ready");
 }
 
+/// The app starts again without a line, and a message ends: the list goes back to the one before,
+/// so the device's record of the chat has lost the words too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_ends_without_a_line_goes_from_the_chats_record() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&between.address, "bob")
+    );
+    let room = chat(&alice, &bob, &bob_id).await;
+    let first = json!({ "room": room, "text": "The tide is out" });
+    alice.run("timeline.send", first).await;
+    bob.sees(&room, "The tide is out").await;
+    bob.run("timeline.close", json!({ "room": room })).await;
+    let short = json!({ "room": room, "text": "Not for long", "disappearing": 12 });
+    alice.run("timeline.send", short).await;
+    let newest = |list: &Value, text: &str| list["rooms"][0]["preview"]["content"]["text"] == *text;
+    bob.until("the message", "rooms.list", json!({}), |list| {
+        newest(list, "Not for long")
+    })
+    .await;
+    let gone = json!({ "errcode": "M_UNKNOWN", "error": "gone" });
+    between.set(move |_| Some((502, gone.clone())));
+    let bob = bob.starts_again().await;
+    bob.until("its end", "rooms.list", json!({}), |list| {
+        newest(list, "The tide is out")
+    })
+    .await;
+}
+
 #[path = "live/forger.rs"]
 mod forger;
