@@ -170,11 +170,17 @@ cat > "$conf.part" <<CONF
 listen_addresses = ''
 shared_buffers = ${buffers}MB
 effective_cache_size = $((memory / 2))MB
+# With the statement that failed, its values would stay in the log for weeks.
+log_min_error_statement = panic
+log_error_verbosity = terse
 CONF
 systemctl enable -q postgresql
 if ! cmp -s "$conf.part" "$conf"; then
   mv "$conf.part" "$conf"
   systemctl restart postgresql
+  # What was written before that.
+  rm -f /var/log/postgresql/*.log.*
+  truncate -c -s 0 /var/log/postgresql/*.log
 fi
 rm -f "$conf.part"
 systemctl start postgresql

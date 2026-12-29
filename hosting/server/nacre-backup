@@ -1,5 +1,6 @@
 #!/bin/bash
 # Keeps the copies of two nights on the machine. No longer, or old messages would live on in them.
+# The night starts at a time that varies a little, so what is 35 hours old counts as the copy before last.
 set -euo pipefail
 umask 077
 to=/var/backups/nacre
@@ -7,7 +8,7 @@ mkdir -p "$to"
 cd /
 runuser -u postgres -- pg_dump -Fc synapse > "$to/part"
 mv "$to/part" "$to/synapse-$(date -u +%F).dump"
-find "$to" -name 'synapse-*.dump' -mtime +1 -delete
+find "$to" -name 'synapse-*.dump' -mmin +2100 -delete
 # What nacre-update put aside goes the same way.
 find /var/lib/nacre -maxdepth 1 -name before-update.dump -mtime +1 -delete
 runuser -u postgres -- psql -qX -c 'drop database if exists synapse_failed' 2> /dev/null

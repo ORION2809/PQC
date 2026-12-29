@@ -109,6 +109,8 @@ write(
                 "allowed_lifetime_max": keep,
                 "purge_jobs": [{"interval": os.environ.get("NACRE_PURGE_EVERY", "6h")}],
             },
+            # Once everyone has deleted a chat, `retention` no longer sees it.
+            "forgotten_room_retention_period": "1d",
             "media_retention": {"local_media_lifetime": keep, "remote_media_lifetime": keep},
             # Addresses and devices of people are forgotten after a week.
             "user_ips_max_age": "7d",
