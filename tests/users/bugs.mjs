@@ -1815,6 +1815,22 @@ const BUGS = {
       return { there: said.some((one) => one.gone === false || one.words === 0), seen: { said } }
     },
   },
+  B90: {
+    words: 'Each time a chat is opened one more task watches who types there, and it stays when the chat is closed: the app hears each news many times over',
+    async run({ ann, ben, pair }) {
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).catch((error) => ({ error: error.message })), [command, args])
+      for (let turn = 0; turn < 20; turn++) { await ask(ben, 'timeline.open', { room: pair }); await ask(ben, 'timeline.close', { room: pair }) }
+      await ask(ben, 'timeline.open', { room: pair }); await ask(ann, 'timeline.open', { room: pair })
+      await wait(1000)
+      const heard = () => ben.page.evaluate(() => window.ear.typing ?? 0)
+      const before = await heard()
+      await ask(ann, 'timeline.typing', { room: pair, on: true })
+      const came = await until(async () => await heard() > before, 15_000)
+      await wait(1000)
+      const times = await heard() - before
+      return { there: came ? times > 2 : null, seen: { times } }
+    },
+  },
   B89: {
     words: 'Someone removes a device and signs in there again: it can’t open some of the older messages that they wrote themselves',
     async run({ ben }, c) {

@@ -64,7 +64,7 @@ function ear({ skew }) {
     if (event === 'app.state') ear.state = data
     if (event === 'app.connection') ear.online = data
     if (event === 'timeline.changes') ear.follow(data.room, data.session, data.changes)
-    if (event === 'timeline.typing') ear.writing[data.room] = data.people
+    if (event === 'timeline.typing') { ear.writing[data.room] = data.people; ear.typing = (ear.typing ?? 0) + 1 }
   }
   // Asks the engine something behind the interface's back.
   const own = new Map()
