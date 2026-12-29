@@ -56,6 +56,13 @@ async function step(items, name, work) {
     if (phone === 'android') for (const ask of ['uptime', 'top -b -n 1 -m 12', 'dumpsys window | grep -E "mCurrentFocus|mDreaming|mAwake"', 'dumpsys activity lastanr | head -40']) {
       try { console.log(execFileSync('adb', ['shell', ask], { timeout: 15_000 }).toString().replace(/^/gm, '     > ')) } catch (problem) { console.log(`     > ${ask}: ${problem.message}`) }
     }
+    // What the engines said in the minutes before, the phone's and everyone else's.
+    if (phone) for (const [whose, log] of [['phone', 'logcat-live.txt'], ['others', process.env.NACRE_BRIDGE_LOG]]) {
+      try {
+        const lines = readFileSync(log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => / (WARN|ERROR) (nacre|matrix)/.test(line) && !/token|eyJ/i.test(line))
+        console.log(lines.slice(-20).map((line) => `     ${whose}: ${line.slice(0, 260)}`).join('\n'))
+      } catch {}
+    }
     for (const [who, one] of Object.entries(people)) await one.shot(join(out, `failed-${results.length + 1}-${who}.png`)).catch(() => {})
     if (phone) {
       const said = await people.tomas.app.report().catch((problem) => ({ problem: String(problem) }))

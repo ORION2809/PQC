@@ -27,7 +27,7 @@ use async_stream::stream;
 use eyeball::SharedObservable;
 use futures_core::Stream;
 use futures_util::{
-    StreamExt, future::join_all, stream as futures_stream, stream::FuturesUnordered,
+    StreamExt, future::try_join_all, stream as futures_stream, stream::FuturesUnordered,
 };
 use http::StatusCode;
 #[cfg(feature = "e2e-encryption")]
@@ -155,7 +155,7 @@ use ruma::{
 };
 use serde::de::DeserializeOwned;
 use thiserror::Error;
-use tokio::{join, sync::broadcast};
+use tokio::{sync::broadcast, try_join};
 use tracing::{debug, error, info, instrument, trace, warn};
 
 use self::futures::{
@@ -623,10 +623,10 @@ impl Room {
         let http_response = self.client.send(request).await?;
 
         let push_ctx = self.push_context().await?;
-        let chunk = join_all(
+        let chunk = try_join_all(
             http_response.chunk.into_iter().map(|ev| self.try_decrypt_event(ev, push_ctx.as_ref())),
         )
-        .await;
+        .await?;
 
         Ok(Messages {
             start: http_response.start,
@@ -775,21 +775,27 @@ impl Room {
     /// Returns a wrapping `TimelineEvent` for the input `AnyTimelineEvent`,
     /// decrypted if needs be.
     ///
-    /// Only logs from the crypto crate will indicate a failure to decrypt.
+    /// An event that can't be decrypted is one of the kind "unable to decrypt".
+    /// This only fails when the store couldn't be read, e.g. because the disk is
+    /// full, which says nothing about the event. It must not be taken for one
+    /// that was sent in the clear then: nobody would try to decrypt it again.
     #[cfg(not(feature = "experimental-encrypted-state-events"))]
     #[allow(clippy::unused_async)] // Used only in e2e-encryption.
     async fn try_decrypt_event(
         &self,
         event: Raw<AnyTimelineEvent>,
         push_ctx: Option<&PushContext>,
-    ) -> TimelineEvent {
+    ) -> Result<TimelineEvent> {
         #[cfg(feature = "e2e-encryption")]
         if let Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomEncrypted(
             SyncMessageLikeEvent::Original(_),
         ))) = event.deserialize_as::<AnySyncTimelineEvent>()
-            && let Ok(event) = self.decrypt_event(event.cast_ref_unchecked(), push_ctx).await
         {
-            return event;
+            match self.decrypt_event(event.cast_ref_unchecked(), push_ctx).await {
+                // This client doesn't do encryption.
+                Err(Error::NoOlmMachine) => {}
+                result => return result,
+            }
         }
 
         let mut event = TimelineEvent::from_plaintext(event.cast());
@@ -797,47 +803,52 @@ impl Room {
             event.set_push_actions(push_ctx.for_event(event.raw()).await);
         }
 
-        event
+        Ok(event)
     }
 
     /// Returns a wrapping `TimelineEvent` for the input `AnyTimelineEvent`,
     /// decrypted if needs be.
     ///
-    /// Only logs from the crypto crate will indicate a failure to decrypt.
+    /// An event that can't be decrypted is one of the kind "unable to decrypt".
+    /// This only fails when the store couldn't be read, e.g. because the disk is
+    /// full, which says nothing about the event. It must not be taken for one
+    /// that was sent in the clear then: nobody would try to decrypt it again.
     #[cfg(feature = "experimental-encrypted-state-events")]
     #[allow(clippy::unused_async)] // Used only in e2e-encryption.
     async fn try_decrypt_event(
         &self,
         event: Raw<AnyTimelineEvent>,
         push_ctx: Option<&PushContext>,
-    ) -> TimelineEvent {
+    ) -> Result<TimelineEvent> {
         // If we have either an encrypted message-like or state event, try to
         // decrypt.
         match event.deserialize_as::<AnySyncTimelineEvent>() {
             Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomEncrypted(
                 SyncMessageLikeEvent::Original(_),
             ))) => {
-                if let Ok(event) = self
+                let result = self
                     .decrypt_event(
                         event.cast_ref_unchecked::<OriginalSyncRoomEncryptedEvent>(),
                         push_ctx,
                     )
-                    .await
-                {
-                    return event;
+                    .await;
+                // Without an `OlmMachine`, this client doesn't do encryption.
+                if !matches!(result, Err(Error::NoOlmMachine)) {
+                    return result;
                 }
             }
             Ok(AnySyncTimelineEvent::State(AnySyncStateEvent::RoomEncrypted(
                 SyncStateEvent::Original(_),
             ))) => {
-                if let Ok(event) = self
+                let result = self
                     .decrypt_event(
                         event.cast_ref_unchecked::<OriginalSyncStateRoomEncryptedEvent>(),
                         push_ctx,
                     )
-                    .await
-                {
-                    return event;
+                    .await;
+                // Without an `OlmMachine`, this client doesn't do encryption.
+                if !matches!(result, Err(Error::NoOlmMachine)) {
+                    return result;
                 }
             }
             _ => {}
@@ -848,7 +859,7 @@ impl Room {
             event.set_push_actions(push_ctx.for_event(event.raw()).await);
         }
 
-        event
+        Ok(event)
     }
 
     /// Fetch the event with the given `EventId` in this room.
@@ -865,7 +876,7 @@ impl Room {
 
         let raw_event = self.client.send(request).with_request_config(request_config).await?.event;
         let push_ctx = self.push_context().await?;
-        let event = self.try_decrypt_event(raw_event, push_ctx.as_ref()).await;
+        let event = self.try_decrypt_event(raw_event, push_ctx.as_ref()).await?;
 
         if event.event_id() != Some(event_id) {
             return Err(Error::UnknownError("The server sent another event".into()));
@@ -1076,7 +1087,7 @@ impl Room {
         let push_ctx = self.push_context().await?;
         let push_ctx = push_ctx.as_ref();
         let target_event = if let Some(event) = response.event {
-            Some(self.try_decrypt_event(event, push_ctx).await)
+            Some(self.try_decrypt_event(event, push_ctx).await?)
         } else {
             None
         };
@@ -1084,14 +1095,14 @@ impl Room {
         // Note: the joined future will fail if any future failed, but
         // [`Self::try_decrypt_event`] doesn't hard-fail when there's a
         // decryption error, so we should prevent against most bad cases here.
-        let (events_before, events_after) = join!(
-            join_all(
+        let (events_before, events_after) = try_join!(
+            try_join_all(
                 response.events_before.into_iter().map(|ev| self.try_decrypt_event(ev, push_ctx)),
             ),
-            join_all(
+            try_join_all(
                 response.events_after.into_iter().map(|ev| self.try_decrypt_event(ev, push_ctx)),
             ),
-        );
+        )?;
 
         Ok(EventWithContextResponse {
             event: target_event,
@@ -4675,10 +4686,10 @@ impl Room {
         let response = self.client.send(request).await?;
 
         let push_ctx = self.push_context().await?;
-        let chunk = join_all(
+        let chunk = try_join_all(
             response.chunk.into_iter().map(|ev| self.try_decrypt_event(ev, push_ctx.as_ref())),
         )
-        .await;
+        .await?;
 
         Ok(ThreadRoots { chunk, prev_batch_token: response.next_batch })
     }
@@ -5257,6 +5268,51 @@ mod tests {
             mocks::{MatrixMockServer, RoomRelationsResponseTemplate},
         },
     };
+
+    #[cfg(all(feature = "sqlite", feature = "e2e-encryption"))]
+    #[async_test]
+    async fn test_an_encrypted_event_never_becomes_one_in_the_clear() {
+        use ruma::{events::AnyTimelineEvent, room_id, serde::Raw};
+        use serde_json::json;
+
+        let folder = tempfile::tempdir().unwrap();
+        let server = MatrixMockServer::new().await;
+        let client = server
+            .client_builder()
+            .on_builder(|builder| builder.sqlite_store(folder.path(), None))
+            .build()
+            .await;
+        let room = server.sync_joined_room(&client, room_id!("!a:b.c")).await;
+
+        let event: Raw<AnyTimelineEvent> = Raw::new(&json!({
+            "type": "m.room.encrypted",
+            "room_id": "!a:b.c",
+            "event_id": "$one",
+            "sender": "@alice:b.c",
+            "origin_server_ts": 1,
+            "content": {
+                "algorithm": "m.megolm.v1.aes-sha2",
+                "sender_key": "DeHIg4gwhClxzFYcmNntPNF9YtsdZbmMy8+3kzCMXHA",
+                "device_id": "NLAZCWIOCO",
+                "session_id": "gM8i47Xhu0q52xLfgUXzanCMpLinoyVyH7R58cBuVBU",
+                "ciphertext": "AwgAEpABhetEzzZzyYrxtEVUtlJnZtJcURBlQUQJ9irVeklCTs06LwgTMQj61PMUS4VyYO\
+                    X+PD67+hhU40/8olOww+Ud0m2afjMjC3wFX+4fFfSkoWPVHEmRVucfcdSF1RSB4EmKPIP4\
+                    eo1X6x8kCIMewBvxl2sI9j4VNvDvAN7M3zkLJfFLOFHbBviI4FN7hSFHFeM739ZgiwxEs3\
+                    hIkUXEiAfrobzaMEM/zY7SDrTdyffZndgJo7CZOVhoV6vuaOhmAy4X2t4UnbuVJGJjKfV5\
+                    7NAhp8W+9oT7ugwO",
+            },
+        }))
+        .unwrap()
+        .cast_unchecked();
+
+        // The room key isn't there. It may come later.
+        let tried = room.try_decrypt_event(event.clone(), None).await.unwrap();
+        assert!(tried.kind.is_utd());
+
+        // Now it can't be known whether there is one.
+        client.olm_machine().await.as_ref().unwrap().store().close().await.unwrap();
+        assert!(room.try_decrypt_event(event, None).await.is_err());
+    }
 
     #[cfg(all(feature = "sqlite", feature = "e2e-encryption"))]
     #[async_test]

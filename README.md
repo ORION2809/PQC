@@ -5,6 +5,10 @@
   </picture>
 </p>
 
+<h1 align="center">Nacre Chat</h1>
+
+<p align="center">Nacre Chat is an open-source app for post-quantum encrypted chats and calls, on a server of your own.</p>
+
 <p align="center">
   <a href="LICENSE"><img alt="Licence: Apache 2.0" src="https://img.shields.io/badge/licence-Apache_2.0-0d5a5c?style=flat-square"></a>
   <a href="#what-isnt-ready"><img alt="Outside review: not yet" src="https://img.shields.io/badge/outside_review-not_yet-c2700c?style=flat-square"></a>
@@ -14,6 +18,9 @@
 </p>
 
 <p align="center">
+  <a href="https://orion2809.github.io/PQC/"><b>Website</b></a> &nbsp;·&nbsp;
+  <a href="https://www.instagram.com/building_nacre/"><b>Instagram</b></a> &nbsp;·&nbsp;
+  <a href="https://www.youtube.com/@building_nacre"><b>YouTube</b></a> &nbsp;·&nbsp;
   <a href="#try-it-on-one-computer"><b>Try it</b></a> &nbsp;·&nbsp;
   <a href="#set-it-up-for-your-business"><b>Run it for your business</b></a> &nbsp;·&nbsp;
   <a href="#how-the-encryption-works"><b>How it works</b></a> &nbsp;·&nbsp;
@@ -27,18 +34,23 @@
 
 ## What it is
 
-Nacre is a free app for private messages, files and calls. You run the server yourself, so your chats
-don't live at another company, and everything people say is encrypted on their own devices first. The
+Nacre Chat, or Nacre for short, is a free app for private messages, files and calls. You run the server yourself,
+so your chats don't live at another company, and everything people say is encrypted on their own devices first. The
 server passes it on without being able to read it.
 
-At its heart is how the keys are made. Every key comes from today's proven method **and** from one made to
+At its heart is how the keys are made. Every message key comes from today's proven method **and** from one made to
 withstand quantum computers, both together. There is no older mode that the app could fall back to. Signal and
 iMessage protect chats in a similar way. Nacre's point is to have chats and calls on a server of your own, with
 code that anyone can check.
 
+**[See the encryption in 3D, byte by byte, on the website](https://orion2809.github.io/PQC/)**, or read how Nacre
+[compares with Signal, iMessage, WhatsApp and other post-quantum apps](https://orion2809.github.io/PQC/post-quantum-messaging-apps/).
+Short films about how it's built are on [Instagram](https://www.instagram.com/building_nacre/) and
+[YouTube](https://www.youtube.com/@building_nacre), both as building_nacre.
+
 It's meant for teams and businesses that want their conversations on their own machine, and for people
 who like to look inside. "Nacre" is a working name: it's the layer inside a shell, laid down one sheet
-at a time.
+at a time. It has nothing to do with the app called Nacre on Google Play, which checks seafarers' certificates.
 
 <p align="center">
   <picture>
