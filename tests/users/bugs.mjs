@@ -2011,13 +2011,19 @@ const afresh = () => Promise.all(Object.values(c.people).flatMap((one) => one.ga
 for (const [id, bug] of Object.entries(BUGS)) {
   if (options.only && !options.only.split(',').includes(id)) continue
   if (options.part) { const [part, of] = options.part.split('/').map(Number); if (Number(id.slice(1)) % of !== part) continue }
-  const attempt = () => bug.run(cast_, c).catch((error) => ({ there: null, seen: error.message.split('\n').slice(0, 3).join(' | ') }))
+  // An engine that stands still answers nothing any more, and everything here would wait for it.
+  const stands = async () => { await wait(8 * 60_000); return { there: true, seen: 'It stood still for minutes', over: true } }
+  const attempt = () => Promise.race([bug.run(cast_, c), stands()]).catch((error) => ({ there: null, seen: error.message.split('\n').slice(0, 3).join(' | ') }))
   let result = await attempt()
   // The steps didn't get as far as the bug: once more from the beginning. A bug that shows isn't asked twice.
   if (result.there === null) {
     console.log(`${id} didn’t get to its end, once more: ${JSON.stringify(result.seen)}`)
     await afresh()
     result = await attempt()
+  }
+  if (result.over) {
+    console.log(`${id} STANDS STILL  ${bug.words}`)
+    process.exit(1)
   }
   const everyone = Object.values(c.people).flatMap((one) => one.gadgets)
   await ann.shot(join(out, 'shots', `${id}.png`))

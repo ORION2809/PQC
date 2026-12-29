@@ -133,7 +133,7 @@ export const MOVES = {
         await g.field.fill('')
         return { finding: 'call-covers-stop', words: 'The small window of a call lies over the “Stop” button while someone changes or answers a message', seen: await g.look() }
       }
-      await wait(150)
+      await until(async () => (await g.look()).draft === draft, 2000, 50)
       const { draft: left } = await g.look()
       await g.field.fill('')
       if (entry === 'Reply' && during !== draft) return { finding: 'reply-after-edit', words: 'Picking “Reply” while changing a message leaves the old message’s text in the box, ready to be sent as the answer', seen: { during, draft } }
