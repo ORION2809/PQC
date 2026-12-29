@@ -208,7 +208,7 @@ async function rest(label) {
   write({ kind: 'rest', label })
   // The line broke while someone signed in on a new phone or made a new key, and then everyone stopped. They go on.
   for (const g of all) {
-    if (!g.owner.key || !g.engine.alive() || !['signed_out', 'needs_recovery'].includes((await g.look().catch(() => ({}))).state)) continue
+    if (!g.owner.key || !g.engine.alive() || !['signed_out', 'needs_approval', 'needs_recovery'].includes((await g.look().catch(() => ({}))).state)) continue
     g.engine.line.set('good'); g.engine.fullDisk(false)
     await g.reload()
     await wait(1500)

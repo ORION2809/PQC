@@ -3,7 +3,7 @@ import { type ClipboardEvent, type KeyboardEvent, useEffect, useLayoutEffect, us
 import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { prepare, type Ready, VoiceRecorder } from '../media'
-import { fileName } from '../names'
+import { fileName, folded } from '../names'
 import { app, attempt, draftOf, handOver, keepDraft, say, sendVoice, unsentVoices, useStore } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Avatar, Button, composing, Dialog, IconButton, onEnter } from './basics'
@@ -117,7 +117,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   const disappearing = info ? (info.disappearing ?? 0) : undefined
   const people = info?.people.filter((person) => !person.me && !person.invited) ?? []
   const suggestions = asking && !room.direct
-    ? people.filter((person) => (person.name ?? shortName(person.user_id)).toLowerCase().startsWith(asking.word.toLowerCase())).slice(0, 5)
+    ? people.filter((person) => folded(person.name ?? shortName(person.user_id)).startsWith(folded(asking.word))).slice(0, 5)
     : []
 
   function write(value: string, caret: number) {

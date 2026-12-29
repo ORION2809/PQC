@@ -386,9 +386,22 @@ impl Engine {
                 Some(json!({ "cancelled": cancelled }))
             }
             "timeline.read" => {
-                let RoomArg { room } = parse(args)?;
+                #[derive(Deserialize)]
+                struct Read {
+                    room: OwnedRoomId,
+                    #[serde(default)]
+                    quietly: bool,
+                }
+                let Read { room, quietly } = parse(args)?;
                 let timeline = self.timeline(&active, &room).await?;
-                timeline.mark_as_read(ReceiptType::Read).await?;
+                // Without read receipts nobody else hears of it. The person's own devices have to,
+                // or what was read would count as unread for ever.
+                let kind = if quietly {
+                    ReceiptType::ReadPrivate
+                } else {
+                    ReceiptType::Read
+                };
+                timeline.mark_as_read(kind).await?;
                 timeline.room().set_unread_flag(false).await?;
                 done()
             }

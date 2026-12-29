@@ -3,9 +3,9 @@ import { type KeyboardEvent, useDeferredValue, useEffect, useMemo, useRef, useSt
 import { Avatar, Button, composing, Dots, Empty, IconButton, Mark, Menu, spot } from '../parts/basics'
 import { run } from '../engine'
 import { gist, OVER, people, shortName, when } from '../format'
-import { twins } from '../names'
+import { folded, twins } from '../names'
 import { missedCall } from '../notes'
-import { app, attempt, connection, leftOver, openChat, openRoom, rooms, typing, useStore } from '../store'
+import { app, attempt, connection, leftOver, openChat, openRoom, readReceipts, rooms, typing, useStore } from '../store'
 import type { Content, RoomSummary } from '../types'
 import type { Sheet } from './Home'
 
@@ -39,7 +39,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const shown = useMemo(() => {
     const all = (list ?? []).filter((room) => !room.invited)
     const matching = wanted
-      ? all.filter((room) => room.name.toLowerCase().includes(wanted) || room.contact?.includes(wanted))
+      ? all.filter((room) => folded(room.name).includes(folded(wanted)) || room.contact?.includes(wanted))
       : all.filter((room) => {
           if (filter === 'archived') return room.archived
           if (room.archived) return false
@@ -241,8 +241,9 @@ function RoomMenu({ room, x, y, onClose }: { room: RoomSummary; x: number; y: nu
       entries={[
         unread
           ? { icon: MailOpen, label: 'Mark as read', run: async () => {
-              await attempt(run('rooms.mark_unread', { room: room.id, on: false }))
-              if (room.unread) await openChat(room.id)
+              if (!room.unread) return void attempt(run('rooms.mark_unread', { room: room.id, on: false }))
+              // The list stays on the screen: nobody asked to see the chat.
+              await attempt(run('timeline.open', { room: room.id }).then(() => run('timeline.read', { room: room.id, quietly: !readReceipts.get() })))
             } }
           : { icon: Mail, label: 'Mark as unread', run: flip('rooms.mark_unread', true) },
         room.pinned ? { icon: PinOff, label: 'Unpin', run: flip('rooms.pin', false) } : { icon: Pin, label: 'Pin', run: flip('rooms.pin', true) },

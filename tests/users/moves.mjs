@@ -477,6 +477,8 @@ export const MOVES = {
       if (!other || other.borrowed) throw new Skip('the other device is busy')
       other.borrowed = true
       try {
+        // What it still sends goes with it, as on a phone that somebody else signs out.
+        await until(async () => !(await other.look()).waiting.length, 8000); await wait(4000)
         const id = await other.page.evaluate(() => window.ear.run('trust.devices').then((all) => all.devices.find((one) => one.this).id))
         const before = await g.page.evaluate(() => window.ear.run('trust.devices').then((all) => all.devices.map((one) => one.id)))
         if (!before.includes(id)) return { finding: 'device-missing', words: 'The list of devices leaves one out', seen: { id, before } }

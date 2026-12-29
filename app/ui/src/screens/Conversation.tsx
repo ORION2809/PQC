@@ -267,8 +267,7 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
     const read = () => {
       // Nobody reads a chat under a call that covers it.
       if (covered) return
-      if (atEnd && inView() && readReceipts.get()) run('timeline.read', { room: room.id }).catch((error) => console.warn('Not marked as read', words(error)))
-      else if (atEnd && inView()) run('rooms.mark_unread', { room: room.id, on: false }).catch(() => {})
+      if (atEnd && inView()) run('timeline.read', { room: room.id, quietly: !readReceipts.get() }).catch((error) => console.warn('Not marked as read', words(error)))
     }
     read()
     addEventListener('focus', read)

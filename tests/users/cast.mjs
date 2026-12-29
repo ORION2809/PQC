@@ -96,7 +96,7 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
   /** Goes on where someone was interrupted: at the sign-in, or before a new recovery key was kept. */
   async function resume(g) {
     const { state } = await g.look()
-    if (state === 'signed_out' && g.owner.key) return signIn(g).then(() => 'signed in again')
+    if (['signed_out', 'needs_approval'].includes(state) && g.owner.key) return signIn(g).then(() => 'signed in again')
     if (state !== 'needs_recovery' || !g.owner.key) return null
     const create = g.button('Create recovery key'), shown = g.page.getByTestId('recovery-key')
     await until(async () => { if (await create.count() && await create.isEnabled()) await create.click({ timeout: 2000 }).catch(() => {}); return shown.count() }, 60_000, 2000)

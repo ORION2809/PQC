@@ -2243,6 +2243,30 @@ const BUGS = {
       return { there: !(back && changed && !texts.includes('a secret') && !texts.includes('the first plan')), seen: { texts } }
     },
   },
+  B123: {
+    words: 'With read receipts turned off, a chat counts as unread for ever, however often one reads it; and “Mark as read” opens the chat',
+    async run({ ann, ben, cleo, pair }, c) {
+      const one = await c.together(ann.owner, [ben.owner], 'Reading'), two = await c.together(ann.owner, [ben.owner], 'Elsewhere')
+      const unread = async (room) => (await ann.rooms()).find((each) => each.id === room)?.unread
+      const turn = async () => { await settings(ann, 'Notifications'); await ann.page.getByRole('switch', { name: /Read receipts/ }).click(); await wait(300); await ann.home() }
+      await turn()
+      await ann.enter(two)
+      for (const text of ['first', 'second']) await c.move(ben, 'say', { room: one, text })
+      const came = await until(async () => await unread(one) === 2, 15_000)
+      await ann.enter(one); await wait(2500); await ann.enter(two)
+      const read = await until(async () => await unread(one) === 0, 8000)
+      // Ben hears nothing of it.
+      const told = (await ben.page.evaluate((room) => window.ear.run('timeline.open', { room }), one)).items.some((item) => item.read_by?.some((user) => user === ann.owner.user) && item.text === 'second')
+      await c.move(ben, 'say', { room: one, text: 'third' })
+      await until(async () => await unread(one) >= 1, 15_000)
+      await ann.page.locator('.chat-row', { hasText: 'Reading' }).first().click({ button: 'right' })
+      await ann.page.getByRole('menuitem', { name: 'Mark as read' }).click()
+      const marked = await until(async () => await unread(one) === 0, 8000)
+      const { title } = await ann.look()
+      await turn()
+      return { there: !came ? null : !read || told || !marked || title !== 'Elsewhere', seen: { read: Boolean(read), told, marked: Boolean(marked), title } }
+    },
+  },
   B122: {
     words: 'Someone opens their devices, the people they blocked or their profile without a connection: the page stays empty, also when the connection is back',
     async run({ ann }) {

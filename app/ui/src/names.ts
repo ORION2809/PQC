@@ -106,3 +106,7 @@ export function tidy<T>(value: T): T {
   }
   return value
 }
+
+/** For a search by name: “Jose” finds José, and “istanbul” finds İstanbul. Signs that make another word, as in Hindi, stay. */
+export const folded = (text: string) =>
+  text.normalize('NFKD').replace(/[\u0300-\u036f\u064b-\u065f\u0670]/g, '').toLowerCase().replace(/[\u0300-\u036f]/g, '').replaceAll('ı', 'i').normalize('NFC')

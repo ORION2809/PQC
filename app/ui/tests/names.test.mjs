@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { elsewhere, fileName, fold, links, plainName, steady, tidy, twins, unmarked } from '../src/names.ts'
+import { elsewhere, fileName, fold, folded, links, plainName, steady, tidy, twins, unmarked } from '../src/names.ts'
 
 test('A file’s name is only a name', () => {
   for (const [given, wanted] of [
@@ -116,4 +116,11 @@ test('The addresses in a text', () => {
   const start = performance.now()
   for (const many of [')', '(', '.', '()', 'www.', 'https://', '@']) [...links(`https://example.org/${many.repeat(50_000)}`)]
   assert.ok(performance.now() - start < 1500)
+})
+
+test('a search by name takes letters without their marks', () => {
+  for (const [name, typed] of [['José Álvarez', 'jose al'], ['İstanbul', 'istanbul'], ['Işıl', 'isil'], ['Ångström', 'angstrom'], ['Ελένη', 'ελενη'], ['Андрей', 'андреи']])
+    assert.ok(folded(name).includes(folded(typed)), name)
+  // Another vowel is another word.
+  assert.ok(!folded('किताब').includes(folded('कताब')))
 })
