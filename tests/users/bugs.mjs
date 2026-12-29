@@ -2375,8 +2375,17 @@ const BUGS = {
     async run({ ann, ben, cleo, pair }, c) {
       const one = await c.together(ann.owner, [ben.owner], 'Reading'), two = await c.together(ann.owner, [ben.owner], 'Elsewhere')
       const unread = async (room) => (await ann.rooms()).find((each) => each.id === room)?.unread
-      const turn = async () => { await settings(ann, 'Notifications'); await ann.page.getByRole('switch', { name: /Read receipts/ }).click(); await wait(300); await ann.home() }
-      await turn()
+      const turn = async (on) => {
+        await settings(ann, 'Notifications')
+        const one = ann.page.getByRole('switch', { name: /Read receipts/ })
+        // A second tap at the same place, right after the first, wouldn't count.
+        await wait(500)
+        if (await one.getAttribute('aria-checked') !== String(on)) await one.click()
+        await wait(300)
+        if (await one.getAttribute('aria-checked') !== String(on)) throw new Error('the switch didn’t move')
+        await ann.home()
+      }
+      await turn(false)
       await ann.enter(two)
       for (const text of ['first', 'second']) await c.move(ben, 'say', { room: one, text })
       const came = await until(async () => await unread(one) === 2, 15_000)
@@ -2390,7 +2399,7 @@ const BUGS = {
       await ann.page.getByRole('menuitem', { name: 'Mark as read' }).click()
       const marked = await until(async () => await unread(one) === 0, 8000)
       const { title } = await ann.look()
-      await turn()
+      await turn(true)
       return { there: !came ? null : !read || told || !marked || title !== 'Elsewhere', seen: { read: Boolean(read), told, marked: Boolean(marked), title } }
     },
   },
