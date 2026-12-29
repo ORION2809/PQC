@@ -139,7 +139,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
         {item.state === 'failed' && (
           <p className="warning failed" role="alert">
             <TriangleAlert size={13} aria-hidden /> {PROBLEMS[item.problem ?? 'other']}
-            <button type="button" onClick={() => attempt(run('timeline.retry', which))}><RotateCcw size={12} aria-hidden /> Try again</button>
+            {!over && <button type="button" onClick={() => attempt(run('timeline.retry', which))}><RotateCcw size={12} aria-hidden /> Try again</button>}
             <button type="button" onClick={() => attempt(run('timeline.cancel', which))}>Remove</button>
           </p>
         )}

@@ -153,7 +153,7 @@ export async function check({ world, book, people, note, shots }) {
         const lastToken = TOKEN.exec(last.text || last.file || '')?.[1]
         const lastAt = messages.filter((one) => one.event).at(-1)
         // One that disappears can be gone from the list a moment after the chat was read.
-        if (token && lastToken && token !== lastToken && lastAt === last && !last.dies) add('list-behind', 'The list of chats shows an older message than the chat', { ...where, seen: { list: preview.text?.slice(0, 60), chat: last.text.slice(0, 60), tail: messages.slice(-6).map((one) => [TOKEN.exec(one.text || one.file || '')?.[1] ?? one.kind ?? one.text.slice(0, 20), one.state, byId.get(one.event)?.depth, order.get(one.event)]), listed: [...book.events].filter(([, key]) => book.notes.get(key)?.token === token).map(([event]) => [byId.get(event)?.depth, order.get(event), byId.get(event)?.relation]) } })
+        if (token && lastToken && token !== lastToken && lastAt === last && !last.dies && !messages.some((one) => one.state === 'failed' && one.text.includes(`#${token}`))) add('list-behind', 'The list of chats shows an older message than the chat', { ...where, seen: { list: preview.text?.slice(0, 60), chat: last.text.slice(0, 60), tail: messages.slice(-6).map((one) => [TOKEN.exec(one.text || one.file || '')?.[1] ?? one.kind ?? one.text.slice(0, 20), one.state, byId.get(one.event)?.depth, order.get(one.event)]), listed: [...book.events].filter(([, key]) => book.notes.get(key)?.token === token).map(([event]) => [byId.get(event)?.depth, order.get(event), byId.get(event)?.relation]) } })
       }
       if (line?.in_call) add('call-ghost', 'The chat says that a call is going on, but everyone has left', { ...where, seen: { since: line.in_call, members: calls(events), here: await g.page.evaluate((room) => window.ear?.run('calls.members', { room }).catch((error) => error.message), room).catch(() => null) }, whose: gadgets.find((other) => calls(events).some((one) => one.startsWith(`_${other.owner.user}_`)))?.name })
     }
@@ -180,7 +180,7 @@ export async function check({ world, book, people, note, shots }) {
         if (fate.kind === 'goes' && message.dies && (shown.get(g).get(one.room).readAt ?? Date.now()) > fate.by + waited + 90_000) add('expired-shows', 'A message that should have disappeared can still be read', { room: one.room, device: g.name, seen: { token: one.token, event: message.event, shows: message.text.slice(0, 40), late: (shown.get(g).get(one.room).readAt ?? Date.now()) - fate.by - waited } })
         const right = one.texts ? [...one.texts, one.text] : [one.text]
         // Whoever wasn't in the chat when it was changed keeps the old words.
-        const outside = left(one.room, g.owner.user, one.edited)
+        const outside = left(one.room, g.owner.user, one.edited) || (one.edited && wentOut(one.room, g.owner.user, one.edited))
         // Words that a full disk gave back stand in the box, and go out with what is written next.
         const together = (message.text.match(/#[0-9a-z]{6}\b/g) ?? []).length > 1
         if (!outside && !wentAway && !together && alive.includes(message.event) && !one.file && one.sent === 1 && !right.some((text) => plain(text) === plain(message.text))) add('text-differs', 'A message doesn’t say what its writer wrote last', { room: one.room, device: g.name, seen: { shows: message.text.slice(0, 90), wrote: one.text.slice(0, 90), edited: one.edited ?? null } })

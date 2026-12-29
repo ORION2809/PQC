@@ -1821,6 +1821,24 @@ const BUGS = {
       return { there: said.some((one) => one.gone === false || one.words === 0), seen: { said } }
     },
   },
+  B94: {
+    words: 'Whoever was taken out of a group is still offered “Try again” under a message that can’t be sent any more',
+    async run({ ann, ben, group }) {
+      await ben.enter(group); await until(async () => (await ben.look()).draft !== null, 12_000)
+      ben.engine.line.set('cut')
+      await ben.field.fill('too late'); await ben.field.press('Enter')
+      if (!(await until(async () => (await ben.messages()).some((one) => one.text === 'too late'), 12_000, 50))) return { there: null, seen: 'the message doesn’t show' }
+      const out = await ann.page.evaluate(([room, user]) => window.ear.run('rooms.remove', { room, user }).then(() => true, (one) => one.message), [group, ben.owner.user])
+      ben.engine.line.set('good')
+      const failed = await until(async () => (await ben.look()).blocked && (await ben.page.locator('.warning.failed').count()), 40_000)
+      const buttons = failed ? await ben.page.locator('.warning.failed button').allInnerTexts() : []
+      const mine = buttons.map((one) => one.trim())
+      // Taking it away still works.
+      if (mine.includes('Remove')) await ben.page.locator('.warning.failed').getByRole('button', { name: 'Remove' }).click()
+      const gone = await until(async () => !(await ben.page.locator('.warning.failed').count()), 8000)
+      return { there: failed ? mine.includes('Try again') || !gone : null, seen: { out, mine, gone, now: (await ben.messages()).slice(-3).map((one) => [one.text, one.state]) } }
+    },
+  },
   B93: {
     words: 'Someone’s app is closed in the middle of a call: whoever calls back at once sees “Ringing…”, and nothing rings there',
     async run({ ann, ben, pair }, c) {

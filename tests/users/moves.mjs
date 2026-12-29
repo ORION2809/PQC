@@ -11,7 +11,7 @@ import { REPO } from './stack.mjs'
 const chats = async (g) => ((await g.rooms()) ?? []).filter((one) => !one.invited && !one.over)
 const some = async (g, c) => { const all = await chats(g); return all.length ? c.dice.pick(all).id : null }
 /** The chat that is open, mostly. Now and then another one. */
-const here = async (g, c) => { const now = await g.look(); return now.open && c.dice.chance(0.75) ? now.room : some(g, c) }
+const here = async (g, c) => { const now = await g.look(); return now.open && !now.blocked && c.dice.chance(0.75) ? now.room : some(g, c) }
 const message = (c, g) => `${words(g.owner.words, c.dice)} #${c.book.token(c.dice)}`.trim()
 const others = (c, g) => Object.values(c.people).filter((one) => one !== g.owner && one.ready)
 
