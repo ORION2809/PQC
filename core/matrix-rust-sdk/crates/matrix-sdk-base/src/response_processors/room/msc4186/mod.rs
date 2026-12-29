@@ -95,6 +95,19 @@ pub async fn update_any_room(
         }
     }
 
+    // Not part of the upstream SDK: an invitation always comes with an
+    // `invite_state`. Without one, a state in which the user is invited is that of
+    // before they turned the invitation down. The homeserver sends it when the
+    // room was forgotten meanwhile, and it would bring the invitation back for
+    // good.
+    if room_response.invite_state.is_none()
+        && is_new_room
+        && state_events::sync::own_membership(user_id, &mut raw_state_events)
+            == Some(MembershipState::Invite)
+    {
+        return Ok(None);
+    }
+
     let mut raw_invite_state_events =
         room_response.invite_state.as_ref().map(|events| state_events::stripped::collect(events));
 

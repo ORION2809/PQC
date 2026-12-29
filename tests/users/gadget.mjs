@@ -223,7 +223,8 @@ export class Gadget {
   async tidy() {
     for (let tries = 0; tries < 8; tries++) {
       const now = await this.look()
-      if (now.recording) { await this.button('Throw away').click().catch(() => {}); continue }
+      // Someone's request to compare can lie on top of it.
+      if (now.recording && !now.dialogs.length) { await this.button('Throw away').click().catch(() => {}); continue }
       if (now.menu || now.picker) { await this.page.keyboard.press('Escape'); await wait(80); if ((await this.look()).menu) await this.page.locator('.menu-back').click({ position: { x: 2, y: 2 } }).catch(() => {}); continue }
       if (now.dialogs.length) {
         // The last one is on top. Escape is what the system offers everywhere.

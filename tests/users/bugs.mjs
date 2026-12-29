@@ -1821,6 +1821,18 @@ const BUGS = {
       return { there: said.some((one) => one.gone === false || one.words === 0), seen: { said } }
     },
   },
+  B96: {
+    words: '“Accept” on an invitation to a group that everyone has left only says “The server answered: M_UNKNOWN”',
+    async run({ ann, ben }) {
+      const run = (g, command, args = {}) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const { room } = await run(ann, 'rooms.start_group', { name: 'Nobody left', people: [ben.owner.user] })
+      if (!(await until(async () => (await ben.rooms())?.some((one) => one.id === room && one.invited), 20_000))) return { there: null, seen: 'the invitation didn’t come' }
+      await run(ann, 'rooms.leave', { room }); await wait(1000)
+      const { error } = await run(ben, 'rooms.accept', { room })
+      await run(ben, 'rooms.leave', { room }); await wait(1000)
+      return { there: !/isn’t good any more/.test(error ?? ''), seen: { error } }
+    },
+  },
   B95: {
     words: 'The only admin leaves a group, and nobody can rename it, take someone out or name an admin ever again',
     async run({ ann, ben, cleo }) {

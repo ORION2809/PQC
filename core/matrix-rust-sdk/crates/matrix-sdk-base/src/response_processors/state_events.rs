@@ -223,6 +223,27 @@ pub mod sync {
         fn insert(&mut self, _user_id: &UserId) {}
     }
 
+    /// What the newest `m.room.member` event that refers to the current user says
+    /// about them.
+    pub fn own_membership(
+        user_id: &UserId,
+        state_events: &mut [RawStateEventWithKeys<AnySyncStateEvent>],
+    ) -> Option<MembershipState> {
+        state_events.iter_mut().rev().find_map(|event| {
+            // Find the event that updates the current user's membership.
+            if event.event_type == StateEventType::RoomMember
+                && event.state_key.as_str() == user_id
+                && let Some(member) = event.deserialize_as(|any_event| {
+                    as_variant!(any_event, AnySyncStateEvent::RoomMember)
+                })
+            {
+                Some(member.membership().clone())
+            } else {
+                None
+            }
+        })
+    }
+
     /// Find any `m.room.member` events that refer to the current user, and emit
     /// a membership update accordingly, plus update the state in `room_info` to
     /// reflect the "membership" property.
@@ -235,20 +256,8 @@ pub mod sync {
         // Start from the last event; the first membership event we see in that
         // order is the last in the regular order, so that's the only one we
         // need to consider.
-        if let Some(member) = state_events.iter_mut().rev().find_map(|event| {
-            // Find the event that updates the current user's membership.
-            if event.event_type == StateEventType::RoomMember
-                && event.state_key.as_str() == user_id
-                && let Some(member) = event.deserialize_as(|any_event| {
-                    as_variant!(any_event, AnySyncStateEvent::RoomMember)
-                })
-            {
-                Some(member)
-            } else {
-                None
-            }
-        }) {
-            let new_state: RoomState = member.membership().into();
+        if let Some(membership) = own_membership(user_id, state_events) {
+            let new_state: RoomState = (&membership).into();
 
             if new_state != room_info.state() {
                 room_info.set_state(new_state);

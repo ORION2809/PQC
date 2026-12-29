@@ -558,7 +558,18 @@ async fn accept(client: &Client, room: &Room) -> Result<()> {
     }
     // Someone who taps twice, or taps again after a lost answer, is in already.
     if room.state() != RoomState::Joined {
-        room.join().await?;
+        room.join().await.map_err(|error| {
+            // Everyone has left, or it was taken back and this device hasn't heard yet.
+            let said = error.as_client_api_error().map(|said| said.status_code.as_u16());
+            if matches!(said, Some(403 | 404)) {
+                Error::new(
+                    "invitation_over",
+                    "This invitation isn’t good any more. Ask for a new one.",
+                )
+            } else {
+                error.into()
+            }
+        })?;
     }
     Ok(())
 }
