@@ -1821,6 +1821,23 @@ const BUGS = {
       return { there: said.some((one) => one.gone === false || one.words === 0), seen: { said } }
     },
   },
+  B97: {
+    words: 'The other one of a chat for two has left: the text box is still there, and nothing that’s written there can be sent',
+    async run({ ben, cleo }) {
+      const run = (g, command, args = {}) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const { room } = await run(cleo, 'rooms.start_chat', { user: ben.owner.user })
+      if (!(await until(async () => (await ben.rooms())?.some((one) => one.id === room), 20_000))) return { there: null, seen: 'the invitation didn’t come' }
+      if ((await ben.rooms()).find((one) => one.id === room).invited) await run(ben, 'rooms.accept', { room })
+      await until(() => ben.enter(room), 12_000); await until(async () => (await ben.look()).draft !== null, 12_000)
+      await ben.field.fill('not finished yet'); await wait(900)
+      await run(cleo, 'rooms.leave', { room })
+      const told = await until(async () => /left this chat/.test(await ben.page.locator('.blocked').innerText({ timeout: 300 }).catch(() => '')), 12_000)
+      const box = await ben.page.getByRole('textbox', { name: 'Message', exact: true }).count()
+      if (told) await ben.button('Start a new one').click()
+      const next = told && await until(async () => { const now = await ben.look(); return now.room && now.room !== room && now.draft !== null && now }, 20_000)
+      return { there: !(told && !box && next?.draft === 'not finished yet'), seen: { told: Boolean(told), box, draft: next?.draft } }
+    },
+  },
   B96: {
     words: '“Accept” on an invitation to a group that everyone has left only says “The server answered: M_UNKNOWN”',
     async run({ ann, ben }) {

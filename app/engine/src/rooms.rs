@@ -758,10 +758,16 @@ async fn summary(room: &Room) -> Value {
     };
     let muted = room.cached_user_defined_notification_mode() == Some(RoomNotificationMode::Mute);
 
+    let left = match &contact {
+        Some(contact) if !invited && !over => has_left(room, contact).await,
+        _ => false,
+    };
+
     json!({
         "id": room.room_id(),
         "name": name(room).await,
         "avatar": avatar(room, contact.as_deref()).await,
+        "left": left,
         "direct": is_dm,
         "contact": contact,
         "invited": invited,
