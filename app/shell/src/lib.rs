@@ -11,6 +11,8 @@ compile_error!("the test driver lets other programs use the app, so a release ca
 mod cover;
 #[cfg(feature = "test-driver")]
 mod driver;
+#[cfg(target_os = "linux")]
+mod memory;
 mod secret;
 
 use nacre_engine::Engine;
@@ -117,6 +119,8 @@ fn allow_test_servers<R: tauri::Runtime>(mut context: tauri::Context<R>) -> taur
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    memory::stays_here();
     // Only this app's own words, and never what someone wrote.
     let filter = tracing_subscriber::EnvFilter::new("nacre_engine=warn,nacre_app=warn");
     #[cfg(debug_assertions)]

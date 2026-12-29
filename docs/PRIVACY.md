@@ -46,3 +46,5 @@ It learns a hash in place of the chat's name.
 
 No analytics, no advertising, no crash reports to anyone, no upload of contacts, no phone number, no
 e-mail address, no other companies' servers. Fonts and pictures come with the app.
+
+If the app crashes, the system may write a report of its own. Its settings say who gets that.

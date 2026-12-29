@@ -2,9 +2,11 @@ package io.github.orion2809.nacre
 
 import android.content.Intent
 import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.view.WindowManager
+import android.view.contentcapture.ContentCaptureManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
@@ -40,6 +42,10 @@ class MainActivity : TauriActivity() {
         opened = true
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // Some phones read along what apps show, to suggest things later. Not here.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            getSystemService(ContentCaptureManager::class.java)?.isContentCaptureEnabled = false
+        }
         // The page draws behind the bars and keeps its content clear of them. The keyboard makes it smaller.
         val content = findViewById<View>(android.R.id.content)
         ViewCompat.setOnApplyWindowInsetsListener(content) { view, all ->
