@@ -134,7 +134,7 @@
 //! remembered and fixed up into the media event, just before sending it.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     future::IntoFuture,
     str::FromStr as _,
     sync::{
@@ -190,7 +190,7 @@ use crate::{
     Client, Media, Room, SessionChange, TransmissionProgress,
     client::WeakClient,
     config::RequestConfig,
-    error::RetryKind,
+    error::{HttpError, RetryKind},
     room::{WeakRoom, edit::EditedContent},
 };
 
@@ -530,6 +530,44 @@ fn is_full_disk(error: &crate::Error) -> bool {
     ["disk is full", "No space left", "disk_full"].iter().any(|full| words.contains(full))
 }
 
+/// Whether the same request can succeed later, without anyone's help.
+fn is_recoverable(error: &crate::Error) -> bool {
+    match error {
+        crate::Error::Http(http_err) => {
+            // All transient errors are recoverable.
+            matches!(http_err.retry_kind(), RetryKind::Transient { .. } | RetryKind::NetworkFailure)
+        }
+
+        // `ConcurrentRequestFailed` typically happens because
+        // of an HTTP failure; since we don't get the underlying
+        // error, be lax and consider it recoverable, and let
+        // observers decide to retry it or not. At some point
+        // we'll get the actual underlying error.
+        crate::Error::ConcurrentRequestFailed => true,
+
+        // Not part of the upstream SDK: a full disk has room
+        // again later, and nobody has to look at the message
+        // for that.
+        error if is_full_disk(error) => true,
+
+        // As of 2024-06-27, all other error types are
+        // considered unrecoverable.
+        _ => false,
+    }
+}
+
+/// Whether the server can have what was sent, though it ended with this error.
+fn may_have_arrived(error: &crate::Error) -> bool {
+    match error {
+        crate::Error::Http(error) => match &**error {
+            HttpError::Reqwest(error) => !error.is_connect(),
+            // What refuses a request with words of its own didn't take it.
+            error => error.client_api_error_kind().is_none(),
+        },
+        _ => false,
+    }
+}
+
 impl SendQueueData {
     /// Mark the whole send queue as shutting down, then wake up all the room
     /// queues so they're stopped too.
@@ -865,6 +903,32 @@ impl RoomSendQueue {
                 continue;
             };
 
+            if let QueuedRequestKind::TakeBack { content, reason } = &queued_request.kind {
+                let result = Self::take_back(&room, &txn_id, content, reason.as_deref()).await;
+                queue.mark_as_not_being_sent(&txn_id).await;
+
+                match result {
+                    Err(err) if is_recoverable(&err) => {
+                        locally_enabled.store(false, Ordering::SeqCst);
+                        warn!(txn_id = %txn_id, "Couldn't ask for a cancelled event yet: {err}");
+                        let _ = global_error_sender.send(SendQueueRoomError {
+                            room_id: room_id.to_owned(),
+                            error: Arc::new(err),
+                            is_recoverable: true,
+                        });
+                        continue;
+                    }
+                    Err(err) => warn!(txn_id = %txn_id, "Couldn't take an event back: {err}"),
+                    Ok(()) => {}
+                }
+
+                if let Err(err) = queue.remove(&txn_id).await {
+                    error!("couldn't forget a cancelled event, disabling the queue: {err}");
+                    locally_enabled.store(false, Ordering::SeqCst);
+                }
+                continue;
+            }
+
             // If this is a media/gallery upload, prepare the following:
             //
             // - transaction id for the related media event request,
@@ -1142,7 +1206,7 @@ impl RoomSendQueue {
 
                     queue.mark_as_not_being_sent(&txn_id).await;
 
-                    match queue.cancel_event(&txn_id, None).await {
+                    match queue.remove(&txn_id).await {
                         Ok(true) => send_update(
                             &global_update_sender,
                             &update_sender,
@@ -1167,31 +1231,10 @@ impl RoomSendQueue {
                 }
 
                 Err(err) => {
-                    let is_recoverable = match err {
-                        crate::Error::Http(ref http_err) => {
-                            // All transient errors are recoverable.
-                            matches!(
-                                http_err.retry_kind(),
-                                RetryKind::Transient { .. } | RetryKind::NetworkFailure
-                            )
-                        }
-
-                        // `ConcurrentRequestFailed` typically happens because
-                        // of an HTTP failure; since we don't get the underlying
-                        // error, be lax and consider it recoverable, and let
-                        // observers decide to retry it or not. At some point
-                        // we'll get the actual underlying error.
-                        crate::Error::ConcurrentRequestFailed => true,
-
-                        // Not part of the upstream SDK: a full disk has room
-                        // again later, and nobody has to look at the message
-                        // for that.
-                        ref error if is_full_disk(error) => true,
-
-                        // As of 2024-06-27, all other error types are
-                        // considered unrecoverable.
-                        _ => false,
-                    };
+                    let is_recoverable = is_recoverable(&err);
+                    if may_have_arrived(&err) {
+                        queue.not_sent.lock().remove(&txn_id);
+                    }
 
                     if is_recoverable {
                         // Disable the queue for this room; there's nothing else
@@ -1253,6 +1296,52 @@ impl RoomSendQueue {
         }
 
         info!("exited sending task");
+    }
+
+    /// Takes an event back that the server may have, though its answer never
+    /// came.
+    ///
+    /// The server knows an event by its transaction ID. So something empty is
+    /// sent with the same one: the answer names the event that's already
+    /// there, or else the empty one, which nobody shows.
+    async fn take_back(
+        room: &Room,
+        transaction_id: &TransactionId,
+        content: &SerializableEventContent,
+        reason: Option<&str>,
+    ) -> Result<(), crate::Error> {
+        if !room.latest_encryption_state().await?.is_encrypted() {
+            return Ok(());
+        }
+
+        let config = RequestConfig::new().disable_retry();
+        let nothing = Raw::new(&serde_json::json!({}))?.cast_unchecked();
+        let event_id = room
+            .send_raw("app.nacre.nothing", &nothing)
+            .with_transaction_id(transaction_id)
+            .with_request_config(config)
+            .await?
+            .response
+            .event_id;
+
+        // The server can name any event, so look at what it is before it's deleted.
+        let event = room.event(&event_id, Some(config)).await?;
+        let there = event.raw().get_field::<serde_json::Value>("content").ok().flatten();
+        let (cancelled, _) = content.raw();
+        let cancelled: serde_json::Value = cancelled.deserialize_as_unchecked()?;
+        let same = match (&there, &cancelled) {
+            (Some(serde_json::Value::Object(there)), serde_json::Value::Object(cancelled)) => {
+                cancelled.iter().all(|(key, value)| there.get(key) == Some(value))
+            }
+            _ => false,
+        };
+
+        if same && event.sender().as_deref() == Some(room.own_user_id()) {
+            debug!(%event_id, "the server had the cancelled event");
+            room.redact(&event_id, reason, None).await?;
+        }
+
+        Ok(())
     }
 
     /// Handles a single request and returns the [`SentRequestKey`] on success
@@ -1429,6 +1518,9 @@ impl RoomSendQueue {
                     None,
                 ))
             }
+
+            // The sending task does it.
+            QueuedRequestKind::TakeBack { .. } => Ok((None, None)),
         }
     }
 
@@ -1669,6 +1761,10 @@ struct QueueStorage {
     /// others do. Since we access the thumbnails by their index within the
     /// gallery, the vector needs to hold optional usize's.
     thumbnail_file_sizes: Arc<SyncMutex<HashMap<OwnedTransactionId, Vec<Option<usize>>>>>,
+
+    /// The requests that certainly never reached the server. Those of an
+    /// earlier run aren't in here, because it can have ended at any moment.
+    not_sent: Arc<SyncMutex<HashSet<OwnedTransactionId>>>,
 }
 
 impl QueueStorage {
@@ -1684,6 +1780,7 @@ impl QueueStorage {
             room_id: room,
             store: StoreLock { client, being_sent: Default::default() },
             thumbnail_file_sizes: Default::default(),
+            not_sent: Default::default(),
         }
     }
 
@@ -1696,6 +1793,7 @@ impl QueueStorage {
         created_at: MilliSecondsSinceUnixEpoch,
     ) -> Result<OwnedTransactionId, RoomSendQueueStorageError> {
         let transaction_id = TransactionId::new();
+        self.not_sent.lock().insert(transaction_id.clone());
 
         self.store
             .lock()
@@ -1865,6 +1963,7 @@ impl QueueStorage {
         }
 
         self.thumbnail_file_sizes.lock().remove(transaction_id);
+        self.not_sent.lock().remove(transaction_id);
 
         Ok(())
     }
@@ -1901,6 +2000,16 @@ impl QueueStorage {
             return Ok(true);
         }
 
+        let client = guard.client()?;
+        self.drop_or_take_back(client.state_store(), transaction_id, reason).await
+    }
+
+    /// Removes a request that is over from the queue.
+    async fn remove(
+        &self,
+        transaction_id: &TransactionId,
+    ) -> Result<bool, RoomSendQueueStorageError> {
+        let guard = self.store.lock().await;
         let removed = guard
             .client()?
             .state_store()
@@ -1908,8 +2017,44 @@ impl QueueStorage {
             .await?;
 
         self.thumbnail_file_sizes.lock().remove(transaction_id);
+        self.not_sent.lock().remove(transaction_id);
 
         Ok(removed)
+    }
+
+    /// Removes a cancelled request from the queue. If the server may have the
+    /// event, the queue takes it back there, as soon as it can.
+    ///
+    /// Returns whether the request was there.
+    async fn drop_or_take_back(
+        &self,
+        store: &DynStateStore,
+        transaction_id: &TransactionId,
+        reason: Option<String>,
+    ) -> Result<bool, RoomSendQueueStorageError> {
+        self.thumbnail_file_sizes.lock().remove(transaction_id);
+
+        // Not part of the upstream SDK, which forgets the event here.
+        if cfg!(feature = "post-quantum") && !self.not_sent.lock().contains(transaction_id) {
+            let requests = store.load_send_queue_requests(&self.room_id).await?;
+            let request = requests.into_iter().find(|one| one.transaction_id == transaction_id);
+            match request.map(|one| one.kind) {
+                Some(QueuedRequestKind::Event { content, extra_content, .. }) => {
+                    let content = upload::merge_extra_content(content, extra_content)?;
+                    let request = QueuedRequestKind::TakeBack { content, reason };
+                    store.update_send_queue_request(&self.room_id, transaction_id, request).await?;
+                    store
+                        .update_send_queue_request_status(&self.room_id, transaction_id, None)
+                        .await?;
+                    return Ok(true);
+                }
+                Some(QueuedRequestKind::TakeBack { .. }) => return Ok(false),
+                _ => {}
+            }
+        }
+
+        self.not_sent.lock().remove(transaction_id);
+        Ok(store.remove_send_queue_request(&self.room_id, transaction_id).await?)
     }
 
     /// Replace an event that has been sent with [`Self::push`] with the given
@@ -2372,6 +2517,9 @@ impl QueueStorage {
                         }
                     }
 
+                    // For whoever cancelled it, it's gone.
+                    QueuedRequestKind::TakeBack { .. } => return None,
+
                     QueuedRequestKind::MediaUpload { .. } => {
                         // Don't return uploaded medias as their own things; the
                         // accompanying event represented as a dependent request
@@ -2695,13 +2843,9 @@ impl QueueStorage {
                 } else {
                     // The parent event is still local (sending must have
                     // failed); redact the local echo.
-                    let removed = store
-                        .remove_send_queue_request(
-                            &self.room_id,
-                            &dependent_request.parent_transaction_id,
-                        )
-                        .await
-                        .map_err(RoomSendQueueStorageError::StateStoreError)?;
+                    let removed = self
+                        .drop_or_take_back(store, &dependent_request.parent_transaction_id, reason)
+                        .await?;
 
                     if !removed {
                         warn!("missing local echo upon dependent redact");

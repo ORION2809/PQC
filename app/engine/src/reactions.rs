@@ -3,10 +3,7 @@
 //! The server can't see what a reaction is, so it also takes the same one twice: after two quick
 //! taps, or from two devices. Whoever takes theirs back means all of them.
 
-use std::{
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
-};
+use std::time::Duration;
 
 use matrix_sdk::{
     Room,
@@ -14,6 +11,7 @@ use matrix_sdk::{
 };
 use matrix_sdk_ui::timeline::{Timeline, TimelineEventItemId};
 use serde_json::Value;
+use tokio::sync::Mutex;
 
 use crate::{
     Active, Error, Result,
@@ -65,12 +63,12 @@ impl Active {
         if is_mine(timeline, id, key).await {
             let before = given.get(&what).copied();
             // From then on it's the next tap that says whether there is one.
-            let gone = AtomicBool::new(false);
+            let gone = Mutex::new(false);
             // The server's answer can take long, and the next tap only waits until it shows here.
             let next = async {
                 for _ in 0..TRIES {
                     if shows(timeline, id, key, false).await {
-                        gone.store(true, Ordering::Relaxed);
+                        *gone.lock().await = true;
                         break;
                     }
                 }
@@ -79,11 +77,17 @@ impl Active {
             // Between its sending and the answer a reaction can't be taken back for a moment.
             // Nothing happens then.
             let take_back = async {
-                for _ in 0..TRIES {
-                    timeline.toggle_reaction(id, key).await?;
-                    if gone.load(Ordering::Relaxed) || shows(timeline, id, key, false).await {
+                timeline.toggle_reaction(id, key).await?;
+                for _ in 1..TRIES {
+                    if *gone.lock().await || shows(timeline, id, key, false).await {
                         break;
                     }
+                    // What shows now can be the one that was given meanwhile.
+                    let gone = gone.lock().await;
+                    if *gone || !is_mine(timeline, id, key).await {
+                        break;
+                    }
+                    timeline.toggle_reaction(id, key).await?;
                 }
                 Ok::<_, Error>(())
             };

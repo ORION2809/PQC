@@ -140,6 +140,16 @@ pub enum QueuedRequestKind {
         /// The reason for the event being redacted.
         reason: Option<String>,
     },
+
+    /// An event that was cancelled while nobody knows whether the server has
+    /// it: the connection broke before its answer. If it has it, it's
+    /// redacted.
+    TakeBack {
+        /// The content of the event, to recognise it.
+        content: SerializableEventContent,
+        /// The reason for the redaction.
+        reason: Option<String>,
+    },
 }
 
 impl From<SerializableEventContent> for QueuedRequestKind {

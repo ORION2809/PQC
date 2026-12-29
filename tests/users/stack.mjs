@@ -155,7 +155,7 @@ async function line(ports, seed, port = 0) {
     // 'unsent': everything works but messages. 'noticket': everything but joining calls. 'nonews': everything but what others do.
     if (me.mode === 'cut' || (me.mode === 'unsent' && /\/send\/m\.room\./.test(request.url)) || (me.mode === 'noticket' && request.url.startsWith('/_nacre/call/')) || (me.mode === 'nonews' && /\/sync(\?|$)/.test(request.url))) return request.destroy()
     // 'files': only what asks for a file gets no answer, as on a connection that died halfway.
-    if (me.mode === 'hang' || (me.mode === 'files' && /\/media\/.*download/.test(request.url))) return void me.counts.lost++
+    if (me.mode === 'hang' || (me.mode === 'deaf' && /\/sync(\?|$)/.test(request.url)) || (me.mode === 'files' && /\/media\/.*download/.test(request.url))) return void me.counts.lost++
     // 'refused': the first two of what the server is to say later come at the moment the sign-in runs out.
     if (me.mode === 'refused' && /\/delayed_event\//.test(request.url) && (me.counts.expired = (me.counts.expired ?? 0) + 1) <= 2) {
       request.resume()
@@ -176,14 +176,14 @@ async function line(ports, seed, port = 0) {
     // 'unheard': once each, the server makes the chat or the account or takes the new password, and its
     // answer gets lost.
     const what = me.mode === 'unheard' && request.method === 'POST' && request.url.match(/\/(createRoom|register|password|deactivate|logout|device_signing\/upload|signatures\/upload)\b/)?.[1]
-      // 'lost': the same for everything that isn't only a question.
-      || me.mode === 'lost' && !/GET/.test(request.method) && !/\/sync(\?|$)/.test(request.url) && `${request.method} ${request.url.split('?')[0]}`
+      // 'lost': the same for everything that isn't only a question. 'deaf': every one, and no news come either.
+      || (me.mode === 'lost' || me.mode === 'deaf') && !/GET/.test(request.method) && !/\/sync(\?|$)/.test(request.url) && `${request.method} ${request.url.split('?')[0]}`
     const slow = me.mode === 'slow' ? dice.between(300, 2500) : bad ? dice.between(0, 600) : 0
     const port = request.url.startsWith('/_nacre/call/') ? ports.tickets : ports.synapse
     setTimeout(() => {
       const forward = http.request({ host: '127.0.0.1', port, path: request.url, method: request.method, headers: request.headers }, (from) => {
         if (mute) { me.counts.unanswered++; from.resume(); return answer.destroy() }
-        if (what && from.statusCode === 200 && !(me.unheard ??= new Set()).has(what)) { me.unheard.add(what); from.resume(); return answer.destroy() }
+        if (what && from.statusCode === 200 && (me.mode === 'deaf' || !(me.unheard ??= new Set()).has(what))) { me.unheard?.add(what); from.resume(); return answer.destroy() }
         if (answer.destroyed) return
         if (request.socket.stale) return void from.resume()
         answer.writeHead(from.statusCode, from.headers)
@@ -207,7 +207,7 @@ async function line(ports, seed, port = 0) {
   me.set = (mode) => {
     me.mode = mode; me.unheard = null
     // What is on its way breaks off. A new network also means new connections.
-    if (mode === 'cut' || mode === 'moved') sockets.forEach((socket) => socket.destroy())
+    if (mode === 'cut' || mode === 'moved' || mode === 'deaf') sockets.forEach((socket) => socket.destroy())
     if (mode === 'moved') me.mode = 'good'
     // What hung goes on hanging until the device gives up, as it does in a tunnel.
     // 'stale': the same for the connections of now, as after a walk out of the Wi-Fi. New ones work.

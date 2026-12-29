@@ -1785,6 +1785,53 @@ const BUGS = {
       return { there: early && inTime && before ? !after : null, seen: { early, inTime, before, after } }
     },
   },
+  B86: {
+    words: 'The line breaks before the server says that it has a message, and the sender takes the message back, or a reaction: the others get it all the same, and it stays',
+    async run({ ben }, c) {
+      const tara = c.people.tara ?? await c.add('tara', ['phone', 'desktop'])
+      const room = await c.together(ben.owner, [tara], 'Taken back')
+      const [phone] = tara.gadgets
+      await many(ben, room, 1, 'like')
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).catch((error) => ({ error: error.message })), [command, args])
+      const items = async (who) => (await ask(who, 'timeline.open', { room })).items ?? []
+      const event = await until(async () => (await items(phone)).find((one) => one.text === 'like 1')?.event, 20_000)
+      await ask(phone, 'timeline.send', { room, text: 'same words', mentions: [] })
+      if (!(await until(async () => (await items(ben)).some((one) => one.text === 'same words'), 20_000))) return { there: null, seen: 'the first message didn’t come' }
+      const said = []
+      for (const what of ['message', 'reaction']) {
+        phone.engine.line.set('deaf')
+        if (what === 'message') await ask(phone, 'timeline.send', { room, text: 'same words', mentions: [] })
+        else await ask(phone, 'timeline.react', { room, event, key: '👍' })
+        // The server has it, and the phone doesn't know.
+        const there = async () => { const all = await items(ben); return what === 'message' ? all.filter((one) => one.text === 'same words').length === 2 : all.some((one) => one.event === event && one.reactions.length) }
+        const came = await until(there, 10_000, 100); phone.engine.line.set('cut')
+        if (what === 'message') { const mine = (await items(phone)).filter((one) => one.text === 'same words').at(-1); said.push(await ask(phone, 'timeline.cancel', { room, transaction: mine?.transaction, event: mine?.event })) }
+        else said.push(await ask(phone, 'timeline.react', { room, event, key: '👍' }))
+        await wait(500); phone.engine.line.set('good')
+        const gone = await until(async () => !(await there()), 25_000, 500)
+        said.push({ what, came: Boolean(came), gone: Boolean(gone), words: (await items(ben)).filter((one) => one.text === 'same words').length })
+      }
+      // The first message with the same words stays.
+      return { there: said.some((one) => one.gone === false || one.words === 0), seen: { said } }
+    },
+  },
+  B87: {
+    words: 'Three quick taps give a reaction, take it back and give it again: in one of five cases it’s gone in the end',
+    async run({ ben }, c) {
+      const tara = c.people.tara ?? await c.add('tara', ['phone', 'desktop'])
+      const room = await c.together(ben.owner, [tara], 'Three taps')
+      const [phone] = tara.gadgets, count = 40
+      await many(ben, room, count, 'tap')
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).catch((error) => ({ error: error.message })), [command, args])
+      const items = async (who) => ((await ask(who, 'timeline.open', { room })).items ?? []).filter((one) => one.event && /^tap /.test(one.text))
+      await until(async () => { if ((await items(phone)).length === count) return true; await ask(phone, 'timeline.older', { room }); return false }, 40_000, 500)
+      const events = (await items(phone)).map((one) => one.event)
+      for (const event of events) await Promise.all([0, 1, 2].map(() => ask(phone, 'timeline.react', { room, event, key: '👍' })))
+      const wrong = async (who) => { const all = await items(who); return all.filter((one) => one.reactions.length !== 1).length + count - all.length }
+      const right = await until(async () => { if (!(await wrong(ben)) && !(await wrong(phone))) return true; await ask(ben, 'timeline.older', { room }); return false }, 30_000, 1000)
+      return { there: events.length === count ? !right : null, seen: { messages: events.length, wrong: [await wrong(ben), await wrong(phone)] } }
+    },
+  },
   B85: {
     words: 'Someone reads near the beginning of a chat, and the word that it is the beginning comes a moment later: the next move of the wheel throws them down by half a page',
     async run({ ann: g, ben, cleo }, c) {
