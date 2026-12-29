@@ -825,15 +825,21 @@ impl Client {
         users: impl Iterator<Item = &UserId>,
     ) -> Result<()> {
         let _lock = self.locks().key_claim_lock.lock().await;
+        let users: Vec<&UserId> = users.collect();
 
-        if let Some((request_id, request)) = self
-            .olm_machine()
-            .await
-            .as_ref()
-            .ok_or(Error::NoOlmMachine)?
-            .get_missing_sessions(users)
-            .await?
-        {
+        // Usually once. A device that was approved while we asked wants another kind of key, and
+        // it would miss the message that waits for this.
+        for _ in 0..2 {
+            let Some((request_id, request)) = self
+                .olm_machine()
+                .await
+                .as_ref()
+                .ok_or(Error::NoOlmMachine)?
+                .get_missing_sessions(users.iter().copied())
+                .await?
+            else {
+                break;
+            };
             // Whoever sends a message waits for this, and everyone after them for the lock.
             // With the usual settings a failing server would be asked for 15 minutes.
             let response =

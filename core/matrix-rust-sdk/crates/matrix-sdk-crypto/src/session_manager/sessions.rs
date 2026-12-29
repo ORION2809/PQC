@@ -573,6 +573,18 @@ impl SessionManager {
                 let device_keys = self.store.get_own_device().await?.as_device_keys().clone();
                 let session = match account.create_outbound_session(&device, key_map, device_keys) {
                     Ok(s) => s,
+                    // Someone who has just signed in: when we asked, their certificate wasn't there
+                    // yet, and it is by now. So the device wants a key with two signatures, and we
+                    // hold one with a single one. Nothing is wrong with the device. The next claim
+                    // asks for the other kind, and doesn't have to wait.
+                    Err(_)
+                        if key_map
+                            .keys()
+                            .all(|id| id.algorithm() != device.one_time_key_algorithm()) =>
+                    {
+                        info!(?user_id, ?device_id, "The device signs its keys in another way by now");
+                        continue;
+                    }
                     Err(e) => {
                         warn!(
                             ?user_id, ?device_id, error = ?e,

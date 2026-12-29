@@ -14,15 +14,18 @@
 
 //! Tests for one-time keys that a device signs with ML-DSA too.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, iter};
 
 use matrix_sdk_test::async_test;
-use ruma::{OneTimeKeyAlgorithm, OwnedOneTimeKeyId, device_id, serde::Raw, user_id};
+use ruma::{
+    OneTimeKeyAlgorithm, OwnedOneTimeKeyId, OwnedTransactionId, api::client::keys::claim_keys, device_id,
+    serde::Raw, user_id,
+};
 use serde_json::{Value, json};
 use vodozemac::{Ed25519SecretKey, MlDsaRole, olm::OlmMessage};
 
 use crate::{
-    Account, DeviceData,
+    Account, DeviceData, OlmMachine,
     error::SessionCreationError,
     identities::certificate::{HybridDevice, HybridSigner, certify_first_version, check},
     olm::PrivateCrossSigningIdentity,
@@ -245,4 +248,40 @@ async fn test_an_account_from_before_makes_new_keys() {
         .create_inbound_session(alice.identity_keys().curve25519, account.device_keys(), &message)
         .unwrap();
     assert_eq!(result.plaintext, "Hello");
+}
+
+/// Someone has just signed in. Alice asks for a key while she knows nothing of their certificate, and
+/// it arrives before the answer does. Nothing is wrong with the device then, so she asks once more.
+#[async_test]
+async fn test_a_device_that_is_approved_during_the_claim_is_asked_again() {
+    let bob = Bob::new();
+    let alice = OlmMachine::new(user_id!("@alice:localhost"), device_id!("ALICE")).await;
+    let asked = async || {
+        let request = alice.get_missing_sessions(iter::once(bob.account.user_id())).await.unwrap();
+        request.map(|(id, request)| {
+            (id, request.one_time_keys[bob.account.user_id()][bob.account.device_id()].clone())
+        })
+    };
+    let answer = async |id: OwnedTransactionId, algorithm: OneTimeKeyAlgorithm| {
+        let keys = bob.claim(&algorithm, algorithm.as_str() == HYBRID_ONE_TIME_KEY_ALGORITHM);
+        assert_eq!(keys.len(), 1);
+        let device = (bob.account.device_id().to_owned(), keys);
+        let user = (bob.account.user_id().to_owned(), BTreeMap::from([device]));
+        let response = claim_keys::v3::Response::new(BTreeMap::from([user]));
+        alice.mark_request_as_sent(&id, &response).await.unwrap();
+    };
+
+    let unknown = DeviceData::try_from(&bob.account.device_keys()).unwrap();
+    alice.store().save_device_data(&[unknown]).await.unwrap();
+    let (id, algorithm) = asked().await.unwrap();
+    assert_eq!(algorithm.as_str(), HYBRID_ONE_TIME_KEY_ALGORITHM);
+
+    alice.store().save_device_data(&[bob.device(false).await]).await.unwrap();
+    answer(id, algorithm).await;
+
+    // At once, and not only after the pause for a device that gave a bad key.
+    let (id, algorithm) = asked().await.expect("Bob's device was given up");
+    assert_eq!(algorithm.as_str(), SIGNED_HYBRID_ONE_TIME_KEY_ALGORITHM);
+    answer(id, algorithm).await;
+    assert!(asked().await.is_none());
 }
