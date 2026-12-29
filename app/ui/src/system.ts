@@ -9,6 +9,8 @@ export async function saveFile(name: string, bytes: Blob): Promise<boolean> {
     const place = await save({ defaultPath: fileName(name) })
     if (!place) return false
     await writeFile(place, new Uint8Array(await bytes.arrayBuffer()))
+    // Windows then asks before it starts a program that somebody sent.
+    if (/Windows/.test(navigator.userAgent)) await (await import('@tauri-apps/api/core')).invoke('came_from_elsewhere', { path: place })
     return true
   }
   const link = document.createElement('a')

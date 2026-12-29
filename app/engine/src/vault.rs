@@ -79,9 +79,21 @@ fn pause(wrong_tries: u32) -> Duration {
     }
 }
 
+/// On Linux other people who use this computer could look into a new folder. Everything in it is
+/// encrypted, but its sizes and times say when somebody writes and how much.
+#[cfg(unix)]
+fn only_for_me(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Err(error) = fs::set_permissions(dir, fs::Permissions::from_mode(0o700)) {
+        tracing::warn!("Others on this computer may see the app's folder: {error}");
+    }
+}
+
 impl Vault {
     pub fn new(dir: &Path, device_secret: Secret) -> Result<Self, VaultError> {
         fs::create_dir_all(dir)?;
+        #[cfg(unix)]
+        only_for_me(dir);
         let only_one = only_one(dir)?;
         // Left over if the app ended while it wrote. The one for the key could be from before app
         // lock was on.
@@ -365,6 +377,17 @@ mod tests {
         drop(first);
         Vault::new(dir.path(), device).unwrap();
         assert!(!dir.path().join("vault.tmp").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nobody_else_on_the_computer_can_look_into_the_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        let _vault = Vault::new(dir.path(), random_secret()).unwrap();
+        let mode = fs::metadata(dir.path()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
     }
 
     #[test]

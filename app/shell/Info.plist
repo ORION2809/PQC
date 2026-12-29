@@ -6,5 +6,8 @@
   <string>For video calls. What the camera sees is encrypted before it leaves this device.</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>For calls and voice messages. What you say is encrypted before it leaves this device.</string>
+  <!-- What somebody sent and is saved carries the system's mark for that, so a program among it doesn't start without a question. -->
+  <key>LSFileQuarantineEnabled</key>
+  <true/>
 </dict>
 </plist>
