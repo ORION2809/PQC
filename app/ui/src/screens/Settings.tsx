@@ -237,7 +237,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
           </div>
         </section>
       ))}
-      {renaming && <OneField title="Rename device" label="Name" now={renaming.name ?? ''} action="Save" onDone={async (name) => {
+      {renaming && <OneField title="Rename device" label="Name" now={renaming.name ?? ''} most={60} action="Save" onDone={async (name) => {
         if (name !== null && !(await attempt(run('trust.rename_device', { device: renaming.id, name }).then(() => true)))) return
         setRenaming(null)
         await load()
@@ -259,7 +259,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
   )
 }
 
-function OneField({ title, label, now = '', action, secret, danger, onDone, children }: { title: string; label: string; now?: string; action: string; secret?: boolean; danger?: boolean; onDone: (value: string | null) => Promise<void>; children?: ReactNode }) {
+function OneField({ title, label, now = '', most, action, secret, danger, onDone, children }: { title: string; label: string; now?: string; most?: number; action: string; secret?: boolean; danger?: boolean; onDone: (value: string | null) => Promise<void>; children?: ReactNode }) {
   const [value, setValue] = useState(now)
   const [busy, setBusy] = useState(false)
   const save = async () => {
@@ -276,7 +276,7 @@ function OneField({ title, label, now = '', action, secret, danger, onDone, chil
       </>
     }>
       {children}
-      <Field label={label}>{(id) => <input id={id} type={secret ? 'password' : 'text'} value={value} onChange={(event) => setValue(event.target.value)} onKeyDown={onEnter(save)} autoComplete="off" autoFocus />}</Field>
+      <Field label={label}>{(id) => <input id={id} type={secret ? 'password' : 'text'} value={value} maxLength={most} onChange={(event) => setValue(event.target.value)} onKeyDown={onEnter(save)} autoComplete="off" autoFocus />}</Field>
     </Dialog>
   )
 }

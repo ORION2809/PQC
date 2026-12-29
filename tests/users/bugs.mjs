@@ -3143,6 +3143,50 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: seen.made === 'nothing said' || seen.changed !== 'said' || seen.old !== 'still counts', seen }
     },
   },
+  B143: {
+    words: 'Whoever writes an address with a capital letter, as a phone does by itself, or pastes it as a link, finds nobody or can’t start the chat; and someone’s name is missing beside a right address',
+    async run({ ann }, c) {
+      const nils = c.people.nils?.gadgets[0] ?? (await c.blank('nils')).gadgets[0]
+      if ((await nils.look()).heading !== 'home') {
+        const { page } = nils
+        await page.getByLabel('Server').fill(nils.engine.line.url)
+        await page.getByLabel('Your name').fill('Nils')
+        await page.getByLabel('Username').fill('nilsnew')
+        await page.getByLabel('Password').fill('long enough 123')
+        if (await page.getByLabel('Again').count()) await page.getByLabel('Again').fill('long enough 123')
+        await nils.button('Create account').click()
+        await nils.button('Create recovery key').click({ timeout: 60_000 })
+        await c.keep(nils)
+      }
+      const user = await nils.page.evaluate(() => window.ear.run('app.state').then((state) => state.user_id))
+      const seen = {}
+      for (const typed of [user, user.replace('@n', '@N'), user.slice(1), `https://matrix.to/#/${user}`]) {
+        seen[typed] = await ann.page.evaluate((query) => window.ear.run('people.search', { query }).then(({ people }) => people.map((one) => `${one.user_id} ${one.name}`).join()), typed)
+      }
+      return { there: Object.values(seen).some((one) => one !== `${user} Nils`), seen }
+    },
+  },
+  B144: {
+    words: 'Someone reads the news at the end and scrolls up again: the button to the end still says “2”, as if there were more',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], 'Up again')
+      for (let n = 1; n < 25; n++) await c.move(ann, 'say', { room, text: `line ${n}\nand another\nand one more` })
+      await ann.enter(room)
+      await until(async () => (await ann.messages()).every((one) => !one.own || one.state === 'sent'), 60_000)
+      const up = async () => { await ann.page.locator('.timeline').hover(); await ann.page.mouse.wheel(0, -900); await wait(800) }
+      const badge = ann.page.locator('.to-end .badge')
+      await up()
+      const news = async () => { for (const text of ['news one', 'news two']) await c.move(ben, 'say', { room, text }); await until(async () => (await badge.innerText().catch(() => '')) === '2', 20_000) }
+      await news()
+      const first = await badge.innerText().catch(() => null)
+      await ann.page.locator('.to-end').click(); await wait(800); await up()
+      const pressed = await badge.innerText({ timeout: 1000 }).catch(() => 'none')
+      await ann.page.mouse.wheel(0, 9000); await wait(800); await up()
+      const scrolled = await badge.innerText({ timeout: 1000 }).catch(() => 'none')
+      await ann.home()
+      return { there: first === '2' ? pressed !== 'none' || scrolled !== 'none' : null, seen: { first, pressed, scrolled } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

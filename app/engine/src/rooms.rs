@@ -177,8 +177,9 @@ impl Engine {
                 let CreateGroup {
                     name,
                     topic,
-                    people,
+                    mut people,
                 } = parse(args)?;
+                people.retain(|one| Some(&**one) != client.user_id());
                 let name = name.trim().to_owned();
                 if name.is_empty() {
                     return Err(Error::bad_request("Give the group a name."));
@@ -326,7 +327,7 @@ impl Engine {
                 let Query { query } = parse(args)?;
                 let query = query.trim();
                 let mut people: Vec<Value> = Vec::new();
-                if let Ok(user) = UserId::parse(query) {
+                if let Some(user) = address(query) {
                     // A full address also finds people the directory hides.
                     match client.account().fetch_user_profile_of(&user).await {
                         Ok(profile) => {
@@ -335,10 +336,22 @@ impl Engine {
                             people.push(json!({ "user_id": user, "name": name, "avatar": avatar }));
                         }
                         // The server keeps names to people who share a chat. Whether there's
-                        // someone at that address shows when a chat with them starts.
+                        // someone at that address shows when a chat with them starts. The
+                        // directory can still know who it is.
                         Err(error) => match Error::from(error) {
                             error if error.code == "forbidden" => {
-                                people.push(json!({ "user_id": user }));
+                                let found = client.search_users(user.as_str(), 20).await;
+                                let found = found.ok().and_then(|found| {
+                                    found.results.into_iter().find(|one| one.user_id == user)
+                                });
+                                people.push(match found {
+                                    Some(one) => json!({
+                                        "user_id": user,
+                                        "name": one.display_name,
+                                        "avatar": one.avatar_url,
+                                    }),
+                                    None => json!({ "user_id": user }),
+                                });
                             }
                             // Without an answer nobody can say that there's no such person.
                             error if error.code == "offline" => return Err(error),
@@ -520,6 +533,20 @@ impl Engine {
             }
         });
     }
+}
+
+/// The address that someone typed or pasted. A phone begins a line with a capital letter, though
+/// addresses have none, other apps pass them on as a link, and the @ is easily left out.
+fn address(typed: &str) -> Option<OwnedUserId> {
+    let typed = typed.trim();
+    let typed = typed.strip_prefix("https://matrix.to/#/").unwrap_or(typed);
+    let typed = typed.split('?').next()?.replace("%40", "@").replace("%3A", ":");
+    let (name, server) = typed.split_once(':')?;
+    if server.is_empty() || typed.contains(char::is_whitespace) {
+        return None;
+    }
+    let name = name.strip_prefix('@').unwrap_or(name);
+    UserId::parse(format!("@{name}:{server}").to_lowercase()).ok()
 }
 
 fn archived() -> TagName {
@@ -1253,4 +1280,26 @@ pub(crate) async fn disappearing(room: &Room) -> Option<u64> {
         .as_u64()
         .filter(|seconds| *seconds > 0)
         .map(|seconds| seconds.min(crate::disappearing::LONGEST))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::address;
+
+    #[test]
+    fn an_address_is_understood_however_someone_writes_it() {
+        for typed in [
+            "@zara:example.org",
+            " @Zara:Example.org ",
+            "zara:example.org",
+            "https://matrix.to/#/@zara:example.org",
+            "https://matrix.to/#/%40zara%3Aexample.org?via=example.org",
+        ] {
+            assert_eq!(address(typed).unwrap(), "@zara:example.org", "{typed}");
+        }
+        assert_eq!(address("zara:example.org:8448").unwrap(), "@zara:example.org:8448");
+        for typed in ["", "zara", "@zara", "zara:", ":example.org", "Zara: hello there", "https://example.org"] {
+            assert_eq!(address(typed), None, "{typed}");
+        }
+    }
 }

@@ -262,11 +262,13 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
     const at = shown.findLastIndex((item) => item.id === newestBefore.current)
     const came = at < 0 ? 1 : shown.slice(at + 1).filter((item) => !item.own && isBubble(item)).length
     newestBefore.current = last?.id
-    if (atEnd) setMissed(0)
+    if (atEnd) return
     // Whoever writes wants to see it.
-    else if (last?.own && last.state !== 'sent') setAtEnd(true)
+    if (last?.own && last.state !== 'sent') setAtEnd(true)
     else if (last && !last.own) setMissed((count) => count + came)
   }, [last?.id])
+  // Whoever was at the end has seen them, also when nothing new came since.
+  useEffect(() => { if (atEnd) setMissed(0) }, [atEnd])
 
   useEffect(() => {
     const read = () => {
