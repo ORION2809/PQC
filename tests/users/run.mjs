@@ -98,7 +98,7 @@ async function act(g, name, args) {
     if (error instanceof Skip) return write({ kind: 'skip', gadget: g.name, move: name, why: error.message })
     const words = error.message.replace(/\u001b\[\d+m/g, '').split('\n').filter(Boolean).filter((line, at, all) => at < 5 || at > all.length - 5).join(' | ').slice(0, 900)
     const seen = await g.look().catch((problem) => ({ problem: String(problem) }))
-    const quiet = quietBefore && calm() && !(name === 'accept' && seen.waiting?.length) && g.engine.line.mode === 'good'
+    const quiet = quietBefore && calm() && !seen.blocked && !(name === 'accept' && seen.waiting?.length) && g.engine.line.mode === 'good'
     write({ kind: 'failed', gadget: g.name, move: name, words, calm: quiet, seen })
     const picture = `move-${name}-${g.name}-${Math.round(clock())}.png`
     await g.shot(join(out, 'shots', picture))
