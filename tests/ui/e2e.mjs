@@ -654,11 +654,14 @@ await step(['P5', 'FORGE'], 'Someone in the media room without a key receives th
   await mira.button('Leave the call').click()
   await T.getByTestId('call').waitFor({ state: 'detached' })
 })
-await step(['V1'], 'A call can be declined, and a call nobody answers is over when the caller leaves', async () => {
+for (let round = 0; round < 10; round++) await step(['V1'], 'A call can be declined, and a call nobody answers is over when the caller leaves', async () => {
   await until(async () => (await T.locator('.ongoing').count()) === 0, 'the old call still shows')
   // One person's calls ring five times a minute at most, and on a fast computer Mira has used them up.
   await wait(60_000)
   await mira.button('Voice call').click()
+  const rang = Date.now()
+  await T.getByTestId('incoming').waitFor({ timeout: 90_000 })
+  console.log(`     rang after ${Date.now() - rang} ms`)
   await T.getByTestId('incoming').getByRole('button', { name: 'Decline' }).click()
   await M.getByText('declined.').waitFor()
   await M.getByTestId('call').waitFor({ state: 'detached' })
