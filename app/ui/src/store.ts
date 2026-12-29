@@ -215,6 +215,7 @@ const loadingOlder = new Map<string, Promise<boolean>>()
 
 async function getOlder(room: string) {
   const messages = () => chats.get()[room]?.items.filter((item) => item.event).length ?? 0
+  const drawn = () => Boolean(chats.get()[room]?.items.some((item) => item.kind === 'start'))
   const before = messages()
   let opened = sessions.get(room)
   try {
@@ -227,6 +228,12 @@ async function getOlder(room: string) {
         opened = sessions.get(room)
         continue
       }
+      // The answer can overtake the messages it's about, on a slow device by seconds, and some of them
+      // can still be held back. The mark for the beginning comes with the last of them. Without it a
+      // chat would seem to begin in the middle, and nothing would ask for the rest again.
+      if (at_start) for (let waits = 0; waits < 20 && !drawn() && sessions.get(room) === opened; waits++) await new Promise((next) => setTimeout(next, 100))
+      if (sessions.get(room) !== opened) continue
+      if (at_start && !drawn() && page < 9) continue
       patch(room, { atStart: at_start })
       if (at_start || messages() >= before + 15) break
     }

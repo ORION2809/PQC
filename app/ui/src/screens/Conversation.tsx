@@ -307,7 +307,7 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
       const wait = setTimeout(() => {
         wantedEvent.set(null)
         say('That message isn’t on this device.')
-      }, 3000)
+      }, 6000)
       return () => clearTimeout(wait)
     } else {
       // Look again afterwards. The messages can come before the loading is over, and then nothing

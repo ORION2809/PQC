@@ -1706,7 +1706,10 @@ const BUGS = {
         const send = WebSocket.prototype.send
         const after = Number(localStorage.getItem('test-after') ?? 0)
         let looks = 0, held = null
+        window.asked = []
         WebSocket.prototype.send = function (text) {
+          const { command } = JSON.parse(text)
+          if (/^(app.start|rooms.list|timeline.o)/.test(command)) window.asked.push(`${Math.round(performance.now())} ${command}`)
           if (after && held === null && String(text).includes('"rooms.list"')) { held = () => { held = undefined; send.call(this, text) }; return }
           send.call(this, text)
           if (String(text).includes('"timeline.older"') && ++looks === after) held?.()
@@ -1724,6 +1727,10 @@ const BUGS = {
           const at = row?.getBoundingClientRect()
           return Boolean(at && at.top >= view.top - 1 && at.bottom <= view.bottom + 1)
         }, old.event), 15_000))
+        if (!seen[after]) seen.how = { after, ...await g.page.evaluate((event) => {
+          const view = document.querySelector('.timeline'), all = [...view.querySelectorAll('.message')], row = document.querySelector(`[data-event="${event}"]`)
+          return { asked: window.asked, top: view.scrollTop, height: view.scrollHeight, shows: view.clientHeight, drawn: all.length, first: all[0]?.textContent.slice(0, 30), beginning: Boolean(view.querySelector('.beginning')), row: row && Math.round(row.getBoundingClientRect().top - view.getBoundingClientRect().top) }
+        }, old.event) }
       }
       await g.page.evaluate(() => localStorage.removeItem('test-after'))
       return { there: Object.values(seen).includes(false), seen }
@@ -1766,6 +1773,36 @@ const BUGS = {
       await until(() => g.page.evaluate(() => window.lateStart === 'came'), 20_000); await wait(2500)
       const after = await inView()
       return { there: early && inTime && before ? !after : null, seen: { early, inTime, before, after } }
+    },
+  },
+  B83: {
+    words: 'On a slow device the news that a chat is loaded to its beginning comes before the messages: someone who taps an old quoted message is told that it isn’t on this device',
+    async run({ ann: g, ben, cleo }, c) {
+      const room = await c.together(g.owner, [ben.owner, cleo.owner], 'Too early')
+      await many(ben, room, 1, 'the first of these')
+      const old = await until(() => ben.page.evaluate(async (room) => (await window.ear.run('timeline.open', { room })).items.filter((item) => item.kind === 'message' && item.event).at(-1), room), 20_000)
+      await many(ben, room, 60, 'later')
+      await ben.page.evaluate(([room, reply]) => window.ear.run('timeline.send', { room, text: 'about that', mentions: [], reply_to: reply }), [room, old.event])
+      await g.enter(room)
+      if (!(await until(async () => (await g.messages()).at(-1)?.text === 'about that', 100_000))) return { there: null, seen: 'the messages didn’t come' }
+      // What was loaded comes seven seconds after the answers, and all of it in its order.
+      await g.page.addInitScript(() => {
+        const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(WebSocket.prototype), 'onmessage')
+        const hold = (heard) => (event) => String(event.data).includes('"timeline.changes"') ? void setTimeout(() => heard(event), 7000) : heard(event)
+        Object.defineProperty(WebSocket.prototype, 'onmessage', { set(heard) { set.call(this, hold(heard)) } })
+      })
+      await g.crash(100)
+      await until(async () => (await g.rooms())?.some((one) => one.id === room), 15_000)
+      if (!(await g.enter(room))) return { there: null, seen: 'the chat didn’t open' }
+      await g.page.locator('.message').last().locator('.quoted').click()
+      const said = () => g.page.getByText('isn’t on this device').count()
+      let told = false
+      const shown = Boolean(await until(async () => { told ||= (await said()) > 0; return g.page.evaluate((event) => {
+        const [row, view] = [document.querySelector(`[data-event="${event}"]`), document.querySelector('.timeline').getBoundingClientRect()]
+        const at = row?.getBoundingClientRect()
+        return Boolean(at && at.top >= view.top - 1 && at.bottom <= view.bottom + 1)
+      }, old.event) }, 40_000))
+      return { there: told || !shown, seen: { told, shown } }
     },
   },
   B82: {
