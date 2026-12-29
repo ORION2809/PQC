@@ -52,4 +52,5 @@ security-framework = "3"
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 keyring = { version = "3", default-features = false, features = ["async-secret-service", "tokio", "crypto-rust"] }

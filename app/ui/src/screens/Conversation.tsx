@@ -10,7 +10,7 @@ import { people, day, keysOf, OVER, shortName, shownState } from '../format'
 import { twins } from '../names'
 import { howCallsEnded } from '../notes'
 import { inView } from '../system'
-import { app, attempt, chats, connection, identities, loadOlder, openRoom, readReceipts, say, typing, useStore, wantedEvent } from '../store'
+import { app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, openChat, openRoom, readReceipts, say, typing, useStore, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -89,8 +89,8 @@ export function Conversation({ room }: { room: RoomSummary }) {
               </small>
             </span>
           </button></h1>
-          {!room.over && <IconButton icon={Phone} label="Voice call" onClick={() => attempt(joinCall(room, false))} />}
-          {!room.over && <IconButton icon={Video} label="Video call" onClick={() => attempt(joinCall(room, true))} />}
+          {!room.over && !room.left && <IconButton icon={Phone} label="Voice call" onClick={() => attempt(joinCall(room, false))} />}
+          {!room.over && !room.left && <IconButton icon={Video} label="Video call" onClick={() => attempt(joinCall(room, true))} />}
           <IconButton icon={Info} label="Chat details" aria-pressed={details} onClick={() => setDetails(!details)} />
         </header>
         {online === 'offline' && <p className="offline in-chat"><WifiOff size={15} aria-hidden /> Offline. Messages are sent when you’re back.</p>}
@@ -104,6 +104,8 @@ export function Conversation({ room }: { room: RoomSummary }) {
         )}
         {room.over ? (
           <p className="blocked">{OVER} You can read it until you delete it.</p>
+        ) : room.left && room.contact ? (
+          <Left room={room} contact={room.contact} />
         ) : changed.length > 0 ? (
           <Changed people={changed} nameOf={nameOf} />
         ) : !room.encrypted ? (
@@ -121,6 +123,28 @@ export function Conversation({ room }: { room: RoomSummary }) {
       </main>
       {details && <Details room={room} info={info} onChange={reload} onClose={() => setDetails(false)} />}
     </>
+  )
+}
+
+/** Nobody would read what is written here. It goes along into the new chat. */
+function Left({ room, contact }: { room: RoomSummary; contact: string }) {
+  const [busy, setBusy] = useState(false)
+  return (
+    <div className="blocked">
+      <span>{room.name} left this chat.</span>
+      <Button busy={busy} onClick={async () => {
+        setBusy(true)
+        const made = await attempt(run<{ room: string }>('rooms.start_chat', { user: contact }))
+        setBusy(false)
+        if (!made) return
+        const words = draftOf(room.id)
+        if (words && !draftOf(made.room)) {
+          keepDraft(made.room, words, 0)
+          keepDraft(room.id, '', 0)
+        }
+        void openChat(made.room)
+      }}>Start a new one</Button>
+    </div>
   )
 }
 
@@ -177,7 +201,7 @@ function withoutSetup(items: Item[], direct: boolean) {
   const start = items.find((item) => item.kind === 'state' && item.type === 'm.room.create')
   if (!start) return items
   return items.filter((item) => {
-    const setup = ['state', 'membership'].includes(item.kind) && item.sender === start.sender && item.at - start.at < 10_000
+    const setup = (item.kind === 'state' || ['Joined', 'Invited'].includes(item.change ?? '')) && item.sender === start.sender && item.at - start.at < 10_000
     return !setup || (item === start ? !direct : item.change === 'Invited' && !direct)
   })
 }

@@ -826,6 +826,48 @@ mod tests {
         assert!(device_keys.keys.insert(id, key).is_some());
     }
 
+    /// Someone who can forge Ed25519 keeps the master key that was compared and
+    /// brings an ML-DSA key of their own. Going on with that isn't comparing it.
+    #[test]
+    fn test_a_comparison_is_about_one_identity() {
+        let (bob, someone) = (BTreeSet::from([[1; 32]]), BTreeSet::from([[2; 32]]));
+        let mut known = HybridIdentity::known_before();
+        known.see(&bob);
+        known.check();
+        assert!(known.is_checked());
+
+        known.see(&someone);
+        assert!(known.has_pin_violation() && !known.is_checked());
+        known.pin();
+        assert!(!known.has_pin_violation());
+        assert!(!known.is_checked() && !known.was_compared());
+        let note = known.note(user_id!("@bob:example.org")).unwrap();
+        assert_eq!(note.checked, Checked::No);
+
+        // Nor is the first one checked again when it comes back.
+        known.see(&bob);
+        known.pin();
+        assert!(!known.is_checked());
+    }
+
+    /// What two devices know of the same identity adds up, whoever was later.
+    #[test]
+    fn test_a_note_about_the_same_identity_takes_nothing_away() {
+        let user = user_id!("@bob:example.org");
+        let bob = BTreeSet::from([[1; 32]]);
+        let (mut phone, mut laptop) = (HybridIdentity::new(), HybridIdentity::new());
+        phone.see(&bob);
+        phone.check();
+        laptop.see(&bob);
+        laptop.pin();
+        laptop.pin();
+
+        assert!(!phone.take_in(&laptop.note(user).unwrap()));
+        assert!(phone.is_checked());
+        assert!(laptop.take_in(&phone.note(user).unwrap()));
+        assert!(laptop.is_checked());
+    }
+
     #[async_test]
     async fn test_a_device_with_a_certificate_is_hybrid() {
         let alice = Person::alice().await;

@@ -5,7 +5,11 @@
 //! it away at will. So the device tells the others itself, encrypted, and only a word from another
 //! approved device of the same person counts.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use futures_util::StreamExt;
 use matrix_sdk::{
@@ -35,6 +39,9 @@ const LONGEST: u64 = 90 * 24 * 60 * 60 * 1000;
 
 /// How often another device that can't be told is tried.
 const TRIES: u8 = 20;
+/// The word is repeated after these times, in milliseconds. An app that is closed right when it
+/// gets the word doesn't get it from the server a second time, and keeps the chat for good.
+const REPEAT: [u64; 2] = [25 * 1000, 10 * 60 * 1000];
 
 /// A chat that this person deleted, here or on another device.
 #[derive(Clone, Serialize, Deserialize)]
@@ -44,6 +51,12 @@ struct Gone {
     /// The other devices don't know yet. Counts down with each try.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tell: Option<u8>,
+    /// How often they were told.
+    #[serde(default)]
+    told: u8,
+    /// Not told again before this time.
+    #[serde(default)]
+    next: u64,
     /// When it went from this device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     done: Option<u64>,
@@ -94,6 +107,11 @@ fn is_message(event: &TimelineEvent) -> bool {
 }
 
 impl Active {
+    /// Those that this person deleted lately, here or on another device.
+    pub(crate) async fn deleted_chats(&self) -> BTreeSet<OwnedRoomId> {
+        all(&self.client).await.into_keys().collect()
+    }
+
     async fn change_gone(&self, change: impl FnOnce(&mut All)) -> Result<()> {
         let _turn = self.gone.0.lock().await;
         let mut gone = all(&self.client).await;
@@ -131,6 +149,8 @@ impl Active {
             // Whoever's clock is behind means everything that was said until now all the same.
             at: now().max(self.newest(room).await),
             tell: Some(TRIES),
+            told: 0,
+            next: 0,
             done: None,
         };
         // Before and after, because the app can be closed in between, and until it's left the server
@@ -202,7 +222,9 @@ impl Active {
     pub(crate) async fn tell_what_is_gone(&self) -> Result<()> {
         let gone = all(&self.client).await;
         for (room, one) in gone {
-            let Some(tries) = one.tell else { continue };
+            let Some(tries) = one.tell.filter(|_| now() >= one.next) else {
+                continue;
+            };
             let word = Word {
                 room: room.clone(),
                 at: one.at,
@@ -210,6 +232,7 @@ impl Active {
             let content: Raw<AnyToDeviceEventContent> = Raw::new(&word)?.cast_unchecked();
             let devices = trust::own_other_devices(&self.client).await?;
             let mut left = None;
+            let mut pause = None;
             if !devices.is_empty() {
                 let failed = self
                     .client
@@ -221,7 +244,10 @@ impl Active {
                         CollectStrategy::IdentityBasedStrategy,
                     )
                     .await?;
-                if !failed.is_empty() {
+                if failed.is_empty() {
+                    pause = REPEAT.get(usize::from(one.told));
+                    left = pause.map(|_| tries);
+                } else {
                     tracing::info!("{} devices can't be told that a chat is gone", failed.len());
                     left = tries.checked_sub(1).filter(|tries| *tries > 0);
                 }
@@ -229,6 +255,10 @@ impl Active {
             self.change_gone(|gone| {
                 if let Some(one) = gone.get_mut(&room) {
                     one.tell = left;
+                    if let Some(pause) = pause {
+                        one.told += 1;
+                        one.next = now() + pause;
+                    }
                 }
             })
             .await?;
@@ -249,6 +279,8 @@ impl Active {
             // A clock that is ahead doesn't reach into the future.
             at: at.min(now()),
             tell: None,
+            told: 0,
+            next: 0,
             done: None,
         };
         self.change_gone(|gone| {

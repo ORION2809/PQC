@@ -56,6 +56,7 @@ async function step(items, name, work) {
     if (phone === 'android') for (const ask of ['uptime', 'top -b -n 1 -m 12', 'dumpsys window | grep -E "mCurrentFocus|mDreaming|mAwake"', 'dumpsys activity lastanr | head -40']) {
       try { console.log(execFileSync('adb', ['shell', ask], { timeout: 15_000 }).toString().replace(/^/gm, '     > ')) } catch (problem) { console.log(`     > ${ask}: ${problem.message}`) }
     }
+    if (phone === 'ios') try { console.log(people.tomas.app.look().replace(/^/gm, '     > ')) } catch (problem) { console.log(`     > ${problem.message}`) }
     // What the engines said in the minutes before, the phone's and everyone else's.
     if (phone) for (const [whose, log] of [['phone', 'logcat-live.txt'], ['others', process.env.NACRE_BRIDGE_LOG]]) {
       try {
@@ -143,6 +144,10 @@ await step(['A1', 'A2', 'U1'], 'Two people create accounts and prove they kept t
   const keys = await Promise.all([mira.register(`mira${id}`, 'Mira Lindqvist', PASS), tomas.register(`tomas${id}`, 'Tomás Reyes', PASS)])
   key = keys[0]
   check(key.length > 40, 'the recovery key looks too short')
+  if (phone === 'android') {
+    await tomas.button('Copy').click()
+    await T.getByText('Copied. Other apps can read it').waitFor()
+  }
   await M.getByRole('button', { name: 'I kept it' }).click()
   await M.getByLabel('Last group').fill('nope')
   await mira.button('Done').click()
@@ -248,6 +253,8 @@ if (phone === 'android') {
     await until(async () => (now = await size()).height < before.height - 150, 'the keyboard doesn’t make the page smaller').catch((error) => { throw new Error(`${error.message}: ${JSON.stringify({ before, now })}`) })
     check(now.bottom < now.height, `the keyboard covers the text box: ${JSON.stringify(now)}`)
     await picture('tomas', '03-keyboard')
+    const asked = [...adb('dumpsys', 'input_method').matchAll(/imeOptions=0x([0-9a-f]+)/g)].map((one) => parseInt(one[1], 16))
+    check(asked.some((options) => options & 0x01000000), `the keyboard may learn from what is written here: ${asked.map((one) => one.toString(16))}`)
     adb('input', 'text', 'typed')
     await until(async () => (await T.getByRole('textbox', { name: 'Message', exact: true }).inputValue()) === 'typed', 'typing on the keyboard writes nothing')
     await tomas.back()
@@ -311,9 +318,10 @@ await step(['C6'], 'Photo with caption, video, file and voice message', async ()
   await T.getByTestId('files').setInputFiles(file('list.txt'))
   await send(tomas)
   await M.locator('.file', { hasText: 'list.txt' }).waitFor()
-  await M.getByTestId('files').setInputFiles(file('clip.webm'))
+  await M.getByTestId('files').setInputFiles({ name: 'VID_20261229_165400.webm', mimeType: 'video/webm', buffer: readFileSync(new URL('media/clip.webm', import.meta.url)) })
   await send(mira)
   await T.locator('.play').waitFor()
+  check((await T.locator('.picture-button[aria-label*="Video.webm"]').count()) === 1, 'the name of a video says when it was made')
   // Chromium can't open this kind of photo, so what the camera wrote into it stays in.
   await M.getByTestId('files').setInputFiles({ name: 'IMG_2041.HEIC', mimeType: 'image/heic', buffer: Buffer.from('\0\0\0\x18ftypheic\0\0\0\0mif1heic') })
   await send(mira)
@@ -594,6 +602,11 @@ await step(['P5', 'FORGE'], 'Someone in the media room without a key receives th
   // The first bytes of a VP8 frame stay readable, so a decoder now and then
   // makes one frame of noise out of it. It must not look like what was sent.
   check(video.every((one) => one.framesDecoded <= 12 && one.likeThePicture < 0.1), `the outsider saw something: ${JSON.stringify(got)}`)
+  // The test microphone beeps once a second. Neither its beeps nor its pauses may show in the packets.
+  const heard = got.filter((one) => one.kind === 'audio')
+  check(heard.length === 2 && heard.every((one) => one.packetSizes.length === 1), `the packets' sizes tell who speaks: ${JSON.stringify(heard)}`)
+  // But those in the call see it. An emulator's microphone hears nothing.
+  if (!phone) await until(() => M.evaluate(() => [...document.querySelectorAll('.tile')].some((one) => one.dataset.user.includes('tomas') && one.dataset.speaking === 'true')), 'nobody sees that Tomas speaks', 15_000)
   // A phone has a camera of its own, so there it only has to be a picture and not one flat colour.
   await until(() => M.evaluate((phone) => {
     const video = [...document.querySelectorAll('.tile video')].find((one) => one.closest('.tile').dataset.user.includes('tomas'))
@@ -808,7 +821,8 @@ await step(['V4'], 'A call survives a media server that stops answering for a wh
 await step(['U4'], 'Notifications hide what was written, unless they’re allowed to show it', async () => {
   await I.evaluate(() => {
     window.notes = []
-    window.Notification = class { constructor(title, { body }) { window.notes.push(`${title}: ${body}`) } close() {} static permission = 'granted'; static requestPermission = async () => 'granted' }
+    window.gone = []
+    window.Notification = class { constructor(title, { body }) { window.notes.push(`${title}: ${body}`); this.body = body } close() { window.gone.push(this.body) } static permission = 'granted'; static requestPermission = async () => 'granted' }
     document.hasFocus = () => false
   })
   await mira.say('The tide is at six')
@@ -820,6 +834,10 @@ await step(['U4'], 'Notifications hide what was written, unless they’re allowe
   await close(ines)
   await mira.say('Bring the long rope')
   await until(() => I.evaluate(() => window.notes.some((note) => note.includes('Bring the long rope'))), 'the text didn’t show after it was allowed').catch(async (error) => { throw new Error(`${error.message}: ${await I.evaluate(() => JSON.stringify([window.notes, document.visibilityState]))}`) })
+  // Deleted words leave the notification, too.
+  await menu(mira, 'Bring the long rope', 'Delete for everyone')
+  await mira.button('Delete').click()
+  await until(() => I.evaluate(() => window.gone.includes('Bring the long rope')), 'the notification still shows a deleted message')
   await I.evaluate(() => { delete document.hasFocus })
 })
 await step(['C7', 'P5'], 'Someone removed from the group gets nothing that is written later', async () => {
@@ -857,6 +875,8 @@ await step(['C7', 'P5'], 'Someone removed from the group gets nothing that is wr
   await tomas.button('Back to chats').click()
 })
 await step(['C9'], 'Disappearing messages go for everyone', async () => {
+  const deleted = async () => (await I.getByText('Message deleted').count()) + (await M.getByText('Message deleted').count())
+  const before = await deleted()
   await mira.button('Chat details').click()
   await M.locator('.details .row', { hasText: 'Disappearing messages' }).click()
   await M.getByRole('radio', { name: '30 seconds' }).click()
@@ -869,7 +889,7 @@ await step(['C9'], 'Disappearing messages go for everyone', async () => {
   await until(async () => (await M.getByText('4711').count()) === 0, 'the sender still sees it', 10_000)
   // That the server deletes it too is B33 in tests/users/bugs.mjs.
   await wait(4000)
-  check((await I.getByText('Message deleted').count()) + (await M.getByText('Message deleted').count()) === 0, 'it says that somebody deleted it')
+  check((await deleted()) === before, 'it says that somebody deleted it')
 })
 await step(['A6'], 'App lock hides everything and opens with the passcode', async () => {
   await settings(mira, 'App lock')

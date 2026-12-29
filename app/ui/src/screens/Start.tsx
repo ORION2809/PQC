@@ -2,6 +2,7 @@ import { ArrowRight, Check, Copy, Download, Hourglass, KeyRound, LockKeyhole, Sm
 import { type FormEvent, type ReactNode, useEffect, useId, useState } from 'react'
 import { Button, Confirm, Dialog, Field, Mark } from '../parts/basics'
 import { code, run, words } from '../engine'
+import { unlock } from '../lock'
 import { app, attempt, kept, newRecovery, recoveryInSettings, recoveryKept, say, useStore } from '../store'
 import { shortName } from '../format'
 import type { AppState } from '../types'
@@ -233,7 +234,8 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
         <div className="recovery-key" data-testid="recovery-key">{parts.map((part, index) => <span key={index}>{part}</span>)}</div>
         <div className="pair">
           <Button onClick={async () => {
-            await navigator.clipboard.writeText(key)
+            if (window.NacreScreen) window.NacreScreen.copySecret(key)
+            else await navigator.clipboard.writeText(key)
             setCopied(true)
             say('Copied. Other apps can read it until you come back here.')
           }}><Copy size={17} aria-hidden /> Copy</Button>
@@ -530,7 +532,7 @@ export function Lock() {
         setBusy(true)
         setProblem(null)
         try {
-          await run('app.unlock', { passcode })
+          await unlock(passcode)
           const { refresh } = await import('../store')
           await refresh()
         } catch (error) {

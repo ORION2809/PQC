@@ -9,7 +9,7 @@ use tantivy::{
     query::{BooleanQuery, Query, RegexQuery},
     schema::Field,
     tokenizer::{
-        AsciiFoldingFilter, LowerCaser, RemoveLongFilter, SimpleTokenizer, TextAnalyzer, TokenStream,
+        AsciiFoldingFilter, LowerCaser, RemoveLongFilter, TextAnalyzer, Token, TokenStream, Tokenizer,
     },
 };
 
@@ -22,12 +22,125 @@ const LONGEST: usize = 2_000;
 /// Sets how new messages are cut into words. Those that were added before stay
 /// as they are, and are found too.
 pub(super) fn prepare(index: &Index) {
-    let words = TextAnalyzer::builder(SimpleTokenizer::default())
+    let words = TextAnalyzer::builder(Cutter { fold: true })
         .filter(RemoveLongFilter::limit(LONGEST))
         .filter(LowerCaser)
         .filter(AsciiFoldingFilter)
         .build();
     index.tokenizers().register(NAME, words);
+}
+
+/// Cuts a text into words of letters and digits, and gives each emoji a word of
+/// its own.
+#[derive(Clone)]
+struct Cutter {
+    /// Leave out what people don't type when they search, see [`folded`].
+    fold: bool,
+}
+
+struct Words {
+    all: Vec<Token>,
+    next: usize,
+}
+
+impl Tokenizer for Cutter {
+    type TokenStream<'a> = Words;
+
+    fn token_stream<'a>(&'a mut self, text: &'a str) -> Words {
+        let mut all = Vec::new();
+        let mut word = Token::default();
+        let mut finish = |word: &mut Token| {
+            if !word.text.is_empty() {
+                let position = all.len();
+                all.push(Token { position, ..std::mem::take(word) });
+            }
+        };
+
+        for (at, letter) in text.char_indices() {
+            let end = at + letter.len_utf8();
+            if is_emoji(letter) {
+                finish(&mut word);
+                word = Token { offset_from: at, offset_to: end, ..Token::default() };
+                word.text.push(letter);
+                finish(&mut word);
+            } else if letter.is_alphanumeric() || (is_accent(letter) && !word.text.is_empty()) {
+                if word.text.is_empty() {
+                    word.offset_from = at;
+                }
+                word.offset_to = end;
+                match self.fold {
+                    true => word.text.extend(folded(letter)),
+                    false => word.text.push(letter),
+                }
+            } else {
+                finish(&mut word);
+            }
+        }
+        finish(&mut word);
+
+        Words { all, next: 0 }
+    }
+}
+
+impl TokenStream for Words {
+    fn advance(&mut self) -> bool {
+        self.next += 1;
+        self.next <= self.all.len()
+    }
+
+    fn token(&self) -> &Token {
+        &self.all[self.next - 1]
+    }
+
+    fn token_mut(&mut self) -> &mut Token {
+        &mut self.all[self.next - 1]
+    }
+}
+
+fn is_emoji(letter: char) -> bool {
+    // Not the colors of a skin, which only change the one before.
+    !matches!(letter, '\u{1F3FB}'..='\u{1F3FF}')
+        && matches!(letter, '\u{2600}'..='\u{27BF}' | '\u{2B50}' | '\u{2B55}' | '\u{1F000}'..='\u{1FAFF}')
+}
+
+/// An accent that stands after its letter as a character of its own, the way
+/// macOS writes the names of files. In Hebrew and Arabic, a mark for a vowel or
+/// for singing.
+fn is_accent(letter: char) -> bool {
+    matches!(letter,
+        '\u{0300}'..='\u{036F}'
+        | '\u{0591}'..='\u{05BD}'
+        | '\u{05BF}'
+        | '\u{05C1}' | '\u{05C2}' | '\u{05C4}' | '\u{05C5}' | '\u{05C7}'
+        | '\u{0610}'..='\u{061A}'
+        | '\u{064B}'..='\u{065F}'
+        | '\u{0670}')
+}
+
+/// The letter the way people type it in a hurry. What [`AsciiFoldingFilter`]
+/// knows isn't here: that's the Latin alphabet.
+fn folded(letter: char) -> Option<char> {
+    Some(match letter {
+        // Without a dot of its own, the small letter would get one as an accent.
+        'İ' => 'i',
+        _ if is_accent(letter) => return None,
+        'ё' | 'Ё' => 'е',
+        'ґ' | 'Ґ' => 'г',
+        'ά' | 'Ά' => 'α',
+        'έ' | 'Έ' => 'ε',
+        'ή' | 'Ή' => 'η',
+        'ί' | 'Ί' | 'ϊ' | 'ΐ' | 'Ϊ' => 'ι',
+        'ό' | 'Ό' => 'ο',
+        'ύ' | 'Ύ' | 'ϋ' | 'ΰ' | 'Ϋ' => 'υ',
+        'ώ' | 'Ώ' => 'ω',
+        'ς' => 'σ',
+        // Only makes a word longer.
+        '\u{0640}' => return None,
+        'أ' | 'إ' | 'آ' | 'ٱ' => 'ا',
+        'ى' => 'ي',
+        'ة' => 'ه',
+        _ => letter,
+    })
 }
 
 /// Between these letters nobody writes spaces, so a word can stand anywhere.
@@ -49,7 +162,7 @@ pub(super) fn query(
     typed: &str,
 ) -> Result<Option<Box<dyn Query>>, TantivyError> {
     // Cut without changing letters, because older entries weren't folded.
-    let mut words = TextAnalyzer::builder(SimpleTokenizer::default()).filter(LowerCaser).build();
+    let mut words = TextAnalyzer::builder(Cutter { fold: false }).filter(LowerCaser).build();
     let mut stream = words.token_stream(typed);
     let mut all: Vec<Box<dyn Query>> = Vec::new();
     while let Some(token) = stream.next() {
@@ -65,8 +178,8 @@ pub(super) fn query(
         }
         let mut any: Vec<Box<dyn Query>> = Vec::new();
         for form in forms {
-            // Words hold letters and digits only, so nothing in them means
-            // something in a pattern.
+    // Words hold letters, digits, accents or an emoji, so nothing in them
+            // means something in a pattern.
             let anywhere = if form.chars().any(without_spaces) { ".*" } else { "" };
             for field in fields {
                 any.push(Box::new(RegexQuery::from_pattern(&format!("{anywhere}{form}.*"), *field)?));

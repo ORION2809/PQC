@@ -883,6 +883,8 @@ mod tests {
             "ఆపరేషన్‌కుసంబంధించినవివరాలు రేపు",
             "明天下午三点在图书馆门口见面好吗我会带上那本书",
             &long,
+            "Ещё İstanbul’da çay, cafe\u{301} ve Αθήνα 🎉👍🏽",
+            "نلتقي غدًا في المكتبة، إن شاء الله",
         ];
         let ids: Vec<_> = (0..texts.len())
             .map(|n| ruma::OwnedEventId::try_from(format!("$event_{n}:localhost")).unwrap())
@@ -934,6 +936,13 @@ mod tests {
         assert_eq!(found("ఆపరేషన్"), [3]);
         assert_eq!(found("图书馆"), [4]);
         assert_eq!(found(&long), [5]);
+        for typed in ["еще", "ещё", "istanbul", "İstanbul", "café", "cafe", "αθηνα", "Αθήνα", "🎉", "👍", "👍🏿"]
+        {
+            assert_eq!(found(typed), [6], "{typed}");
+        }
+        for typed in ["غدا", "غدًا", "المكتبه", "ان شاء"] {
+            assert_eq!(found(typed), [7], "{typed}");
+        }
         assert_eq!(found("🙂"), Vec::<usize>::new());
         Ok(())
     }

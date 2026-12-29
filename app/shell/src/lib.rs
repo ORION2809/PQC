@@ -11,6 +11,10 @@ compile_error!("the test driver lets other programs use the app, so a release ca
 mod cover;
 #[cfg(feature = "test-driver")]
 mod driver;
+#[cfg(target_os = "linux")]
+mod memory;
+#[cfg(any(windows, test))]
+mod outside;
 mod secret;
 
 use nacre_engine::Engine;
@@ -69,6 +73,20 @@ async fn engine(
     shell.engine(&app).await?.dispatch(&command, args).await
 }
 
+/// What the page has just saved came from somebody else. Only for a file that the person chose a
+/// place for.
+#[tauri::command]
+fn came_from_elsewhere(app: AppHandle, path: std::path::PathBuf) {
+    #[cfg(windows)]
+    if tauri_plugin_fs::FsExt::fs_scope(&app).is_allowed(&path)
+        && let Err(error) = outside::mark(&path)
+    {
+        tracing::warn!("A saved file doesn't say that it came from elsewhere: {error}");
+    }
+    #[cfg(not(windows))]
+    let _ = (app, path);
+}
+
 /// Whether this is the app's own page. The engine's events go to whatever page the window shows, so
 /// it never shows another.
 fn is_own_page(url: &tauri::Url) -> bool {
@@ -117,6 +135,8 @@ fn allow_test_servers<R: tauri::Runtime>(mut context: tauri::Context<R>) -> taur
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    memory::stays_here();
     // Only this app's own words, and never what someone wrote.
     let filter = tracing_subscriber::EnvFilter::new("nacre_engine=warn,nacre_app=warn");
     // Nobody writes anything there that isn't made up.
@@ -144,9 +164,13 @@ pub fn run() {
         .manage(driver::Line::default())
         .setup(|app| Ok(driver::start(app.handle().clone())?))
         .on_page_load(|_, load| driver::loaded(load.event()))
-        .invoke_handler(tauri::generate_handler![engine, driver::test_answer]);
+        .invoke_handler(tauri::generate_handler![
+            engine,
+            came_from_elsewhere,
+            driver::test_answer
+        ]);
     #[cfg(not(feature = "test-driver"))]
-    let builder = builder.invoke_handler(tauri::generate_handler![engine]);
+    let builder = builder.invoke_handler(tauri::generate_handler![engine, came_from_elsewhere]);
     builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -169,6 +193,19 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::is_own_page;
+
+    /// The web view of Windows would keep the words that somebody searched for, unencrypted and also
+    /// after signing out.
+    #[test]
+    fn the_web_view_remembers_nothing_that_was_typed() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let windows = config["app"]["windows"].as_array().unwrap();
+        assert!(!windows.is_empty());
+        for window in windows {
+            assert_eq!(window["generalAutofillEnabled"], false);
+        }
+    }
 
     #[test]
     fn the_window_shows_only_the_apps_own_page() {

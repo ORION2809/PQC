@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
+import { test } from 'node:test'
+
+// The sources name each other without an ending, as the build expects it.
+registerHooks({ resolve: (name, from, next) => next(/^\.\.?\/[^.]*$/.test(name) && from.parentURL?.includes('/src/') ? `${name}.ts` : name, from) })
+
+const PLACE = 'C:\\Users\\mira\\Downloads\\notes.exe'
+/** The app on another system. Each asks what it is when it starts. */
+async function on(userAgent, maxTouchPoints = 0) {
+  const asked = []
+  const define = (name, value) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true })
+  define('window', globalThis)
+  define('location', { search: '' })
+  define('addEventListener', () => {})
+  define('navigator', { userAgent, maxTouchPoints })
+  define('__TAURI_INTERNALS__', {
+    metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main', windowLabel: 'main' } },
+    transformCallback: () => 1,
+    invoke: async (command, args) => {
+      if (command !== 'plugin:event|listen') asked.push([command, args])
+      return command === 'plugin:dialog|save' ? PLACE : 1
+    },
+  })
+  return { asked, commands: () => asked.map(([command]) => command), ...(await import(`../src/system.ts?${encodeURIComponent(userAgent + maxTouchPoints)}`)) }
+}
+const [WINDOWS, MAC, LINUX, IPHONE] = ['Windows NT 10.0; Win64; x64', 'Macintosh; Intel Mac OS X 10_15_7', 'X11; Linux x86_64', 'iPhone; CPU iPhone OS 18_0 like Mac OS X']
+
+test('On Windows a saved file says that it came from elsewhere, once it’s there', async () => {
+  const windows = await on(WINDOWS)
+  assert.ok(await windows.saveFile('notes.exe', new Blob(['MZ'])))
+  assert.deepEqual(windows.commands(), ['plugin:dialog|save', 'plugin:fs|write_file', 'came_from_elsewhere'])
+  assert.deepEqual(windows.asked.at(-1)[1], { path: PLACE })
+  const linux = await on(LINUX)
+  await linux.saveFile('notes.txt', new Blob(['hello']))
+  assert.deepEqual(linux.commands(), ['plugin:dialog|save', 'plugin:fs|write_file'])
+})
+
+test('Windows and a Mac can be asked to keep the window out of pictures', async () => {
+  for (const system of [WINDOWS, MAC]) {
+    const { asked, shieldScreenHere } = await on(system)
+    shieldScreenHere(true)
+    await new Promise((done) => setTimeout(done, 50))
+    assert.deepEqual(asked, [['plugin:window|set_content_protected', { label: 'main', value: true }]])
+  }
+  for (const [system, fingers] of [[LINUX, 0], [IPHONE, 5], [MAC, 5]]) assert.equal((await on(system, fingers)).shieldScreenHere, undefined)
+})

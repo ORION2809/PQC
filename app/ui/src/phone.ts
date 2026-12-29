@@ -1,11 +1,12 @@
 /** What a phone does around the page: its bars, its keyboard and its back button. */
 import { call } from './call'
 import { app, notify, openRoom, shieldScreen, stayConnected } from './store'
+import { shieldScreenHere } from './system'
 
 declare global {
   interface Window {
     /** Made by MainActivity.kt. */
-    NacreScreen?: { ready(): void; dark(on: boolean): void; keep(call: boolean, connected: boolean): void; shield(on: boolean): void }
+    NacreScreen?: { ready(): void; dark(on: boolean): void; keep(call: boolean, connected: boolean): void; shield(on: boolean): void; copySecret(text: string): void }
     nacreBars?: (top: number, bottom: number) => void
     nacreBack?: () => boolean
   }
@@ -60,14 +61,17 @@ if (window.NacreScreen) {
   }
   for (const store of [call, app, notify, stayConnected]) store.subscribe(keep)
   keep()
+  screen.ready()
+}
+
+if (shieldScreenHere) {
   let shielded = false
   const shield = () => {
     const on = shieldScreen.get() ?? app.get().has_passcode
-    if (on !== shielded) screen.shield((shielded = on))
+    if (on !== shielded) shieldScreenHere!((shielded = on))
   }
   for (const store of [app, shieldScreen]) store.subscribe(shield)
   shield()
-  screen.ready()
 }
 
 const iPhone = /iPhone|iPad/.test(navigator.userAgent)

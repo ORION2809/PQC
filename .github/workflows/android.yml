@@ -24,8 +24,8 @@ jobs:
           sudo mkdir -p /mnt/target /mnt/avd && sudo chown "$USER" /mnt/target /mnt/avd
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-          sudo apt-get update -q && sudo apt-get install -qy xvfb ffmpeg imagemagick
-          rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+          "$GITHUB_WORKSPACE"/tests/ci/apt.sh xvfb ffmpeg imagemagick
+          "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
           rustup target add x86_64-linux-android
           echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
@@ -45,10 +45,11 @@ jobs:
             ~/.gradle/caches/modules-2
             ~/.gradle/wrapper
           key: gradle-${{ hashFiles('app/shell/Cargo.toml', 'app/shell/mobile/prepare_android.py') }}
+          restore-keys: gradle-
       - name: Servers for the test
         run: |
           python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
-          curl -fsSL https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz | sudo tar xz -C /usr/local/bin livekit-server
+          curl -fsSL --retry 5 --retry-all-errors https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz | sudo tar xz -C /usr/local/bin livekit-server
       - name: Interface
         working-directory: app/ui
         run: npm ci && npm run build
@@ -62,7 +63,7 @@ jobs:
           (cd ../ui && npx vite build)
           ../ui/node_modules/.bin/tauri android init --ci
           python3 mobile/prepare_android.py
-          ../ui/node_modules/.bin/tauri android build --ci --debug --apk --target x86_64 --features test-driver
+          ../../tests/ci/again.sh ../ui/node_modules/.bin/tauri android build --ci --debug --apk --target x86_64 --features test-driver
           mkdir -p ../../out && find gen/android -name '*.apk' -exec cp {} ../../out/nacre-debug.apk \;
           ls -la ../../out
       # Kept even when a later step fails, so that the next run starts from here.

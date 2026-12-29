@@ -290,10 +290,18 @@ impl Engine {
                 let change = async |known: &str| {
                     let request = assign!(change_password::v3::Request::new(new.clone()), {
                         auth: Some(password_auth(&client, known, None)),
-                        logout_devices: sign_out_others,
+                        // It would forget how this device renews its sign-in too, and that would
+                        // be signed out a few minutes later.
+                        logout_devices: false,
                     });
                     client.send(request).await.map(drop).map_err(wrong_password)
                 };
+                // First, because the app can be closed between the two, and then nobody would hear
+                // that whoever knew the old password is still in.
+                if sign_out_others {
+                    let gone = sign_out_others_of(&client, &old).await;
+                    gone.map_err(wrong_password)?;
+                }
                 let mut result = change(&old).await;
                 // Without an answer nobody knows which password counts now. The server takes the
                 // new one from whoever shows the new one, so that is how it says.
@@ -307,6 +315,14 @@ impl Engine {
                     }
                 }
                 result?;
+                // Whoever has signed in meanwhile, with the old one.
+                if sign_out_others && let Err(error) = sign_out_others_of(&client, &new).await {
+                    tracing::warn!("The other devices are still signed in: {error}");
+                    return Err(Error::new(
+                        "others_stay",
+                        "Your password is changed, but your other devices are still signed in. Remove them under Devices.",
+                    ));
+                }
                 done()
             }
             // The server ended the session, and what this device holds is still here.
@@ -328,6 +344,7 @@ impl Engine {
                 let WithPassword { password } = parse(args)?;
                 let _guard = self.0.switching.lock().await;
                 let active = self.active().await?;
+                crate::rooms::hand_all_over(&active.client, &password).await?;
                 let auth = password_auth(&active.client, &password, None);
                 let account = active.client.account();
                 let deleted = account.deactivate(None, Some(auth), true).await;
@@ -513,6 +530,7 @@ impl Engine {
             "device_id": client.device_id(),
             "server": client.homeserver(),
             "protection": protection,
+            "new_devices": crate::devices::to_ask_about(client).await?,
             "connection": connection_name(&active.sync.state().get()),
         }))
     }
@@ -943,10 +961,12 @@ impl Engine {
             key_check: Default::default(),
             endings: Default::default(),
             backup: Default::default(),
+            own_devices: Default::default(),
             files: Default::default(),
             gone: Default::default(),
             missing: Default::default(),
             reacting: Default::default(),
+            drafts: Default::default(),
             tasks: Default::default(),
         });
 
@@ -957,6 +977,7 @@ impl Engine {
         active.spawn(crate::rooms::mark_begun_chats(client.clone()));
         self.watch_gone(&active);
         self.watch_trust(&active);
+        self.watch_own_devices(&active);
         self.watch_calls(&active);
         self.watch_disappearing(&active);
         self.watch_files(&active).await;
@@ -1260,6 +1281,21 @@ pub(crate) async fn check_password(client: &Client, password: &str) -> Result<()
         .delete_devices(&[], Some(auth))
         .await
         .map_err(wrong_password)?;
+    Ok(())
+}
+
+/// Sign out every device of this person but this one.
+async fn sign_out_others_of(client: &Client, password: &str) -> Result<()> {
+    let all = patiently!(client.devices())?.devices.into_iter();
+    let own = client.device_id();
+    let others: Vec<_> = all
+        .map(|device| device.device_id)
+        .filter(|device| Some(&**device) != own)
+        .collect();
+    if others.is_empty() {
+        return Ok(());
+    }
+    patiently!(client.delete_devices(&others, Some(password_auth(client, password, None))))?;
     Ok(())
 }
 

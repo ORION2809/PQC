@@ -18,6 +18,7 @@ Encrypted: messages, files, reactions, who answers what, the history backup and 
 
 Readable: account names, display names and profile pictures, a hash of the password, who is in which
 chat with which role, chat names, descriptions and pictures, how long messages last in a chat, read marks,
+who is writing in which chat at the moment, how large each file is to the byte,
 when and how much someone sends, who deleted something and when, who calls whom and when, who compared emoji
 with whom, and IP addresses for as long as the server's settings say. Also each person's own lists: whom they
 blocked, which chats they muted, pinned, archived or marked unread, and what they type to find a person.
@@ -44,9 +45,12 @@ not "we store nothing about you".
 ## On the media server
 
 Encrypted sound and pictures, IP addresses, times, and who takes part, by their chat address.
+It sees who is muted and when a camera is on, but not who speaks when.
 It learns a hash in place of the chat's name.
 
 ## Not there at all
 
 No analytics, no advertising, no crash reports to anyone, no upload of contacts, no phone number, no
 e-mail address, no other companies' servers. Fonts and pictures come with the app.
+
+If the app crashes, the system may write a report of its own. Its settings say who gets that.

@@ -1,0 +1,61 @@
+/**
+ * Encrypted sound still has a size and a rhythm. With the settings that browsers and LiveKit choose,
+ * silence is a tenth as large as speech, and beside each packet its loudness is written in the open,
+ * for the media server to show who speaks. That tells everyone on the way who speaks when, and the
+ * sizes of a sentence can give away words. Here every packet is as large as the next, one goes out
+ * every 20 ms whether someone speaks or not, and nobody writes down how loud it is.
+ */
+export function evenly(sdp: string) {
+  const opus = new Set([...sdp.matchAll(/^a=rtpmap:(\d+) opus\//gim)].map(([, number]) => number))
+  const lines = sdp.split('\r\n').filter((line) => !/^a=extmap:\S+ urn:ietf:params:rtp-hdrext:(ssrc|csrc)-audio-level\b/i.test(line))
+  const settings = (line: string) => /^a=fmtp:(\d+) (.*)$/i.exec(line)
+  const missing = new Set(opus)
+  for (const line of lines) missing.delete(settings(line)?.[1] ?? '')
+  return lines.flatMap((line) => {
+    const [, number, all] = settings(line) ?? []
+    if (number && opus.has(number)) {
+      const kept = all.split(';').map((one) => one.trim()).filter((one) => one && !/^(usedtx|cbr)\s*=/i.test(one))
+      return [`a=fmtp:${number} ${[...kept, 'cbr=1'].join(';')}`]
+    }
+    const bare = /^a=rtpmap:(\d+) opus\//i.exec(line)?.[1]
+    return bare && missing.has(bare) ? [line, `a=fmtp:${bare} cbr=1`] : [line]
+  }).join('\r\n')
+}
+
+/** What the other end says it wants decides how this one sends. So that is where it's written. */
+export function sendEvenly(connection: typeof RTCPeerConnection | undefined = globalThis.RTCPeerConnection) {
+  if (!connection) return
+  const set: (this: RTCPeerConnection, said: RTCSessionDescriptionInit) => Promise<void> = connection.prototype.setRemoteDescription
+  connection.prototype.setRemoteDescription = function (this: RTCPeerConnection, said: RTCSessionDescriptionInit) {
+    return set.call(this, said?.sdp ? { type: said.type, sdp: evenly(said.sdp) } : said)
+  }
+}
+
+/** From here on it's a voice and not the noise of a room. */
+const VOICE = 0.02
+/** Between two words it's quiet for a moment. */
+const PAUSE = 600
+
+type Sound = { getStats(): Promise<RTCStatsReport> }
+
+/** Who speaks: the server isn't told any more, so each device hears it for itself. */
+export class Voices {
+  private last = new Map<string, number>()
+  private shown = ''
+  /** Listens once. `true` if something changed. */
+  async listen(all: Iterable<[identity: string, sound: Sound | undefined]>, now = Date.now()) {
+    const heard = await Promise.all([...all].map(async ([identity, sound]) => {
+      const stats = await sound?.getStats().catch(() => undefined)
+      const loud = Math.max(0, ...[...(stats?.values() ?? [])].filter((one) => (one.type === 'inbound-rtp' || one.type === 'media-source') && one.kind === 'audio').map((one) => one.audioLevel ?? 0))
+      return [identity, loud] as const
+    }))
+    for (const [identity, loud] of heard) if (loud > VOICE) this.last.set(identity, now)
+    const speaking = [...this.last.keys()].filter((one) => this.speaks(one, now)).sort().join()
+    const changed = speaking !== this.shown
+    this.shown = speaking
+    return changed
+  }
+  speaks(identity: string, now = Date.now()) {
+    return now - (this.last.get(identity) ?? -PAUSE) < PAUSE
+  }
+}

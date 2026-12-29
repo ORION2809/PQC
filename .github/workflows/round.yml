@@ -10,11 +10,11 @@ jobs:
   plan:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    outputs: { linux: "${{ steps.read.outputs.linux }}", minutes: "${{ steps.read.outputs.minutes }}", phones: "${{ steps.read.outputs.phones }}", round: "${{ steps.read.outputs.round }}" }
+    outputs: { linux: "${{ steps.read.outputs.linux }}", minutes: "${{ steps.read.outputs.minutes }}", phones: "${{ steps.read.outputs.phones }}", round: "${{ steps.read.outputs.round }}", iphones: "${{ steps.read.outputs.iphones }}" }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - id: read
-        run: for key in linux minutes phones round; do echo "$key=$(jq -c .$key tests/users/round.json)" >> "$GITHUB_OUTPUT"; done
+        run: for key in linux minutes phones round iphones; do echo "$key=$(jq -c .$key tests/users/round.json)" >> "$GITHUB_OUTPUT"; done
   linux:
     needs: plan
     strategy:
@@ -37,15 +37,15 @@ jobs:
         if: steps.built.outputs.cache-hit != 'true'
         working-directory: app
         run: |
-          rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+          "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
           cargo build --locked -p nacre-bridge -p nacre-call-token
           mkdir -p ../built && strip -o ../built/nacre-bridge target/debug/nacre-bridge && strip -o ../built/nacre-call-token target/debug/nacre-call-token
       - name: Servers and interface
         run: |
           python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
-          curl -fsSL https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz | sudo tar xz -C /usr/local/bin livekit-server
+          curl -fsSL --retry 5 --retry-all-errors https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz | sudo tar xz -C /usr/local/bin livekit-server
           cc -shared -fPIC -O2 -o /tmp/shim.so tests/users/shim.c -ldl
-          sudo apt-get update -q && sudo apt-get install -qy xvfb > /dev/null
+          "$GITHUB_WORKSPACE"/tests/ci/apt.sh xvfb > /dev/null
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null || true
           cd app/ui && npm ci && npx vite build && node node_modules/electron/install.js
       - name: A round
@@ -70,8 +70,8 @@ jobs:
           sudo mkdir -p /mnt/target /mnt/avd && sudo chown "$USER" /mnt/target /mnt/avd
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-          sudo apt-get update -q && sudo apt-get install -qy xvfb > /dev/null
-          rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+          "$GITHUB_WORKSPACE"/tests/ci/apt.sh xvfb > /dev/null
+          "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
           rustup target add x86_64-linux-android
           echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
@@ -93,7 +93,7 @@ jobs:
       - name: Servers and interface
         run: |
           python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
-          curl -fsSL https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz | sudo tar xz -C /usr/local/bin livekit-server
+          curl -fsSL --retry 5 --retry-all-errors https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz | sudo tar xz -C /usr/local/bin livekit-server
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null || true
           cd app/ui && npm ci && npm run build && node node_modules/electron/install.js
       - name: Engine and the Android app
@@ -104,7 +104,7 @@ jobs:
           python3 ../licences.py && (cd ../ui && npx vite build)
           ../ui/node_modules/.bin/tauri android init --ci
           python3 mobile/prepare_android.py
-          ../ui/node_modules/.bin/tauri android build --ci --debug --apk --target x86_64 --features test-driver
+          ../../tests/ci/again.sh ../ui/node_modules/.bin/tauri android build --ci --debug --apk --target x86_64 --features test-driver
           mkdir -p ../../phone && find gen/android -name '*.apk' -exec cp {} ../../phone/nacre-debug.apk \;
           cp /mnt/target/debug/nacre-bridge /mnt/target/debug/nacre-call-token ../../phone/
       - name: Emulator
@@ -139,7 +139,8 @@ jobs:
           adb shell top -b -n 1 -m 12 | cut -c1-150 || true
   iphone:
     needs: plan
-    if: needs.plan.outputs.phones != '0'
+    # Macs are few, and the iPhone test needs them too.
+    if: needs.plan.outputs.phones != '0' && needs.plan.outputs.iphones == 'true'
     runs-on: macos-15
     timeout-minutes: 170
     env: { CARGO_INCREMENTAL: 0 }
@@ -151,7 +152,7 @@ jobs:
         with: { go-version: stable, cache: false }
       - name: Prepare the machine
         run: |
-          rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+          "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
           rustup target add aarch64-apple-ios-sim
           HOMEBREW_NO_AUTO_UPDATE=1 brew install -q xcodegen
           git clone -q --depth 1 --branch v1.14.1 https://github.com/livekit/livekit /tmp/livekit

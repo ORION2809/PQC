@@ -151,6 +151,8 @@ async function line(ports, seed, port = 0) {
   const me = { mode: 'good', counts: { asked: 0, lost: 0, unanswered: 0, refused: 0 } }
   const server = http.createServer((request, answer) => {
     me.counts.asked++
+    // Over https the app itself gives a dead connection up after 15 seconds. Here it can't, so the line does.
+    if ((request.socket.stale || me.mode === 'hang') && process.env.LINE_GIVES_UP) setTimeout(() => request.socket.destroy(), Number(process.env.LINE_GIVES_UP))
     if (request.socket.stale) return void me.counts.lost++
     // 'unsent': everything works but messages. 'noticket': everything but joining calls. 'nonews': everything but what others do.
     if (me.mode === 'cut' || (me.mode === 'unsent' && /\/send\/m\.room\./.test(request.url)) || (me.mode === 'noticket' && request.url.startsWith('/_nacre/call/')) || (me.mode === 'nonews' && /\/sync(\?|$)/.test(request.url))) return request.destroy()
@@ -160,6 +162,11 @@ async function line(ports, seed, port = 0) {
     if (me.mode === 'refused' && /\/delayed_event\//.test(request.url) && (me.counts.expired = (me.counts.expired ?? 0) + 1) <= 2) {
       request.resume()
       return void answer.writeHead(401, { 'content-type': 'application/json' }).end('{"errcode":"M_UNKNOWN_TOKEN","error":"Access token has expired","soft_logout":true}')
+    }
+    // 'toolarge': the server takes no message, and says that it's too long.
+    if (me.mode === 'toolarge' && /\/send\/m\.room\./.test(request.url)) {
+      request.resume()
+      return void answer.writeHead(413, { 'content-type': 'application/json' }).end('{"errcode":"M_TOO_LARGE","error":"event too large"}')
     }
     const bad = me.mode === 'lossy'
     // The request never arrives.
@@ -189,6 +196,8 @@ async function line(ports, seed, port = 0) {
         if (request.socket.stale) return void from.resume()
         answer.writeHead(from.statusCode, from.headers)
         from.pipe(answer)
+        // For whoever wants to see what the server said.
+        if (me.heard) { const parts = []; from.on('data', (part) => parts.push(part)); from.on('end', () => me.heard(request, from, Buffer.concat(parts))) }
         from.on('error', () => answer.destroy())
       })
       forward.on('error', () => answer.destroy())

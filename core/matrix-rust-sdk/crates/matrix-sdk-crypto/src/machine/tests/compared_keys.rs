@@ -23,7 +23,7 @@ use vodozemac::{Ed25519SecretKey, MlDsaRole};
 
 use super::signed_sessions::{Person, alice, bob, both};
 use crate::{
-    OlmMachineBuilder, Sas, VerificationRequest,
+    LocalTrust, OlmMachineBuilder, Sas, VerificationRequest,
     identities::certificate::{HybridSigner, certify, testing::require_certificates},
     olm::PrivateCrossSigningIdentity,
     store::MemoryStore,
@@ -380,6 +380,39 @@ async fn test_a_new_device_of_our_own_shows_its_key() {
         let status = laptop.machine.cross_signing_status().await;
         assert!(status.is_complete(), "{status:?}");
     }
+}
+
+/// While the people look at the pictures, a certificate appears that gives the
+/// new device another key than the one that they compare.
+#[async_test]
+async fn test_a_new_device_that_got_another_key_is_not_approved() {
+    let (phone, laptop) = phone_and_laptop().await;
+    let comparison = Comparison::start(&laptop, &phone, &nothing).await;
+    assert!(comparison.are_same());
+
+    let seeds = [
+        phone.identity.master_key.lock().await.as_ref().unwrap().export_seed(),
+        phone.identity.self_signing_key.lock().await.as_ref().unwrap().export_seed(),
+    ];
+    let [master, self_signing] = seeds.map(|seed| Ed25519SecretKey::from_base64(&seed).unwrap());
+    let other = Ed25519SecretKey::new().ml_dsa_65(MlDsaRole::Device);
+    let mut keys = laptop.account().await.device_keys();
+    phone.identity.sign_device_keys(&mut keys).await.unwrap();
+    certify(
+        &mut keys,
+        &other,
+        &HybridSigner::new(&master, MlDsaRole::Master),
+        &HybridSigner::new(&self_signing, MlDsaRole::SelfSigning),
+    )
+    .unwrap();
+    show(&[phone.device_keys(true).await, keys], &phone.identity, &phone).await;
+    let shown = phone.device_of(&laptop).await.hybrid().unwrap().ml_dsa_key.clone();
+    assert_eq!(&shown, other.public_key());
+
+    comparison.confirm(&laptop, &phone).await;
+    let device = phone.device_of(&laptop).await;
+    assert_ne!(device.local_trust_state(), LocalTrust::Verified);
+    assert_eq!(device.hybrid().unwrap().ml_dsa_key, shown);
 }
 
 /// The server puts another key in its place, or takes it out.

@@ -25,7 +25,7 @@ jobs:
         if: steps.built.outputs.cache-hit != 'true'
         working-directory: app
         run: |
-          rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+          "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
           cargo build --locked -p nacre-bridge -p nacre-call-token
           mkdir -p ../built && strip -o ../built/nacre-bridge target/debug/nacre-bridge && strip -o ../built/nacre-call-token target/debug/nacre-call-token
           cd ../core/matrix-rust-sdk && CARGO_TARGET_DIR=../../app/target cargo test -p matrix-sdk-search --lib
@@ -49,9 +49,9 @@ jobs:
       - name: Servers and interface
         run: |
           python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
-          curl -fsSL https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz | sudo tar xz -C /usr/local/bin livekit-server
+          curl -fsSL --retry 5 --retry-all-errors https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz | sudo tar xz -C /usr/local/bin livekit-server
           cc -shared -fPIC -O2 -o /tmp/shim.so tests/users/shim.c -ldl
-          sudo apt-get update -q && sudo apt-get install -qy xvfb > /dev/null
+          "$GITHUB_WORKSPACE"/tests/ci/apt.sh xvfb > /dev/null
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null || true
           cd app/ui && npm ci && npx vite build && node node_modules/electron/install.js
       - name: The steps of each bug

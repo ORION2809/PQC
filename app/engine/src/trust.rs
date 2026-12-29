@@ -439,10 +439,33 @@ impl Engine {
             "trust.devices" => {
                 let user = client.user_id().expect("signed in");
                 let known = encryption.get_user_devices(user).await?;
-                let devices: Vec<_> = client
-                    .devices()
-                    .await?
-                    .devices
+                let added = crate::devices::added(client).await?;
+                let listed = client.devices().await?.devices;
+                // An approved device gets keys whether the server lists it here or not.
+                let is_listed =
+                    |device: &Device| listed.iter().any(|one| one.device_id == device.device_id());
+                let mut hidden = own_other_devices(client).await?;
+                // One that was signed out a moment ago isn't hidden. Only this device hasn't heard.
+                if !hidden.iter().all(is_listed) {
+                    encryption.request_user_identity(user).await?;
+                    hidden = own_other_devices(client).await?;
+                }
+                hidden.retain(|device| !is_listed(device));
+                let hidden: Vec<_> = hidden
+                    .into_iter()
+                    .map(|device| {
+                        json!({
+                            "id": device.device_id(),
+                            "name": device.display_name().map(tidy),
+                            "last_seen": null,
+                            "this": false,
+                            "approved": true,
+                            "certificate": device.has_certificate(),
+                            "added": added(&device),
+                        })
+                    })
+                    .collect();
+                let devices: Vec<_> = listed
                     .into_iter()
                     .map(|device| {
                         let keys = known.get(&device.device_id);
@@ -452,11 +475,24 @@ impl Engine {
                             "last_seen": device.last_seen_ts.map(|at| crate::disappearing::sane(at.get().into())),
                             "this": Some(&*device.device_id) == client.device_id(),
                             "approved": keys.as_ref().is_some_and(|keys| keys.is_cross_signed_by_owner()),
-                            "certificate": keys.is_some_and(|keys| keys.has_certificate()),
+                            "certificate": keys.as_ref().is_some_and(|keys| keys.has_certificate()),
+                            "added": keys.as_ref().and_then(&added),
                         })
                     })
+                    .chain(hidden)
                     .collect();
                 Some(json!({ "devices": devices }))
+            }
+            // "It was me", about what `new_devices` of the state shows.
+            "trust.know_devices" => {
+                #[derive(Deserialize)]
+                struct Mine {
+                    devices: Vec<OwnedDeviceId>,
+                }
+                let Mine { devices } = parse(args)?;
+                crate::devices::are_known(&active, &devices).await?;
+                self.emit("app.state", self.state().await?);
+                done()
             }
             "trust.rename_device" => {
                 let DeviceArg { device, name, .. } = parse(args)?;
@@ -1263,7 +1299,7 @@ fn cancelled(reason: &str, code: &CancelCode) -> Value {
 
 /// The name of a device as whoever signed in wrote it, without what could turn the text around
 /// or hide in it, and not longer than a line.
-fn tidy(name: &str) -> String {
+pub(crate) fn tidy(name: &str) -> String {
     let hidden = |sign: &char| {
         sign.is_control()
             || matches!(sign, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'

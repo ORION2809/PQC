@@ -2,6 +2,9 @@
 import { inApp } from './engine'
 import { fileName } from './names'
 
+export const PHONE = /Android|iPhone|iPad/.test(navigator.userAgent)
+const WINDOWS = /Windows/.test(navigator.userAgent)
+
 /** Save bytes where the person says. False when they changed their mind. */
 export async function saveFile(name: string, bytes: Blob): Promise<boolean> {
   if (inApp) {
@@ -9,6 +12,8 @@ export async function saveFile(name: string, bytes: Blob): Promise<boolean> {
     const place = await save({ defaultPath: fileName(name) })
     if (!place) return false
     await writeFile(place, new Uint8Array(await bytes.arrayBuffer()))
+    // Windows then asks before it starts a program that somebody sent.
+    if (WINDOWS) await (await import('@tauri-apps/api/core')).invoke('came_from_elsewhere', { path: place })
     return true
   }
   const link = document.createElement('a')
@@ -18,6 +23,14 @@ export async function saveFile(name: string, bytes: Blob): Promise<boolean> {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000)
   return true
 }
+
+/** Windows can keep a picture of every window for its own search, and other programs can take one too. Linux has no way to ask for less. */
+const shieldWindow = async (on: boolean) => (await import('@tauri-apps/api/window')).getCurrentWindow().setContentProtected(on)
+export const shieldScreenHere: ((on: boolean) => void) | undefined =
+  window.NacreScreen ? (on) => window.NacreScreen!.shield(on)
+  // An iPad says that it's a Mac.
+  : inApp && !PHONE && (WINDOWS || (/Mac OS/.test(navigator.userAgent) && !navigator.maxTouchPoints)) ? (on) => void shieldWindow(on).catch(() => {})
+  : undefined
 
 export async function openLink(url: string) {
   if (inApp) await (await import('@tauri-apps/plugin-opener')).openUrl(url)
@@ -35,6 +48,5 @@ if (inApp) {
   })
 }
 
-export const PHONE = /Android|iPhone|iPad/.test(navigator.userAgent)
 /** Whether someone looks at the app. A web view on a phone can be in front without having the focus. */
 export const inView = () => (PHONE ? document.visibilityState === 'visible' : document.hasFocus())

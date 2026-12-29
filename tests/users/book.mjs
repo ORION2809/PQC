@@ -14,19 +14,24 @@ export class Book {
     this.events = new Map()
     this.timers = new Map()
     this.next = 0
+    /** How far a day that passed for everyone has moved the clocks, the server's too. */
+    this.ahead = 0
   }
+  now() { return Date.now() + this.ahead }
   token(dice) { return `${(this.next++).toString(36).padStart(3, '0')}${Math.floor(dice.next() * 46656).toString(36).padStart(3, '0')}` }
   key = (room, token) => `${room} ${token}`
 
   /** A device's engine answered. */
   heard(gadget, { command, args, error }) {
-    const at = Date.now()
+    const at = this.now()
     if (command === 'timeline.send' || command === 'timeline.send_file') {
       const token = TOKEN.exec(args.text ?? `${args.caption ?? ''} ${args.name ?? ''}`)?.[1]
       if (!token) return
       const key = this.key(args.room, token)
       const note = this.notes.get(key) ?? { key, token, room: args.room, user: gadget.owner.user, device: gadget.name, at, text: command === 'timeline.send' ? args.text.trim() : (args.caption ?? '').trim(), file: command === 'timeline.send_file' ? args.name : null, sent: 0, unsure: 0, refused: 0, texts: null, deleted: null }
       note.last = at
+      // Whoever passes it on into the same chat.
+      ;(note.by ??= new Set()).add(gadget.owner.user)
       if (!error) note.sent++
       else if (error.code === 'gone' || error.code === 'bridge') note.unsure++
       else note.refused++

@@ -42,6 +42,18 @@ pub fn ahead() -> Option<i64> {
     Some(AHEAD.load(Ordering::Relaxed)).filter(|ahead| *ahead != UNKNOWN)
 }
 
+/// What the server writes on an event that it gets now, as far as this device
+/// can tell. A difference that no time zone explains isn't believed.
+#[cfg(feature = "post-quantum")]
+pub(crate) fn there() -> ruma::MilliSecondsSinceUnixEpoch {
+    use ruma::{MilliSecondsSinceUnixEpoch, UInt};
+    const TOO_FAR: u64 = 26 * 60 * 60 * 1000;
+    let now = MilliSecondsSinceUnixEpoch::now();
+    let ahead = ahead().filter(|ahead| ahead.unsigned_abs() <= TOO_FAR).unwrap_or(0);
+    let there = u64::from(now.get()).saturating_add_signed(ahead);
+    UInt::new(there).map_or(now, MilliSecondsSinceUnixEpoch)
+}
+
 /// Start with what was known the last time, until the server answers.
 pub fn start_with(ahead: i64) {
     let _ = AHEAD.compare_exchange(UNKNOWN, ahead, Ordering::Relaxed, Ordering::Relaxed);

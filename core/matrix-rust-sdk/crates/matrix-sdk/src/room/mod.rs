@@ -2558,6 +2558,10 @@ impl Room {
                 // has joined, because someone it doesn't know about would never get the key.
                 #[cfg(feature = "post-quantum")]
                 self.ask_send_guard().await?;
+                #[cfg(feature = "post-quantum")]
+                self.client.encryption().go_on_if_store_went_back().await?;
+                #[cfg(feature = "post-quantum")]
+                let _sharing = self.client.locks().sharing_room_keys.read().await;
 
                 {
                     let members = self
@@ -4010,6 +4014,13 @@ impl Room {
         // The room itself is last: if something before it fails, or the app is
         // closed, the rest can still be found and forgotten later.
         self.client.base_client().forget_room(room_id).await?;
+
+        // What it knew of messages that couldn't be sent would stay on top
+        // for good if the user comes back, and it would never hear of new
+        // events, because it listens to the old event cache.
+        if let Some(latest_events) = self.client.latest_events().await {
+            latest_events.forget_room(room_id).await;
+        }
 
         Ok(())
     }

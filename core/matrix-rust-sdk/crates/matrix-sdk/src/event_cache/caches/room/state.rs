@@ -12,7 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{iter::empty, mem};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    iter::empty,
+    mem,
+};
 
 use eyeball::SharedObservable;
 use eyeball_im::VectorDiff;
@@ -548,6 +552,98 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         self.propagate_changes().await
     }
 
+    /// Insert the new ones of these events, oldest first, next to those that
+    /// stand behind the gap already. Returns the ones that were inserted.
+    ///
+    /// Not part of the upstream SDK. To be called for a gap that isn't one,
+    /// see [`AroundGap::RightAfterOlderOnes`].
+    ///
+    /// [`AroundGap::RightAfterOlderOnes`]: super::super::event_linked_chunk::AroundGap::RightAfterOlderOnes
+    pub(super) async fn insert_next_to_known_events(
+        &mut self,
+        gap: ChunkIdentifier,
+        events: Vec<Event>,
+        mut in_memory_events: Vec<(OwnedEventId, Position)>,
+        mut in_store_events: Vec<(OwnedEventId, Position)>,
+    ) -> Result<Vec<Event>, EventCacheError> {
+        let linked_chunk = &self.state.room_linked_chunk;
+        let chunks_behind = linked_chunk
+            .chunks()
+            .map(|chunk| chunk.identifier())
+            .skip_while(|identifier| *identifier != gap)
+            .skip(1)
+            .collect::<Vec<_>>();
+
+        let mut settled = events
+            .iter()
+            .filter_map(|event| {
+                let (_, position) = in_memory_events
+                    .iter()
+                    .find(|(event_id, _)| event.event_id() == Some(event_id))?;
+                chunks_behind
+                    .contains(&position.chunk_identifier())
+                    .then(|| Some((event, linked_chunk.event_order(*position)?)))?
+            })
+            .collect::<Vec<_>>();
+
+        // One of ours can stand in the wrong place, see
+        // `EventLinkedChunk::stand_in_this_order`. Only one event stays then,
+        // and all others are put around it.
+        if !settled.is_sorted_by_key(|(_, order)| *order) {
+            let own_user_id = Some(&self.state.own_user_id);
+            let index = settled
+                .iter()
+                .position(|(event, _)| event.sender().as_ref() != own_user_id)
+                .unwrap_or_default();
+            settled = vec![settled[index]];
+        }
+
+        let settled = settled
+            .into_iter()
+            .filter_map(|(event, _)| Some(event.event_id()?.to_owned()))
+            .collect::<BTreeSet<_>>();
+
+        in_memory_events.retain(|(event_id, _)| !settled.contains(event_id));
+        in_store_events.retain(|(event_id, _)| !settled.contains(event_id));
+        self.remove_events(in_memory_events, in_store_events).await?;
+
+        // Each new event goes behind the known one before it, or before the
+        // first known one.
+        let positions = self
+            .state
+            .room_linked_chunk
+            .events()
+            .filter_map(|(position, event)| {
+                let event_id = settled.get(event.event_id()?)?;
+                Some((event_id.clone(), position))
+            })
+            .collect::<BTreeMap<_, _>>();
+        let is_settled =
+            |event: &Event| event.event_id().and_then(|event_id| positions.get(event_id)).copied();
+
+        let Some(mut place) = events.iter().find_map(is_settled) else { return Ok(Vec::new()) };
+        let mut insertions = vec![(place, Vec::new())];
+
+        for event in &events {
+            if let Some(position) = is_settled(event) {
+                place = Position::new(position.chunk_identifier(), position.index() + 1);
+                insertions.push((place, Vec::new()));
+            } else if let Some((_, group)) = insertions.last_mut() {
+                group.push(event.clone());
+            }
+        }
+
+        // Insert from the back, so that the positions before stay valid.
+        for (position, group) in insertions.iter().rev().filter(|(_, group)| !group.is_empty()) {
+            self.state
+                .room_linked_chunk
+                .insert_events_at(*position, group.clone())
+                .expect("a known event must exist at its position");
+        }
+
+        Ok(insertions.into_iter().flat_map(|(_, group)| group).collect())
+    }
+
     /// Drop the gaps that stand before this one with no events in between.
     ///
     /// Not part of the upstream SDK. In a busy room each sync brings a gap and
@@ -716,6 +812,24 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         }
 
         let has_new_gap = prev_batch_token.is_some();
+
+        // Not part of the upstream SDK: this answer left the server before our
+        // newest events got there, and what comes before it is missing. They
+        // were sent after all that it tells, so they go behind it. In front of
+        // the gap they would be gone from the screen until the next sync.
+        if has_new_gap
+            && !from_send_queue
+            && let Some(newest) = events.last().and_then(|event| event.timestamp())
+        {
+            for (position, event_id, event) in self.send_queue_events_after_last_gap() {
+                if event.timestamp().is_some_and(|sent| sent > newest)
+                    && !events.iter().any(|event| event.event_id() == Some(&event_id))
+                {
+                    in_memory_duplicated_event_ids.push((event_id, position));
+                    events.push(event);
+                }
+            }
+        }
 
         // Our sent events that sync hasn't returned yet are replaced in place
         // below instead of being removed.

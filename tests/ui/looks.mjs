@@ -69,6 +69,8 @@ const SHOTS = [
   ['new-chat-desktop', DESKTOP, 'demo=chats&open=tomas', 'light', click('New chat')],
   ['new-chat-phone-dark', PHONE, 'demo=chats', 'dark', click('New chat')],
   ['verify-desktop', DESKTOP, 'demo=verify&open=tomas', 'light', async (page) => { await page.getByTestId('emoji').waitFor() }],
+  ['added-desktop', DESKTOP, 'demo=added&open=tomas', 'light', async (page) => { await page.getByText('Did you add this device?').waitFor() }],
+  ['added-phone-dark', PHONE, 'demo=added&open=tomas', 'dark', async (page) => { await page.getByRole('button', { name: 'No', exact: true }).click(); await page.getByText('New since').waitFor() }],
   ['verify-phone-dark', PHONE, 'demo=verify&open=tomas', 'dark', async (page) => { await page.getByTestId('emoji').waitFor() }],
   ['incoming-desktop', DESKTOP, 'demo=incoming&open=tomas', 'light', async (page) => { await page.getByTestId('incoming').waitFor() }],
   ['incoming-phone-dark', PHONE, 'demo=incoming', 'dark', async (page) => { await page.getByTestId('incoming').waitFor() }],

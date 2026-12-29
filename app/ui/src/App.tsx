@@ -3,6 +3,7 @@ import { leaveCall } from './call'
 import { CallLayer } from './screens/Call'
 import { Home } from './screens/Home'
 import { Approve, Damaged, Lock, Recovery, SignInAgain, Welcome } from './screens/Start'
+import { NewDevices } from './screens/Settings'
 import { VerificationDialog } from './screens/Verify'
 import { Mark, Toasts } from './parts/basics'
 import { Boundary, Failed } from './parts/Boundary'
@@ -35,6 +36,7 @@ export function App() {
       </Boundary>
       <Boundary instead={(again) => <CallFailed again={again} />}><CallLayer /></Boundary>
       <Boundary instead={() => null}><VerificationDialog /></Boundary>
+      <Boundary instead={() => null}><NewDevices /></Boundary>
       <Toasts />
     </>
   )

@@ -307,6 +307,11 @@ pub(crate) struct ClientLocks {
     #[cfg(feature = "e2e-encryption")]
     pub(crate) encrypting: RoomLocks,
 
+    /// Held by those who share a room key, so that nobody replaces all sessions
+    /// in the middle of it.
+    #[cfg(all(feature = "e2e-encryption", feature = "post-quantum"))]
+    pub(crate) sharing_room_keys: RwLock<()>,
+
     /// Lock making sure we're only doing one key claim request at a time.
     #[cfg(feature = "e2e-encryption")]
     pub(crate) key_claim_lock: Mutex<()>,
@@ -4746,7 +4751,9 @@ impl Client {
     /// have changed since the app looked at it. The guard sees the same members
     /// that the key would go to. When it says no, the message stays in the
     /// queue as failed, with the guard's reason as a
-    /// [`QueueWedgeError::GenericApiError`]. Only the first guard counts.
+    /// [`QueueWedgeError::GenericApiError`]. With
+    /// [`TRY_AGAIN`](crate::send_queue::TRY_AGAIN) it waits instead. Only the
+    /// first guard counts.
     ///
     /// [`QueueWedgeError::GenericApiError`]: matrix_sdk_base::store::QueueWedgeError::GenericApiError
     #[cfg(feature = "post-quantum")]

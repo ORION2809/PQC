@@ -19,6 +19,8 @@ export type AppState = {
   server?: string
   protection?: Protection
   connection?: 'online' | 'connecting' | 'offline'
+  /** Approved an hour ago or earlier, and the user hasn't said yet that they know them. */
+  new_devices?: { id: string; name: string | null; at: number }[]
 }
 
 export type Content = {
@@ -88,6 +90,8 @@ export type RoomSummary = {
   invited: boolean
   /** Someone else took the user out of it. It can only be read. */
   over?: boolean
+  /** The other one of a chat for two went out of it. Nothing is sent there any more. */
+  left?: boolean
   inviter: { user_id?: string; name?: string } | null
   encrypted: boolean
   unread: number
@@ -124,6 +128,8 @@ export type RoomInfo = {
   encrypted: boolean
   disappearing: number | null
   people: Person[]
+  /** Who becomes admin when you, the only one, leave. */
+  heir?: string | null
   can: Record<'rename' | 'invite' | 'remove' | 'set_roles' | 'set_disappearing', boolean>
 }
 

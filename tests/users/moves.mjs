@@ -11,7 +11,7 @@ import { REPO } from './stack.mjs'
 const chats = async (g) => ((await g.rooms()) ?? []).filter((one) => !one.invited && !one.over)
 const some = async (g, c) => { const all = await chats(g); return all.length ? c.dice.pick(all).id : null }
 /** The chat that is open, mostly. Now and then another one. */
-const here = async (g, c) => { const now = await g.look(); return now.open && c.dice.chance(0.75) ? now.room : some(g, c) }
+const here = async (g, c) => { const now = await g.look(); return now.open && !now.blocked && c.dice.chance(0.75) ? now.room : some(g, c) }
 const message = (c, g) => `${words(g.owner.words, c.dice)} #${c.book.token(c.dice)}`.trim()
 const others = (c, g) => Object.values(c.people).filter((one) => one !== g.owner && one.ready)
 
@@ -330,7 +330,7 @@ export const MOVES = {
   search: {
     often: 0.8,
     async plan(g, c) {
-      const mine = [...c.book.notes.values()].filter((one) => one.user === g.owner.user && one.sent && !one.edited && !one.deleted && !one.file && one.at < Date.now() - 20_000 && c.book.fate(one.room, one.at).kind === 'stays')
+      const mine = [...c.book.notes.values()].filter((one) => one.user === g.owner.user && one.sent && !one.edited && !one.deleted && !one.file && one.at < c.book.now() - 20_000 && c.book.fate(one.room, one.at).kind === 'stays')
       const note = c.dice.pick(mine)
       const word = note && note.text.replace(TOKEN, '').match(/[\p{L}\p{M}]{4,}/u)?.[0]
       return word ? { word, token: note.token, room: note.room, jump: c.dice.chance(0.5) } : null
@@ -351,13 +351,20 @@ export const MOVES = {
       const other = await g.look()
       if (other.query) { if (other.open && g.size !== 'desktop') await g.button('Back to chats').click().catch(() => {}); await g.button('Clear search').click().catch(() => {}) }
       // The newest twenty of a chat are shown, so only no result at all is wrong.
-      if (there && !found && g.since < Date.now() - 120_000) return { finding: 'search-misses', words: 'Search finds nothing for a word that this person wrote themselves', seen: { word, token, list } }
+      if (there && !found && g.since < Date.now() - 120_000) {
+        // What helps to find out why: when it reached the server, what the engine finds, and whether it's found a little later.
+        const ask = () => g.page.evaluate((query) => window.ear.run('timeline.search', { query }).then((one) => JSON.stringify(one).slice(0, 300), (one) => one.message), word)
+        const event = [...c.book.events].filter(([, key]) => key.endsWith(` ${token}`)).map(([id]) => id)
+        const sent = [...(c.book.server?.() ?? new Map()).values()].flat().find((one) => event.includes(one.id))?.at
+        const engine = [await ask()]; await wait(20_000); engine.push(await ask())
+        return { finding: 'search-misses', words: 'Search finds nothing for a word that this person wrote themselves', seen: { word, token, list, sent: sent ? c.book.now() - sent : null, engine } }
+      }
     },
   },
   // ---------------------------------------------------------------- calls
   call: { often: 0.7, async plan(g, c) { if ((await g.look()).call || c.calls === false) return null; const room = c.dice.pick((await chats(g)).filter((one) => !one.archived && one.people > 1)); return room && { room: room.id, video: c.dice.chance(0.4) } }, async go(g, { room, video }) { await at(g, room); await g.button(video ? 'Video call' : 'Voice call').click(); await until(async () => (await g.look()).call, 8000) } },
   answer: { often: 45, plan: async (g) => ((await g.look()).incoming ? {} : null), async go(g) { await g.button('Answer').click(); await until(async () => (await g.look()).call, 8000) } },
-  declinecall: { often: 8, plan: async (g) => ((await g.look()).incoming ? {} : null), async go(g) { await g.button('Decline').click() } },
+  declinecall: { often: 8, plan: async (g) => ((await g.look()).incoming ? {} : null), async go(g) { await g.page.getByTestId('incoming').getByRole('button', { name: 'Decline' }).click() } },
   joincall: { often: 3, plan: async (g) => { const now = await g.look(); return now.ongoing && !now.call ? {} : null }, async go(g) { await g.page.locator('.ongoing').getByRole('button', { name: 'Join' }).click(); await until(async () => (await g.look()).call, 8000) } },
   incall: {
     often: 6, plan: async (g, c) => ((await g.look()).call ? { what: c.dice.pick(['Mute', 'Unmute', 'Turn the camera on', 'Turn the camera off', 'Make the call small', 'Open the call', 'Show who speaks', 'Show everyone', 'Microphone, camera and speaker']) } : null),
@@ -507,12 +514,12 @@ export const MOVES = {
       const { page } = g
       await g.home()
       await page.keyboard.press('Control+k')
-      await page.keyboard.type(name.slice(0, 12))
+      await page.keyboard.type([...name].slice(0, 12).join(''))
       await wait(500)
       await page.keyboard.press('ArrowDown')
       if (!(await page.evaluate(() => document.activeElement?.classList.contains('chat-row')))) { await g.home(); return { note: 'the arrow key found no chat' } }
       await page.keyboard.press('Enter')
-      if (!(await until(() => page.evaluate(() => document.activeElement?.tagName === 'TEXTAREA'), 5000))) return { finding: 'keyboard-no-focus', words: 'After opening a chat with the keyboard, typing goes nowhere', seen: await g.look() }
+      if (!(await until(() => page.evaluate(() => document.activeElement?.tagName === 'TEXTAREA'), 5000))) return (await g.look()).blocked ? { note: 'nothing can be written there' } : { finding: 'keyboard-no-focus', words: 'After opening a chat with the keyboard, typing goes nowhere', seen: await g.look() }
       if ((await g.look()).room !== room) { await g.home(); return { note: 'two chats with the same name' } }
       await page.keyboard.press('Control+a')
       await page.keyboard.type(text)
@@ -559,7 +566,7 @@ async function unlock(g, code = g.owner.code) {
   await g.button('Unlock').click()
   if (!(await until(async () => (await g.look()).heading === 'home', 40_000))) throw new Error(`unlocking ends at “${(await g.look()).heading}”: ${(await g.look()).problems}`)
 }
-export { unlock }
+export { settings, unlock }
 async function person(g, room, nth, entry) {
   await details(g, room)
   const all = g.page.locator('.details .person')

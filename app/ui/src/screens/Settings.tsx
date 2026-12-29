@@ -7,6 +7,7 @@ import { lockNow } from '../lock'
 import { portrait } from '../media'
 import { allowNotifications } from '../notifications'
 import { app, attempt, identities, lockAfter, notify, readReceipts, say, shieldScreen, stayConnected, textSize, theme, type Theme, useStore } from '../store'
+import { PHONE, shieldScreenHere } from '../system'
 import type { Person } from '../types'
 import { PersonRow } from './NewChat'
 import { Prove, Recovery, StartOver } from './Start'
@@ -171,7 +172,37 @@ function ProtectionPage() {
   )
 }
 
-type Device = { id: string; name: string | null; last_seen: number | null; this: boolean; approved: boolean; certificate: boolean }
+type Device = { id: string; name: string | null; last_seen: number | null; this: boolean; approved: boolean; certificate: boolean; added?: number | null }
+
+/** Whoever adds a device to someone's account reads everything from then on. So its owner is asked. */
+export function NewDevices() {
+  const { new_devices: added = [], phase } = useStore(app)
+  const which = added.map((device) => device.id).join()
+  const [page, setPage] = useState<'devices' | 'account' | null>(null)
+  /** Looked at, but not answered. The next start asks again, and another device does at once. */
+  const [later, setLater] = useState('')
+  if (phase !== 'ready') return null
+  if (page) {
+    return (
+      <Dialog key={page} title={TITLES[page]} onClose={() => { setPage(null); setLater(which) }} wide>
+        {page === 'devices' ? <DevicesPage onAccount={() => setPage('account')} /> : <AccountPage />}
+      </Dialog>
+    )
+  }
+  if (!which || later === which) return null
+  const one = added.length === 1
+  return (
+    <Dialog title={one ? 'Did you add this device?' : 'Did you add these devices?'} footer={
+      <>
+        <Button look="plain" className="danger-text" onClick={() => setPage('devices')}>No</Button>
+        <Button look="main" onClick={() => attempt(run('trust.know_devices', { devices: added.map((device) => device.id) }))}>{one ? 'Yes, it’s mine' : 'Yes, they’re mine'}</Button>
+      </>
+    }>
+      {added.map((device) => <Row key={device.id} icon={Laptop} title={device.name || 'Unnamed device'} hint={`New since ${exactly(device.at)}`} />)}
+      <p>{one ? 'It' : 'They'} can read your chats. If you don’t know {one ? 'it' : 'one of them'}, remove it, then change your password and your recovery key.</p>
+    </Dialog>
+  )
+}
 
 function DevicesPage({ onAccount }: { onAccount: () => void }) {
   const [list, setList] = useState<Device[] | null>(null)
@@ -189,7 +220,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
           <Row
             icon={device.approved ? Laptop : ShieldAlert}
             title={device.name || 'Unnamed device'}
-            hint={`${device.this ? 'This device' : device.last_seen ? `Last seen ${exactly(device.last_seen)}` : 'Not seen yet'}${device.approved ? (device.this || device.certificate ? '' : ' · Needs the new version. Contacts can’t reach it later on.') : ' · Not approved'}`}
+            hint={`${device.this ? 'This device' : device.last_seen ? `Last seen ${exactly(device.last_seen)}` : 'Not seen yet'}${device.approved ? (device.this || device.certificate ? '' : ' · Needs the new version. Contacts can’t reach it later on.') : ' · Not approved'}${device.added ? ` · New since ${exactly(device.added)}` : ''}`}
           />
           <div className="card-actions">
             <Button look="plain" onClick={() => setRenaming(device)}>Rename</Button>
@@ -246,10 +277,10 @@ function OneField({ title, label, now = '', action, secret, danger, onDone, chil
 function ShieldSwitch() {
   const locked = useStore(app).has_passcode
   const on = useStore(shieldScreen) ?? locked
-  if (!window.NacreScreen) return null
+  if (!shieldScreenHere) return null
   return (
     <section className="card">
-      <Switch label="Shield the screen" hint="No screenshots, nothing to see in the list of open apps, and no presses through what another app lays over it." on={on} onChange={shieldScreen.set} />
+      <Switch label="Shield the screen" hint={PHONE ? 'No screenshots, nothing to see in the list of open apps, and no presses through what another app lays over it.' : 'No screenshots of this window and no recordings, by you, by other programs or by the system. When you share your screen, others don’t see it.'} on={on} onChange={shieldScreen.set} />
     </section>
   )
 }
@@ -387,8 +418,11 @@ function AccountPage() {
         event.preventDefault()
         setBusy(true)
         try {
-          await run('account.change_password', { old, new: next, sign_out_others: others })
-          say('Your password is changed')
+          const stay = await run('account.change_password', { old, new: next, sign_out_others: others }).then(() => null, (error) => {
+            if (code(error) !== 'others_stay') throw error
+            return words(error)
+          })
+          say(stay ?? 'Your password is changed')
           setOld('')
           setNext('')
           setProblem(null)

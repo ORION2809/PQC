@@ -1,6 +1,5 @@
 # A push to a branch under try/ has all checks run on it before it goes to main. Each is a run of its
 # own under Actions. A failure there is news for whoever pushed the try, and mails nobody.
-# Asked for main 536f669 on 29 Dec, 17:09 UTC.
 name: Try before main
 on:
   push:
@@ -12,5 +11,5 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: gh workflow run iphone.yml --repo ${{ github.repository }} --ref main
+      - run: for one in checks server bugs android; do gh workflow run $one.yml --repo ${{ github.repository }} --ref "$GITHUB_REF_NAME"; done
         env: { GH_TOKEN: "${{ github.token }}" }

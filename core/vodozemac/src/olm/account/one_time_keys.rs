@@ -61,6 +61,13 @@ impl OneTimeKeys {
         self.unpublished_public_keys.clear();
     }
 
+    /// Number the keys that are made from now on from here on, and don't publish
+    /// those that were made and not published yet.
+    pub(super) fn number_from(&mut self, next_key_id: u64) {
+        self.unpublished_public_keys.clear();
+        self.next_key_id = self.next_key_id.max(next_key_id);
+    }
+
     pub(super) fn get_secret_key(
         &self,
         public_key: &Curve25519PublicKey,

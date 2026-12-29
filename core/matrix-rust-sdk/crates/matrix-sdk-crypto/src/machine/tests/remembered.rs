@@ -30,8 +30,8 @@ use vodozemac::Ed25519Keypair;
 use crate::{
     DecryptionSettings, MegolmError, OlmMachine, OlmMachineBuilder, RoomEventDecryptionResult,
     TrustRequirement,
-    olm::{InboundGroupSession, SenderData},
-    store::MemoryStore,
+    olm::{InboundGroupSession, OutboundGroupSession, SenderData},
+    store::{MemoryStore, types::Changes},
     types::{EventEncryptionAlgorithm, events::room::encrypted::RoomEncryptedEventContent},
     utilities::json_convert,
 };
@@ -194,7 +194,9 @@ async fn test_an_own_message_belongs_to_the_event_it_became() {
 async fn test_a_session_key_from_someone_else_changes_nothing_for_its_owner() {
     // What Alice knows about Eve.
     for eve_is_verified in [Some(true), Some(false), None] {
-        for eve_is_first in [true, false] {
+        for (eve_is_first, in_one_sync) in
+            [(true, false), (false, false), (true, true), (false, true)]
+        {
             let bob = person(user_id!("@bob:localhost")).await;
             let eve = person(user_id!("@eve:localhost")).await;
             let machine = OlmMachine::new(alice(), device_id!("DEVICE")).await;
@@ -206,12 +208,18 @@ async fn test_a_session_key_from_someone_else_changes_nothing_for_its_owner() {
             }
             let session_id = from_bob.session_id().to_owned();
             let both = if eve_is_first { [from_eve, from_bob] } else { [from_bob, from_eve] };
+            let store = machine.store();
+            let mut received = Vec::new();
             for session in both {
-                let session = machine.store().merge_received_group_session(session).await.unwrap();
-                if let Some(session) = session {
-                    machine.store().save_inbound_group_sessions(&[session]).await.unwrap();
+                if let Some(session) = store.merge_received_group_session(session).await.unwrap() {
+                    store.add_received_group_session(&mut received, session).await.unwrap();
+                }
+                if !in_one_sync {
+                    store.save_inbound_group_sessions(&received).await.unwrap();
+                    received.clear();
                 }
             }
+            store.save_inbound_group_sessions(&received).await.unwrap();
 
             let content = encrypt(&bob, "Hello").await;
             // A copy in Eve's name is Eve's own doing, and not in the way of
@@ -257,4 +265,70 @@ async fn test_a_second_owner_is_news() {
 
     receive(&machine, session_sent_by(&bob, &eve, false).await).await;
     receive(&machine, session_sent_by(&bob, &bob, false).await).await;
+}
+
+/// A machine whose store was put back from a copy, before the outbound session
+/// of `later` was used, or before it was made.
+async fn earlier(later: &OlmMachine, with_session: bool) -> OlmMachine {
+    let machine = OlmMachine::new(later.user_id(), later.device_id()).await;
+    receive(&machine, session_sent_by(later, later, true).await).await;
+    if with_session {
+        let session = later.inner.group_session_manager.get_outbound_group_session(room()).unwrap();
+        let keys = Arc::new(machine.identity_keys());
+        let copy = OutboundGroupSession::from_pickle(
+            machine.device_id().to_owned(),
+            keys,
+            session.pickle().await,
+        );
+        let mut changes = Changes::default();
+        changes.outbound_group_sessions.push(copy.unwrap());
+        machine.store().save_changes(changes).await.unwrap();
+    }
+    machine
+}
+
+#[async_test]
+async fn test_a_later_message_of_our_own_shows_that_the_store_went_back() {
+    let later = person(user_id!("@bob:localhost")).await;
+    encrypt(&later, "before").await;
+    let machine = earlier(&later, true).await;
+    let ours = machine.encrypt_room_event(room(), RoomMessageEventContent::text_plain("a"));
+    let ours = ours.await.unwrap().content.cast_unchecked();
+    read(&machine, &event(&ours, machine.user_id(), "$ours")).await.unwrap();
+    assert!(!machine.went_back().await.unwrap(), "that one is its own");
+
+    encrypt(&later, "the same place").await;
+    let content = encrypt(&later, "later").await;
+    read(&machine, &event(&content, machine.user_id(), "$later")).await.unwrap();
+    assert!(machine.went_back().await.unwrap());
+    machine.goes_on().await.unwrap();
+    assert!(!machine.went_back().await.unwrap());
+}
+
+/// The server can make up such messages, so it can't have the sessions replaced
+/// again and again.
+#[async_test]
+async fn test_a_message_of_this_device_without_its_key_shows_it_once() {
+    let bob = user_id!("@bob:localhost");
+    let later = person(bob).await;
+    let machine = OlmMachine::new(bob, later.device_id()).await;
+    let content = encrypt(&later, "later").await;
+
+    // From someone else, and from another device.
+    let others = person(alice()).await;
+    let others = event(&encrypt(&others, "Hello").await, alice(), "$others");
+    let second = OlmMachine::new(bob, device_id!("SECOND")).await;
+    second.create_outbound_group_session_with_defaults_test_helper(room()).await.unwrap();
+    let second = event(&encrypt(&second, "Hello").await, bob, "$second");
+    for event in [others, second] {
+        assert_matches!(read(&machine, &event).await, Err(MegolmError::MissingRoomKey(_)));
+        assert!(!machine.went_back().await.unwrap());
+    }
+
+    let ours = event(&content, bob, "$later");
+    assert_matches!(read(&machine, &ours).await, Err(MegolmError::MissingRoomKey(_)));
+    assert!(machine.went_back().await.unwrap());
+    machine.goes_on().await.unwrap();
+    assert_matches!(read(&machine, &ours).await, Err(MegolmError::MissingRoomKey(_)));
+    assert!(!machine.went_back().await.unwrap());
 }

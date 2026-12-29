@@ -10,14 +10,15 @@ export const SIZES = { phone: '390x844', small: '320x568', desktop: '1280x820', 
 
 /** Runs in the page before the app does. */
 function ear({ skew }) {
-  // The page's own idea of the time follows the clock of its device.
-  if (skew) {
-    const Real = Date
+  // The page's own idea of the time follows the clock of its device, also when a day passes at once.
+  const Real = Date
+  window.shiftClock = (skew) => {
     window.Date = class extends Real {
       constructor(...rest) { rest.length ? super(...rest) : super(Real.now() + skew) }
       static now() { return Real.now() + skew }
     }
   }
+  if (skew) window.shiftClock(skew)
   const ear = (window.ear = { pending: new Map(), rooms: null, opened: [], state: null, online: null, writing: {} })
   const short = (args) => JSON.parse(JSON.stringify(args ?? {}, (key, value) => (typeof value === 'string' && value.length > 6000 ? `${value.length} letters` : value)))
   const tell = (one) => window.told?.(one)
@@ -29,7 +30,7 @@ function ear({ skew }) {
   // What the engine told the interface about each open chat, put together without any hurry. When a
   // message is missing on the screen, this says which of the two lost it.
   ear.told = {}
-  const name = (item) => ({ event: item.event ?? null, kind: item.kind, text: (item.text ?? '').slice(-24), ...(item.problem && { problem: item.problem }) })
+  const name = (item) => ({ event: item.event ?? null, at: item.at ?? null, kind: item.kind, text: (item.text ?? '').slice(-24), ...(item.problem && { problem: item.problem }) })
   ear.follow = (room, session, changes, items) => {
     const all = (ear.told[room] ??= {})
     const one = (all[session] ??= { early: [], items: null, steps: [] })
@@ -179,18 +180,25 @@ export class Gadget {
   messages() { return this.page.evaluate(messages) }
   rooms() { return this.page.evaluate(() => window.ear?.rooms ?? null) }
   /** Asks the engine again what is in a chat. This cuts the interface off from its news, so only at the end. */
-  diagnose(room, event) {
-    return this.page.evaluate(async ([room, event]) => {
+  diagnose(room, event, at = 0) {
+    return this.page.evaluate(async ([room, event, at]) => {
       // On a real phone nobody listens in.
       const all = window.ear?.told[room] ?? {}
       const last = Object.entries(all).at(-1)
       const from = last?.[1].items ?? []
-      return { sessions: Object.keys(all), told: from.some((one) => one.event === event), toldCount: from.length, steps: last?.[1].steps.slice(-25), tail: from.slice(-4), is: from.find((one) => one.event === event) ?? null, drawn: Boolean(document.querySelector(`[data-event="${event}"]`)) }
-    }, [room, event])
+      return { sessions: Object.keys(all), told: from.some((one) => one.event === event), toldCount: from.length, around: at && [from.findLast((one) => one.at && one.at <= at), from.find((one) => one.at > at)].map((one) => one && [one.event, one.at - at]), begins: from.some((one) => one.kind === 'start'), steps: last?.[1].steps.slice(-25), tail: from.slice(-4), is: from.find((one) => one.event === event) ?? null, drawn: Boolean(document.querySelector(`[data-event="${event}"]`)) }
+    }, [room, event, at])
   }
   /** What the engine wrote down about messages that it couldn't send. */
   unsent() {
     try { return readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => /when sending request/.test(line)).slice(-4).map((line) => line.replace(/access_token=[^&\s]+/g, '…').slice(0, 500)) } catch { return [] }
+  }
+  /** What the engine wrote down about keys around a time, for a message that can't be opened. */
+  aboutKeys(at) {
+    try {
+      const near = (line) => { const then = Date.parse(line.slice(0, 27)); return then > at - 90_000 && then < at + 20_000 }
+      return readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => /^\d{4}-/.test(line) && near(line) && /sendToDevice|to-device|claim|session|room key|withheld|been deleted|one-time/i.test(line)).slice(-6).map((line) => line.replace(/access_token=[^&\s]+/g, '…').slice(0, 260))
+    } catch { return [] }
   }
   /** Asks the engine itself for older messages, and tells what it says and how long that takes. */
   askOlder(room) {
@@ -222,7 +230,8 @@ export class Gadget {
   async tidy() {
     for (let tries = 0; tries < 8; tries++) {
       const now = await this.look()
-      if (now.recording) { await this.button('Throw away').click().catch(() => {}); continue }
+      // Someone's request to compare can lie on top of it.
+      if (now.recording && !now.dialogs.length) { await this.button('Throw away').click().catch(() => {}); continue }
       if (now.menu || now.picker) { await this.page.keyboard.press('Escape'); await wait(80); if ((await this.look()).menu) await this.page.locator('.menu-back').click({ position: { x: 2, y: 2 } }).catch(() => {}); continue }
       if (now.dialogs.length) {
         // The last one is on top. Escape is what the system offers everywhere.

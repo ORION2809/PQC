@@ -102,7 +102,7 @@ pub use error::{
 };
 pub use file_encryption::{
     AttachmentDecryptor, AttachmentEncryptor, DecryptorError, KeyExportError, MediaEncryptionInfo,
-    decrypt_room_key_export, encrypt_room_key_export,
+    PaddedFile, decrypt_room_key_export, encrypt_room_key_export, padded_size, remove_padding,
 };
 pub use gossiping::{GossipRequest, GossippedSecret};
 #[cfg(feature = "post-quantum")]

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { elsewhere, fileName, fold, plainName, steady, tidy, twins, unmarked } from '../src/names.ts'
+import { elsewhere, fileName, fold, links, plainName, steady, tidy, twins, unmarked } from '../src/names.ts'
 
 test('A file’s name is only a name', () => {
   for (const [given, wanted] of [
@@ -93,4 +93,27 @@ test('an endless name takes no time', () => {
   }
   assert.ok(performance.now() - start < 1000)
   assert.ok(fileName(`${'long '.repeat(5000)}end.pdf`).endsWith('end.pdf'))
+})
+
+test('The addresses in a text', () => {
+  for (const [text, ...wanted] of [
+    ['see https://example.org/a?x=1&y=2#z.', 'https://example.org/a?x=1&y=2#z'],
+    ['(https://example.org/a)', 'https://example.org/a'],
+    ['https://en.example.org/wiki/Nacre_(shell), and (https://en.example.org/wiki/Nacre_(shell))', 'https://en.example.org/wiki/Nacre_(shell)', 'https://en.example.org/wiki/Nacre_(shell)'],
+    ['Https://Example.org', 'https://Example.org'],
+    ['www.example.org/map!', 'https://www.example.org/map'],
+    ['请看https://example.org/地图，谢谢。', 'https://example.org/地图'],
+    ['「https://example.org/a」です', 'https://example.org/a'],
+    ['“https://example.org/a” «https://example.org/b» <https://example.org/c>', 'https://example.org/a', 'https://example.org/b', 'https://example.org/c'],
+    ['*https://example.org/a*, https://example.org/b…', 'https://example.org/a', 'https://example.org/b'],
+    ['https://example.org:8443/a:b', 'https://example.org:8443/a:b'],
+    ['mail ann@www.example.org, awww.nice, www. and https://, http://?', ],
+    ['javascript:alert(1) data:text/html,x file:///etc/passwd'],
+  ]) {
+    assert.deepEqual([...links(text)].map(({ href }) => href), wanted, text)
+    for (const { at, link } of links(text)) assert.equal(text.slice(at, at + link.length), link)
+  }
+  const start = performance.now()
+  for (const many of [')', '(', '.', '()', 'www.', 'https://', '@']) [...links(`https://example.org/${many.repeat(50_000)}`)]
+  assert.ok(performance.now() - start < 1500)
 })

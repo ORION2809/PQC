@@ -99,6 +99,27 @@ struct Query {
 }
 
 impl Engine {
+    /// An invitation that isn't good any more goes from the list, instead of offering “Accept” again
+    /// and again.
+    fn take_away(&self, active: &Arc<Active>, room: Room) {
+        let (engine, account) = (self.clone(), Arc::downgrade(active));
+        active.spawn(async move {
+            let Some(active) = account.upgrade() else {
+                return;
+            };
+            // The server can say so of any chat. One with messages stays.
+            if room.state() != RoomState::Invited || crate::gone::has_messages(&room).await {
+                return;
+            }
+            if let Err(error) = active.delete_chat(&room).await {
+                tracing::warn!("An invitation that is over stays: {error}");
+            }
+            if let Ok(list) = room_list(&active).await {
+                engine.emit("rooms.list", list);
+            }
+        });
+    }
+
     pub(crate) async fn rooms_command(&self, command: &str, args: Value) -> Result<Option<Value>> {
         let active = self.active().await?;
         let client = &active.client;
@@ -160,13 +181,34 @@ impl Engine {
             "rooms.accept" => {
                 let RoomArg { room } = parse(args)?;
                 let room = self.room(&active, &room)?;
-                accept(client, &room).await?;
+                let user = match accept(client, &room).await {
+                    Err(error) if error.code == "invitation_over" => {
+                        self.take_away(&active, room);
+                        return Err(error);
+                    }
+                    answer => answer?,
+                };
                 active.is_back(&room).await?;
+                let (engine, account) = (self.clone(), Arc::downgrade(&active));
+                active.spawn(async move {
+                    let Some(user) = user else { return };
+                    // The own chat, or who is in it, can still be on its way here.
+                    for wait in [0, 3, 12] {
+                        tokio::time::sleep(Duration::from_secs(wait)).await;
+                        let Some(active) = account.upgrade() else {
+                            return;
+                        };
+                        if take_back_own(&active, &room, &user).await {
+                            engine.look_for_deleted(&active).await;
+                        }
+                    }
+                });
                 done()
             }
             "rooms.leave" => {
                 let RoomArg { room } = parse(args)?;
                 let room = self.room(&active, &room)?;
+                hand_over(&room).await;
                 active.delete_chat(&room).await?;
                 self.emit("rooms.list", room_list(&active).await?);
                 let (engine, account) = (self.clone(), Arc::downgrade(&active));
@@ -542,24 +584,41 @@ pub(crate) async fn mark_begun_chats(client: Client) {
     change_begun(&client, |all| all.retain(|one| !people.contains(one))).await;
 }
 
-async fn accept(client: &Client, room: &Room) -> Result<()> {
+/// With whom the chat is, if it's one for two.
+async fn accept(client: &Client, room: &Room) -> Result<Option<OwnedUserId>> {
     let details = room.invite_details().await.ok();
     // Asked before joining: only the invitation says so until the account data is there.
     let direct = room.is_direct().await.unwrap_or(false);
     // First, because joining can work without an answer coming back. Then the chat is there, and
     // nothing would say any more that it's one for two.
-    if direct && let Some(inviter) = details.and_then(|details| details.inviter) {
-        let inviter = inviter.user_id().to_owned();
+    let inviter = details
+        .filter(|_| direct)
+        .and_then(|details| details.inviter)
+        .map(|inviter| inviter.user_id().to_owned());
+    if let Some(inviter) = &inviter {
         client
             .account()
-            .mark_as_dm(room.room_id(), &[inviter])
+            .mark_as_dm(room.room_id(), std::slice::from_ref(inviter))
             .await?;
     }
     // Someone who taps twice, or taps again after a lost answer, is in already.
     if room.state() != RoomState::Joined {
-        room.join().await?;
+        room.join().await.map_err(|error| {
+            // Everyone has left, or it was taken back and this device hasn't heard yet.
+            let said = error
+                .as_client_api_error()
+                .map(|said| said.status_code.as_u16());
+            if matches!(said, Some(403 | 404)) {
+                Error::new(
+                    "invitation_over",
+                    "This invitation isn’t good any more. Ask for a new one.",
+                )
+            } else {
+                error.into()
+            }
+        })?;
     }
-    Ok(())
+    Ok(inviter)
 }
 
 /// Whoever starts a chat with someone who has just invited them to one gets into that chat. With a
@@ -583,6 +642,51 @@ async fn accept_from(active: &Active, user: &UserId) -> Option<Room> {
         }
     }
     None
+}
+
+/// Two people can start a chat with each other at the same moment. Whoever gets into the other one's
+/// takes their own back if nobody came and nothing was said in it, or each would write in their own.
+/// The invitation into it isn't good any more then, and accepting it says so.
+async fn take_back_own(active: &Active, kept: &Room, user: &UserId) -> bool {
+    let client = &active.client;
+    let mut changed = false;
+    for room in client.joined_rooms() {
+        let ours = room
+            .creators()
+            .is_some_and(|all| all.iter().any(|one| one == room.own_user_id()));
+        if !ours
+            || room.room_id() == kept.room_id()
+            || other_person(&room).await.as_deref() != Some(user)
+            || crate::gone::has_messages(&room).await
+            || !matches!(room.load_composer_draft(None).await, Ok(None))
+            || !client
+                .state_store()
+                .load_send_queue_requests(room.room_id())
+                .await
+                .is_ok_and(|all| all.is_empty())
+            || !is_only_invited(&room, user).await
+        {
+            continue;
+        }
+        match active.delete_chat(&room).await {
+            Ok(()) => changed = true,
+            Err(error) => tracing::warn!("A second chat with the same person stays: {error}"),
+        }
+    }
+    changed
+}
+
+/// Asked at the server, because they could be on their way in.
+async fn is_only_invited(room: &Room, user: &UserId) -> bool {
+    let ask = get_state_event_for_key::v3::Request::new(
+        room.room_id().to_owned(),
+        StateEventType::RoomMember,
+        user.to_string(),
+    );
+    let answer = room.client().send(ask).await.ok();
+    let content =
+        answer.and_then(|answer| serde_json::from_str::<Value>(answer.event_or_content.get()).ok());
+    content.is_some_and(|content| content["membership"] == "invite")
 }
 
 async fn create(
@@ -674,8 +778,11 @@ fn new_room(
 pub(crate) async fn room_list(active: &Active) -> Result<Value> {
     let mut rooms = active.client.rooms();
     rooms.retain(|room| !room.is_space());
+    // An answer that was on its way when a chat was deleted brings it back until it's cleared again.
+    let gone = active.deleted_chats().await;
     let shown = join_all(rooms.iter().map(async |room| {
-        matches!(room.state(), RoomState::Joined | RoomState::Invited) || is_over(room).await
+        matches!(room.state(), RoomState::Joined | RoomState::Invited)
+            || !gone.contains(room.room_id()) && is_over(room).await
     }));
     let mut shown = shown.await.into_iter();
     rooms.retain(|_| shown.next().unwrap_or(false));
@@ -746,10 +853,16 @@ async fn summary(room: &Room) -> Value {
     };
     let muted = room.cached_user_defined_notification_mode() == Some(RoomNotificationMode::Mute);
 
+    let left = match &contact {
+        Some(contact) if !invited && !over => has_left(room, contact).await,
+        _ => false,
+    };
+
     json!({
         "id": room.room_id(),
         "name": name(room).await,
         "avatar": avatar(room, contact.as_deref()).await,
+        "left": left,
         "direct": is_dm,
         "contact": contact,
         "invited": invited,
@@ -988,6 +1101,78 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
     }
 }
 
+fn is_admin(member: &RoomMember) -> bool {
+    match member.normalized_power_level() {
+        UserPowerLevel::Infinite => true,
+        UserPowerLevel::Int(level) => level >= Int::from(50),
+        _ => false,
+    }
+}
+
+/// Who has to become admin when this person goes, because no other admin would be left: whoever
+/// joined first. Nobody could rename the group, take someone out or name an admin ever again.
+/// Someone I've blocked only gets it if nobody else is there.
+async fn heir(room: &Room, members: &[RoomMember]) -> Option<OwnedUserId> {
+    if room.state() != RoomState::Joined || is_direct(room).await {
+        return None;
+    }
+    let own = room.own_user_id();
+    let me = members.iter().find(|member| member.user_id() == own)?;
+    let there = |member: &&RoomMember| {
+        member.user_id() != own && *member.membership() == MembershipState::Join
+    };
+    if !me.can_send_state(StateEventType::RoomPowerLevels)
+        || members
+            .iter()
+            .filter(there)
+            .any(|member| member.can_send_state(StateEventType::RoomPowerLevels))
+    {
+        return None;
+    }
+    let since = |member: &&RoomMember| {
+        let at = member.event().origin_server_ts();
+        (
+            member.is_ignored(),
+            at.is_none(),
+            at,
+            member.user_id().to_owned(),
+        )
+    };
+    let first = members.iter().filter(there).min_by_key(since)?;
+    Some(first.user_id().to_owned())
+}
+
+/// Leaves a group with an admin, before the only one goes. It's no reason to stay if that fails.
+async fn hand_over(room: &Room) {
+    let Ok(members) = members(room).await else {
+        return;
+    };
+    if let Some(user) = heir(room, &members).await
+        && let Err(error) = room
+            .update_power_levels(vec![(&user, Int::from(100))])
+            .await
+    {
+        tracing::warn!("The group is left without an admin: {error}");
+    }
+}
+
+/// The same for every group, before an account goes. The password has to be right already.
+pub(crate) async fn hand_all_over(client: &Client, password: &str) -> Result<()> {
+    let mut left_alone = Vec::new();
+    for room in client.joined_rooms() {
+        if let Ok(members) = members(&room).await
+            && heir(&room, &members).await.is_some()
+        {
+            left_alone.push(room);
+        }
+    }
+    if !left_alone.is_empty() {
+        crate::account::check_password(client, password).await?;
+        join_all(left_alone.iter().map(hand_over)).await;
+    }
+    Ok(())
+}
+
 async fn info(room: &Room) -> Result<Value> {
     let members = members(room).await?;
     let own = room.own_user_id();
@@ -1009,11 +1194,7 @@ async fn info(room: &Room) -> Result<Value> {
                 "user_id": member.user_id(),
                 "name": member.name(),
                 "avatar": member.avatar_url(),
-                "admin": match member.normalized_power_level() {
-                    UserPowerLevel::Infinite => true,
-                    UserPowerLevel::Int(level) => level >= Int::from(50),
-                    _ => false,
-                },
+                "admin": is_admin(member),
                 "invited": *member.membership() == MembershipState::Invite,
                 "me": member.user_id() == own,
                 "keys": keys.filter(|_| member.user_id() != own),
@@ -1032,6 +1213,7 @@ async fn info(room: &Room) -> Result<Value> {
         "encrypted": room.encryption_state().is_encrypted(),
         "disappearing": disappearing(room).await,
         "people": people,
+        "heir": heir(room, &members).await,
         "can": {
             "rename": can(|me| me.can_send_state(StateEventType::RoomName)),
             "invite": can(|me| me.can_invite()),

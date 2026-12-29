@@ -21,6 +21,8 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+#[cfg(feature = "post-quantum")]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(feature = "post-quantum")]
 use eyeball::SharedObservable;
@@ -144,6 +146,9 @@ pub struct RawEncryptionResult {
 
 /// Where a new cross-signing identity is kept until its reset is finished.
 const UNFINISHED_RESET: &str = "unfinished_cross_signing_reset";
+/// Where it says that the store was put back from a copy.
+#[cfg(feature = "post-quantum")]
+const WENT_BACK: &str = "went-back";
 
 /// A builder object to help creating an [`OlmMachine`] instance.
 pub struct OlmMachineBuilder {
@@ -290,6 +295,10 @@ pub struct OlmMachineInner {
     /// Messages that just came, from devices that we can't judge yet.
     #[cfg(feature = "post-quantum")]
     new_waiting_messages: Mutex<Vec<WaitingMessage>>,
+
+    /// A message of this device came whose key it doesn't have.
+    #[cfg(feature = "post-quantum")]
+    missed_own_key: AtomicBool,
     /// The notes that this run of the app has sent.
     #[cfg(feature = "post-quantum")]
     sent_notes: Mutex<BTreeMap<OwnedUserId, certificate::Note>>,
@@ -434,6 +443,8 @@ impl OlmMachine {
             own_certificate_refused: Default::default(),
             #[cfg(feature = "post-quantum")]
             new_waiting_messages: Default::default(),
+            #[cfg(feature = "post-quantum")]
+            missed_own_key: Default::default(),
             #[cfg(feature = "post-quantum")]
             sent_notes: Default::default(),
         });
@@ -1531,7 +1542,7 @@ impl OlmMachine {
     /// the same keys would encrypt two different messages. Room keys have the
     /// same trouble, see [`Self::discard_room_key`].
     #[cfg(feature = "post-quantum")]
-    pub async fn send_over_new_sessions(&self) -> StoreResult<()> {
+    pub async fn send_over_new_sessions(&self) -> OlmResult<()> {
         let mut changes = Changes::default();
 
         for user in self.tracked_users().await? {
@@ -1547,7 +1558,80 @@ impl OlmMachine {
             }
         }
 
-        self.store().save_changes(changes).await
+        self.store().save_changes(changes).await?;
+        self.number_one_time_keys_anew().await
+    }
+
+    /// Not part of the upstream SDK: number new one-time keys so that none has
+    /// the number of one that the server has seen, whatever this store knows.
+    #[cfg(feature = "post-quantum")]
+    pub async fn number_one_time_keys_anew(&self) -> OlmResult<()> {
+        self.store()
+            .with_transaction(async |tr| {
+                tr.account().await?.number_one_time_keys_anew();
+                Ok(())
+            })
+            .await
+    }
+
+    /// Not part of the upstream SDK: whether this store was put back from a copy
+    /// while the device went on. Then its keys were used for other messages
+    /// since, see [`Self::send_over_new_sessions`].
+    #[cfg(feature = "post-quantum")]
+    pub async fn went_back(&self) -> StoreResult<bool> {
+        Ok(self.store().get_custom_value(WENT_BACK).await?.is_some())
+    }
+
+    /// To be called once everything has new keys.
+    #[cfg(feature = "post-quantum")]
+    pub async fn goes_on(&self) -> StoreResult<()> {
+        self.store().remove_custom_value(WENT_BACK).await
+    }
+
+    /// A message of our own that was encrypted with a key which this store still
+    /// holds for the next one can only come from a later state of the store.
+    #[cfg(feature = "post-quantum")]
+    async fn look_at_own_message(
+        &self,
+        room_id: &RoomId,
+        session_id: &str,
+        message_index: u32,
+    ) -> StoreResult<()> {
+        let Some(session) = self.inner.group_session_manager.outbound_session(room_id).await else {
+            return Ok(());
+        };
+        if session.session_id() == session_id
+            && !session.invalidated()
+            && message_index >= session.message_index().await
+        {
+            self.note_that_store_went_back().await?;
+        }
+        Ok(())
+    }
+
+    /// The same for a message of this very device whose room key we never had.
+    /// Nothing proves that it's from us, so the server can only have this once
+    /// until the next start.
+    #[cfg(feature = "post-quantum")]
+    async fn look_at_missing_own_key(
+        &self,
+        sender: &UserId,
+        content: &RoomEventEncryptionScheme,
+    ) -> StoreResult<()> {
+        let RoomEventEncryptionScheme::MegolmV1AesSha2(content) = content else { return Ok(()) };
+        if sender == self.user_id()
+            && content.device_id.as_deref() == Some(self.device_id())
+            && !self.inner.missed_own_key.swap(true, Ordering::Relaxed)
+        {
+            self.note_that_store_went_back().await?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "post-quantum")]
+    async fn note_that_store_went_back(&self) -> StoreResult<()> {
+        warn!("This store was put back from a copy, so everything gets new keys");
+        self.store().set_custom_value(WENT_BACK, vec![1]).await
     }
 
     /// Get to-device requests to share a room key with users in a room.
@@ -2749,6 +2833,12 @@ impl OlmMachine {
                 )?;
 
                 #[cfg(feature = "post-quantum")]
+                if event.sender == self.user_id() {
+                    let (id, index) = (content.session_id(), content.message_index());
+                    self.look_at_own_message(room_id, id, index).await?;
+                }
+
+                #[cfg(feature = "post-quantum")]
                 if !self
                     .store()
                     .is_first_event_of_message(
@@ -2980,6 +3070,11 @@ impl OlmMachine {
 
         let result =
             self.decrypt_megolm_events(room_id, &event, &content, decryption_settings).await;
+
+        #[cfg(feature = "post-quantum")]
+        if let Err(MegolmError::MissingRoomKey(_)) = &result {
+            self.look_at_missing_own_key(&event.sender, &event.content.scheme).await?;
+        }
 
         if let Err(e) = &result {
             #[cfg(feature = "automatic-room-key-forwarding")]

@@ -57,15 +57,25 @@ pub(super) async fn ignore_user_list_update_task(
         // the first update is always the ignore user list being loaded from the
         // store in `BaseClient::activate`, not an actual change made by the
         // user: skip it.
-        let _ = ignore_user_list_stream.next().await;
+        #[allow(unused_mut, unused_variables)]
+        let mut ignored = ignore_user_list_stream.next().await.unwrap_or_default();
 
-        while ignore_user_list_stream.next().await.is_some() {
+        while let Some(now_ignored) = ignore_user_list_stream.next().await {
             info!("Received an ignore user list change");
 
             if cfg!(feature = "post-quantum") {
                 // The list comes from the server, and what's stored here may be
                 // the only copy left. The application hides the messages of
                 // ignored users instead.
+                #[cfg(feature = "post-quantum")]
+                {
+                    let back = ignored.iter().filter(|user| !now_ignored.contains(user)).cloned();
+                    let back = back.collect::<Vec<_>>();
+                    ignored = now_ignored;
+                    if !back.is_empty() {
+                        inner.look_for_missed_changes(&back).await;
+                    }
+                }
                 continue;
             }
 

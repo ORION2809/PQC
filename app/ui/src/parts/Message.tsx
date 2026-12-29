@@ -4,7 +4,7 @@ import { run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, length, machine, membership, profileChange, size, thumbnail } from '../format'
 import { callWords, setting } from '../notes'
 import { hold, mediaUrl, useMedia, useNotHere } from '../media'
-import { elsewhere, plainName, steady } from '../names'
+import { elsewhere, links, plainName, steady } from '../names'
 import { attempt, say } from '../store'
 import { openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote } from '../types'
@@ -139,7 +139,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
         {item.state === 'failed' && (
           <p className="warning failed" role="alert">
             <TriangleAlert size={13} aria-hidden /> {PROBLEMS[item.problem ?? 'other']}
-            <button type="button" onClick={() => attempt(run('timeline.retry', which))}><RotateCcw size={12} aria-hidden /> Try again</button>
+            {!over && <button type="button" onClick={() => attempt(run('timeline.retry', which))}><RotateCcw size={12} aria-hidden /> Try again</button>}
             <button type="button" onClick={() => attempt(run('timeline.cancel', which))}>Remove</button>
           </p>
         )}
@@ -223,14 +223,22 @@ function Body({ item, nameOf }: { item: Item; nameOf: (user: string) => string }
 function linked(text: string, mentions: string[] | undefined, nameOf: (user: string) => string): ReactNode[] {
   const names = (mentions ?? []).slice(0, 100).map((user) => `@${nameOf(user)}`).filter((name) => name.length > 1)
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const pattern = new RegExp(`(https?://[^\\s<>"]+[^\\s<>".,;:!?)\\]}'’]${names.length ? `|${names.map(escape).join('|')}` : ''})`, 'g')
-  return steady(text).split(pattern).map((part, index) => {
-    if (index % 2 === 0) return part
-    if (!part.startsWith('http')) return <span key={index} className="mention">{part}</span>
-    const real = elsewhere(part)
-    if (real) return <UnclearLink key={index} link={part} {...real} />
-    return <a key={index} href={part} target="_blank" rel="noopener noreferrer nofollow">{part}</a>
-  })
+  const named = names.length ? new RegExp(`(${names.map(escape).join('|')})`, 'g') : null
+  const marked = (part: string, key: number): ReactNode[] =>
+    named ? part.split(named).map((one, index) => (index % 2 ? <span key={`${key} ${index}`} className="mention">{one}</span> : one)) : [part]
+  const whole = steady(text)
+  const parts: ReactNode[] = []
+  let done = 0
+  for (const { at, link, href } of links(whole)) {
+    parts.push(...marked(whole.slice(done, at), done))
+    done = at + link.length
+    const real = elsewhere(href)
+    parts.push(real
+      ? <UnclearLink key={at} link={link} {...real} />
+      : <a key={at} href={href} target="_blank" rel="noopener noreferrer nofollow">{link}</a>)
+  }
+  parts.push(...marked(whole.slice(done), done))
+  return parts
 }
 
 /** The host could be written with letters that look like others, or stand behind something that looks like it. */

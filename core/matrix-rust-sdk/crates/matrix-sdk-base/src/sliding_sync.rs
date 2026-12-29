@@ -1572,6 +1572,38 @@ mod tests {
     }
 
     #[async_test]
+    async fn test_an_invitation_that_was_turned_down_does_not_come_back() {
+        let client = logged_in_base_client(None).await;
+        let room_id = room_id!("!r:e.uk");
+        let user_id = client.session_meta().unwrap().user_id.to_owned();
+        let sync = async |change: &dyn Fn(&mut http::response::Room)| {
+            let mut room = http::response::Room::new();
+            change(&mut room);
+            let lock = client.state_store_lock().lock().await;
+            client
+                .process_sliding_sync(
+                    &response_with_room(room_id, room),
+                    &RequestedRequiredStates::default(),
+                    &lock,
+                )
+                .await
+                .expect("Failed to process sync")
+        };
+
+        // I turned an invitation down and forgot the room. The homeserver forgot that
+        // it told me about the room before, and shows it as it was until then.
+        sync(&|room| {
+            room.required_state.push(make_membership_event(&user_id, MembershipState::Invite));
+        })
+        .await;
+        assert!(client.get_room(room_id).is_none());
+
+        // A new invitation is one.
+        sync(&|room| set_room_invited(room, &user_id, &user_id)).await;
+        assert_eq!(client.get_room(room_id).unwrap().state(), RoomState::Invited);
+    }
+
+    #[async_test]
     async fn test_other_person_leaving_a_dm_is_reflected_in_their_membership_and_direct_targets() {
         let room_id = room_id!("!r:e.uk");
         let user_a_id = user_id!("@a:e.uk");

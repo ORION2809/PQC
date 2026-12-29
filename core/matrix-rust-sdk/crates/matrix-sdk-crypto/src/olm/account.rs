@@ -572,6 +572,16 @@ impl Account {
         self.inner.generate_one_time_keys(count)
     }
 
+    /// Not part of the upstream SDK: number new one-time keys so that this
+    /// account never gave any of them before, also if it was put back from a
+    /// copy and doesn't know which ones it gave since.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn number_one_time_keys_anew(&mut self) {
+        // Nobody makes that many keys in a second.
+        let now = u64::from(MilliSecondsSinceUnixEpoch::now().get()) / 1000;
+        self.inner.number_one_time_keys_from(now << 16);
+    }
+
     /// Get the maximum number of one-time keys the account can hold.
     pub fn max_one_time_keys(&self) -> usize {
         self.inner.max_number_of_one_time_keys()
@@ -601,6 +611,11 @@ impl Account {
     ) {
         #[cfg(feature = "post-quantum")]
         self.replace_keys_with_one_signature();
+
+        // A server that names other kinds of keys has none of ours. If that meant
+        // "no news", whoever takes the last one would leave us without for good.
+        #[cfg(feature = "post-quantum")]
+        let is_missing_count_zero = is_missing_count_zero || !one_time_key_counts.is_empty();
 
         let count = if is_missing_count_zero {
             Some(one_time_key_counts.get(&one_time_key_algorithm()).copied().unwrap_or(uint!(0)))
@@ -2348,6 +2363,26 @@ mod tests {
 
         assert_ne!(one_time_key_ids, fourth_one_time_key_ids);
         Ok(())
+    }
+
+    /// Sliding sync names a kind of keys only if there are some. Whoever takes all
+    /// of ours at once must not leave us without for good.
+    #[test]
+    #[cfg(feature = "post-quantum")]
+    fn test_a_server_without_our_keys_gets_new_ones() {
+        let counts = |name: &str, count: u32| {
+            BTreeMap::from([(OneTimeKeyAlgorithm::from(name), ruma::UInt::from(count))])
+        };
+        let ours = one_time_key_algorithm();
+        let mut account = Account::with_device_id(user_id(), device_id());
+        account.mark_keys_as_published();
+        account.update_key_counts(&counts(ours.as_str(), 50), None, false);
+        assert!(account.one_time_keys().is_empty());
+
+        account.update_key_counts(&BTreeMap::new(), None, false);
+        assert!(account.one_time_keys().is_empty(), "no news");
+        account.update_key_counts(&counts("signed_curve25519", 0), None, false);
+        assert_eq!(account.one_time_keys().len(), 50);
     }
 
     #[test]
