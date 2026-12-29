@@ -36,8 +36,8 @@ const OLM: &str = "io.github.orion2809.olm.v3.curve25519-mlkem-aes-sha2";
 const NOTE: &str = "io.github.orion2809.checked.";
 
 /// A server that changes its answers, and what it was sent.
-struct Liar {
-    address: String,
+pub(crate) struct Liar {
+    pub(crate) address: String,
     lie: Arc<Mutex<Lie>>,
     sent: Arc<Mutex<Vec<(String, Value)>>>,
 }
@@ -45,7 +45,7 @@ struct Liar {
 type Lie = Box<dyn Fn(&str, &mut Value) + Send>;
 
 impl Liar {
-    async fn new(server: &str) -> Self {
+    pub(crate) async fn new(server: &str) -> Self {
         let server = server.strip_prefix("http://").unwrap().to_owned();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let liar = Self {
@@ -63,7 +63,7 @@ impl Liar {
         liar
     }
 
-    fn tell(&self, lie: impl Fn(&str, &mut Value) + Send + 'static) {
+    pub(crate) fn tell(&self, lie: impl Fn(&str, &mut Value) + Send + 'static) {
         *self.lie.lock().unwrap() = Box::new(lie);
     }
 

@@ -143,6 +143,10 @@ await step(['A1', 'A2', 'U1'], 'Two people create accounts and prove they kept t
   const keys = await Promise.all([mira.register(`mira${id}`, 'Mira Lindqvist', PASS), tomas.register(`tomas${id}`, 'Tomás Reyes', PASS)])
   key = keys[0]
   check(key.length > 40, 'the recovery key looks too short')
+  if (phone === 'android') {
+    await tomas.button('Copy').click()
+    await T.getByText('Copied. Other apps can read it').waitFor()
+  }
   await M.getByRole('button', { name: 'I kept it' }).click()
   await M.getByLabel('Last group').fill('nope')
   await mira.button('Done').click()
@@ -248,6 +252,8 @@ if (phone === 'android') {
     await until(async () => (now = await size()).height < before.height - 150, 'the keyboard doesn’t make the page smaller').catch((error) => { throw new Error(`${error.message}: ${JSON.stringify({ before, now })}`) })
     check(now.bottom < now.height, `the keyboard covers the text box: ${JSON.stringify(now)}`)
     await picture('tomas', '03-keyboard')
+    const asked = [...adb('dumpsys', 'input_method').matchAll(/imeOptions=0x([0-9a-f]+)/g)].map((one) => parseInt(one[1], 16))
+    check(asked.some((options) => options & 0x01000000), `the keyboard may learn from what is written here: ${asked.map((one) => one.toString(16))}`)
     adb('input', 'text', 'typed')
     await until(async () => (await T.getByRole('textbox', { name: 'Message', exact: true }).inputValue()) === 'typed', 'typing on the keyboard writes nothing')
     await tomas.back()
@@ -808,7 +814,8 @@ await step(['V4'], 'A call survives a media server that stops answering for a wh
 await step(['U4'], 'Notifications hide what was written, unless they’re allowed to show it', async () => {
   await I.evaluate(() => {
     window.notes = []
-    window.Notification = class { constructor(title, { body }) { window.notes.push(`${title}: ${body}`) } close() {} static permission = 'granted'; static requestPermission = async () => 'granted' }
+    window.gone = []
+    window.Notification = class { constructor(title, { body }) { window.notes.push(`${title}: ${body}`); this.body = body } close() { window.gone.push(this.body) } static permission = 'granted'; static requestPermission = async () => 'granted' }
     document.hasFocus = () => false
   })
   await mira.say('The tide is at six')
@@ -820,6 +827,10 @@ await step(['U4'], 'Notifications hide what was written, unless they’re allowe
   await close(ines)
   await mira.say('Bring the long rope')
   await until(() => I.evaluate(() => window.notes.some((note) => note.includes('Bring the long rope'))), 'the text didn’t show after it was allowed').catch(async (error) => { throw new Error(`${error.message}: ${await I.evaluate(() => JSON.stringify([window.notes, document.visibilityState]))}`) })
+  // Deleted words leave the notification, too.
+  await menu(mira, 'Bring the long rope', 'Delete for everyone')
+  await mira.button('Delete').click()
+  await until(() => I.evaluate(() => window.gone.includes('Bring the long rope')), 'the notification still shows a deleted message')
   await I.evaluate(() => { delete document.hasFocus })
 })
 await step(['C7', 'P5'], 'Someone removed from the group gets nothing that is written later', async () => {
@@ -857,6 +868,8 @@ await step(['C7', 'P5'], 'Someone removed from the group gets nothing that is wr
   await tomas.button('Back to chats').click()
 })
 await step(['C9'], 'Disappearing messages go for everyone', async () => {
+  const deleted = async () => (await I.getByText('Message deleted').count()) + (await M.getByText('Message deleted').count())
+  const before = await deleted()
   await mira.button('Chat details').click()
   await M.locator('.details .row', { hasText: 'Disappearing messages' }).click()
   await M.getByRole('radio', { name: '30 seconds' }).click()
@@ -869,7 +882,7 @@ await step(['C9'], 'Disappearing messages go for everyone', async () => {
   await until(async () => (await M.getByText('4711').count()) === 0, 'the sender still sees it', 10_000)
   // That the server deletes it too is B33 in tests/users/bugs.mjs.
   await wait(4000)
-  check((await I.getByText('Message deleted').count()) + (await M.getByText('Message deleted').count()) === 0, 'it says that somebody deleted it')
+  check((await deleted()) === before, 'it says that somebody deleted it')
 })
 await step(['A6'], 'App lock hides everything and opens with the passcode', async () => {
   await settings(mira, 'App lock')

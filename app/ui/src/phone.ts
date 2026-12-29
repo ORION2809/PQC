@@ -5,7 +5,7 @@ import { app, notify, openRoom, shieldScreen, stayConnected } from './store'
 declare global {
   interface Window {
     /** Made by MainActivity.kt. */
-    NacreScreen?: { ready(): void; dark(on: boolean): void; keep(call: boolean, connected: boolean): void; shield(on: boolean): void }
+    NacreScreen?: { ready(): void; dark(on: boolean): void; keep(call: boolean, connected: boolean): void; shield(on: boolean): void; copySecret(text: string): void }
     nacreBars?: (top: number, bottom: number) => void
     nacreBack?: () => boolean
   }

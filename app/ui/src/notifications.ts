@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { gist } from './format'
 import { inApp } from './engine'
 import { unmarked } from './names'
+import { hasPassed } from './shown'
 import { notify, openChat, openRoom, rooms } from './store'
 import { inView, PHONE } from './system'
 import type { AppState, RoomSummary } from './types'
@@ -20,6 +21,8 @@ export function useNotifications(state: AppState) {
     const stop = rooms.subscribe(() => {
       const list = rooms.get()
       if (!list) return
+      // Words that were deleted, or read on another device, don't stay on the screen.
+      for (const [id, { at }] of shown) if (hasPassed(at, list.find((room) => room.id === id))) takeBack(id)
       const unread = list.reduce((sum, room) => sum + (room.muted ? 0 : room.unread), 0)
       document.title = unread ? `(${unread}) Nacre` : 'Nacre'
       for (const room of before ? list : []) {
@@ -37,6 +40,9 @@ export function useNotifications(state: AppState) {
       document.title = 'Nacre'
     }
   }, [me])
+  useEffect(() => {
+    if (state.phase === 'signed_out') for (const room of [...shown.keys()]) takeBack(room)
+  }, [state.phase])
 }
 
 function show(room: RoomSummary, me: string) {
@@ -46,7 +52,24 @@ function show(room: RoomSummary, me: string) {
     : show_content
       ? gist(room.preview?.content, me, room.preview?.sender, room.preview?.name)
       : 'New message'
-  post(room, body, room.id)
+  const note = post(room, body, room.id)
+  if (note) shown.set(room.id, { at: room.at ?? 0, note })
+}
+
+/** The last notification of each chat, and when what it says was written. */
+const shown = new Map<string, { at: number; note: Notification }>()
+
+function takeBack(room: string) {
+  const { note } = shown.get(room)!
+  shown.delete(room)
+  if (inApp && PHONE) remove([room])
+  // On a computer the app's notifications belong to the system, and this one can't be reached.
+  else if (!inApp) note.close()
+}
+
+function remove(tags: string[]) {
+  const notifications = tags.map((tag) => ({ id: number(tag) }))
+  void import('@tauri-apps/api/core').then(({ invoke }) => invoke('plugin:notification|remove_active', { notifications })).catch(() => {})
 }
 
 /** Someone calls, or called and nobody answered. */
@@ -65,6 +88,7 @@ function post(room: RoomSummary, body: string, tag: string) {
     void openChat(room.id)
     note.close()
   }
+  return note
 }
 
 /** Many desktops on Linux read the text of a notification as a little page, with links and pictures. */
@@ -74,7 +98,7 @@ const LINUX = inApp && !PHONE && navigator.userAgent.includes('Linux')
 const number = (text: string) => [...text].reduce((sum, letter) => (Math.imul(sum, 31) + letter.codePointAt(0)!) | 0, 7)
 
 if (inApp && PHONE) {
-  void import('@tauri-apps/api/core').then(({ addPluginListener, invoke }) => {
+  void import('@tauri-apps/api/core').then(({ addPluginListener }) => {
     void addPluginListener('notification', 'actionPerformed', ({ notification }: { notification?: { extra?: { room?: string } } }) => {
       if (notification?.extra?.room) void openChat(notification.extra.room)
     })
@@ -82,8 +106,7 @@ if (inApp && PHONE) {
     const seen = () => {
       const room = openRoom.get()
       if (!room || !inView()) return
-      const notifications = [room, `call ${room}`].map((tag) => ({ id: number(tag) }))
-      void invoke('plugin:notification|remove_active', { notifications }).catch(() => {})
+      remove([room, `call ${room}`])
     }
     openRoom.subscribe(seen)
     document.addEventListener('visibilitychange', seen)

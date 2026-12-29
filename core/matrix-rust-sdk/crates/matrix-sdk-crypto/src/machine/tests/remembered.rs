@@ -194,7 +194,9 @@ async fn test_an_own_message_belongs_to_the_event_it_became() {
 async fn test_a_session_key_from_someone_else_changes_nothing_for_its_owner() {
     // What Alice knows about Eve.
     for eve_is_verified in [Some(true), Some(false), None] {
-        for eve_is_first in [true, false] {
+        for (eve_is_first, in_one_sync) in
+            [(true, false), (false, false), (true, true), (false, true)]
+        {
             let bob = person(user_id!("@bob:localhost")).await;
             let eve = person(user_id!("@eve:localhost")).await;
             let machine = OlmMachine::new(alice(), device_id!("DEVICE")).await;
@@ -206,12 +208,18 @@ async fn test_a_session_key_from_someone_else_changes_nothing_for_its_owner() {
             }
             let session_id = from_bob.session_id().to_owned();
             let both = if eve_is_first { [from_eve, from_bob] } else { [from_bob, from_eve] };
+            let store = machine.store();
+            let mut received = Vec::new();
             for session in both {
-                let session = machine.store().merge_received_group_session(session).await.unwrap();
-                if let Some(session) = session {
-                    machine.store().save_inbound_group_sessions(&[session]).await.unwrap();
+                if let Some(session) = store.merge_received_group_session(session).await.unwrap() {
+                    store.add_received_group_session(&mut received, session).await.unwrap();
+                }
+                if !in_one_sync {
+                    store.save_inbound_group_sessions(&received).await.unwrap();
+                    received.clear();
                 }
             }
+            store.save_inbound_group_sessions(&received).await.unwrap();
 
             let content = encrypt(&bob, "Hello").await;
             // A copy in Eve's name is Eve's own doing, and not in the way of

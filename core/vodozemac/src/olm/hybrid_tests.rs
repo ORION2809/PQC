@@ -356,6 +356,24 @@ fn other_encodings_of_a_message_are_refused() {
     );
 }
 
+/// Both layers of a first message name the same version, and one that exists.
+#[test]
+fn a_first_message_with_another_version_is_refused() {
+    let alice = Account::new();
+    let mut bob = Account::new();
+    let (message_type, bytes) = outbound(&alice, &mut bob).encrypt("x").unwrap().to_parts();
+    assert_eq!(bytes[0], 5);
+
+    for version in [0, 3, 6] {
+        let mut other = bytes.clone();
+        other[0] = version;
+        assert_matches!(
+            OlmMessage::from_parts(message_type, &other),
+            Err(DecodeError::InvalidVersion(..))
+        );
+    }
+}
+
 #[test]
 fn sizes() {
     let alice = Account::new();
@@ -558,7 +576,12 @@ fn write_conversation() {
         Vec::new(),
         to_bob.into_iter().zip([0, 2]).map(|(m, i)| (format!("first {i}"), m)).collect(),
     ];
-    for i in 0..600 {
+    // Messages can pile up by chance, and then new keys are rare.
+    let mut chains = std::collections::BTreeSet::new();
+    for i in 0.. {
+        if i >= 600 && chains.len() > 25 {
+            break;
+        }
         let side = roll(2);
         if roll(2) == 0 {
             let text = format!("message {i}");
@@ -572,6 +595,9 @@ fn write_conversation() {
             let before = receiver.pickle();
             // A message whose chain is gone after a long time isn't of interest here.
             if receiver.decrypt(&message).is_ok() {
+                if let OlmMessage::Normal(message) = &message {
+                    chains.insert(message.ratchet_key().to_base64());
+                }
                 received.push(
                     serde_json::json!({ "text": text, "message": message, "session": before }),
                 );

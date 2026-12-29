@@ -37,6 +37,11 @@ if ".CallService" not in text:
         f'<property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="{html.escape(why)}" /></service>'
     )
     text = text.replace("</application>", f"    {service}\n    </application>", 1)
+# The system's web view would tell Google how it is used and when it crashes, with this app's name, and
+# look up addresses there. It only ever shows the app's own page.
+for name, value in (("MetricsOptOut", "true"), ("EnableSafeBrowsing", "false")):
+    if f"WebView.{name}" not in text:
+        text = text.replace("</application>", f'    <meta-data android:name="android.webkit.WebView.{name}" android:value="{value}" />\n    </application>', 1)
 manifest.write_text(text)
 rules = main / "res/xml/no_backup.xml"
 rules.parent.mkdir(parents=True, exist_ok=True)
