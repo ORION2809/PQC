@@ -11,7 +11,7 @@
 "about": [["Double Ratchet Algorithm", "https://en.wikipedia.org/wiki/Double_Ratchet_Algorithm"], ["ML-KEM", "https://en.wikipedia.org/wiki/ML-KEM"], ["Forward secrecy", "https://en.wikipedia.org/wiki/Forward_secrecy"]]
 }-->
 <p class="answer">Each time a conversation changes direction, both sides throw their old keys away and agree on new ones. In a post-quantum ratchet, that takes two exchanges at once: X25519, and ML-KEM. In the version described here, each message then carries 2,304 bytes of public keys and ciphertext, where an ordinary one carries 32.</p>
-<p>This is the ratchet in Nacre, version 3 of Matrix’s Olm protocol. It’s one of several ways to do it, and the simplest. Below is how it works, what we gave up for that, and how Apple and Signal chose differently.</p>
+<p>Nacre Chat, an open-source messenger that you host yourself, uses this ratchet to carry the keys of its chats and calls, as version 3 of Matrix’s Olm protocol. It’s early work that no outside expert has reviewed. The ratchet is one of several ways to do it, and the simplest. Below is how it works, what we gave up for that, and how Apple and Signal chose differently.</p>
 
 <section><h2>Why ML-KEM doesn’t simply drop in</h2>
 <p>With X25519, both sides do the same thing. Each has a private and a public key, each combines its own private key with the other’s public one, and both get the same secret. One public key of 32 bytes per turn is enough, because the new key works with the one that the other side sent last.</p>

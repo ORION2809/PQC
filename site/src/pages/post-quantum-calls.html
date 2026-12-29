@@ -11,7 +11,7 @@
 "about": [["Selective forwarding unit", "https://en.wikipedia.org/wiki/Selective_forwarding_unit"], ["End-to-end encryption", "https://en.wikipedia.org/wiki/End-to-end_encryption"], ["LiveKit", "https://github.com/livekit/livekit"]]
 }-->
 <p class="answer">In a group call, a media server passes everyone’s sound and picture on. To keep it from watching, each device encrypts every frame with a key that the server never gets. The frames need nothing new against quantum computers. What does is the way that key travels.</p>
-<p>Nacre does this with LiveKit, an open-source media server, without changing it. Here’s the whole path, with its gaps.</p>
+<p>Nacre Chat, the open-source app behind this page, does this for calls that you host yourself on an unmodified LiveKit server, with call keys that travel under X25519 and ML-KEM together. It’s early work that no outside expert has reviewed. Here’s the whole path, with its gaps.</p>
 
 <section><h2>Why there’s a server in the middle</h2>
 <p>Two phones could talk to each other directly. With eight, each would have to send its picture seven times, and few connections can do that. So everyone sends it once, to a media server, and that one sends it on. It’s called a selective forwarding unit, or SFU.</p>

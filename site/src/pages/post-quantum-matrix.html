@@ -11,7 +11,7 @@
 "about": [["Matrix (protocol)", "https://en.wikipedia.org/wiki/Matrix_(protocol)"], ["Post-quantum cryptography", "https://en.wikipedia.org/wiki/Post-quantum_cryptography"], ["ML-KEM", "https://en.wikipedia.org/wiki/ML-KEM"]]
 }-->
 <p class="answer">Matrix encrypts messages with AES-256, which quantum computers don’t threaten in any practical way. But the keys for those messages travel through Olm, and Olm agrees on its secrets with X25519 alone. Whoever breaks one recorded Olm session gets every message key that went through it.</p>
-<p>As of 29 December 2026, no released version of the Matrix encryption libraries closes that gap. Nacre, the app this site is about, uses changed copies of those libraries that do. This page explains the change, so that you can judge it, or do it differently.</p>
+<p>As of 29 December 2026, no released version of the Matrix encryption libraries closes that gap. Nacre Chat, the app this site is about, uses changed copies of those libraries that do, for chats, groups, files and calls on an ordinary Matrix server, though no outside expert has reviewed them yet. This page explains the change, so that you can judge it, or do it differently.</p>
 
 <section><h2>Where Matrix stands today</h2>
 <p>The question has been open as <a href="https://github.com/matrix-org/matrix-spec/issues/975">issue 975</a> of the Matrix specification for years. Its maintainers wrote there that post-quantum encryption was planned, but less urgent than other work.</p>

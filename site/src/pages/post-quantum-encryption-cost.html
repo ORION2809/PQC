@@ -11,7 +11,7 @@
 "about": [["ML-KEM", "https://en.wikipedia.org/wiki/ML-KEM"], ["ML-DSA", "https://en.wikipedia.org/wiki/ML-DSA"], ["Curve25519", "https://en.wikipedia.org/wiki/Curve25519"]]
 }-->
 <p class="answer">Mostly space, hardly any time. One key exchange with X25519 sends 64 bytes. Adding ML-KEM-768 sends 2,272 more. The computing takes well under a millisecond, and ML-KEM itself is even faster than X25519. Signatures cost more: 3,309 bytes for <a href="https://csrc.nist.gov/pubs/fips/204/final">ML-DSA-65</a>, against 64 for Ed25519. In a chat that comes to a few kilobytes where keys change, and nothing for the messages in between.</p>
-<p>The numbers for chats below are from Nacre, the open-source messenger behind this site, measured in December 2026. Those for the algorithms come from the standards, such as <a href="https://csrc.nist.gov/pubs/fips/203/final">FIPS 203 for ML-KEM</a>.</p>
+<p>The numbers for chats below were measured in December 2026 in Nacre Chat, the open-source messenger behind this site. It has post-quantum chats and calls on a server of your own, and is early work without an outside review. The numbers for the algorithms come from the standards, such as <a href="https://csrc.nist.gov/pubs/fips/203/final">FIPS 203 for ML-KEM</a>.</p>
 
 <section><h2>The sizes, side by side</h2>
 <div class="table"><table>
