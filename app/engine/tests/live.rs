@@ -3239,6 +3239,52 @@ async fn two_people_who_are_blocked_at_once_are_both_blocked() {
         .await;
 }
 
+/// Two invitations that are accepted one right after the other, on a slow line. The second one
+/// mustn't take from the first that it's a chat for two, or it would look like a group, and nobody
+/// would be told of a third person in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_invitations_that_are_accepted_at_once_are_both_chats_for_two() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((alice, alice_id, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&between.address, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let mut rooms = Vec::new();
+    for one in [&bob, &carol] {
+        let room = one
+            .run("rooms.start_chat", json!({ "user": alice_id }))
+            .await;
+        rooms.push(room["room"].as_str().unwrap().to_owned());
+    }
+    alice
+        .until("both invitations", "rooms.list", json!({}), |list| {
+            let list = list.to_string();
+            rooms.iter().all(|room| list.contains(room))
+        })
+        .await;
+    // News from the server take a while.
+    between.set(|request| {
+        if request.contains("/sync") {
+            std::thread::sleep(Duration::from_millis(1500));
+        }
+        None
+    });
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    for room in &rooms {
+        alice.run("rooms.accept", json!({ "room": room })).await;
+    }
+    between.set(|_| None);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let list = alice.run("rooms.list", json!({})).await;
+    for (room, person) in rooms.iter().zip([&bob_id, &carol_id]) {
+        let found = list["rooms"].as_array().unwrap().iter();
+        let found = found.clone().find(|one| one["id"] == *room).unwrap();
+        assert_eq!(found["contact"], **person, "{found}");
+    }
+}
+
 /// A deleted message takes what is on its way along, and its edits, even if their own deletion never
 /// comes.
 #[tokio::test(flavor = "multi_thread")]

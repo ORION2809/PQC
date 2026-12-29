@@ -18,7 +18,7 @@ use ruma::{
         GlobalAccountDataEventType, StateEventType,
         room::{avatar, member::MembershipState},
     },
-    mxc_uri, room_version_id,
+    mxc_uri, room_id, room_version_id,
     serde::Raw,
     user_id,
 };
@@ -610,10 +610,25 @@ async fn test_is_direct() {
 
     server
         .mock_set_global_account_data(own_user_id, &GlobalAccountDataEventType::Direct)
-        .expect_account_data(f.direct().add_user(User::Bob, TestRoom::Default).into_content())
+        .expect_account_data(
+            f.direct()
+                .add_user(User::Bob, TestRoom::Default)
+                .add_user(User::Carol, other_room)
+                .into_content(),
+        )
         .ok()
         .mock_once()
         .named("set_direct")
+        .mount()
+        .await;
+
+    // Another room was marked a moment ago. The client hasn't heard of it yet, and
+    // it must stay.
+    let other_room = room_id!("!other:localhost");
+    server
+        .mock_get_global_account_data(own_user_id, &GlobalAccountDataEventType::Direct)
+        .ok(f.direct().add_user(User::Carol, other_room).into_content())
+        .mock_once()
         .mount()
         .await;
 
@@ -636,8 +651,18 @@ async fn test_is_direct() {
 
     // Unset the room as direct.
     server
+        .mock_get_global_account_data(own_user_id, &GlobalAccountDataEventType::Direct)
+        .ok(f
+            .direct()
+            .add_user(User::Bob, TestRoom::Default)
+            .add_user(User::Carol, other_room)
+            .into_content())
+        .mock_once()
+        .mount()
+        .await;
+    server
         .mock_set_global_account_data(own_user_id, &GlobalAccountDataEventType::Direct)
-        .expect_account_data(f.direct().into_content())
+        .expect_account_data(f.direct().add_user(User::Carol, other_room).into_content())
         .ok()
         .expect(1)
         .named("unset_direct")
