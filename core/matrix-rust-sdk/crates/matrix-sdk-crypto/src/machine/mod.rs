@@ -3963,6 +3963,7 @@ impl From<DecryptToDeviceError> for OlmError {
 
 #[cfg(feature = "post-quantum")]
 pub(crate) mod checked_notes;
+pub(crate) mod deletions;
 #[cfg(feature = "post-quantum")]
 mod own_certificate;
 #[cfg(feature = "post-quantum")]

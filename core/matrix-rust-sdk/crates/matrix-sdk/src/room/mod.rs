@@ -3564,9 +3564,20 @@ impl Room {
         txn_id: Option<OwnedTransactionId>,
     ) -> HttpResult<redact_event::v3::Response> {
         let txn_id = txn_id.unwrap_or_else(TransactionId::new);
+        let reason = match reason {
+            Some(reason) => Some(reason.to_owned()),
+            // The post-quantum mode proves to the others that it was us.
+            #[cfg(feature = "post-quantum")]
+            None => match self.client.olm_machine().await.as_ref() {
+                Some(machine) => machine.sign_deletion(self.room_id(), event_id).await,
+                None => None,
+            },
+            #[cfg(not(feature = "post-quantum"))]
+            None => None,
+        };
         let request = assign!(
             redact_event::v3::Request::new(self.room_id().to_owned(), event_id.to_owned(), txn_id),
-            { reason: reason.map(ToOwned::to_owned) }
+            { reason }
         );
 
         self.client.send(request).await

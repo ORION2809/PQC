@@ -834,7 +834,7 @@ async fn a_file_goes_only_with_the_message_it_came_with() {
     let Some(server) = server() else { return };
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     let between = Between::new(&server).await;
-    let ((alice, _, _), (bob, bob_id, _), carol) = tokio::join!(
+    let ((alice, alice_id, _), (bob, bob_id, _), carol) = tokio::join!(
         register(&server, "alice"),
         register(&between.address, "bob"),
         Anyone::new(&server)
@@ -903,27 +903,36 @@ async fn a_file_goes_only_with_the_message_it_came_with() {
         assert!(is_here(&bob).await, "it went with Carol's message");
     }
 
-    // A deletion that nobody asked for, or could ask for.
+    // Deletions that the server makes up: of someone who couldn't, and in Alice's own name. Her
+    // app signs its deletions, and says so inside the encryption.
     let event = first["event"].clone();
-    let answers = Mutex::new(0);
-    let invented = json!({ "pos": "0", "rooms": { room: { "timeline": [{
-        "type": "m.room.redaction", "event_id": "$invented", "sender": "@nobody:pqc.localhost",
-        "origin_server_ts": 1_700_000_000_000_u64, "redacts": event, "content": { "redacts": event },
-    }] } } });
-    between.set(move |request| {
-        let mut answers = answers.lock().unwrap();
-        if request.contains("/sync") && *answers < 6 {
-            *answers += 1;
-            return Some((200, invented.clone()));
-        }
-        forgotten(request)
-    });
-    tokio::time::sleep(Duration::from_secs(8)).await;
-    bob.sees(room, "The pier").await;
-    assert!(
-        is_here(&bob).await,
-        "it went with a deletion that didn't count"
-    );
+    let proof = format!("io.github.orion2809.deletion.1:{}", "A".repeat(86));
+    for (sender, reason) in [
+        ("@nobody:pqc.localhost", None),
+        (alice_id.as_str(), None),
+        (alice_id.as_str(), Some(proof)),
+    ] {
+        let answers = Mutex::new(0);
+        let invented = json!({ "pos": "0", "rooms": { room: { "timeline": [{
+            "type": "m.room.redaction", "event_id": format!("$invented{}", reason.is_some()),
+            "sender": sender, "origin_server_ts": 1_700_000_000_000_u64, "redacts": event,
+            "content": { "redacts": event, "reason": reason },
+        }] } } });
+        between.set(move |request| {
+            let mut answers = answers.lock().unwrap();
+            if request.contains("/sync") && *answers < 6 {
+                *answers += 1;
+                return Some((200, invented.clone()));
+            }
+            forgotten(request)
+        });
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        bob.sees(room, "The pier").await;
+        assert!(
+            is_here(&bob).await,
+            "it went with a deletion that didn't count"
+        );
+    }
 
     // With its own message it goes.
     alice

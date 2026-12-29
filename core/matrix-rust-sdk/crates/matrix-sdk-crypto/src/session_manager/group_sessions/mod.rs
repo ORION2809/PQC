@@ -222,7 +222,13 @@ impl GroupSessionManager {
     ) -> MegolmResult<OutboundGroupSessionEncryptionResult> {
         let session = self.session_to_encrypt(room_id).await?;
 
-        let result = session.encrypt(event_type, content).await;
+        #[cfg(feature = "post-quantum")]
+        let signed_deletions = crate::machine::deletions::are_signed(&self.store).await;
+        #[cfg(not(feature = "post-quantum"))]
+        let signed_deletions = false;
+
+        let result =
+            session.encrypt_with_deletions(event_type, content, signed_deletions).await;
 
         let mut changes = Changes::default();
         changes.outbound_group_sessions.push(session);

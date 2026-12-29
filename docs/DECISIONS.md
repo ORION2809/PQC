@@ -142,3 +142,4 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 136 | Deleting a chat also deletes its files and its words in the search | The app says that it goes from the devices |
 | 137 | The app's window shows no page but its own | What the engine says goes to whatever page is there |
 | 138 | On an iPhone a plain cover lies over the app while it's in the background | The system keeps a picture of the screen for the list of open apps |
+| 139 | Whoever deletes a message signs that, with the Ed25519 key that all their approved devices have (DESIGN 8b). A message says inside the encryption that its deletion will be signed, and without a right signature it stays (goes further than 79) | The server could delete any message in its sender's name, and the device may have the only copy. While someone still has an older app on another device, their messages don't say it, or that app couldn't delete them |

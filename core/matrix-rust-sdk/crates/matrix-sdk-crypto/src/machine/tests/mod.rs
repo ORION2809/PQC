@@ -107,6 +107,8 @@ mod checked_notes;
 mod compared_keys;
 mod decryption_verification_state;
 #[cfg(feature = "post-quantum")]
+mod deletions;
+#[cfg(feature = "post-quantum")]
 mod hybrid_identity;
 mod interactive_verification;
 mod megolm_sender_data;

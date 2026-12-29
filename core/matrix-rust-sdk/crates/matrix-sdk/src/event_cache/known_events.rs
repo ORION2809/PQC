@@ -18,6 +18,7 @@
 //! they aren't a mere cache of what the server has.
 
 use matrix_sdk_base::{
+    crypto::SIGNED_DELETIONS,
     deserialized_responses::{TimelineEventKind, UnableToDecryptReason},
     event_cache::{Event, store::EventCacheStoreLockGuard},
 };
@@ -31,7 +32,8 @@ use crate::Room;
 
 /// Go through events from the server, before any cache gets them.
 ///
-/// - A redaction only stays if its sender [may redact](may_redact) the event.
+/// - A redaction only stays if its sender [may redact](may_redact) the event,
+///   and [signed](is_signed) it if the event asks for that.
 /// - An encrypted event that we already have stays the way we have it.
 /// - An encrypted message that came before as another event is left out.
 pub(super) async fn keep_known_events(
@@ -56,9 +58,11 @@ pub(super) async fn keep_known_events(
                 Some(target) => Some(target),
                 None => events.iter().find(|event| event.event_id() == Some(&target_id)).cloned(),
             };
-            let target_sender = target.and_then(|target| target.sender());
+            let target_sender = target.as_ref().and_then(|target| target.sender());
 
-            if !may_redact(room, event.sender(), target_sender.as_deref()).await {
+            if !may_redact(room, event.sender(), target_sender.as_deref()).await
+                || !is_signed(room, target.as_ref(), event.sender(), reason_of(event)).await
+            {
                 warn!(event_id = ?event.event_id(), ?target_id, "Ignoring a redaction");
                 continue;
             }
@@ -122,7 +126,9 @@ async fn may_replace(room: &Room, known: &Event, new: &Event) -> bool {
     }
 
     if let Some(redaction_sender) = redacted_by(new) {
-        return may_redact(room, redaction_sender, known.sender().as_deref()).await;
+        let reason = redaction_of(new).and_then(|redaction| reason_in(&redaction));
+        return may_redact(room, redaction_sender.clone(), known.sender().as_deref()).await
+            && is_signed(room, Some(known), redaction_sender, reason).await;
     }
 
     // For a message that we just sent, the server's copy is the complete one.
@@ -141,10 +147,54 @@ fn is_same_message(one: &Event, other: &Event) -> bool {
         && ["type", "content"].iter().all(|name| field(one, name) == field(other, name))
 }
 
+/// Whether a redaction comes from the one in whose name it is, as far as the
+/// event asks for that.
+///
+/// The server can put any name on a redaction. An event that we could decrypt
+/// says inside the encryption whether its redaction will be signed. If it says
+/// nothing, it was sent by an older app.
+async fn is_signed(
+    room: &Room,
+    target: Option<&Event>,
+    sender: Option<OwnedUserId>,
+    reason: Option<String>,
+) -> bool {
+    let asks_for_it = |target: &&Event| {
+        target.encryption_info().is_some()
+            && target.raw().get_field::<bool>(SIGNED_DELETIONS).ok().flatten() == Some(true)
+    };
+    let Some(target) = target.filter(asks_for_it) else { return true };
+    let (Some(event_id), Some(sender), Some(reason)) = (target.event_id(), sender, reason) else {
+        return false;
+    };
+    let client = room.client();
+    let machine = client.olm_machine().await;
+    let Some(machine) = machine.as_ref() else { return false };
+
+    machine.is_deletion_signed(&sender, room.room_id(), &event_id, &reason).await
+}
+
+/// The reason that a redaction event gives.
+fn reason_of(redaction: &Event) -> Option<String> {
+    reason_in(&serde_json::json!({
+        "content": redaction.raw().get_field::<Value>("content").ok().flatten()?
+    }))
+}
+
+fn reason_in(redaction: &Value) -> Option<String> {
+    redaction.get("content")?.get("reason")?.as_str().map(ToOwned::to_owned)
+}
+
+/// If the event was redacted, the redaction.
+fn redaction_of(event: &Event) -> Option<Value> {
+    let mut unsigned = event.raw().get_field::<Value>("unsigned").ok().flatten()?;
+    let redaction = unsigned.get_mut("redacted_because")?.take();
+    (!redaction.is_null()).then_some(redaction)
+}
+
 /// If the event was redacted, the sender of the redaction.
 fn redacted_by(event: &Event) -> Option<Option<OwnedUserId>> {
-    let unsigned = event.raw().get_field::<Value>("unsigned").ok().flatten()?;
-    let redaction = unsigned.get("redacted_because").filter(|redaction| !redaction.is_null())?;
+    let redaction = redaction_of(event)?;
     let sender = redaction.get("sender").and_then(Value::as_str);
 
     Some(sender.and_then(|sender| UserId::parse(sender).ok()))
