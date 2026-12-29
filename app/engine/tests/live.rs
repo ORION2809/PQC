@@ -3373,5 +3373,33 @@ async fn the_server_puts_nobodys_chat_under_someone_elses_name() {
     }
 }
 
+/// The server says that a new chat was made, and names one with somebody else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_chat_isnt_one_that_was_there_before() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((alice, _, _), (_bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&between.address, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let with_carol = chat(&alice, &carol, &carol_id).await;
+    let send = json!({ "room": with_carol, "text": "Hello Carol" });
+    alice.run("timeline.send", send).await;
+    alice.sees(&with_carol, "Hello Carol").await;
+    between.set(move |request| {
+        let old = json!({ "room_id": with_carol });
+        request.contains("/createRoom").then(|| (200, old))
+    });
+    let group = json!({ "name": "Two of us", "people": [bob_id] });
+    for (command, args) in [
+        ("rooms.start_chat", json!({ "user": bob_id })),
+        ("rooms.start_group", group),
+    ] {
+        let made = alice.engine.dispatch(command, args).await;
+        assert_eq!(made.expect_err("this is Carol's chat").code, "wrong_chat");
+    }
+}
+
 #[path = "live/forger.rs"]
 mod forger;
