@@ -328,6 +328,7 @@ impl Engine {
                 let WithPassword { password } = parse(args)?;
                 let _guard = self.0.switching.lock().await;
                 let active = self.active().await?;
+                crate::rooms::hand_all_over(&active.client, &password).await?;
                 let auth = password_auth(&active.client, &password, None);
                 let account = active.client.account();
                 let deleted = account.deactivate(None, Some(auth), true).await;

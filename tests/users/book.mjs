@@ -14,13 +14,16 @@ export class Book {
     this.events = new Map()
     this.timers = new Map()
     this.next = 0
+    /** How far a day that passed for everyone has moved the clocks, the server's too. */
+    this.ahead = 0
   }
+  now() { return Date.now() + this.ahead }
   token(dice) { return `${(this.next++).toString(36).padStart(3, '0')}${Math.floor(dice.next() * 46656).toString(36).padStart(3, '0')}` }
   key = (room, token) => `${room} ${token}`
 
   /** A device's engine answered. */
   heard(gadget, { command, args, error }) {
-    const at = Date.now()
+    const at = this.now()
     if (command === 'timeline.send' || command === 'timeline.send_file') {
       const token = TOKEN.exec(args.text ?? `${args.caption ?? ''} ${args.name ?? ''}`)?.[1]
       if (!token) return

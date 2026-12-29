@@ -177,7 +177,7 @@ function withoutSetup(items: Item[], direct: boolean) {
   const start = items.find((item) => item.kind === 'state' && item.type === 'm.room.create')
   if (!start) return items
   return items.filter((item) => {
-    const setup = ['state', 'membership'].includes(item.kind) && item.sender === start.sender && item.at - start.at < 10_000
+    const setup = (item.kind === 'state' || ['Joined', 'Invited'].includes(item.change ?? '')) && item.sender === start.sender && item.at - start.at < 10_000
     return !setup || (item === start ? !direct : item.change === 'Invited' && !direct)
   })
 }

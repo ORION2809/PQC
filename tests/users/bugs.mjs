@@ -1821,6 +1821,30 @@ const BUGS = {
       return { there: said.some((one) => one.gone === false || one.words === 0), seen: { said } }
     },
   },
+  B95: {
+    words: 'The only admin leaves a group, and nobody can rename it, take someone out or name an admin ever again',
+    async run({ ann, ben, cleo }) {
+      const run = (g, command, args = {}) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const { room } = await run(ann, 'rooms.start_group', { name: 'Left alone', people: [ben.owner.user, cleo.owner.user] })
+      // Whoever joins first becomes admin, wherever their name stands.
+      for (const g of [cleo, ben]) {
+        if (!(await until(async () => (await g.rooms())?.some((one) => one.id === room), 20_000))) return { there: null, seen: 'the invitation didn’t come' }
+        await run(g, 'rooms.accept', { room }); await wait(1500)
+      }
+      await until(async () => (await run(ann, 'rooms.info', { room })).people?.filter((one) => !one.invited).length === 3, 15_000)
+      await until(() => ann.enter(room), 12_000)
+      await ann.button('Chat details').click(); await ann.page.locator('.details .row', { hasText: 'Leave group' }).click()
+      const said = await ann.page.locator('.dialog').innerText()
+      await ann.page.locator('.dialog').getByRole('button', { name: 'Leave', exact: true }).click()
+      await until(async () => (await run(cleo, 'rooms.info', { room })).people?.length === 2, 15_000)
+      const people = (await run(cleo, 'rooms.info', { room })).people?.map((one) => [one.name, one.admin])
+      await cleo.enter(room); await wait(800)
+      const lines = await cleo.page.locator('.timeline .note').allInnerTexts()
+      const renamed = await run(cleo, 'rooms.change', { room, name: 'Not alone' })
+      const name = await until(async () => { const { name } = await run(ben, 'rooms.info', { room }); return name === 'Not alone' && name }, 10_000)
+      return { there: !(people?.some(([, admin]) => admin) && !renamed.error && name && /Cleo becomes one/.test(said) && lines.some((one) => /Ann left/.test(one))), seen: { said, people, lines, renamed, name } }
+    },
+  },
   B94: {
     words: 'Whoever was taken out of a group is still offered “Try again” under a message that can’t be sent any more',
     async run({ ann, ben, group }) {
