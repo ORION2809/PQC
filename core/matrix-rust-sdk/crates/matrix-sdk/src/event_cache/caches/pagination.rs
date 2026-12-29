@@ -14,20 +14,18 @@
 
 //! The logic to paginate a cache (room, thread…) over the disk or the network.
 
-use std::{pin::Pin, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use eyeball::{ObservableWriteGuard, SharedObservable};
-use futures_util::{
-    FutureExt as _,
-    future::{Either, Shared, ready},
-};
+use futures_util::future::{Either, ready};
 use matrix_sdk_base::{
     SendOutsideWasm, SyncOutsideWasm, event_cache::Event, executor::AbortOnDrop, timeout::timeout,
 };
 use matrix_sdk_common::executor::spawn;
+use tokio::sync::watch;
 use tracing::{debug, instrument, trace, warn};
 
-use super::super::Result;
+use super::super::{EventCacheError, Result};
 
 /// Type to run paginations.
 #[derive(Clone, Debug)]
@@ -144,7 +142,7 @@ where
                 // for it to finish and return its result.
                 let shared = shared.clone();
                 drop(status_guard);
-                return Either::Right(shared.fut.clone());
+                return Either::Right(shared.outcome());
             }
         }
 
@@ -155,7 +153,7 @@ where
 
         let this = self.clone();
 
-        let fut: Pin<Box<dyn SharedPaginationFuture>> = Box::pin(async move {
+        let fut = async move {
             match this.paginate_backwards_impl(batch_size).await? {
                 Some(outcome) => {
                     // Back-pagination's over and successful, don't reset the
@@ -172,32 +170,33 @@ where
 
                 None => Ok(None),
             }
-        });
+        };
 
-        let shared_task = fut.shared();
-
-        // Start polling in the background, in a spawned task.
-        let shared_task_clone = shared_task.clone();
+        // Run it in the background, in a spawned task. Nobody else polls it, see
+        // [`SharedPaginationTask`].
+        let (sender, outcome) = watch::channel(None);
         let join_handle = spawn(async move {
-            if let Err(err) = shared_task_clone.await {
+            let outcome = fut.await;
+            if let Err(err) = &outcome {
                 warn!("event cache back-pagination failed: {err}");
             }
+            let _ = sender.send(Some(outcome));
         });
+
+        let shared_task = SharedPaginationTask {
+            outcome,
+            _join_handle: Arc::new(AbortOnDrop::new(join_handle)),
+        };
 
         ObservableWriteGuard::set(
             &mut status_guard,
-            SharedPaginationStatus::Paginating {
-                shared_task: SharedPaginationTask {
-                    fut: shared_task.clone(),
-                    _join_handle: Arc::new(AbortOnDrop::new(join_handle)),
-                },
-            },
+            SharedPaginationStatus::Paginating { shared_task: shared_task.clone() },
         );
 
         // Release the shared lock before waiting for the task to complete.
         drop(status_guard);
 
-        Either::Right(shared_task)
+        Either::Right(shared_task.outcome())
     }
 
     /// Paginate from either the storage or the network.
@@ -312,30 +311,37 @@ where
     }
 }
 
-trait SharedPaginationFuture:
-    Future<Output = Result<Option<BackPaginationOutcome>>> + SendOutsideWasm
-{
-}
-
-impl<T: Future<Output = Result<Option<BackPaginationOutcome>>> + SendOutsideWasm>
-    SharedPaginationFuture for T
-{
-}
-
 /// State for having a pagination run in the background, and be awaited upon by
 /// several tasks.
 ///
 /// Such a pagination may be started automatically or manually. It's possible
-/// for a manual caller to wait upon its completion, by awaiting the underlying
-/// shared future.
+/// for a manual caller to wait upon its completion.
+///
+/// Only the task in the background polls the pagination. When those who wait
+/// for it poll it too, as with [`futures_util::future::Shared`], it can stand
+/// still for ever, together with everything it holds, e.g. connections to the
+/// store: something arrives while one task polls, the others are woken, see that
+/// it's being polled and go back to sleep; then the task that polled is dropped
+/// before it can look at what arrived.
 #[derive(Clone)]
 pub(in super::super) struct SharedPaginationTask {
-    /// The shared future for a pagination request running in the background, so
-    /// that multiple callers can await it.
-    fut: Shared<Pin<Box<dyn SharedPaginationFuture>>>,
+    /// What the pagination came to, once it's over.
+    outcome: watch::Receiver<Option<Result<Option<BackPaginationOutcome>>>>,
 
-    /// The owned task that started the above future.
+    /// The task that runs the pagination. It ends when nobody has a use for it
+    /// any more: neither the status nor anybody who waits.
     _join_handle: Arc<AbortOnDrop<()>>,
+}
+
+impl SharedPaginationTask {
+    /// Wait until the pagination is over.
+    async fn outcome(mut self) -> Result<Option<BackPaginationOutcome>> {
+        match self.outcome.wait_for(Option::is_some).await {
+            Ok(outcome) => outcome.clone().expect("we waited until there is an outcome"),
+            // The task panicked, or the runtime is shutting down.
+            Err(_) => Err(EventCacheError::PaginationStopped),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -453,4 +459,139 @@ pub(in super::super) enum LoadMoreEventsBackwardsOutcome {
     /// The resulting timeline diffs have already been sent to subscribers,
     /// while the state lock was held.
     Events { events: Vec<Event>, reached_start: bool },
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use std::{
+        future::{Future, pending, poll_fn},
+        pin::pin,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering::SeqCst},
+        },
+        task::Poll,
+        time::{Duration, Instant},
+    };
+
+    use eyeball::SharedObservable;
+    use matrix_sdk_base::event_cache::Event;
+
+    use super::{
+        super::super::Result, BackPaginationOutcome, LoadMoreEventsBackwardsOutcome, PaginatedCache,
+        Pagination, SharedPaginationStatus,
+    };
+
+    /// A cache that is emptied in the middle of a pagination: at a moment when
+    /// what the pagination waits for has just arrived, and the task in the
+    /// background is the one that looks at it.
+    #[derive(Clone)]
+    struct EmptiedCache {
+        status: SharedObservable<SharedPaginationStatus>,
+        /// How often the pagination itself was polled.
+        polls: Arc<AtomicUsize>,
+        /// How often the one who asked for the pagination was polled.
+        asker_polls: Arc<AtomicUsize>,
+    }
+
+    /// Lets the other tasks run meanwhile, on the other threads.
+    fn wait_a_moment_until(condition: impl Fn() -> bool, at_most: Duration) {
+        tokio::task::block_in_place(|| {
+            let start = Instant::now();
+            while !condition() && start.elapsed() < at_most {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+    }
+
+    impl PaginatedCache for EmptiedCache {
+        fn status(&self) -> &SharedObservable<SharedPaginationStatus> {
+            &self.status
+        }
+
+        async fn load_more_events_backwards(&self) -> Result<LoadMoreEventsBackwardsOutcome> {
+            poll_fn(|cx| {
+                if self.polls.fetch_add(1, SeqCst) > 0 {
+                    return Poll::Ready(());
+                }
+
+                // Somebody waits for this pagination too.
+                wait_a_moment_until(|| self.asker_polls.load(SeqCst) == 1, Duration::from_secs(5));
+                // Now there is something to go on with. Whoever waits gets to know…
+                cx.waker().wake_by_ref();
+                // … and looks, while the pagination is still being polled here.
+                wait_a_moment_until(
+                    || self.asker_polls.load(SeqCst) == 2,
+                    Duration::from_millis(300),
+                );
+                // The cache is emptied, which ends the task in the background, if nobody else
+                // needs it.
+                self.status.set(SharedPaginationStatus::Idle { hit_timeline_start: false });
+
+                Poll::Pending
+            })
+            .await;
+
+            Ok(LoadMoreEventsBackwardsOutcome::StartOfTimeline)
+        }
+
+        async fn mark_has_waited_for_initial_prev_token(&self) -> Result<()> {
+            unreachable!()
+        }
+
+        async fn wait_for_prev_token(&self) {
+            pending().await
+        }
+
+        async fn paginate_backwards_with_network(
+            &self,
+            _: u16,
+            _: &Option<String>,
+        ) -> Result<Option<(Vec<Event>, Option<String>)>> {
+            unreachable!()
+        }
+
+        async fn conclude_backwards_pagination_from_network(
+            &self,
+            _: Vec<Event>,
+            _: Option<String>,
+            _: Option<String>,
+        ) -> Result<Option<BackPaginationOutcome>> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_a_pagination_ends_when_the_cache_is_emptied_meanwhile() {
+        let cache = EmptiedCache {
+            status: SharedObservable::new(SharedPaginationStatus::Idle {
+                hit_timeline_start: false,
+            }),
+            polls: Default::default(),
+            asker_polls: Default::default(),
+        };
+        let pagination = Pagination::new(cache.clone());
+
+        let asker = tokio::spawn(async move {
+            let mut outcome = pin!(pagination.run_backwards_impl(20));
+
+            // The task in the background is the first one to poll.
+            while pagination.cache.polls.load(SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+
+            poll_fn(|cx| {
+                let polled = outcome.as_mut().poll(cx);
+                pagination.cache.asker_polls.fetch_add(1, SeqCst);
+                polled
+            })
+            .await
+        });
+
+        let outcome = tokio::time::timeout(Duration::from_secs(10), asker)
+            .await
+            .expect("the pagination never ends")
+            .unwrap();
+        assert!(outcome.unwrap().unwrap().reached_start);
+    }
 }
