@@ -47,6 +47,10 @@ use crate::{
     },
 };
 
+/// The creation time of a session that we don't send anything over any more.
+#[cfg(feature = "post-quantum")]
+pub(crate) const ONLY_FOR_READING: SecondsSinceUnixEpoch = SecondsSinceUnixEpoch(ruma::UInt::MIN);
+
 /// Cryptographic session that enables secure communication between two
 /// `Account`s
 #[derive(Clone)]

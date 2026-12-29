@@ -68,7 +68,10 @@ use crate::{
     verification::VerificationMachine,
 };
 #[cfg(feature = "post-quantum")]
-use crate::{olm::SessionProof, types::HYBRID_ONE_TIME_KEY_ALGORITHM};
+use crate::{
+    olm::{ONLY_FOR_READING, SessionProof},
+    types::HYBRID_ONE_TIME_KEY_ALGORITHM,
+};
 
 pub enum MaybeEncryptedRoomKey {
     Encrypted {
@@ -1164,10 +1167,12 @@ impl DeviceData {
     /// Can we send something to the device over this session?
     ///
     /// A device that signs its sessions gets nothing over one that has no
-    /// signature.
+    /// signature. And some sessions are only for what still comes over them,
+    /// see `OlmMachine::send_over_new_sessions`.
     pub(crate) fn can_use(&self, _session: &Session) -> bool {
         #[cfg(feature = "post-quantum")]
-        return self.ml_dsa_signing_key().is_none() || _session.proof() == SessionProof::MlDsa;
+        return _session.creation_time != ONLY_FOR_READING
+            && (self.ml_dsa_signing_key().is_none() || _session.proof() == SessionProof::MlDsa);
 
         #[cfg(not(feature = "post-quantum"))]
         true
@@ -1218,12 +1223,13 @@ impl DeviceData {
     }
 
     /// Did we learn only in the last day that this device signs its sessions?
-    /// What it sent before that arrives within that time.
+    /// What it sent before that arrives within that time. If this device's clock
+    /// was far ahead then, that day is over as well.
     #[cfg(feature = "post-quantum")]
     pub(crate) fn signs_since_today(&self) -> bool {
         const DAY: u64 = 24 * 60 * 60 * 1000;
         let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
-        self.signs_since.is_some_and(|since| now.saturating_sub(since.get().into()) < DAY)
+        self.signs_since.is_some_and(|since| now.abs_diff(since.get().into()) < DAY)
     }
 
     #[cfg(all(test, feature = "post-quantum"))]

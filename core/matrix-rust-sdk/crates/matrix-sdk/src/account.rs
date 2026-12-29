@@ -1292,6 +1292,7 @@ impl Account {
             return Err(Error::CantIgnoreLoggedInUser);
         }
 
+        let _guard = self.client.locks().ignored_users_lock.lock().await;
         let mut ignored_user_list = self.get_ignored_user_list_event_content().await?;
         ignored_user_list.ignored_users.insert(user_id.to_owned(), IgnoredUser::new());
 
@@ -1307,6 +1308,7 @@ impl Account {
 
     /// Removes the given user ID from the account's ignore list.
     pub async fn unignore_user(&self, user_id: &UserId) -> Result<()> {
+        let _guard = self.client.locks().ignored_users_lock.lock().await;
         let mut ignored_user_list = self.get_ignored_user_list_event_content().await?;
 
         // Only update account data if the user was ignored in the first place.
@@ -1318,9 +1320,11 @@ impl Account {
         Ok(())
     }
 
+    /// Not from the store as upstream does: a change that was made a moment ago
+    /// isn't there before the next sync, and would be undone.
     async fn get_ignored_user_list_event_content(&self) -> Result<IgnoredUserListEventContent> {
         let ignored_user_list = self
-            .account_data::<IgnoredUserListEventContent>()
+            .fetch_account_data_static::<IgnoredUserListEventContent>()
             .await?
             .map(|c| c.deserialize())
             .transpose()?

@@ -142,16 +142,20 @@ the key's sender is inside, so an imported key doesn't look better checked than 
 The server deletes messages after 30 days ([PRIVACY.md](PRIVACY.md)), and the app is built for that. The
 device keeps every message in its own encrypted store. When it was away for longer, it shows what it
 had, then what the server still has, without an error in between. It fetches files when their message
-arrives, not when someone opens them. Very large files, and more than enough in one day, wait until
+gets onto the device, as news or with older history, not when someone opens them. Very large files, and more than enough in one day, wait until
 someone opens them, so that nobody can fill a device. The app says so next to them. A new device gets only what the server still has, and the app
 says so when it makes and shows the recovery key. There is no other backup: a lost phone takes the
 older history with it. The owner chose that, so that a break-in at the server has little to find.
 
 ## 6b. Messages that disappear
 
-The time is inside each encrypted message. The sender's device deletes the message and its edits
-for everyone when it's over. All devices hide it on time by themselves, and in a two-person chat
-the other device deletes it an hour later if the sender's hasn't. The setting itself is a room
+The time is inside each encrypted message. When it's over, every device takes the message, its edits
+and its files off itself, by the time that it wrote down when the message came. A server that keeps
+deletions back can't bring anything back. If the server's clock says that it isn't over yet, or the
+device hasn't heard from the server since its own clock was set, the message is only hidden, for a day
+at most. A clock that is wrong for a moment would empty it for good otherwise. The
+sender's device also deletes the message for everyone, and in a two-person chat the other device
+does so an hour later if the sender's hasn't. The setting itself is a room
 setting that the server can read and write, so a message gets the time that its sender saw above the
 text box when they sent it. Synapse keeps the ciphertext of deleted events for a day, and
 files until their 30 days are over, both without any key. Someone can always take a picture of a screen.

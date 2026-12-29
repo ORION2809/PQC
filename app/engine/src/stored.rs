@@ -1,0 +1,208 @@
+//! What has to happen when a message gets onto this device, or is deleted here.
+//!
+//! Messages come in many ways: as news, as older history that is read later, or with a key that
+//! arrives after them. The same goes for deletions. So this follows what is stored, however it came.
+
+use std::{
+    sync::{Arc, Weak},
+    time::Duration,
+};
+
+use matrix_sdk::{
+    Room,
+    deserialized_responses::TimelineEvent,
+    ruma::{
+        EventId, OwnedEventId,
+        events::room::{message::OriginalSyncRoomMessageEvent, redaction::SyncRoomRedactionEvent},
+    },
+};
+use serde_json::Value;
+use tokio::sync::broadcast::error::RecvError;
+
+use crate::{
+    Active, Engine,
+    disappearing::{edits_of, is_deleted, is_deleted_here, is_over, now, on_this_device},
+};
+
+/// The server has no files of older messages.
+const FILES_LAST: u64 = 30 * 24 * 60 * 60 * 1000;
+/// Whether everything that was stored before this existed was looked at.
+const LOOKED: &[u8] = b"nacre.stored.looked";
+
+impl Engine {
+    pub(crate) fn watch_what_is_stored(&self, active: &Arc<Active>) {
+        let Some(cache) = active.client.event_cache() else {
+            return;
+        };
+        let cache = cache.clone();
+        let mut stored = cache.subscribe_to_stored_events();
+        let (engine, weak) = (self.clone(), Arc::downgrade(active));
+        active.spawn(async move {
+            {
+                let Some(active) = weak.upgrade() else { return };
+                // The app ended before it was done with these.
+                let unseen = cache.rooms_with_unseen_events().await;
+                let store = active.client.state_store();
+                if matches!(store.get_custom_value(LOOKED).await, Ok(None)) {
+                    if engine.look_at_everything(&active).await {
+                        let _ = store.set_custom_value(LOOKED, vec![1]).await;
+                    }
+                } else {
+                    for room in unseen.iter().filter_map(|id| active.client.get_room(id)) {
+                        engine.look_at_all_of(&active, &room).await;
+                    }
+                }
+                active.save_endings().await;
+                for room in &unseen {
+                    cache.has_seen_stored_events(room).await;
+                }
+            }
+            loop {
+                let got = stored.recv().await;
+                let Some(active) = weak.upgrade() else { return };
+                match got {
+                    Ok((id, events)) => {
+                        let mut deleted = Vec::new();
+                        if let Some(room) = active.client.get_room(&id) {
+                            for event in &events {
+                                deleted.extend(engine.look_at(&active, &room, event).await);
+                            }
+                            active.save_endings().await;
+                            if !deleted.is_empty() {
+                                let (cache, strong) = (cache.clone(), active);
+                                let active = weak.clone();
+                                strong.spawn(async move {
+                                    forget_once_deleted(active, room, deleted).await;
+                                    cache.has_seen_stored_events(&id).await;
+                                });
+                                continue;
+                            }
+                        }
+                        cache.has_seen_stored_events(&id).await;
+                    }
+                    Err(RecvError::Lagged(_)) => {
+                        engine.look_at_everything(&active).await;
+                        active.save_endings().await;
+                    }
+                    Err(RecvError::Closed) => return,
+                }
+            }
+        });
+    }
+
+    /// Do what follows from an event. If it asks for a deletion, returns of which message.
+    async fn look_at(
+        &self,
+        active: &Arc<Active>,
+        room: &Room,
+        event: &TimelineEvent,
+    ) -> Option<OwnedEventId> {
+        let raw = event.raw();
+        if raw.get_field::<String>("type").ok().flatten().as_deref() == Some("m.room.redaction") {
+            let redaction = raw.deserialize_as_unchecked::<SyncRoomRedactionEvent>();
+            let rules = room.clone_info().room_version_rules_or_default().redaction;
+            return redaction.ok()?.redacts(&rules).map(ToOwned::to_owned);
+        }
+        active.look_at_stored(room, event).await;
+        if event.encryption_info().is_some()
+            && !is_over(raw)
+            && let Ok(message) = raw.deserialize_as_unchecked::<OriginalSyncRoomMessageEvent>()
+            && now().saturating_sub(message.origin_server_ts.get().into()) < FILES_LAST
+        {
+            self.keep_files_of(active, &message, room).await;
+        }
+        None
+    }
+
+    async fn look_at_all_of(&self, active: &Arc<Active>, room: &Room) -> bool {
+        let Some(cache) = active.client.event_cache() else {
+            return false;
+        };
+        match cache.stored_events(room.room_id()).await {
+            Ok(events) => {
+                for event in &events {
+                    // Whatever could be deleted has been.
+                    self.look_at(active, room, event).await;
+                }
+                true
+            }
+            Err(error) => {
+                tracing::warn!("Couldn't look at what is stored: {error}");
+                false
+            }
+        }
+    }
+
+    /// What was stored by earlier versions, or while there was too much at once.
+    async fn look_at_everything(&self, active: &Arc<Active>) -> bool {
+        let mut all = true;
+        for room in active.client.rooms() {
+            all &= self.look_at_all_of(active, &room).await;
+        }
+        all
+    }
+}
+
+/// Anyone can ask for a deletion, or be named as the one who did. The files and edits go when the
+/// message on this device did, which happens a moment later.
+async fn forget_once_deleted(active: Weak<Active>, room: Room, mut messages: Vec<OwnedEventId>) {
+    for wait in [0, 1, 5, 30] {
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        let Some(active) = active.upgrade() else {
+            return;
+        };
+        let mut waiting = Vec::new();
+        for message in messages {
+            if is_deleted_here(&room, &message).await {
+                active.forget_rest_of(&room, &message).await;
+            } else {
+                waiting.push(message);
+            }
+        }
+        messages = waiting;
+        if messages.is_empty() {
+            return;
+        }
+    }
+}
+
+impl Active {
+    async fn look_at_stored(&self, room: &Room, event: &TimelineEvent) {
+        let Some(id) = event.event_id() else { return };
+        if is_deleted(event.raw()) {
+            return self.forget_rest_of(room, id).await;
+        }
+        if event.encryption_info().is_none() {
+            return;
+        }
+        self.remember_ending(room, id, event.raw()).await;
+        // An edit has no time of its own, and can get here after the message ended.
+        let content = event.raw().get_field::<Value>("content").ok().flatten();
+        let relation = &content.unwrap_or_default()["m.relates_to"];
+        if relation["rel_type"] == "m.replace"
+            && let Some(first) = relation["event_id"].as_str()
+            && let Ok(first) = EventId::parse(first)
+            && let Some(first) = on_this_device(room, &first).await
+            && (is_deleted(first.raw()) || is_over(first.raw()))
+            && let Err(error) = self.empty_copies(room, &[id.to_owned()]).await
+        {
+            tracing::warn!("The edit of a message that is gone is still here: {error}");
+        }
+    }
+
+    /// A message that was deleted takes its files along, and its edits, which hold the newest words.
+    /// Whoever deletes it sends that for each of them too, but maybe it never gets here.
+    async fn forget_rest_of(&self, room: &Room, message: &EventId) {
+        self.forget_files_of(message).await;
+        let emptied = async {
+            let edits = edits_of(room, message).await?;
+            if edits.is_empty() {
+                return Ok(());
+            }
+            self.empty_copies(room, &edits).await
+        };
+        if let Err(error) = emptied.await {
+            tracing::warn!("The edits of a deleted message are still here: {error}");
+        }
+    }
+}

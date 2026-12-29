@@ -185,7 +185,10 @@ struct Victim {
 impl Victim {
     async fn new(device: &Device, user: &str) -> Self {
         let dir = device._dir.path();
-        let key = Vault::new(dir, device.secret.clone())
+        // From a copy, since the app has its folder for itself.
+        let copy = tempfile::tempdir().unwrap();
+        std::fs::copy(dir.join("vault.json"), copy.path().join("vault.json")).unwrap();
+        let key = Vault::new(copy.path(), device.secret.clone())
             .unwrap()
             .open(None)
             .unwrap();

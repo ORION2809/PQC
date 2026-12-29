@@ -1043,8 +1043,17 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             return Ok(());
         };
 
-        // Replace the redacted event by a redacted form, if we knew about it.
-        let Some((location, mut target_event)) = self.find_event(&target_event_id).await? else {
+        self.redact_our_copy(&target_event_id, event.raw().cast_ref_unchecked()).await
+    }
+
+    /// Replace what we have of an event by its redacted form, if we knew about
+    /// it.
+    pub(super) async fn redact_our_copy(
+        &mut self,
+        target_event_id: &EventId,
+        redaction: &ruma::serde::Raw<SyncRoomRedactionEvent>,
+    ) -> Result<(), EventCacheError> {
+        let Some((location, mut target_event)) = self.find_event(target_event_id).await? else {
             trace!("redacted event is missing from the linked chunk");
             return Ok(());
         };
@@ -1060,7 +1069,7 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
 
         if let Some(redacted_event) = apply_redaction(
             target_event_raw,
-            event.raw().cast_ref_unchecked::<SyncRoomRedactionEvent>(),
+            redaction,
             &self.room_version_rules.redaction,
         ) {
             // It's safe to cast `redacted_event` here:

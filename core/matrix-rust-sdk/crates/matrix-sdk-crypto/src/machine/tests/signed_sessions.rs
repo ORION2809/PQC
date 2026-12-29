@@ -714,10 +714,12 @@ async fn test_sessions_from_before_end_after_a_day() {
     alice.show_to(&bob, true).await;
     bob.show_to(&alice, true).await;
 
-    for (hours, arrives) in [(23, true), (25, false)] {
+    // Or this device's clock was a year ahead when it learned about the signatures.
+    for (hours, arrives) in [(23, true), (25, false), (-365 * 24, false)] {
         let mut device = alice.device_of(&bob).await;
-        let ago = std::time::Duration::from_secs(hours * 60 * 60);
-        let since = std::time::SystemTime::now() - ago;
+        let time = std::time::Duration::from_secs(i64::unsigned_abs(hours) * 60 * 60);
+        let now = std::time::SystemTime::now();
+        let since = if hours > 0 { now - time } else { now + time };
         device.set_signs_since(ruma::MilliSecondsSinceUnixEpoch::from_system_time(since).unwrap());
         alice.machine.store().save_device_data(&[device]).await.unwrap();
 
@@ -825,4 +827,27 @@ async fn test_a_signed_session_goes_on_after_a_day() {
         let read = alice.read(bob.write(&alice, kind, json!({})).await).await;
         assert!(read.is_some(), "{kind} after {hours} hours");
     }
+}
+
+/// Alice's app was put back from a copy. What Bob sends still arrives, and Alice
+/// writes over a new session, so that Bob can open it.
+#[async_test]
+async fn test_a_store_from_a_copy_sends_over_new_sessions() {
+    let (alice, bob) = from_before().await;
+    require_certificates();
+    alice.show_to(&bob, true).await;
+    bob.show_to(&alice, true).await;
+    alice.open_session_with(&bob).await;
+    assert!(bob.read(alice.write(&bob, CALL_KEY, json!({})).await).await.is_some());
+    assert!(alice.read(bob.write(&alice, CALL_KEY, json!({})).await).await.is_some());
+    let before = alice.sessions_with(&bob).await.len();
+    assert!(!alice.open_session_with(&bob).await);
+
+    alice.machine.update_tracked_users([bob.user()]).await.unwrap();
+    alice.machine.send_over_new_sessions().await.unwrap();
+    assert!(alice.read(bob.write(&alice, CALL_KEY, json!({})).await).await.is_some());
+    assert!(alice.open_session_with(&bob).await);
+    assert_eq!(alice.sessions_with(&bob).await.len(), before + 1);
+    assert!(!alice.open_session_with(&bob).await);
+    assert!(bob.read(alice.write(&bob, CALL_KEY, json!({})).await).await.is_some());
 }

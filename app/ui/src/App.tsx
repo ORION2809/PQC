@@ -72,7 +72,7 @@ function Screen({ phase }: { phase: string }) {
     case 'needs_approval':
       return <Approve />
     case 'needs_recovery':
-      return <Recovery key="recovery" />
+      return inSettings ? <Home /> : <Recovery key="recovery" />
     default:
       return <Home />
   }

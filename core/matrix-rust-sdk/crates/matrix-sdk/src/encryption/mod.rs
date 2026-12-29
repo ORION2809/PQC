@@ -1751,6 +1751,21 @@ impl Encryption {
         symmetric_backup::SymmetricBackup::new(self.client.clone())
     }
 
+    /// Send over new sessions and with new room keys from now on.
+    ///
+    /// To be called at a new login of the same device: its store may have been
+    /// put back from a copy, and would use keys that it had used before.
+    #[cfg(feature = "post-quantum")]
+    pub async fn write_with_new_keys(&self) -> Result<()> {
+        let olm = self.client.olm_machine().await;
+        let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+        olm.send_over_new_sessions().await?;
+        for room in self.client.rooms() {
+            olm.discard_room_key(room.room_id()).await?;
+        }
+        Ok(())
+    }
+
     /// Go on with a server that may know less than it did when this device last
     /// talked to it, because it was put back from a copy. To be called after a
     /// new login of the same device, and before the next sync.

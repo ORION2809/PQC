@@ -26,13 +26,16 @@ fn believed(ahead: Option<i64>) -> i64 {
         .unwrap_or(0)
 }
 
-pub(crate) fn is_right() -> bool {
-    ahead() == 0
-}
-
 /// The time now by the server's clock, in milliseconds since 1970.
 pub(crate) fn there() -> u64 {
     now().saturating_add_signed(ahead())
+}
+
+/// The time by the server's clock, whatever this device's clock shows. Nothing if the server hasn't
+/// told it since the start, or if this device slept or its clock was set after that.
+pub(crate) fn there_for_sure() -> Option<u64> {
+    let ahead = server_clock::ahead().filter(|_| server_clock::ran_on_since())?;
+    Some(now().saturating_add_signed(ahead))
 }
 
 /// A time by the server's clock as the clock here shows it at that moment.

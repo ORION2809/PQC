@@ -37,6 +37,8 @@ pub(crate) use group_sessions::{
     ShareState,
     sender_data_finder::{self, SenderDataFinder},
 };
+#[cfg(feature = "post-quantum")]
+pub(crate) use session::ONLY_FOR_READING;
 pub use session::{PickledSession, Session};
 #[cfg(feature = "post-quantum")]
 pub(crate) use session_signature::SessionProof;

@@ -14,7 +14,7 @@ use std::{
 use matrix_sdk::{
     BoxFuture, Client, Room, SharedObservable, TransmissionProgress,
     config::RequestConfig,
-    deserialized_responses::{EncryptionInfo, TimelineEvent},
+    deserialized_responses::TimelineEvent,
     media::{
         DefaultMediaFetcher, MediaFetcher, MediaFormat, MediaRequestParameters,
         MediaRetentionPolicy,
@@ -24,7 +24,6 @@ use matrix_sdk::{
         events::room::{
             MediaSource,
             message::{MessageType, OriginalSyncRoomMessageEvent, RoomMessageEventContent},
-            redaction::SyncRoomRedactionEvent,
         },
     },
 };
@@ -33,10 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::{Mutex, Semaphore};
 
-use crate::{
-    Active, Engine, Error, Result,
-    disappearing::{self, now},
-};
+use crate::{Active, Engine, Error, Result, disappearing::now};
 
 /// How long a file may take without a single new byte. A whole file has no limit, since nobody
 /// knows how big it is or how slow the line. But a connection can die without a word, and then a
@@ -343,44 +339,6 @@ impl Engine {
         {
             tracing::error!("Files may not stay on this device: {error}");
         }
-        let (engine, weak) = (self.clone(), Arc::downgrade(active));
-        active.client.add_event_handler(
-            move |event: OriginalSyncRoomMessageEvent, info: Option<EncryptionInfo>, room: Room| {
-                let (engine, weak) = (engine.clone(), weak.clone());
-                async move {
-                    if let (Some(active), Some(_)) = (weak.upgrade(), info) {
-                        engine.keep_files_of(&active, &event, &room).await;
-                    }
-                }
-            },
-        );
-        // A message that is deleted takes its files along.
-        let weak = Arc::downgrade(active);
-        active
-            .client
-            .add_event_handler(move |event: SyncRoomRedactionEvent, room: Room| {
-                let weak = weak.clone();
-                async move {
-                    let rules = room.clone_info().room_version_rules_or_default().redaction;
-                    let (Some(active), Some(message)) = (weak.upgrade(), event.redacts(&rules))
-                    else {
-                        return;
-                    };
-                    let message = message.to_owned();
-                    // Anyone can ask for it, or be named as the one who did. The files go when the
-                    // message on this device did, which happens a moment later.
-                    active.spawn(async move {
-                        for wait in [0, 1, 5, 30] {
-                            tokio::time::sleep(Duration::from_secs(wait)).await;
-                            let Some(active) = weak.upgrade() else { return };
-                            if disappearing::is_deleted_here(&room, &message).await {
-                                return active.forget_files_of(&message).await;
-                            }
-                        }
-                    });
-                }
-            });
-
         // What didn't get here, because there was no connection or too much on one day.
         let (engine, weak) = (self.clone(), Arc::downgrade(active));
         active.spawn(async move {
@@ -410,10 +368,19 @@ impl Engine {
         let own = event.sender == room.own_user_id();
         let at = event.origin_server_ts.get().into();
         let files: Vec<_> = sources.iter().map(|one| one.source.clone()).collect();
-        active.claim_files(&event.event_id, at, own, files).await;
+        let is_new = active.claim_files(&event.event_id, at, own, files).await;
+        if !is_new {
+            // The server sends some messages twice.
+            let mut missing = false;
+            for one in &sources {
+                missing |= !is_cached(&active.client, &one.source).await;
+            }
+            if !missing {
+                return;
+            }
+        }
         let from = (!own).then(|| event.sender.clone());
         active.wait_for_files(&sources, from).await;
-        // Not here: messages wait until this function is through.
         let (engine, again) = (self.clone(), Arc::downgrade(active));
         active.spawn(async move {
             for Named { source: file, .. } in &sources {
@@ -449,7 +416,11 @@ impl Engine {
             return self.is_here(active, file).await;
         }
         if !enough {
+            let claimed = active.is_claimed(file).await;
             let (result, fetched) = fetch(&active.client, one.source.clone(), most).await;
+            if claimed {
+                active.forget_if_unclaimed(file).await;
+            }
             active.add_to_today(one.from.clone(), fetched).await;
             match result {
                 Ok(_) => return self.is_here(active, file).await,
@@ -508,7 +479,11 @@ impl Engine {
             }
         }
         let most = at_most(&source, size, unasked);
+        let claimed = active.is_claimed(&source).await;
         let (bytes, fetched) = fetch(&active.client, source.clone(), most).await;
+        if claimed {
+            active.forget_if_unclaimed(&source).await;
+        }
         if unasked {
             let from = from.and_then(|one| one.from);
             active.add_to_today(from, fetched).await;
@@ -600,12 +575,19 @@ impl Active {
     }
 
     /// Remember which files came with a message, for when it is deleted.
-    async fn claim_files(&self, message: &EventId, at: u64, own: bool, files: Vec<MediaSource>) {
+    /// Says whether that wasn't known yet.
+    async fn claim_files(
+        &self,
+        message: &EventId,
+        at: u64,
+        own: bool,
+        files: Vec<MediaSource>,
+    ) -> bool {
         let key = format!("{OF_MESSAGE}{message}");
         let _guard = self.files.owners.lock().await;
         let before = self.saved::<OfMessage>(key.as_bytes()).await;
         if let Some(OfMessage::Files(_)) = before {
-            return;
+            return false;
         }
         for file in &files {
             let key = format!("{CAME_WITH}{}", name(file));
@@ -622,6 +604,7 @@ impl Active {
             }
         }
         self.save(key.as_bytes(), &OfMessage::Files(files)).await;
+        true
     }
 
     /// The same for a message that didn't just arrive.
@@ -656,6 +639,20 @@ impl Active {
         }
         self.forget_files_of(&id).await;
         crate::ended::forget(&self.client, &id).await;
+    }
+
+    /// Whether a message here names this file.
+    async fn is_claimed(&self, file: &MediaSource) -> bool {
+        let key = format!("{CAME_WITH}{}", name(file));
+        self.saved::<CameWith>(key.as_bytes()).await.is_some()
+    }
+
+    /// Its message was deleted, or ended, while the file was on its way.
+    async fn forget_if_unclaimed(&self, file: &MediaSource) {
+        let _guard = self.files.owners.lock().await;
+        if !self.is_claimed(file).await {
+            remove(&self.client, file).await;
+        }
     }
 
     pub(crate) async fn forget_files_of(&self, message: &EventId) {

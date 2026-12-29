@@ -38,6 +38,8 @@ pub enum VaultError {
     Wait(Duration),
     #[error("the app’s key on this device can’t be opened")]
     Damaged,
+    #[error("the app is already open")]
+    InUse,
     #[error(transparent)]
     Io(#[from] io::Error),
 }
@@ -61,6 +63,8 @@ struct KeyFile {
 
 pub struct Vault {
     dir: PathBuf,
+    /// Locked as long as this is open.
+    _only_one: Option<fs::File>,
     device_secret: Secret,
     /// When the wait after a wrong passcode began. Starting the app begins it
     /// anew, because a clock that keeps running until then can be changed.
@@ -78,8 +82,17 @@ fn pause(wrong_tries: u32) -> Duration {
 impl Vault {
     pub fn new(dir: &Path, device_secret: Secret) -> Result<Self, VaultError> {
         fs::create_dir_all(dir)?;
+        let only_one = only_one(dir)?;
+        // Left over if the app ended while it wrote. The one for the key could be from before app
+        // lock was on.
+        for entry in fs::read_dir(dir)?.flatten() {
+            if entry.path().extension().is_some_and(|end| end == "tmp") {
+                fs::remove_file(entry.path())?;
+            }
+        }
         Ok(Self {
             dir: dir.to_owned(),
+            _only_one: only_one,
             device_secret,
             waiting_since: Mutex::new(Instant::now()),
         })
@@ -246,6 +259,29 @@ impl Vault {
     }
 }
 
+/// Two programs with one folder would use the same keys for different messages. The first one may
+/// still be on its way out.
+fn only_one(dir: &Path) -> Result<Option<fs::File>, VaultError> {
+    let mut options = fs::OpenOptions::new();
+    let file = options.write(true).create(true).truncate(false);
+    let file = file.open(dir.join("in-use"))?;
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(fs::TryLockError::WouldBlock) => return Err(VaultError::InUse),
+            // Some file systems have no locks.
+            Err(fs::TryLockError::Error(error)) => {
+                tracing::warn!("The folder can't be locked: {error}");
+                return Ok(None);
+            }
+        }
+    }
+}
+
 pub fn random_secret() -> Secret {
     let mut key = Zeroizing::new([0u8; 32]);
     rand::rng().fill_bytes(&mut *key);
@@ -318,6 +354,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_folder_is_open_only_once_and_nothing_half_written_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = random_secret();
+        let first = Vault::new(dir.path(), device.clone()).unwrap();
+        first.open(None).unwrap();
+        fs::write(dir.path().join("vault.tmp"), "a key without a passcode").unwrap();
+        let second = Vault::new(dir.path(), device.clone());
+        assert!(matches!(second, Err(VaultError::InUse)));
+        drop(first);
+        Vault::new(dir.path(), device).unwrap();
+        assert!(!dir.path().join("vault.tmp").exists());
+    }
+
+    #[test]
     fn passcode_and_device_are_both_needed() {
         let dir = tempfile::tempdir().unwrap();
         let device = random_secret();
@@ -341,8 +391,11 @@ mod tests {
         assert_eq!(*vault.open(Some("4821")).unwrap(), *key);
 
         // The folder on another device, with the right passcode.
+        drop(vault);
         let stolen = Vault::new(dir.path(), random_secret()).unwrap();
         assert!(stolen.open(Some("4821")).is_err());
+        drop(stolen);
+        let vault = Vault::new(dir.path(), device).unwrap();
 
         vault.set_passcode(&key, None).unwrap();
         assert_eq!(*vault.open(None).unwrap(), *key);
@@ -378,6 +431,7 @@ mod tests {
             Err(VaultError::Wait(_))
         ));
         // Starting the app again doesn't end the wait.
+        drop(vault);
         let vault = Vault::new(dir.path(), device).unwrap();
         assert!(matches!(vault.open(None), Err(VaultError::WrongPasscode)));
         assert!(matches!(

@@ -24,6 +24,7 @@ mod keys;
 mod memory;
 mod reactions;
 mod rooms;
+mod stored;
 mod timeline;
 mod trust;
 pub mod vault;

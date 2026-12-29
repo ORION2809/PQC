@@ -207,11 +207,26 @@ pub(super) async fn send_updates_to_store(
     // The store cross-process locking involves an actual mutex, which ensures
     // that storing updates happens in the expected order.
 
+    #[cfg(feature = "experimental-search")]
+    let room_with_news = match &linked_chunk_id {
+        OwnedLinkedChunkId::Room(room_id)
+            if updates.iter().any(|update| match update {
+                Update::PushItems { items, .. } => !items.is_empty(),
+                Update::ReplaceItem { .. } => true,
+                _ => false,
+            }) =>
+        {
+            linked_chunk_update_sender.will_store(room_id).await;
+            Some(room_id.clone())
+        }
+        _ => None,
+    };
+
     let store = store.clone();
     let cloned_updates = updates.clone();
     let cloned_linked_chunk_id = linked_chunk_id.clone();
 
-    spawn(async move {
+    let stored = spawn(async move {
         trace!(updates = ?cloned_updates, "sending linked chunk updates to the store");
 
         store.handle_linked_chunk_updates(cloned_linked_chunk_id.as_ref(), cloned_updates).await?;
@@ -220,7 +235,15 @@ pub(super) async fn send_updates_to_store(
         Result::Ok(())
     })
     .await
-    .expect("joining failed")?;
+    .expect("joining failed");
+
+    if let Err(error) = stored {
+        #[cfg(feature = "experimental-search")]
+        if let Some(room_id) = room_with_news {
+            linked_chunk_update_sender.has_seen(&room_id).await;
+        }
+        return Err(error);
+    }
 
     // Forward that the store got updated to observers.
     linked_chunk_update_sender.send(RoomEventCacheLinkedChunkUpdate { linked_chunk_id, updates });

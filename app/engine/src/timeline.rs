@@ -1,7 +1,7 @@
 //! Messages: reading, sending, changing them, and the files that go with them.
 
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -111,6 +111,9 @@ impl News {
         heard.is_ok()
     }
 }
+
+/// How many different reactions of one person to one message are shown.
+const MOST_REACTIONS: usize = 20;
 
 /// Who looks at a chat, and whose messages they don't want to see.
 ///
@@ -536,7 +539,7 @@ impl Engine {
         let weak = Arc::downgrade(active);
         active.spawn(async move {
             let (_guard, mut typing) = room.subscribe_to_typing_notifications();
-            while let Ok(people) = typing.recv().await {
+            while let Ok(mut people) = typing.recv().await {
                 let Some(active) = weak.upgrade() else { return };
                 if !active
                     .timelines
@@ -546,6 +549,8 @@ impl Engine {
                 {
                     return;
                 }
+                let reader = Reader::of(&room);
+                people.retain(|person| !reader.blocked.contains(person));
                 engine.emit(
                     "timeline.typing",
                     json!({ "room": room.room_id(), "people": people }),
@@ -983,6 +988,7 @@ async fn remember_endings(
             active.remember_ending(room, id, raw).await;
         }
     }
+    active.save_endings().await;
 }
 
 /// The message that this one replies to, if it isn't shown there yet.
@@ -1117,12 +1123,19 @@ fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
         }
         Some(EventSendState::Sent { .. }) | None => ("sent", None),
     };
+    // With each new one the whole message goes to the interface again.
+    let mut given = BTreeMap::<_, usize>::new();
     let reactions: Vec<_> = event
         .content()
         .reactions_of(event)
         .into_iter()
         .map(|(key, mut people)| {
-            people.retain(|person| !reader.blocked.contains(person));
+            people.retain(|person| {
+                let count = given.entry(person.clone()).or_default();
+                *count += 1;
+                !reader.blocked.contains(person)
+                    && (*count <= MOST_REACTIONS || *person == reader.own)
+            });
             (key, people)
         })
         .filter(|(_, people)| !people.is_empty())
@@ -1132,6 +1145,7 @@ fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
         .read_receipts()
         .keys()
         .filter(|user| **user != reader.own && *user != event.sender())
+        .filter(|user| !reader.blocked.contains(user))
         .collect();
 
     let extra = [

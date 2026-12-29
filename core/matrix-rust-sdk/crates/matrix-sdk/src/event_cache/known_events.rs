@@ -714,4 +714,74 @@ mod tests {
         assert_eq!(all.last().unwrap().redaction.as_str(), format!("$bob{}", waiting::MOST + 4));
         assert!(serde_json::to_vec(&all).unwrap().len() < 1_000 * waiting::MOST);
     }
+
+    /// Nobody checks the numbers inside the encryption. A message with one that
+    /// Matrix' signed form doesn't know can be redacted all the same.
+    #[async_test]
+    async fn test_a_message_with_an_odd_number_can_be_emptied() {
+        let server = MatrixMockServer::new().await;
+        let (client, room) = room(&server).await;
+        let (cache, _drop_handles) =
+            client.event_cache().unwrap().room(room.room_id()).await.unwrap();
+        for (what, extra) in [
+            ("nothing special", serde_json::json!(1)),
+            ("a half", serde_json::json!(0.5)),
+            ("a large number", serde_json::json!(9_007_199_254_740_993_u64)),
+        ] {
+            for way in ["ended", "deleted by Alice", "deleted by Carol"] {
+                client.event_cache().unwrap().clear_all_rooms().await.unwrap();
+                let id = owned_event_id!("$message");
+                let event = serde_json::json!({
+                    "type": "m.room.message", "event_id": id, "origin_server_ts": 1_000,
+                    "sender": OwnedUserId::from(User::Alice),
+                    "content": { "msgtype": "m.text", "body": "lighthouse", "x": extra },
+                });
+                let event = decrypted(
+                    Raw::from_json_string(event.to_string()).unwrap(), User::Alice);
+                cache.state().write().await.unwrap().save_events([event]).await.unwrap();
+                if way == "ended" {
+                    cache.empty_our_copies(&[id.clone()]).await.unwrap();
+                } else {
+                    let by = if way.ends_with("Alice") { User::Alice } else { User::Carol };
+                    let redaction = EventFactory::new().redaction(&id).sender(by)
+                        .event_id(ruma::event_id!("$redaction"));
+                    server.sync_room(&client,
+                        JoinedRoomBuilder::new(TestRoom::Default).add_timeline_event(redaction)).await;
+                }
+                let left = cache.find_event(&id).await.unwrap().unwrap();
+                let words = left.raw().json().get().contains("lighthouse");
+                assert!(!words, "{what}, {way}");
+            }
+        }
+    }
+
+    /// If the app ends before it has looked at what was stored, the next start
+    /// hears of it.
+    #[cfg(feature = "experimental-search")]
+    #[async_test]
+    async fn test_rooms_with_events_that_nobody_has_seen_are_remembered() {
+        let server = MatrixMockServer::new().await;
+        let (client, room) = room(&server).await;
+        let cache = client.event_cache().unwrap();
+        let mut stored = cache.subscribe_to_stored_events();
+        let event = EventFactory::new().text_msg("hello").sender(User::Alice);
+        let event = event.event_id(ruma::event_id!("$hello"));
+        server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(TestRoom::Default).add_timeline_event(event),
+            )
+            .await;
+        let (id, _) = stored.recv().await.unwrap();
+        assert_eq!(cache.rooms_with_unseen_events().await, [room.room_id().to_owned()]);
+        cache.has_seen_stored_events(&id).await;
+        assert_eq!(cache.rooms_with_unseen_events().await.len(), 1);
+        while stored.try_recv().is_ok() {
+            cache.has_seen_stored_events(&id).await;
+        }
+        // Once for each time that it was asked above.
+        cache.has_seen_stored_events(&id).await;
+        cache.has_seen_stored_events(&id).await;
+        assert!(cache.rooms_with_unseen_events().await.is_empty());
+    }
 }
