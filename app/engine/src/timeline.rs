@@ -240,7 +240,14 @@ impl Engine {
             "timeline.older" => {
                 let RoomArg { room } = parse(args)?;
                 let timeline = self.timeline(&active, &room).await?;
-                let at_start = Box::pin(timeline.paginate_backwards(40)).await?;
+                let older = Box::pin(timeline.paginate_backwards(40)).await;
+                let older = older.map_err(Error::from);
+                if older.as_ref().is_err_and(|error| error.code == "forbidden") {
+                    // As for a chat that was deleted on another device.
+                    drop(timeline);
+                    self.look_for_deleted(&active).await;
+                }
+                let at_start = older?;
                 Some(json!({ "at_start": at_start }))
             }
             "timeline.send" => {

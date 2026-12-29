@@ -426,17 +426,21 @@ impl Engine {
                 for pause in [3, 32] {
                     tokio::time::sleep(Duration::from_secs(pause)).await;
                     let Some(active) = weak.upgrade() else { return };
-                    match drop_deleted(&active).await {
-                        Ok(true) => match room_list(&active).await {
-                            Ok(list) => engine.emit("rooms.list", list),
-                            Err(error) => tracing::warn!("Couldn't list the chats: {error}"),
-                        },
-                        Ok(false) => (),
-                        Err(error) => tracing::debug!("Couldn't look for deleted chats: {error}"),
-                    }
+                    engine.look_for_deleted(&active).await;
                 }
             }
         });
+    }
+
+    pub(crate) async fn look_for_deleted(&self, active: &Active) {
+        match drop_deleted(active).await {
+            Ok(true) => match room_list(active).await {
+                Ok(list) => self.emit("rooms.list", list),
+                Err(error) => tracing::warn!("Couldn't list the chats: {error}"),
+            },
+            Ok(false) => (),
+            Err(error) => tracing::debug!("Couldn't look for deleted chats: {error}"),
+        }
     }
 
     pub(crate) fn watch_rooms(&self, active: &Arc<Active>) {
@@ -584,26 +588,22 @@ async fn drop_deleted(active: &Active) -> Result<bool> {
         if there.joined_rooms.iter().any(|one| one == room.room_id()) {
             continue;
         }
-        if room.state() == RoomState::Joined {
+        let gone = if room.state() == RoomState::Joined {
             // To whoever was taken out by someone else the server still answers. Then the chat stays
             // to be read. It answers nothing about a chat that this user made it forget.
-            let me = room.own_user_id().to_string();
             let ask = get_state_event_for_key::v3::Request::new(
                 room.room_id().to_owned(),
                 StateEventType::RoomMember,
-                me,
+                room.own_user_id().to_string(),
             );
-            match client.send(ask).await {
-                Err(error)
-                    if matches!(error.client_api_error_kind(), Some(ErrorKind::Forbidden)) =>
-                {
-                    room.forget_here().await?;
-                }
-                _ => continue,
-            }
-        } else if left_by_choice(&room).await {
-            room.forget().await?;
+            let answer = client.send(ask).await;
+            answer.is_err_and(|error| {
+                matches!(error.client_api_error_kind(), Some(ErrorKind::Forbidden))
+            })
         } else {
+            left_by_choice(&room).await
+        };
+        if !gone {
             continue;
         }
         active
@@ -611,6 +611,18 @@ async fn drop_deleted(active: &Active) -> Result<bool> {
             .lock()
             .await
             .remove(room.room_id().as_str());
+        // One that can't be cleared now doesn't keep the others here. Its turn comes again.
+        let cleared = match room.state() {
+            RoomState::Joined => room.forget_here().await,
+            // Perhaps the app was closed before the server heard the second half.
+            _ => match room.forget().await {
+                Err(error) if error.client_api_error_kind().is_some() => room.forget_here().await,
+                other => other,
+            },
+        };
+        if let Err(error) = cleared {
+            tracing::warn!("Couldn't clear a deleted chat: {error}");
+        }
         found = true;
     }
     Ok(found)

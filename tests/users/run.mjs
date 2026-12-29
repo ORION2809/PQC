@@ -18,6 +18,9 @@ import { Phone, PHONE_MOVES } from './phone.mjs'
 import { PEOPLE } from './people.mjs'
 import { REPO } from './stack.mjs'
 
+// In a round, those who have an old phone get one.
+process.env.NACRE_OLD_PHONES ??= '1'
+
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, seed: { type: 'string', default: String(Date.now() % 100_000) }, minutes: { type: 'string', default: '20' }, every: { type: 'string', default: '6' }, people: { type: 'string' }, trouble: { type: 'string', default: '1' }, offset: { type: 'string', default: '0' }, calls: { type: 'string', default: '1' }, days: { type: 'string', default: '0' }, replay: { type: 'string' }, only: { type: 'string' }, phone: { type: 'string' } } })
 const out = resolve(options.out ?? join(REPO, '../rounds', `${options.seed}`))
 for (const dir of ['', 'shots', 'private', 'world']) mkdirSync(join(out, dir), { recursive: true })

@@ -172,6 +172,8 @@ export class Gadget {
     await this.page.exposeBinding('told', (_, one) => this.heard(this, one))
     await this.page.addInitScript(ear, { skew: this.skew * 1000 })
     await this.page.goto(this.engine.url)
+    // Some have an old phone. A page that is always quick here never shows what goes wrong there.
+    if (process.env.NACRE_OLD_PHONES && this.owner.processor) await (await this.page.context().newCDPSession(this.page)).send('Emulation.setCPUThrottlingRate', { rate: this.owner.processor })
   }
   trouble(kind, text) {
     this.problems.push({ at: Date.now(), kind, text: text.replace(/access_token=[^&\s]+/g, 'access_token=…').slice(0, 400) })
