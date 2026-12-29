@@ -1349,7 +1349,7 @@ const BUGS = {
       await many(ben, room, 135, 'later')
       await ben.page.evaluate(([room, reply]) => window.ear.run('timeline.send', { room, text: 'about that', mentions: [], reply_to: reply }), [room, old.event])
       await g.enter(room)
-      if (!(await until(async () => (await g.messages()).at(-1)?.text === 'about that', 60_000))) return { there: null, seen: 'the messages didn’t come' }
+      if (!(await until(async () => (await g.messages()).at(-1)?.text === 'about that', 150_000))) return { there: null, seen: 'the messages didn’t come' }
       // The list of chats, which the start waits for, comes late once. News of the chats show it before that.
       await g.page.addInitScript(() => {
         const send = WebSocket.prototype.send
@@ -1361,12 +1361,16 @@ const BUGS = {
       const shown = await until(async () => { await ben.page.evaluate((room) => window.ear.run('timeline.typing', { room, on: true }), room); await cleo.page.evaluate((room) => window.ear.run('rooms.info', { room }), room); return (await g.look()).heading === 'home' && (await g.rooms())?.some((one) => one.id === room) }, 5500)
       const early = Boolean(shown) && (await g.enter(room)) && (await g.page.evaluate(() => window.wasSlow !== 'over'))
       await g.page.locator('.message').last().locator('.quoted').click()
-      const seen = await until(() => g.page.evaluate((event) => {
+      const inView = () => g.page.evaluate((event) => {
         const [row, view] = [document.querySelector(`[data-event="${event}"]`), document.querySelector('.timeline').getBoundingClientRect()]
         const at = row?.getBoundingClientRect()
         return Boolean(at && at.top >= view.top - 1 && at.bottom <= view.bottom + 1)
-      }, old.event), 12_000)
-      return { there: !seen, seen: { early, oldMessageShown: Boolean(seen) } }
+      }, old.event)
+      const seen = await until(inView, 12_000)
+      // The list comes at last, and whoever reads there keeps their place.
+      await until(() => g.page.evaluate(() => window.wasSlow === 'over'), 15_000); await wait(2500)
+      const stays = await inView()
+      return { there: !seen || !stays, seen: { early, oldMessageShown: Boolean(seen), stays } }
     },
   },
   B67: {
@@ -1662,6 +1666,63 @@ const BUGS = {
       await until(async () => same(await seen(), [0, 0, 0]), 20_000, 1000)
       const last = await seen()
       return { there: !same(first, [0, 1, 1]) || !same(last, [0, 0, 0]), seen: { first, last } }
+    },
+  },
+  B79: {
+    words: 'Two people call each other at the same moment: both hear it ring, and then the call ends for both',
+    async run({ ann: g, ben, pair }) {
+      const seen = []
+      for (let n = 0; n < 2; n++) {
+        await g.enter(pair); await ben.enter(pair); await wait(800)
+        await Promise.all([g, ben].map((one) => one.button('Voice call').waitFor({ timeout: 10_000 })))
+        await Promise.all([g, ben].map((one) => one.page.evaluate(() => document.querySelector('button[aria-label="Voice call"]').click())))
+        const both = async () => (await g.look()).call === 'on' && (await ben.look()).call === 'on'
+        const ms = Date.now()
+        const met = Boolean(await until(both, 15_000, 200)); const after = Date.now() - ms
+        await wait(3000)
+        seen.push({ met, after, stays: await both(), faces: [(await g.look()).call, (await ben.look()).call] })
+        for (const one of [g, ben]) if ((await one.look()).call) await one.button('Leave the call').first().click({ timeout: 3000 }).catch(() => {})
+        await wait(2500)
+      }
+      return { there: seen.some((one) => !one.met || !one.stays), seen }
+    },
+  },
+  B80: {
+    words: 'Someone taps an old quoted message while the app starts, and the list of chats comes in the middle of loading older messages: the app stops looking for the message',
+    async run({ ann: g, ben, cleo }, c) {
+      const room = await c.together(g.owner, [ben.owner, cleo.owner], 'Tap in between')
+      await many(ben, room, 1, 'the first of these')
+      const old = await until(() => ben.page.evaluate(async (room) => (await window.ear.run('timeline.open', { room })).items.filter((item) => item.kind === 'message' && item.event).at(-1), room), 20_000)
+      await many(ben, room, 135, 'later')
+      await ben.page.evaluate(([room, reply]) => window.ear.run('timeline.send', { room, text: 'about that', mentions: [], reply_to: reply }), [room, old.event])
+      await g.enter(room)
+      if (!(await until(async () => (await g.messages()).at(-1)?.text === 'about that', 150_000))) return { there: null, seen: 'the messages didn’t come' }
+      // The list of chats, which the start waits for, comes right after this many looks for older messages.
+      await g.page.addInitScript(() => {
+        const send = WebSocket.prototype.send
+        const after = Number(localStorage.getItem('test-after') ?? 0)
+        let looks = 0, held = null
+        WebSocket.prototype.send = function (text) {
+          if (after && held === null && String(text).includes('"rooms.list"')) { held = () => { held = undefined; send.call(this, text) }; return }
+          send.call(this, text)
+          if (String(text).includes('"timeline.older"') && ++looks === after) held?.()
+        }
+      })
+      const seen = {}
+      for (const after of [1, 2, 3, 4]) {
+        await g.page.evaluate((after) => localStorage.setItem('test-after', after), after)
+        await g.crash(100)
+        const shown = await until(async () => { await ben.page.evaluate((room) => window.ear.run('timeline.typing', { room, on: true }), room); await cleo.page.evaluate((room) => window.ear.run('rooms.info', { room }), room); return (await g.look()).heading === 'home' && (await g.rooms())?.some((one) => one.id === room) }, 15_000)
+        if (!shown || !(await g.enter(room))) { seen[after] = 'the chat didn’t show early'; continue }
+        await g.page.locator('.message').last().locator('.quoted').click()
+        seen[after] = Boolean(await until(() => g.page.evaluate((event) => {
+          const [row, view] = [document.querySelector(`[data-event="${event}"]`), document.querySelector('.timeline').getBoundingClientRect()]
+          const at = row?.getBoundingClientRect()
+          return Boolean(at && at.top >= view.top - 1 && at.bottom <= view.bottom + 1)
+        }, old.event), 15_000))
+      }
+      await g.page.evaluate(() => localStorage.removeItem('test-after'))
+      return { there: Object.values(seen).includes(false), seen }
     },
   },
 }

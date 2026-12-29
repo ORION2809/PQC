@@ -824,6 +824,8 @@ await step(['C7', 'P5'], 'Someone removed from the group gets nothing that is wr
     await mira.button('Make the call small').click()
   }
   await mira.button('Chat details').click()
+  // In a low window the last people lie under the small window of the call, until someone scrolls.
+  await M.locator('.details-scroll').evaluate((view) => view.scrollTo(0, view.scrollHeight))
   await M.locator('.details .person', { hasText: 'Tomás' }).click()
   await M.getByRole('menuitem', { name: 'Remove from group' }).click()
   await M.getByRole('dialog').getByRole('button', { name: 'Remove' }).click()
@@ -1101,8 +1103,9 @@ await step(['P5', 'C4'], 'A server can’t put its own words into a quote', asyn
   network.cut()
   await vera.say('Bring the spare key')
   await vera.sees('Bring the spare key')
-  for (let line = 1; line <= 45; line++) await vera.say(`Line ${line}`)
-  await vera.sees('Line 45')
+  // So many that the quoted message doesn't come along when Olaf's app loads the page before the newest.
+  for (let line = 1; line <= 90; line++) await vera.say(`Line ${line}`)
+  await vera.sees('Line 90')
   await vera.page.locator('.timeline').evaluate((view) => { view.scrollTop = 0 })
   await menu(vera, 'Bring the spare key', 'Reply')
   await vera.say('Yes, do that')

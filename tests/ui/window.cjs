@@ -12,7 +12,8 @@ app.whenReady().then(() => {
   session.defaultSession.setPermissionRequestHandler((_, __, done) => done(true))
   session.defaultSession.setPermissionCheckHandler(() => true)
   const [width, height] = process.env.NACRE_WINDOW_SIZE.split('x').map(Number)
-  const window = new BrowserWindow({ width, height, useContentSize: true, frame: false, webPreferences: { backgroundThrottling: false } })
+  // On a Mac a window otherwise shrinks to the screen, and GitHub's Macs have small ones.
+  const window = new BrowserWindow({ width, height, useContentSize: true, enableLargerThanScreen: true, frame: false, webPreferences: { backgroundThrottling: false } })
   window.webContents.session.setSpellCheckerEnabled(false)
   window.loadURL(process.env.NACRE_WINDOW_URL)
 })
