@@ -3266,16 +3266,21 @@ async fn two_invitations_that_are_accepted_at_once_are_both_chats_for_two() {
         .await;
     // News from the server take a while.
     between.set(|request| {
-        if request.contains("/sync") {
-            std::thread::sleep(Duration::from_millis(1500));
-        }
-        None
+        let later = json!({ "errcode": "M_UNKNOWN", "error": "Not now" });
+        request.contains("/sync").then_some((502, later))
     });
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    for room in &rooms {
-        alice.run("rooms.accept", json!({ "room": room })).await;
-    }
-    between.set(|_| None);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    tokio::join!(
+        alice.run("rooms.accept", json!({ "room": rooms[0] })),
+        async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            alice.run("rooms.accept", json!({ "room": rooms[1] })).await
+        },
+        async {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            between.set(|_| None);
+        }
+    );
     tokio::time::sleep(Duration::from_secs(4)).await;
     let list = alice.run("rooms.list", json!({})).await;
     for (room, person) in rooms.iter().zip([&bob_id, &carol_id]) {
