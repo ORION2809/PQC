@@ -157,6 +157,7 @@ class Locator {
   /** Works on the one element, as in a window. */
   async evaluate(work, arg) { await this.waitFor(); return this.page.evaluate(`([steps, arg]) => (${work})(window.nacreTools.one(steps), arg)`, [this.steps, arg]) }
   count() { return this.ask('count') }
+  isVisible() { return this.ask('shows') }
   allTextContents() { return this.ask('texts') }
   async textContent() { await this.waitFor(); return (await this.ask('texts'))[0] }
   inputValue() { return this.ask('value') }

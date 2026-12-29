@@ -6,7 +6,8 @@ took over the server would, and fails when it finds
 - any of the words, file contents or file names that the tests sent,
 - a message in a chat that isn't encrypted,
 - an encrypted device-to-device message that isn't Olm version 3,
-- a one-time key or key backup without the post-quantum part.
+- a one-time key or key backup without the post-quantum part,
+- a one-time key without a post-quantum signature, or no device that shows a certificate.
 
     check_server_is_blind.py path/to/homeserver.db path/to/media_store [user name]
 
@@ -28,7 +29,9 @@ if postgres:
 else:
     database = pathlib.Path(sys.argv[1])
 V3 = "io.github.orion2809.olm.v3.curve25519-mlkem-aes-sha2"
-ONE_TIME = "io.github.orion2809.signed_curve25519_mlkem1024"
+SIGNED = "io.github.orion2809.signed_curve25519_mlkem1024_mldsa65"
+# Apps from before the post-quantum signatures look for a last-resort key under this name.
+BEFORE = "io.github.orion2809.signed_curve25519_mlkem1024"
 BACKUP = "io.github.orion2809.megolm_backup.v1.xchacha20-poly1305"
 USER = (sys.argv[3] if len(sys.argv) > 3 else "alice").encode()
 SECRETS = [b"MARKER", "MARKER".encode("utf-16-le"), b"TUFSS0VS"]  # the last one is base64
@@ -42,6 +45,11 @@ if postgres:
     # A dump writes binary columns as hexadecimal digits.
     SECRETS += [word.hex().encode() for word in SECRETS if len(word) > 5]
 problems, seen = [], collections.Counter()
+
+def signed(key, name="io.github.orion2809.ml_dsa_65", length=4412):
+    """The server knows nothing of it, so it can only be looked for. 4412 letters are 3309 bytes."""
+    found = [value for one in key.get("signatures", {}).values() for kind, value in one.items() if kind.split(":")[0] == name]
+    return bool(found) and all(len(value) >= length for value in found)
 
 def holds(word):
     return any(word in path.read_bytes() for path in files)
@@ -84,11 +92,21 @@ for table in ("device_inbox",):
             if content.get("algorithm") != V3:
                 problems.append("a device message isn't Olm version 3")
 
-for table, column in (("e2e_one_time_keys_json", "algorithm"), ("e2e_fallback_keys_json", "algorithm")):
-    for algorithm, count in ask(f"SELECT {column}, count(*) FROM {table} GROUP BY 1"):
+for table, allowed in (("e2e_one_time_keys_json", {SIGNED}), ("e2e_fallback_keys_json", {SIGNED, BEFORE})):
+    for algorithm, count in ask(f"SELECT algorithm, count(*) FROM {table} GROUP BY 1"):
         seen[f"{table}, {algorithm}"] = count
-        if algorithm != ONE_TIME:
+        if algorithm not in allowed:
             problems.append(f"{count} keys in {table} are {algorithm}")
+    # The name alone proves nothing: the signature has to be there, and has its known length.
+    for algorithm, key in ask(f"SELECT algorithm, key_json FROM {table}"):
+        if algorithm == SIGNED and not signed(json.loads(key)):
+            problems.append(f"a key in {table} has no post-quantum signature")
+
+for (keys,) in ask("SELECT key_json FROM e2e_device_keys_json"):
+    # It holds the keys and signatures of the device and of whoever owns it.
+    seen["devices with a certificate"] += signed(json.loads(keys), "io.github.orion2809.certificate", 10_000)
+if not seen["devices with a certificate"]:
+    problems.append("no device shows a post-quantum certificate")
 
 for algorithm, count in ask("SELECT algorithm, count(*) FROM e2e_room_keys_versions GROUP BY 1"):
     seen[f"backups, {algorithm}"] = count
