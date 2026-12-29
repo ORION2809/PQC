@@ -7,7 +7,7 @@
 "group": "ask", "published": "2026-12-29",
 "related": ["post-quantum-double-ratchet", "post-quantum-matrix", "post-quantum-group-chats", "quantum-encrypted-chat-app", "post-quantum-messaging-apps"],
 "hero": "scale",
-"heroAlt": "A small field of pale plates beside a huge field of violet ones: an old key next to a new one, true to scale",
+"heroAlt": "A small dark disc of 32 plates beside a huge pearl disc of 1,568 plates, standing in the sea at sunset: an old key next to a new one",
 "about": [["ML-KEM", "https://en.wikipedia.org/wiki/ML-KEM"], ["ML-DSA", "https://en.wikipedia.org/wiki/ML-DSA"], ["Curve25519", "https://en.wikipedia.org/wiki/Curve25519"]]
 }-->
 <p class="answer">Mostly space, hardly any time. One key exchange with X25519 sends 64 bytes. Adding ML-KEM-768 sends 2,272 more. The computing takes well under a millisecond, and ML-KEM itself is even faster than X25519. Signatures cost more: 3,309 bytes for ML-DSA-65, against 64 for Ed25519. In a chat that comes to a few kilobytes where keys change, and nothing for the messages in between.</p>
@@ -27,7 +27,7 @@
 <p>So an ML-KEM-768 key is 37 times as large as an X25519 key. That sounds dramatic, until you set it beside a photo of three million bytes.</p>
 </section>
 
-{{still:scale|A small field of pale plates beside a huge field of violet ones|One plate is one byte. On the left the 32 of an X25519 key, on the right the 1,184 of an ML-KEM-768 key.}}
+{{still:publish|A large disc of mother-of-pearl plates passes through a bronze ring that stands for the chat server|One plate is one byte: the 1,568 of an ML-KEM-1024 public key on their way through a server. An X25519 key would be the small cluster of 32.}}
 
 <section><h2>The time</h2>
 <p>Measured on one core of an ordinary computer, with the cautious, portable version of the code and not the fastest one:</p>

@@ -26,6 +26,7 @@ a { color: inherit; text-underline-offset: .2em; text-decoration-thickness: 1px 
 .top { position: fixed; z-index: 5; inset: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: max(12px, env(safe-area-inset-top)) var(--side) 12px; pointer-events: none; transition: color .3s }
 .top > * { pointer-events: auto }
 .mark { display: inline-flex; align-items: center; gap: 9px; margin-right: auto; min-height: 44px; font-weight: 700; font-size: 1.125rem; text-decoration: none; letter-spacing: -.01em }
+.calm { min-height: 44px; display: inline-flex; align-items: center; padding: 0 12px; font-weight: 550; font-size: .9375rem; text-decoration: none; color: var(--ink) } .calm:hover { text-decoration: underline } .ink-top .calm { color: #10282a } @media (max-width: 720px) { .calm { display: none } }
 .top button, .top .go { min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 22px; border: 1px solid var(--line); background: var(--glass); color: var(--ink); font: 550 .9375rem Grotesk, system-ui, sans-serif; text-decoration: none; cursor: pointer }
 .top button[aria-pressed=true] { background: #fff; color: #10282a }
 .ink-top .mark { color: #10282a } .ink-side .rail a:not([aria-current])::before { background: #10282a }

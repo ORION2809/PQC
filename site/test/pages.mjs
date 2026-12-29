@@ -23,6 +23,7 @@ for (const s of pages) {
   assert.match(text, /no outside expert has reviewed/i); assert.ok(s === '' || !d.querySelector('script:not([type])'), 'no scripts')
   for (const i of d.querySelectorAll('img')) { assert.ok(i.hasAttribute('alt') && i.getAttribute('width') && i.getAttribute('height'), `${name}: ${i.src}`) }
   for (const e of d.querySelectorAll('img,link[rel=stylesheet],link[rel=icon],link[rel=preload],script[src],source')) { const f = e.getAttribute('src') || e.getAttribute('srcset') || e.getAttribute('href'); assert.ok(!/^https?:/.test(f), 'nothing from elsewhere'); assert.ok(existsSync(new URL(f, 'file://' + file(s))), `${name}: ${f}`) }
+  for (const v of d.querySelectorAll('video')) { assert.ok(existsSync(new URL(v.getAttribute('poster'), 'file://' + file(s))) && v.preload === 'none' && v.controls, `${name}: film`); const o = graph.find((n) => n['@id'].endsWith('#' + v.closest('figure').id)); assert.ok(o && text.includes(o.transcript) && existsSync(dist + o.contentUrl.replace(SITE, '')) && existsSync(dist + o.thumbnailUrl[0].replace(SITE, '')), `${name}: film's data`) }
   linked[s] = new Set()
   for (const a of d.querySelectorAll('a[href]')) {
     const h = a.getAttribute('href'); assert.ok(a.textContent.trim(), `${name}: empty link`); if (/^https:/.test(h)) continue

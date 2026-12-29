@@ -12,6 +12,7 @@ for (const f of ['style', 'read']) await build({ entryPoints: [at(`src/${f}.css`
 for (const f of ['icon.svg', 'grotesk.woff2', 'grotesk-OFL.txt']) cpSync(at('src/' + f), at('dist/' + f))
 if (existsSync(at('stills'))) cpSync(at('stills'), at('dist/stills'), { recursive: true })
 if (existsSync(at('share'))) cpSync(at('share'), at('dist/share'), { recursive: true })
+if (existsSync(at('films'))) cpSync(at('films'), at('dist/films'), { recursive: true })
 const pages = writePages('dist')
 const kb = (f) => (gzipSync(readFileSync(at('dist/' + f))).length / 1024).toFixed(1)
 console.log('gzipped, in KB:', ['index.html', 'style.css', 'main.js', 'read.css', pages[0].slug + (FLAT ? '.html' : '/index.html')].map((f) => `${f} ${kb(f)}`).join(', '), 'font', (readFileSync(at('dist/grotesk.woff2')).length / 1024).toFixed(1))

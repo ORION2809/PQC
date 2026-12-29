@@ -35,6 +35,12 @@ export const software = {
 const code = { '@type': 'SoftwareSourceCode', '@id': REPO + '#code', name: 'Nacre Chat', codeRepository: REPO, license: 'https://www.apache.org/licenses/LICENSE-2.0', programmingLanguage: ['Rust', 'JavaScript'], targetProduct: { '@id': SITE + '#app' } }
 export const ld = (graph) => `<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@graph': graph }).replace(/</g, '\\u003c')}</script>`
 
+/** Our own films, from our own server: no player of someone else, so nobody else learns who watches. */
+const films = JSON.parse(readFileSync(at('src/films.json'), 'utf8'))
+const film = (n, root) => { const f = films[n]; if (!f) throw new Error('no film ' + n); return `<figure class="film" id="film-${n}"><video controls playsinline preload="none" width="720" height="1280" poster="${root}films/${n}.jpg" aria-label="${esc(f.title)}"><source src="${root}films/${n}.mp4" type="video/mp4"></video><figcaption><b>${f.title}</b><span>${f.about}</span>${f.note ? `<span>${f.note}</span>` : ''}<span class="where">${f.seconds} seconds, made with AI. ${f.youtube ? `Also <a href="${f.youtube}">on YouTube</a>.` : `More on <a href="https://www.youtube.com/@building_nacre">YouTube</a>.`}</span><details><summary>What’s said in the film</summary><p>${f.words}</p></details></figcaption></figure>` }
+const video = (n, slug) => { const f = films[n]; return { '@type': 'VideoObject', '@id': `${url(slug)}#film-${n}`, name: f.title, description: f.about, thumbnailUrl: [`${SITE}films/${n}.jpg`], contentUrl: `${SITE}films/${n}.mp4`, uploadDate: f.date + 'T19:00:00+05:30', duration: `PT${f.seconds}S`, transcript: f.words, inLanguage: 'en', isFamilyFriendly: true, width: 720, height: 1280, publisher: { '@id': SITE + '#project' }, isPartOf: { '@id': url(slug) + '#article' }, ...(f.youtube ? { sameAs: f.youtube } : {}) } }
+const filmsIn = (p) => [...p.body.matchAll(/\{\{film:([\w-]+)\}\}/g)].map((m) => m[1])
+
 /** What both kinds of page have in their head. */
 export const head = ({ slug, title, description, image, alt, type = 'article' }) => `<title>${esc(title)}</title>
 <meta name="description" content="${esc(description)}">
@@ -51,6 +57,7 @@ export function fill(html, root, pages) {
   const link = (slug) => { if (!pages.some((p) => p.slug === slug)) throw new Error('no page ' + slug); return FLAT ? slug + '.html' : `${root}${slug}/` }
   return html.replace(/\{\{home\}\}/g, FLAT ? 'index.html' : root || './').replace(/\{\{p:([\w-]+)\}\}/g, (_, s) => link(s))
     .replace(/\{\{code:([^}]+)\}\}/g, (_, p) => `${REPO}/blob/${COMMIT}/${p}`)
+    .replace(/\{\{film:([\w-]+)\}\}/g, (_, n) => film(n, FLAT ? '' : root))
     .replace(/\{\{still:([^|]+)\|([^|]+)\|([^}]+)\}\}/g, (_, n, alt, cap) => `<figure class="pic"><img src="${FLAT ? '' : root}stills/${n}.webp" width="1600" height="1000" loading="lazy" decoding="async" alt="${esc(alt)}"><figcaption>${cap}</figcaption></figure>`)
 }
 const card = (p, root) => `<li><a href="{{p:${p.slug}}}"><img src="${root}stills/${p.hero}.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>${p.h1}</b><span>${p.card}</span></a></li>`
@@ -67,6 +74,7 @@ function page(p, pages) {
   const asked = [...p.body.matchAll(/<h3>([^<]*\?)<\/h3>\s*<p>([\s\S]*?)<\/p>/g)].map(([, q, a]) => ({ '@type': 'Question', name: plain(q), acceptedAnswer: { '@type': 'Answer', text: plain(a) } }))
   const about = (p.about || []).map(([name, sameAs]) => ({ '@type': 'Thing', name, sameAs })), n = words(p)
   const graph = [org, site, ...(p.slug === 'about' ? [software, code] : []), { '@type': p.slug === 'about' ? 'AboutPage' : 'TechArticle', '@id': url(p.slug) + '#article', headline: p.h1, description: p.description, url: url(p.slug), mainEntityOfPage: url(p.slug), image: [`${SITE}share/${p.slug}.jpg`, `${SITE}stills/${p.hero}.webp`], datePublished: p.published || PUBLISHED, dateModified: p.changed || CHANGED, inLanguage: 'en', isAccessibleForFree: true, wordCount: n, author: { '@id': SITE + '#project' }, publisher: { '@id': SITE + '#project' }, isPartOf: { '@id': SITE + '#site' }, about, ...(p.slug === 'about' ? { mainEntity: { '@id': SITE + '#project' } } : {}) },
+    ...filmsIn(p).map((n) => video(n, p.slug)),
     ...(asked.length > 2 ? [{ '@type': 'FAQPage', '@id': url(p.slug) + '#questions', isPartOf: { '@id': url(p.slug) + '#article' }, mainEntity: asked }] : []),
     { '@type': 'BreadcrumbList', itemListElement: [{ '@type': 'ListItem', position: 1, name: 'Nacre Chat', item: SITE }, { '@type': 'ListItem', position: 2, name: p.h1, item: url(p.slug) }] }]
   return fill(`<!doctype html>
@@ -87,7 +95,7 @@ ${ld(graph)}
 <main>
 <div class="hero">
 <picture><source media="(max-aspect-ratio: 1/1)" srcset="${root}stills/${p.hero}-tall.webp" width="780" height="1400"><img src="${root}stills/${p.hero}.webp" width="1600" height="1000" alt="${esc(p.heroAlt)}" fetchpriority="high"></picture>
-<header><a class="mark" href="{{home}}">${mark}Nacre</a><a class="go" href="${REPO}">Code on GitHub</a></header>
+<header><a class="mark" href="{{home}}">${mark}Nacre</a><a class="calm" href="{{home}}#h-deep">Questions</a><a class="calm" href="{{p:about}}">About</a><a class="go" href="${REPO}">Code on GitHub</a></header>
 <div class="title"><p class="crumb"><a href="{{home}}">See it in 3D, byte by byte</a></p><h1>${p.h1.replace(/ML-KEM/g, '<span class="nb">ML-KEM</span>')}</h1><p class="deck">${p.deck}</p><p class="dates">Checked on <time datetime="${p.checked || CHANGED}">${day(p.checked || CHANGED)}</time>. About ${Math.max(3, Math.round(n / 220))} minutes to read.</p></div>
 </div>
 <div class="sheet" id="words">
@@ -117,8 +125,8 @@ export function writePages(out) {
   put('404.html', `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Nothing here | Nacre</title><meta name="robots" content="noindex"><link rel="icon" href="${SITE}icon.svg"><link rel="stylesheet" href="${SITE}read.css"></head><body><main class="hero" style="min-height:100svh"><picture><img src="${SITE}stills/storm.webp" width="1600" height="1000" alt=""></picture><header><a class="mark" href="${SITE}">${mark}Nacre</a></header><div class="title"><h1>There’s no page at this address.</h1><p class="deck">Try <a href="${SITE}">the start</a>, or one of these: ${pages.map((p) => `<a href="${url(p.slug)}">${p.h1}</a>`).join(', ')}.</p></div></main></body></html>`)
   // for search engines. A robots.txt only counts at the top of a domain, so it starts working with a name of its own.
   const pic = (n, c) => `<image:image><image:loc>${SITE}stills/${n}.webp</image:loc></image:image>`
-  const inside = (p) => [...new Set([p.hero, ...[...p.body.matchAll(/\{\{still:([^|]+)\|/g)].map((m) => m[1])])].map(pic).join('')
-  put('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n<url><loc>${SITE}</loc><lastmod>${CHANGED}</lastmod>${pic('open')}</url>\n${pages.map((p) => `<url><loc>${url(p.slug)}</loc><lastmod>${p.changed || CHANGED}</lastmod>${inside(p)}</url>`).join('\n')}\n</urlset>\n`)
+  const inside = (p) => [...new Set([p.hero, ...[...p.body.matchAll(/\{\{still:([^|]+)\|/g)].map((m) => m[1])])].map(pic).join('') + filmsIn(p).map((n) => `<video:video><video:thumbnail_loc>${SITE}films/${n}.jpg</video:thumbnail_loc><video:title>${esc(films[n].title)}</video:title><video:description>${esc(films[n].about)}</video:description><video:content_loc>${SITE}films/${n}.mp4</video:content_loc><video:duration>${films[n].seconds}</video:duration><video:publication_date>${films[n].date}</video:publication_date></video:video>`).join('')
+  put('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1" xmlns:video="http://www.google.com/schemas/sitemap-video/1.1">\n<url><loc>${SITE}</loc><lastmod>${CHANGED}</lastmod>${pic('open')}</url>\n${pages.map((p) => `<url><loc>${url(p.slug)}</loc><lastmod>${p.changed || CHANGED}</lastmod>${inside(p)}</url>`).join('\n')}\n</urlset>\n`)
   // IndexNow (Bing, Yandex, Seznam, Naver and others): this public file shows that whoever reports a changed page runs the site.
   put(INDEXNOW + '.txt', INDEXNOW)
   // for feed readers, and for the services that watch feeds
