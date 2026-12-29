@@ -100,10 +100,11 @@ export const MOVES = {
   reply: { often: 4, plan: async (g, c) => { const to = await own(g, c, () => true); return to && { room: to.room, event: to.event, text: message(c, g) } }, async go(g, { room, event, text }) { await at(g, room); await g.menu(event, 'Reply'); await write(g, text) } },
   edit: {
     often: 3, plan: async (g, c) => { const one = await own(g, c, (one) => one.own && !one.file && TOKEN.test(one.text)); return one && { room: one.room, event: one.event, text: `${words(g.owner.words, c.dice)} (changed ${c.dice.between(1, 99)}) #${TOKEN.exec(one.text)[1]}`.trim() } },
-    async go(g, { room, event, text }) {
+    async go(g, { room, event, text }, c) {
       await at(g, room)
       await g.menu(event, 'Edit')
       await g.field.fill(text)
+      c.book.mayChange(event, text)
       await g.button('Save').click()
     },
   },
@@ -137,7 +138,8 @@ export const MOVES = {
       const { draft: left } = await g.look()
       await g.field.fill('')
       if (entry === 'Reply' && during !== draft) return { finding: 'reply-after-edit', words: 'Picking “Reply” while changing a message leaves the old message’s text in the box, ready to be sent as the answer', seen: { during, draft } }
-      if (left !== draft) return { finding: 'draft-lost-in-edit', words: 'A half-written message is lost when one message is being changed and another one is picked', seen: { left, draft } }
+      // Something that a full disk gave back stands before it.
+      if (!(left === draft || left?.endsWith(`\n${draft}`))) return { finding: 'draft-lost-in-edit', words: 'A half-written message is lost when one message is being changed and another one is picked', seen: { left, draft } }
     },
   },
   delete: { often: 2, plan: async (g, c) => { const one = await own(g, c, (one) => one.own); return one && { room: one.room, event: one.event } }, async go(g, { room, event }) { await at(g, room); await g.menu(event, 'Delete for everyone'); await g.button('Delete').click(); await until(async () => !(await g.look()).dialogs.length, 12_000) } },

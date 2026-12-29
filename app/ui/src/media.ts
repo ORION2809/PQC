@@ -344,6 +344,8 @@ export class VoiceRecorder {
   async finish(): Promise<Ready> {
     const duration = Math.round(this.elapsed())
     await this.end()
+    // Another app can hold the microphone, and then nothing comes. Nobody could play that.
+    if (!this.chunks.some((chunk) => chunk.size)) throw { code: 'microphone', message: 'The microphone gave no sound, so there is nothing to send. Try again.' }
     const mime = this.recorder.mimeType.split(';')[0]
     const bars = 60
     const waveform = Array.from({ length: Math.min(bars, this.levels.length) }, (_, bar, all = Math.min(bars, this.levels.length)) => {

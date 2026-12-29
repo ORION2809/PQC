@@ -8,6 +8,7 @@ import { app, attempt, draftOf, handOver, keepDraft, say, sendVoice, unsentVoice
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Avatar, Button, composing, Dialog, IconButton, onEnter } from './basics'
 import { EmojiPicker } from './Emoji'
+import { hush } from './Message'
 
 /** How tall the text box is by now. What floats over the messages stays above it. */
 function measured(footer: HTMLElement | null) {
@@ -59,6 +60,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     }
   }, [])
   async function record() {
+    hush()
     const voice = await attempt(VoiceRecorder.start(() => {}))
     if (gone.current) return void voice?.cancel()
     recording.current = voice ?? null

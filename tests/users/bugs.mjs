@@ -2243,6 +2243,37 @@ const BUGS = {
       return { there: !(back && changed && !texts.includes('a secret') && !texts.includes('the first plan')), seen: { texts } }
     },
   },
+  B120: {
+    words: 'A second tap on a voice message that still loads plays it twice, two of them play at the same time, and one without any sound can be sent, which nobody can play',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], 'Listen')
+      for (let n = 0; n < 2; n++) { await c.move(ben, 'voice', { room, ms: 4000, away: false }); await wait(600) }
+      await ann.enter(room)
+      const plays = ann.page.getByRole('button', { name: 'Play voice message' })
+      if (!(await until(async () => await plays.count() === 2, 20_000))) return { there: null, seen: 'the voice messages didn’t come' }
+      await ann.page.evaluate(() => {
+        window.sounds = []
+        const { Audio, fetch } = window
+        window.Audio = function (...args) { const one = new Audio(...args); window.sounds.push(one); return one }
+        const { send } = WebSocket.prototype
+        WebSocket.prototype.send = function (data) { if (/"media\.|"files\./.test(data)) setTimeout(() => send.call(this, data), 900); else send.call(this, data) }
+      })
+      const loud = () => ann.page.evaluate(() => window.sounds.filter((one) => !one.paused && !one.ended).length)
+      await plays.first().click(); await wait(450); await plays.first().click()
+      const made = await until(() => loud(), 8000); await wait(700)
+      const twice = await loud()
+      await plays.last().click(); await until(async () => await ann.page.evaluate(() => window.sounds.at(-1)?.currentTime > 0.1), 5000); await wait(300)
+      const both = await loud()
+      // A microphone that gives nothing.
+      await ann.page.evaluate(() => { window.sounds.forEach((one) => one.pause()); Object.defineProperty(MediaRecorder.prototype, 'ondataavailable', { configurable: true, set() {} }) })
+      const before = (await ann.messages()).length
+      await ann.button('Record a voice message').click(); await wait(1300)
+      await ann.button('Send voice message').click(); await wait(2500)
+      const { toasts, recording } = await ann.look(), empty = (await ann.messages()).length - before
+      await ann.reload()
+      return { there: !made ? null : twice !== 1 || both !== 1 || empty > 0 || recording, seen: { twice, both, empty, recording, says: toasts.map((one) => one.text) } }
+    },
+  },
   B119: {
     words: 'Someone forwards a message, doesn’t wait for it and opens the chat it goes to: from then on that chat shows nothing new',
     async run({ ann, ben }, c) {
@@ -2312,6 +2343,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       ann.engine.fullDisk(false); await wait(500)
       if (stayed) await send.click()
       const came = await until(async () => await voices() === 1, 20_000)
+      await wait(500)
       await ann.button('Record a voice message').click({ timeout: 5000 }); await wait(1500)
       // Both before the app could draw anything.
       await ann.page.evaluate(() => { const button = document.querySelector('button[aria-label="Send voice message"]'); button.click(); button.click() })
@@ -2354,7 +2386,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await wait(500)
       const answer = await ann.page.locator('.editing').count()
       ann.engine.fullDisk(false)
-      await ann.field.fill(''); await ann.page.keyboard.press('Escape'); await ann.home()
+      await ann.field.fill(''); await wait(800); await ann.reload()
       return { there: !all || !back ? null : order !== 'one\ntwo\nthree' || !answer, seen: { order, back: Boolean(back), answer } }
     },
   },

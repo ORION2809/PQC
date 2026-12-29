@@ -333,6 +333,10 @@ function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose
   )
 }
 
+/** One sound at a time: the next one ends the one before. */
+let sounding: HTMLAudioElement | null = null
+export const hush = () => sounding?.pause()
+
 function Sound({ file, voice }: { file: FileInfo; voice: boolean }) {
   const audio = useRef<HTMLAudioElement | null>(null)
   const [playing, setPlaying] = useState(false)
@@ -341,20 +345,36 @@ function Sound({ file, voice }: { file: FileInfo; voice: boolean }) {
   const bars = file.waveform?.length ? file.waveform.slice(0, 120).map((level) => (level > 1 ? level / 1024 : level)) : Array.from({ length: 40 }, (_, index) => 0.25 + 0.2 * Math.sin(index))
   const loudest = Math.max(0.15, ...bars)
   const release = useRef(() => {})
-  useEffect(() => () => { audio.current?.pause(); release.current() }, [])
+  const here = useRef(false)
+  const loading = useRef(false)
+  useEffect(() => {
+    here.current = true
+    return () => { here.current = false; audio.current?.pause(); release.current() }
+  }, [])
   async function toggle() {
+    // Whoever taps again because it takes a while would hear it twice.
+    if (loading.current) return
     if (!audio.current) {
+      loading.current = true
       const url = await attempt(mediaUrl(file.source, file.info?.mimetype ?? 'audio/webm', file.info?.size))
-      if (!url) return
+      loading.current = false
+      if (!url || !here.current) return
       release.current = hold(file.source)
       const player = (audio.current = new Audio(url))
       player.ontimeupdate = () => setAt(player.currentTime * 1000)
-      player.onplay = () => setPlaying(true)
+      player.onplay = () => {
+        if (sounding !== player) hush()
+        sounding = player
+        setPlaying(true)
+      }
       player.onpause = () => setPlaying(false)
       player.onended = () => setAt(0)
     }
-    if (playing) audio.current.pause()
-    else await audio.current.play()
+    if (playing) return audio.current.pause()
+    await audio.current.play().catch((error: DOMException) => {
+      // Stopped before it began is no problem.
+      if (error.name !== 'AbortError') say('This device can’t play this sound.', 'error')
+    })
   }
   return (
     <span className="sound">

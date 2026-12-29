@@ -52,6 +52,11 @@ export class Book {
     }
     if (command === 'rooms.change' && args.disappearing !== undefined) this.timers.set(args.room, [...(this.timers.get(args.room) ?? []), { at, seconds: args.disappearing, unsure: Boolean(error) }])
   }
+  /** Someone presses “Save”. When the app is closed at that moment, nobody hears whether the change went out. */
+  mayChange(event, text) {
+    const note = this.notes.get(this.events.get(event))
+    if (note) note.texts = [...(note.texts ?? [note.text]), text]
+  }
   /** Connects events with notes. */
   seen(room, list) {
     for (const one of list) {
