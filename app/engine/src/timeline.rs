@@ -148,6 +148,7 @@ static SESSION: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) struct OpenTimeline {
     pub timeline: Arc<Timeline>,
+    since: Instant,
     task: AbortHandle,
     typing: AbortHandle,
 }
@@ -157,6 +158,24 @@ impl Drop for OpenTimeline {
         self.task.abort();
         self.typing.abort();
     }
+}
+
+/// So many chats stay open, whenever they were looked at.
+const STAY_OPEN: usize = 5;
+/// For so long every chat stays open. A big file can still be on its way into it.
+const OPEN_AT_LEAST: Duration = Duration::from_secs(15 * 60);
+
+/// Which of the open chats to close, going by how long ago each was opened. An open one keeps all of
+/// its messages in memory, and the new ones too, so that an app that runs for weeks would grow and
+/// grow. Whoever comes back opens it again, which reads what's on the device.
+fn left_long_ago(open: impl Iterator<Item = (String, Duration)>) -> Vec<String> {
+    let mut all: Vec<_> = open.collect();
+    all.sort_by_key(|(_, ago)| *ago);
+    all.into_iter()
+        .skip(STAY_OPEN)
+        .filter(|(_, ago)| *ago >= OPEN_AT_LEAST)
+        .map(|(room, _)| room)
+        .collect()
 }
 
 /// Inside the encrypted message: it was passed on, and isn't the sender's own words.
@@ -519,10 +538,17 @@ impl Engine {
         ended::mark(&room, first.iter_mut()).await;
         let open = OpenTimeline {
             timeline: timeline.clone(),
+            since: Instant::now(),
             task: task.abort_handle(),
             typing: self.watch_typing(&room),
         };
         timelines.insert(room_id.to_string(), Arc::new(open));
+        let ages = timelines
+            .iter()
+            .map(|(room, open)| (room.clone(), open.since.elapsed()));
+        for room in left_long_ago(ages) {
+            timelines.remove(&room);
+        }
         drop(timelines);
 
         let draft = room
@@ -1502,6 +1528,19 @@ mod tests {
         assert_eq!(without("one more\ntwo", "one"), None);
         assert_eq!(without("no one", "one"), None);
         assert_eq!(without("a\nb\nc", "a\nb").unwrap(), "c");
+    }
+
+    #[test]
+    fn chats_that_were_left_long_ago_are_closed() {
+        let open = |minutes: &[u64]| {
+            let ages = minutes.iter().enumerate();
+            let ages = ages.map(|(n, one)| (n.to_string(), Duration::from_secs(one * 60)));
+            left_long_ago(ages.collect::<Vec<_>>().into_iter())
+        };
+        // The newest five, and every other one of the last quarter of an hour.
+        assert_eq!(open(&[0, 600, 5, 700, 20, 30, 40]), ["1", "3"]);
+        assert!(open(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 14]).is_empty());
+        assert!(open(&[0, 60, 70, 80, 90]).is_empty());
     }
 
     #[test]
