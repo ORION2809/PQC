@@ -5,6 +5,7 @@ import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync } from 
 const at = (p) => new URL(p, import.meta.url).pathname
 export const SITE = (process.env.SITE_URL || 'https://orion2809.github.io/PQC/').replace(/\/*$/, '/')
 export const FLAT = !!process.env.FLAT // one folder without subfolders, for a preview that can't open folders
+export const INDEXNOW = '0155590a3994142e7c3910c79fe4c154'
 export const COMMIT = '235b98e', REPO = 'https://github.com/ORION2809/PQC', CHANGED = '2026-12-29'
 const day = (d) => new Date(d + 'T12:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
 const esc = (s) => s.replace(/&(?!\w+;)/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
@@ -110,6 +111,8 @@ export function writePages(out) {
   const pic = (n, c) => `<image:image><image:loc>${SITE}stills/${n}.webp</image:loc></image:image>`
   const inside = (p) => [...new Set([p.hero, ...[...p.body.matchAll(/\{\{still:([^|]+)\|/g)].map((m) => m[1])])].map(pic).join('')
   put('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n<url><loc>${SITE}</loc><lastmod>${CHANGED}</lastmod>${pic('open')}</url>\n${pages.map((p) => `<url><loc>${url(p.slug)}</loc><lastmod>${CHANGED}</lastmod>${inside(p)}</url>`).join('\n')}\n</urlset>\n`)
+  // IndexNow (Bing, Yandex, Seznam, Naver and others): this public file shows that whoever reports a changed page runs the site.
+  put(INDEXNOW + '.txt', INDEXNOW)
   put('robots.txt', `User-agent: *\nAllow: /\n\nSitemap: ${SITE}sitemap.xml\n`)
   put('llms.txt', readFileSync(at('src/llms.md'), 'utf8').replace('{{pages}}', pages.map((p) => `- [${p.h1}](${url(p.slug)}): ${p.description}`).join('\n')).replace(/\{\{site\}\}/g, SITE).replace(/\{\{repo\}\}/g, REPO))
   return pages
