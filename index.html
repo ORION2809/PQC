@@ -22,7 +22,7 @@
 <body>
 <a class="skip" href="#facts">Skip to the facts in plain text</a>
 <div id="stage" aria-hidden="true">
-  <picture><source media="(max-aspect-ratio: 1/1)" srcset="stills/open-tall.webp"><img src="stills/open.webp" alt="" width="1600" height="1000" fetchpriority="high"></picture>
+  <picture><source media="(max-aspect-ratio: 1/1)" srcset="stills/open-tall.webp"><source media="(min-aspect-ratio: 2/1)" srcset="stills/open-wide.webp"><img src="stills/open.webp" srcset="stills/open.webp 1600w, stills/open-large.webp 2880w" sizes="100vw" alt="" width="1600" height="1000" fetchpriority="high"></picture>
   <canvas id="c"></canvas><div class="shade"></div><div id="tags"></div><div id="byte"></div>
 </div>
 <header class="top">
