@@ -26,7 +26,7 @@ a { color: var(--link); text-underline-offset: .2em; text-decoration-thickness: 
 .crumb { font-size: 1rem; margin-bottom: 14px; text-shadow: 0 1px 12px rgb(4 14 18 / .8) } .nb { white-space: nowrap }
 h1 { font-size: clamp(2.3rem, 1.3rem + 4vw, 4.6rem); line-height: 1.01; font-weight: 750 }
 .deck { max-width: 44rem; margin-top: 18px; font-size: clamp(1.125rem, 1.05rem + .4vw, 1.3rem); line-height: 1.48 }
-.dates { margin-top: 18px; font-size: .9375rem; color: #d3dfdc }
+.title .dates { margin-top: 18px; font-size: .9375rem; color: #d3dfdc }
 
 /* ---- the words */
 .sheet { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 clamp(40px, 6vw, 104px); max-width: 84rem; margin: 0 auto; padding: clamp(44px, 6vw, 88px) var(--side) clamp(72px, 9vw, 128px) }
