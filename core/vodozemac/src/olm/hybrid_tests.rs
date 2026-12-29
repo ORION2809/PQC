@@ -23,7 +23,7 @@ use super::{
     Account, AccountPickle, DecryptionError, HybridPreKey, InboundCreationResult, OlmMessage,
     PreKeyMessage, Session, SessionConfig, SessionCreationError, SessionPickle,
 };
-use crate::{Curve25519PublicKey, DecodeError, Ed25519PublicKey};
+use crate::{Curve25519PublicKey, DecodeError, Ed25519PublicKey, KeyId};
 
 const V3: SessionConfig = SessionConfig::version_3();
 
@@ -372,6 +372,31 @@ fn a_first_message_with_another_version_is_refused() {
             Err(DecodeError::InvalidVersion(..))
         );
     }
+}
+
+/// An account that was put back from a copy doesn't know the last numbers it gave.
+#[test]
+fn one_time_keys_can_go_on_with_a_later_number() {
+    let alice = Account::new();
+    let mut bob = Account::new();
+    bob.generate_one_time_keys(1);
+    let waiting = bob.hybrid_one_time_keys().into_values().next().unwrap();
+    let mut session = alice.create_outbound_hybrid_session(bob.curve25519_key(), &waiting).unwrap();
+    let to_waiting = session.encrypt("x").unwrap();
+
+    bob.number_one_time_keys_from(1 << 40);
+    assert!(bob.hybrid_one_time_keys().is_empty());
+    bob.generate_one_time_keys(2);
+    let mut ids: Vec<_> = bob.one_time_keys().into_keys().collect();
+    ids.sort();
+    assert_eq!(ids, [KeyId(1 << 40), KeyId((1 << 40) + 1)]);
+    // Never back.
+    bob.mark_keys_as_published();
+    bob.number_one_time_keys_from(5);
+    bob.generate_one_time_keys(1);
+    assert!(bob.one_time_keys().contains_key(&KeyId((1 << 40) + 2)));
+    // Someone may have got the one from before.
+    accept(&mut bob, alice.curve25519_key(), &to_waiting);
 }
 
 #[test]

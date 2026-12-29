@@ -572,6 +572,16 @@ impl Account {
         self.inner.generate_one_time_keys(count)
     }
 
+    /// Not part of the upstream SDK: number new one-time keys so that this
+    /// account never gave any of them before, also if it was put back from a
+    /// copy and doesn't know which ones it gave since.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn number_one_time_keys_anew(&mut self) {
+        // Nobody makes that many keys in a second.
+        let now = u64::from(MilliSecondsSinceUnixEpoch::now().get()) / 1000;
+        self.inner.number_one_time_keys_from(now << 16);
+    }
+
     /// Get the maximum number of one-time keys the account can hold.
     pub fn max_one_time_keys(&self) -> usize {
         self.inner.max_number_of_one_time_keys()

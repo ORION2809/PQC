@@ -62,7 +62,7 @@ use ruma::{
     DeviceId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId, TransactionId, UserId,
     api::{
         client::{
-            keys::{get_keys, upload_keys, upload_signing_keys},
+            keys::{claim_keys, get_keys, upload_keys, upload_signing_keys},
             message::send_message_event,
             to_device::send_event_to_device::v3::{
                 Request as RumaToDeviceRequest, Response as ToDeviceResponse,
@@ -984,6 +984,16 @@ impl Client {
                                 // have a one-time key uploaded means that we
                                 // forgot about some of our one-time keys. This
                                 // will lead to UTDs.
+                                //
+                                // Not upstream: new ones with other numbers
+                                // follow with the next sync. Without that this
+                                // device could never upload any again.
+                                #[cfg(feature = "post-quantum")]
+                                if message.starts_with("One time key")
+                                    && let Some(olm) = self.olm_machine().await.as_ref()
+                                {
+                                    olm.number_one_time_keys_anew().await?;
+                                }
                                 {
                                     let already_reported = self
                                         .state_store()
@@ -1078,6 +1088,9 @@ impl Client {
     #[instrument(skip_all)]
     pub(crate) async fn send_outgoing_requests(&self) -> Result<()> {
         const MAX_CONCURRENT_REQUESTS: usize = 20;
+
+        #[cfg(feature = "post-quantum")]
+        self.encryption().go_on_if_store_went_back().await?;
 
         // This is needed because sometimes we need to automatically claim some
         // one-time keys to unwedge an existing Olm session.
@@ -1763,6 +1776,52 @@ impl Encryption {
         for room in self.client.rooms() {
             olm.discard_room_key(room.room_id()).await?;
         }
+        olm.goes_on().await?;
+        Ok(())
+    }
+
+    /// The same for a store that was put back while the server still takes its
+    /// session, so that nobody has to log in again. Our own later messages show
+    /// it, see [`OlmMachine::went_back`].
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn go_on_if_store_went_back(&self) -> Result<()> {
+        let went_back = {
+            let olm = self.client.olm_machine().await;
+            olm.as_ref().ok_or(Error::NoOlmMachine)?.went_back().await?
+        };
+        if went_back {
+            self.write_with_new_keys().await?;
+            self.use_up_one_time_keys().await;
+        }
+        Ok(())
+    }
+
+    /// Take back the one-time keys that the server still has for this device, so
+    /// that it gets new ones. This store may have been put back from a copy, and
+    /// then doesn't have the secrets of those that it made since: what someone
+    /// sends with them could never be opened.
+    #[cfg(feature = "post-quantum")]
+    async fn use_up_one_time_keys(&self) {
+        if let Err(error) = self.claim_own_one_time_keys().await {
+            // Whoever gets one of them starts again later, as after any lost session.
+            warn!("The server may still have old one-time keys: {error}");
+        }
+    }
+
+    #[cfg(feature = "post-quantum")]
+    async fn claim_own_one_time_keys(&self) -> Result<()> {
+        let Some(device) = self.get_own_device().await? else { return Ok(()) };
+        let left =
+            self.client.send(upload_keys::v3::Request::new()).await?.one_time_key_counts;
+
+        for (algorithm, count) in left {
+            // A server has 50 of them, or it says something odd.
+            for _ in 0..u64::from(count).min(100) {
+                let keys = BTreeMap::from([(device.device_id().to_owned(), algorithm.clone())]);
+                let keys = BTreeMap::from([(device.user_id().to_owned(), keys)]);
+                self.client.send(claim_keys::v3::Request::new(keys)).await?;
+            }
+        }
         Ok(())
     }
 
@@ -1779,6 +1838,7 @@ impl Encryption {
             let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
             olm.store().delete_next_batch_token().await?;
         }
+        self.use_up_one_time_keys().await;
 
         let Some(device) = self.get_own_device().await? else { return Ok(()) };
         let (user_id, device_id) = (device.user_id(), device.device_id());

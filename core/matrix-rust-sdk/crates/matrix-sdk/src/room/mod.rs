@@ -2558,6 +2558,8 @@ impl Room {
                 // has joined, because someone it doesn't know about would never get the key.
                 #[cfg(feature = "post-quantum")]
                 self.ask_send_guard().await?;
+                #[cfg(feature = "post-quantum")]
+                self.client.encryption().go_on_if_store_went_back().await?;
 
                 {
                     let members = self
