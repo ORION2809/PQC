@@ -1,7 +1,7 @@
 import { ChevronDown, LayoutGrid, Maximize2, MessageCircle, Mic, MicOff, MonitorUp, MonitorX, PhoneOff, Phone, Settings2, ShieldCheck, SwitchCamera, UserRound, Video, VideoOff, WifiOff } from 'lucide-react'
 import type { Track } from 'livekit-client'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { Avatar, Button, Dialog, letterOf } from '../parts/basics'
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Avatar, Button, Dialog, layers, letterOf } from '../parts/basics'
 import { call, type Call, canShareScreen, choose, chosen, devices, flipCamera, joinCall, leaveCall, type Seat, setCamera, setMic, setScreen } from '../call'
 import { listen, run } from '../engine'
 import { length, shortName } from '../format'
@@ -63,6 +63,7 @@ function useRing(kind: 'in' | 'out' | null) {
   }, [kind])
 }
 
+const WINDOWS = 'dialog[open]:not(.incoming)'
 /** `below`: someone else called after that, and is on top for now. */
 function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
   const room = useStore(rooms)?.find((one) => one.id === ring.room)
@@ -114,14 +115,36 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     run<RoomInfo>('rooms.info', { room: ring.room }).then(({ people }) => setCaller(people.find((one) => one.user_id === ring.from)?.name ?? null), () => {})
   }, [ring])
 
+  // Someone can be in the settings, or look at a picture. Those windows lie over everything else,
+  // and nothing beside them can be pressed. So the call comes as one of them then.
+  const box = useRef<HTMLDialogElement>(null)
+  const layer = useStore(layers)
+  useLayoutEffect(() => {
+    const dialog = box.current!
+    if (dialog.open) dialog.close()
+    if (below) return
+    const before = document.activeElement as HTMLElement | null
+    if (document.querySelector(WINDOWS)) {
+      dialog.showModal()
+      // Not on a button: whoever is typing would decline with the next space.
+      dialog.focus()
+      return () => before?.focus()
+    }
+    dialog.show()
+    before?.focus()
+    if (document.activeElement !== before) (document.activeElement as HTMLElement | null)?.blur()
+  }, [layer, below])
+
   const answer = async (video: boolean) => {
     stopRinging(ring)
     if (!room) return
+    // The call would be behind them.
+    for (const one of [...document.querySelectorAll(WINDOWS)].reverse()) one.dispatchEvent(new Event('cancel', { cancelable: true }))
     void openChat(ring.room)
     await attempt(joinCall(room, video, { rings: false }))
   }
   return (
-    <div className="incoming" hidden={below} role="alertdialog" aria-label={`Call from ${ring.room_name}`} data-testid="incoming">
+    <dialog ref={box} tabIndex={-1} className="incoming" onCancel={(event) => event.preventDefault()} onKeyDown={(event) => event.key === 'Escape' && event.preventDefault()} role="alertdialog" aria-label={`Call from ${ring.room_name}`} data-testid="incoming">
       <Avatar name={ring.room_name} seed={room?.contact ?? ring.room} url={room?.avatar} size={52} />
       <span>
         <b>{ring.room_name}</b>
@@ -132,7 +155,7 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
         void run('calls.decline', { room: ring.room, event: ring.event }).catch(() => {})
       }} />
       <Round icon={ring.video ? <Video size={22} /> : <Phone size={22} />} label="Answer" look="go" onClick={() => answer(ring.video)} />
-    </div>
+    </dialog>
   )
 }
 

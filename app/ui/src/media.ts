@@ -290,7 +290,10 @@ async function firstFrame(file: File): Promise<Partial<Ready>> {
 
 /** One sound at a time: the next one ends the one before. */
 let sounding: HTMLAudioElement | null = null
-export const hush = () => sounding?.pause()
+export const hush = () => {
+  sounding?.pause()
+  document.querySelectorAll<HTMLVideoElement>('.viewer video').forEach((video) => video.pause())
+}
 export function plays(sound: HTMLAudioElement) {
   if (sounding !== sound) hush()
   sounding = sound

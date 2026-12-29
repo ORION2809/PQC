@@ -3039,6 +3039,40 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !draft.includes('@Ben') || !one || !two || !three ? null : !right, seen: { draft, one, two, three } }
     },
   },
+  B139: {
+    words: 'Whoever is in the settings, or looks at a picture, can’t answer a call or see what went wrong: that stands behind the window. A video goes on when someone calls',
+    async run({ ann, ben, pair }, c) {
+      const onTop = (page, selector) => page.evaluate((selector) => {
+        const one = document.querySelector(selector); if (!one) return null
+        const { x, y, width, height } = one.getBoundingClientRect()
+        // What lets presses through isn’t found that way.
+        const was = one.style.pointerEvents; one.style.pointerEvents = 'auto'; for (const more of [one.parentElement]) more.style.pointerEvents = 'auto'
+        const top = document.elementFromPoint(x + width / 2, y + height / 2); one.style.pointerEvents = was; one.parentElement.style.pointerEvents = ''
+        return one.contains(top)
+      }, selector)
+      await ann.home(); await settings(ann, 'Account')
+      // What the app says meanwhile.
+      await ben.enter(pair); await ben.button('Voice call').first().click()
+      await ann.page.getByTestId('incoming').waitFor({ timeout: 20_000 }); await wait(1500)
+      await ben.button('Leave the call').first().click()
+      const told = await until(async () => (await ann.look()).toasts.length > 0, 25_000, 100)
+      await wait(400); const shown = told ? await ann.page.locator('.toasts').evaluate((one) => one.matches(':popover-open')) : null
+      await until(async () => !(await ben.look()).call, 15_000); await wait(1500)
+      await ben.button('Voice call').first().click()
+      await ann.page.getByTestId('incoming').waitFor({ timeout: 20_000 }); await wait(1500)
+      const open = (await ann.look()).dialogs
+      const reach = await onTop(ann.page, '[data-testid=incoming]')
+      // Whoever is typing there doesn’t decline with a space.
+      await ann.page.keyboard.press('Space'); await wait(400)
+      const rings = await ann.page.getByTestId('incoming').count()
+      const answered = await ann.button('Answer').click({ timeout: 5000 }).then(() => true, () => false)
+      const inCall = answered && await until(async () => (await ann.look()).call, 20_000)
+      const big = inCall && await until(() => onTop(ann.page, 'section.call'), 5000)
+      await ann.home().catch(() => {}); await ann.button('Leave the call').first().click({ timeout: 4000 }).catch(() => {}); await ben.button('Leave the call').first().click({ timeout: 4000 }).catch(() => {})
+      await until(async () => !(await ann.look()).call && !(await ben.look()).call, 15_000)
+      return { there: !shown || !reach || !rings || !inCall || !big, seen: { told: Boolean(told), shown, open, reach, rings, answered, inCall: Boolean(inCall), big: Boolean(big) } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

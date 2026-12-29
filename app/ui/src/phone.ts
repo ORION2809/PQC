@@ -25,7 +25,7 @@ const escape = (from: Element) => from.dispatchEvent(new KeyboardEvent('keydown'
 window.nacreBack = () => {
   const menu = document.querySelector('.menu')
   if (menu) return escape(menu), true
-  const dialog = [...document.querySelectorAll('dialog[open]')].at(-1)
+  const dialog = [...document.querySelectorAll('dialog[open]:not(.incoming)')].at(-1)
   if (dialog) return dialog.dispatchEvent(new Event('cancel', { cancelable: true })), true
   if (document.querySelector('.call, .emoji-picker')) return escape(document.body), true
   const details = document.querySelector<HTMLElement>('.details [aria-label="Close details"]')
@@ -83,7 +83,7 @@ if (iPhone) {
   const slide = (by: number) => page?.style.setProperty('translate', by ? `${by}px` : '')
   addEventListener('touchstart', ({ touches }) => {
     start = touches.length === 1 && touches[0].clientX < 24 ? touches[0] : null
-    page = document.querySelector('dialog[open], .menu, .call, .details') ? null : document.querySelector('.conversation')
+    page = document.querySelector('dialog[open]:not(.incoming), .menu, .call, .details') ? null : document.querySelector('.conversation')
   }, { passive: true })
   addEventListener('touchmove', (event) => {
     if (!start) return

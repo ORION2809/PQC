@@ -4,11 +4,11 @@ import { run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, length, machine, membership, profileChange, size, thumbnail, shortName } from '../format'
 import { callWords, setting } from '../notes'
 import { hold, mediaUrl, plays, useMedia, useNotHere } from '../media'
-import { elsewhere, links, pieces, plainName, steady } from '../names'
+import { elsewhere, fileName, links, pieces, plainName, steady } from '../names'
 import { attempt, say } from '../store'
 import { openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote } from '../types'
-import { Avatar, Confirm, IconButton, Menu, spot } from './basics'
+import { Avatar, Confirm, IconButton, Menu, modal, spot } from './basics'
 import { ForwardDialog } from './Forward'
 
 /** Others decide how many reactions, readers and bars there are. More than this helps nobody. */
@@ -289,10 +289,18 @@ function FileBox({ kind, file, sent, away }: { kind: string; file: FileInfo; sen
   )
 }
 
+/** Large files take a while on a slow line, and nobody would know that something happens. */
+const beingSaved = new Set<string>()
 export async function save(file: FileInfo) {
+  const key = JSON.stringify(file.source)
+  const words = `Loading “${fileName(file.name)}”. That can take a moment.`
+  if (beingSaved.has(key)) return say(words)
+  beingSaved.add(key)
+  const slow = setTimeout(() => say(words), 1500)
   const url = await attempt(mediaUrl(file.source, 'application/octet-stream', file.info?.size))
-  if (!url) return
-  await attempt(fetch(url).then((answer) => answer.blob()).then((bytes) => saveFile(file.name, bytes)))
+  clearTimeout(slow)
+  if (url) await attempt(fetch(url).then((answer) => answer.blob()).then((bytes) => saveFile(file.name, bytes)))
+  beingSaved.delete(key)
 }
 
 function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boolean }) {
@@ -321,7 +329,7 @@ function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boo
 function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose: () => void }) {
   const { url, failed } = useMedia(file.source, file.info?.mimetype, kind === 'image', file.info?.size)
   const box = useRef<HTMLDialogElement>(null)
-  useEffect(() => box.current!.showModal(), [])
+  useEffect(() => modal(box.current!), [])
   return (
     <dialog ref={box} className="viewer" onCancel={onClose} onClick={(event) => (event.target as HTMLElement).tagName !== 'VIDEO' && onClose()} aria-label={file.name}>
       <header onClick={(event) => event.stopPropagation()}>
@@ -372,15 +380,19 @@ function Sound({ file, voice }: { file: FileInfo; voice: boolean }) {
       if (error.name !== 'AbortError') say('This device can’t play this sound.', 'error')
     })
   }
+  /** Whoever taps into the middle of one that doesn't play yet wants to hear it from there. */
+  async function seek(part: number) {
+    if (!audio.current) await toggle()
+    if (audio.current && total) audio.current.currentTime = part * (total / 1000)
+  }
   return (
     <span className="sound">
       <button type="button" className="sound-play" onClick={toggle} aria-label={playing ? 'Pause' : `Play ${voice ? 'voice message' : file.name}`}>
         {playing ? <Pause size={18} fill="currentColor" aria-hidden /> : <Play size={18} fill="currentColor" aria-hidden />}
       </button>
       <span className="wave" aria-hidden onClick={(event) => {
-        const player = audio.current
         const { left, width } = event.currentTarget.getBoundingClientRect()
-        if (player && total) player.currentTime = ((event.clientX - left) / width) * (total / 1000)
+        void seek((event.clientX - left) / width)
       }}>
         {bars.map((level, index) => <i key={index} data-past={total > 0 && index / bars.length < at / total} style={{ height: `${Math.max(12, (level / loudest) * 100)}%` }} />)}
       </span>

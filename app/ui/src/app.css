@@ -347,7 +347,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .quick button { width: 2.375rem; height: 2.375rem; border-radius: 50%; font-size: 1.375rem; line-height: 1; text-align: center; transition: scale var(--fast) var(--spring), background var(--fast); }
 .quick button:hover { background: var(--hover); scale: 1.2; }
 
-.toasts { position: fixed; z-index: 60; left: 50%; translate: -50%; bottom: calc(var(--composer, 5rem + var(--bottom)) + 0.75rem); display: flex; flex-direction: column; align-items: center; gap: 0.5rem; width: max-content; max-width: calc(100vw - 2rem); pointer-events: none; }
+.toasts { position: fixed; z-index: 60; inset: auto auto calc(var(--composer, 5rem + var(--bottom)) + 0.75rem) 50%; margin: 0; border: 0; padding: 0; background: none; color: inherit; overflow: visible; translate: -50%; display: flex; flex-direction: column; align-items: center; gap: 0.5rem; width: max-content; max-width: calc(100vw - 2rem); pointer-events: none; }
 .toast { position: relative; padding: 0.6875rem 1.125rem; border-radius: 1rem; background: rgb(14 37 39 / 0.92); backdrop-filter: blur(12px); color: #f0f7f5; font-weight: 550; box-shadow: var(--shadow-float); animation: rise var(--normal) var(--ease); overflow: hidden; }
 .toast::before { content: ''; position: absolute; inset: 0 0 auto; height: 2px; background: var(--pearl); }
 .toast.error { background: rgb(143 38 32 / 0.95); color: #fff; }
@@ -782,9 +782,9 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .small-call-main b { max-width: 10rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.25; } .small-call-main small { opacity: 0.8; }
 .small-call video { width: 4.5rem; height: 3.375rem; border-radius: 0.875rem; object-fit: cover; }
 
-.incoming { position: fixed; z-index: 50; top: calc(1rem + var(--top)); left: 50%; translate: -50%; width: min(26rem, calc(100vw - 1.5rem)); display: flex; align-items: center; gap: 0.8125rem; padding: 0.9375rem; border-radius: 1.75rem; color: #eef6f4; background: linear-gradient(rgb(13 59 62 / 0.96), rgb(13 59 62 / 0.96)) padding-box, var(--pearl) border-box; border: 2px solid transparent; box-shadow: var(--shadow-float); animation: drop var(--slow) var(--spring); }
+.incoming { position: fixed; z-index: 50; inset: calc(1rem + var(--top)) auto auto 50%; margin: 0; max-width: none; max-height: none; overflow: visible; translate: -50%; width: min(26rem, calc(100vw - 1.5rem)); display: flex; align-items: center; gap: 0.8125rem; padding: 0.9375rem; border-radius: 1.75rem; color: #eef6f4; background: linear-gradient(rgb(13 59 62 / 0.96), rgb(13 59 62 / 0.96)) padding-box, var(--pearl) border-box; border: 2px solid transparent; box-shadow: var(--shadow-float); animation: drop var(--slow) var(--spring); }
 @keyframes drop { from { opacity: 0; translate: -50% -2rem; } }
-.incoming[hidden] { display: none; }
+.incoming:not([open]) { display: none; } .incoming::backdrop { background: none; } .incoming:focus { outline: none; }
 .incoming > span:not(.avatar) { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .incoming > .avatar { box-shadow: 0 0 0 3px rgb(255 255 255 / 0.14); animation: ripple 1.8s ease-in-out infinite; }
 .incoming b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1.0625rem; } .incoming small { opacity: 0.82; }

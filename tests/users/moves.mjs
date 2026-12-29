@@ -501,7 +501,7 @@ export const MOVES = {
         if (what === 'escape') { await g.page.keyboard.press('Escape'); continue }
         if (what === 'back') { await g.page.evaluate(() => (window.nacreBack ? window.nacreBack() : history.back())); continue }
         await g.page.evaluate((where) => {
-          const top = [...document.querySelectorAll('dialog[open]')].at(-1) ?? document.querySelector('.menu') ?? document.body
+          const top = [...document.querySelectorAll('dialog[open]:not(.incoming)')].at(-1) ?? document.querySelector('.menu') ?? document.body
           const all = [...top.querySelectorAll('button, [role=button], [role=switch], input[type=checkbox]')].filter((one) => one.getClientRects().length && !one.disabled && !/Sign out|Delete|Leave|Remove|Block|call|Answer|Decline|Get new keys|Start over|recovery|Send|Lock now|Turn|Accept|Attach|picture|camera|Don’t send|Save|Create|Forward|Record|Verify|Approve|Install|asked them|person|admin/i.test(`${one.textContent} ${one.getAttribute('aria-label')} ${one.className}`))
           all[Math.floor(where * all.length)]?.click()
         }, where)

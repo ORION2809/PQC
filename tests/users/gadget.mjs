@@ -116,7 +116,7 @@ function look() {
   const text = (one) => (one?.innerText ?? one?.textContent ?? '').trim()
   const rows = [...document.querySelectorAll('.chat-list .chat-row')]
   const open = document.querySelector('.home')?.dataset.open === 'true'
-  const dialogs = [...document.querySelectorAll('dialog[open]')].map((one) => one.getAttribute('aria-label') ?? '')
+  const dialogs = [...document.querySelectorAll('dialog[open]:not(.incoming)')].map((one) => one.getAttribute('aria-label') ?? '')
   const field = document.querySelector('.composer textarea')
   return {
     heading: text(document.querySelector('.start h1')) || (document.querySelector('.home') ? 'home' : document.querySelector('.splash') ? 'splash' : ''),
