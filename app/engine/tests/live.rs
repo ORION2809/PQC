@@ -1711,6 +1711,18 @@ async fn a_session_that_ends_for_now_keeps_what_the_device_holds() {
         .dispatch("account.sign_in_again", json!({ "password": "not this" }))
         .await;
     assert_eq!(wrong.unwrap_err().code, "wrong_password");
+    // The server lets them into another account. Everything would go there from then on.
+    let (other, same) = (bob_id.clone(), device.clone());
+    between.set(move |request| {
+        let answer = json!({ "user_id": other, "device_id": same, "access_token": "theirs" });
+        request.ends_with("/login").then_some((200, answer))
+    });
+    let elsewhere = alice
+        .engine
+        .dispatch("account.sign_in_again", json!({ "password": PASSWORD }))
+        .await;
+    assert_eq!(elsewhere.unwrap_err().code, "server");
+    between.set(|_| None);
     let state = alice
         .run("account.sign_in_again", json!({ "password": PASSWORD }))
         .await;
@@ -3468,3 +3480,5 @@ async fn a_new_chat_isnt_one_that_was_there_before() {
 
 #[path = "live/forger.rs"]
 mod forger;
+#[path = "live/guards.rs"]
+mod guards;
