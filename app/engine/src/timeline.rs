@@ -52,7 +52,7 @@ use tokio::task::AbortHandle;
 
 use crate::{
     Active, Engine, Error, Result,
-    disappearing::{self, EXPIRES_IN, delete_for_everyone},
+    disappearing::{self, EXPIRES_IN},
     done, ended, parse, rooms,
     trust::Keys,
 };
@@ -326,11 +326,7 @@ impl Engine {
                 let timeline = self.timeline(&active, &args.room).await?;
                 match args.id()? {
                     TimelineEventItemId::EventId(event) => {
-                        let all = delete_for_everyone(timeline.room(), &event).await?;
-                        active.forget_files_of(&event).await;
-                        if !all {
-                            active.finish_deleting(timeline.room(), &event).await;
-                        }
+                        active.take_back(timeline.room(), &event).await?;
                     }
                     id => timeline.redact(&id, None).await?,
                 }

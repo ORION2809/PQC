@@ -76,6 +76,8 @@ struct Inner {
     short_passcode: AtomicBool,
     /// When the user last gave their password for something that only they may do.
     proven: std::sync::Mutex<Option<Instant>>,
+    /// The server has no identity of this account and doesn't take the one that this device holds.
+    identity_refused: AtomicBool,
     /// The server is being asked whether an ended session is over for good.
     asking: AtomicBool,
     /// An account that may have been made, though no answer said so.
@@ -145,6 +147,7 @@ impl Engine {
             closed: AtomicU64::new(0),
             short_passcode: AtomicBool::new(false),
             proven: std::sync::Mutex::new(None),
+            identity_refused: AtomicBool::new(false),
             asking: AtomicBool::new(false),
             unfinished: Default::default(),
         })))

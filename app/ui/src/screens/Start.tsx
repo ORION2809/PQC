@@ -183,6 +183,7 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
   }, [inSettings])
   const { busy, key } = useStore(newRecovery)
   const [asking, setAsking] = useState(false)
+  const [oldBackup, setOldBackup] = useState(false)
   const [checking, setChecking] = useState(false)
   const [typed, setTyped] = useState('')
   const [wrong, setWrong] = useState(false)
@@ -192,18 +193,19 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
   const parts = key?.split(' ') ?? []
   const last = parts.slice(-1)[0] ?? ''
 
-  async function create() {
+  async function create(withoutOld = false) {
     const before = recoveryKept.get()
     const mine = { busy: true, key: null }
     newRecovery.set(mine)
     recoveryKept.set(false)
     let made: string | null = null
     try {
-      made = (await run<{ recovery_key: string }>('trust.create_recovery')).recovery_key
+      made = (await run<{ recovery_key: string }>('trust.create_recovery', { without_old: withoutOld })).recovery_key
     } catch (error) {
       // Once it began, the old key may be gone, so a new one has to be made. So it does when the app locked meanwhile.
       if (!['recovery', 'locked'].includes(code(error))) recoveryKept.set(before)
       if (code(error) === 'needs_proof') setAsking(true)
+      else if (code(error) === 'old_backup') setOldBackup(true)
       else say(words(error), 'error')
     }
     // It isn't kept here either when the app locked meanwhile.
@@ -218,8 +220,9 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
           <li><LockKeyhole size={18} aria-hidden /> It opens the messages that the server still has.</li>
           <li data-testid="server-keeps"><Hourglass size={18} aria-hidden /> {keeps}</li>
         </ul>
-        <Button look="main" wide busy={busy} onClick={create}>Create recovery key</Button>
+        <Button look="main" wide busy={busy} onClick={() => create()}>Create recovery key</Button>
         {asking && <Prove title="Make a new recovery key" action="Go on" onDone={(proven) => { setAsking(false); if (proven) void create() }} />}
+        {oldBackup && <OldBackup onClose={() => setOldBackup(false)} onOpened={() => { setOldBackup(false); onDone?.() }} onLost={() => { setOldBackup(false); void create(true) }} />}
       </Frame>
     )
   }
@@ -338,6 +341,37 @@ export function Approve() {
       </div>
       {lost && <StartOver onClose={() => setLost(false)} />}
     </Frame>
+  )
+}
+
+/** This device was approved but never got the key of the backup. A new recovery key would lock what's in there for good. */
+function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpened: () => void; onLost: () => void }) {
+  const [key, setKey] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  return (
+    <Dialog title="Open your older messages first?" onClose={onClose} footer={
+      <>
+        <Button look="plain" onClick={onLost}>I don’t have the key</Button>
+        <Button look="main" busy={busy} disabled={!key.trim()} onClick={async () => {
+          setBusy(true)
+          try {
+            await run('trust.unlock_recovery', { recovery_key: key })
+            say('Your older messages are back.')
+            onOpened()
+          } catch (error) {
+            setProblem(words(error))
+            setBusy(false)
+          }
+        }}>Open them</Button>
+      </>
+    }>
+      <p>The server has a backup that this device can’t open yet. Your present recovery key opens it, and goes on working.</p>
+      <p>Without that key you can still make a new one. Messages that only the backup has are lost then.</p>
+      <Field label="Recovery key" error={problem}>
+        {(id) => <textarea id={id} value={key} onChange={(event) => { setKey(event.target.value); setProblem(null) }} rows={2} className="mono" autoCapitalize="none" autoComplete="off" spellCheck={false} autoFocus />}
+      </Field>
+    </Dialog>
   )
 }
 
