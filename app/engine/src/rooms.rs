@@ -160,8 +160,14 @@ impl Engine {
             "rooms.accept" => {
                 let RoomArg { room } = parse(args)?;
                 let room = self.room(&active, &room)?;
-                accept(client, &room).await?;
+                let user = accept(client, &room).await?;
                 active.is_back(&room).await?;
+                let account = Arc::downgrade(&active);
+                active.spawn(async move {
+                    if let (Some(active), Some(user)) = (account.upgrade(), user) {
+                        take_back_own(&active, &room, &user).await;
+                    }
+                });
                 done()
             }
             "rooms.leave" => {
@@ -543,17 +549,21 @@ pub(crate) async fn mark_begun_chats(client: Client) {
     change_begun(&client, |all| all.retain(|one| !people.contains(one))).await;
 }
 
-async fn accept(client: &Client, room: &Room) -> Result<()> {
+/// With whom the chat is, if it's one for two.
+async fn accept(client: &Client, room: &Room) -> Result<Option<OwnedUserId>> {
     let details = room.invite_details().await.ok();
     // Asked before joining: only the invitation says so until the account data is there.
     let direct = room.is_direct().await.unwrap_or(false);
     // First, because joining can work without an answer coming back. Then the chat is there, and
     // nothing would say any more that it's one for two.
-    if direct && let Some(inviter) = details.and_then(|details| details.inviter) {
-        let inviter = inviter.user_id().to_owned();
+    let inviter = details
+        .filter(|_| direct)
+        .and_then(|details| details.inviter)
+        .map(|inviter| inviter.user_id().to_owned());
+    if let Some(inviter) = &inviter {
         client
             .account()
-            .mark_as_dm(room.room_id(), &[inviter])
+            .mark_as_dm(room.room_id(), std::slice::from_ref(inviter))
             .await?;
     }
     // Someone who taps twice, or taps again after a lost answer, is in already.
@@ -573,7 +583,7 @@ async fn accept(client: &Client, room: &Room) -> Result<()> {
             }
         })?;
     }
-    Ok(())
+    Ok(inviter)
 }
 
 /// Whoever starts a chat with someone who has just invited them to one gets into that chat. With a
@@ -597,6 +607,48 @@ async fn accept_from(active: &Active, user: &UserId) -> Option<Room> {
         }
     }
     None
+}
+
+/// Two people can start a chat with each other at the same moment. Whoever gets into the other one's
+/// takes their own back if nobody came and nothing was said in it, or each would write in their own.
+/// The invitation into it isn't good any more then, and accepting it says so.
+async fn take_back_own(active: &Active, kept: &Room, user: &UserId) {
+    let client = &active.client;
+    for room in client.joined_rooms() {
+        let ours = room
+            .creators()
+            .is_some_and(|all| all.iter().any(|one| one == room.own_user_id()));
+        if !ours
+            || room.room_id() == kept.room_id()
+            || other_person(&room).await.as_deref() != Some(user)
+            || crate::gone::has_messages(&room).await
+            || !matches!(room.load_composer_draft(None).await, Ok(None))
+            || !client
+                .state_store()
+                .load_send_queue_requests(room.room_id())
+                .await
+                .is_ok_and(|all| all.is_empty())
+            || !is_only_invited(&room, user).await
+        {
+            continue;
+        }
+        if let Err(error) = active.delete_chat(&room).await {
+            tracing::warn!("A second chat with the same person stays: {error}");
+        }
+    }
+}
+
+/// Asked at the server, because they could be on their way in.
+async fn is_only_invited(room: &Room, user: &UserId) -> bool {
+    let ask = get_state_event_for_key::v3::Request::new(
+        room.room_id().to_owned(),
+        StateEventType::RoomMember,
+        user.to_string(),
+    );
+    let answer = room.client().send(ask).await.ok();
+    let content =
+        answer.and_then(|answer| serde_json::from_str::<Value>(answer.event_or_content.get()).ok());
+    content.is_some_and(|content| content["membership"] == "invite")
 }
 
 async fn create(

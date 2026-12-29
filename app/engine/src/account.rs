@@ -290,7 +290,9 @@ impl Engine {
                 let change = async |known: &str| {
                     let request = assign!(change_password::v3::Request::new(new.clone()), {
                         auth: Some(password_auth(&client, known, None)),
-                        logout_devices: sign_out_others,
+                        // It would forget how this device renews its sign-in too, and that would
+                        // be signed out a few minutes later.
+                        logout_devices: false,
                     });
                     client.send(request).await.map(drop).map_err(wrong_password)
                 };
@@ -307,6 +309,13 @@ impl Engine {
                     }
                 }
                 result?;
+                if sign_out_others && let Err(error) = sign_out_others_of(&client, &new).await {
+                    tracing::warn!("The other devices are still signed in: {error}");
+                    return Err(Error::new(
+                        "others_stay",
+                        "Your password is changed, but your other devices are still signed in. Remove them under Devices.",
+                    ));
+                }
                 done()
             }
             // The server ended the session, and what this device holds is still here.
@@ -1261,6 +1270,21 @@ pub(crate) async fn check_password(client: &Client, password: &str) -> Result<()
         .delete_devices(&[], Some(auth))
         .await
         .map_err(wrong_password)?;
+    Ok(())
+}
+
+/// Sign out every device of this person but this one.
+async fn sign_out_others_of(client: &Client, password: &str) -> Result<()> {
+    let all = patiently!(client.devices())?.devices.into_iter();
+    let own = client.device_id();
+    let others: Vec<_> = all
+        .map(|device| device.device_id)
+        .filter(|device| Some(&**device) != own)
+        .collect();
+    if others.is_empty() {
+        return Ok(());
+    }
+    patiently!(client.delete_devices(&others, Some(password_auth(client, password, None))))?;
     Ok(())
 }
 

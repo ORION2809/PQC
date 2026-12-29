@@ -1853,6 +1853,67 @@ const BUGS = {
       return { there: !/isn’t good any more/.test(error ?? ''), seen: { error } }
     },
   },
+  B101: {
+    words: 'Someone gets into a group with one device, or comes back into it: the list of chats on their other device doesn’t show what is written there',
+    async run({ ann, ben }, c) {
+      const finn = await c.add('finn', ['desktop', 'phone'])
+      const [g, other] = finn.gadgets
+      const run = (one, command, args = {}) => one.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const { room } = await run(ann, 'rooms.start_group', { name: 'Back again', people: [finn.user, ben.owner.user] })
+      const comes = async () => {
+        if (!(await until(async () => (await g.rooms())?.some((one) => one.id === room && one.invited), 20_000))) return false
+        await run(g, 'rooms.accept', { room })
+        return until(async () => (await other.rooms())?.some((one) => one.id === room && !one.invited), 20_000)
+      }
+      const shows = (text) => until(async () => (await other.rooms())?.some((one) => one.id === room && one.preview?.content.text === text), 15_000)
+      if (!(await comes())) return { there: null, seen: 'the invitation didn’t come' }
+      await c.move(ann, 'say', { room, text: 'the first time' })
+      const first = await shows('the first time')
+      await other.enter(room)
+      other.engine.line.set('cut')
+      await other.field.fill('waits'); await other.field.press('Enter'); await wait(1500)
+      await run(g, 'rooms.leave', { room }); await wait(1000)
+      other.engine.line.set('good')
+      if (!(await until(async () => !(await other.rooms())?.some((one) => one.id === room), 40_000))) return { there: null, seen: 'the other device still has the group' }
+      await run(ann, 'rooms.invite', { room, user: finn.user })
+      if (!(await comes())) return { there: null, seen: 'the second invitation didn’t come' }
+      await other.enter(room); await wait(2500)
+      await c.move(ann, 'say', { room, text: 'the second time' })
+      const second = await shows('the second time')
+      return { there: !first || !second, seen: { first: Boolean(first), second: Boolean(second) } }
+    },
+  },
+  B100: {
+    words: 'Someone changes their password and signs out their other devices: a few minutes later this device is signed out as well',
+    async run(_, c) {
+      const dora = await c.add('dora', ['desktop', 'phone'])
+      const [g, other] = dora.gadgets
+      const run = (one, command, args = {}) => one.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const said = await run(g, 'account.change_password', { old: c.context.password(dora), new: 'the new one 123', sign_out_others: true })
+      dora.password = 'the new one 123'
+      const { devices } = await run(g, 'trust.devices')
+      const out = await until(async () => (await other.look()).heading !== 'home', 20_000)
+      // Its sign-in runs out after 45 seconds here, and is renewed then.
+      const signedOut = await until(async () => /^Sign in again|^Private today/.test((await g.look()).heading ?? ''), 60_000, 500)
+      return { there: Boolean(signedOut) || !out || devices?.length !== 1, seen: { said, devices: devices?.length, others: Boolean(out), signedOut: (await g.look()).heading } }
+    },
+  },
+  B99: {
+    words: 'Two people start a chat with each other at the same moment. Once one of them accepts, there are two chats, and each writes in their own',
+    async run({ ann, ben }, c) {
+      const run = (g, command, args = {}) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const mia = (await c.add('mia', ['desktop'])).gadgets[0]
+      const with_ = async (g, name) => ((await g.rooms()) ?? []).filter((one) => one.name === name && !one.invited)
+      const [a, m] = await Promise.all([run(ann, 'rooms.start_chat', { user: mia.owner.user }), run(mia, 'rooms.start_chat', { user: ann.owner.user })])
+      if (!a.room || !m.room || a.room === m.room) return { there: null, seen: { a, m } }
+      if (!(await until(async () => (await mia.rooms())?.some((one) => one.id === a.room), 20_000))) return { there: null, seen: 'the invitation didn’t come' }
+      await run(mia, 'rooms.accept', { room: a.room })
+      const single = await until(async () => (await with_(mia, 'Ann')).length === 1 && (await with_(ann, 'Mia')).length === 1, 15_000)
+      const left = [await with_(ann, 'Mia'), await with_(mia, 'Ann')].map((all) => all.map((one) => one.id === a.room ? 'Ann’s' : 'Mia’s'))
+      // What was written in one's own chat keeps both.
+      return { there: !single || left.flat().some((one) => one !== 'Ann’s'), seen: { left } }
+    },
+  },
   B95: {
     words: 'The only admin leaves a group, and nobody can rename it, take someone out or name an admin ever again',
     async run({ ann, ben, cleo }) {

@@ -602,7 +602,14 @@ impl Engine {
                     engine.is_as_it_should_be(&room, members).await
                 };
                 let fine: Result<()> = fine.await;
-                fine.map_err(|error| error.code.to_owned())
+                fine.map_err(|error| {
+                    // Nobody has to press “Try again” for that.
+                    if error.is_for_now() {
+                        matrix_sdk::send_queue::TRY_AGAIN.to_owned()
+                    } else {
+                        error.code.to_owned()
+                    }
+                })
             })
         }));
     }
