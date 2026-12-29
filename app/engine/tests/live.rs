@@ -1452,6 +1452,54 @@ async fn a_session_that_ends_for_now_keeps_what_the_device_holds() {
         .await;
 }
 
+/// Nor does it know the chats of today. The devices have the only copy left of what was said there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_was_put_back_takes_no_chat() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((mut alice, _, _), (bob, bob_id, _)) = tokio::join!(
+        register(&between.address, "alice"),
+        register(&server, "bob")
+    );
+    let room = chat(&alice, &bob, &bob_id).await;
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = since.unwrap().as_millis() as u64;
+    let after = |restored: (u16, Value)| {
+        move |request: &str| {
+            if request.contains("/nacre/restored") {
+                return Some(restored.clone());
+            }
+            if request.ends_with("/joined_rooms") {
+                return Some((200, json!({ "joined_rooms": [] })));
+            }
+            let me = request.contains("/state/m.room.member/");
+            me.then(|| {
+                (
+                    403,
+                    json!({ "errcode": "M_FORBIDDEN", "error": "not in room" }),
+                )
+            })
+        }
+    };
+    let has = |list: &Value| {
+        let rooms = list["rooms"].as_array().unwrap();
+        rooms.iter().any(|one| one["id"] == json!(room))
+    };
+    // As when the app comes back after a while.
+    for restored in [(200, json!(now)), (502, json!({}))] {
+        between.set(after(restored));
+        alice.run("app.wake", json!({})).await;
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        assert!(
+            has(&alice.run("rooms.list", json!({})).await),
+            "the only copy left is gone"
+        );
+    }
+    between.set(after((404, json!({}))));
+    alice.run("app.wake", json!({})).await;
+    alice.event("rooms.list", |list| !has(list)).await;
+}
+
 /// The server's disk broke, and it runs again with the copy of last night. It knows none of today's
 /// sessions, and says the same about them as about a device that was removed.
 #[tokio::test(flavor = "multi_thread")]
