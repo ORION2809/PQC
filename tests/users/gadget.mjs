@@ -30,7 +30,7 @@ function ear({ skew }) {
   // What the engine told the interface about each open chat, put together without any hurry. When a
   // message is missing on the screen, this says which of the two lost it.
   ear.told = {}
-  const name = (item) => ({ event: item.event ?? null, kind: item.kind, text: (item.text ?? '').slice(-24), ...(item.problem && { problem: item.problem }) })
+  const name = (item) => ({ event: item.event ?? null, at: item.at ?? null, kind: item.kind, text: (item.text ?? '').slice(-24), ...(item.problem && { problem: item.problem }) })
   ear.follow = (room, session, changes, items) => {
     const all = (ear.told[room] ??= {})
     const one = (all[session] ??= { early: [], items: null, steps: [] })
@@ -180,14 +180,14 @@ export class Gadget {
   messages() { return this.page.evaluate(messages) }
   rooms() { return this.page.evaluate(() => window.ear?.rooms ?? null) }
   /** Asks the engine again what is in a chat. This cuts the interface off from its news, so only at the end. */
-  diagnose(room, event) {
-    return this.page.evaluate(async ([room, event]) => {
+  diagnose(room, event, at = 0) {
+    return this.page.evaluate(async ([room, event, at]) => {
       // On a real phone nobody listens in.
       const all = window.ear?.told[room] ?? {}
       const last = Object.entries(all).at(-1)
       const from = last?.[1].items ?? []
-      return { sessions: Object.keys(all), told: from.some((one) => one.event === event), toldCount: from.length, steps: last?.[1].steps.slice(-25), tail: from.slice(-4), is: from.find((one) => one.event === event) ?? null, drawn: Boolean(document.querySelector(`[data-event="${event}"]`)) }
-    }, [room, event])
+      return { sessions: Object.keys(all), told: from.some((one) => one.event === event), toldCount: from.length, around: at && [from.findLast((one) => one.at && one.at <= at), from.find((one) => one.at > at)].map((one) => one && [one.event, one.at - at]), begins: from.some((one) => one.kind === 'start'), steps: last?.[1].steps.slice(-25), tail: from.slice(-4), is: from.find((one) => one.event === event) ?? null, drawn: Boolean(document.querySelector(`[data-event="${event}"]`)) }
+    }, [room, event, at])
   }
   /** What the engine wrote down about messages that it couldn't send. */
   unsent() {

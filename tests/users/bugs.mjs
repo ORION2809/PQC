@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { parseArgs } from 'node:util'
 import { cast } from './cast.mjs'
 import { until, wait } from './dice.mjs'
-import { file } from './moves.mjs'
+import { file, settings } from './moves.mjs'
 import { PASSWORD } from './people.mjs'
 
 const box = async (g) => (await g.look()).draft
@@ -825,9 +825,11 @@ const BUGS = {
     async run({ ann: g, ben, pair }) {
       const run = (command, args) => g.page.evaluate(([command, args]) => window.ear.run(command, args), [command, { room: pair, ...args }])
       await g.enter(pair); await ben.enter(pair)
-      // More than the server takes in one message.
-      await run('timeline.send', { text: `far too long ${'x'.repeat(90_000)}`, mentions: [] })
+      // Another server can take less than ours. What is too long for any isn't even taken by the app.
+      g.engine.line.set('toolarge')
+      await run('timeline.send', { text: 'far too long for this server', mentions: [] })
       const failed = await until(async () => (await g.messages()).some((one) => one.text.startsWith('far too long') && one.state === 'failed'), 20_000)
+      g.engine.line.set('good')
       await post(g, pair, 'does this one go?')
       const there = await until(async () => (await texts(ben)).includes('does this one go?'), 15_000)
       const state = (await g.messages()).findLast((one) => one.text === 'does this one go?')?.state
@@ -2198,6 +2200,192 @@ const BUGS = {
         return Boolean(at && at.top >= view.top - 1 && at.bottom <= view.bottom + 1)
       }, old.event) }, 40_000))
       return { there: told || !shown, seen: { told, shown } }
+    },
+  },
+  B107: {
+    words: 'A text that is too long for the server: it only says “Not sent”, and trying again never helps',
+    async run({ ann: g, ben }, c) {
+      const room = await c.together(g.owner, [ben.owner], 'Long letters')
+      await g.enter(room); await ben.enter(room)
+      const put = (text) => g.page.evaluate((text) => { const box = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, text); box.dispatchEvent(new Event('input', { bubbles: true })); box.focus() }, text)
+      const send = async (text) => { await put(text); await wait(200); await g.page.keyboard.press('Enter') }
+      const long = `${'word '.repeat(9000)}#fits`, longer = `${'word '.repeat(9400)}#over`
+      await send(long); const fits = await until(async () => (await texts(ben)).some((one) => one.endsWith('#fits')), 20_000)
+      await send(longer)
+      const said = await until(async () => (await g.look()).toasts.map((one) => one.text ?? one).find((one) => /too long/.test(one)), 5000)
+      const kept = await until(async () => (await g.look()).draft?.endsWith('#over'), 5000)
+      const failed = (await g.messages()).filter((one) => one.state === 'failed').length
+      return { there: !fits || !said || !kept || failed > 0, seen: { fits, said, kept, failed } }
+    },
+  },
+  B110: {
+    words: 'Someone blocks a member of a group for a while: a message that was changed meanwhile keeps its old words, and one that was deleted can still be read',
+    async run({ ann, ben, cleo }, c) {
+      const run = (g, command, args = {}) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const room = await c.together(ann.owner, [ben.owner, cleo.owner], 'Blocked for a while')
+      for (const text of ['the first plan', 'a secret', 'the last one']) await c.move(ann, 'say', { room, text })
+      const has = (text) => until(async () => (await ben.messages()).some((one) => one.text === text), 15_000)
+      await ben.enter(room)
+      if (!(await has('the last one'))) return { there: null, seen: 'the messages didn’t come' }
+      await run(ben, 'people.block', { user: ann.owner.user, on: true }); await wait(2500)
+      await ann.enter(room)
+      const theirs = async (text) => (await ann.messages()).find((one) => one.text === text).event
+      await run(ann, 'timeline.edit', { room, event: await theirs('the first plan'), text: 'the second plan' })
+      await run(ann, 'timeline.delete', { room, event: await theirs('a secret') })
+      // With this, the server goes on: what it left out before never comes.
+      await c.move(cleo, 'say', { room, text: 'from someone else' })
+      if (!(await has('from someone else'))) return { there: null, seen: 'the others can’t be read while someone is blocked' }
+      await run(ben, 'people.block', { user: ann.owner.user, on: false })
+      await ben.enter(room)
+      const back = await has('the last one')
+      const changed = await has('the second plan')
+      const texts = (await ben.messages()).map((one) => one.text)
+      return { there: !(back && changed && !texts.includes('a secret') && !texts.includes('the first plan')), seen: { texts } }
+    },
+  },
+  B115: {
+    words: 'On a busy computer, someone types a name into the search and presses the arrow and Enter at once: no chat opens, or the wrong one, and typing goes nowhere',
+    async run({ ann, ben }, c) {
+      for (const name of ['Garden', 'Sailing', 'Choir practice', 'Neighbours', 'Zebra crossing']) await c.together(ann.owner, [ben.owner], name)
+      // Something newer than what is looked for stands above it.
+      await ann.home(); await wait(800)
+      const cdp = await ann.page.context().newCDPSession(ann.page)
+      const wrong = []
+      for (const [name, keys] of [['Garden', ['ArrowDown', 'Enter']], ['Sailing', ['Enter']], ['Choir', ['ArrowDown', 'Enter']], ['Neigh', ['Enter']]]) {
+        await cdp.send('Emulation.setCPUThrottlingRate', { rate: 12 })
+        await ann.page.keyboard.press('Control+k')
+        await ann.page.keyboard.type(name)
+        for (const key of keys) await ann.page.keyboard.press(key)
+        const right = await until(async () => { const now = await ann.look(); return now.title?.startsWith(name) && await ann.page.evaluate(() => document.activeElement?.tagName === 'TEXTAREA') }, 8000)
+        await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 })
+        if (!right) wrong.push([name, (await ann.look()).title])
+        await ann.home(); await wait(300)
+      }
+      return { there: wrong.length > 0, seen: wrong }
+    },
+  },
+  B114: {
+    words: 'Cells copied from a table bring a picture of themselves along: pasting them offers to send the picture, and the words can’t be pasted',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], 'Paste')
+      await ann.enter(room)
+      const paste = (text, name) => ann.page.evaluate(([text, name]) => {
+        const data = new DataTransfer()
+        if (text) data.setData('text/plain', text)
+        data.items.add(new File([new Uint8Array(100)], name, { type: 'image/png' }))
+        const event = new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })
+        document.querySelector('.composer textarea').dispatchEvent(event)
+        return event.defaultPrevented
+      }, [text, name])
+      const cells = await paste('Rope\t2\nLamp\t1\n', 'image.png'); await wait(300)
+      if (cells) await ann.page.keyboard.press('Escape')
+      const picture = await paste('', 'image.png'); await wait(500); await ann.page.keyboard.press('Escape')
+      const file = await paste('Lamp.png', 'Lamp.png'); await wait(500); await ann.page.keyboard.press('Escape')
+      await ann.tidy()
+      return { there: cells || !picture || !file, seen: { cells, picture, file } }
+    },
+  },
+  B113: {
+    words: 'On a Mac, the Enter that ends a word in Japanese or Chinese sends the message half written',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], 'にほんご')
+      await ann.enter(room)
+      await ann.field.fill('にほんご')
+      // Safari tells of this Enter after the word is over, only its number says so.
+      await ann.page.evaluate(() => document.querySelector('.composer textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true })))
+      await wait(1200)
+      const draft = (await ann.look()).draft
+      await ann.field.press('Enter')
+      const sent = await until(async () => (await ann.messages()).some((one) => one.text === 'にほんご'), 8000)
+      return { there: draft !== 'にほんご' || !sent, seen: { draft, sent: Boolean(sent) } }
+    },
+  },
+  B112: {
+    words: 'The menu of a message that is still being sent, at the bottom of the window: once it’s sent, “Edit” and “Delete for everyone” stand below the window',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], 'Menu at the bottom')
+      for (let n = 1; n < 12; n++) await c.move(ann, 'say', { room, text: `line ${n}` })
+      await ann.enter(room)
+      ann.engine.line.set('cut')
+      await ann.field.fill('still on its way'); await ann.field.press('Enter')
+      const bubble = ann.page.locator('.bubble', { hasText: 'still on its way' })
+      await bubble.waitFor({ timeout: 10_000 }); await wait(800)
+      await bubble.click({ button: 'right' })
+      const menu = ann.page.getByRole('menuitem', { name: 'Don’t send' })
+      await menu.waitFor({ timeout: 5000 })
+      ann.engine.line.set('good')
+      const last = ann.page.getByRole('menuitem', { name: 'Delete for everyone' })
+      if (!(await last.waitFor({ timeout: 40_000 }).then(() => true, () => false))) return { there: null, seen: 'the message didn’t go out' }
+      await wait(500)
+      const { y, height } = await last.boundingBox(), inside = await ann.page.evaluate(() => innerHeight)
+      await ann.page.keyboard.press('Escape')
+      return { there: y + height > inside, seen: { y, height, inside } }
+    },
+  },
+  B111: {
+    words: 'Someone locks the app and types the passcode right away on a busy device: the app stays locked and says nothing',
+    async run({ ann }) {
+      const passcode = (args) => ann.page.evaluate((args) => window.ear.run('app.set_passcode', args), args)
+      await passcode({ passcode: '271828' })
+      await settings(ann, 'App lock')
+      await ann.page.evaluate(() => {
+        const send = WebSocket.prototype.send
+        WebSocket.prototype.send = function (data) { if (/"app\.lock"/.test(data)) { setTimeout(() => send.call(this, data), 1200); WebSocket.prototype.send = send } else send.call(this, data) }
+      })
+      await ann.button('Lock now').click()
+      await until(async () => (await ann.look()).heading === 'Locked.', 5000)
+      await ann.page.getByLabel('Passcode').fill('271828')
+      await ann.button('Unlock').click()
+      await wait(2500)
+      const open = await until(async () => (await ann.look()).heading !== 'Locked.', 10_000)
+      const { heading, problems } = await ann.look()
+      if (!open) { await ann.page.getByLabel('Passcode').fill('271828'); await ann.button('Unlock').click(); await until(async () => (await ann.look()).heading !== 'Locked.', 20_000) }
+      await passcode({ passcode: null, current: '271828' })
+      await ann.home()
+      return { there: !open, seen: { heading, problems } }
+    },
+  },
+  B109: {
+    words: 'An invitation that isn’t good any more stays in the list with “Accept”, however often one presses it',
+    async run({ ann, ben }) {
+      const run = (g, command, args = {}) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const listed = async (id) => (await ben.rooms())?.some((one) => one.id === id)
+      const { room } = await run(ann, 'rooms.start_group', { name: 'Nobody here', people: [ben.owner.user] })
+      const { room: good } = await run(ann, 'rooms.start_group', { name: 'Somebody here', people: [ben.owner.user] })
+      if (!(await until(async () => (await listed(room)) && (await listed(good)), 20_000))) return { there: null, seen: 'the invitations didn’t come' }
+      await run(ann, 'rooms.leave', { room }); await wait(1500)
+      await ben.home()
+      await ben.page.getByTestId('invite').filter({ hasText: 'Nobody here' }).getByRole('button', { name: 'Accept' }).click()
+      const said = await until(async () => (await ben.page.getByText('isn’t good any more').count()) > 0, 8000)
+      const gone = await until(async () => !(await listed(room)), 10_000)
+      const invites = await ben.page.getByTestId('invite').allInnerTexts()
+      await run(ben, 'rooms.leave', { room }); await run(ben, 'rooms.leave', { room: good }); await run(ann, 'rooms.leave', { room: good })
+      return { there: !(said && gone && invites.length >= 1 && !invites.some((one) => one.includes('Nobody here'))), seen: { said: Boolean(said), gone: Boolean(gone), invites } }
+    },
+  },
+  B108: {
+    words: 'The app is locked right after “Send”: the message goes out, and stands in the box again as if it hadn’t',
+    async run({ ann: g, ben }, c) {
+      const room = await c.together(g.owner, [ben.owner], 'Behind the lock')
+      const run = (command, args = {}) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const passcode = 'long enough 8'
+      await run('app.set_passcode', { passcode }); const seen = []
+      for (const [at, pause] of [0, 5, 15, 30, 45, 60, 80, 120].entries()) {
+        await g.enter(room); const text = `behind ${at}.`
+        await g.field.fill(text)
+        await g.page.evaluate(() => document.querySelector('.composer textarea').focus())
+        const pressed = g.page.keyboard.press('Enter').catch(() => {})
+        await wait(pause); await run('app.lock'); await pressed; await wait(300)
+        await run('app.unlock', { passcode })
+        await until(async () => (await g.look()).state === 'ready', 20_000); await g.enter(room)
+        await until(async () => (await g.look()).draft !== null, 10_000)
+        const went = Boolean(await until(async () => (await texts(ben)).includes(text) || (await run('timeline.open', { room })).items.some((one) => one.text === text), 2500))
+        const { draft } = await run('timeline.open', { room }); seen.push([pause, went, draft?.includes(text) ?? false])
+        await g.enter(room); await g.field.fill(''); await wait(900)
+      }
+      await run('app.set_passcode', { passcode: null, current: passcode })
+      // Once, wherever it is.
+      return { there: seen.some(([, went, kept]) => went === kept), seen }
     },
   },
   B82: {

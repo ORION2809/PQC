@@ -1,6 +1,6 @@
 import { Archive, ArchiveRestore, BellOff, Bell, Check, Mail, MailOpen, Phone, Pin, PinOff, Search, Settings2, SquarePen, WifiOff, X } from 'lucide-react'
-import { type KeyboardEvent, useDeferredValue, useEffect, useMemo, useState } from 'react'
-import { Avatar, Button, Dots, Empty, IconButton, Mark, Menu, spot } from '../parts/basics'
+import { type KeyboardEvent, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { Avatar, Button, composing, Dots, Empty, IconButton, Mark, Menu, spot } from '../parts/basics'
 import { run } from '../engine'
 import { gist, OVER, people, shortName, when } from '../format'
 import { twins } from '../names'
@@ -23,6 +23,17 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const wanted = useDeferredValue(query.trim().toLowerCase())
   const found = useSearch(wanted)
 
+  // On a busy device the list follows a moment after the typing. A chat that is about to leave it
+  // would take the focus along, or the wrong one would open.
+  const upToDate = wanted === query.trim().toLowerCase()
+  const goal = useRef<'focus' | 'click' | null>(null)
+  const pane = useRef<HTMLElement>(null)
+  const toFirst = (what: 'focus' | 'click' | null = goal.current) => {
+    goal.current = upToDate ? null : what
+    if (upToDate && what) pane.current?.querySelector<HTMLElement>('.chat-row')?.[what]()
+  }
+  useEffect(() => toFirst(), [upToDate])
+
   const invites = list?.filter((room) => room.invited) ?? []
   const hidden = list?.filter((room) => room.archived && !room.muted && room.unread > 0).length ?? 0
   const shown = useMemo(() => {
@@ -41,7 +52,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const same = useMemo(() => twins((list ?? []).filter((room) => !room.invited).map((room) => ({ user: room.contact ?? room.id, name: room.name }))), [list])
 
   return (
-    <section className="chat-list" aria-label="Chats" role={open ? 'complementary' : 'main'} onKeyDown={(event) => {
+    <section ref={pane} className="chat-list" aria-label="Chats" role={open ? 'complementary' : 'main'} onKeyDown={(event) => {
       // From a result back to the search field, and out of the search.
       if (event.key !== 'Escape' || !query || menu) return
       setQuery('')
@@ -58,10 +69,11 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
       <div className="search">
         <Search size={17} aria-hidden />
         <input type="search" placeholder="Search chats and messages" aria-label="Search chats and messages" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
-          if (event.key === 'ArrowDown') {
-            event.preventDefault()
-            event.currentTarget.closest('.chat-list')?.querySelector<HTMLElement>('.chat-row')?.focus()
-          }
+          if (composing(event) || (event.key !== 'ArrowDown' && (event.key !== 'Enter' || !query.trim()))) return
+          event.preventDefault()
+          // On a phone, Enter only puts the keyboard away.
+          if (event.key === 'Enter' && matchMedia('(pointer: coarse)').matches) return event.currentTarget.blur()
+          toFirst(event.key === 'Enter' ? 'click' : 'focus')
         }} />
         {query && <IconButton icon={X} label="Clear search" size={16} onClick={() => setQuery('')} />}
       </div>
@@ -120,7 +132,8 @@ function useSearch(query: string): Found[] {
   const [found, setFound] = useState<Found[]>([])
   useEffect(() => {
     setFound([])
-    if (query.length < 2) return
+    // One letter finds everything, but one Chinese character is a word, and so is an emoji.
+    if (query.length < 2 && query < '\u0900') return
     let current = true
     const wait = setTimeout(async () => {
       const answer = await attempt(run<{ results: Found[] }>('timeline.search', { query }))

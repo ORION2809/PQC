@@ -30,6 +30,8 @@ export class Book {
       const key = this.key(args.room, token)
       const note = this.notes.get(key) ?? { key, token, room: args.room, user: gadget.owner.user, device: gadget.name, at, text: command === 'timeline.send' ? args.text.trim() : (args.caption ?? '').trim(), file: command === 'timeline.send_file' ? args.name : null, sent: 0, unsure: 0, refused: 0, texts: null, deleted: null }
       note.last = at
+      // Whoever passes it on into the same chat.
+      ;(note.by ??= new Set()).add(gadget.owner.user)
       if (!error) note.sent++
       else if (error.code === 'gone' || error.code === 'bridge') note.unsure++
       else note.refused++

@@ -6,7 +6,7 @@ import { prepare, type Ready, VoiceRecorder } from '../media'
 import { fileName } from '../names'
 import { app, attempt, draftOf, handOver, keepDraft, say, useStore } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
-import { Avatar, Button, Dialog, IconButton } from './basics'
+import { Avatar, Button, composing, Dialog, IconButton } from './basics'
 import { EmojiPicker } from './Emoji'
 
 /** How tall the text box is by now. What floats over the messages stays above it. */
@@ -178,6 +178,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   }
 
   function onKeyDown(event: KeyboardEvent) {
+    if (composing(event)) return
     if (suggestions.length) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault()
@@ -191,7 +192,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     }
     if (event.key === 'Escape' && editing) onEditing(null)
     // On a phone, Enter makes a new line and the button sends.
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !matchMedia('(pointer: coarse)').matches) {
+    if (event.key === 'Enter' && !event.shiftKey && !matchMedia('(pointer: coarse)').matches) {
       event.preventDefault()
       void send()
     }
@@ -203,10 +204,13 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     setFiles([...list].slice(0, MOST_FILES))
   }
   const onPaste = (event: ClipboardEvent) => {
-    if (event.clipboardData.files.length) {
-      event.preventDefault()
-      add(event.clipboardData.files)
-    }
+    const { files } = event.clipboardData
+    // Tables and documents bring a picture of themselves along with their words. A file that was
+    // copied brings its name.
+    const lines = event.clipboardData.getData('text/plain').split(/\r?\n|\r/).filter((line) => line.trim())
+    if (!files.length || !lines.every((line) => line.startsWith('file:') || [...files].some(({ name }) => line.endsWith(name)))) return
+    event.preventDefault()
+    add(files)
   }
   useEffect(() => {
     const view = document.querySelector('.conversation')!

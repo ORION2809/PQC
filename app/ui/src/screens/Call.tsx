@@ -54,7 +54,8 @@ function useRing(kind: 'in' | 'out' | null) {
     }
     play()
     const timer = setInterval(play, kind === 'in' ? 2200 : 3000)
-    if (kind === 'in') navigator.vibrate?.([400, 250, 400])
+    // Before the first tap on the page, a browser only answers with a warning.
+    if (kind === 'in' && navigator.userActivation?.hasBeenActive !== false) navigator.vibrate?.([400, 250, 400])
     return () => {
       clearInterval(timer)
       void context.close()

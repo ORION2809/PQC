@@ -966,6 +966,7 @@ impl Engine {
             gone: Default::default(),
             missing: Default::default(),
             reacting: Default::default(),
+            drafts: Default::default(),
             tasks: Default::default(),
         });
 

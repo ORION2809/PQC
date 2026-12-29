@@ -108,6 +108,8 @@ pub(crate) struct Active {
     pub missing: keys::Missing,
     /// One reaction is given after the other. How often each was given.
     pub reacting: tokio::sync::Mutex<HashMap<String, u64>>,
+    /// Whoever changes a draft that is kept takes turns.
+    pub drafts: Mutex<()>,
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
 }
 
@@ -205,8 +207,13 @@ impl Engine {
             tokio::time::sleep(tries * Duration::from_millis(600)).await;
         };
         // Someone locked the app or signed out meanwhile. What this found, or why it broke off, is no
-        // longer for the screen.
-        if closed != self.0.closed.load(Ordering::SeqCst) && !["account", "app"].contains(&area) {
+        // longer for the screen. That something is done says nothing, and whoever hears that a
+        // message wasn't taken sends it again.
+        let only_done = matches!(&answer, Ok(Some(Value::Object(all))) if all.is_empty());
+        if closed != self.0.closed.load(Ordering::SeqCst)
+            && !["account", "app"].contains(&area)
+            && !only_done
+        {
             return Err(Error::new("locked", "Unlock the app first."));
         }
         answer?.ok_or_else(|| Error::bad_request(format!("Unknown command {command}")))

@@ -163,6 +163,11 @@ async function line(ports, seed, port = 0) {
       request.resume()
       return void answer.writeHead(401, { 'content-type': 'application/json' }).end('{"errcode":"M_UNKNOWN_TOKEN","error":"Access token has expired","soft_logout":true}')
     }
+    // 'toolarge': the server takes no message, and says that it's too long.
+    if (me.mode === 'toolarge' && /\/send\/m\.room\./.test(request.url)) {
+      request.resume()
+      return void answer.writeHead(413, { 'content-type': 'application/json' }).end('{"errcode":"M_TOO_LARGE","error":"event too large"}')
+    }
     const bad = me.mode === 'lossy'
     // The request never arrives.
     if (bad && dice.chance(0.15)) { me.counts.lost++; return request.destroy() }

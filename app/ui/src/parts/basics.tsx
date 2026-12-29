@@ -104,6 +104,10 @@ export function Row({ icon: Icon, title, hint, end, onClick, danger, disabled }:
 
 const FIELDS = '.dialog-content :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [hidden]), textarea)'
 
+/** Whether this key still belongs to the word that someone puts together, as in Japanese or Chinese.
+ *  Safari and the app on a Mac tell of the Enter that ends it only by its number. */
+export const composing = (event: ReactKeyboardEvent) => event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229
+
 /** A dialog that keeps the keyboard inside, closes with Escape and gives the focus back. */
 export function Dialog({ title, onClose, children, wide, footer }: { title: string; onClose?: () => void; children: ReactNode; wide?: boolean; footer?: ReactNode }) {
   const box = useRef<HTMLDialogElement>(null)
@@ -142,7 +146,7 @@ export function Dialog({ title, onClose, children, wide, footer }: { title: stri
 
 /** For a field that is the only one in its window. */
 export const onEnter = (act: () => unknown) => (event: ReactKeyboardEvent) => {
-  if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+  if (event.key !== 'Enter' || composing(event)) return
   event.preventDefault()
   void act()
 }
@@ -188,14 +192,21 @@ export function spot(event: { clientX: number; clientY: number; currentTarget: E
 export function Menu({ at, entries, onClose, head }: { at: { x: number; y: number }; entries: MenuEntry[]; onClose: () => void; head?: ReactNode }) {
   const box = useRef<HTMLDivElement>(null)
   const [place, setPlace] = useState<{ left: number; top: number } | null>(null)
+  // Its entries change while it's open, for example once a message has been sent, and the window can
+  // get smaller. No entry may end up outside.
+  const rows = entries.filter((entry) => entry !== null).length
   useLayoutEffect(() => {
-    const menu = box.current!
-    const { width, height } = menu.getBoundingClientRect()
-    setPlace({
-      left: Math.max(8, Math.min(at.x, innerWidth - width - 8)),
-      top: Math.max(8, Math.min(at.y, innerHeight - height - 8)),
-    })
-  }, [at.x, at.y])
+    const fit = () => {
+      const { offsetWidth: width, offsetHeight: height } = box.current!
+      setPlace({
+        left: Math.max(8, Math.min(at.x, innerWidth - width - 8)),
+        top: Math.max(8, Math.min(at.y, innerHeight - height - 8)),
+      })
+    }
+    fit()
+    addEventListener('resize', fit)
+    return () => removeEventListener('resize', fit)
+  }, [at.x, at.y, rows, Boolean(head)])
   // What is hidden can't have the focus, so this waits until the menu has its place.
   const shown = place !== null
   useEffect(() => {

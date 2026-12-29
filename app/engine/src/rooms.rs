@@ -99,6 +99,27 @@ struct Query {
 }
 
 impl Engine {
+    /// An invitation that isn't good any more goes from the list, instead of offering “Accept” again
+    /// and again.
+    fn take_away(&self, active: &Arc<Active>, room: Room) {
+        let (engine, account) = (self.clone(), Arc::downgrade(active));
+        active.spawn(async move {
+            let Some(active) = account.upgrade() else {
+                return;
+            };
+            // The server can say so of any chat. One with messages stays.
+            if room.state() != RoomState::Invited || crate::gone::has_messages(&room).await {
+                return;
+            }
+            if let Err(error) = active.delete_chat(&room).await {
+                tracing::warn!("An invitation that is over stays: {error}");
+            }
+            if let Ok(list) = room_list(&active).await {
+                engine.emit("rooms.list", list);
+            }
+        });
+    }
+
     pub(crate) async fn rooms_command(&self, command: &str, args: Value) -> Result<Option<Value>> {
         let active = self.active().await?;
         let client = &active.client;
@@ -160,7 +181,13 @@ impl Engine {
             "rooms.accept" => {
                 let RoomArg { room } = parse(args)?;
                 let room = self.room(&active, &room)?;
-                let user = accept(client, &room).await?;
+                let user = match accept(client, &room).await {
+                    Err(error) if error.code == "invitation_over" => {
+                        self.take_away(&active, room);
+                        return Err(error);
+                    }
+                    answer => answer?,
+                };
                 active.is_back(&room).await?;
                 let (engine, account) = (self.clone(), Arc::downgrade(&active));
                 active.spawn(async move {

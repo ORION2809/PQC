@@ -786,6 +786,73 @@ async fn test_compute_unread_counts_triggers_backpaginations() {
     assert_eq!(room.num_unread_messages(), 3);
 }
 
+/// After a long break only the newest message comes with the sync. The last one
+/// that was read is still in memory, and those in between are fetched and
+/// counted all the same.
+#[async_test]
+async fn test_unread_messages_in_a_gap_after_a_known_receipt_are_counted() {
+    let server = MatrixMockServer::new().await;
+    let client = server
+        .client_builder()
+        .on_builder(|builder| builder.with_enable_automatic_back_pagination(true))
+        .build()
+        .await;
+    let own_user_id = client.user_id().unwrap();
+
+    let room_id = TestRoom::Default;
+    let f = EventFactory::new().room(room_id).sender(User::Bob);
+
+    let room = server.sync_joined_room(&client, room_id).await;
+
+    server
+        .mock_room_messages()
+        .match_from("prev_batch")
+        .ok(RoomMessagesResponseTemplate::default().events(vec![
+            f.text_msg("hello 3").event_id(event_id!("$3")),
+            f.text_msg("hello 2").event_id(event_id!("$2")),
+            f.text_msg("hello 1").event_id(event_id!("$1")),
+        ]))
+        .mock_once()
+        .mount()
+        .await;
+
+    // A message that has been read.
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(f.text_msg("hello 1").event_id(event_id!("$1")))
+                .add_receipt(
+                    f.read_receipts()
+                        .add(
+                            event_id!("$1"),
+                            own_user_id,
+                            ReceiptType::Read,
+                            ReceiptThread::Unthreaded,
+                        )
+                        .into_event(),
+                ),
+        )
+        .await;
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(f.text_msg("hello 4").event_id(event_id!("$4")))
+                .set_timeline_limited()
+                .set_timeline_prev_batch("prev_batch".to_owned()),
+        )
+        .await;
+
+    for _ in 0..50 {
+        if room.num_unread_messages() == 3 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("{} unread messages instead of 3", room.num_unread_messages());
+}
+
 /// Test that a read receipt saved in the state store but not marked as active
 /// is selected for unread count computation.
 #[async_test]

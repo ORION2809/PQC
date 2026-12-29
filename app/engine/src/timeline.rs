@@ -148,6 +148,7 @@ static SESSION: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) struct OpenTimeline {
     pub timeline: Arc<Timeline>,
+    since: Instant,
     task: AbortHandle,
     typing: AbortHandle,
 }
@@ -157,6 +158,25 @@ impl Drop for OpenTimeline {
         self.task.abort();
         self.typing.abort();
     }
+}
+
+/// So many chats stay open, whenever they were looked at: the one on the screen, one that something
+/// is just forwarded to, and those that someone goes back to.
+const STAY_OPEN: usize = 5;
+/// For so long every chat stays open. A big file can still be on its way into it.
+const OPEN_AT_LEAST: Duration = Duration::from_secs(15 * 60);
+
+/// Which of the open chats to close, going by how long ago each was opened. An open one keeps all of
+/// its messages in memory, and the new ones too, so that an app that runs for weeks would grow and
+/// grow. Whoever comes back opens it again, which reads what's on the device.
+fn left_long_ago(open: impl Iterator<Item = (String, Duration)>) -> Vec<String> {
+    let mut all: Vec<_> = open.collect();
+    all.sort_by_key(|(_, ago)| *ago);
+    all.into_iter()
+        .skip(STAY_OPEN)
+        .filter(|(_, ago)| *ago >= OPEN_AT_LEAST)
+        .map(|(room, _)| room)
+        .collect()
 }
 
 /// Inside the encrypted message: it was passed on, and isn't the sender's own words.
@@ -271,6 +291,7 @@ impl Engine {
                 if text.trim().is_empty() {
                     return Err(Error::bad_request("There’s nothing to send."));
                 }
+                must_fit(text, LONGEST)?;
                 let content = RoomMessageEventContentWithoutRelation::text_plain(text)
                     .add_mentions(Mentions::with_user_ids(mentions));
                 let extra = extra_content(
@@ -293,6 +314,9 @@ impl Engine {
                     None => content.with_relation(None).into(),
                 };
                 Box::pin(timeline.send_with_extra_content(content, extra)).await?;
+                if let Err(error) = take_out_of_draft(&active, timeline.room(), text).await {
+                    tracing::warn!("A message that was sent stays in the draft: {error}");
+                }
                 done()
             }
             "timeline.send_file" => {
@@ -310,6 +334,8 @@ impl Engine {
                 if text.is_empty() {
                     return Err(Error::bad_request("An edited message can’t be empty."));
                 }
+                // A change holds its text twice, for apps that don't know changes.
+                must_fit(text, LONGEST / 2)?;
                 let content = RoomMessageEventContentWithoutRelation::text_plain(text);
                 let content = matrix_sdk::room::edit::EditedContent::RoomMessage(content);
                 timeline.edit(&args.id()?, content).await?;
@@ -384,17 +410,8 @@ impl Engine {
                 }
                 let Draft { room, text } = parse(args)?;
                 let room = self.room(&active, &room)?;
-                if text.trim().is_empty() {
-                    room.clear_composer_draft(None).await?;
-                } else {
-                    let draft = ComposerDraft {
-                        plain_text: text,
-                        html_text: None,
-                        draft_type: ComposerDraftType::NewMessage,
-                        attachments: Vec::new(),
-                    };
-                    room.save_composer_draft(draft, None).await?;
-                }
+                let _turn = active.drafts.lock().await;
+                keep_draft(&room, text).await?;
                 done()
             }
             "timeline.search" => {
@@ -522,10 +539,17 @@ impl Engine {
         ended::mark(&room, first.iter_mut()).await;
         let open = OpenTimeline {
             timeline: timeline.clone(),
+            since: Instant::now(),
             task: task.abort_handle(),
             typing: self.watch_typing(&room),
         };
         timelines.insert(room_id.to_string(), Arc::new(open));
+        let ages = timelines
+            .iter()
+            .map(|(room, open)| (room.clone(), open.since.elapsed()));
+        for room in left_long_ago(ages) {
+            timelines.remove(&room);
+        }
         drop(timelines);
 
         let draft = room
@@ -758,6 +782,7 @@ impl Engine {
     }
 
     async fn send_file(&self, timeline: &Timeline, args: SendFile) -> Result<()> {
+        must_fit(args.caption.as_deref().unwrap_or_default(), LONGEST / 2)?;
         let mime: mime::Mime = args.mime.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM);
         let decode = |data: &str| {
             STANDARD
@@ -1005,6 +1030,64 @@ fn missing_quote(item: &EventTimelineItem) -> Option<OwnedEventId> {
     };
     let reply = message.in_reply_to.as_ref()?;
     reply.event.is_unavailable().then(|| reply.event_id.clone())
+}
+
+async fn keep_draft(room: &Room, text: String) -> Result<()> {
+    if text.trim().is_empty() {
+        room.clear_composer_draft(None).await?;
+        return Ok(());
+    }
+    let draft = ComposerDraft {
+        plain_text: text,
+        html_text: None,
+        draft_type: ComposerDraftType::NewMessage,
+        attachments: Vec::new(),
+    };
+    Ok(room.save_composer_draft(draft, None).await?)
+}
+
+/// Words on their way out are kept in front of the draft, in case the app ends before they are
+/// taken. The page takes them out again, but not when the app is locked or ends right then. Whoever
+/// opens it would find them in the box as if they hadn't gone.
+async fn take_out_of_draft(active: &Active, room: &Room, words: &str) -> Result<()> {
+    let _turn = active.drafts.lock().await;
+    let Some(draft) = room.load_composer_draft(None).await? else {
+        return Ok(());
+    };
+    match without(&draft.plain_text, words) {
+        Some(rest) => keep_draft(room, rest).await,
+        None => Ok(()),
+    }
+}
+
+/// The draft without these words, if they stand there on lines of their own.
+fn without(draft: &str, words: &str) -> Option<String> {
+    let at = draft.match_indices(words).map(|(at, _)| at).find(|at| {
+        let (before, after) = (&draft[..*at], &draft[at + words.len()..]);
+        (before.is_empty() || before.ends_with('\n'))
+            && (after.is_empty() || after.starts_with('\n'))
+    })?;
+    let (before, after) = (&draft[..at], &draft[at + words.len()..]);
+    Some(match before {
+        "" => after.strip_prefix('\n').unwrap_or(after).to_owned(),
+        _ => format!("{}{after}", before.strip_suffix('\n').unwrap_or(before)),
+    })
+}
+
+/// The server takes 65,536 bytes for an event. Encryption makes four out of three, and there's more
+/// in it than the text.
+const LONGEST: usize = 46_000;
+
+/// Whether the server would take a message. If not, it's said before anything goes out, and the
+/// text stays where it was written.
+fn must_fit(text: &str, longest: usize) -> Result<()> {
+    if serde_json::to_string(text)?.len() > longest {
+        return Err(Error::new(
+            "too_long",
+            "This is too long for one message. Send it in parts, or as a file.",
+        ));
+    }
+    Ok(())
 }
 
 /// Put the quoted messages into the replies to them, if this device has them.
@@ -1434,6 +1517,44 @@ pub(crate) fn message_json(message: &MessageType) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_was_sent_goes_out_of_the_draft() {
+        assert_eq!(without("one", "one").unwrap(), "");
+        assert_eq!(without("one\ntwo\nthree", "one").unwrap(), "two\nthree");
+        assert_eq!(without("one\ntwo\nthree", "two").unwrap(), "one\nthree");
+        assert_eq!(without("one\ntwo", "two").unwrap(), "one");
+        // Once, and never a part of what someone is writing.
+        assert_eq!(without("one\none", "one").unwrap(), "one");
+        assert_eq!(without("one more\ntwo", "one"), None);
+        assert_eq!(without("no one", "one"), None);
+        assert_eq!(without("a\nb\nc", "a\nb").unwrap(), "c");
+    }
+
+    #[test]
+    fn chats_that_were_left_long_ago_are_closed() {
+        let open = |minutes: &[u64]| {
+            let ages = minutes.iter().enumerate();
+            let ages = ages.map(|(n, one)| (n.to_string(), Duration::from_secs(one * 60)));
+            left_long_ago(ages.collect::<Vec<_>>().into_iter())
+        };
+        // The newest five, and every other one of the last quarter of an hour.
+        assert_eq!(open(&[0, 600, 5, 700, 20, 30, 40]), ["1", "3"]);
+        assert!(open(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 14]).is_empty());
+        assert!(open(&[0, 60, 70, 80, 90]).is_empty());
+    }
+
+    #[test]
+    fn a_text_has_to_fit_into_an_event() {
+        assert!(must_fit(&"a".repeat(45_000), LONGEST).is_ok());
+        assert_eq!(
+            must_fit(&"a".repeat(46_000), LONGEST).unwrap_err().code,
+            "too_long"
+        );
+        // Each line break takes two bytes on the way, each of these letters three.
+        assert!(must_fit(&"\n".repeat(23_000), LONGEST).is_err());
+        assert!(must_fit(&"வ".repeat(16_000), LONGEST).is_err());
+    }
 
     #[test]
     fn notes_name_what_changed() {

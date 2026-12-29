@@ -68,6 +68,8 @@ mod caches;
 mod deduplicator;
 #[cfg(feature = "post-quantum")]
 mod known_events;
+#[cfg(feature = "post-quantum")]
+mod missed_changes;
 mod persistence;
 #[cfg(feature = "e2e-encryption")]
 mod redecryptor;
