@@ -48,7 +48,7 @@ use matrix_sdk_ui::timeline::{
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use tokio::task::AbortHandle;
+use tokio::{sync::broadcast::error::RecvError, task::AbortHandle};
 
 use crate::{
     Active, Engine, Error, Result,
@@ -149,11 +149,13 @@ static SESSION: AtomicU64 = AtomicU64::new(1);
 pub(crate) struct OpenTimeline {
     pub timeline: Arc<Timeline>,
     task: AbortHandle,
+    typing: AbortHandle,
 }
 
 impl Drop for OpenTimeline {
     fn drop(&mut self) {
         self.task.abort();
+        self.typing.abort();
     }
 }
 
@@ -521,11 +523,11 @@ impl Engine {
         let open = OpenTimeline {
             timeline: timeline.clone(),
             task: task.abort_handle(),
+            typing: self.watch_typing(&room),
         };
         timelines.insert(room_id.to_string(), Arc::new(open));
         drop(timelines);
 
-        self.watch_typing(active, &room);
         let draft = room
             .load_composer_draft(None)
             .await?
@@ -533,22 +535,19 @@ impl Engine {
         Ok(json!({ "items": first, "draft": draft, "session": session }))
     }
 
-    fn watch_typing(&self, active: &Arc<Active>, room: &Room) {
+    /// Tells who is typing, for as long as the chat is open.
+    fn watch_typing(&self, room: &Room) -> AbortHandle {
         let engine = self.clone();
         let room = room.clone();
-        let weak = Arc::downgrade(active);
-        active.spawn(async move {
+        let watcher = async move {
             let (_guard, mut typing) = room.subscribe_to_typing_notifications();
-            while let Ok(mut people) = typing.recv().await {
-                let Some(active) = weak.upgrade() else { return };
-                if !active
-                    .timelines
-                    .lock()
-                    .await
-                    .contains_key(room.room_id().as_str())
-                {
-                    return;
-                }
+            loop {
+                let mut people = match typing.recv().await {
+                    Ok(people) => people,
+                    // Too much at once: the next news says who is typing then.
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => return,
+                };
                 let reader = Reader::of(&room);
                 people.retain(|person| !reader.blocked.contains(person));
                 engine.emit(
@@ -556,7 +555,8 @@ impl Engine {
                     json!({ "room": room.room_id(), "people": people }),
                 );
             }
-        });
+        };
+        tokio::spawn(watcher).abort_handle()
     }
 
     /// Nothing is ever queued for a chat that isn't as it should be, or that
