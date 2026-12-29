@@ -418,6 +418,7 @@ function AccountPage() {
   const [asking, setAsking] = useState<null | 'proof' | 'recovery' | 'seen' | 'delete'>(null)
   const [old, setOld] = useState('')
   const [next, setNext] = useState('')
+  const [again, setAgain] = useState('')
   const [others, setOthers] = useState(false)
   const [problem, setProblem] = useState<{ code: string; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
@@ -426,6 +427,8 @@ function AccountPage() {
     <div className="stack">
       <form className="stack" onSubmit={async (event) => {
         event.preventDefault()
+        // A slip in it would show only at the next sign-in, and there's no way back then.
+        if (next !== again) return setProblem({ code: 'different', text: 'The two passwords aren’t the same.' })
         setBusy(true)
         try {
           const stay = await run('account.change_password', { old, new: next, sign_out_others: others }).then(() => null, (error) => {
@@ -435,6 +438,7 @@ function AccountPage() {
           say(stay ?? 'Your password is changed')
           setOld('')
           setNext('')
+          setAgain('')
           setProblem(null)
         } catch (error) {
           setProblem({ code: code(error), text: words(error) })
@@ -442,7 +446,8 @@ function AccountPage() {
         setBusy(false)
       }}>
         <Field label="Password now" error={problem?.code === 'wrong_password' ? 'That isn’t your password.' : null}>{(id) => <input id={id} type="password" value={old} onChange={(event) => setOld(event.target.value)} autoComplete="current-password" required />}</Field>
-        <Field label="New password" hint="At least 10 characters." error={problem && problem.code !== 'wrong_password' ? problem.text : null}>{(id) => <input id={id} type="password" value={next} onChange={(event) => setNext(event.target.value)} autoComplete="new-password" minLength={10} required />}</Field>
+        <Field label="New password" hint="At least 10 characters." error={problem && !['wrong_password', 'different'].includes(problem.code) ? problem.text : null}>{(id) => <input id={id} type="password" value={next} onChange={(event) => setNext(event.target.value)} autoComplete="new-password" minLength={10} required />}</Field>
+        <Field label="Again" error={problem?.code === 'different' ? problem.text : null}>{(id) => <input id={id} type="password" value={again} onChange={(event) => setAgain(event.target.value)} autoComplete="new-password" required />}</Field>
         <Switch label="Sign out my other devices" hint="Turn this on if someone may know your password. Those devices clear everything they hold." on={others} onChange={setOthers} />
         <Button type="submit" busy={busy}>Change password</Button>
       </form>

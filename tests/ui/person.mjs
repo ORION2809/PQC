@@ -60,6 +60,7 @@ export function words({ app, page, problems, server, back = () => page.evaluate(
       await page.getByLabel('Your name').fill(name)
       await page.getByLabel('Username').fill(username)
       await page.getByLabel('Password').fill(password)
+      await page.getByLabel('Again').fill(password)
       await button('Create account').click()
       if (process.env.NACRE_TEST_INVITE) {
         await page.getByLabel('Invite code').fill(process.env.NACRE_TEST_INVITE)

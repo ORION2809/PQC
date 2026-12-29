@@ -1369,6 +1369,7 @@ await step(['A1'], 'Change the password, sign out, sign in with it, delete the a
   await settings(ines, 'Account')
   await I.getByLabel('Password now').fill('wrong wrong wrong')
   await I.getByLabel('New password').fill('another long phrase')
+  await I.getByLabel('Again').fill('another long phrase')
   await ines.button('Change password').click()
   await I.getByText('That isn’t your password.').waitFor()
   await I.getByLabel('Password now').fill(PASS)

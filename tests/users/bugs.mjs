@@ -338,6 +338,7 @@ const BUGS = {
         await g.page.getByLabel('Server').fill(g.engine.line.url)
         await g.page.getByLabel('Username').fill(name)
         await g.page.getByLabel('Password').fill('long enough 123')
+        if (await g.page.getByLabel('Again').count()) await g.page.getByLabel('Again').fill('long enough 123')
         await g.button('Create account').click()
         await g.button('Create recovery key').click({ timeout: 60_000 })
         await c.keep(g)
@@ -425,6 +426,7 @@ const BUGS = {
         await nils.page.getByLabel('Your name').fill('Nils')
         await nils.page.getByLabel('Username').fill('nilsnew')
         await nils.page.getByLabel('Password').fill('long enough 123')
+        if (await nils.page.getByLabel('Again').count()) await nils.page.getByLabel('Again').fill('long enough 123')
         await nils.button('Create account').click()
         await nils.button('Create recovery key').click({ timeout: 60_000 })
         await c.keep(nils)
@@ -968,6 +970,7 @@ const BUGS = {
       await g.page.getByLabel('Your name').fill('Lena')
       await g.page.getByLabel('Username').fill('onlyme')
       await g.page.getByLabel('Password').fill('long enough 123')
+      if (await g.page.getByLabel('Again').count()) await g.page.getByLabel('Again').fill('long enough 123')
       const said = []
       const made = async () => (await g.button('Create recovery key').count()) > 0
       for (let tries = 0; tries < 2 && !(await made()); tries++) {
@@ -3102,6 +3105,42 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await ann.button('Leave the call').first().click(); await until(async () => !(await ann.look()).call, 10_000)
       const right = [settled, inCall].every((one) => one.title === 'Ben' && !one.dialogs.length && !one.covered) && inCall.call
       return { there: !settled.came || !inCall.came ? null : !right, seen: { settled, inCall } }
+    },
+  },
+  B142: {
+    words: 'A slip in a new password goes through unseen, for a new account and for one that’s there. Nobody can sign in with it later on, and there’s no way back',
+    async run({ ann: g }, c) {
+      const seen = {}
+      const nils = c.people.nils?.gadgets[0] ?? (await c.blank('nils')).gadgets[0]
+      if ((await nils.look()).heading !== 'home') {
+        const { page } = nils
+        await page.getByLabel('Server').fill(nils.engine.line.url)
+        await page.getByLabel('Your name').fill('Nils')
+        await page.getByLabel('Username').fill('nilsnew')
+        await page.getByLabel('Password').fill('long enough 123')
+        if (!(await page.getByLabel('Again').count())) return { there: true, seen: { asked: 'once, for a new account' } }
+        await page.getByLabel('Again').fill('long enough 132')
+        await nils.button('Create account').click()
+        seen.made = await page.getByText('The two passwords aren’t the same.').waitFor({ timeout: 5000 }).then(() => 'said', () => 'nothing said')
+        await page.getByLabel('Again').fill('long enough 123')
+        await nils.button('Create account').click()
+        await nils.button('Create recovery key').click({ timeout: 60_000 })
+        await c.keep(nils)
+      }
+      await g.home(); await settings(g, 'Account')
+      const box = g.page.locator('.settings'), now = g.owner.password ?? PASSWORD
+      await box.getByLabel('Password now').fill(now)
+      await box.getByLabel('New password').fill('a longer phrase 1')
+      if (!(await box.getByLabel('Again').count())) return { there: true, seen: { ...seen, asked: 'once, for the new password' } }
+      await box.getByLabel('Again').fill('a longer phrase 2')
+      await g.button('Change password').click()
+      seen.changed = await g.page.getByText('The two passwords aren’t the same.').waitFor({ timeout: 5000 }).then(() => 'said', () => 'nothing said')
+      // The one from before still counts.
+      await box.getByLabel('New password').fill(now)
+      await box.getByLabel('Again').fill(now)
+      await g.button('Change password').click()
+      seen.old = await until(async () => (await g.page.getByText('Your password is changed').count()) ? 'still counts' : (await g.page.getByText('That isn’t your password.').count()) ? 'gone' : null, 30_000)
+      return { there: seen.made === 'nothing said' || seen.changed !== 'said' || seen.old !== 'still counts', seen }
     },
   },
 }

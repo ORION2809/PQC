@@ -442,6 +442,7 @@ export const MOVES = {
         await settings(g, 'Account')
         await g.page.getByLabel('Password now').fill(c.password(g.owner))
         await g.page.getByLabel('New password').fill(next)
+        await g.page.getByLabel('Again').fill(next)
         if (rest) await g.page.getByRole('switch', { name: /Sign out my other/ }).click()
         await g.button('Change password').click()
         const said = await until(async () => (await g.page.getByText('Your password is changed').count()) ? 'changed' : (await g.page.locator('.settings .field-error, .settings [role=alert]').allTextContents()).join(' ') || null, 60_000)

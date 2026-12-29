@@ -41,6 +41,7 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     await page.getByLabel('Your name').fill(owner.name)
     await page.getByLabel('Username').fill(id)
     await page.getByLabel('Password').fill(PASSWORD)
+    if (await page.getByLabel('Again').count()) await page.getByLabel('Again').fill(PASSWORD)
     await first.button('Create account').click()
     await first.button('Create recovery key').click({ timeout: 60_000 })
     owner.key = await keep(first)

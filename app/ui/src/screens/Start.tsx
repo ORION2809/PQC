@@ -77,6 +77,7 @@ export function Welcome() {
   const [username, setUsername] = useState('')
   const [name, setName] = useState('')
   const [password, setPassword] = useState('')
+  const [again, setAgain] = useState('')
   const [invite, setInvite] = useState('')
   const [needsInvite, setNeedsInvite] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -90,6 +91,8 @@ export function Welcome() {
 
   async function submit(event: FormEvent) {
     event.preventDefault()
+    // Nobody sees what they type here, and there's no way back to an account whose password has a slip in it.
+    if (creating && password !== again) return setProblem({ code: 'different', text: 'The two passwords aren’t the same.' })
     setBusy(true)
     setProblem(null)
     server.set(address.trim())
@@ -101,6 +104,7 @@ export function Welcome() {
         ...(creating && { name: name || username, invite_code: invite || undefined }),
       })
       setPassword('')
+      setAgain('')
     } catch (error) {
       if (code(error) === 'needs_invite_code') setNeedsInvite(true)
       setProblem({ code: code(error), text: words(error) })
@@ -108,7 +112,7 @@ export function Welcome() {
     }
   }
 
-  const known = ['bad_server', 'name_taken', 'bad_name', 'weak_password', 'wrong_password', 'needs_invite_code']
+  const known = ['different', 'bad_server', 'name_taken', 'bad_name', 'weak_password', 'wrong_password', 'needs_invite_code']
   return (
     <Frame
       title={creating ? <>Private today, and <em>built to stay private.</em></> : 'Welcome back.'}
@@ -129,6 +133,11 @@ export function Welcome() {
         <Field label="Password" hint={creating ? 'At least 10 characters. It never opens your messages by itself.' : undefined} error={wrong(['weak_password', 'wrong_password'])}>
           {(id) => <input id={id} type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={creating ? 'new-password' : 'current-password'} minLength={creating ? 10 : 1} required />}
         </Field>
+        {creating && (
+          <Field label="Again" error={wrong(['different'])}>
+            {(id) => <input id={id} type="password" value={again} onChange={(e) => setAgain(e.target.value)} autoComplete="new-password" required />}
+          </Field>
+        )}
         {creating && needsInvite && (
           <Field label="Invite code" error={wrong(['needs_invite_code'])}>
             {(id) => <input id={id} value={invite} onChange={(e) => setInvite(e.target.value)} autoCapitalize="none" spellCheck={false} required />}
