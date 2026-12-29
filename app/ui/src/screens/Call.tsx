@@ -5,17 +5,17 @@ import { Avatar, Button, Dialog, letterOf } from '../parts/basics'
 import { call, type Call, canShareScreen, choose, chosen, devices, flipCamera, joinCall, leaveCall, type Seat, setCamera, setMic, setScreen } from '../call'
 import { listen, run } from '../engine'
 import { length, shortName } from '../format'
-import { attempt, connection, openChat, ringing, rooms, say, useStore } from '../store'
+import { attempt, connection, openChat, ringing, rooms, say, stopRinging, useStore } from '../store'
 import { showCall } from '../notifications'
 import type { Ringing, RoomInfo } from '../types'
 
 export function CallLayer() {
   const now = useStore(call)
-  const ring = useStore(ringing)
+  const rings = useStore(ringing)
   return (
     <>
       {now && (now.small ? <SmallCall now={now} /> : <FullCall now={now} />)}
-      {ring && ring.room !== now?.room && <Incoming ring={ring} />}
+      {rings.map((ring, index) => <Incoming key={ring.event} ring={ring} below={index < rings.length - 1} />)}
     </>
   )
 }
@@ -63,15 +63,16 @@ function useRing(kind: 'in' | 'out' | null) {
   }, [kind])
 }
 
-function Incoming({ ring }: { ring: Ringing }) {
+/** `below`: someone else called after that, and is on top for now. */
+function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
   const room = useStore(rooms)?.find((one) => one.id === ring.room)
-  useRing('in')
+  useRing(below ? null : 'in')
   useEffect(() => {
     const chat = () => rooms.get()?.find((one) => one.id === ring.room)
     const about = chat()
     if (about) showCall(about, ring.video ? 'Video call' : 'Voice call')
     const missed = () => {
-      ringing.set(null)
+      stopRinging(ring)
       say(`Missed call from ${ring.room_name}`)
       const about = chat()
       if (about) showCall(about, 'Missed call')
@@ -81,7 +82,7 @@ function Incoming({ ring }: { ring: Ringing }) {
     const stop = [
       listen('calls.declined', ({ event, by }) => {
         if (event !== ring.event) return
-        if (by === ring.me) ringing.set(null)
+        if (by === ring.me) stopRinging(ring)
         else if (by === ring.from) missed()
       }),
     ]
@@ -90,10 +91,10 @@ function Incoming({ ring }: { ring: Ringing }) {
     let empty = 0
     const check = setInterval(async () => {
       const { members } = await run('calls.members', { room: ring.room }).catch(() => ({ members: null }))
-      if (ringing.get() !== ring) return
+      if (!ringing.get().includes(ring)) return
       // Another device of ours answered. One that was in the call before it rang didn't: its app was
       // closed or lost its line, and that is why they call back. Clocks differ a little.
-      if (members?.some(({ user, since }: { user: string; since: number }) => user === ring.me && since > ring.began - 5000)) ringing.set(null)
+      if (members?.some(({ user, since }: { user: string; since: number }) => user === ring.me && since > ring.began - 5000)) stopRinging(ring)
       else if (members?.length) seen = true
       else if (members && (seen || ++empty >= 8)) missed()
     }, 1000)
@@ -110,20 +111,20 @@ function Incoming({ ring }: { ring: Ringing }) {
   }, [ring])
 
   const answer = async (video: boolean) => {
-    ringing.set(null)
+    stopRinging(ring)
     if (!room) return
     void openChat(ring.room)
     await attempt(joinCall(room, video, { rings: false }))
   }
   return (
-    <div className="incoming" role="alertdialog" aria-label={`Call from ${ring.room_name}`} data-testid="incoming">
+    <div className="incoming" hidden={below} role="alertdialog" aria-label={`Call from ${ring.room_name}`} data-testid="incoming">
       <Avatar name={ring.room_name} seed={room?.contact ?? ring.room} url={room?.avatar} size={52} />
       <span>
         <b>{ring.room_name}</b>
         <small>{room && !room.direct ? `${caller ? `${caller} (${ring.from})` : ring.from} calls the group` : `${ring.video ? 'Video call' : 'Voice call'} · ${ring.from}`}</small>
       </span>
       <Round icon={<PhoneOff size={22} />} label="Decline" look="end" onClick={() => {
-        ringing.set(null)
+        stopRinging(ring)
         void run('calls.decline', { room: ring.room, event: ring.event }).catch(() => {})
       }} />
       <Round icon={ring.video ? <Video size={22} /> : <Phone size={22} />} label="Answer" look="go" onClick={() => answer(ring.video)} />

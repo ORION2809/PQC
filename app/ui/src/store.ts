@@ -52,7 +52,9 @@ export const openRoom = new Store<string | null>(null)
 export const wantedEvent = new Store<string | null>(null)
 export const typing = new Store<Record<string, string[]>>({})
 export const verification = new Store<Verification | null>(null)
-export const ringing = new Store<Ringing | null>(null)
+/** Who is calling. Two people can call at the same time: the newest is on top, and then the other one again. */
+export const ringing = new Store<Ringing[]>([])
+export const stopRinging = (ring: Ringing) => ringing.set((all) => all.filter((one) => one !== ring))
 export const toasts = new Store<{ id: number; text: string; tone: 'info' | 'error' }[]>([])
 /** Goes up when someone's identity changed or was accepted, so that views look again. */
 export const identities = new Store(0)
@@ -320,7 +322,7 @@ listen('trust.verification', (next: Verification) => {
   verification.set(next)
 })
 listen('trust.identities', () => identities.set((n) => n + 1))
-listen('calls.ringing', (ring: Ringing) => ringing.set(ring))
+listen('calls.ringing', (ring: Ringing) => ringing.set((all) => [...all.filter((one) => one.room !== ring.room), ring]))
 listen('account.signed_out_by_server', () => say('The server signed this device out. Sign in again.', 'error'))
 
 /** Goes up then, so that an answer to an earlier question isn't kept. */
@@ -345,7 +347,7 @@ function forget() {
   wantedEvent.set(null)
   typing.set({})
   verification.set(null)
-  ringing.set(null)
+  ringing.set([])
   newRecovery.set({ busy: false, key: null })
 }
 

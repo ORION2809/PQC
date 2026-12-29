@@ -2852,6 +2852,35 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !shared || !broke ? null : !back || !seen || after !== chosen || next !== chosen || !ended || !quiet, seen: { chosen, shared, broke, back: Boolean(back), seen, after, ended, next } }
     },
   },
+  B132: {
+    words: 'When two people call at once, the first one’s call is gone without a word; and whoever goes into a ringing call from the chat reads “Missed call” afterwards',
+    async run({ ann, ben, cleo, pair, second }) {
+      const calls = async (who, room) => { await who.enter(room); await who.button('Voice call').first().click() }
+      const shown = () => ann.page.evaluate(() => [...document.querySelectorAll('[data-testid=incoming]')].filter((one) => one.checkVisibility()).map((one) => one.querySelector('b').textContent))
+      const missed = () => ann.page.getByText(/^Missed call/).allTextContents()
+      await ann.home()
+      await calls(ben, pair)
+      const first = await until(async () => (await shown())[0], 20_000)
+      await calls(cleo, second)
+      const both = await until(async () => { const [one] = await shown(); return one !== first && one }, 20_000)
+      await cleo.button('Leave the call').first().click()
+      const again = await until(async () => (await shown())[0] === first, 15_000)
+      const one = await missed()
+      await ben.button('Leave the call').first().click()
+      const two = await until(async () => { const all = await missed(); return all.length > 0 && all.at(-1).includes(first) && all }, 15_000)
+      await until(async () => !(await shown()).length && !(await missed()).length, 20_000)
+      // Now from the chat, and not with “Answer”.
+      await ann.enter(pair)
+      await calls(ben, pair)
+      const rang = await until(async () => (await shown())[0], 20_000)
+      await ann.button('Voice call').or(ann.button('Join')).first().click()
+      await ann.page.locator('section.call[data-status=on]').waitFor({ timeout: 40_000 })
+      await wait(1500); await ann.button('Leave the call').first().click()
+      const wrong = await until(async () => { const all = await missed(); return all.length > 0 && all }, 5000)
+      await until(async () => !(await ben.look()).call, 15_000)
+      return { there: !first || !both || !rang ? null : !again || !two || Boolean(wrong), seen: { first, both, again: Boolean(again), one, two, rang, wrong } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

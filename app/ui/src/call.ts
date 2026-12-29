@@ -61,9 +61,18 @@ sendEvenly()
 export const call = new Store<Call | null>(null)
 export const inCall = () => call.get() !== null
 // Whoever is called hears the ring, and nobody in the call hears what someone else said before.
-ringing.subscribe(() => void (ringing.get() && hush()))
+// A ring for the call that this device is in is over. Left here, it would count as missed afterwards.
+const heard = () => {
+  const room = call.get()?.room
+  if (ringing.get().some((ring) => ring.room === room)) ringing.set((all) => all.filter((ring) => ring.room !== room))
+}
+ringing.subscribe(() => {
+  heard()
+  if (ringing.get().length) hush()
+})
 let calling = false
 call.subscribe(() => {
+  heard()
   if (!calling && inCall()) hush()
   calling = inCall()
 })
