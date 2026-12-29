@@ -596,6 +596,12 @@ impl EventCache {
         self.inner.forget_room(room_id).await
     }
 
+    /// All the events of a room that are saved in the store.
+    #[cfg(feature = "experimental-search")]
+    pub async fn stored_events(&self, room_id: &RoomId) -> Result<Vec<matrix_sdk_base::event_cache::Event>> {
+        self.inner.all_caches_for_room(room_id).await?.stored_events().await
+    }
+
     /// Cleanly clear all the rooms' event caches.
     ///
     /// This will notify any live observers that the room has been cleared.

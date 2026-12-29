@@ -18,6 +18,7 @@ mod disappearing;
 mod ended;
 mod error;
 mod files;
+mod gone;
 mod http;
 mod memory;
 mod rooms;
@@ -96,6 +97,7 @@ pub(crate) struct Active {
     /// Whoever changes the backup or uploads to it takes turns.
     pub backup: Mutex<()>,
     pub files: files::Files,
+    pub gone: gone::GoneChats,
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
 }
 

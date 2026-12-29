@@ -3959,6 +3959,21 @@ impl Room {
         self.drop_from_stores().await
     }
 
+    /// The user isn't in this room any more, although no sync said so.
+    ///
+    /// A homeserver tells it only to the devices that were syncing at the time.
+    /// What the store has of the room stays.
+    pub async fn left_elsewhere(&self) -> Result<()> {
+        self.client.base_client().room_left(self.room_id()).await?;
+        Ok(())
+    }
+
+    /// The user is in this room again, although no sync said so.
+    pub async fn joined_elsewhere(&self) -> Result<()> {
+        self.client.base_client().room_joined(self.room_id(), None).await?;
+        Ok(())
+    }
+
     async fn drop_from_stores(&self) -> Result<()> {
         let room_id = self.room_id();
 
@@ -3967,6 +3982,10 @@ impl Room {
         if let Some(event_cache) = self.client.event_cache() {
             event_cache.forget_room(room_id).await?;
         }
+
+        // The words of its messages are in the search index too.
+        #[cfg(feature = "experimental-search")]
+        self.client.search_index().forget_room(room_id).await?;
 
         Ok(())
     }

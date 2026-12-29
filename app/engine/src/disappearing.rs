@@ -16,7 +16,7 @@ use matrix_sdk::{
     deserialized_responses::EncryptionInfo,
     event_handler::RawEvent,
     ruma::{
-        EventId, OwnedEventId, OwnedRoomId,
+        EventId, OwnedEventId, OwnedRoomId, RoomId,
         events::{relation::RelationType, room::message::OriginalSyncRoomMessageEvent},
         serde::Raw,
     },
@@ -286,6 +286,19 @@ impl Active {
         self.change_endings(|all| drop(all.insert(id.to_owned(), ending)))
             .await;
         self.endings.changed.notify_one();
+    }
+
+    /// In a chat that is deleted nothing has to disappear any more.
+    pub(crate) async fn forget_endings_in(&self, room: &RoomId) {
+        if self
+            .endings()
+            .await
+            .values()
+            .any(|ending| ending.room == room)
+        {
+            self.change_endings(|all| all.retain(|_, ending| ending.room != room))
+                .await;
+        }
     }
 
     async fn endings(&self) -> BTreeMap<OwnedEventId, Ending> {
