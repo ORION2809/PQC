@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { adb as askPhone, device, phoneAway, phoneThere } from './device.mjs'
 import { DESKTOP, person, PHONE, SERVER } from './person.mjs'
-import { listenIn, speakAs, switchOn, newestRoom, ticket } from './outsider.mjs'
+import { listenIn, speakAs, switchOn, takeAway, newestRoom, ticket } from './outsider.mjs'
 import { ALGORITHM, proxy } from './proxy.mjs'
 
 // `ONLY=P3,C7 node …` runs the first steps and those for these items.
@@ -524,6 +524,18 @@ await step(['V3', 'P5'], 'In a call, only the person can switch on their microph
     // The server for real use refuses to do it at all. The one for tests tries.
     check(told.length === 2 && (process.env.NACRE_TEST_REAL_SERVER || told.every(Boolean)), `the media server didn’t try, so this proves nothing: ${told}`)
     await off('when the media server said so')
+    // It takes them away, so that the window shows them as off, and then it breaks the line.
+    await mira.button('Unmute').click()
+    await mira.button('Turn the camera on').click()
+    await T.locator('.tile video').first().waitFor()
+    const cut = await takeAway(own)
+    await mira.button('Unmute').waitFor()
+    await mira.button('Turn the camera on').waitFor()
+    await wait(3000)
+    await cut()
+    await until(async () => (await M.locator('[data-testid=call][data-status=on]').count()) === 0, 'the line didn’t break, so this proves nothing')
+    await M.locator('[data-testid=call][data-status=on]').waitFor()
+    await off('after a new connection')
   }
   // Someone in the chat says that there's an older call. The app goes there by itself.
   const ask = (path, body, token, method = 'PUT') => fetch(`${FRONT}/_matrix/client/v3/${path}`, { method, headers: token ? { authorization: `Bearer ${token}` } : {}, body: JSON.stringify(body) }).then((answer) => answer.json())
