@@ -167,7 +167,7 @@ export class Gadget {
     this.page.setDefaultTimeout(12_000)
     this.page.on('pageerror', (error) => this.trouble('page', error.message))
     this.page.on('crash', () => this.trouble('crash', 'the window crashed'))
-    this.page.on('console', (line) => line.type() === 'error' && this.trouble('console', line.text()))
+    this.page.on('console', (line) => line.type() === 'error' && this.trouble('console', `${line.text()} ${line.location().url.split('?')[0].replace(/^https?:\/\/[^/]*/, '')}`))
     this.page.on('dialog', (dialog) => dialog.dismiss().catch(() => {}))
     await this.page.exposeBinding('told', (_, one) => this.heard(this, one))
     await this.page.addInitScript(ear, { skew: this.skew * 1000 })

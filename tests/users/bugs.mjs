@@ -1815,6 +1815,26 @@ const BUGS = {
       return { there: said.some((one) => one.gone === false || one.words === 0), seen: { said } }
     },
   },
+  B89: {
+    words: 'Someone removes a device and signs in there again: it can’t open some of the older messages that they wrote themselves',
+    async run({ ben }, c) {
+      const mei = await c.add('mei', ['desktop', 'phone'])
+      const [desktop, phone] = mei.gadgets, rooms = [], said = []
+      const ask = (who, command, args = {}) => who.page.evaluate(([command, args]) => window.ear.run(command, args).catch((error) => ({ error: error.message })), [command, args])
+      for (const name of ['One', 'Two', 'Three', 'Four']) rooms.push(await c.together(mei, [ben.owner], name))
+      await until(async () => (await phone.rooms())?.length >= rooms.length, 20_000)
+      // A new recovery key makes new room keys as well.
+      await c.move(desktop, 'newkey')
+      for (const room of rooms) for (const who of [desktop, ben]) { await until(async () => !(await ask(who, 'timeline.open', { room })).error, 20_000); said.push((await ask(who, 'timeline.send', { room, text: `from ${who.owner.id}`, mentions: [] }))?.error) }
+      // A new device has only the newest message of each chat at first.
+      const texts = async (who) => { let all = 0; for (const room of rooms) { const found = ((await ask(who, 'timeline.open', { room })).items ?? []).filter((one) => /^from /.test(one.text)).length; all += found; if (found < 2) await ask(who, 'timeline.older', { room }) } return all }
+      if (!(await until(async () => await texts(phone) === 8, 30_000, 1000))) return { there: null, seen: { said, phone: await texts(phone) } }
+      await wait(5000)
+      await c.move(phone, 'kick', { name: desktop.name })
+      const opens = await until(async () => await texts(desktop) === 8, 15_000, 1000)
+      return { there: !opens, seen: { desktop: await texts(desktop), phone: await texts(phone) } }
+    },
+  },
   B88: {
     words: 'The line breaks before the server says that it has a message, and the sender changes the words: the others keep the first ones for ever',
     async run({ ben }, c) {

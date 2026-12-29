@@ -449,7 +449,7 @@ async fn handle_thread_subscriber_linked_chunk_update(
 #[cfg(feature = "experimental-search")]
 const SHORTEST_PAUSE: std::time::Duration = std::time::Duration::from_secs(2);
 #[cfg(feature = "experimental-search")]
-const LONGEST_PAUSE: std::time::Duration = std::time::Duration::from_secs(300);
+const LONGEST_PAUSE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// How many events of one room wait for that at most.
 #[cfg(feature = "experimental-search")]
@@ -476,6 +476,7 @@ pub(super) async fn search_indexing_task(
     let mut waiting: Vec<(ruma::OwnedRoomId, Vec<matrix_sdk_base::event_cache::Event>)> =
         Vec::new();
     let mut next_try = tokio::time::Instant::now();
+    let mut last_try = next_try;
     let mut pause = SHORTEST_PAUSE;
 
     loop {
@@ -487,6 +488,9 @@ pub(super) async fn search_indexing_task(
                     if earlier.len() < MOST_WAITING_EVENTS {
                         earlier.extend(events);
                     }
+                    // Whatever comes in says that it may be worth another try. The pauses are
+                    // for the time when nothing happens.
+                    next_try = next_try.min(last_try + SHORTEST_PAUSE);
                     continue;
                 }
 
@@ -498,6 +502,7 @@ pub(super) async fn search_indexing_task(
         };
 
         let mut failed = false;
+        last_try = tokio::time::Instant::now();
 
         for (room_id, mut events) in todo {
             let Some(client) = client.get() else {
@@ -568,6 +573,9 @@ pub(super) async fn search_indexing_task(
         } else if failed {
             next_try = tokio::time::Instant::now() + pause;
             pause = (2 * pause).min(LONGEST_PAUSE);
+        } else {
+            // This one could be written, so the others can too.
+            next_try = last_try;
         }
     }
 }

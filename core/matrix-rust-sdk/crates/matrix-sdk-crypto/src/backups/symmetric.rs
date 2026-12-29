@@ -142,7 +142,8 @@ impl SymmetricBackupKey {
         json!({
             "first_message_index": session.first_known_index(),
             "forwarded_count": 0,
-            "is_verified": false,
+            // A server keeps the first copy of a key, unless a later one says this.
+            "is_verified": !session.sender_data.should_recalculate(),
             "session_data": SealedSession {
                 nonce: base64_encode(nonce),
                 ciphertext: base64_encode(ciphertext),
@@ -225,8 +226,13 @@ mod tests {
     use ruma::{device_id, room_id, user_id};
     use serde_json::json;
 
+    use vodozemac::Ed25519SecretKey;
+
     use super::{SymmetricBackupError, SymmetricBackupKey};
-    use crate::{Account, olm::InboundGroupSession};
+    use crate::{
+        Account,
+        olm::{InboundGroupSession, SenderData},
+    };
 
     async fn session() -> InboundGroupSession {
         let account = Account::with_device_id(user_id!("@alice:localhost"), device_id!("ALICE"));
@@ -250,6 +256,22 @@ mod tests {
         assert_eq!(opened.first_known_index(), session.first_known_index());
         assert_eq!(opened.sender_data, session.sender_data);
         assert_eq!(opened.has_been_imported(), session.has_been_imported());
+    }
+
+    #[async_test]
+    async fn test_a_copy_that_knows_the_sender_replaces_one_that_does_not() {
+        let key = SymmetricBackupKey::new();
+        let mut session = session().await;
+        session.sender_data = SenderData::unknown();
+        assert_eq!(key.seal(&session).await["is_verified"], false);
+
+        // Of two copies the server keeps the one that says so.
+        session.sender_data = SenderData::sender_verified(
+            user_id!("@alice:localhost"),
+            device_id!("ALICE"),
+            Ed25519SecretKey::new().public_key(),
+        );
+        assert_eq!(key.seal(&session).await["is_verified"], true);
     }
 
     #[async_test]

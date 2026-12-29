@@ -1450,6 +1450,8 @@ impl IdentityManager {
             Ok(sender_data) if sender_data.compare_trust_level(&session.sender_data).is_gt() => {
                 debug!("Updating existing InboundGroupSession with new SenderData {sender_data:?}");
                 session.sender_data = sender_data;
+                // The backup has to know it too, see `OlmMachine::get_or_update_sender_data`.
+                session.reset_backup_state();
             }
             Ok(sender_data) => {
                 debug!(
@@ -2927,7 +2929,9 @@ pub(crate) mod tests {
 
             let mut account1_sessions = Vec::new();
             for _ in 0..60 {
-                account1_sessions.push(create_inbound_group_session(&account1).await);
+                let session = create_inbound_group_session(&account1).await;
+                session.mark_as_backed_up();
+                account1_sessions.push(session);
             }
             let mut account2_sessions = Vec::new();
             for _ in 0..60 {
@@ -2967,6 +2971,8 @@ pub(crate) mod tests {
                     "incorrect sender data for session {}",
                     session.session_id()
                 );
+                // The backup has a copy without it.
+                assert!(!updated.backed_up());
             }
 
             // ... and those from the other account should not

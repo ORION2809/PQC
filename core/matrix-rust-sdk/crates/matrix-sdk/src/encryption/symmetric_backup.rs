@@ -86,6 +86,9 @@ struct State {
     /// Another device made a newer version, and this one lacks its key.
     #[serde(default)]
     replaced: bool,
+    /// Whether each key in this version says who sent it, if this device knew.
+    #[serde(default)]
+    with_senders: bool,
 }
 
 impl Drop for State {
@@ -229,6 +232,14 @@ impl SymmetricBackup {
         let version = state.version.clone();
         let mut uploaded = 0;
 
+        if !state.with_senders {
+            // From an app that uploaded a key as soon as it came, and never again.
+            let olm = self.client.olm_machine().await;
+            olm.as_ref().ok_or(crate::Error::NoOlmMachine)?.store().reset_backup_state().await?;
+            state.with_senders = true;
+            self.save(&state).await?;
+        }
+
         loop {
             let sessions = {
                 let olm = self.client.olm_machine().await;
@@ -271,6 +282,9 @@ impl SymmetricBackup {
             let olm = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?;
             olm.store().mark_inbound_group_sessions_as_backed_up(&version, &ids).await?;
             uploaded += ids.len();
+
+            // What was found out about the sender while the key was on its way.
+            olm.store().back_up_again_with_sender(&sessions).await?;
         }
     }
 
@@ -412,7 +426,7 @@ impl SymmetricBackup {
         let olm = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?;
         olm.store().reset_backup_state().await?;
         let key = key.to_base64().to_string();
-        self.save(&State { key, version, next: None, old, replaced: false }).await
+        self.save(&State { key, version, next: None, old, replaced: false, with_senders: true }).await
     }
 
     async fn save(&self, state: &State) -> Result<()> {

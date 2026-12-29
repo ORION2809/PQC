@@ -820,6 +820,25 @@ impl Store {
         self.save_changes(changes).await
     }
 
+    /// Put room keys into the backup once more, whose sender wasn't known yet
+    /// when they went there, and is now.
+    ///
+    /// # Arguments
+    ///
+    /// * `sessions` - The room keys as they went to the backup.
+    #[cfg(feature = "post-quantum")]
+    pub async fn back_up_again_with_sender(&self, sessions: &[InboundGroupSession]) -> Result<()> {
+        for session in sessions.iter().filter(|one| one.sender_data.should_recalculate()) {
+            let now =
+                self.get_inbound_group_session(session.room_id(), session.session_id()).await?;
+            if let Some(now) = now.filter(|now| !now.sender_data.should_recalculate()) {
+                now.reset_backup_state();
+                self.save_inbound_group_sessions(&[now]).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Convenience helper to persist an array of [`InboundGroupSession`]s.
     pub(crate) async fn save_inbound_group_sessions(
         &self,

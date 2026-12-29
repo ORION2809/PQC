@@ -431,6 +431,44 @@ mod tests {
         assert_eq!(results[0].events.len(), 2);
     }
 
+    // Not part of the upstream SDK: the pauses are long by then.
+    #[cfg(not(target_family = "wasm"))]
+    #[async_test]
+    async fn test_a_new_message_brings_back_what_could_not_be_indexed() {
+        use crate::search_index::SearchIndexStoreKind;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index");
+        std::fs::write(&path, "").unwrap();
+
+        let server = MatrixMockServer::new().await;
+        let kind = SearchIndexStoreKind::UnencryptedDirectory(path.clone());
+        let client =
+            server.client_builder().on_builder(|b| b.search_index_store(kind)).build().await;
+
+        let (one, two) = (room_id!("!one:localhost"), room_id!("!two:localhost"));
+        let room = server.sync_joined_room(&client, one).await;
+        server.sync_joined_room(&client, two).await;
+        let f = EventFactory::new().sender(user_id!("@user_id:localhost"));
+        let say = async |room_id, text| {
+            let event = f.text_msg(text).room(room_id);
+            server
+                .sync_room(&client, JoinedRoomBuilder::new(room_id).add_timeline_event(event))
+                .await;
+        };
+
+        say(one, "hello world").await;
+        // It was tried after 2, 6 and 14 seconds. The next time is far away.
+        sleep(Duration::from_secs(16)).await;
+        std::fs::remove_file(&path).unwrap();
+        say(two, "something else").await;
+        sleep(Duration::from_secs(2)).await;
+
+        let results: Vec<SearchResult> =
+            room.search_messages("world".to_owned()).try_collect().await.unwrap();
+        assert_eq!(results[0].events.len(), 1);
+    }
+
     #[async_test]
     async fn test_room_message_search() {
         let server = MatrixMockServer::new().await;

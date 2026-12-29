@@ -2512,6 +2512,9 @@ impl OlmMachine {
                 // Yes - save it to the store
                 let mut new_session = session.clone();
                 new_session.sender_data = calculated_sender_data.clone();
+                // The backup has to know it too: once the device is gone, nobody can find it
+                // out again.
+                new_session.reset_backup_state();
                 self.store().save_inbound_group_sessions(&[new_session]).await?;
 
                 // and use it now.
