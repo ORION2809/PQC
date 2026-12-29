@@ -576,7 +576,12 @@ fn write_conversation() {
         Vec::new(),
         to_bob.into_iter().zip([0, 2]).map(|(m, i)| (format!("first {i}"), m)).collect(),
     ];
-    for i in 0..600 {
+    // Messages can pile up by chance, and then new keys are rare.
+    let mut chains = std::collections::BTreeSet::new();
+    for i in 0.. {
+        if i >= 600 && chains.len() > 25 {
+            break;
+        }
         let side = roll(2);
         if roll(2) == 0 {
             let text = format!("message {i}");
@@ -590,6 +595,9 @@ fn write_conversation() {
             let before = receiver.pickle();
             // A message whose chain is gone after a long time isn't of interest here.
             if receiver.decrypt(&message).is_ok() {
+                if let OlmMessage::Normal(message) = &message {
+                    chains.insert(message.ratchet_key().to_base64());
+                }
                 received.push(
                     serde_json::json!({ "text": text, "message": message, "session": before }),
                 );
