@@ -479,6 +479,7 @@ impl Engine {
                 let Some(diffs) = diffs else { return };
                 fetch_replies(&watched, diffs.iter().flat_map(new_items));
                 if let Some(active) = endings.upgrade() {
+                    active.look_for_keys(watched.room(), diffs.iter().flat_map(new_items));
                     let new = diffs.iter().flat_map(new_items);
                     remember_endings(&active, watched.room(), new).await;
                 }
@@ -504,6 +505,8 @@ impl Engine {
             }
         });
         fetch_replies(&timeline, items.iter());
+        // The newest first.
+        active.look_for_keys(&room, items.iter().rev());
         remember_endings(active, &room, items.iter()).await;
         ended::mark(&room, first.iter_mut()).await;
         let open = OpenTimeline {

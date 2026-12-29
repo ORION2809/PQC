@@ -918,6 +918,7 @@ impl Engine {
             backup: Default::default(),
             files: Default::default(),
             gone: Default::default(),
+            missing: Default::default(),
             tasks: Default::default(),
         });
 

@@ -1147,10 +1147,11 @@ async fn leave_forgotten_calls(active: &Active) {
 
 /// Whether someone is in a call there.
 pub(crate) async fn goes_on(room: &Room) -> bool {
-    if crate::clock::is_right() {
-        return room.has_active_room_call();
+    if crate::clock::is_right() && !room.has_active_room_call() {
+        return false;
     }
-    // The library compares the end of each membership with the clock of this device.
+    // The library compares the end of each membership with the clock of this device, and it also
+    // counts those who were taken out of the chat, or left it, in the middle of the call.
     let all = everyone_in_calls(room).await;
     all.is_ok_and(|all| !all.is_empty())
 }

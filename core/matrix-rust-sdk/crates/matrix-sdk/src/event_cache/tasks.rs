@@ -16,6 +16,7 @@ use std::{
     collections::HashMap,
     ops::ControlFlow,
     sync::{Arc, Weak},
+    time::Duration,
 };
 
 use eyeball::Subscriber;
@@ -445,6 +446,16 @@ async fn handle_thread_subscriber_linked_chunk_update(
     true
 }
 
+/// How long to wait before trying again to write to the search index.
+#[cfg(feature = "experimental-search")]
+const SHORTEST_PAUSE: Duration = Duration::from_secs(2);
+#[cfg(feature = "experimental-search")]
+const LONGEST_PAUSE: Duration = Duration::from_secs(300);
+
+/// How many events of one room wait for that at most.
+#[cfg(feature = "experimental-search")]
+const MOST_WAITING_EVENTS: usize = 5000;
+
 /// Takes the [`Event`]s sent to the search index and passes them to the
 /// [`RoomIndex`] of their room, which will add/remove/edit them in the index
 /// based on their type.
@@ -460,39 +471,97 @@ pub(super) async fn search_indexing_task(
         Vec<matrix_sdk_base::event_cache::Event>,
     )>,
 ) {
-    while let Some((room_id, events)) = search_index_receiver.recv().await {
-        let Some(client) = client.get() else {
-            trace!("Client is shutting down, exiting search task");
-            return;
+    // Not part of the upstream SDK: what couldn't be written, on a full disk for
+    // example, is tried again. Nothing else brings it, so without that no search
+    // would ever find it. All of a room goes in the order in which it came.
+    let mut waiting: Vec<(ruma::OwnedRoomId, Vec<matrix_sdk_base::event_cache::Event>)> =
+        Vec::new();
+    let mut next_try = tokio::time::Instant::now();
+    let mut pause = SHORTEST_PAUSE;
+
+    loop {
+        let (again, todo) = tokio::select! {
+            received = search_index_receiver.recv() => {
+                let Some((room_id, events)) = received else { return };
+
+                if let Some((_, earlier)) = waiting.iter_mut().find(|(room, _)| *room == room_id) {
+                    if earlier.len() < MOST_WAITING_EVENTS {
+                        earlier.extend(events);
+                    }
+                    continue;
+                }
+
+                (false, vec![(room_id, events)])
+            }
+            _ = tokio::time::sleep_until(next_try), if !waiting.is_empty() => {
+                (true, std::mem::take(&mut waiting))
+            }
         };
 
-        let Some(event_cache) = client.event_cache() else {
-            error!("EventCache must be enabled since this task runs");
-            return;
-        };
+        let mut failed = false;
 
-        let maybe_room_cache = event_cache.room(&room_id).await;
+        for (room_id, mut events) in todo {
+            let Some(client) = client.get() else {
+                trace!("Client is shutting down, exiting search task");
+                return;
+            };
 
-        let Ok((room_cache, _drop_handles)) = maybe_room_cache else {
-            warn!(for_room = %room_id, "Failed to get RoomEventCache: {maybe_room_cache:?}");
-            continue;
-        };
+            let Some(event_cache) = client.event_cache() else {
+                error!("EventCache must be enabled since this task runs");
+                return;
+            };
 
-        let maybe_room = client.get_room(&room_id);
+            let maybe_room_cache = event_cache.room(&room_id).await;
 
-        let Some(room) = maybe_room else {
-            warn!(get_room = %room_id, "Failed to get room while indexing: {maybe_room:?}");
-            continue;
-        };
+            let Ok((room_cache, _drop_handles)) = maybe_room_cache else {
+                warn!(for_room = %room_id, "Failed to get RoomEventCache: {maybe_room_cache:?}");
+                continue;
+            };
 
-        let redaction_rules = room.clone_info().room_version_rules_or_default().redaction;
+            // The chat, or one of its events, can be gone by now.
+            if again {
+                let mut still_there = Vec::with_capacity(events.len());
 
-        if let Err(err) = client
-            .search_index()
-            .bulk_handle_timeline_event(events.into_iter(), &room_cache, &room_id, &redaction_rules)
-            .await
-        {
-            error!("Failed to handle events for indexing: {err}")
+                for event_id in events.iter().filter_map(|event| event.event_id()) {
+                    if let Ok(Some(event)) = room_cache.find_event(event_id).await {
+                        still_there.push(event);
+                    }
+                }
+
+                events = still_there;
+            }
+
+            let maybe_room = client.get_room(&room_id);
+
+            let Some(room) = maybe_room else {
+                warn!(get_room = %room_id, "Failed to get room while indexing: {maybe_room:?}");
+                continue;
+            };
+
+            let redaction_rules = room.clone_info().room_version_rules_or_default().redaction;
+
+            let result = client
+                .search_index()
+                .bulk_handle_timeline_event(
+                    events.iter().cloned(),
+                    &room_cache,
+                    &room_id,
+                    &redaction_rules,
+                )
+                .await;
+
+            if let Err(err) = result {
+                error!("Failed to handle events for indexing, trying again: {err}");
+                waiting.push((room_id, events));
+                failed = true;
+            }
+        }
+
+        if waiting.is_empty() {
+            pause = SHORTEST_PAUSE;
+        } else if failed {
+            next_try = tokio::time::Instant::now() + pause;
+            pause = (2 * pause).min(LONGEST_PAUSE);
         }
     }
 }

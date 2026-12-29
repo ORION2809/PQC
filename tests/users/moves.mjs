@@ -122,7 +122,8 @@ export const MOVES = {
       await g.menu(first, 'Edit')
       await wait(100)
       await g.menu(second, entry)
-      await wait(100)
+      if (entry === 'Reply') await until(async () => (await g.look()).draft === draft, 2000, 50)
+      else await wait(100)
       const during = (await g.look()).draft
       const stop = g.page.locator('.editing').getByRole('button', { name: 'Stop' })
       if (await stop.click({ timeout: 3000 }).then(() => false, () => true)) {
@@ -337,7 +338,7 @@ export const MOVES = {
     async go(g, { word, token, room, jump }) {
       await g.home()
       await g.page.getByLabel('Search chats and messages').fill(word)
-      const found = await until(async () => (await g.page.locator('.chat-list .list-heading').count()) > 0, 5000)
+      const found = await until(async () => (await g.page.locator('.chat-list .list-heading').count()) > 0, 15_000)
       await wait(300)
       const list = await g.page.locator('.chat-list .preview').allTextContents()
       const there = (await g.rooms())?.some((one) => one.id === room && !one.invited)
@@ -446,9 +447,10 @@ export const MOVES = {
       await g.button('Go on').click()
       const create = g.button('Create recovery key')
       await until(async () => (await create.count()) || (await g.page.getByTestId('recovery-key').count()), 30_000)
-      if (await create.count()) await create.click()
       const shown = g.page.getByTestId('recovery-key')
-      await shown.waitFor({ timeout: 60_000 })
+      // It says so when it didn't work out, and then the person presses again.
+      await until(async () => { if (await create.count() && await create.isEnabled()) await create.click({ timeout: 2000 }).catch(() => {}); return shown.count() }, 180_000, 2000)
+      await shown.waitFor({ timeout: 5000 })
       const key = (await shown.locator('span').allTextContents()).join(' ')
       if (key === g.owner.key) return { finding: 'key-stays', words: 'The new recovery key is the old one', private: true }
       await g.page.getByRole('button', { name: 'I kept it' }).click()

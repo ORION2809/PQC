@@ -522,6 +522,14 @@ async fn while_it_moves<T>(
     }
 }
 
+/// Whether something couldn't be stored, because there was no room for it. The
+/// store's own error is below several others that hide its type, and the send
+/// guard only gives a reason.
+fn is_full_disk(error: &crate::Error) -> bool {
+    let words = error.to_string();
+    ["disk is full", "No space left", "disk_full"].iter().any(|full| words.contains(full))
+}
+
 impl SendQueueData {
     /// Mark the whole send queue as shutting down, then wake up all the room
     /// queues so they're stopped too.
@@ -1163,6 +1171,11 @@ impl RoomSendQueue {
                         // observers decide to retry it or not. At some point
                         // we'll get the actual underlying error.
                         crate::Error::ConcurrentRequestFailed => true,
+
+                        // Not part of the upstream SDK: a full disk has room
+                        // again later, and nobody has to look at the message
+                        // for that.
+                        ref error if is_full_disk(error) => true,
 
                         // As of 2024-06-27, all other error types are
                         // considered unrecoverable.

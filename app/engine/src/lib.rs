@@ -20,6 +20,7 @@ mod error;
 mod files;
 mod gone;
 mod http;
+mod keys;
 mod memory;
 mod rooms;
 mod timeline;
@@ -98,6 +99,7 @@ pub(crate) struct Active {
     pub backup: Mutex<()>,
     pub files: files::Files,
     pub gone: gone::GoneChats,
+    pub missing: keys::Missing,
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
 }
 

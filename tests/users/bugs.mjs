@@ -1533,6 +1533,106 @@ const BUGS = {
       return { there: covered.size > 0, seen: { size, covered: [...covered] } }
     },
   },
+  B74: {
+    words: 'The disk is full for a moment while many messages come in: in some chats nothing new arrives any more until the app is started again',
+    async run({ ann: g, ben }, c) {
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).catch((error) => ({ error: error.message })), [command, args])
+      const rooms = []
+      for (let n = 0; n < 4; n++) rooms.push(await c.together(g.owner, [ben.owner], `Full ${n}`))
+      const items = async (who, room) => (await ask(who, 'timeline.open', { room })).items ?? []
+      for (const room of rooms) for (const text of ['to change', 'to delete']) await ask(g, 'timeline.send', { room, text, mentions: [] })
+      const first = {}
+      for (const room of rooms) await until(async () => (first[room] = (await items(ben, room)).filter((one) => /^to /.test(one.text ?? ''))).length === 2, 20_000)
+      let go = true
+      const flicker = (async () => { while (go) { ben.engine.fullDisk(true); await wait(20 + Math.random() * 150); ben.engine.fullDisk(false); await wait(20 + Math.random() * 150) } })()
+      for (let part = 0; part < 3; part++) {
+        ben.engine.line.set('cut')
+        for (let n = 0; n < 24; n++) await Promise.all(rooms.map((room) => ask(g, 'timeline.send', { room, text: `part ${part} ${n} word${part}x${n}x`, mentions: [] })))
+        if (part === 1) for (const room of rooms) for (const one of first[room]) {
+          if (one.text === 'to change') await ask(g, 'timeline.edit', { room, event: one.event, text: 'changed', mentions: [] })
+          if (one.text === 'to delete') await ask(g, 'timeline.delete', { room, event: one.event })
+        }
+        ben.engine.line.set('good'); await wait(5000)
+      }
+      go = false; await flicker; await wait(11_000)
+      const lost = []
+      for (const [n, room] of rooms.entries()) {
+        await ask(g, 'timeline.send', { room, text: 'after that', mentions: [] })
+        if (!(await until(async () => (await ask(ben, 'timeline.open', { room })).items?.some((one) => one.text === 'after that'), 30_000))) lost.push(n)
+      }
+      // What was changed and deleted meanwhile: an open chat goes as far back as it's asked to.
+      const old = []
+      for (const [n, room] of rooms.entries()) {
+        if (lost.includes(n)) continue
+        for (let page = 0; page < 12 && !(await items(ben, room)).some((one) => /^to |^changed$/.test(one.text ?? '')); page++) await ask(ben, 'timeline.older', { room })
+        const texts = (await items(ben, room)).map((one) => one.text)
+        if (!texts.includes('changed') || texts.some((text) => /^to /.test(text ?? ''))) old.push([n, texts.filter((text) => /^to |^changed$/.test(text ?? ''))])
+      }
+      // And what came meanwhile can be found.
+      const unfound = async () => {
+        const all = []
+        for (let part = 0; part < 3; part++) for (const n of [0, 5, 10, 15, 20]) {
+          const found = (await ask(ben, 'timeline.search', { query: `word${part}x${n}x` })).results?.length ?? 0
+          if (found < rooms.length) all.push([part, n, found])
+        }
+        return all
+      }
+      await until(async () => !(await unfound()).length, 30_000, 2000)
+      const hidden = await unfound()
+      if (lost.length) await ben.crash(100)
+      return { there: lost.length > 0 || old.length > 0 || hidden.length > 0, seen: { lost, old, hidden, of: rooms.length } }
+    },
+  },
+  B75: {
+    words: 'The key of a message gets to the backup only after a new device was signed in: the new device can never open the message',
+    async run({ ben }, c) {
+      const mei = c.people.mei ?? await c.add('mei', ['phone', 'desktop'])
+      const room = await c.together(ben.owner, [mei], 'Late keys')
+      await many(ben, room, 1, 'before'); await wait(6000)
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).catch((error) => ({ error: error.message })), [command, args])
+      for (const one of mei.gadgets) one.engine.line.set('cut')
+      // Opened again, the app writes with a new key.
+      await ben.crash(100); await until(async () => (await ben.look()).heading === 'home', 40_000)
+      await many(ben, room, 1, 'late')
+      const other = await c.another(mei, 'small', `mei-new-${Date.now() % 1000}`)
+      const shown = async () => (await ask(other, 'timeline.open', { room })).items?.at(-1)
+      const closed = await until(async () => (await shown())?.kind === 'undecryptable', 30_000)
+      for (const one of mei.gadgets) one.engine.line.set('good')
+      const opened = await until(async () => (await shown())?.text === 'late 1', 100_000, 2000)
+      return { there: closed ? !opened : null, seen: { closed: Boolean(closed), last: await shown() } }
+    },
+  },
+  B76: {
+    words: 'Someone is taken out of a group in the middle of a call, as the last one in it: the list of chats says for hours that a call is going on',
+    async run({ ann: g, ben }, c) {
+      const mia = (c.people.mia ?? await c.add('mia', ['phone'])).gadgets[0]
+      const room = await c.together(g.owner, [mia.owner, ben.owner], 'Taken out')
+      const inCall = async () => (await g.rooms())?.find((one) => one.id === room)?.in_call
+      await mia.enter(room)
+      await mia.button('Voice call').click()
+      if (!(await until(inCall, 20_000))) return { there: null, seen: 'no call began' }
+      for (const one of [g, ben]) await one.button('Decline').click({ timeout: 3000 }).catch(() => {})
+      await g.page.evaluate(([room, user]) => window.ear.run('rooms.remove', { room, user }), [room, mia.owner.user])
+      const over = await until(async () => !(await inCall()), 20_000)
+      return { there: !over, seen: { over: Boolean(over) } }
+    },
+  },
+  B77: {
+    words: 'The disk is full when a waiting message is about to go: it says that it couldn’t be sent, and stays there when there’s room again',
+    async run({ ann: g, ben, pair }) {
+      await g.enter(pair); await ben.enter(pair)
+      const lost = []
+      for (let n = 1; n <= 3; n++) {
+        g.engine.line.set('cut')
+        await g.move('say', { room: pair, text: `when there’s room ${n}` }); await wait(2500)
+        g.engine.fullDisk(true); g.engine.line.set('good'); await wait(9000)
+        g.engine.fullDisk(false)
+        if (!(await until(async () => (await texts(ben)).includes(`when there’s room ${n}`), 75_000, 1000))) lost.push(n)
+      }
+      const state = (await g.messages()).filter((one) => /when there’s room/.test(one.text)).map((one) => one.state)
+      return { there: lost.length > 0, seen: { lost, state } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
