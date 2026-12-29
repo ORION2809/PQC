@@ -120,7 +120,8 @@ function useSearch(query: string): Found[] {
   const [found, setFound] = useState<Found[]>([])
   useEffect(() => {
     setFound([])
-    if (query.length < 2) return
+    // One letter finds everything, but one Chinese character is a word, and so is an emoji.
+    if (query.length < 2 && query < '\u0900') return
     let current = true
     const wait = setTimeout(async () => {
       const answer = await attempt(run<{ results: Found[] }>('timeline.search', { query }))

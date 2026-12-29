@@ -188,14 +188,21 @@ export function spot(event: { clientX: number; clientY: number; currentTarget: E
 export function Menu({ at, entries, onClose, head }: { at: { x: number; y: number }; entries: MenuEntry[]; onClose: () => void; head?: ReactNode }) {
   const box = useRef<HTMLDivElement>(null)
   const [place, setPlace] = useState<{ left: number; top: number } | null>(null)
+  // Its entries change while it's open, for example once a message has been sent, and the window can
+  // get smaller. No entry may end up outside.
+  const rows = entries.filter((entry) => entry !== null).length
   useLayoutEffect(() => {
-    const menu = box.current!
-    const { width, height } = menu.getBoundingClientRect()
-    setPlace({
-      left: Math.max(8, Math.min(at.x, innerWidth - width - 8)),
-      top: Math.max(8, Math.min(at.y, innerHeight - height - 8)),
-    })
-  }, [at.x, at.y])
+    const fit = () => {
+      const { offsetWidth: width, offsetHeight: height } = box.current!
+      setPlace({
+        left: Math.max(8, Math.min(at.x, innerWidth - width - 8)),
+        top: Math.max(8, Math.min(at.y, innerHeight - height - 8)),
+      })
+    }
+    fit()
+    addEventListener('resize', fit)
+    return () => removeEventListener('resize', fit)
+  }, [at.x, at.y, rows, Boolean(head)])
   // What is hidden can't have the focus, so this waits until the menu has its place.
   const shown = place !== null
   useEffect(() => {

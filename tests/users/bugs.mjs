@@ -2241,6 +2241,28 @@ const BUGS = {
       return { there: !(back && changed && !texts.includes('a secret') && !texts.includes('the first plan')), seen: { texts } }
     },
   },
+  B112: {
+    words: 'The menu of a message that is still being sent, at the bottom of the window: once it’s sent, “Edit” and “Delete for everyone” stand below the window',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], 'Menu at the bottom')
+      for (let n = 1; n < 12; n++) await c.move(ann, 'say', { room, text: `line ${n}` })
+      await ann.enter(room)
+      ann.engine.line.set('cut')
+      await ann.field.fill('still on its way'); await ann.field.press('Enter')
+      const bubble = ann.page.locator('.bubble', { hasText: 'still on its way' })
+      await bubble.waitFor({ timeout: 10_000 }); await wait(800)
+      await bubble.click({ button: 'right' })
+      const menu = ann.page.getByRole('menuitem', { name: 'Don’t send' })
+      await menu.waitFor({ timeout: 5000 })
+      ann.engine.line.set('good')
+      const last = ann.page.getByRole('menuitem', { name: 'Delete for everyone' })
+      if (!(await last.waitFor({ timeout: 40_000 }).then(() => true, () => false))) return { there: null, seen: 'the message didn’t go out' }
+      await wait(500)
+      const { y, height } = await last.boundingBox(), inside = await ann.page.evaluate(() => innerHeight)
+      await ann.page.keyboard.press('Escape')
+      return { there: y + height > inside, seen: { y, height, inside } }
+    },
+  },
   B111: {
     words: 'Someone locks the app and types the passcode right away on a busy device: the app stays locked and says nothing',
     async run({ ann }) {
