@@ -12,6 +12,9 @@ ExecStart=/usr/local/bin/caddy run --config /etc/nacre/Caddyfile --adapter caddy
 ExecReload=/usr/local/bin/caddy reload --config /etc/nacre/Caddyfile --adapter caddyfile --address unix//run/caddy/admin.sock --force
 Restart=always
 RestartSec=3
+# It waits for open requests to end, and lets nobody in meanwhile. An app that waits for news has one
+# open for up to 30 seconds, and asks again when it's cut off.
+TimeoutStopSec=5
 LimitNOFILE=65536
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
@@ -21,6 +24,25 @@ ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 ReadWritePaths=/var/lib/caddy
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryDenyWriteExecute=yes
+# A part of this machine's memory, so that the others go on if this one grows.
+MemoryMax=25%
 
 [Install]
 WantedBy=multi-user.target

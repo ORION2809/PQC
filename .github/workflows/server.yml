@@ -85,7 +85,7 @@ jobs:
                   self.wfile.write(json.dumps(words).encode())
           HTTPServer(("127.0.0.1", 9000), Answers).serve_forever()
           PY
-          docker exec machine bash -c "echo $GITHUB_SHA > /srv/passed; mkdir -p /etc/nacre; printf 'NACRE_IP=$OUTSIDE\nNACRE_ACME_SERVER=https://localhost:14000/dir\nNACRE_SOURCE=/srv/PQC\nNACRE_API=http://127.0.0.1:9000\nNACRE_PAUSE=5\nNACRE_TRIES=2\n' > /etc/nacre/answers"
+          docker exec machine bash -c "echo $GITHUB_SHA > /srv/passed; mkdir -p /etc/nacre; printf 'NACRE_IP=$OUTSIDE\nNACRE_ACME_SERVER=https://localhost:14000/dir\nNACRE_SOURCE=/srv/PQC\nNACRE_API=http://127.0.0.1:9000\nNACRE_PAUSE=5\nNACRE_TRIES=2\nNACRE_NO_FILES_AT=99\nNACRE_NO_WRITING_AT=100\n' > /etc/nacre/answers"
           docker exec machine bash -c 'git config --system --add safe.directory "*" 2> /dev/null || printf "[safe]\n\tdirectory = *\n" > /etc/gitconfig'
           docker exec machine apt-get install -yqq python3 curl > /dev/null
           docker exec -d machine python3 /srv/answers.py
@@ -116,6 +116,8 @@ jobs:
           const at = connect({ host: '$OUTSIDE', port: 443, servername: '$NAME', ca: require('fs').readFileSync('/root.pem'), ecdhCurve: 'X25519MLKEM768' }, () => { console.log('ML-KEM for https:', at.getProtocol(), at.authorized); at.end() })"
       - name: How it does
         run: docker exec machine bash -c 'free -m; systemctl is-active synapse livekit nacre-ticket caddy nginx postgresql nacre-backup.timer; ls -l /etc/nacre; ss -tulnp | cut -c1-150; systemd-analyze security --no-pager synapse livekit nacre-ticket | grep Overall || true'
+      - name: Asking for too much
+        run: docker cp tests/server_limits.py machine:/root/limits.py && docker exec machine python3 /root/limits.py
       - name: Updates, good and bad ones
         run: set -o pipefail; docker cp tests/server_updates.sh machine:/root/updates.sh && docker exec machine bash /root/updates.sh 2>&1 | grep -vE "^(Get:|Hit:|Reading|Building|[0-9]+ upgraded|.* is already)"
       - name: A new certificate, a backup and a restart

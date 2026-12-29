@@ -1,7 +1,9 @@
 """Writes the settings of all parts. install.sh runs it as root."""
 
 import grp
+import ipaddress
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -9,6 +11,7 @@ import yaml
 
 name, turn, ip, memory = sys.argv[1:]
 keep = os.environ.get("NACRE_KEEP_DAYS", "30") + "d"
+disk = shutil.disk_usage("/var/lib").total
 here = Path(__file__).parent
 kept = Path("/etc/nacre")
 secret = {one: (kept / one).read_text().strip() for one in ("macaroon-secret", "form-secret", "livekit-secret")}
@@ -76,6 +79,10 @@ write(
             "trusted_key_servers": [],
             "suppress_key_server_warning": True,
             "allow_public_rooms_without_auth": False,
+            # A name and picture are for people with an account here.
+            "require_auth_for_profile_requests": True,
+            # For new passwords. The app asks for as many. Older ones go on working.
+            "password_config": {"policy": {"enabled": True, "minimum_length": 10}},
             "encryption_enabled_by_default_for_room_type": "all",
             # Synapse's own limits, a little wider for people behind one address and for quick chats.
             # A wrong password still counts as Synapse has it: 3 tries, then one every 6 seconds.
@@ -102,6 +109,8 @@ write(
                 "allowed_lifetime_max": keep,
                 "purge_jobs": [{"interval": os.environ.get("NACRE_PURGE_EVERY", "6h")}],
             },
+            # Once everyone has deleted a chat, `retention` no longer sees it.
+            "forgotten_room_retention_period": "1d",
             "media_retention": {"local_media_lifetime": keep, "remote_media_lifetime": keep},
             # Addresses and devices of people are forgotten after a week.
             "user_ips_max_age": "7d",
@@ -109,6 +118,14 @@ write(
             "url_preview_enabled": False,
             "presence": {"enabled": False},
             "max_upload_size": "100M",
+            # So much of the disk may one person fill in a day, and in the time that files stay.
+            "media_upload_limits": [
+                {"time_period": "1d", "max_size": max(disk // 50, 10**9)},
+                {"time_period": keep, "max_size": max(disk // 10, 3 * 10**9)},
+            ],
+            # The app never asks for small versions of pictures, and to make them Synapse would have to
+            # open what people upload.
+            "thumbnail_sizes": [],
             "experimental_features": {"msc3266_enabled": True, "msc4222_enabled": True},
         },
         sort_keys=False,
@@ -133,6 +150,11 @@ write(
                 "external_tls": True,
                 "relay_range_start": 30000,
                 "relay_range_end": 39999,
+                # It passes calls on to this server and to no other address.
+                "deny_peer_cidrs": [
+                    *map(str, ipaddress.ip_network("0.0.0.0/0").address_exclude(ipaddress.ip_network(ip))),
+                    "::/0",
+                ],
             },
             "room": {"empty_timeout": 60, "departure_timeout": 20},
             "logging": {"level": "warn"},

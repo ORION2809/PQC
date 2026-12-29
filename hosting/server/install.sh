@@ -170,11 +170,17 @@ cat > "$conf.part" <<CONF
 listen_addresses = ''
 shared_buffers = ${buffers}MB
 effective_cache_size = $((memory / 2))MB
+# With the statement that failed, its values would stay in the log for weeks.
+log_min_error_statement = panic
+log_error_verbosity = terse
 CONF
 systemctl enable -q postgresql
 if ! cmp -s "$conf.part" "$conf"; then
   mv "$conf.part" "$conf"
   systemctl restart postgresql
+  # What was written before that.
+  rm -f /var/log/postgresql/*.log.*
+  truncate -c -s 0 /var/log/postgresql/*.log
 fi
 rm -f "$conf.part"
 systemctl start postgresql
@@ -188,8 +194,12 @@ for _ in $(seq 30); do sql -c 'select 1' > /dev/null 2>&1 && break; sleep 1; don
 say "Settings"
 python3 "$here/settings.py" "$name" "$turn" "$ip" "$memory"
 install -m 755 "$here/nacre-invite" "$here/nacre-network" "$here/nacre-backup" "$here/nacre-restore" \
-  "$here/nacre-check" "$here/nacre-update" "$here/nacre-forget" /usr/local/bin/
+  "$here/nacre-check" "$here/nacre-update" "$here/nacre-forget" "$here/nacre-guard" /usr/local/bin/
 install -m 644 "$here"/units/* /etc/systemd/system/
+if ! cmp -s "$here/journald.conf" /etc/systemd/journald.conf.d/nacre.conf; then
+  install -D -m 644 "$here/journald.conf" /etc/systemd/journald.conf.d/nacre.conf
+  systemctl restart systemd-journald
+fi
 systemctl daemon-reload
 systemctl restart nacre-network
 
@@ -218,7 +228,8 @@ echo "${NACRE_VERSION:-by hand}" > /var/www/nacre/about/version
 echo "${NACRE_KEEP_DAYS:-30}" > /var/www/nacre/about/keep
 nginx -t -q
 runuser -u caddy -- /usr/local/bin/caddy validate --config /etc/nacre/Caddyfile --adapter caddyfile > /dev/null 2>&1
-systemctl enable -q nginx caddy synapse livekit nacre-ticket nacre-network nacre-backup.timer nacre-forget.timer nacre-update.timer
+systemctl enable -q nginx caddy synapse livekit nacre-ticket nacre-network \
+  nacre-guard.timer nacre-backup.timer nacre-forget.timer nacre-update.timer
 install -d -m 700 /var/lib/nacre/runs
 # turn HOW SERVICE FILES...: restarts or reloads it if one of these files isn't the one it runs with.
 turn() {
@@ -235,8 +246,8 @@ turn() {
 turn restart synapse "$here/requirements.txt" /etc/nacre/synapse/*
 turn restart livekit /usr/local/bin/livekit-server /etc/nacre/livekit.yaml
 turn restart nacre-ticket /usr/local/bin/nacre-call-token /etc/nacre/ticket.env
-turn restart caddy /usr/local/bin/caddy /etc/nacre/Caddyfile
 turn reload-or-restart nginx /etc/nginx/nginx.conf
-systemctl start nacre-backup.timer nacre-forget.timer nacre-update.timer
+turn restart caddy /usr/local/bin/caddy /etc/nacre/Caddyfile
+systemctl start nacre-guard.timer nacre-backup.timer nacre-forget.timer nacre-update.timer
 nacre-check
 say "Ready. In the app, enter $name as the server. 'sudo nacre-invite' makes an invite code."

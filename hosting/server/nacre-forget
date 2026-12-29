@@ -8,6 +8,9 @@ what it leaves:
   it stays once it's too old.
 - Messages from device to device wait for a device that may never come back.
 - The proofs that people showed for their call tickets stay, with who had them and when.
+- Where each device was last, and on which days each was used, has no end at all.
+- A picture stays for as long as an old entry in a list of members names it, also one that somebody
+  took away or whose account is gone.
 - PostgreSQL leaves what was deleted in its files until it needs the space.
 """
 
@@ -34,6 +37,14 @@ with link, link.cursor() as at:
 
     at.execute("DELETE FROM open_id_tokens WHERE ts_valid_until_ms < %s", (now,))
 
+    week = now - 7 * 86_400_000
+    at.execute("UPDATE devices SET ip = NULL, user_agent = NULL WHERE last_seen < %s AND ip IS NOT NULL", (week,))
+    at.execute("DELETE FROM user_daily_visits WHERE timestamp < %s", (week,))
+    at.execute(
+        "UPDATE room_memberships m SET avatar_url = NULL WHERE avatar_url IS NOT NULL"
+        " AND NOT EXISTS (SELECT 1 FROM current_state_events c WHERE c.event_id = m.event_id)"
+    )
+
     at.execute(
         "SELECT event_id, json FROM event_json JOIN events USING (event_id)"
         " WHERE type = 'm.room.encrypted' AND state_key IS NULL AND received_ts < %s AND json NOT LIKE '%%\"content\":{}%%'",
@@ -49,6 +60,9 @@ with link, link.cursor() as at:
 
 link.autocommit = True
 with link.cursor() as at:
-    for table in ("event_json", "events", "device_inbox", "local_media_repository"):
+    for table in (
+        "event_json", "events", "device_inbox", "local_media_repository", "devices", "user_daily_visits",
+        "room_memberships", "open_id_tokens", "user_ips",
+    ):
         at.execute(f"VACUUM (FULL) {table}")
 print(f"nacre-forget: emptied {shells} last messages, dropped {waiting} that waited too long")

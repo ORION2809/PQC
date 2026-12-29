@@ -1,15 +1,27 @@
 #!/bin/bash
 # Opens the ports on the machine itself, and lets it reach its own public address.
 # Oracle's Ubuntu refuses everything but SSH at first. Runs at each start.
+# Over IPv6, where no other rules look after it, nothing but these ports and SSH is open.
 set -euo pipefail
 outside=$(< /etc/nacre/ip)
 inside=$(ip -4 route get 1.1.1.1 | grep -oP 'src \K[0-9.]+')
-open() { iptables -C INPUT "$@" -j ACCEPT 2> /dev/null || iptables -I INPUT 1 "$@" -j ACCEPT; }
-open -p tcp -m multiport --dports 80,443,7881
-open -p udp -m multiport --dports 3478,7882
+# rule PROGRAM PLACE WORDS...: adds one if it isn't there yet.
+rule() { "$1" -C INPUT "${@:3}" 2> /dev/null || "$1" "$2" INPUT "${@:3}"; }
+if [ -e /proc/net/if_inet6 ]; then
+  rule ip6tables -A -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+  rule ip6tables -A -i lo -j ACCEPT
+  rule ip6tables -A -p ipv6-icmp -j ACCEPT
+  rule ip6tables -A -p udp -s fe80::/10 --dport 546 -j ACCEPT
+  rule ip6tables -A -p tcp --dport 22 -j ACCEPT
+  rule ip6tables -A -j REJECT --reject-with icmp6-adm-prohibited
+fi
+for program in iptables $([ ! -e /proc/net/if_inet6 ] || echo ip6tables); do
+  rule "$program" -I -p tcp -m multiport --dports 80,443,7881 -j ACCEPT
+  rule "$program" -I -p udp -m multiport --dports 3478,7882 -j ACCEPT
+done
 if [ "$outside" != "$inside" ]; then
   # A call that comes in over port 443 goes on to the machine's own public address, which many
   # clouds don't bring back.
-  rule=(OUTPUT -d "$outside" -j DNAT --to-destination "$inside")
-  iptables -t nat -C "${rule[@]}" 2> /dev/null || iptables -t nat -A "${rule[@]}"
+  way=(OUTPUT -d "$outside" -j DNAT --to-destination "$inside")
+  iptables -t nat -C "${way[@]}" 2> /dev/null || iptables -t nat -A "${way[@]}"
 fi

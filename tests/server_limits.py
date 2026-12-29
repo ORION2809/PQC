@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""What the server gives strangers, and what it does when someone asks for too much.
+
+Runs as root on the clean machine of .github/workflows/server.yml, and comes in the way the app does."""
+
+import base64
+import collections
+import concurrent.futures
+import http.client
+import json
+import os
+import pwd
+import secrets
+import socket
+import ssl
+import struct
+import subprocess
+import sys
+import time
+import zlib
+
+NAME = open("/etc/nacre/name").read().strip()
+TURN = open("/etc/nacre/turn-name").read().strip()
+CLIENT = "/_matrix/client/v3"
+UPLOAD = "/_matrix/media/v3/upload"
+TLS = ssl.create_default_context()
+
+
+class Way(http.client.HTTPSConnection):
+    def connect(self):
+        self.sock = TLS.wrap_socket(socket.create_connection(("127.0.0.1", 443), 60), server_hostname=NAME)
+
+
+def ask(method, path, body=None, token=None):
+    way = Way(NAME)
+    data = body if isinstance(body, bytes) else None if body is None else json.dumps(body)
+    words = {"Content-Type": "image/png" if isinstance(body, bytes) else "application/json"}
+    if token:
+        words["Authorization"] = f"Bearer {token}"
+    try:
+        way.request(method, path, data, words)
+        answer = way.getresponse()
+        text = answer.read()
+    except (BrokenPipeError, ConnectionResetError, ssl.SSLError):
+        return 413, {}  # It closed the door in the middle of something too big.
+    try:
+        return answer.status, json.loads(text)
+    except ValueError:
+        return answer.status, text
+
+
+def often(times, what):
+    with concurrent.futures.ThreadPoolExecutor(16) as pool:
+        return collections.Counter(status for status, _ in pool.map(what, range(times)))
+
+
+def fits(truth, words, found=""):
+    print("ok  " if truth else "FAIL", words, "" if truth else found)
+    if not truth:
+        sys.exit(1)
+
+
+def person(name, password="a long pass phrase"):
+    base = {"username": f"{name}{secrets.token_hex(3)}", "password": password}
+    status, answer = ask("POST", f"{CLIENT}/register", base)
+    if status != 401:
+        return status, answer
+    code = subprocess.run(["nacre-invite"], check=True, capture_output=True, text=True).stdout.strip()
+    for step in ({"type": "m.login.registration_token", "token": code}, {"type": "m.login.dummy"}):
+        status, answer = ask("POST", f"{CLIENT}/register", base | {"auth": step | {"session": answer["session"]}})
+    return status, answer
+
+
+def picture():
+    part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    head = struct.pack(">IIBBBBB", 64, 64, 8, 0, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", head) + part(b"IDAT", zlib.compress(bytes(65 * 64))) + part(b"IEND", b"")
+
+
+def guard(**changed):
+    who = pwd.getpwnam("synapse")
+    words = subprocess.run(["nacre-guard"], check=True, capture_output=True, text=True, user=who.pw_uid, group=who.pw_gid, cwd="/", env=os.environ | changed)
+    print("    ", words.stdout.strip() or "nothing to say")
+
+
+(_, ann), (_, ben) = person("ann"), person("ben")
+fits("access_token" in ann and "access_token" in ben, "two people have accounts", [ann, ben])
+status, answer = person("short", "too short")
+fits(answer.get("errcode") == "M_PASSWORD_TOO_SHORT", "a new password has ten characters or more", answer)
+
+profile = f"{CLIENT}/profile/{ben['user_id']}"
+fits(ask("GET", profile)[0] == 401, "a name and picture aren't for strangers")
+fits(ask("GET", profile, token=ann["access_token"])[0] == 200, "people with an account find someone by address")
+_, room = ask("POST", f"{CLIENT}/createRoom", {"invite": [ben["user_id"]]}, ann["access_token"])
+ask("POST", f"{CLIENT}/join/{room['room_id'].replace('!', '%21')}", {}, ben["access_token"])
+fits(ask("GET", profile, token=ann["access_token"])[0] == 200, "also in a chat with that person")
+fits(ask("GET", f"{CLIENT}/register/available?username=ann")[0] == 404, "nobody is told which names are taken")
+fits(ask("POST", f"{CLIENT}/pushers/set", {}, ann["access_token"])[0] == 404, "the server calls no other computer")
+
+device = f"{CLIENT}/sendToDevice/m.room.encrypted/"
+text = base64.b64encode(os.urandom(20_000)).decode()
+to_ben = lambda i: ask("PUT", f"{device}{i}", {"messages": {ben["user_id"]: {ben["device_id"]: {"text": f"{i}{text}"}}}}, ann["access_token"])
+start = time.time()
+found = often(110, to_ben)
+fits(found[200] == 110 and time.time() - start > 7, "many messages to a device at once have to wait", [found, time.time() - start])
+to_ann = {"messages": {ann["user_id"]: {ann["device_id"]: {"text": "hello"}}}}
+fits(ask("PUT", f"{device}one", to_ann, ben["access_token"])[0] == 200, "which nobody else notices")
+many = {"messages": {ben["user_id"]: {f"D{i}": {"text": "x" * 7_000} for i in range(250)}}}
+fits(ask("PUT", f"{device}two", many, ben["access_token"])[0] == 200, "keys for 250 devices fit into one request")
+fits(ask("PUT", f"{device}three", b" " * 5_000_000, ben["access_token"])[0] == 413, "five megabytes don't")
+
+waiting = lambda: subprocess.run(["runuser", "-u", "synapse", "--", "psql", "-qAtX", "-d", "synapse", "-c", f"select user_id, count(*) from device_inbox where user_id in ('{ann['user_id']}', '{ben['user_id']}') and message_json like '%{ann['user_id']}\"}}' or user_id = '{ann['user_id']}' group by 1 order by 1"], check=True, capture_output=True, text=True, cwd="/").stdout.split()
+before = waiting()
+guard(NACRE_WAITING_MB="2")
+fits(len(before) == 2 and waiting() == [f"{ann['user_id']}|1"], "what one person left waiting for others has an end", [before, waiting()])
+
+status, file = ask("POST", UPLOAD, picture(), ann["access_token"])
+fits(status == 200, "files go in", file)
+small = ask("GET", f"/_matrix/client/v1/media/thumbnail/{file['content_uri'][6:]}?width=32&height=32", token=ann["access_token"])
+fits(small[0] in (400, 404), "the server doesn't open pictures", small)
+guard(NACRE_NO_FILES_AT="0")
+status, answer = ask("POST", UPLOAD, picture(), ann["access_token"])
+fits(status == 403 and answer["errcode"] == "M_RESOURCE_LIMIT_EXCEEDED", "with a disk that's nearly full they don't", answer)
+fits(ask("PUT", f"{device}four", to_ann, ben["access_token"])[0] == 200, "but people can still write")
+guard(NACRE_NO_FILES_AT="0", NACRE_NO_WRITING_AT="0")
+fits(ask("PUT", f"{device}five", to_ann, ben["access_token"])[0] == 403, "until it's fuller still")
+subprocess.run(["systemctl", "start", "nacre-guard"], check=True)
+fits(ask("POST", UPLOAD, picture(), ann["access_token"])[0] == 200, "with room on the disk everything goes on")
+
+
+def ticket(who, proof=None):
+    if not proof:
+        status, answer = ask("POST", f"{CLIENT}/user/{who['user_id']}/openid/request_token", {}, who["access_token"])
+        if status != 200:
+            return status, answer
+        proof = answer["access_token"]
+    return ask("POST", "/_nacre/call/ticket", {"proof": {"access_token": proof, "server": NAME}, "device": who["device_id"], "call": "A" * 43})
+
+
+status, answer = ticket(ben)
+claims = json.loads(base64.urlsafe_b64decode(answer["token"].split(".")[1] + "=="))
+fits(claims["exp"] - time.time() <= 61, "a ticket is good for a minute", claims)
+found = often(40, lambda _: ticket(ann))
+fits(found[200] >= 15 and found[429] >= 10, "one person gets so many tickets and no more", found)
+fits(ticket(ben)[0] == 200, "which nobody else notices")
+found = often(250, lambda _: ticket(ann, "made up"))
+fits(found[401] >= 60 and found[429] >= 60, "nor does the server look up any number of made-up proofs", found)
+
+found = often(120, lambda i: ask("POST", f"{CLIENT}/register", {"username": f"name{i}", "password": "a long pass phrase"}))
+fits(found[429] >= 40, "asking for one name after the other comes to an end", found)
+
+old = ssl.create_default_context()
+old.maximum_version = ssl.TLSVersion.TLSv1_2
+try:
+    old.wrap_socket(socket.create_connection(("127.0.0.1", 443), 20), server_hostname=TURN)
+    fits(False, "calls over port 443 take TLS 1.3 only")
+except (ssl.SSLError, ConnectionResetError):
+    fits(True, "calls over port 443 take TLS 1.3 only")
+for hello in (b"\x16\x03\x01", b""):
+    silent = socket.create_connection(("127.0.0.1", 443), 20)
+    silent.sendall(hello)
+    start = time.time()
+    fits(silent.recv(1) == b"" and time.time() - start < 10, "a visitor who says nothing is shown out")
+
+for one in ("synapse", "livekit", "caddy", "nacre-ticket"):
+    shown = subprocess.run(["systemctl", "show", "-p", "MemoryMax,RestrictNamespaces,NoNewPrivileges", one], check=True, capture_output=True, text=True).stdout
+    fits("infinity" not in shown and "RestrictNamespaces=no" not in shown, f"{one} has its own corner", shown)
+
+# Nothing of this is to be left for the tests after it.
+for one in (ann, ben):
+    ask("POST", f"{CLIENT}/logout/all", {}, one["access_token"])
+subprocess.run(["nacre-check"], check=True)
