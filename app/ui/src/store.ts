@@ -3,7 +3,7 @@ import { shortName } from './format'
 import { useSyncExternalStore } from 'react'
 import { type Change, changed } from './changes'
 import { listen, run, words } from './engine'
-import { forgetMedia } from './media'
+import { forgetMedia, type Ready } from './media'
 import type { AppState, Item, MediaSource, Ringing, RoomSummary, Verification } from './types'
 
 export class Store<T> {
@@ -143,6 +143,15 @@ export async function handOver(room: string, words: string, send: () => Promise<
   const at = left.indexOf(words)
   if (at >= 0) onItsWay.set(room, left.filter((_, index) => index !== at))
   if (sent && !CLOSED.includes(app.get().phase)) saveDraft(room)
+  return sent
+}
+/** Voice messages that the engine didn't take. Each stays with its chat until it's sent or thrown away. */
+export const unsentVoices = new Map<string, Ready>()
+export async function sendVoice(room: string, ready: Ready, about: { reply_to?: string | null; disappearing?: number }) {
+  const now = life
+  unsentVoices.delete(room)
+  const sent = await attempt(run('timeline.send_file', { room, ...about, ...ready }).then(() => true))
+  if (!sent && life === now) unsentVoices.set(room, ready)
   return sent
 }
 export function keepDraft(room: string, text: string, wait = 600) {
@@ -323,6 +332,7 @@ function forget() {
   if (saving) clearTimeout(saving.timer)
   saving = null
   drafts.clear()
+  unsentVoices.clear()
   onItsWay.clear()
   beingSaved.clear()
   leftOver.set({})

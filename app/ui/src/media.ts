@@ -294,6 +294,8 @@ export class VoiceRecorder {
   private levels: number[] = []
   private timer = 0
   private started = performance.now()
+  /** The microphone can go while someone speaks, for example because it was pulled out. */
+  private over = 0
   private constructor(private stream: MediaStream, private recorder: MediaRecorder, private context: AudioContext) {}
 
   static async start(onLevel: (level: number) => void): Promise<VoiceRecorder> {
@@ -310,6 +312,7 @@ export class VoiceRecorder {
     context.createMediaStreamSource(stream).connect(meter)
     const samples = new Float32Array(meter.fftSize)
     voice.recorder.ondataavailable = ({ data }) => voice.chunks.push(data)
+    voice.recorder.addEventListener('stop', () => { voice.over = performance.now(); clearInterval(voice.timer) })
     voice.recorder.start(250)
     voice.timer = window.setInterval(() => {
       meter.getFloatTimeDomainData(samples)
@@ -320,7 +323,7 @@ export class VoiceRecorder {
     return voice
   }
 
-  elapsed = () => performance.now() - this.started
+  elapsed = () => (this.over || performance.now()) - this.started
 
   private ended: Promise<void> | null = null
   private end = () => (this.ended ??= this.stop())

@@ -4,9 +4,9 @@ import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { prepare, type Ready, VoiceRecorder } from '../media'
 import { fileName } from '../names'
-import { app, attempt, draftOf, handOver, keepDraft, say, useStore } from '../store'
+import { app, attempt, draftOf, handOver, keepDraft, say, sendVoice, unsentVoices, useStore } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
-import { Avatar, Button, composing, Dialog, IconButton } from './basics'
+import { Avatar, Button, composing, Dialog, IconButton, onEnter } from './basics'
 import { EmojiPicker } from './Emoji'
 
 /** How tall the text box is by now. What floats over the messages stays above it. */
@@ -33,6 +33,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   const [files, setFiles] = useState<File[]>([])
   const [emoji, setEmoji] = useState(false)
   const [voice, setVoice] = useState<VoiceRecorder | null>(null)
+  const [unsent, setUnsent] = useState(() => unsentVoices.get(room.id) ?? null)
   const [asking, setAsking] = useState<{ word: string; start: number } | null>(null)
   const [choice, setChoice] = useState(0)
   const mentions = useRef(new Map<string, string>())
@@ -241,12 +242,34 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     }
   }, [])
 
+  async function sendSound(ready: Ready) {
+    const answered = editing
+    onEditing(null)
+    setUnsent(null)
+    const sent = await sendVoice(room.id, ready, { reply_to: answered?.item.event, disappearing })
+    if (sent || !latest.current.here) return
+    setUnsent(unsentVoices.get(room.id) ?? null)
+    if (answered && !latest.current.editing) onEditing(answered)
+  }
   if (voice) {
-    return <Recording voice={voice} onEnd={async (ready) => {
+    return <Recording voice={voice} onEnd={(ready) => {
       setVoice(null)
-      if (ready) await attempt(run('timeline.send_file', { room: room.id, reply_to: editing?.item.event, disappearing, ...ready }))
-      onEditing(null)
+      if (ready) void sendSound(ready)
+      else onEditing(null)
     }} />
+  }
+  // Whoever spoke for three minutes doesn't want to say it all again.
+  if (unsent && editing?.kind !== 'edit') {
+    return (
+      <footer className="composer" ref={measured}>
+        <div className="composer-line recording" role="status">
+          <IconButton icon={Trash2} label="Throw away" onClick={() => { unsentVoices.delete(room.id); setUnsent(null); onEditing(null) }} />
+          <span className="recording-time">{length(unsent.duration ?? 0)}</span>
+          <span className="recording-words">Not sent</span>
+          <IconButton icon={ArrowUp} label="Send voice message" look="send" onClick={() => sendSound(unsent)} />
+        </div>
+      </footer>
+    )
   }
   return (
     <footer className="composer" ref={measured}>
@@ -307,21 +330,26 @@ function Recording({ voice, onEnd }: { voice: VoiceRecorder; onEnd: (ready: Read
     return () => clearInterval(timer)
   }, [])
   const elapsed = voice.elapsed()
+  // Two quick taps are one.
+  const ending = useRef(false)
+  const end = (work: () => Promise<Ready | null>) => async () => {
+    if (ending.current) return
+    ending.current = true
+    onEnd((await attempt(work())) ?? null)
+  }
   return (
     <footer className="composer" ref={measured}>
       <div className="composer-line recording" role="status">
-        <IconButton icon={Trash2} label="Throw away" onClick={async () => { await voice.cancel(); onEnd(null) }} />
+        <IconButton icon={Trash2} label="Throw away" onClick={end(async () => { await voice.cancel(); return null })} />
         <span className="recording-dot" aria-hidden />
         <span className="recording-time">{length(elapsed)}</span>
         <span className="recording-words">Recording</span>
-        <IconButton icon={ArrowUp} label="Send voice message" look="send" onClick={async () => {
-          if (voice.elapsed() < 600) {
-            await voice.cancel()
-            say('That was too short to send.')
-            return onEnd(null)
-          }
-          onEnd(await voice.finish())
-        }} />
+        <IconButton icon={ArrowUp} label="Send voice message" look="send" onClick={end(async () => {
+          if (voice.elapsed() >= 600) return voice.finish()
+          await voice.cancel()
+          say('That was too short to send.')
+          return null
+        })} />
       </div>
     </footer>
   )
@@ -425,7 +453,7 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
           </figure>
         ))}
       </div>
-      <input value={caption} onChange={(event) => setCaption(event.target.value)} placeholder="Add a caption" aria-label="Caption" onKeyDown={(event) => event.key === 'Enter' && send()} autoFocus />
+      <input value={caption} onChange={(event) => setCaption(event.target.value)} placeholder="Add a caption" aria-label="Caption" onKeyDown={onEnter(send)} autoFocus />
       {pictures && (
         <label className="check"><input type="checkbox" checked={original} onChange={(event) => setOriginal(event.target.checked)} />
           <span>Send the original<small>It keeps what the camera wrote into it, like the place and the device.</small></span></label>

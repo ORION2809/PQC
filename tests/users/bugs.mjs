@@ -2243,6 +2243,39 @@ const BUGS = {
       return { there: !(back && changed && !texts.includes('a secret') && !texts.includes('the first plan')), seen: { texts } }
     },
   },
+  B117: {
+    words: 'A voice message that the device can’t take, for example with a full disk, is lost. Two quick taps on its “Send” send it twice, and the Enter that ends a Japanese word in a caption sends the picture',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], 'Voice')
+      await ann.enter(room); await wait(800)
+      const send = ann.button('Send voice message')
+const voices = async () => (await ben.page.evaluate((room) => window.ear.run('timeline.open', { room }), room)).items.filter((item) => item.file?.kind === 'voice' || item.file?.waveform).length
+      ann.engine.fullDisk(true); await wait(500)
+      await ann.button('Record a voice message').click(); await wait(1500)
+      await send.click(); await wait(4000)
+      const kept = await send.count()
+      // It's still there after a look into another chat.
+      const row = (name) => ann.page.locator('.chat-row', { hasText: name }).first()
+      await row('Three').click(); await wait(500); await row('Voice').click(); await wait(800)
+      const stayed = await send.count()
+      ann.engine.fullDisk(false); await wait(500)
+      if (stayed) await send.click()
+      const came = await until(async () => await voices() === 1, 20_000)
+      await ann.button('Record a voice message').click({ timeout: 5000 }); await wait(1500)
+      // Both before the app could draw anything.
+      await ann.page.evaluate(() => { const button = document.querySelector('button[aria-label="Send voice message"]'); button.click(); button.click() })
+      await wait(8000)
+      const twice = await voices() - (came ? 1 : 0)
+      await ann.page.getByTestId('files').setInputFiles(file(c, 'photo', 'rope'))
+      const caption = ann.page.getByLabel('Caption')
+      await caption.waitFor({ timeout: 10_000 }); await caption.fill('ロープ')
+      await caption.evaluate((field) => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true })))
+      await wait(5000)
+      const open = await caption.count()
+      await ann.page.keyboard.press('Escape'); await ann.home()
+      return { there: !kept || !stayed || !came || twice !== 1 || !open, seen: { kept, stayed, came: Boolean(came), twice, open } }
+    },
+  },
   B116: {
     words: 'The disk is full: three messages written quickly come back into the text box in the wrong order, and one that was an answer isn’t an answer any more',
     async run({ ann, ben }, c) {
@@ -2253,7 +2286,12 @@ const BUGS = {
       await asked.waitFor({ timeout: 20_000 }); await wait(1500)
       const pick = async () => { await asked.click({ button: 'right' }); await ann.page.getByRole('menuitem', { name: 'Reply' }).click(); await ann.page.locator('.editing').waitFor({ timeout: 5000 }) }
       const box = () => ann.field.inputValue()
-      ann.engine.fullDisk(true)
+      ann.engine.fullDisk(true); await wait(500)
+      // The engine is busy, so all three are on their way before the first one comes back.
+      await ann.page.evaluate(() => {
+        const { send } = WebSocket.prototype
+        WebSocket.prototype.send = function (data) { if (/"timeline.send"/.test(data)) setTimeout(() => send.call(this, data), 1500); else send.call(this, data) }
+      })
       for (const text of ['one', 'two', 'three']) { await ann.field.fill(text); await ann.field.press('Enter') }
       const all = await until(async () => (await box()).split('\n').length === 3, 15_000)
       await wait(500)
