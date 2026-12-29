@@ -1915,6 +1915,8 @@ const BUGS = {
       if (!(await until(async () => (await mia.rooms())?.some((one) => one.id === a.room), 20_000))) return { there: null, seen: 'the invitation didn’t come' }
       await run(mia, 'rooms.accept', { room: a.room })
       const single = await until(async () => (await with_(mia, 'Ann')).length === 1 && (await with_(ann, 'Mia')).length === 1, 25_000)
+      // An answer of the server that was on its way brought it back as a chat that is over.
+      await wait(3000)
       const left = [await with_(ann, 'Mia'), await with_(mia, 'Ann')].map((all) => all.map((one) => one.id === a.room ? 'Ann’s' : 'Mia’s'))
       // What was written in one's own chat keeps both.
       return { there: !single || left.flat().some((one) => one !== 'Ann’s'), seen: { left } }
