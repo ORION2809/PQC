@@ -104,6 +104,10 @@ export function Row({ icon: Icon, title, hint, end, onClick, danger, disabled }:
 
 const FIELDS = '.dialog-content :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [hidden]), textarea)'
 
+/** Whether this key still belongs to the word that someone puts together, as in Japanese or Chinese.
+ *  Safari and the app on a Mac tell of the Enter that ends it only by its number. */
+export const composing = (event: ReactKeyboardEvent) => event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229
+
 /** A dialog that keeps the keyboard inside, closes with Escape and gives the focus back. */
 export function Dialog({ title, onClose, children, wide, footer }: { title: string; onClose?: () => void; children: ReactNode; wide?: boolean; footer?: ReactNode }) {
   const box = useRef<HTMLDialogElement>(null)
@@ -142,7 +146,7 @@ export function Dialog({ title, onClose, children, wide, footer }: { title: stri
 
 /** For a field that is the only one in its window. */
 export const onEnter = (act: () => unknown) => (event: ReactKeyboardEvent) => {
-  if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+  if (event.key !== 'Enter' || composing(event)) return
   event.preventDefault()
   void act()
 }

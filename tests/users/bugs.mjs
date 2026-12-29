@@ -2241,6 +2241,42 @@ const BUGS = {
       return { there: !(back && changed && !texts.includes('a secret') && !texts.includes('the first plan')), seen: { texts } }
     },
   },
+  B114: {
+    words: 'Cells copied from a table bring a picture of themselves along: pasting them offers to send the picture, and the words can’t be pasted',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], 'Paste')
+      await ann.enter(room)
+      const paste = (text, name) => ann.page.evaluate(([text, name]) => {
+        const data = new DataTransfer()
+        if (text) data.setData('text/plain', text)
+        data.items.add(new File([new Uint8Array(100)], name, { type: 'image/png' }))
+        const event = new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })
+        document.querySelector('.composer textarea').dispatchEvent(event)
+        return event.defaultPrevented
+      }, [text, name])
+      const cells = await paste('Rope\t2\nLamp\t1\n', 'image.png'); await wait(300)
+      if (cells) await ann.page.keyboard.press('Escape')
+      const picture = await paste('', 'image.png'); await wait(500); await ann.page.keyboard.press('Escape')
+      const file = await paste('Lamp.png', 'Lamp.png'); await wait(500); await ann.page.keyboard.press('Escape')
+      await ann.tidy()
+      return { there: cells || !picture || !file, seen: { cells, picture, file } }
+    },
+  },
+  B113: {
+    words: 'On a Mac, the Enter that ends a word in Japanese or Chinese sends the message half written',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], 'にほんご')
+      await ann.enter(room)
+      await ann.field.fill('にほんご')
+      // Safari tells of this Enter after the word is over, only its number says so.
+      await ann.page.evaluate(() => document.querySelector('.composer textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true })))
+      await wait(1200)
+      const draft = (await ann.look()).draft
+      await ann.field.press('Enter')
+      const sent = await until(async () => (await ann.messages()).some((one) => one.text === 'にほんご'), 8000)
+      return { there: draft !== 'にほんご' || !sent, seen: { draft, sent: Boolean(sent) } }
+    },
+  },
   B112: {
     words: 'The menu of a message that is still being sent, at the bottom of the window: once it’s sent, “Edit” and “Delete for everyone” stand below the window',
     async run({ ann, ben }, c) {
