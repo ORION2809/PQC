@@ -923,10 +923,17 @@ impl Engine {
         let mut devices: Vec<Device> = Vec::new();
         for user in room.joined_user_ids().await.unwrap_or_default() {
             if self.is_changed(active, &user).await {
+                tracing::warn!("{kind} doesn't go to someone whose identity changed");
                 continue;
             }
-            let Ok(all) = encryption.get_user_devices(&user).await else {
-                continue;
+            let all = match encryption.get_user_devices(&user).await {
+                Ok(all) => all,
+                Err(error) => {
+                    tracing::warn!(
+                        "{kind} doesn't go to someone, their devices can't be read: {error}"
+                    );
+                    continue;
+                }
             };
             devices.extend(all.devices().filter(|device| {
                 device.is_cross_signed_by_owner()
@@ -934,6 +941,7 @@ impl Engine {
             }));
         }
         if devices.is_empty() {
+            tracing::warn!("{kind} has no device to go to");
             return;
         }
         let content: Raw<AnyToDeviceEventContent> =
