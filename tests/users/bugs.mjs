@@ -1594,7 +1594,7 @@ const BUGS = {
       if (hidden.length) for (const [k, room] of rooms.entries()) {
         for (let page = 0; page < 12 && !(await ask(ben, 'timeline.older', { room })).at_start; page++);
         const all = await items(ben, room)
-        where[k] = { items: all.length, closed: all.filter((one) => one.kind === 'undecryptable').length, missing: hidden.filter(([part, n]) => !all.some((one) => one.text?.includes(`word${part}x${n}x`))).map(([part, n]) => `${part}x${n}`) }
+        where[k] = { items: all.length, closed: all.filter((one) => one.kind === 'undecryptable').length, others: all.filter((one) => one.event && !/^part /.test(one.text ?? '')).map((one) => `${one.kind} ${one.text ?? ''}`), missing: hidden.filter(([part, n]) => !all.some((one) => one.text?.includes(`word${part}x${n}x`))).map(([part, n]) => `${part}x${n}`) }
         where[k].found = (await Promise.all(hidden.map(([part, n]) => ask(ben, 'timeline.search', { query: `word${part}x${n}x` })))).map((one) => one.results?.filter((one) => JSON.stringify(one).includes(room)).length)
       }
       if (lost.length) await ben.crash(100)
