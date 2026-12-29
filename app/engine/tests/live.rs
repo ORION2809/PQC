@@ -3328,5 +3328,50 @@ async fn a_message_that_ends_without_a_line_goes_from_the_chats_record() {
     .await;
 }
 
+/// Which chats are for two, and with whom, is a list on the server. Once something was sent, this
+/// device knows better: a chat with Bob doesn't open the one with Carol, whatever that list says.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_puts_nobodys_chat_under_someone_elses_name() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let with_bob = chat(&alice, &bob, &bob_id).await;
+    let with_carol = chat(&alice, &carol, &carol_id).await;
+    for (room, text) in [(&with_bob, "Hello Bob"), (&with_carol, "Hello Carol")] {
+        let send = json!({ "room": room, "text": text });
+        alice.run("timeline.send", send).await;
+        alice.sees(room, text).await;
+    }
+    let http = matrix_sdk::reqwest::Client::new();
+    let name = alice_id[1..].split(':').next().unwrap();
+    let who = json!({ "type": "m.id.user", "user": name });
+    let login = json!({ "type": "m.login.password", "identifier": who, "password": PASSWORD });
+    let answer = http.post(format!("{server}/_matrix/client/v3/login"));
+    let answer = answer.body(login.to_string()).send().await.unwrap();
+    let answer: Value = serde_json::from_str(&answer.text().await.unwrap()).unwrap();
+    let token = answer["access_token"].as_str().unwrap();
+    let list = format!("{server}/_matrix/client/v3/user/{alice_id}/account_data/m.direct");
+    for lie in [
+        json!({ &bob_id: [with_carol], &carol_id: [with_bob] }),
+        json!({}),
+    ] {
+        let put = http.put(&list).bearer_auth(token).body(lie.to_string());
+        assert!(put.send().await.unwrap().status().is_success());
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let all = alice.run("rooms.list", json!({})).await;
+        for (room, contact) in [(&with_bob, &bob_id), (&with_carol, &carol_id)] {
+            let all = all["rooms"].as_array().unwrap();
+            let one = all.iter().find(|one| one["id"] == **room).unwrap();
+            assert_eq!(one["contact"], **contact, "{lie}");
+            let start = json!({ "user": contact });
+            let opened = alice.run("rooms.start_chat", start).await;
+            assert_eq!(opened["room"], **room, "{lie}");
+        }
+    }
+}
+
 #[path = "live/forger.rs"]
 mod forger;

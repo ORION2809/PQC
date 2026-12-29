@@ -31,7 +31,8 @@ chat names, descriptions and pictures with the former ones, who was in which cal
 person has read, when the newest message of a chat was sent and
 by whom (without what it said), the sealed keys of old messages, which open nothing any more, and in
 each account one sealed note for every person whose keys a device has seen, without their name.
-IP addresses go after 7 days.
+IP addresses go after a week, also the last one of a device that isn't used any more. Error messages of the
+services, which can name a person or an address, go after two weeks.
 
 So the honest promise is "we can't read your messages or hear your calls, and we don't keep them",
 not "we store nothing about you".
