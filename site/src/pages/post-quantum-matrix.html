@@ -79,7 +79,7 @@ R0 || C0 = HKDF-SHA-256(salt = 32 zero bytes,
 <div><dt><b>2,365 bytes</b> for a later Olm message that carries nothing</dt><dd style="--w:80.1"></dd></div>
 <div><dt><b>2,951 bytes</b> for a first Olm message that carries nothing</dt><dd style="--w:100"></dd></div>
 </dl>
-<p>That sounds like a lot, until you see where it lands. Only Olm messages grow, and Olm carries keys, not chat text. A message in a group stays about as small as before. Handing a new group key to 300 devices takes about 1.8 MB, once for up to 100 messages or a day, and twice that if every session is new.</p>
+<p>That sounds like a lot, until you see where it lands. Only Olm messages grow, and Olm carries keys, not chat text. What people write goes through Megolm and stays small. The app fills each message up to the next 256 bytes, but that’s there to hide its length. Handing a new group key to 300 devices takes about 1.8 MB, once for up to 100 messages or a day, and twice that if every session is new.</p>
 <p>Time is no problem. Starting a session takes about 0.3 ms on one core of our test computer. Synapse needs no change either: it stores the new kinds of keys by name, without looking inside.</p>
 </section>
 

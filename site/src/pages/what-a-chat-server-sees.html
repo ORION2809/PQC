@@ -24,7 +24,7 @@
     "ciphertext": "AwgCEpABq3J0…"
   }
 }</code></pre>
-<p>Alice wrote something, in this chat, at this second, of about this length. What she wrote is in the last field, and the server never had the key in a form that it could use.</p>
+<p>Alice wrote something, in this chat, at this second. The server also sees about how long it is: the app fills a message up to the next 256 bytes, so “yes” and “lunch at one?” look equally long. What she wrote is in the last field, and the server never had the key in a form that it could use.</p>
 <a class="go-see" href="{{home}}#server">Type a message and watch what arrives</a>
 </section>
 
@@ -35,13 +35,13 @@
 <thead><tr><th scope="col">The server can read</th><th scope="col">Sealed on the devices</th></tr></thead>
 <tbody>
 <tr><td>Account names, display names, profile pictures</td><td>What people write</td></tr>
-<tr><td>Who is in which chat, and since when</td><td>Photos, videos, documents, voice messages, and their names</td></tr>
+<tr><td>Who is in which chat, in what role, and since when</td><td>Photos, videos, documents, voice messages, and their names</td></tr>
 <tr><td>Names, pictures and descriptions of the chats, and settings such as how soon messages disappear</td><td>Reactions, and which message someone answers</td></tr>
-<tr><td>When someone sends something, and how big it is</td><td>The sound and picture of a call, and its keys</td></tr>
+<tr><td>When someone sends or deletes something, about how long a message is, and how big a file</td><td>The sound and picture of a call, and its keys</td></tr>
 <tr><td>How far each person has read, and that someone is typing</td><td>The backup of the message keys</td></tr>
-<tr><td>Who calls whom, when, and for how long</td><td>Search: it runs on the device</td></tr>
-<tr><td>The names of people’s devices, IP addresses, and whom someone has blocked</td><td>The recovery key</td></tr>
-<tr><td>A password while someone signs in. It stores only a hash</td><td>Drafts, and the history on each device</td></tr>
+<tr><td>Who calls whom, when, and for how long, and who compared pictures with whom</td><td>Search in messages: it runs on the device</td></tr>
+<tr><td>The names of people’s devices, IP addresses, whom someone has blocked, and which chats they’ve muted, pinned or archived</td><td>The recovery key</td></tr>
+<tr><td>What someone types to find a person, and a password while they sign in. It stores only a hash of that password</td><td>Drafts, and the history on each device</td></tr>
 </tbody></table></div>
 <p>There’s no phone number, no e-mail address and no uploaded address book in that list, because the app doesn’t ask for them.</p>
 </section>
@@ -73,7 +73,7 @@
 
 <section><h2>How long it stays</h2>
 <p>What isn’t there can’t leak. A server that’s set up with Nacre’s script deletes messages and files 30 days after they were sent, whether everyone has them or not. Copies of the database are kept for two days. So after 32 days, no message is left on it, not even an encrypted one. IP addresses go after 7 days.</p>
-<p>What stays is the frame: accounts, public keys, who is in which chat, names, pictures, and when the last message was sent. Each account also has one sealed note for every person whose keys a device has seen. The server can count them, but not see who they’re about.</p>
+<p>What stays is the frame: accounts, public keys, who is and was in which chat, names and pictures with the earlier ones, who was in which call, and when the last message was sent. Each account also has one sealed note for every person whose keys a device has seen. The server can count them, but not see who they’re about.</p>
 <p>The other side of that choice: people’s own devices hold the only full history, with very large files only if someone opened them. Whoever loses their only device loses what’s older than 30 days.</p>
 </section>
 

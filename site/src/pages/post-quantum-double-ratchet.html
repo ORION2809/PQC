@@ -82,7 +82,7 @@ R_new || C   = HKDF-SHA-256(salt = R_old,
 <tr><th scope="row"><a href="https://security.apple.com/blog/imessage-pq3/">iMessage, PQ3</a></th><td>About every 50 messages, and at least once in 7 days</td><td>Whole, now and then</td><td>Little data, and longer until it heals</td></tr>
 <tr><th scope="row"><a href="https://signal.org/blog/spqr/">Signal, SPQR</a></th><td>All the time, in the background</td><td>In small pieces spread over many messages, any of which can go missing</td><td>Little data per message, and much more to get right</td></tr>
 </tbody></table></div>
-<p>Why can Nacre afford the simple one? Because in Matrix, these sessions don’t carry the chat. They carry group keys, now and then. The chat itself runs on Megolm, which hasn’t grown by a byte. For a messenger that sends every message through its ratchet, like Signal, 3 KB each time would be a poor trade.</p>
+<p>Why can Nacre afford the simple one? Because in Matrix, these sessions don’t carry the chat. They carry group keys, now and then. The chat itself runs on Megolm, which stays as it was. For a messenger that sends every message through its ratchet, like Signal, 3 KB each time would be a poor trade.</p>
 </section>
 
 <section><h2>What to watch out for if you build one</h2>
