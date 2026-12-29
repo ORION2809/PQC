@@ -380,7 +380,7 @@ export const MOVES = {
       await settings(g, page)
       await wait(300)
       if (page === 'Appearance') await g.page.getByRole('radio').nth(tap % 3).click()
-      if (page === 'Notifications') { await g.page.getByRole('switch').nth(2).click(); await g.page.getByRole('switch').nth(2).click() }
+      if (page === 'Notifications') { await g.page.getByRole('switch').nth(2).click(); await wait(500); await g.page.getByRole('switch').nth(2).click() }
       if (page === 'Devices') await until(async () => (await g.page.locator('.settings .card').count()) > 0, 8000)
       await g.button('Back to settings').click()
       await shut(g)

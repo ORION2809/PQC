@@ -74,7 +74,17 @@ function remove(tags: string[]) {
 
 /** Someone calls, or called and nobody answered. */
 export function showCall(room: RoomSummary, body: string) {
-  if (!room.muted && !inView()) post(room, body, `call ${room.id}`)
+  if (room.muted || inView()) return
+  const note = post(room, body, `call ${room.id}`)
+  if (note) calls.set(room.id, note)
+}
+const calls = new Map<string, Notification>()
+
+/** Someone answered or declined, here or on another device. Then nothing rings any more. */
+export function endCall(room: string) {
+  if (inApp && PHONE) remove([`call ${room}`])
+  else if (!inApp) calls.get(room)?.close()
+  calls.delete(room)
 }
 
 function post(room: RoomSummary, body: string, tag: string) {

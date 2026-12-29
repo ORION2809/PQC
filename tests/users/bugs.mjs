@@ -2881,6 +2881,38 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !first || !both || !rang ? null : !again || !two || Boolean(wrong), seen: { first, both, again: Boolean(again), one, two, rang, wrong } }
     },
   },
+  B133: {
+    words: 'A call that another device answers or declines, or this one, leaves the notification “Voice call” behind',
+    async run({ ann, ben, pair }) {
+      await settings(ann, 'Notifications')
+      await ann.page.evaluate(() => {
+        window.notes = []
+        window.Notification = class {
+          static permission = 'granted'
+          static requestPermission = async () => 'granted'
+          constructor(title, { body }) { Object.assign(this, { body, closed: false }); window.notes.push(this) }
+          close() { this.closed = true }
+        }
+      })
+      await wait(500)
+      const one = ann.page.getByRole('switch').first()
+      const was = await one.getAttribute('aria-checked')
+      if (was !== 'true') { await one.click(); await wait(800) }
+      await ann.home()
+      await ann.page.evaluate(() => { document.hasFocus = () => false })
+      await ben.enter(pair); await ben.button('Voice call').first().click()
+      const rang = await until(() => ann.page.evaluate(() => window.notes.some((one) => one.body === 'Voice call')), 20_000)
+      await ann.button('Decline').click()
+      const gone = await until(() => ann.page.evaluate(() => window.notes.filter((one) => one.body === 'Voice call').every((one) => one.closed)), 5000)
+      await until(async () => !(await ben.look()).call, 20_000)
+      // Whoever wasn’t there still reads that someone called.
+      await wait(1000); await ben.button('Voice call').first().click()
+      await ann.page.getByTestId('incoming').waitFor({ timeout: 20_000 }); await wait(1500)
+      await ben.button('Leave the call').first().click()
+      const missed = await until(() => ann.page.evaluate(() => window.notes.some((one) => one.body === 'Missed call' && !one.closed)), 15_000)
+      return { there: !rang ? null : !gone || !missed, seen: { was, rang, gone: Boolean(gone), missed: Boolean(missed) } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

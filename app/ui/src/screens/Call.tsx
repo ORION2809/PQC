@@ -5,8 +5,8 @@ import { Avatar, Button, Dialog, letterOf } from '../parts/basics'
 import { call, type Call, canShareScreen, choose, chosen, devices, flipCamera, joinCall, leaveCall, type Seat, setCamera, setMic, setScreen } from '../call'
 import { listen, run } from '../engine'
 import { length, shortName } from '../format'
-import { attempt, connection, openChat, ringing, rooms, say, stopRinging, useStore } from '../store'
-import { showCall } from '../notifications'
+import { app, attempt, connection, openChat, ringing, rooms, say, stopRinging, useStore } from '../store'
+import { endCall, showCall } from '../notifications'
 import type { Ringing, RoomInfo } from '../types'
 
 export function CallLayer() {
@@ -71,7 +71,9 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     const chat = () => rooms.get()?.find((one) => one.id === ring.room)
     const about = chat()
     if (about) showCall(about, ring.video ? 'Video call' : 'Voice call')
+    let wasMissed = false
     const missed = () => {
+      wasMissed = true
       stopRinging(ring)
       say(`Missed call from ${ring.room_name}`)
       const about = chat()
@@ -102,6 +104,8 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
       clearTimeout(end)
       clearInterval(check)
       stop.forEach((one) => one())
+      // The app can lock in the middle of it. Then the notification is all that still says so.
+      if (!wasMissed && app.get().phase === 'ready') endCall(ring.room)
     }
   }, [ring])
 
