@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { run } from './engine'
 import { inCall } from './call'
 import { inUse } from './media'
-import { app, lockAfter, refresh } from './store'
+import { app, lockAfter, refresh, saveNow } from './store'
 import type { AppState } from './types'
 
 let locking: Promise<unknown> = Promise.resolve()
@@ -15,9 +15,10 @@ export const unlock = async (passcode: string) => {
 }
 
 export async function lockNow() {
+  const saved = saveNow()
   // What is on the screen goes at once. The engine forgets its keys a moment later.
   app.set((now) => ({ ...now, phase: 'locked' }))
-  const lock = run('app.lock')
+  const lock = saved.then(() => run('app.lock'))
   locking = lock.catch(() => {})
   try {
     await lock

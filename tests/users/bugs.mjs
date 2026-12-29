@@ -2746,6 +2746,8 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         await g.field.fill(text)
         await g.page.evaluate(() => document.querySelector('.composer textarea').focus())
         const pressed = g.page.keyboard.press('Enter').catch(() => {})
+        // At once still means after the press: this way to the engine can be faster than the keyboard's.
+        if (!pause) await pressed
         await wait(pause); await run('app.lock'); await pressed; await wait(300)
         await run('app.unlock', { passcode })
         await until(async () => (await g.look()).state === 'ready', 20_000); await g.enter(room)
@@ -3205,6 +3207,29 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         if (counts === 'new') g.owner.password = now = next
       }
       return { there: seen.some((one) => !/done, the new/.test(one)), seen }
+    },
+  },
+  B146: {
+    words: 'Someone writes, closes the computer at once, and app lock is on: what they wrote last is gone when they unlock it',
+    async run({ ann, pair }) {
+      await ann.page.evaluate(() => window.ear.run('app.set_passcode', { passcode: '271828' }))
+      const seen = []
+      for (const pause of [0, 100, 300]) {
+        await ann.enter(pair); await ann.field.fill(''); await wait(1200)
+        await ann.field.click(); await ann.page.keyboard.type(`Before I go ${pause}`)
+        await wait(pause)
+        // It wakes up an hour later, and looks at the clock before anything else.
+        await ann.page.evaluate(() => { const now = Date.now; Date.now = () => now() + 3_600_000; document.dispatchEvent(new Event('visibilitychange')) })
+        if (!await until(async () => (await ann.look()).heading === 'Locked.', 6000)) return { there: null, seen: 'It didn’t lock' }
+        await ann.page.getByLabel('Passcode').fill('271828'); await ann.button('Unlock').click()
+        await until(async () => (await ann.look()).heading === 'home', 20_000); await ann.enter(pair)
+        await until(async () => (await ann.look()).draft !== null, 10_000)
+        seen.push((await ann.look()).draft)
+      }
+      await ann.field.fill(''); await wait(900)
+      await ann.page.evaluate(() => window.ear.run('app.set_passcode', { passcode: null, current: '271828' }))
+      await ann.reload()
+      return { there: seen.some((one, index) => one !== `Before I go ${[0, 100, 300][index]}`), seen }
     },
   },
 }
