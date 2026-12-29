@@ -411,7 +411,10 @@ impl PaginatedCache for Arc<RoomEventCacheInner> {
             && state.room_linked_chunk().stand_in_this_order(
                 events.iter().rev(),
                 &[&in_memory_duplicated_event_ids, &in_store_duplicated_event_ids],
-            );
+            )
+            && !prev_gap_id.is_some_and(|gap| {
+                state.room_linked_chunk().is_any_behind_gap(gap, &in_memory_duplicated_event_ids)
+            });
 
         if !all_duplicates {
             // Let's forget all the previous events.
