@@ -3016,7 +3016,9 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   },
   B138: {
     words: 'Someone who is mentioned in a draft, or written out without the list, isn’t told; and after an edit the mention is gone',
-    async run({ ann, ben, group, second }) {
+    async run({ ann, ben, second }, c) {
+      // One of its own: another test takes Ben out of the group that all have in common.
+      const group = await c.together(ann.owner, [ben.owner], 'Named here')
       const box = ann.page.getByRole('textbox', { name: /^Message/ })
       const go = (room) => ann.page.locator(`[data-room="${room}"]`).click()
       const mark = `m${Date.now() % 10000}`
