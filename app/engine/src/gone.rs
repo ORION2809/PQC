@@ -5,7 +5,11 @@
 //! it away at will. So the device tells the others itself, encrypted, and only a word from another
 //! approved device of the same person counts.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use futures_util::StreamExt;
 use matrix_sdk::{
@@ -103,6 +107,11 @@ fn is_message(event: &TimelineEvent) -> bool {
 }
 
 impl Active {
+    /// Those that this person deleted lately, here or on another device.
+    pub(crate) async fn deleted_chats(&self) -> BTreeSet<OwnedRoomId> {
+        all(&self.client).await.into_keys().collect()
+    }
+
     async fn change_gone(&self, change: impl FnOnce(&mut All)) -> Result<()> {
         let _turn = self.gone.0.lock().await;
         let mut gone = all(&self.client).await;

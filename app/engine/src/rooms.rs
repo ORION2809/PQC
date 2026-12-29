@@ -162,7 +162,7 @@ impl Engine {
                 let room = self.room(&active, &room)?;
                 let user = accept(client, &room).await?;
                 active.is_back(&room).await?;
-                let account = Arc::downgrade(&active);
+                let (engine, account) = (self.clone(), Arc::downgrade(&active));
                 active.spawn(async move {
                     let Some(user) = user else { return };
                     // The own chat, or who is in it, can still be on its way here.
@@ -171,7 +171,9 @@ impl Engine {
                         let Some(active) = account.upgrade() else {
                             return;
                         };
-                        take_back_own(&active, &room, &user).await;
+                        if take_back_own(&active, &room, &user).await {
+                            engine.look_for_deleted(&active).await;
+                        }
                     }
                 });
                 done()
@@ -618,8 +620,9 @@ async fn accept_from(active: &Active, user: &UserId) -> Option<Room> {
 /// Two people can start a chat with each other at the same moment. Whoever gets into the other one's
 /// takes their own back if nobody came and nothing was said in it, or each would write in their own.
 /// The invitation into it isn't good any more then, and accepting it says so.
-async fn take_back_own(active: &Active, kept: &Room, user: &UserId) {
+async fn take_back_own(active: &Active, kept: &Room, user: &UserId) -> bool {
     let client = &active.client;
+    let mut changed = false;
     for room in client.joined_rooms() {
         let ours = room
             .creators()
@@ -638,10 +641,12 @@ async fn take_back_own(active: &Active, kept: &Room, user: &UserId) {
         {
             continue;
         }
-        if let Err(error) = active.delete_chat(&room).await {
-            tracing::warn!("A second chat with the same person stays: {error}");
+        match active.delete_chat(&room).await {
+            Ok(()) => changed = true,
+            Err(error) => tracing::warn!("A second chat with the same person stays: {error}"),
         }
     }
+    changed
 }
 
 /// Asked at the server, because they could be on their way in.
@@ -746,8 +751,11 @@ fn new_room(
 pub(crate) async fn room_list(active: &Active) -> Result<Value> {
     let mut rooms = active.client.rooms();
     rooms.retain(|room| !room.is_space());
+    // An answer that was on its way when a chat was deleted brings it back until it's cleared again.
+    let gone = active.deleted_chats().await;
     let shown = join_all(rooms.iter().map(async |room| {
-        matches!(room.state(), RoomState::Joined | RoomState::Invited) || is_over(room).await
+        matches!(room.state(), RoomState::Joined | RoomState::Invited)
+            || !gone.contains(room.room_id()) && is_over(room).await
     }));
     let mut shown = shown.await.into_iter();
     rooms.retain(|_| shown.next().unwrap_or(false));

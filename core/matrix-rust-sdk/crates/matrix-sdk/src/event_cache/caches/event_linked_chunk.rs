@@ -61,7 +61,7 @@ impl Default for EventLinkedChunk {
 pub enum AroundGap {
     /// Before the gap, or going on behind it without a break.
     Right,
-    /// All behind the gap, and older ones before them.
+    /// Behind the gap, and older ones before them. The gap isn't one.
     RightAfterOlderOnes,
     /// Some of them have to move.
     Wrong,
@@ -273,7 +273,7 @@ impl EventLinkedChunk {
     ///
     /// - The answer goes on without a break behind the gap. Nothing was
     ///   missing.
-    /// - All of it stands behind the gap, together with older events. The
+    /// - What we know of it stands behind the gap, together with older events. The
     ///   server can name a batch that begins before the one that made this
     ///   gap, as when a room is opened and more events are asked for. That
     ///   batch comes with a gap of its own, which was filled first. Moved into
@@ -285,7 +285,6 @@ impl EventLinkedChunk {
         &self,
         gap: ChunkIdentifier,
         oldest: &Event,
-        number_of_events: usize,
         duplicates: &[(ruma::OwnedEventId, Position)],
     ) -> AroundGap {
         let chunks_behind = || self.chunks().skip_while(|chunk| chunk.identifier() != gap).skip(1);
@@ -311,11 +310,10 @@ impl EventLinkedChunk {
 
         if self.event_order(Position::new(first_chunk, 0)) == Some(*first) {
             if last - first + 1 == places.len() { AroundGap::Right } else { AroundGap::Wrong }
-        } else if places.len() == number_of_events
-            && first_event
-                .timestamp()
-                .zip(oldest.timestamp())
-                .is_some_and(|(first, oldest)| first < oldest)
+        } else if first_event
+            .timestamp()
+            .zip(oldest.timestamp())
+            .is_some_and(|(first, oldest)| first <= oldest)
         {
             AroundGap::RightAfterOlderOnes
         } else {

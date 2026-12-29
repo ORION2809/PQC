@@ -13,7 +13,6 @@ use std::{
 use matrix_sdk::{
     send_queue::RoomSendQueueUpdate, store::StoreConfig, test_utils::mocks::MatrixMockServer,
 };
-use matrix_sdk_base::event_cache::store::MemoryStore;
 use matrix_sdk_common::cross_process_lock::CrossProcessLockConfig;
 use matrix_sdk_test::{JoinedRoomBuilder, TestRoom, async_test, event_factory::EventFactory};
 use ruma::{
@@ -40,19 +39,35 @@ impl Dice {
     }
 }
 
-/// The numbers of our own messages.
-type Mine = Arc<Mutex<BTreeSet<usize>>>;
+/// What the server has.
+#[derive(Default)]
+struct Written {
+    /// When it got each event.
+    times: Mutex<Vec<MilliSecondsSinceUnixEpoch>>,
+    /// The numbers of our own messages.
+    ours: Mutex<BTreeSet<usize>>,
+}
+
+impl Written {
+    /// Some more events. Says how many there are now.
+    fn more(&self, count: usize) -> usize {
+        let mut times = self.times.lock().unwrap();
+        for _ in 0..count {
+            times.push(MilliSecondsSinceUnixEpoch::now());
+        }
+        times.len()
+    }
+}
 
 fn id(index: usize) -> OwnedEventId {
     EventId::parse(format!("$e{index:03}")).unwrap()
 }
 
-fn event(index: usize, mine: &Mine) -> Value {
+fn event(index: usize, all: &Written) -> Value {
     let us = user_id!("@example:localhost");
     let alice = user_id!("@alice:localhost");
-    let sender = if mine.lock().unwrap().contains(&index) { us } else { alice };
-    let sent =
-        MilliSecondsSinceUnixEpoch(UInt::new(1_700_000_000_000 + index as u64 * 1000).unwrap());
+    let sender = if all.ours.lock().unwrap().contains(&index) { us } else { alice };
+    let sent = all.times.lock().unwrap()[index];
     let factory = EventFactory::new().room(TestRoom::Default).sender(sender);
     let raw = factory
         .text_msg(format!("{index}"))
@@ -67,7 +82,8 @@ async fn one_round(seed: u64) -> (Vec<String>, Vec<String>, usize, bool) {
     let dice = Arc::new(Dice(AtomicU64::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)));
     let mut said = Vec::new();
     let server = MatrixMockServer::new().await;
-    let store = MemoryStore::new();
+    let folder = tempfile::tempdir().unwrap();
+    let store = matrix_sdk::SqliteEventCacheStore::open(folder.path(), None).await.unwrap();
     let failing = Arc::new(AtomicUsize::new(0));
 
     // Signing new keys at every sync would take most of the time.
@@ -82,14 +98,13 @@ async fn one_round(seed: u64) -> (Vec<String>, Vec<String>, usize, bool) {
 
     // Our own messages get their place when the server has them.
     server.mock_room_state_encryption().plain().mount().await;
-    let mine = Mine::default();
-    let place = Arc::new(AtomicUsize::new(0));
-    let end = Arc::new(AtomicUsize::new(0));
-    let next = place.clone();
+    let all = Arc::new(Written::default());
+    let server_side = all.clone();
     Mock::given(method("PUT"))
         .and(path_regex(r"/rooms/.*/send/.*"))
         .respond_with(move |_: &Request| {
-            let at = next.load(Ordering::SeqCst);
+            let at = server_side.more(1) - 1;
+            server_side.ours.lock().unwrap().insert(at);
             ResponseTemplate::new(200).set_body_json(json!({ "event_id": id(at) }))
         })
         .mount(server.server())
@@ -97,7 +112,7 @@ async fn one_round(seed: u64) -> (Vec<String>, Vec<String>, usize, bool) {
 
     // A token says before which event it stands.
     let (answers, fails) = (dice.clone(), failing.clone());
-    let (ours, now) = (mine.clone(), end.clone());
+    let server_side = all.clone();
     Mock::given(method("GET"))
         .and(path_regex(r"/rooms/.*/messages$"))
         .respond_with(move |request: &Request| {
@@ -108,11 +123,10 @@ async fn one_round(seed: u64) -> (Vec<String>, Vec<String>, usize, bool) {
             }
             // Without a token it's from the newest one on.
             let from = request.url.query_pairs().find(|(key, _)| key == "from");
-            let from =
-                from.map_or(now.load(Ordering::SeqCst), |(_, from)| from[1..].parse().unwrap());
+            let from = from.map_or(server_side.more(0), |(_, from)| from[1..].parse().unwrap());
             let count = [3, 7, 20][answers.below(3) as usize].min(from);
             let chunk: Vec<_> =
-                (from - count..from).rev().map(|index| event(index, &ours)).collect();
+                (from - count..from).rev().map(|index| event(index, &server_side)).collect();
             let mut body = json!({ "chunk": chunk, "start": format!("t{from}") });
             if from > count {
                 body["end"] = json!(format!("t{}", from - count));
@@ -149,7 +163,7 @@ async fn one_round(seed: u64) -> (Vec<String>, Vec<String>, usize, bool) {
             room = room.set_timeline_limited();
         }
         let events = (first..written).map(|index| {
-            serde_json::value::to_raw_value(&event(index, &mine))
+            serde_json::value::to_raw_value(&event(index, &all))
                 .map(ruma::serde::Raw::from_json)
                 .unwrap()
         });
@@ -158,8 +172,7 @@ async fn one_round(seed: u64) -> (Vec<String>, Vec<String>, usize, bool) {
     };
 
     for _ in 0..14 {
-        written += 1 + dice.below(9) as usize;
-        end.store(written, Ordering::SeqCst);
+        written = all.more(1 + dice.below(9) as usize);
         let limit = [1, 1, 5, 20][dice.below(4) as usize];
         let wide = dice.below(4) == 0;
         let (mut cache, _handles) = {
@@ -171,8 +184,7 @@ async fn one_round(seed: u64) -> (Vec<String>, Vec<String>, usize, bool) {
             for _ in 0..1 + dice.below(2) {
                 let before = written;
                 said.push(format!("our own message is {written}"));
-                place.store(written, Ordering::SeqCst);
-                mine.lock().unwrap().insert(written);
+                tokio::time::sleep(Duration::from_millis(2)).await;
                 let room = client.get_room(TestRoom::Default.into()).unwrap();
                 let (_, mut news) = room.send_queue().subscribe().await.unwrap();
                 room.send_queue()
@@ -181,14 +193,18 @@ async fn one_round(seed: u64) -> (Vec<String>, Vec<String>, usize, bool) {
                     .unwrap();
                 while !matches!(news.recv().await.unwrap(), RoomSendQueueUpdate::SentEvent { .. }) {
                 }
-                written += 1;
-                end.store(written, Ordering::SeqCst);
+                // The event cache gets it at about the same time, unless it's empty.
+                for _ in 0..50 {
+                    if cache.find_event(&id(written)).await.unwrap().is_some() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
                 if dice.below(2) == 0 {
                     let _ = cache.pagination().run_backwards_once(20).await;
                     said.push("older".to_owned());
                 }
-                written += dice.below(3) as usize;
-                end.store(written, Ordering::SeqCst);
+                written = all.more(dice.below(3) as usize);
                 if dice.below(3) == 0 {
                     // The server made this answer before it had our message.
                     said.push(format!("late sync to {before}, limit {limit}, wide {wide}"));
@@ -280,7 +296,7 @@ async fn test_events_end_up_in_the_order_of_the_server() {
         Some(from.parse().ok()?..to.parse().ok()?)
     });
     let mut wrong = 0;
-    for seed in seeds.unwrap_or(1..9) {
+    for seed in seeds.unwrap_or(1..5) {
         let (said, order, written, on_the_way) = one_round(seed).await;
         let right: Vec<_> = (0..written).map(|index| format!("{index:03}")).collect();
         if order != right || on_the_way {

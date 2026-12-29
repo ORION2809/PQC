@@ -20,7 +20,7 @@ jobs:
         with: { go-version: stable, cache: false }
       - name: Prepare the machine
         run: |
-          rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+          "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
           rustup target add aarch64-apple-ios-sim
           HOMEBREW_NO_AUTO_UPDATE=1 brew install -q xcodegen
           # LiveKit has no ready-made build for Macs.

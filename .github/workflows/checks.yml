@@ -25,7 +25,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - run: rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+      - run: |
+          "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
       - working-directory: ${{ matrix.folder }}
         run: ${{ matrix.run }}
   interface:
@@ -41,7 +42,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - run: rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0 && cargo install --locked cargo-audit@0.23.0
+      - run: |
+          "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0 && cargo install --locked cargo-audit@0.23.0
       - run: for folder in app core/matrix-rust-sdk core/vodozemac; do (cd $folder && cargo audit) || failed=1; done; exit ${failed:-0}
       - working-directory: app/ui
         run: npm audit

@@ -321,7 +321,7 @@ await step(['C6'], 'Photo with caption, video, file and voice message', async ()
   await M.getByTestId('files').setInputFiles({ name: 'VID_20261229_165400.webm', mimeType: 'video/webm', buffer: readFileSync(new URL('media/clip.webm', import.meta.url)) })
   await send(mira)
   await T.locator('.play').waitFor()
-  check((await T.locator('.picture-button:has(.play)').getAttribute('aria-label')).includes('Video.webm'), 'the name of a video says when it was made')
+  check((await T.locator('.picture-button[aria-label*="Video.webm"]').count()) === 1, 'the name of a video says when it was made')
   // Chromium can't open this kind of photo, so what the camera wrote into it stays in.
   await M.getByTestId('files').setInputFiles({ name: 'IMG_2041.HEIC', mimeType: 'image/heic', buffer: Buffer.from('\0\0\0\x18ftypheic\0\0\0\0mif1heic') })
   await send(mira)

@@ -1679,10 +1679,11 @@ mod timed_tests {
             )
             .await
             .unwrap();
-        assert_eq!(event_ids(&room_event_cache).await, ["$y"]);
+        // It doesn't go from the screen, and it isn't before the gap.
+        assert_eq!(event_ids(&room_event_cache).await, ["$y", "$a"]);
 
         // The connection starts over, and the server tells of the newest events once
-        // more. Both are known, but `$a` stands before the gap.
+        // more.
         sync_events(&room_event_cache, vec![ev_y.clone(), ev_a.clone()]).await;
         assert_eq!(event_ids(&room_event_cache).await, ["$y", "$a"]);
 
@@ -1834,6 +1835,12 @@ mod timed_tests {
     /// Not part of the upstream SDK.
     #[async_test]
     async fn test_a_gap_that_was_filled_from_behind_changes_no_order() {
+        for missing in [&[][..], &[5], &[4], &[7], &[4, 5], &[5, 7], &[4, 5, 6]] {
+            check_gap_that_was_filled_from_behind(missing).await;
+        }
+    }
+
+    async fn check_gap_that_was_filled_from_behind(missing: &[usize]) {
         use ruma::room_id;
 
         use crate::test_utils::mocks::MatrixMockServer;
@@ -1843,7 +1850,15 @@ mod timed_tests {
         let events =
             nine_events_on(&server, room_id, &[("before 9", Some("before 5"), 4..8, 1)]).await;
 
-        // An earlier version could leave a gap with all of its events behind it.
+        // A gap can stay with its events behind it, when a room is opened and more
+        // events are asked for. Some of them can be new, for example a redaction that
+        // wasn't right before.
+        let known = events
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !missing.contains(index))
+            .map(|(_, event)| event.clone())
+            .collect();
         let event_cache_store = Arc::new(MemoryStore::new());
         event_cache_store
             .handle_linked_chunk_updates(
@@ -1867,7 +1882,7 @@ mod timed_tests {
                     },
                     Update::PushItems {
                         at: Position::new(ChunkIdentifier::new(2), 0),
-                        items: events,
+                        items: known,
                     },
                 ],
             )
@@ -1892,7 +1907,8 @@ mod timed_tests {
 
         assert_eq!(
             event_ids(&room_event_cache).await,
-            ["$e1", "$e2", "$e3", "$e4", "$e5", "$e6", "$e7", "$e8", "$e9"]
+            ["$e1", "$e2", "$e3", "$e4", "$e5", "$e6", "$e7", "$e8", "$e9"],
+            "{missing:?} were missing"
         );
     }
 

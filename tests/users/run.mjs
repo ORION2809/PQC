@@ -21,6 +21,7 @@ import { REPO } from './stack.mjs'
 // In a round, those who have an old phone get one.
 process.env.NACRE_OLD_PHONES ??= '1'
 
+process.env.LINE_GIVES_UP ??= '15000'
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, seed: { type: 'string', default: String(Date.now() % 100_000) }, minutes: { type: 'string', default: '20' }, every: { type: 'string', default: '6' }, people: { type: 'string' }, trouble: { type: 'string', default: '1' }, offset: { type: 'string', default: '0' }, calls: { type: 'string', default: '1' }, days: { type: 'string', default: '0' }, replay: { type: 'string' }, only: { type: 'string' }, phone: { type: 'string' } } })
 const out = resolve(options.out ?? join(REPO, '../rounds', `${options.seed}`))
 for (const dir of ['', 'shots', 'private', 'world']) mkdirSync(join(out, dir), { recursive: true })
@@ -97,7 +98,7 @@ async function act(g, name, args) {
     if (error instanceof Skip) return write({ kind: 'skip', gadget: g.name, move: name, why: error.message })
     const words = error.message.replace(/\u001b\[\d+m/g, '').split('\n').filter(Boolean).filter((line, at, all) => at < 5 || at > all.length - 5).join(' | ').slice(0, 900)
     const seen = await g.look().catch((problem) => ({ problem: String(problem) }))
-    const quiet = quietBefore && calm() && !(name === 'accept' && seen.waiting?.length) && g.engine.line.mode === 'good'
+    const quiet = quietBefore && calm() && !seen.blocked && !(name === 'accept' && seen.waiting?.length) && g.engine.line.mode === 'good'
     write({ kind: 'failed', gadget: g.name, move: name, words, calm: quiet, seen })
     const picture = `move-${name}-${g.name}-${Math.round(clock())}.png`
     await g.shot(join(out, 'shots', picture))
