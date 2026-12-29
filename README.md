@@ -20,6 +20,7 @@
 <p align="center">
   <a href="https://orion2809.github.io/PQC/"><b>Website</b></a> &nbsp;·&nbsp;
   <a href="https://www.instagram.com/building_nacre/"><b>Instagram</b></a> &nbsp;·&nbsp;
+  <a href="https://www.youtube.com/@building_nacre"><b>YouTube</b></a> &nbsp;·&nbsp;
   <a href="#try-it-on-one-computer"><b>Try it</b></a> &nbsp;·&nbsp;
   <a href="#set-it-up-for-your-business"><b>Run it for your business</b></a> &nbsp;·&nbsp;
   <a href="#how-the-encryption-works"><b>How it works</b></a> &nbsp;·&nbsp;
@@ -44,7 +45,8 @@ code that anyone can check.
 
 **[See the encryption in 3D, byte by byte, on the website](https://orion2809.github.io/PQC/)**, or read how Nacre
 [compares with Signal, iMessage, WhatsApp and other post-quantum apps](https://orion2809.github.io/PQC/post-quantum-messaging-apps/).
-Short films about how it's built are on Instagram: [building_nacre](https://www.instagram.com/building_nacre/).
+Short films about how it's built are on [Instagram](https://www.instagram.com/building_nacre/) and
+[YouTube](https://www.youtube.com/@building_nacre), both as building_nacre.
 
 It's meant for teams and businesses that want their conversations on their own machine, and for people
 who like to look inside. "Nacre" is a working name: it's the layer inside a shell, laid down one sheet
