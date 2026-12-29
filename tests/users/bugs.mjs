@@ -2243,6 +2243,35 @@ const BUGS = {
       return { there: !(back && changed && !texts.includes('a secret') && !texts.includes('the first plan')), seen: { texts } }
     },
   },
+  B118: {
+    words: 'Someone who clicks everything twice: “Send” turns the microphone on, a name in “New chat” starts two chats, the details of a chat open and close again',
+    async run({ ann, ben, cleo }, c) {
+      const room = await c.together(ann.owner, [ben.owner], 'Twice')
+      await ann.enter(room); await wait(800)
+      await ann.field.fill('only once')
+      await ann.button('Send').dblclick()
+      await wait(1500)
+      const { recording } = await ann.look()
+      await ann.tidy()
+      await ann.button('Chat details').first().dblclick(); await wait(700)
+      const { details } = await ann.look()
+      await ann.home()
+      // A new person, or the chat that is there would be opened.
+      const dora = (await c.add('dora', ['desktop'])).gadgets[0]
+      const before = (await ann.rooms()).length
+      const start = () => ann.page.evaluate((user) => Promise.all([1, 2].map(() => window.ear.run('rooms.start_chat', { user }))), dora.owner.user)
+      const [one, two] = await start()
+      await wait(2500)
+      const made = (await ann.rooms()).length - before
+      // The keyboard and quick work at two places go on as they were.
+      await ann.enter(room); await wait(400)
+      await ann.button('Emoji').click(); await ann.page.locator('.emoji-grid button').first().waitFor()
+      for (let n = 0; n < 3; n++) await ann.page.locator('.emoji-grid button').first().click({ delay: 10 })
+      const three = [...(await ann.look()).draft].length
+      await ann.field.fill(''); await ann.home()
+      return { there: recording || !details || one.room !== two.room || made !== 1, seen: { recording, details, same: one.room === two.room, made, three } }
+    },
+  },
   B117: {
     words: 'A voice message that the device can’t take, for example with a full disk, is lost. Two quick taps on its “Send” send it twice, and the Enter that ends a Japanese word in a caption sends the picture',
     async run({ ann, ben }, c) {

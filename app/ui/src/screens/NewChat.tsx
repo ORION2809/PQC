@@ -55,6 +55,7 @@ export function NewChat({ onClose }: { onClose: () => void }) {
   const server = useStore(app).user_id?.split(':').slice(1).join(':')
 
   async function go(id: string, command: string, args: object) {
+    if (busy) return
     setBusy(id)
     setProblem(null)
     try {

@@ -134,8 +134,17 @@ impl Engine {
                 if Some(&*user) == client.user_id() {
                     return Err(Error::new("yourself", "That’s your own address."));
                 }
-                let mut existing = None;
+                let mut last = active.starting.lock().await;
+                let just_made = last.as_ref().filter(|(with, _, at)| {
+                    *with == user && at.elapsed() < Duration::from_secs(20)
+                });
+                let mut existing = just_made
+                    .and_then(|(_, room, _)| client.get_room(room))
+                    .filter(|room| room.state() == RoomState::Joined);
                 for room in client.joined_rooms() {
+                    if existing.is_some() {
+                        break;
+                    }
                     // The server keeps the list of who a chat is with. So what this device wrote down
                     // comes first, and then who is really in it.
                     if other_person(&room).await.as_ref() == Some(&user)
@@ -157,7 +166,9 @@ impl Engine {
                         change_begun(client, |all| all.push(user.clone())).await;
                         let made = create(client, None, None, vec![user.clone()]).await;
                         change_begun(client, |all| all.retain(|one| *one != user)).await;
-                        made?
+                        let made = made?;
+                        *last = Some((user, made.room_id().to_owned(), Instant::now()));
+                        made
                     }
                 };
                 Some(json!({ "room": room.room_id() }))
