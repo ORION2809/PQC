@@ -186,6 +186,7 @@ Changed:
 - `crates/matrix-sdk/tests/integration/media.rs`
 - `crates/matrix-sdk/tests/integration/refresh_token.rs`
 - `crates/matrix-sdk/tests/integration/room/common.rs`
+- `crates/matrix-sdk/tests/integration/room/left.rs`
 - `crates/matrix-sdk/tests/integration/send_queue.rs`
 
 Added:
