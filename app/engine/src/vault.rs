@@ -391,8 +391,11 @@ mod tests {
         assert_eq!(*vault.open(Some("4821")).unwrap(), *key);
 
         // The folder on another device, with the right passcode.
+        drop(vault);
         let stolen = Vault::new(dir.path(), random_secret()).unwrap();
         assert!(stolen.open(Some("4821")).is_err());
+        drop(stolen);
+        let vault = Vault::new(dir.path(), device).unwrap();
 
         vault.set_passcode(&key, None).unwrap();
         assert_eq!(*vault.open(None).unwrap(), *key);
@@ -428,6 +431,7 @@ mod tests {
             Err(VaultError::Wait(_))
         ));
         // Starting the app again doesn't end the wait.
+        drop(vault);
         let vault = Vault::new(dir.path(), device).unwrap();
         assert!(matches!(vault.open(None), Err(VaultError::WrongPasscode)));
         assert!(matches!(

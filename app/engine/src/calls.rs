@@ -1348,6 +1348,8 @@ mod tests {
         // Not seen before, but the server says what stood there.
         let before = json!({ "prev_sender": ben, "prev_content": there });
         assert_eq!(word(eve, &json!({}), before).as_deref(), Some(ben));
+        assert_eq!(word(eve, &there, json!({})).as_deref(), Some(ben));
+        assert_eq!(word(ben, &json!({}), json!({})), None);
         assert_eq!(word(eve, &there, json!({})), None);
 
         assert_eq!(word(ben, &there, json!({})).as_deref(), Some(ben));

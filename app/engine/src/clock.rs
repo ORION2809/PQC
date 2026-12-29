@@ -26,10 +26,6 @@ fn believed(ahead: Option<i64>) -> i64 {
         .unwrap_or(0)
 }
 
-pub(crate) fn is_right() -> bool {
-    ahead() == 0
-}
-
 /// The time now by the server's clock, in milliseconds since 1970.
 pub(crate) fn there() -> u64 {
     now().saturating_add_signed(ahead())
