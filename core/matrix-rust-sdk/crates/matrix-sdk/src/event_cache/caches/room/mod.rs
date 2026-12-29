@@ -336,6 +336,47 @@ impl RoomEventCache {
             .await
     }
 
+    /// Not part of the upstream SDK: empty our own copies of these events, as if
+    /// they had been redacted by our user. Nobody else hears of it, and the
+    /// server can't bring them back.
+    #[cfg(feature = "experimental-search")]
+    pub async fn empty_our_copies(&self, events: &[OwnedEventId]) -> Result<()> {
+        let mut state = self.inner.state.write().await?;
+        let sender = state.own_user_id.clone();
+        let mut redactions = Vec::with_capacity(events.len());
+
+        for event_id in events {
+            let redaction = Raw::new(&serde_json::json!({
+                "type": "m.room.redaction",
+                // The event exists only here.
+                "event_id": "$emptied",
+                "sender": sender,
+                "origin_server_ts": ruma::MilliSecondsSinceUnixEpoch::now(),
+                "redacts": event_id,
+                "content": { "redacts": event_id },
+            }))
+            .expect("valid JSON");
+            state.redact_our_copy(event_id, redaction.cast_ref_unchecked()).await?;
+            redactions.push(Event::from_plaintext(redaction.cast_unchecked()));
+        }
+
+        // The words go from the search index as well.
+        state.linked_chunk_update_sender.send_to_search_index(self.inner.room_id.clone(), redactions);
+
+        let diffs = state.room_linked_chunk_mut().updates_as_vector_diffs();
+        if !diffs.is_empty() {
+            state.update_sender.send(
+                RoomEventCacheUpdate::UpdateTimelineEvents(TimelineVectorDiffs {
+                    diffs,
+                    origin: EventsOrigin::Cache,
+                }),
+                Some(RoomEventCacheGenericUpdate { room_id: self.inner.room_id.clone() }),
+            );
+        }
+
+        Ok(())
+    }
+
     /// Return a nice debug string (a vector of lines) for the linked chunk of
     /// events for this room.
     pub async fn debug_string(&self) -> Vec<String> {

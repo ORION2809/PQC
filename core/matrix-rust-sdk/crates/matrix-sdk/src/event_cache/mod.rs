@@ -602,6 +602,17 @@ impl EventCache {
         self.inner.all_caches_for_room(room_id).await?.stored_events().await
     }
 
+    /// Not part of the upstream SDK: every event that gets into the store or
+    /// changes there, wherever it comes from: a sync, older history, or a room
+    /// key that arrived after its message. Redactions are among them, and what
+    /// they redacted often follows in its new form.
+    #[cfg(feature = "experimental-search")]
+    pub fn subscribe_to_stored_events(
+        &self,
+    ) -> Receiver<(OwnedRoomId, Vec<matrix_sdk_base::event_cache::Event>)> {
+        self.inner.linked_chunk_update_sender.subscribe_to_stored_events()
+    }
+
     /// Cleanly clear all the rooms' event caches.
     ///
     /// This will notify any live observers that the room has been cleared.

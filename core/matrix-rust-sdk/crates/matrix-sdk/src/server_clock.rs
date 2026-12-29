@@ -6,8 +6,11 @@
 //! was written.
 
 use std::{
-    sync::atomic::{AtomicI64, Ordering},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    sync::{
+        Mutex,
+        atomic::{AtomicI64, Ordering},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use http::{HeaderMap, header};
@@ -16,6 +19,20 @@ use http::{HeaderMap, header};
 const UNKNOWN: i64 = i64::MIN;
 /// Milliseconds that the server is ahead of this device.
 static AHEAD: AtomicI64 = AtomicI64::new(UNKNOWN);
+
+/// When the server said so, by both clocks of this device.
+static HEARD: Mutex<Option<(SystemTime, Instant)>> = Mutex::new(None);
+
+/// Whether the clock of this device just went on since the server last told the
+/// time. Not if someone set it, or if the device slept meanwhile.
+pub fn ran_on_since() -> bool {
+    const A_LITTLE: Duration = Duration::from_secs(5 * 60);
+    let heard = *HEARD.lock().unwrap_or_else(|broken| broken.into_inner());
+    let Some((shown, at)) = heard else { return false };
+    let expected = shown + at.elapsed();
+    let now = SystemTime::now();
+    now.duration_since(expected).unwrap_or_else(|earlier| earlier.duration()) < A_LITTLE
+}
 
 /// Milliseconds that the server is ahead of this device, to about a second.
 /// Nothing before the first answer.
@@ -43,7 +60,9 @@ pub(crate) fn heard(headers: &HeaderMap, took: Duration) {
     };
     // It comes in whole seconds.
     let there = millis(there) + 500 + took.as_millis() as i64 / 2;
-    AHEAD.store(there - millis(SystemTime::now()), Ordering::Relaxed);
+    let now = SystemTime::now();
+    *HEARD.lock().unwrap_or_else(|broken| broken.into_inner()) = Some((now, Instant::now()));
+    AHEAD.store(there - millis(now), Ordering::Relaxed);
 }
 
 #[cfg(test)]
@@ -79,5 +98,10 @@ mod tests {
         // What was known before doesn't count any more.
         start_with(5 * 3_600_000);
         assert!(ahead().unwrap() < 4 * 3_600_000);
+        assert!(ran_on_since());
+        *HEARD.lock().unwrap() = Some((SystemTime::now() - hour, Instant::now()));
+        let set = !ran_on_since();
+        // Another test may have heard an answer in between.
+        assert!(set || HEARD.lock().unwrap().is_some());
     }
 }

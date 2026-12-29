@@ -702,6 +702,98 @@ async fn a_message_is_kept_for_as_long_as_its_sender_saw() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_is_over_leaves_the_device_without_the_server() {
+    let Some(server) = server() else { return };
+    let line = Line::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&line.address, "alice"), register(&server, "bob"));
+    let room = chat(&alice, &bob, &bob_id).await;
+    alice
+        .run("rooms.change", json!({ "room": room, "disappearing": 5 }))
+        .await;
+    // Nobody hears from the server that the message was deleted.
+    *line.stuck.lock().unwrap() = Some("/redact/");
+    alice
+        .run(
+            "timeline.send",
+            json!({ "room": room, "text": "Ephemeral words", "disappearing": 5 }),
+        )
+        .await;
+    bob.sees(&room, "Ephemeral words").await;
+    let query = json!({ "query": "Ephemeral" });
+    for device in [&alice, &bob] {
+        device
+            .messages(&room, "an empty message", |items| {
+                items.iter().any(|m| m["kind"] == "deleted")
+                    && !json!(items).to_string().contains("Ephemeral")
+            })
+            .await;
+        device
+            .until("nothing", "timeline.search", query.clone(), |found| {
+                !found.to_string().contains("Ephemeral words")
+            })
+            .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_was_deleted_during_an_absence_goes_as_well() {
+    let Some(server) = server() else { return };
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let line = Line::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&line.address, "bob"));
+    let room = chat(&alice, &bob, &bob_id).await;
+    let file = json!({
+        "room": room, "name": "plan.txt", "mime": "text/plain", "caption": "the plan",
+        "data": STANDARD.encode([7; 600]),
+    });
+    alice.run("timeline.send_file", file.clone()).await;
+    let message = bob.sees(&room, "the plan").await;
+    let get = json!({ "source": message["file"]["source"], "size": Value::Null });
+    let from_here = async || {
+        let got = bob.engine.dispatch("media.get", get.clone());
+        let got = timeout(Duration::from_secs(4), got).await;
+        got.is_ok_and(|got| got.is_ok())
+    };
+    assert!(from_here().await);
+
+    // Bob is away while the file is deleted and much is said.
+    *line.stuck.lock().unwrap() = Some("/sync");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let event = alice.sees(&room, "the plan").await["event"].clone();
+    alice
+        .run("timeline.delete", json!({ "room": room, "event": event }))
+        .await;
+    for n in 0..60 {
+        let text = format!("chatter {n}");
+        alice
+            .run("timeline.send", json!({ "room": room, "text": text }))
+            .await;
+    }
+    alice.sees(&room, "chatter 59").await;
+    *line.stuck.lock().unwrap() = None;
+    bob.sees(&room, "chatter 59").await;
+    for _ in 0..8 {
+        bob.run("timeline.older", json!({ "room": room })).await;
+    }
+    bob.messages(&room, "the deletion", |items| {
+        items
+            .iter()
+            .any(|m| m["event"] == message["event"] && m["kind"] == "deleted")
+    })
+    .await;
+    *line.stuck.lock().unwrap() = Some("/media/download/");
+    for _ in 0..20 {
+        if !from_here().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    panic!("the file is still on the device");
+}
+
 /// Needs `NACRE_TEST_FILES=50000,120000`: what is fetched by itself of one file, and in a day.
 #[tokio::test(flavor = "multi_thread")]
 async fn files_come_by_themselves_but_not_without_end() {

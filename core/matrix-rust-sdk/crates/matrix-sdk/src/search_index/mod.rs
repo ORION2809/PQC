@@ -662,6 +662,10 @@ async fn parse_timeline_event(
     let timestamp = event.timestamp();
 
     Ok(match event.raw().deserialize() {
+        // The server can send an event in this form, without its redaction.
+        Ok(event) if event.is_redacted() => {
+            Some(RoomIndexOperation::Remove(event.event_id().to_owned()))
+        }
         Ok(event) => match event {
             AnySyncTimelineEvent::MessageLike(event) => match event {
                 AnySyncMessageLikeEvent::RoomMessage(event) => {

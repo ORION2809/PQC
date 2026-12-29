@@ -131,6 +131,10 @@ pub struct LinkedChunkUpdateSender {
 
     #[cfg(feature = "experimental-search")]
     search_index_sender: tokio::sync::mpsc::UnboundedSender<(OwnedRoomId, Vec<Event>)>,
+
+    /// Not part of the upstream SDK: the same for the app.
+    #[cfg(feature = "experimental-search")]
+    stored_events_sender: Sender<(OwnedRoomId, Vec<Event>)>,
 }
 
 impl LinkedChunkUpdateSender {
@@ -144,6 +148,8 @@ impl LinkedChunkUpdateSender {
             sender: Sender::new(128),
             #[cfg(feature = "experimental-search")]
             search_index_sender,
+            #[cfg(feature = "experimental-search")]
+            stored_events_sender: Sender::new(1024),
         }
     }
 
@@ -157,12 +163,19 @@ impl LinkedChunkUpdateSender {
         let _ = self.sender.send(update);
     }
 
-    /// Send events of a room to the search index only.
+    /// Send events of a room to the search index and the app only.
     #[cfg(feature = "experimental-search")]
     pub fn send_to_search_index(&self, room_id: OwnedRoomId, events: Vec<Event>) {
         if !events.is_empty() {
+            let _ = self.stored_events_sender.send((room_id.clone(), events.clone()));
             let _ = self.search_index_sender.send((room_id, events));
         }
+    }
+
+    /// Subscribe to the events that are sent to the search index.
+    #[cfg(feature = "experimental-search")]
+    pub fn subscribe_to_stored_events(&self) -> Receiver<(OwnedRoomId, Vec<Event>)> {
+        self.stored_events_sender.subscribe()
     }
 
     /// Subscribe to the updates.
