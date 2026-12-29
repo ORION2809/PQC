@@ -24,8 +24,8 @@ jobs:
           sudo mkdir -p /mnt/target /mnt/avd && sudo chown "$USER" /mnt/target /mnt/avd
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-          sudo apt-get update -q && sudo apt-get install -qy xvfb ffmpeg imagemagick
-          rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+          "$GITHUB_WORKSPACE"/tests/ci/apt.sh xvfb ffmpeg imagemagick
+          "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
           rustup target add x86_64-linux-android
           echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"

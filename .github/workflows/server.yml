@@ -138,7 +138,7 @@ jobs:
           restore-keys: arm-${{ hashFiles('app/Cargo.lock') }}-
       - name: The app
         run: |
-          rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+          "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
           (cd app/ui && npm ci && python3 ../licences.py && npm run build && node node_modules/electron/install.js)
           (cd app && cargo build --locked -p nacre-bridge)
       - name: The whole test, from the outside
