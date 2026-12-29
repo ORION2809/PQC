@@ -340,7 +340,7 @@ impl Engine {
                 };
                 match in_time(complete).await?.map_err(Error::from) {
                     Ok(true) => (),
-                    Err(error) if error.code == "offline" => return Err(error),
+                    Err(error) if error.is_for_now() => return Err(error),
                     _ => {
                         return Err(Error::new(
                             "recovery",
@@ -373,18 +373,20 @@ impl Engine {
                 let backup = encryption.symmetric_backup();
                 // First of all, since nobody asks for the recovery key again once the device is
                 // approved. Without the backup's key the older messages would stay closed.
-                let has_backup = match in_time(backup.enable_from(&store)).await? {
+                let enabled = in_time(backup.enable_from(&store)).await?;
+                let has_backup = match enabled.map_err(Error::from) {
                     Ok(has_backup) => has_backup,
+                    // It may work with the next try, so this one doesn't count.
+                    Err(error) if error.is_for_now() => return Err(error),
                     Err(error) => {
-                        let error = Error::from(error);
-                        if error.code == "offline" {
-                            return Err(error);
-                        }
                         // The device is approved all the same.
                         tracing::warn!("The backup can't be used: {}", error.message);
                         false
                     }
                 };
+                // Is there one that stays closed? Then the person hears of it.
+                let locked =
+                    !has_backup && !matches!(in_time(backup.server_backup()).await, Ok(Ok(None)));
                 in_time(store.import_secrets())
                     .await?
                     .map_err(secret_storage)?;
@@ -410,7 +412,7 @@ impl Engine {
                 // This one works, whatever became of a new one.
                 let _ = client.state_store().remove_custom_value(NEW_RECOVERY).await;
                 self.emit("app.state", self.state().await?);
-                Some(json!({ "restored": restored }))
+                Some(json!({ "restored": restored, "locked": locked }))
             }
             // Someone lost their recovery key and every approved device. They get
             // a new identity, and can't read what was written before. Everyone

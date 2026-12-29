@@ -333,8 +333,9 @@ export function Approve() {
         setBusy(true)
         setProblem(null)
         try {
-          const { restored } = await run<{ restored: number }>('trust.unlock_recovery', { recovery_key: key })
-          say(restored ? 'Approved. The messages that the server still has are back.' : 'Approved.')
+          const { restored, locked } = await run<Unlocked>('trust.unlock_recovery', { recovery_key: key })
+          if (locked) say('Approved, but the server’s backup doesn’t open with this key. Older messages stay closed here.', 'error')
+          else say(restored ? 'Approved. The messages that the server still has are back.' : 'Approved.')
         } catch (error) {
           setProblem(words(error))
         }
@@ -360,6 +361,9 @@ export function Approve() {
   )
 }
 
+/** `locked`: the server has a backup that this key doesn’t open. */
+interface Unlocked { restored: number; locked: boolean }
+
 /** This device was approved but never got the key of the backup. A new recovery key would lock what's in there for good. */
 function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpened: () => void; onLost: () => void }) {
   const [key, setKey] = useState('')
@@ -372,9 +376,13 @@ function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpene
         <Button look="main" busy={busy} disabled={!key.trim()} onClick={async () => {
           setBusy(true)
           try {
-            await run('trust.unlock_recovery', { recovery_key: key })
-            say('Your older messages are back.')
-            onOpened()
+            const { locked } = await run<Unlocked>('trust.unlock_recovery', { recovery_key: key })
+            if (!locked) {
+              say('Your older messages are back.')
+              return onOpened()
+            }
+            setProblem('The server’s backup doesn’t open with this key.')
+            setBusy(false)
           } catch (error) {
             setProblem(words(error))
             setBusy(false)
