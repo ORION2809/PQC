@@ -1,4 +1,8 @@
-# End-to-end test list
+# How Nacre Chat is tested: every feature, its test and the evidence
+
+Made-up people sign up, chat, send files and call each other on real servers, also on one that cheats. Afterwards the
+server's database and files are searched for everything they wrote. You can run
+[a search like that on your own Matrix server](https://orion2809.github.io/PQC/check-what-your-matrix-server-can-read/) too.
 
 One line for every item in [FEATURES.md](FEATURES.md): what is done, where it runs, and where the
 evidence of the last run is kept. "Interface test" is [`tests/ui/e2e.mjs`](../tests/ui/e2e.mjs): the
