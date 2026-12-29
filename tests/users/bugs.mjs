@@ -1864,6 +1864,11 @@ const BUGS = {
         await run(g, 'rooms.accept', { room }); await wait(1500)
       }
       await until(async () => (await run(ann, 'rooms.info', { room })).people?.filter((one) => !one.invited).length === 3, 15_000)
+      // But not someone the admin has blocked.
+      const heir = async () => (await run(ann, 'rooms.info', { room })).heir
+      const block = (on) => run(ann, 'people.block', { user: cleo.owner.user, on })
+      await block(true); const instead = await until(async () => (await heir()) === ben.owner.user, 10_000)
+      await block(false); await until(async () => (await heir()) === cleo.owner.user, 10_000)
       await until(() => ann.enter(room), 12_000)
       await ann.button('Chat details').click(); await ann.page.locator('.details .row', { hasText: 'Leave group' }).click()
       const said = await ann.page.locator('.dialog').innerText()
@@ -1874,7 +1879,7 @@ const BUGS = {
       const lines = await cleo.page.locator('.timeline .note').allInnerTexts()
       const renamed = await run(cleo, 'rooms.change', { room, name: 'Not alone' })
       const name = await until(async () => { const { name } = await run(ben, 'rooms.info', { room }); return name === 'Not alone' && name }, 10_000)
-      return { there: !(people?.some(([, admin]) => admin) && !renamed.error && name && /Cleo becomes one/.test(said) && lines.some((one) => /Ann left/.test(one))), seen: { said, people, lines, renamed, name } }
+      return { there: !(instead && people?.some(([, admin]) => admin) && !renamed.error && name && /Cleo becomes one/.test(said) && lines.some((one) => /Ann left/.test(one))), seen: { instead: Boolean(instead), said, people, lines, renamed, name } }
     },
   },
   B94: {
