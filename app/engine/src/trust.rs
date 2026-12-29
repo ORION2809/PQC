@@ -448,7 +448,15 @@ impl Engine {
                 // One that was signed out a moment ago isn't hidden. Only this device hasn't heard.
                 if !hidden.iter().all(is_listed) {
                     encryption.request_user_identity(user).await?;
-                    hidden = own_other_devices(client).await?;
+                    let now = own_other_devices(client).await?;
+                    let is_there = |device: &Device| {
+                        now.iter().any(|one| one.device_id() == device.device_id())
+                    };
+                    hidden.retain(|device| !is_there(device));
+                    if !hidden.is_empty() {
+                        crate::devices::are_gone(&active, &hidden).await?;
+                    }
+                    hidden = now;
                 }
                 hidden.retain(|device| !is_listed(device));
                 let hidden: Vec<_> = hidden
