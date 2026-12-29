@@ -1,6 +1,6 @@
 //! Errors in the form the interface needs: a stable code, and words for a person.
 
-use matrix_sdk::encryption::symmetric_backup::BackupError;
+use matrix_sdk::encryption::{secret_storage::SecretStorageError, symmetric_backup::BackupError};
 use serde::Serialize;
 
 use crate::vault::VaultError;
@@ -167,7 +167,8 @@ fn internal(error: &impl std::fmt::Display) -> Error {
 impl From<BackupError> for Error {
     fn from(error: BackupError) -> Self {
         match error {
-            BackupError::Sdk(error) => error.into(),
+            BackupError::Sdk(error)
+            | BackupError::SecretStorage(SecretStorageError::Sdk(error)) => error.into(),
             other => internal(&other),
         }
     }

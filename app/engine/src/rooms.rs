@@ -598,6 +598,13 @@ async fn create(
         .collect();
     let request = new_room(name.clone(), topic, people.clone(), name.is_none());
     let error = match client.create_room(request).await {
+        // What is meant for these people would go to those in the chat that the server names.
+        Ok(room) if before.contains(room.room_id()) => {
+            return Err(Error::new(
+                "wrong_chat",
+                "The server didn’t make a new chat. It named one that you already have.",
+            ));
+        }
         Ok(room) => return Ok(room),
         Err(error) => Error::from(error),
     };

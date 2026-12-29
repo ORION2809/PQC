@@ -13,6 +13,7 @@ use matrix_sdk::{
         VerificationState,
         identities::UserIdentity,
         secret_storage::SecretStorageError,
+        symmetric_backup::BackupError,
         verification::{
             SasState, SasVerification, Verification, VerificationRequest, VerificationRequestState,
         },
@@ -25,6 +26,7 @@ use matrix_sdk::{
         events::key::verification::{
             VerificationMethod, cancel::CancelCode, request::ToDeviceKeyVerificationRequestEvent,
         },
+        events::secret::request::SecretName,
         events::secret_storage::default_key::SecretStorageDefaultKeyEventContent,
         serde::Raw,
     },
@@ -291,9 +293,61 @@ impl Engine {
                 }
                 Some(json!({ "recovery_key": key }))
             }
-            // The user has the new recovery key.
+            // The user has the new recovery key. Another of their devices may have made one
+            // meanwhile, so it's tried once before it counts.
             "trust.recovery_kept" => {
+                let Unlock { recovery_key } = parse(args)?;
+                let opened = in_time(
+                    encryption
+                        .secret_storage()
+                        .open_secret_store(recovery_key.trim()),
+                )
+                .await?;
                 let store = client.state_store();
+                let opened = match opened {
+                    Ok(opened) => opened,
+                    Err(SecretStorageError::Sdk(error)) => return Err(error.into()),
+                    // The device that made the newer one sees to it that the user has that.
+                    Err(_) => {
+                        store
+                            .remove_custom_value(NEW_RECOVERY)
+                            .await
+                            .map_err(matrix_sdk::Error::from)?;
+                        self.emit("app.state", self.state().await?);
+                        return Err(Error::new(
+                            "newer_recovery_key",
+                            "Another of your devices made a newer recovery key. Only that one works, so throw this one away. If that wasn’t you, make a new one in the settings.",
+                        ));
+                    }
+                };
+                let complete = async {
+                    // While two devices write at once, one's secrets replace the other's.
+                    for name in [
+                        SecretName::CrossSigningMasterKey,
+                        SecretName::CrossSigningSelfSigningKey,
+                        SecretName::CrossSigningUserSigningKey,
+                    ] {
+                        if opened
+                            .get_secret(name)
+                            .await
+                            .map_err(BackupError::from)?
+                            .is_none()
+                        {
+                            return Ok(false);
+                        }
+                    }
+                    encryption.symmetric_backup().enable_from(&opened).await
+                };
+                match in_time(complete).await?.map_err(Error::from) {
+                    Ok(true) => (),
+                    Err(error) if error.code == "offline" => return Err(error),
+                    _ => {
+                        return Err(Error::new(
+                            "recovery",
+                            "This recovery key doesn’t open everything, because another of your devices made one at the same moment. Make a new one.",
+                        ));
+                    }
+                }
                 store
                     .remove_custom_value(NEW_RECOVERY)
                     .await

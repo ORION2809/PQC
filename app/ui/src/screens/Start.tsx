@@ -4,6 +4,7 @@ import { Button, Confirm, Dialog, Field, Mark } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { app, attempt, kept, newRecovery, recoveryInSettings, recoveryKept, say, useStore } from '../store'
 import { shortName } from '../format'
+import type { AppState } from '../types'
 import { inView, saveFile } from '../system'
 
 const server = kept('server', '', true)
@@ -249,8 +250,21 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
         event.preventDefault()
         if (typed.trim() !== last) return setWrong(true)
         // First what the engine says of it: without that, the start screen would take the settings' place for a moment.
-        const state = await attempt(run('trust.recovery_kept'))
-        if (!state) return
+        let state: AppState
+        try {
+          state = await run<AppState>('trust.recovery_kept', { recovery_key: key })
+        } catch (error) {
+          say(words(error), 'error')
+          // Another device made a key meanwhile, so this one opens nothing or not everything.
+          const newer = code(error) === 'newer_recovery_key'
+          if (!newer && code(error) !== 'recovery') return
+          setChecking(false)
+          setTyped('')
+          newRecovery.set({ busy: false, key: null })
+          recoveryKept.set(newer)
+          if (newer) onDone?.()
+          return
+        }
         setCopied(false)
         newRecovery.set({ busy: false, key: null })
         recoveryKept.set(true)

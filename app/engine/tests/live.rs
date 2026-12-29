@@ -263,7 +263,8 @@ async fn register(server: &str, name: &str) -> (Device, String, String) {
     // Until the user says that they have it, it doesn't count.
     let state = device.run("app.state", json!({})).await;
     assert_eq!(state["phase"], "needs_recovery");
-    let state = device.run("trust.recovery_kept", json!({})).await;
+    let kept = json!({ "recovery_key": recovery });
+    let state = device.run("trust.recovery_kept", kept).await;
     assert_eq!(state["phase"], "ready");
     assert_eq!(state["protection"]["backup"], true);
     let user = state["user_id"].as_str().unwrap().to_owned();
@@ -3292,8 +3293,34 @@ async fn a_recovery_key_that_nobody_kept_doesnt_count() {
     alice
         .run("account.prove", json!({ "password": PASSWORD }))
         .await;
-    alice.run("trust.create_recovery", json!({})).await;
-    let state = alice.run("trust.recovery_kept", json!({})).await;
+    let key = alice.run("trust.create_recovery", json!({})).await;
+    let state = alice.run("trust.recovery_kept", key).await;
+    assert_eq!(state["phase"], "ready");
+}
+
+/// Two devices make a new recovery key at the same moment. Only the newer one works.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recovery_key_that_another_device_replaced_isnt_kept() {
+    let Some(server) = server() else { return };
+    let (phone, user, recovery) = register(&server, "alice").await;
+    let laptop = Device::new().await;
+    let login = json!({ "server": server, "username": user, "password": PASSWORD });
+    laptop.run("account.login", login).await;
+    let unlock = json!({ "recovery_key": recovery });
+    laptop.run("trust.unlock_recovery", unlock).await;
+    let mut keys = Vec::new();
+    for device in [&phone, &laptop] {
+        let proof = json!({ "password": PASSWORD });
+        device.run("account.prove", proof).await;
+        keys.push(device.run("trust.create_recovery", json!({})).await);
+    }
+    let old = phone.engine.dispatch("trust.recovery_kept", keys.remove(0));
+    let error = old.await.expect_err("the other device made a newer one");
+    assert_eq!(error.code, "newer_recovery_key");
+    let state = laptop.run("trust.recovery_kept", keys.remove(0)).await;
+    assert_eq!(state["phase"], "ready");
+    // That device sees to the newer one, so this one asks for nothing.
+    let state = phone.run("app.state", json!({})).await;
     assert_eq!(state["phase"], "ready");
 }
 
@@ -3370,6 +3397,34 @@ async fn the_server_puts_nobodys_chat_under_someone_elses_name() {
             let opened = alice.run("rooms.start_chat", start).await;
             assert_eq!(opened["room"], **room, "{lie}");
         }
+    }
+}
+
+/// The server says that a new chat was made, and names one with somebody else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_chat_isnt_one_that_was_there_before() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((alice, _, _), (_bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&between.address, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let with_carol = chat(&alice, &carol, &carol_id).await;
+    let send = json!({ "room": with_carol, "text": "Hello Carol" });
+    alice.run("timeline.send", send).await;
+    alice.sees(&with_carol, "Hello Carol").await;
+    between.set(move |request| {
+        let old = json!({ "room_id": with_carol });
+        request.contains("/createRoom").then(|| (200, old))
+    });
+    let group = json!({ "name": "Two of us", "people": [bob_id] });
+    for (command, args) in [
+        ("rooms.start_chat", json!({ "user": bob_id })),
+        ("rooms.start_group", group),
+    ] {
+        let made = alice.engine.dispatch(command, args).await;
+        assert_eq!(made.expect_err("this is Carol's chat").code, "wrong_chat");
     }
 }
 
