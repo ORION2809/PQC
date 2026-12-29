@@ -268,7 +268,7 @@ try {
         write({ kind: 'trouble', what: 'day', days: day })
         world.clock(day * 86_400)
         book.ahead += 86_400_000
-        for (const g of all) { g.skew += 86_400 }
+        for (const g of all) { g.skew += 86_400; await g.page.evaluate((skew) => window.shiftClock(skew), g.skew * 1000).catch(() => {}) }
         lastTrouble = Date.now()
       }
     }

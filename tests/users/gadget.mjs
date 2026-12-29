@@ -10,14 +10,15 @@ export const SIZES = { phone: '390x844', small: '320x568', desktop: '1280x820', 
 
 /** Runs in the page before the app does. */
 function ear({ skew }) {
-  // The page's own idea of the time follows the clock of its device.
-  if (skew) {
-    const Real = Date
+  // The page's own idea of the time follows the clock of its device, also when a day passes at once.
+  const Real = Date
+  window.shiftClock = (skew) => {
     window.Date = class extends Real {
       constructor(...rest) { rest.length ? super(...rest) : super(Real.now() + skew) }
       static now() { return Real.now() + skew }
     }
   }
+  if (skew) window.shiftClock(skew)
   const ear = (window.ear = { pending: new Map(), rooms: null, opened: [], state: null, online: null, writing: {} })
   const short = (args) => JSON.parse(JSON.stringify(args ?? {}, (key, value) => (typeof value === 'string' && value.length > 6000 ? `${value.length} letters` : value)))
   const tell = (one) => window.told?.(one)

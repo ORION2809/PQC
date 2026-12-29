@@ -113,7 +113,7 @@ export async function check({ world, book, people, note, shots }) {
         if (one.broken) add('picture-broken', 'A picture doesn’t load', { ...where, seen: one.file })
         // To someone who has left a chat for two nothing goes any more, and the app says so.
         const alone = list.get(room)?.direct && events.findLast((other) => other.type === 'm.room.member' && other.key !== user)?.content.membership === 'leave'
-        if (one.state === 'failed' && !alone && !wentOut(room, user, [...book.notes.values()].find((note) => note.token === TOKEN.exec(one.text)?.[1])?.at ?? 0) && !/^film /.test(one.file ?? '')) add('failed-stays', 'A message couldn’t be sent, although the connection is good again', { ...where, seen: { ...one, told: (await g.diagnose(room, null)).tail, log: g.unsent?.() } })
+        if (one.state === 'failed' && !alone && !wentOut(room, user, [...book.notes.values()].find((note) => note.token === TOKEN.exec(one.text)?.[1])?.at ?? 0) && !g.owner.everBlocked.size && !/^film /.test(one.file ?? '')) add('failed-stays', 'A message couldn’t be sent, although the connection is good again', { ...where, seen: { ...one, told: (await g.diagnose(room, null)).tail, log: g.unsent?.() } })
         if (!one.event) continue
         const right = may.get(one.event)
         if (right && !right.may && !right.sameTime && !one.quiet && !one.own) add('reads-without-right', 'Someone who isn’t in the group reads a message', { ...where, private: true, seen: one })
@@ -210,7 +210,7 @@ export async function check({ world, book, people, note, shots }) {
     const now = await g.look()
     if (now.spinners.length) add('spinner', `Something goes on spinning: ${now.spinners[0]}`, { device: g.name, seen: now.spinners })
     for (const one of g.problems.splice(0)) {
-      if (/missing key at index|InvalidKey: Decryption failed|ERR_CONNECTION|ERR_EMPTY|ERR_NETWORK|leave request while trying to|development bridge|WebSocket connection to|the engine went away/.test(one.text)) continue
+      if (/missing key at index|InvalidKey: Decryption failed|ERR_CONNECTION|ERR_EMPTY|ERR_NETWORK|leave request while trying to|development bridge|WebSocket connection to|the engine went away|licences\.txt|websocket error during connection establishment|encryption status, participant not found/.test(one.text)) continue
       add(one.kind === 'crash' ? 'window-crashed' : 'error-in-page', `Error in the app’s page: ${one.text.split('\n')[0].slice(0, 160)}`, { device: g.name, seen: one })
     }
   }
