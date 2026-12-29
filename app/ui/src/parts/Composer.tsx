@@ -4,7 +4,7 @@ import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { fileName, folded } from '../names'
-import { app, attempt, draftOf, handOver, keepDraft, say, sendVoice, unsentVoices, useStore } from '../store'
+import { app, attempt, draftOf, handOver, keepDraft, keepVoice, say, sendVoice, unsentVoices, useStore } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Avatar, Button, composing, Dialog, IconButton, onEnter } from './basics'
 import { EmojiPicker } from './Emoji'
@@ -48,14 +48,15 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   /** Messages the engine didn't take, as they stand at the top of the box, and how many were sent. */
   const back = useRef<{ number: number; words: string }[]>([])
   const count = useRef(0)
-  // The microphone goes off with the view: another chat, the lock, a warning in its place.
+  // The microphone goes off with the view: another chat, the lock, a warning in its place. Except
+  // for the lock, what was said stays.
   const recording = useRef<VoiceRecorder | null>(null)
   const gone = useRef(false)
   useEffect(() => {
     gone.current = false
     return () => {
       gone.current = true
-      void recording.current?.cancel()
+      if (recording.current) void keepVoice(room.id, recording.current)
     }
   }, [])
   async function record() {
@@ -253,7 +254,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     if (answered && !latest.current.editing) onEditing(answered)
   }
   if (voice) {
-    return <Recording voice={voice} onEnd={(ready) => {
+    return <Recording voice={voice} onStop={() => (recording.current = null)} onEnd={(ready) => {
       setVoice(null)
       if (ready) void sendSound(ready)
       else onEditing(null)
@@ -324,7 +325,8 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   )
 }
 
-function Recording({ voice, onEnd }: { voice: VoiceRecorder; onEnd: (ready: Ready | null) => void }) {
+/** `onStop`: sent or thrown away. The sound may take a moment to be ready after that. */
+function Recording({ voice, onStop, onEnd }: { voice: VoiceRecorder; onStop: () => void; onEnd: (ready: Ready | null) => void }) {
   const [, tick] = useState(0)
   useEffect(() => {
     const timer = setInterval(() => tick((n) => n + 1), 200)
@@ -336,6 +338,7 @@ function Recording({ voice, onEnd }: { voice: VoiceRecorder; onEnd: (ready: Read
   const end = (work: () => Promise<Ready | null>) => async () => {
     if (ending.current) return
     ending.current = true
+    onStop()
     onEnd((await attempt(work())) ?? null)
   }
   return (

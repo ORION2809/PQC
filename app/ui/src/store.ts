@@ -3,7 +3,7 @@ import { shortName } from './format'
 import { useSyncExternalStore } from 'react'
 import { type Change, changed } from './changes'
 import { code, listen, run, words } from './engine'
-import { forgetMedia, type Ready } from './media'
+import { forgetMedia, type Ready, type VoiceRecorder } from './media'
 import type { AppState, Item, MediaSource, Ringing, RoomSummary, Verification } from './types'
 
 export class Store<T> {
@@ -155,6 +155,15 @@ export async function sendVoice(room: string, ready: Ready, about: { reply_to?: 
   const sent = await attempt(run('timeline.send_file', { room, ...about, ...ready }).then(() => true))
   if (!sent && life === now) unsentVoices.set(room, ready)
   return sent
+}
+/** Someone went to another chat, or answered a call, while they spoke. What they said waits in its chat. */
+export async function keepVoice(room: string, voice: VoiceRecorder) {
+  const now = life
+  if (CLOSED.includes(app.get().phase) || voice.elapsed() < 1000) return void voice.cancel()
+  const ready = await voice.finish().catch(() => null)
+  if (!ready || life !== now) return
+  unsentVoices.set(room, ready)
+  say('Your voice message isn’t sent. It waits in its chat.')
 }
 export function keepDraft(room: string, text: string, wait = 600) {
   // The text box goes a moment after everything else.

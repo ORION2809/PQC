@@ -2984,6 +2984,33 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !came || !read ? null : !right || after !== 1, seen: { came, read: Boolean(read), right: Boolean(right), after } }
     },
   },
+  B137: {
+    words: 'Whoever goes to another chat, or answers a call, while they speak into a voice message loses all of it',
+    async run({ ann, ben, pair, second }) {
+      const waits = () => ann.page.getByText('Not sent', { exact: true }).count()
+      const bubbles = () => ann.page.locator('.bubble').count()
+      // As a person goes, without tidying up first.
+      const go = (room) => ann.page.locator(`[data-room="${room}"]`).click()
+      await ann.enter(second); const before = await until(bubbles, 5000) || 0
+      await ann.button('Record a voice message').click()
+      await ann.page.getByText('Recording', { exact: true }).waitFor(); await wait(2500)
+      await go(pair)
+      await wait(1500)
+      const elsewhere = await waits()
+      await go(second)
+      const kept = await until(waits, 5000)
+      if (kept) { await wait(500); await ann.button('Send voice message').click() }
+      const went = kept && await until(async () => (await bubbles()) === before + 1 && !(await waits()), 20_000)
+      // Sent, and gone to another chat at once: it goes once, and nothing waits.
+      await wait(600); const now = await bubbles()
+      await ann.button('Record a voice message').click()
+      await ann.page.getByText('Recording', { exact: true }).waitFor(); await wait(1500)
+      await ann.button('Send voice message').click(); await go(pair); await wait(4000)
+      await go(second); await wait(2500)
+      const twice = (await bubbles()) - now, left = await waits()
+      return { there: !kept || !went || elsewhere > 0 || twice !== 1 || left > 0, seen: { before, elsewhere, kept, went: Boolean(went), twice, left } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
