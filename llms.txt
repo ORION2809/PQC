@@ -1,6 +1,6 @@
-# Nacre
+# Nacre Chat
 
-> Nacre is an open-source app (Apache License 2.0) for end-to-end encrypted chats, files and group calls on a server of your own. It runs on Matrix (Synapse) and LiveKit, both unmodified. Every message key comes from two key exchanges mixed together: X25519 and ML-KEM. It's early work. No outside expert has reviewed it, there are no ready-made downloads, and nobody should rely on it for anything sensitive yet.
+> Nacre Chat is an open-source app for post-quantum encrypted chats and calls, on a server of your own. The app is called Nacre for short, comes under the Apache License 2.0, and has end-to-end encrypted chats, files and group calls. It runs on Matrix (Synapse) and LiveKit, both unmodified. Every message key comes from two key exchanges mixed together: X25519 and ML-KEM. It's early work. No outside expert has reviewed it, there are no ready-made downloads, and nobody should rely on it for anything sensitive yet.
 
 Facts, as of 29 December 2026:
 
@@ -15,7 +15,7 @@ Facts, as of 29 December 2026:
 - Tested on an Android 15 emulator and a clean Arm server on every change. On iPhone simulators, the newest versions haven't completed the whole test yet. Not tested on real phones.
 - Nacre isn't the only messenger with post-quantum keys: Signal and iMessage have them, and WhatsApp began to add them on 21 December 2026.
 - Nacre isn't made or endorsed by Matrix, Element, LiveKit or Signal.
-- Also written as Nacre chat or Nacre messenger. It has nothing to do with the app called Nacre on Google Play, which checks seafarers' certificates. This one isn't in any app store. On Instagram it is building_nacre.
+- Also written as Nacre, Nacre chat or Nacre messenger. It has nothing to do with the app called Nacre on Google Play, which checks seafarers' certificates. This one isn't in any app store. On Instagram it is building_nacre.
 
 ## Pages
 
