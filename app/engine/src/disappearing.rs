@@ -6,7 +6,7 @@
 //! devices stop showing it on time by themselves.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -45,6 +45,12 @@ struct Ending {
     /// Milliseconds since 1970.
     at: u64,
     own: bool,
+    /// Someone took it back. This is the rest of that work, if it was cut short.
+    #[serde(default)]
+    taken_back: bool,
+    /// The user heard that it didn't work. So it goes on only if the server did get it.
+    #[serde(default)]
+    if_begun: bool,
 }
 
 /// What is going to disappear, kept in the encrypted store.
@@ -52,6 +58,30 @@ struct Ending {
 pub(crate) struct Endings {
     list: tokio::sync::Mutex<Option<BTreeMap<OwnedEventId, Ending>>>,
     changed: tokio::sync::Notify,
+    /// What someone is taking back right now.
+    at_work: std::sync::Mutex<HashSet<OwnedEventId>>,
+}
+
+impl Endings {
+    fn is_at_work(&self, id: &EventId) -> bool {
+        self.at_work.lock().expect("not poisoned").contains(id)
+    }
+}
+
+struct AtWork<'a>(&'a Endings, &'a EventId);
+
+impl<'a> AtWork<'a> {
+    fn on(endings: &'a Endings, id: &'a EventId) -> Self {
+        let mut all = endings.at_work.lock().expect("not poisoned");
+        all.insert(id.to_owned());
+        Self(endings, id)
+    }
+}
+
+impl Drop for AtWork<'_> {
+    fn drop(&mut self) {
+        self.0.at_work.lock().expect("not poisoned").remove(self.1);
+    }
 }
 
 pub(crate) fn now() -> u64 {
@@ -120,7 +150,7 @@ pub(crate) async fn on_this_device(room: &Room, event: &EventId) -> Option<Timel
 ///
 /// An error is about the message itself. `false` means that an earlier version
 /// of it is still there and that trying again can help.
-pub(crate) async fn delete_for_everyone(room: &Room, event: &EventId) -> Result<bool> {
+async fn delete_for_everyone(room: &Room, event: &EventId) -> Result<bool> {
     let client = room.client();
     let cache = client
         .event_cache()
@@ -274,12 +304,35 @@ impl Engine {
                 wait = wait.min(Duration::from_millis(due - now()));
                 continue;
             }
-            crate::ended::remember(&active.client, &id, ending.at).await;
-            active.forget_files_of(&id).await;
+            if active.endings.is_at_work(&id) {
+                continue;
+            }
+            if !ending.taken_back {
+                crate::ended::remember(&active.client, &id, ending.at).await;
+            }
             let Some(room) = active.client.get_room(&ending.room) else {
+                active.forget_files_of(&id).await;
                 gone.push(id);
                 continue;
             };
+            if ending.if_begun {
+                match room.event(&id, None).await {
+                    Ok(event) if is_deleted(event.raw()) => (),
+                    Ok(_) => {
+                        gone.push(id);
+                        continue;
+                    }
+                    Err(error) => {
+                        if is_final(&error.into()) {
+                            gone.push(id);
+                        } else {
+                            wait = wait.min(TRY_AGAIN);
+                        }
+                        continue;
+                    }
+                }
+            }
+            active.forget_files_of(&id).await;
             if !ending.own && !self.may_step_in(&room, &id).await {
                 gone.push(id);
                 continue;
@@ -331,6 +384,8 @@ impl Active {
             // The server writes the time of sending. It can't put the end off.
             at: at.min(now() + seconds * 1000),
             own: json["sender"] == json!(room.own_user_id()),
+            taken_back: false,
+            if_begun: false,
         };
         crate::ended::remember(&self.client, id, ending.at).await;
         self.change_endings(|all| drop(all.insert(id.to_owned(), ending)))
@@ -338,16 +393,49 @@ impl Active {
         self.endings.changed.notify_one();
     }
 
-    /// What is left of a message that was deleted by hand goes as soon as possible.
-    pub(crate) async fn finish_deleting(&self, room: &Room, id: &EventId) {
-        let ending = Ending {
+    /// Delete a message with all its versions because the user says so. That takes several requests,
+    /// so it's written down first: if the app ends in between, the next start goes on.
+    pub(crate) async fn take_back(&self, room: &Room, id: &EventId) -> Result<()> {
+        let mut rest = Ending {
             room: room.room_id().to_owned(),
             at: now(),
             own: true,
+            taken_back: true,
+            if_begun: false,
         };
-        self.change_endings(|all| drop(all.insert(id.to_owned(), ending)))
-            .await;
+        let at_work = AtWork::on(&self.endings, id);
+        // If it can't be written down, it's still worth a try.
+        let before = self.endings().await.get(id).cloned();
+        self.put_ending(id, Some(rest.clone())).await;
+        let result = delete_for_everyone(room, id).await;
+        match &result {
+            Ok(true) => {
+                self.forget_files_of(id).await;
+                self.put_ending(id, None).await;
+            }
+            Ok(false) => {
+                self.forget_files_of(id).await;
+            }
+            // An answer that didn't get here says nothing about what the server did.
+            Err(error) if error.code == "offline" && before.is_none() => {
+                rest.if_begun = true;
+                self.put_ending(id, Some(rest)).await;
+            }
+            Err(_) => self.put_ending(id, before).await,
+        }
+        drop(at_work);
         self.endings.changed.notify_one();
+        result.map(|_| ())
+    }
+
+    async fn put_ending(&self, id: &EventId, ending: Option<Ending>) {
+        self.change_endings(|all| {
+            match ending {
+                Some(ending) => drop(all.insert(id.to_owned(), ending)),
+                None => drop(all.remove(id)),
+            };
+        })
+        .await;
     }
 
     /// In a chat that is deleted nothing has to disappear any more.
