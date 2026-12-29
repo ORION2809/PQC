@@ -2243,6 +2243,27 @@ const BUGS = {
       return { there: !(back && changed && !texts.includes('a secret') && !texts.includes('the first plan')), seen: { texts } }
     },
   },
+  B115: {
+    words: 'On a busy computer, someone types a name into the search and presses the arrow and Enter at once: no chat opens, or the wrong one, and typing goes nowhere',
+    async run({ ann, ben }, c) {
+      for (const name of ['Garden', 'Sailing', 'Choir practice', 'Neighbours', 'Zebra crossing']) await c.together(ann.owner, [ben.owner], name)
+      // Something newer than what is looked for stands above it.
+      await ann.home(); await wait(800)
+      const cdp = await ann.page.context().newCDPSession(ann.page)
+      const wrong = []
+      for (const [name, keys] of [['Garden', ['ArrowDown', 'Enter']], ['Sailing', ['Enter']], ['Choir', ['ArrowDown', 'Enter']], ['Neigh', ['Enter']]]) {
+        await cdp.send('Emulation.setCPUThrottlingRate', { rate: 12 })
+        await ann.page.keyboard.press('Control+k')
+        await ann.page.keyboard.type(name)
+        for (const key of keys) await ann.page.keyboard.press(key)
+        const right = await until(async () => { const now = await ann.look(); return now.title?.startsWith(name) && await ann.page.evaluate(() => document.activeElement?.tagName === 'TEXTAREA') }, 8000)
+        await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 })
+        if (!right) wrong.push([name, (await ann.look()).title])
+        await ann.home(); await wait(300)
+      }
+      return { there: wrong.length > 0, seen: wrong }
+    },
+  },
   B114: {
     words: 'Cells copied from a table bring a picture of themselves along: pasting them offers to send the picture, and the words can’t be pasted',
     async run({ ann, ben }, c) {

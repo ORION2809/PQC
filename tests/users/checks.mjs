@@ -141,7 +141,7 @@ export async function check({ world, book, people, note, shots }) {
         const blocked = g.owner.everBlocked.has(one.sender)
         // What shows nowhere went by a timer that its sender's phone still had.
         const others = gadgets.some((other) => other !== g && shown.get(other).get(room)?.some((shows) => shows.event === one.id))
-        if (!blocked && others) add('missing', 'A message that others see isn’t there', { ...where, seen: { event: one.id, token: text.token, at: one.at, afterJoining: right.since, invited: right.invited, engine: await g.diagnose(room, one.id) } })
+        if (!blocked && others) add('missing', 'A message that others see isn’t there', { ...where, seen: { event: one.id, token: text.token, at: one.at, afterJoining: right.since, invited: right.invited, engine: await g.diagnose(room, one.id, one.at) } })
       }
       // The list says the same as the chat.
       const line = list.get(room)
