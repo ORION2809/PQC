@@ -19,6 +19,8 @@ export type AppState = {
   server?: string
   protection?: Protection
   connection?: 'online' | 'connecting' | 'offline'
+  /** Approved an hour ago or earlier, and the user hasn't said yet that they know them. */
+  new_devices?: { id: string; name: string | null; at: number }[]
 }
 
 export type Content = {

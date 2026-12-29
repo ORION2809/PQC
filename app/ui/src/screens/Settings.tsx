@@ -171,7 +171,37 @@ function ProtectionPage() {
   )
 }
 
-type Device = { id: string; name: string | null; last_seen: number | null; this: boolean; approved: boolean; certificate: boolean }
+type Device = { id: string; name: string | null; last_seen: number | null; this: boolean; approved: boolean; certificate: boolean; added?: number | null }
+
+/** Whoever adds a device to someone's account reads everything from then on. So its owner is asked. */
+export function NewDevices() {
+  const { new_devices: added = [], phase } = useStore(app)
+  const which = added.map((device) => device.id).join()
+  const [page, setPage] = useState<'devices' | 'account' | null>(null)
+  /** Looked at, but not answered. The next start asks again, and another device does at once. */
+  const [later, setLater] = useState('')
+  if (phase !== 'ready') return null
+  if (page) {
+    return (
+      <Dialog key={page} title={TITLES[page]} onClose={() => { setPage(null); setLater(which) }} wide>
+        {page === 'devices' ? <DevicesPage onAccount={() => setPage('account')} /> : <AccountPage />}
+      </Dialog>
+    )
+  }
+  if (!which || later === which) return null
+  const one = added.length === 1
+  return (
+    <Dialog title={one ? 'Did you add this device?' : 'Did you add these devices?'} footer={
+      <>
+        <Button look="plain" className="danger-text" onClick={() => setPage('devices')}>No</Button>
+        <Button look="main" onClick={() => attempt(run('trust.know_devices', { devices: added.map((device) => device.id) }))}>{one ? 'Yes, it’s mine' : 'Yes, they’re mine'}</Button>
+      </>
+    }>
+      {added.map((device) => <Row key={device.id} icon={Laptop} title={device.name || 'Unnamed device'} hint={`New since ${exactly(device.at)}`} />)}
+      <p>{one ? 'It' : 'They'} can read your chats. If you don’t know {one ? 'it' : 'one of them'}, remove it, then change your password and your recovery key.</p>
+    </Dialog>
+  )
+}
 
 function DevicesPage({ onAccount }: { onAccount: () => void }) {
   const [list, setList] = useState<Device[] | null>(null)
@@ -189,7 +219,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
           <Row
             icon={device.approved ? Laptop : ShieldAlert}
             title={device.name || 'Unnamed device'}
-            hint={`${device.this ? 'This device' : device.last_seen ? `Last seen ${exactly(device.last_seen)}` : 'Not seen yet'}${device.approved ? (device.this || device.certificate ? '' : ' · Needs the new version. Contacts can’t reach it later on.') : ' · Not approved'}`}
+            hint={`${device.this ? 'This device' : device.last_seen ? `Last seen ${exactly(device.last_seen)}` : 'Not seen yet'}${device.approved ? (device.this || device.certificate ? '' : ' · Needs the new version. Contacts can’t reach it later on.') : ' · Not approved'}${device.added ? ` · New since ${exactly(device.added)}` : ''}`}
           />
           <div className="card-actions">
             <Button look="plain" onClick={() => setRenaming(device)}>Rename</Button>

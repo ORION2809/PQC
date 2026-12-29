@@ -161,7 +161,7 @@ function boxes(bytes: Uint8Array, from: number, to: number): Box[] {
 }
 
 /**
- * Empties the parts of a video that say where and with what it was made. Nothing moves, so that it
+ * Empties the parts of a video that say where, when and with what it was made. Nothing moves, so that it
  * still plays. False when something like that can stand elsewhere, or when it isn't clear.
  */
 export function cleanVideo(bytes: Uint8Array): boolean {
@@ -178,6 +178,8 @@ function cleanMp4(bytes: Uint8Array): boolean {
     bytes.set([...'free'].map((letter) => letter.charCodeAt(0)), at + 4)
     bytes.fill(0, start, end)
   }
+  // The time is in the same place in each of these boxes, twice, and longer in the newer kind.
+  const undate = (all: Box[]) => all.filter(({ name }) => ['mvhd', 'tkhd', 'mdhd'].includes(name)).forEach(({ start, end }) => bytes.fill(0, start + 4, Math.min(end, start + (bytes[start] === 1 ? 20 : 12))))
   const about = (all: Box[]) => all.filter(({ name }) => ['udta', 'meta', 'uuid', 'free', 'skip'].includes(name)).forEach(empty)
   const top = boxes(bytes, 0, bytes.length)
   const film = top.find(({ name }) => name === 'moov')
@@ -190,12 +192,18 @@ function cleanMp4(bytes: Uint8Array): boolean {
     about(parts)
     // Some cameras write the place into a track of its own, next to picture and sound.
     const media = parts.find(({ name }) => name === 'mdia')
-    const kind = media && boxes(bytes, media.start, media.end).find(({ name }) => name === 'hdlr')
+    const within = media ? boxes(bytes, media.start, media.end) : []
+    const kind = within.find(({ name }) => name === 'hdlr')
     if (!media || !kind) return false
     const holds = letters(bytes, kind.start + 8)
     const says = new TextDecoder('latin1').decode(bytes.subarray(media.start, media.end))
     if (!['vide', 'soun', 'tmcd'].includes(holds) && !(holds === 'meta' && /mebx/.test(says) && !/location|gps/i.test(says))) return false
+    undate(parts)
+    undate(within)
+    // The name that a camera or a program gives to a track.
+    bytes.fill(0, Math.min(kind.end, kind.start + 24), kind.end)
   }
+  undate(inside)
   about(inside)
   about(top)
   return true
@@ -213,7 +221,34 @@ function cleanWebm(bytes: Uint8Array): boolean {
     }
     return { value, next: at + length, open }
   }
-  const [SEGMENT, CLUSTER, TAGS, ATTACHMENTS] = [0x18538067, 0x1f43b675, 0x1254c367, 0x1941a469]
+  const [SEGMENT, CLUSTER, TAGS, ATTACHMENTS, CHAPTERS] = [0x18538067, 0x1f43b675, 0x1254c367, 0x1941a469, 0x1043a770]
+  const [INFO, TRACKS, TRACK] = [0x1549a966, 0x1654ae6b, 0xae]
+  // A title, a name, a date, names of files, and a sum over what is changed here.
+  const SAYS = [0x7ba9, 0x536e, 0x4461, 0x7384, 0x3c83ab, 0x3e83bb, 0xbf]
+  const PROGRAMS = [0x4d80, 0x5741]
+  /** An empty space as long as before. */
+  const empty = (at: number, end: number) => {
+    const room = end - at
+    if (room < 2) return false
+    bytes.fill(0, at, end)
+    bytes[at] = 0xec
+    if (room < 9) bytes[at + 1] = 0x80 | (room - 2)
+    else new DataView(bytes.buffer, bytes.byteOffset).setBigUint64(at + 1, (1n << 56n) | BigInt(room - 9))
+    return true
+  }
+  const inside = (from: number, to: number): boolean => {
+    for (let at = from; at < to; ) {
+      const id = number(at, true)
+      const size = number(id.next, false)
+      const end = size.next + size.value
+      if (size.open || end > to) return false
+      if (SAYS.includes(id.value) && !empty(at, end)) return false
+      if (PROGRAMS.includes(id.value)) bytes.fill(0x20, size.next, end)
+      if (id.value === TRACK && !inside(size.next, end)) return false
+      at = end
+    }
+    return true
+  }
   for (let at = 0; at < bytes.length; ) {
     const id = number(at, true)
     const size = number(id.next, false)
@@ -228,15 +263,18 @@ function cleanWebm(bytes: Uint8Array): boolean {
     }
     const end = size.next + size.value
     if (end > bytes.length) return false
-    if (id.value === TAGS || id.value === ATTACHMENTS) {
-      // One byte of name, and seven less one for the length: an empty space as long as before.
-      const room = end - at
-      if (room < 9) return false
-      bytes.fill(0, at, end)
-      bytes[at] = 0xec
-      new DataView(bytes.buffer, bytes.byteOffset).setBigUint64(at + 1, (1n << 56n) | BigInt(room - 9))
-    }
+    if ([TAGS, ATTACHMENTS, CHAPTERS].includes(id.value) && !empty(at, end)) return false
+    if ([INFO, TRACKS].includes(id.value) && !inside(size.next, end)) return false
     at = end
   }
   return true
+}
+
+/**
+ * What a camera or a phone calls a picture says when it was made, and a screenshot also of which
+ * app. A name that a person gave stays.
+ */
+export function plainName(name: string, kind: 'Photo' | 'Video'): string {
+  const given = !/^(img|vid|pxl|mvimg|dsc|dcim|burst|screen|signal-|whatsapp|photo[-_ ]\d)|(19|20)\d\d\D?\d\d\D?\d\d|\d{9}/i.test(name)
+  return given ? name : kind + (/\.\w{1,5}$/.exec(name)?.[0].toLowerCase() ?? '')
 }

@@ -14,6 +14,7 @@ const _: () = assert!(
 mod account;
 mod calls;
 mod clock;
+mod devices;
 mod disappearing;
 mod ended;
 mod error;
@@ -101,6 +102,7 @@ pub(crate) struct Active {
     pub endings: Arc<disappearing::Endings>,
     /// Whoever changes the backup or uploads to it takes turns.
     pub backup: Mutex<()>,
+    pub own_devices: Mutex<()>,
     pub files: files::Files,
     pub gone: gone::GoneChats,
     pub missing: keys::Missing,

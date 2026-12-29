@@ -1,7 +1,7 @@
 /** Files: opening encrypted ones, and getting ones ready to send. All of it happens on the device. */
 import { useEffect, useState } from 'react'
 import { run } from './engine'
-import { cleaned, cleanVideo, kindOf, moves, sizeOf } from './pictures'
+import { cleaned, cleanVideo, kindOf, moves, plainName, sizeOf } from './pictures'
 import { notHere, useStore } from './store'
 import { PHONE } from './system'
 import type { MediaSource } from './types'
@@ -230,16 +230,17 @@ export async function prepare(file: File, original = false): Promise<{ ready: Re
   const kind = kindOf(bytes)
   const video = mime.startsWith('video/') || ((kind === 'mp4' || kind === 'webm') && !mime.startsWith('audio/'))
   const picture = !video && (mime.startsWith('image/') || (kind !== null && kind !== 'mp4' && kind !== 'webm'))
+  const name = original || !(picture || video) ? file.name : plainName(file.name, video ? 'Video' : 'Photo')
   let clean = original || !(picture || video)
   if (picture && !original) {
     // Drawing would leave only the first picture of one that moves.
     const same = moves(bytes) ? cleaned(bytes) : null
-    if (same) return { ready: { name: file.name, mime: `image/${kind}`, data: await toBase64(new Blob([same])), ...sizeOf(same) }, clean: true }
+    if (same) return { ready: { name, mime: `image/${kind}`, data: await toBase64(new Blob([same])), ...sizeOf(same) }, clean: true }
     const drawn = moves(bytes) ? null : await redrawn(file)
     if (drawn) {
       const { full, small } = drawn
       const ready = {
-        name: file.name.replace(/\.\w+$/, '') + '.jpg',
+        name: name.replace(/\.\w+$/, '') + '.jpg',
         mime: 'image/jpeg',
         data: await toBase64(full.blob),
         width: full.width,
@@ -253,7 +254,7 @@ export async function prepare(file: File, original = false): Promise<{ ready: Re
   }
   const still = video ? await firstFrame(file).catch(() => null) : null
   if (video && !original) clean = cleanVideo(bytes)
-  return { ready: { name: file.name, mime, data: await toBase64(new Blob([bytes])), ...still }, clean }
+  return { ready: { name: clean ? name : file.name, mime, data: await toBase64(new Blob([bytes])), ...still }, clean }
 }
 
 async function firstFrame(file: File): Promise<Partial<Ready>> {
