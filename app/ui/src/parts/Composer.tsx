@@ -31,6 +31,8 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   const me = useStore(app).user_id
   const [text, setText] = useState(() => draftOf(room.id))
   const [files, setFiles] = useState<File[]>([])
+  const waiting = useRef(files)
+  waiting.current = files
   const [emoji, setEmoji] = useState(false)
   const [voice, setVoice] = useState<VoiceRecorder | null>(null)
   const [unsent, setUnsent] = useState(() => unsentVoices.get(room.id) ?? null)
@@ -225,8 +227,10 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
 
   const add = (list: FileList | File[] | null | undefined) => {
     if (!list?.length) return
-    if (list.length > MOST_FILES) say(`${MOST_FILES} files can go at a time, so the last ${list.length - MOST_FILES} are left out.`, 'error')
-    setFiles([...list].slice(0, MOST_FILES))
+    // Whoever drags a second photo into the window wants to send both.
+    const all = [...waiting.current, ...list]
+    if (all.length > MOST_FILES) say(`${MOST_FILES} files can go at a time, so the last ${all.length - MOST_FILES} are left out.`, 'error')
+    setFiles((waiting.current = all.slice(0, MOST_FILES)))
   }
   const onPaste = (event: ClipboardEvent) => {
     const { files } = event.clipboardData
@@ -328,7 +332,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
         )}
       </div>
       {emoji && <EmojiPicker onClose={() => setEmoji(false)} onPick={insert} />}
-      {files.length > 0 && <SendFiles files={files} onLeft={setFiles} room={room} disappearing={disappearing} replyTo={editing?.item.event} onClose={() => { setFiles([]); onEditing(null) }} />}
+      {files.length > 0 && <SendFiles files={files} onLeft={setFiles} room={room} disappearing={disappearing} replyTo={editing?.kind === 'reply' ? editing.item.event : null} onClose={() => { setFiles([]); if (editing?.kind === 'reply') onEditing(null) }} />}
     </footer>
   )
 }
@@ -386,6 +390,9 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
   }, [files])
 
   const sending = useRef(false)
+  /** Another one can come while the first ones go out. */
+  const now = useRef(files)
+  now.current = files
   const went = useRef(false)
   const answers = useRef(replyTo)
   const open = useRef(true)
@@ -422,7 +429,7 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
       }
     }
     // Those that didn't go, also from an earlier try.
-    const rest = files.filter((file) => !these.includes(file) || left.includes(file) || unclear.includes(file))
+    const rest = now.current.filter((file) => !these.includes(file) || left.includes(file) || unclear.includes(file))
     if (!rest.length) return onClose()
     setCaption(words)
     onLeft(rest)

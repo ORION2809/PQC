@@ -3232,6 +3232,37 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: seen.some((one, index) => one !== `Before I go ${[0, 100, 300][index]}`), seen }
     },
   },
+  B147: {
+    words: 'Someone drags a second photo into the window with the first one, and only the second goes out. And a photo that’s dropped while a message is being changed goes out as an answer to it, and the change is gone',
+    async run({ ann, ben, pair }) {
+      const drop = (name) => ann.page.evaluate((name) => {
+        const data = new DataTransfer(); data.items.add(new File([new Uint8Array(200).fill(name.length)], name, { type: 'application/x-thing' }))
+        const to = document.querySelector('dialog[open]') ?? document.querySelector('.conversation')
+        to.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }))
+      }, name)
+      const mark = Date.now() % 10000
+      await ann.enter(pair)
+      await drop(`one ${mark}.bin`); await wait(500); await drop(`two ${mark}.bin`); await wait(500)
+      const shown = await ann.page.locator('.file-previews figure b').allTextContents()
+      await ann.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click()
+      await ann.page.getByRole('dialog').waitFor({ state: 'detached', timeout: 20_000 })
+      await ann.field.fill(`to be changed ${mark}`); await ann.page.keyboard.press('Enter'); await settled(ann); await wait(500)
+      await ann.page.locator('.bubble', { hasText: `to be changed ${mark}` }).click({ button: 'right' })
+      await ann.page.getByRole('menuitem', { name: 'Edit' }).click()
+      await ann.field.fill(`it was changed ${mark}`)
+      await drop(`three ${mark}.bin`); await wait(500)
+      await ann.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click()
+      await ann.page.getByRole('dialog').waitFor({ state: 'detached', timeout: 20_000 }); await wait(500)
+      const stays = await box(ann)
+      if (stays === `it was changed ${mark}`) await ann.button('Save').click()
+      const all = () => ben.page.evaluate((room) => window.ear.run('timeline.open', { room }).then(({ items }) => items.map((one) => ({ text: one.text, file: one.file?.name, reply: Boolean(one.reply) }))), pair)
+      const came = await until(async () => { const list = await all(); return list.some((one) => one.file === `three ${mark}.bin`) && list }, 20_000)
+      await wait(1500)
+      const mine = (await all()).filter((one) => `${one.text} ${one.file}`.includes(String(mark)))
+      await ann.field.fill(''); await ann.home()
+      return { there: !came ? null : shown.length !== 2 || !mine.some((one) => one.file === `one ${mark}.bin`) || mine.some((one) => one.reply) || stays !== `it was changed ${mark}`, seen: { shown, stays, mine } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
