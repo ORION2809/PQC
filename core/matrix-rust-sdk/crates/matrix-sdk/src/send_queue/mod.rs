@@ -1066,7 +1066,7 @@ impl RoomSendQueue {
                                 #[cfg_attr(not(feature = "post-quantum"), allow(unused_mut))]
                                 let mut event = build_timeline_event(
                                     &event_id,
-                                    MilliSecondsSinceUnixEpoch::now().get(),
+                                    sent_at().get(),
                                     room.client().user_id().expect("Client must be logged-in"),
                                     &event_type,
                                     event.into_json(),
@@ -1182,7 +1182,7 @@ impl RoomSendQueue {
 
                                 let event = build_redaction_event(
                                     &event_id,
-                                    MilliSecondsSinceUnixEpoch::now().get(),
+                                    sent_at().get(),
                                     room.client().user_id().expect("Client must be logged-in"),
                                     &redacts,
                                     reason.as_deref(),
@@ -3832,6 +3832,16 @@ fn canonicalize_dependent_requests(
     }
 
     by_txn.into_values().flat_map(|entries| entries.into_iter().cloned()).collect()
+}
+
+/// When the server got what it has just taken. The copy that is kept here isn't
+/// replaced by the server's, so with the time of a clock that is wrong it would
+/// disappear too early or too late.
+fn sent_at() -> MilliSecondsSinceUnixEpoch {
+    #[cfg(feature = "post-quantum")]
+    return crate::server_clock::there();
+    #[cfg(not(feature = "post-quantum"))]
+    MilliSecondsSinceUnixEpoch::now()
 }
 
 fn build_timeline_event(

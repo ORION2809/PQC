@@ -1518,8 +1518,11 @@ const BUGS = {
       await g.button('Voice call').click()
       const rang = await until(() => mia.page.getByTestId('incoming').isVisible(), 12_000)
       await g.button('Leave the call').first().click({ timeout: 3000 }).catch(() => {})
+      // Her own message goes in time too, by the clock that she sees.
+      const own = (await run(mia, 'timeline.open', { room })).items?.findLast((one) => one.own && one.expires_at)
+      const left = own && Math.round((own.expires_at - await mia.page.evaluate(() => Date.now())) / 1000)
       mia.engine.clock(0)
-      return { there: !rang || Object.values(read).some((all) => all.split(', ').length !== 2), seen: { rang: Boolean(rang), read } }
+      return { there: !rang || !(left > 200 && left < 310) || Object.values(read).some((all) => all.split(', ').length !== 2), seen: { rang: Boolean(rang), read, left } }
     },
   },
   B73: {

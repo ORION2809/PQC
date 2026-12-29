@@ -21,7 +21,7 @@ export async function check({ world, book, people, note, shots }) {
   for (const g of gadgets) { g.engine.line.set('good'); g.engine.fullDisk(false) }
   await Promise.all(gadgets.map(async (g) => {
     if (!g.engine.alive()) add('engine-died', 'The app’s engine ended by itself', { device: g.name })
-    for (let tries = 0; tries < 3 && (await g.look()).call; tries++) { await g.button('Leave the call').first().click({ timeout: 4000 }).catch(() => {}); await wait(500) }
+    for (let tries = 0; tries < 3 && (await g.look()).call; tries++) { if ((await g.look()).dialogs.length) await g.tidy(); await g.button('Leave the call').first().click({ timeout: 4000 }).catch(() => {}); await wait(500) }
     if ((await g.look()).call) add('call-stays', 'A call can’t be left', { device: g.name, seen: await g.look() })
     await g.tidy()
   }))
