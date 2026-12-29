@@ -158,7 +158,7 @@ function ProtectionPage() {
           <li>Your address, name and picture, the names of your devices, your internet address, and when you’re online.</li>
           <li>Who is in which chat, the names of groups, and when messages are sent and how big they are.</li>
           <li>When there’s a call and who is in it.</li>
-          <li>How far you’ve read, whom you blocked, and which chats you muted, pinned or archived.</li>
+          <li>How far you’ve read, in which chat you’re writing, whom you blocked, and which chats you muted, pinned or archived.</li>
         </ul>
       </section>
       <section>
@@ -300,7 +300,7 @@ function LockPage() {
   }
   return (
     <div className="stack">
-      <p>Everything on this device is encrypted with your passcode. If you forget it, sign in again with your recovery key.</p>
+      <p>Everything on this device is encrypted with your passcode. If you forget it, nobody can open these chats. You can sign in again with your recovery key then, but only the messages that the server still has come back.</p>
       {short && <p className="notice"><ShieldAlert size={18} aria-hidden /> Your passcode is short, so it’s quickly guessed. Change it to one with at least 6 characters.</p>}
       <Field label="Lock after">{(id) => (
         <select id={id} value={after} onChange={(event) => lockAfter.set(Number(event.target.value))}>
