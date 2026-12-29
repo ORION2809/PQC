@@ -28,6 +28,13 @@ export async function open({ webgl = true, reduced = false, width = 1280, height
   const shot = (file) => { const px = new Uint8Array(width * height * 4); gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, px); const c = createCanvas(width, height), g = c.getContext('2d'), im = g.createImageData(width, height); for (let r = 0; r < height; r++) im.data.set(px.subarray((height - 1 - r) * width * 4, (height - r) * width * 4), r * width * 4); g.putImageData(im, 0, 0); writeFileSync(file, c.toBuffer('image/png')) }
   return { w, d, go, click, wait, errors, shot, startup: Date.now() - t, text: (s) => d.querySelector(s).textContent, gl: () => gl, scroll: (v) => { y = v; w.dispatchEvent(new w.Event('scroll')) } }
 }
+// The marked chapter follows the reader, and what lies on the light sheet turns dark.
+async function marks(p) {
+  for (const [id, name, dark] of [['call', 'A call', false], ['facts', 'The facts', true], ['home', 'Your turn', false], ['storm', 'Broken messages', false]]) {
+    await p.go(id); assert.equal(p.text('.rail [aria-current]'), name); assert.equal(p.d.querySelectorAll('.rail [aria-current]').length, 1)
+    for (const c of ['ink-top', 'ink-side']) assert.equal(p.d.documentElement.classList.contains(c), dark, id + ' ' + c)
+  }
+}
 const parts = {
   async controls() {
   const p = await open({ width: 240, height: 160, phone: true }), { d, text } = p; await p.wait(1500)
@@ -41,11 +48,11 @@ const parts = {
   await p.click('#flood', 6000); for (let i = 0; i < 40 && !/None opened/.test(text('#stormSays')); i++) await p.wait(500); assert.match(text('#stormSays'), /1,000 broken copies .* None opened/); console.log(' ', text('#stormSays'))
   await p.go('server'); const say = d.querySelector('#say'); say.value = '<img src=x onerror=1> “ok”'; say.dispatchEvent(new p.w.Event('input')); const e = JSON.parse(text('#event')); assert.equal(e.content.algorithm, 'm.megolm.v1.aes-sha2'); assert.ok(!text('#event').includes('onerror')); assert.equal(d.querySelectorAll('#event img').length, 0)
   await p.go('group'); await p.click('#leave'); assert.match(text('#groupSays'), /59 devices/); await p.click('#leave'); assert.match(text('#groupSays'), /58 devices/); await p.click('#back'); assert.match(text('#groupSays'), /^60/)
-  await p.go('call'); p.w.seen(); await p.wait(300); await p.go('home'); assert.equal(p.gl().getError(), 0); assert.deepEqual(p.errors, [])
+  await p.go('call'); p.w.seen(); await p.wait(300); await p.go('home'); assert.equal(p.gl().getError(), 0); await marks(p); assert.match(text('.hint'), /Point at any plate/); assert.deepEqual(p.errors, [])
   console.log('page: every control does what its words say, with WebGL2; first script run', p.startup, 'ms')
   },
   async pictures() {
-  const q = await open({ webgl: false }); await q.wait(200); assert.ok(q.d.documentElement.classList.contains('still')); await q.go('mix'); await q.click('#breakX'); assert.match(q.text('#mixSays'), /stays shut/); assert.match(q.d.querySelector('#stage img').src, /mix\.webp/); assert.deepEqual(q.errors, []); console.log('page: works without WebGL, with pictures'); q.w.close()
+  const q = await open({ webgl: false }); await q.wait(200); assert.ok(q.d.documentElement.classList.contains('still')); await q.go('mix'); await q.click('#breakX'); assert.match(q.text('#mixSays'), /stays shut/); assert.match(q.d.querySelector('#stage img').src, /mix\.webp/); await marks(q); assert.match(q.text('.hint'), /can’t draw the 3D/); assert.doesNotMatch(q.text('#turnSays') + q.text('#stormSays'), /Gold|plate/); assert.deepEqual(q.errors, []); console.log('page: works without WebGL, with pictures'); q.w.close()
   },
   async reduced() {
   const r = await open({ reduced: true, width: 240, height: 160, phone: true }); await r.wait(500); await r.go('ratchet', 800); await r.click('#stealAll'); assert.deepEqual(r.errors, []); console.log('page: works with reduced motion'); r.w.close()

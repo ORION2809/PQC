@@ -24,7 +24,11 @@ $$('[data-hex]').forEach((el) => words(el, hex(keys[el.dataset.hex], 32)))
 
 // ---- 2. The world. Without WebGL2 each scene is a picture.
 let world = null, level = 0
-const still = () => { root.classList.add('still'); root.classList.remove('live'); world = null }
+const still = () => {
+  root.classList.add('still'); root.classList.remove('live'); world = null
+  words($('.hint'), 'This browser can’t draw the 3D scenes, so you see pictures of them. Everything you can press still runs the real encryption.')
+  words($('#turnSays'), 'Steal something and see how far it gets you.'); words($('#stormSays'), 'Break something and see whether it opens.')
+}
 try {
   const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' })
   if (!gl) throw new Error('no WebGL2')
@@ -88,7 +92,7 @@ function placeTags(u) {
 
 // ---- 6. The frame
 let pointer = null, touch = 0, wanted = 0, pick = -1, nudge = [0, 0], aim = [0, 0], running = false, slow = [], lastU = -1, time = 0, before = 0, calmU = -1
-function resize() { measure(); if (world) { const cap = [small ? 2 : 1.75, 1.35, 1, .75][level] ?? .75; world.resize(stage.clientWidth, stage.clientHeight, Math.min(devicePixelRatio || 1, cap)) } calmU = -1; wake() }
+function resize() { measure(); if (world) { const cap = [small ? 2 : 1.75, 1.35, 1, .75][level] ?? .75; world.resize(stage.clientWidth, stage.clientHeight, Math.min(devicePixelRatio || 1, cap)) } calmU = -1; place(); wake() }
 function tick(now) {
   running = false
   if (!world || document.hidden) return
@@ -105,7 +109,6 @@ function tick(now) {
     }
     world.need(Math.min(scenes.length - 1, w.i + 1))
   } else if (!quiet.matches) setTimeout(wake, 200)
-  if (w.i !== lastU) { lastU = w.i; arrive(w.i) }
   if (!root.classList.contains('live')) requestAnimationFrame(() => root.classList.add('live'))
 }
 function wake() { if (!running && world) { running = true; requestAnimationFrame(tick) } }
@@ -128,7 +131,7 @@ addEventListener('pointerdown', (e) => { pointer = at(e); wanted = onWords(e) ? 
 addEventListener('click', (e) => { if (e.isTrusted && !onWords(e)) { look(e); if (pick >= 0 && where().i === index.storm) hit(pick) } })
 addEventListener('pointerup', (e) => { if (e.pointerType !== 'mouse') wanted = 0 }, { passive: true })
 document.addEventListener('pointerleave', () => { wanted = 0; pick = -1; byteBox.style.opacity = 0 })
-addEventListener('scroll', () => { if (pick >= 0) { pick = -1; byteBox.style.opacity = 0 } if (!world) picture(); wake() }, { passive: true })
+addEventListener('scroll', () => { if (pick >= 0) { pick = -1; byteBox.style.opacity = 0 } if (!world) picture(); place(); wake() }, { passive: true })
 
 // ---- 8. Break one half
 const broken = { X: false, K: false }
@@ -169,7 +172,7 @@ function steal(whole) {
     : open.length > 1 ? `With all the keys of that moment you read message ${i} and the answer, ${i + 1}. Then a fresh pair of keys comes in that you never had, and you’re out again. Everything before stays shut too.` : `This is the last message, so you get only message ${i}.`)
   ping(open.length > 1 ? 1 : 3)
 }
-slider.addEventListener('input', () => { loot = null; words($('#turnSays'), 'Steal something and see how far it gets you. Gold chambers are the ones that open.'); chamber(); ping(+slider.value % 5) })
+slider.addEventListener('input', () => { loot = null; words($('#turnSays'), 'Steal something and see how far it gets you.' + (world ? ' Gold chambers are the ones that open.' : '')); chamber(); ping(+slider.value % 5) })
 $('#stealChain').addEventListener('click', () => steal(false)); $('#stealAll').addEventListener('click', () => steal(true))
 
 // ---- 10. Broken copies
@@ -225,7 +228,13 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { be
 
 // ---- 14. Chapters
 const rail = $('.rail ol'), chapters = $$('[data-name]').map((s) => { const li = document.createElement('li'), a = document.createElement('a'), t = document.createElement('span'); a.href = '#' + s.id; t.textContent = s.dataset.name; a.append(t); li.append(a); rail.append(li); return { a, i: index[s.id] ?? index.call + .5 } })
-function arrive(i) { const on = paper.getBoundingClientRect().top < innerHeight * .5 && paper.getBoundingClientRect().bottom > innerHeight * .5 ? index.call + .5 : i; let now = chapters[0]; for (const c of chapters) if (c.i <= on) now = c; chapters.forEach((c) => c === now ? c.a.setAttribute('aria-current', 'true') : c.a.removeAttribute('aria-current')); chord(i) }
+// Which chapter is on the screen, and what lies on the light sheet and so has to be dark.
+let spot = -1
+function place() {
+  const r = paper.getBoundingClientRect(), on = (y) => r.top < y && r.bottom > y, half = on(innerHeight * .5), i = where().i, now = half ? index.call + .5 : i
+  root.classList.toggle('ink-top', on(36)); root.classList.toggle('ink-side', half); if (now !== spot) { spot = now; lastU = i; arrive(now) }
+}
+function arrive(on) { let now = chapters[0]; for (const c of chapters) if (c.i <= on) now = c; chapters.forEach((c) => c === now ? c.a.setAttribute('aria-current', 'true') : c.a.removeAttribute('aria-current')); chord(Math.floor(on)) }
 
 // ---- 15. Sound, made here and off until someone asks for it
 let audio = null

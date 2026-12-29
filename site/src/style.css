@@ -28,6 +28,7 @@ a { color: inherit; text-underline-offset: .2em; text-decoration-thickness: 1px 
 .mark { display: inline-flex; align-items: center; gap: 9px; margin-right: auto; min-height: 44px; font-weight: 700; font-size: 1.125rem; text-decoration: none; letter-spacing: -.01em }
 .top button, .top .go { min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 22px; border: 1px solid var(--line); background: var(--glass); color: var(--ink); font: 550 .9375rem Grotesk, system-ui, sans-serif; text-decoration: none; cursor: pointer }
 .top button[aria-pressed=true] { background: #fff; color: #10282a }
+.ink-top .mark { color: #10282a } .ink-side .rail a:not([aria-current])::before { background: #10282a }
 .rail { position: fixed; z-index: 4; right: 10px; top: 50%; transform: translateY(-50%) }
 .rail ol { list-style: none; display: grid }
 .rail a { position: relative; display: grid; place-items: center; width: 34px; height: 30px }
