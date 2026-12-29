@@ -27,11 +27,13 @@ async function on(userAgent, maxTouchPoints = 0, takes = true) {
 }
 const [WINDOWS, MAC, LINUX, IPHONE] = ['Windows NT 10.0; Win64; x64', 'Macintosh; Intel Mac OS X 10_15_7', 'X11; Linux x86_64', 'iPhone; CPU iPhone OS 18_0 like Mac OS X']
 
-test('On Windows a saved file says that it came from elsewhere, once it’s there', async () => {
-  const windows = await on(WINDOWS)
-  assert.ok(await windows.saveFile('notes.exe', new Blob(['MZ'])))
-  assert.deepEqual(windows.commands(), ['plugin:dialog|save', 'plugin:fs|write_file', 'came_from_elsewhere'])
-  assert.deepEqual(windows.asked.at(-1)[1], { path: PLACE })
+test('A saved file says that it came from elsewhere, once it’s there', async () => {
+  for (const system of [WINDOWS, MAC]) {
+    const { saveFile, commands, asked } = await on(system)
+    assert.ok(await saveFile('notes.exe', new Blob(['MZ'])))
+    assert.deepEqual(commands(), ['plugin:dialog|save', 'plugin:fs|write_file', 'came_from_elsewhere'])
+    assert.deepEqual(asked.at(-1)[1], { path: PLACE })
+  }
   const linux = await on(LINUX)
   await linux.saveFile('notes.txt', new Blob(['hello']))
   assert.deepEqual(linux.commands(), ['plugin:dialog|save', 'plugin:fs|write_file'])

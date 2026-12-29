@@ -18,7 +18,7 @@ mod cover;
 mod driver;
 #[cfg(target_os = "linux")]
 mod memory;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod outside;
 mod secret;
 
@@ -82,13 +82,13 @@ async fn engine(
 /// place for.
 #[tauri::command]
 fn came_from_elsewhere(app: AppHandle, path: std::path::PathBuf) {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if tauri_plugin_fs::FsExt::fs_scope(&app).is_allowed(&path)
         && let Err(error) = outside::mark(&path)
     {
         tracing::warn!("A saved file doesn't say that it came from elsewhere: {error}");
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = (app, path);
 }
 
