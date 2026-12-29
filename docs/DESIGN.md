@@ -155,6 +155,10 @@ room and session as associated data, after padding to a multiple of 512
 bytes. The server can't add keys, because it can't make a valid box. What the device knew about
 the key's sender is inside, so an imported key doesn't look better checked than it was.
 
+Whoever approves a device of their own with somebody's password and recovery key, or with their open
+phone, reads what comes from then on. So every device writes down which approved devices it has seen, by
+name and key, and an hour after a new one it asks its owner about it. The server has no say in that.
+
 The server deletes messages after 30 days ([PRIVACY.md](PRIVACY.md)), and the app is built for that. The
 device keeps every message in its own encrypted store. When it was away for longer, it shows what it
 had, then what the server still has, without an error in between. It fetches files when their message
