@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { cleaned, cleanVideo, kindOf, moves, sizeOf } from '../src/pictures.ts'
+import { cleaned, cleanVideo, kindOf, moves, plainName, sizeOf } from '../src/pictures.ts'
 
 /** Three points wide and two high. All but the last two have PLACE written into them, and png, gif and webp move. */
 const PICTURES = {
@@ -98,4 +98,13 @@ test('The same for WebM', () => {
   const before = recorded.slice()
   assert.ok(cleanVideo(recorded))
   assert.equal(recorded.length, before.length)
+})
+
+test('The name that a phone gave to a picture doesn’t say when it was made', () => {
+  for (const name of ['IMG_20261229_165400.jpg', 'PXL_20261229_165400123.jpg', 'Screenshot_20261229-165400_Bank.png', 'Screenshot 2026-12-29 at 16.54.00.png', 'IMG_4711.HEIC', '1798556014458.jpg', 'Meeting 29 2026-12-29.jpg']) {
+    assert.match(plainName(name, 'Photo'), /^Photo\.(jpg|png|heic)$/)
+  }
+  assert.equal(plainName('VID_20261229_165400.mp4', 'Video'), 'Video.mp4')
+  assert.equal(plainName('20261229', 'Photo'), 'Photo')
+  for (const name of ['Cat.jpg', 'Plan for the garden 2.png', 'Mont Blanc 4807.jpg', 'Imagine.png']) assert.equal(plainName(name, 'Photo'), name)
 })

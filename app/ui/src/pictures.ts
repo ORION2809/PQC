@@ -269,3 +269,12 @@ function cleanWebm(bytes: Uint8Array): boolean {
   }
   return true
 }
+
+/**
+ * What a camera or a phone calls a picture says when it was made, and a screenshot also of which
+ * app. A name that a person gave stays.
+ */
+export function plainName(name: string, kind: 'Photo' | 'Video'): string {
+  const given = !/^(img|vid|pxl|mvimg|dsc|dcim|burst|screen|signal-|whatsapp|photo[-_ ]\d)|(19|20)\d\d\D?\d\d\D?\d\d|\d{9}/i.test(name)
+  return given ? name : kind + (/\.\w{1,5}$/.exec(name)?.[0].toLowerCase() ?? '')
+}
