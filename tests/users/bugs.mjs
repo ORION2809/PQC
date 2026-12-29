@@ -2243,6 +2243,32 @@ const BUGS = {
       return { there: !(back && changed && !texts.includes('a secret') && !texts.includes('the first plan')), seen: { texts } }
     },
   },
+  B116: {
+    words: 'The disk is full: three messages written quickly come back into the text box in the wrong order, and one that was an answer isn’t an answer any more',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], 'Back again')
+      await c.move(ben, 'say', { room, text: 'who brings the rope?' })
+      await ann.enter(room)
+      const asked = ann.page.locator('.bubble', { hasText: 'who brings the rope?' })
+      await asked.waitFor({ timeout: 20_000 }); await wait(1500)
+      const pick = async () => { await asked.click({ button: 'right' }); await ann.page.getByRole('menuitem', { name: 'Reply' }).click(); await ann.page.locator('.editing').waitFor({ timeout: 5000 }) }
+      const box = () => ann.field.inputValue()
+      ann.engine.fullDisk(true)
+      for (const text of ['one', 'two', 'three']) { await ann.field.fill(text); await ann.field.press('Enter') }
+      const all = await until(async () => (await box()).split('\n').length === 3, 15_000)
+      await wait(500)
+      const order = await box()
+      await ann.field.fill(''); await wait(800)
+      await pick()
+      await ann.field.fill('me'); await ann.field.press('Enter')
+      const back = await until(async () => (await box()) === 'me', 15_000)
+      await wait(500)
+      const answer = await ann.page.locator('.editing').count()
+      ann.engine.fullDisk(false)
+      await ann.field.fill(''); await ann.page.keyboard.press('Escape'); await ann.home()
+      return { there: !all || !back ? null : order !== 'one\ntwo\nthree' || !answer, seen: { order, back: Boolean(back), answer } }
+    },
+  },
   B115: {
     words: 'On a busy computer, someone types a name into the search and presses the arrow and Enter at once: no chat opens, or the wrong one, and typing goes nowhere',
     async run({ ann, ben }, c) {

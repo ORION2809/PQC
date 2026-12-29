@@ -44,6 +44,9 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   const before = useRef<Editing>(null)
   /** What someone made of a message, when the change didn't go through. */
   const again = useRef(new Map<string, string>())
+  /** Messages the engine didn't take, as they stand at the top of the box, and how many were sent. */
+  const back = useRef<{ number: number; words: string }[]>([])
+  const count = useRef(0)
   // The microphone goes off with the view: another chat, the lock, a warning in its place.
   const recording = useRef<VoiceRecorder | null>(null)
   const gone = useRef(false)
@@ -153,18 +156,29 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     const mentioned = [...mentions.current].filter(([name]) => words.includes(`@${name}`)).map(([, user]) => user)
     const reply_to = editing?.item.event
     const names = new Map(mentions.current)
+    const number = ++count.current
     setText('')
+    latest.current.text = ''
     onEditing(null)
     mentions.current.clear()
     const sent = await handOver(room.id, words, () => attempt(run('timeline.send', { room: room.id, text: words, reply_to, mentions: mentioned, disappearing }).then(() => true)))
     if (sent) return
-    // It goes back into the box, before what was typed since.
+    // It goes back into the box, before what was typed since. Of several, the first one stays on top.
     names.forEach((user, name) => mentions.current.set(name, user))
-    const before = (now: string) => (now ? `${words}\n${now}` : words)
+    const before = (now: string) => {
+      const top = back.current.map((one) => one.words).join('\n')
+      const stands = top !== '' && (now === top || now.startsWith(`${top}\n`))
+      back.current = [...(stands ? back.current : []), { number, words }].toSorted((a, b) => a.number - b.number)
+      return [...back.current.map((one) => one.words), stands ? now.slice(top.length + 1) : now].filter(Boolean).join('\n')
+    }
+    const { here, editing: doing, text: now } = latest.current
     // A message that is being changed has the box now.
-    if (latest.current.here && latest.current.editing?.kind === 'edit') kept.current = before(kept.current)
-    else if (latest.current.here) setText(before)
-    else keepDraft(room.id, [words, draftOf(room.id)].filter(Boolean).join('\n'), 0)
+    if (here && doing?.kind === 'edit') kept.current = before(kept.current)
+    else if (here) {
+      setText((latest.current.text = before(now)))
+      // It was an answer, and still is one.
+      if (editing && !doing && !now) onEditing(editing)
+    } else keepDraft(room.id, before(draftOf(room.id)), 0)
   }
 
   /** Puts something where the cursor is. */
