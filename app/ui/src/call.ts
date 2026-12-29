@@ -132,7 +132,7 @@ let right: string | null = null
 /** Two people started at the same moment. Everyone goes to the older call. */
 function follow(now: Call) {
   if (!right || right === now.call || now.status === 'connecting') return
-  void joinCall({ ...now, id: now.room }, wanted.camera, wanted.mic).catch((error) => say(words(error), 'error'))
+  void joinCall({ ...now, id: now.room }, wanted.camera, { mic: wanted.mic, rings: false }).catch((error) => say(words(error), 'error'))
 }
 listen('calls.declined', ({ room, event }: { room: string; event: string }) => {
   // The other one called at the same moment, and gave that up to come into this call.
@@ -218,7 +218,8 @@ let ring: string | null = null
 /** How long the others' devices ring. */
 const RINGS = 45_000
 
-export async function joinCall(chat: Chat, video: boolean, mic = true) {
+/** `rings`: whether it may ring for the others if nobody is there. Not for someone who answers. */
+export async function joinCall(chat: Chat, video: boolean, { mic = true, rings = true } = {}) {
   if (!isE2EESupported()) {
     throw { code: 'no_media_encryption', message: 'This system can’t encrypt calls, so Nacre doesn’t start one. Update it and try again.' }
   }
@@ -275,6 +276,7 @@ export async function joinCall(chat: Chat, video: boolean, mic = true) {
     const now = call.get()
     if (now && right && right !== now.call) return follow(now)
     if (started && chat.direct) void nobodyAnswers(mine)
+    if (!started && rings) void ringIfAlone(mine, chat, video)
   } catch (error) {
     if (over()) return
     await leaveCall()
@@ -298,6 +300,21 @@ async function switchOn(room: Room) {
     } else break
   }
   return without
+}
+
+/**
+ * The chat said that a call goes on there, so nothing rang. But whoever was in it can be gone: their
+ * app was closed, or their connection broke, and someone calls back.
+ */
+async function ringIfAlone(mine: number, chat: Chat, video: boolean) {
+  await wait(3000)
+  const now = call.get()
+  if (turn !== mine || !now || now.since || now.status !== 'waiting') return
+  const ticket = await attempt(run<{ ring: string | null }>('calls.ring', { video }))
+  if (turn !== mine || !ticket?.ring) return
+  started = true
+  ring = ticket.ring
+  if (chat.direct) void nobodyAnswers(mine)
 }
 
 /** Their devices rang for a while and nobody came. */

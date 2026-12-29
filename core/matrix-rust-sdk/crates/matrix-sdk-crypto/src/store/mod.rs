@@ -727,7 +727,40 @@ impl Store {
             info!("Received a new megolm room key");
             return Ok(Some(session));
         };
+        self.merge_group_sessions(old_session, session).await
+    }
 
+    /// Adds a session that just came to those that will be saved with everything else that came
+    /// with it.
+    ///
+    /// The same room key can come twice in one sync, after a break for example: once from the
+    /// beginning, and once more from where its sender is now. The store has neither of them yet, and
+    /// would keep the one that comes last.
+    pub(crate) async fn add_received_group_session(
+        &self,
+        sessions: &mut Vec<InboundGroupSession>,
+        session: InboundGroupSession,
+    ) -> Result<()> {
+        let same = sessions.iter().position(|old| {
+            old.room_id() == session.room_id() && old.session_id() == session.session_id()
+        });
+        match same {
+            None => sessions.push(session),
+            Some(at) => {
+                let old = sessions[at].clone();
+                if let Some(merged) = self.merge_group_sessions(old, session).await? {
+                    sessions[at] = merged;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn merge_group_sessions(
+        &self,
+        old_session: InboundGroupSession,
+        session: InboundGroupSession,
+    ) -> Result<Option<InboundGroupSession>> {
         let index_comparison = session.compare_ratchet(&old_session).await;
         let trust_level_comparison =
             session.sender_data.compare_trust_level(&old_session.sender_data);

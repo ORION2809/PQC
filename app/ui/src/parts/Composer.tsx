@@ -25,6 +25,8 @@ function measured(footer: HTMLElement | null) {
 
 export type Editing = { kind: 'reply' | 'edit'; item: Item } | null
 
+const nameOfItem = ({ event, transaction }: Item) => event ?? transaction ?? ''
+
 export function Composer({ room, info, editing, onEditing, nameOf }: { room: RoomSummary; info: RoomInfo | null; editing: Editing; onEditing: (editing: Editing) => void; nameOf: (user: string) => string }) {
   const me = useStore(app).user_id
   const [text, setText] = useState(() => draftOf(room.id))
@@ -41,7 +43,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   const kept = useRef('')
   const before = useRef<Editing>(null)
   /** What someone made of a message, when the change didn't go through. */
-  const again = useRef<string | null>(null)
+  const again = useRef(new Map<string, string>())
   // The microphone goes off with the view: another chat, the lock, a warning in its place.
   const recording = useRef<VoiceRecorder | null>(null)
   const gone = useRef(false)
@@ -82,8 +84,9 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     before.current = editing
     if (editing?.kind === 'edit') {
       if (was?.kind !== 'edit') kept.current = text
-      setText(again.current ?? editing.item.text ?? '')
-      again.current = null
+      const id = nameOfItem(editing.item)
+      setText(again.current.get(id) ?? editing.item.text ?? '')
+      again.current.delete(id)
     } else if (was?.kind === 'edit') setText(kept.current)
     setAsking(null)
   }, [editing])
@@ -141,10 +144,10 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
       onEditing(null)
       if (words === editing.item.text) return
       const changed = await attempt(run('timeline.edit', { room: room.id, event, transaction, text: words }).then(() => true))
-      if (!changed && latest.current.here && !latest.current.editing) {
-        again.current = words
-        onEditing({ ...editing })
-      }
+      if (changed || !latest.current.here) return
+      // Whoever writes something else by now keeps the box. The words wait for the next “Edit”.
+      again.current.set(nameOfItem(editing.item), words)
+      if (!latest.current.editing && !latest.current.text) onEditing({ ...editing })
       return
     }
     const mentioned = [...mentions.current].filter(([name]) => words.includes(`@${name}`)).map(([, user]) => user)
@@ -157,7 +160,10 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     if (sent) return
     // It goes back into the box, before what was typed since.
     names.forEach((user, name) => mentions.current.set(name, user))
-    if (latest.current.here) setText((now) => (now ? `${words}\n${now}` : words))
+    const before = (now: string) => (now ? `${words}\n${now}` : words)
+    // A message that is being changed has the box now.
+    if (latest.current.here && latest.current.editing?.kind === 'edit') kept.current = before(kept.current)
+    else if (latest.current.here) setText(before)
     else keepDraft(room.id, [words, draftOf(room.id)].filter(Boolean).join('\n'), 0)
   }
 

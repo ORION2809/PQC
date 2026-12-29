@@ -165,7 +165,7 @@ export function demo(deliver: Deliver, scene: string) {
     if (scene === 'typing' || scene === 'chats') setTimeout(() => deliver('timeline.typing', { room: '!ines', people: [who('ines').user_id] }), 600)
     if (scene === 'typing') setTimeout(() => deliver('timeline.typing', { room: '!tomas', people: [who('tomas').user_id] }), 600)
     if (scene === 'verify') setTimeout(() => deliver('trust.verification', { flow: 'demo', user: who('tomas').user_id, own_device: false, incoming: false, step: 'compare', emoji: EMOJI } satisfies Verification), 500)
-    if (scene === 'incoming') setTimeout(() => deliver('calls.ringing', { room: '!ines', room_name: 'Ines Okafor', event: '$ring', from: who('ines').user_id, me: ME, video: true, until: now + 600_000 }), 500)
+    if (scene === 'incoming') setTimeout(() => deliver('calls.ringing', { room: '!ines', room_name: 'Ines Okafor', event: '$ring', from: who('ines').user_id, me: ME, video: true, until: now + 600_000, began: now }), 500)
     if (scene === 'call') {
       const { call } = await import('./call')
       const seat = (key: string, more = {}) => ({ identity: `${key}:D1`, user: who(key).user_id, me: key === 'mira', speaking: false, muted: false, camera: null, screen: null, weak: false, open: true, ...more })

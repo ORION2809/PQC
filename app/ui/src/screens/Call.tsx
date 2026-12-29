@@ -90,7 +90,9 @@ function Incoming({ ring }: { ring: Ringing }) {
     const check = setInterval(async () => {
       const { members } = await run('calls.members', { room: ring.room }).catch(() => ({ members: null }))
       if (ringing.get() !== ring) return
-      if (members?.some(({ user }: { user: string }) => user === ring.me)) ringing.set(null)
+      // Another device of ours answered. One that was in the call before it rang didn't: its app was
+      // closed or lost its line, and that is why they call back. Clocks differ a little.
+      if (members?.some(({ user, since }: { user: string; since: number }) => user === ring.me && since > ring.began - 5000)) ringing.set(null)
       else if (members?.length) seen = true
       else if (members && (seen || ++empty >= 8)) missed()
     }, 1000)
@@ -110,7 +112,7 @@ function Incoming({ ring }: { ring: Ringing }) {
     ringing.set(null)
     if (!room) return
     void openChat(ring.room)
-    await attempt(joinCall(room, video))
+    await attempt(joinCall(room, video, { rings: false }))
   }
   return (
     <div className="incoming" role="alertdialog" aria-label={`Call from ${ring.room_name}`} data-testid="incoming">

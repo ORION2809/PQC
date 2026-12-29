@@ -1821,6 +1821,63 @@ const BUGS = {
       return { there: said.some((one) => one.gone === false || one.words === 0), seen: { said } }
     },
   },
+  B93: {
+    words: 'Someone’s app is closed in the middle of a call: whoever calls back at once sees “Ringing…”, and nothing rings there',
+    async run({ ann, ben, pair }, c) {
+      await c.move(ann, 'call', { room: pair, video: false })
+      if (!(await until(async () => (await ben.look()).incoming, 30_000, 100))) return { there: null, seen: 'the first call didn’t ring' }
+      await c.move(ben, 'answer')
+      await until(async () => (await ann.look()).call === 'on' || (await ann.page.locator('[data-testid=call][data-status=on]').count()), 20_000)
+      await ben.crash(500)
+      if ((await ann.look()).call) await c.move(ann, 'hangup')
+      await c.move(ann, 'call', { room: pair, video: false })
+      const from = Date.now()
+      const rang = await until(async () => (await ben.look()).incoming, 25_000, 100)
+      const after = Date.now() - from
+      // It goes on ringing, and can be answered.
+      await wait(2500)
+      const still = Boolean((await ben.look()).incoming)
+      if (still) await c.move(ben, 'answer')
+      const on = still && await until(async () => ann.page.locator('[data-testid=call][data-status=on]').count(), 20_000)
+      const seen = { rang: Boolean(rang), after, still, on: Boolean(on) }
+      if ((await ann.look()).call) await c.move(ann, 'hangup').catch(() => {})
+      return { there: !(rang && still && on), seen }
+    },
+  },
+  B92: {
+    words: 'A message or a change that doesn’t go through comes back into the text box while its writer is at something else, and takes the box away from it',
+    async run({ ben, pair }) {
+      await ben.enter(pair); await until(async () => (await ben.look()).draft !== null, 12_000)
+      const box = () => ben.look().then((one) => one.draft)
+      const say = async (text) => { await ben.field.fill(text); await ben.field.press('Enter') }
+      await say('one apple'); await say('two pears')
+      const id = (text) => until(async () => (await ben.messages()).find((one) => one.text === text && one.event)?.event, 15_000)
+      const first = await id('one apple'), second = await id('two pears')
+      // From now on the engine takes neither messages nor changes, and says so late.
+      await ben.page.evaluate(() => {
+        const under = Object.getPrototypeOf(window.WebSocket).prototype, { send } = under
+        under.send = function (data) {
+          const { id, command } = JSON.parse(data)
+          if (!/^timeline\.(edit|send)$/.test(command)) return send.call(this, data)
+          setTimeout(() => this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ id, error: { code: 'server', message: 'not now' } }) })), 1500)
+        }
+      })
+      const seen = {}
+      // A change fails while something new is being written.
+      await ben.menu(first, 'Edit'); await ben.field.fill('one plum'); await ben.button('Save').click()
+      await ben.field.fill('something new'); await wait(2500); seen.new = await box()
+      // Picked again, the message has the words that didn't go through, and then the box is as it was.
+      await ben.menu(first, 'Edit'); await wait(200); seen.again = await box()
+      await ben.page.locator('.editing').getByRole('button', { name: 'Stop' }).click(); await wait(200); seen.stopped = await box()
+      // A message fails while another one is being changed.
+      await say('three figs'); await ben.menu(second, 'Edit'); await wait(2500); seen.editing = await box()
+      await ben.page.locator('.editing').getByRole('button', { name: 'Stop' }).click(); await wait(200); seen.failed = await box()
+      // With an empty box a change that failed comes back by itself, as before.
+      await ben.field.fill(''); await ben.menu(second, 'Edit'); await ben.field.fill('two plums'); await ben.button('Save').click(); await wait(2500); seen.back = await box()
+      const right = { new: 'something new', again: 'one plum', stopped: 'something new', editing: 'two pears', failed: 'three figs', back: 'two plums' }
+      return { there: first && second ? Object.keys(right).some((key) => right[key] !== seen[key]) : null, seen }
+    },
+  },
   B91: {
     words: 'Someone starts a chat with a person who has just invited them to one: now there are two chats, and each writes in their own',
     async run({ ben }, c) {

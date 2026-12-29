@@ -148,4 +148,6 @@ export type Ringing = {
   me: string
   video: boolean
   until: number
+  /** When it began to ring, by the server's clock. */
+  began: number
 }

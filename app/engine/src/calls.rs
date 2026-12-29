@@ -254,6 +254,22 @@ impl Engine {
                 let Join { room, video } = parse(args)?;
                 Some(self.join_call(&active, &room, video).await?)
             }
+            // The chat said that a call goes on, but nobody is there.
+            "calls.ring" => {
+                #[derive(Deserialize)]
+                struct RingAgain {
+                    #[serde(default)]
+                    video: bool,
+                }
+                let RingAgain { video } = parse(args)?;
+                let open = active.call.lock().await.clone();
+                let open = open.ok_or_else(|| Error::not_found("call"))?;
+                let mut rings = open.rings.lock().await;
+                if rings.is_none() {
+                    *rings = Some(self.ring(&active, &open.room, video).await?);
+                }
+                Some(json!({ "ring": *rings }))
+            }
             // A new ticket for the call that this device is in, for when the
             // media connection broke. For everyone else nothing changes.
             "calls.ticket" => {
@@ -295,15 +311,23 @@ impl Engine {
             "calls.members" => {
                 let RoomArg { room } = parse(args)?;
                 let open = active.call.lock().await.clone();
-                let (call, members) = match open.filter(|open| open.room.room_id() == room) {
+                let (call, all) = match open.filter(|open| open.room.room_id() == room) {
                     // The one this device is in, whatever else starts beside it.
-                    Some(open) => {
-                        let all = everyone_in_calls(&open.room).await?;
-                        (Some(open.call.clone()), of_call(&all, &open.call))
+                    Some(open) => (
+                        Some(open.call.clone()),
+                        everyone_in_calls(&open.room).await?,
+                    ),
+                    // If two calls start at the same moment, everyone picks the older one.
+                    None => {
+                        let all = everyone_in_calls(&self.room(&active, &room)?).await?;
+                        (all.first().map(|one| one.call.clone()), all)
                     }
-                    None => members(&self.room(&active, &room)?).await?,
                 };
-                Some(json!({ "call": call, "members": members }))
+                let members = all.iter().filter(|one| Some(&one.call) == call.as_ref());
+                let members = members.map(|one| {
+                    json!({ "user": one.member.user, "device": one.member.device, "since": one.since })
+                });
+                Some(json!({ "call": call, "members": members.collect::<Vec<_>>() }))
             }
             "calls.decline" => {
                 #[derive(Deserialize)]
@@ -899,10 +923,17 @@ impl Engine {
         let mut devices: Vec<Device> = Vec::new();
         for user in room.joined_user_ids().await.unwrap_or_default() {
             if self.is_changed(active, &user).await {
+                tracing::warn!("{kind} doesn't go to someone whose identity changed");
                 continue;
             }
-            let Ok(all) = encryption.get_user_devices(&user).await else {
-                continue;
+            let all = match encryption.get_user_devices(&user).await {
+                Ok(all) => all,
+                Err(error) => {
+                    tracing::warn!(
+                        "{kind} doesn't go to someone, their devices can't be read: {error}"
+                    );
+                    continue;
+                }
             };
             devices.extend(all.devices().filter(|device| {
                 device.is_cross_signed_by_owner()
@@ -910,6 +941,7 @@ impl Engine {
             }));
         }
         if devices.is_empty() {
+            tracing::warn!("{kind} has no device to go to");
             return;
         }
         let content: Raw<AnyToDeviceEventContent> =
@@ -1098,6 +1130,8 @@ impl Engine {
                 "me": room.own_user_id(),
                 "video": ring.video,
                 "until": here(ring.until.min(latest)),
+                // By the server's clock, as the times when people came into the call.
+                "began": ring.until.min(latest).saturating_sub(RING_FOR.as_millis() as u64),
             }),
         );
     }
@@ -1203,14 +1237,6 @@ pub(crate) async fn goes_on(room: &Room) -> bool {
     // and doesn't count those whose entry someone else wrote over.
     let all = everyone_in_calls(room).await;
     all.is_ok_and(|all| !all.is_empty())
-}
-
-async fn members(room: &Room) -> Result<(Option<String>, Vec<Member>)> {
-    let all = everyone_in_calls(room).await?;
-    // If two calls start at the same moment, everyone picks the older one.
-    let call = all.first().map(|one| one.call.clone());
-    let members = call.as_deref().map(|call| of_call(&all, call));
-    Ok((call, members.unwrap_or_default()))
 }
 
 fn of_call(all: &[InCall], call: &str) -> Vec<Member> {
