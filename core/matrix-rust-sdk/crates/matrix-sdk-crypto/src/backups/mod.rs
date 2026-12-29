@@ -354,6 +354,15 @@ impl BackupMachine {
         if let RoomKeyBackupInfo::MegolmBackupV1Curve25519AesSha2(data) = backup_info {
             let canonical_json = data.to_canonical_json()?;
 
+            // Not both at once: whoever makes our device's certificate has the account and waits for
+            // the identity.
+            let (key_id, signature) = {
+                let cache = self.store.cache().await?;
+                let account = cache.account().await?;
+                (account.signing_key_id(), account.sign(&canonical_json))
+            };
+            data.signatures.add_signature(self.store.user_id().to_owned(), key_id, signature);
+
             let private_identity = self.store.private_identity();
             let identity = private_identity.lock().await;
 
@@ -362,12 +371,6 @@ impl BackupMachine {
             {
                 data.signatures.add_signature(self.store.user_id().to_owned(), key_id, signature);
             }
-
-            let cache = self.store.cache().await?;
-            let account = cache.account().await?;
-            let key_id = account.signing_key_id();
-            let signature = account.sign(&canonical_json);
-            data.signatures.add_signature(self.store.user_id().to_owned(), key_id, signature);
 
             Ok(())
         } else {
@@ -904,6 +907,32 @@ mod tests {
             backup_request.is_none(),
             "If a session was imported from backup, it should not be backed up again."
         );
+    }
+
+    /// Whoever makes our device's certificate has the account and waits for the
+    /// private identity. So nobody may have that one and wait for the account.
+    #[async_test]
+    async fn test_sign_backup_waits_for_the_account_with_free_hands() {
+        let machine = OlmMachine::new(User::Alice.into(), TestDevice::Default.into()).await;
+        machine.bootstrap_cross_signing(false).await.unwrap();
+        let decryption_key = BackupDecryptionKey::new();
+        let mut backup_info = decryption_key.to_backup_info();
+
+        let cache = machine.store().cache().await.unwrap();
+        let account = cache.account().await.unwrap();
+        let backup_machine = machine.backup_machine().clone();
+        let signing =
+            tokio::spawn(async move { backup_machine.sign_backup(&mut backup_info).await });
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+
+        let identity = machine.store().private_identity();
+        assert!(identity.try_lock().is_ok(), "It has the identity, and waits for the account");
+
+        drop(account);
+        drop(cache);
+        signing.await.unwrap().unwrap();
     }
 
     #[async_test]
