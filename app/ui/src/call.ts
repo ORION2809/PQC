@@ -6,8 +6,10 @@ import {
   DisconnectReason,
   isE2EESupported,
   KeyProviderEvent,
+  LocalTrack,
   type Participant,
   type RemoteParticipant,
+  RemoteTrack,
   RemoteVideoTrack,
   Room,
   RoomEvent,
@@ -20,6 +22,7 @@ import { attempt, say, Store } from './store'
 import { shortName } from './format'
 import { type Key, userOf, withKey } from './keys'
 import { twins } from './names'
+import { sendEvenly, Voices } from './quiet'
 import type { RoomInfo, RoomSummary } from './types'
 
 export type Seat = {
@@ -52,6 +55,8 @@ export type Call = {
   small: boolean
 }
 
+sendEvenly()
+
 export const call = new Store<Call | null>(null)
 export const inCall = () => call.get() !== null
 
@@ -82,7 +87,7 @@ class Keys extends BaseKeyProvider {
 let members = new Set<string>()
 const belongs = (participant: RemoteParticipant) => members.has(participant.identity)
 
-let live: { room: Room; keys: Keys; worker: Worker; undecodable: Set<string> } | null = null
+let live: { room: Room; keys: Keys; worker: Worker; voices: Voices; undecodable: Set<string> } | null = null
 /** The keys of this call. They can arrive before the connection stands, and a new connection needs them again. */
 let known: Key[] = []
 
@@ -162,7 +167,7 @@ function seat(participant: Participant): Seat {
     identity: participant.identity,
     user: userOf(participant.identity),
     me: participant.isLocal,
-    speaking: participant.isSpeaking,
+    speaking: live?.voices.speaks(participant.identity) ?? false,
     muted: !participant.isMicrophoneEnabled,
     camera: track(Track.Source.Camera),
     screen: track(Track.Source.ScreenShare),
@@ -180,6 +185,18 @@ function sound(room: Room) {
       if (play && !track.attachedElements.length) document.body.append(Object.assign(track.attach(), { hidden: true }))
       if (!play) track.detach().forEach((element) => element.remove())
     }
+  }
+}
+
+/** Listens for who speaks, for as long as this connection is the one. */
+async function hear(room: Room, voices: Voices) {
+  while (live?.room === room) {
+    const people = [room.localParticipant, ...[...room.remoteParticipants.values()].filter(belongs)]
+    if (await voices.listen(people.map((person) => {
+      const track = person.isMicrophoneEnabled ? person.getTrackPublication(Track.Source.Microphone)?.track : undefined
+      return [person.identity, track instanceof LocalTrack ? track.sender : track instanceof RemoteTrack ? track.receiver : undefined]
+    }))) look()
+    await wait(250)
   }
 }
 
@@ -337,10 +354,10 @@ async function connect(ticket: Ticket) {
     dynacast: true,
     videoCaptureDefaults: { resolution: VideoPresets.h720.resolution },
     audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    publishDefaults: { simulcast: true, red: true, dtx: true },
+    publishDefaults: { simulcast: true, red: true, dtx: false },
     disconnectOnPageLeave: true,
   })
-  live = { room, keys, worker, undecodable: new Set() }
+  live = { room, keys, worker, voices: new Voices(), undecodable: new Set() }
   // Someone can hang up at any moment while this goes on.
   const gone = () => {
     if (live?.room === room) return
@@ -357,7 +374,7 @@ async function connect(ticket: Ticket) {
     RoomEvent.Connected, RoomEvent.Reconnected, RoomEvent.Reconnecting, RoomEvent.SignalReconnecting,
     RoomEvent.ParticipantConnected, RoomEvent.ParticipantDisconnected, RoomEvent.TrackSubscribed, RoomEvent.TrackUnsubscribed,
     RoomEvent.TrackMuted, RoomEvent.TrackUnmuted, RoomEvent.LocalTrackPublished, RoomEvent.LocalTrackUnpublished,
-    RoomEvent.ActiveSpeakersChanged, RoomEvent.ConnectionQualityChanged, RoomEvent.ParticipantEncryptionStatusChanged,
+    RoomEvent.ConnectionQualityChanged, RoomEvent.ParticipantEncryptionStatusChanged,
   ] as const
   changes.forEach((event) => room.on(event, look))
   // The media server can mute us, and LiveKit lets it take that back. Here only the person can.
@@ -412,6 +429,7 @@ async function connect(ticket: Ticket) {
   if (room.localParticipant.identity !== ticket.identity) {
     throw { message: 'The server gave this device someone else’s place in the call, so Nacre didn’t join.' }
   }
+  void hear(room, live.voices)
 }
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))

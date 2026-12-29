@@ -307,6 +307,11 @@ pub(crate) struct ClientLocks {
     #[cfg(feature = "e2e-encryption")]
     pub(crate) encrypting: RoomLocks,
 
+    /// Held by those who share a room key, so that nobody replaces all sessions
+    /// in the middle of it.
+    #[cfg(all(feature = "e2e-encryption", feature = "post-quantum"))]
+    pub(crate) sharing_room_keys: RwLock<()>,
+
     /// Lock making sure we're only doing one key claim request at a time.
     #[cfg(feature = "e2e-encryption")]
     pub(crate) key_claim_lock: Mutex<()>,

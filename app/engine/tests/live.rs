@@ -641,6 +641,10 @@ async fn a_waiting_message_goes_only_to_the_person_it_was_written_to() {
             |info| info["people"].as_array().unwrap().len() == 3,
         )
         .await;
+    // Nor does it look like the chat with Bob any more.
+    let list = alice.run("rooms.list", json!({})).await;
+    assert_eq!(list["rooms"][0]["direct"], false, "{list:#}");
+    assert!(list["rooms"][0]["contact"].is_null(), "{list:#}");
     *line.stuck.lock().unwrap() = None;
 
     let items = alice
@@ -3478,6 +3482,8 @@ async fn a_new_chat_isnt_one_that_was_there_before() {
     }
 }
 
+#[path = "live/back.rs"]
+mod back;
 #[path = "live/forger.rs"]
 mod forger;
 #[path = "live/guards.rs"]

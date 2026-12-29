@@ -5,7 +5,10 @@ use matrix_sdk::{
     media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings},
     test_utils::mocks::MatrixMockServer,
 };
-use matrix_sdk_base::{crypto::AttachmentEncryptor, media::store::IgnoreMediaRetentionPolicy};
+use matrix_sdk_base::{
+    crypto::{AttachmentEncryptor, PaddedFile, padded_size},
+    media::store::IgnoreMediaRetentionPolicy,
+};
 use matrix_sdk_test::async_test;
 use ruma::{
     MxcUri,
@@ -632,6 +635,26 @@ async fn test_encrypted_file_is_not_taken_from_unencrypted_media() {
 
         // Another encrypted file that claims the same address doesn't get either.
         assert_eq!(media.get_cached_media_content(&other_file).await.unwrap(), None);
+    }
+}
+
+/// The sender's app made its size a round one.
+#[async_test]
+async fn test_a_file_with_a_rounded_size_comes_out_as_it_went_in() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+
+    let uri = mxc_uri!("mxc://localhost/file");
+    let mut padded = Vec::new();
+    PaddedFile::new(&b"the real file"[..]).read_to_end(&mut padded).unwrap();
+    let (encrypted, source) = encrypt(uri, &padded);
+    assert_eq!(encrypted.len(), padded_size(13));
+    server.mock_authed_media_download().ok_bytes(encrypted).expect(1).mount().await;
+
+    let file = MediaRequestParameters { source, format: MediaFormat::File };
+    for _ in 0..2 {
+        let content = client.media().get_media_content(&file, true).await.unwrap();
+        assert_eq!(content, b"the real file");
     }
 }
 

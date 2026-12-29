@@ -492,6 +492,19 @@ impl Account {
         self.one_time_keys.generate(count)
     }
 
+    /// Give the one-time keys that are made from now on this number and the ones
+    /// after it, unless they are further already. Not part of upstream.
+    ///
+    /// For an account that may have been put back from an older copy of itself.
+    /// It doesn't know the last numbers that it gave, and a server takes no
+    /// second key with a number that it has seen.
+    ///
+    /// Keys that weren't marked as published yet are kept, in case someone uses
+    /// them, but aren't in [`Account::one_time_keys`] any more.
+    pub fn number_one_time_keys_from(&mut self, number: u64) {
+        self.one_time_keys.number_from(number);
+    }
+
     /// Get the number of one-time keys we have stored locally.
     ///
     /// This will be equal to or greater than the number of one-time keys we

@@ -209,6 +209,12 @@ impl GroupSessionManager {
         self.sessions.get(room_id)
     }
 
+    /// The one for the next message to this room, also if it's still in the store.
+    #[cfg(feature = "post-quantum")]
+    pub async fn outbound_session(&self, room_id: &RoomId) -> Option<OutboundGroupSession> {
+        self.sessions.get_or_load(room_id).await
+    }
+
     async fn session_to_encrypt(&self, room_id: &RoomId) -> MegolmResult<OutboundGroupSession> {
         let session = self.sessions.get_or_load(room_id).await;
         session.filter(|session| !session.expired()).ok_or(MegolmError::NoRoomKeyToEncrypt)
