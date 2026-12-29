@@ -2243,6 +2243,21 @@ const BUGS = {
       return { there: !(back && changed && !texts.includes('a secret') && !texts.includes('the first plan')), seen: { texts } }
     },
   },
+  B127: {
+    words: 'Someone flies to another time zone with the app open: all times stay those of home until the app is started again',
+    async run({ ann, ben, pair }, c) {
+      await c.move(ben, 'say', { room: pair, text: 'what time is it there?' })
+      await ann.enter(pair); await until(async () => (await ann.messages()).some((one) => /what time/.test(one.text)), 15_000)
+      const cdp = await ann.page.context().newCDPSession(ann.page)
+      const times = async () => [await ann.page.locator('.message', { hasText: 'what time is it' }).last().locator('time').innerText(), await ann.page.locator('.chat-row[aria-current] time').innerText().catch(() => null)]
+      await cdp.send('Emulation.setTimezoneOverride', { timezoneId: 'Asia/Kolkata' }); await wait(6500)
+      const home = await times()
+      await cdp.send('Emulation.setTimezoneOverride', { timezoneId: 'America/New_York' }); await wait(6500)
+      const away = await times(), { title } = await ann.look()
+      await cdp.send('Emulation.setTimezoneOverride', { timezoneId: '' }); await wait(6000)
+      return { there: home[0] === away[0], seen: { home, away, title } }
+    },
+  },
   B126: {
     words: 'A voice message goes on playing when someone calls, and into the call',
     async run({ ann, ben, cleo, pair, second }, c) {
@@ -2265,7 +2280,7 @@ const BUGS = {
     },
   },
   B125: {
-    words: 'In a call that fills the window, Ctrl V turns the camera on, and a held M turns the microphone on and off',
+    words: 'In a call that fills the window, Ctrl V turns the camera on, and so does a V in the list of microphones; a held M turns the microphone on and off',
     async run({ ann, ben, pair }, c) {
       await c.move(ann, 'call', { room: pair, video: false })
       const inCall = await until(async () => ['full', 'big', 'large'].includes((await ann.look()).call) || (await ann.look()).call, 15_000)
@@ -2280,8 +2295,14 @@ const BUGS = {
       for (let n = 0; n < 3; n++) { await wait(60); await key({ key: 'ь', code: 'KeyM', repeat: true }) }
       await wait(800)
       const muted = await state()
+      await ann.button('Microphone, camera and speaker').click()
+      const list = ann.page.locator('.dialog select').first(); await list.waitFor({ timeout: 8000 })
+      await list.press('v'); await wait(1200)
+      const picked = await state()
+      await ann.page.keyboard.press('Escape'); await wait(500)
+      const big = await ann.page.locator('section.call').count()
       await ann.button('Leave the call').first().click(); await until(async () => !(await ann.look()).call, 10_000); await ann.home(); await ben.home()
-      return { there: !inCall ? null : pasted !== before || muted === before, seen: { before, pasted, muted } }
+      return { there: !inCall ? null : pasted !== before || muted === before || /camera off/.test(picked) || !big, seen: { before, pasted, muted, picked, big } }
     },
   },
   B124: {

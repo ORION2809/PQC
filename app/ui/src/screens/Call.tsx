@@ -183,7 +183,8 @@ function FullCall({ now }: { now: Call }) {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if ((event.target as HTMLElement).matches('input, textarea')) return
+      // In the window with the devices a letter picks one of them, and Escape closes that window only.
+      if ((event.target as HTMLElement).closest('dialog, input, textarea, select')) return
       // Ctrl V pastes, and nobody expects the camera to go on with it. A key that is held is one press.
       const alone = !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat
       if (alone && letterOf(event) === 'm') void setMic(!now.mic)
