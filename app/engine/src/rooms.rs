@@ -164,7 +164,13 @@ impl Engine {
                 active.is_back(&room).await?;
                 let account = Arc::downgrade(&active);
                 active.spawn(async move {
-                    if let (Some(active), Some(user)) = (account.upgrade(), user) {
+                    let Some(user) = user else { return };
+                    // The own chat, or who is in it, can still be on its way here.
+                    for wait in [0, 3, 12] {
+                        tokio::time::sleep(Duration::from_secs(wait)).await;
+                        let Some(active) = account.upgrade() else {
+                            return;
+                        };
                         take_back_own(&active, &room, &user).await;
                     }
                 });

@@ -1425,7 +1425,8 @@ const BUGS = {
       const here = await until(async () => !(await has(phone)), 5000)
       // The app starts again, or someone opens the chat.
       await desktop.crash(100); await until(async () => (await desktop.look()).heading === 'home', 60_000)
-      const gone = await until(async () => (await desktop.rooms()) && !(await has(desktop)), 20_000)
+      // The word can have come right when the app was closed. Then it's told again half a minute later.
+      const gone = await until(async () => (await desktop.rooms()) && !(await has(desktop)), 70_000)
       return { there: !here || !gone, seen: { onTheFirst: !here, onTheOther: !gone } }
     },
   },
@@ -1908,7 +1909,7 @@ const BUGS = {
       if (!a.room || !m.room || a.room === m.room) return { there: null, seen: { a, m } }
       if (!(await until(async () => (await mia.rooms())?.some((one) => one.id === a.room), 20_000))) return { there: null, seen: 'the invitation didn’t come' }
       await run(mia, 'rooms.accept', { room: a.room })
-      const single = await until(async () => (await with_(mia, 'Ann')).length === 1 && (await with_(ann, 'Mia')).length === 1, 15_000)
+      const single = await until(async () => (await with_(mia, 'Ann')).length === 1 && (await with_(ann, 'Mia')).length === 1, 25_000)
       const left = [await with_(ann, 'Mia'), await with_(mia, 'Ann')].map((all) => all.map((one) => one.id === a.room ? 'Ann’s' : 'Mia’s'))
       // What was written in one's own chat keeps both.
       return { there: !single || left.flat().some((one) => one !== 'Ann’s'), seen: { left } }
