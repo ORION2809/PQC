@@ -431,8 +431,9 @@ impl SlidingSync {
                 // update.
                 for (name, list) in lists.iter_mut() {
                     if let Some(updates) = sliding_sync_response.lists.get(name) {
+                        // Nobody has that many rooms, but the server can say so.
                         let maximum_number_of_rooms: u32 =
-                            updates.count.try_into().expect("failed to convert `count` to `u32`");
+                            updates.count.try_into().unwrap_or(u32::MAX);
 
                         if list.update(Some(maximum_number_of_rooms))? {
                             updated_lists.push(name.clone());
@@ -2945,6 +2946,31 @@ mod tests {
 
         // The list is now fully loaded, so it requires a timeout.
         assert!(request.timeout.is_some());
+
+        Ok(())
+    }
+
+    /// A server can say anything about how many rooms there are.
+    #[async_test]
+    async fn test_an_odd_number_of_rooms_stops_nothing() -> Result<()> {
+        let (_server, sliding_sync) = new_sliding_sync(vec![
+            SlidingSyncList::builder("foo").sync_mode(SlidingSyncMode::new_growing(10)),
+        ])
+        .await?;
+
+        for (pos, count) in [("0", ruma::UInt::MAX), ("1", uint!(0)), ("2", uint!(7))] {
+            sliding_sync.generate_sync_request().await?;
+            let answer = assign!(http::Response::new(pos.to_owned()), {
+                lists: BTreeMap::from([(
+                    "foo".to_owned(),
+                    assign!(http::response::List::default(), { count })
+                )])
+            });
+            let mut position = sliding_sync.inner.position.clone().lock_owned().await;
+            sliding_sync
+                .handle_response(answer, &mut position, RequestedRequiredStates::default())
+                .await?;
+        }
 
         Ok(())
     }
