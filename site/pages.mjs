@@ -23,7 +23,7 @@ const tables = (html) => html.replace(/<table>[\s\S]*?<\/table>/g, (t) => { cons
 export const url = (slug) => SITE + (slug ? slug + '/' : '')
 export const mark = '<svg viewBox="12 8 46 48" width="26" height="27" aria-hidden="true"><path d="M32 13c11.6 0 20 8.300 20 18.600C52 42 43.600 50 33 50c-8.700 0-15.500-6.200-15.500-14.200 0-6.900 5.500-12.300 12.500-12.300 5.900 0 10.300 4.200 10.300 9.600 0 4.600-3.500 8.100-7.900 8.100-3.600 0-6.300-2.400-6.300-5.600" fill="none" stroke="currentColor" stroke-width="5.500" stroke-linecap="round"/></svg>'
 
-const org = { '@type': 'Organization', '@id': SITE + '#project', name: 'Nacre Chat', alternateName: ['Nacre', 'Nacre messenger', 'building_nacre'], disambiguatingDescription: 'The open-source project for post-quantum encrypted chat and calls on Matrix. Not the app of the same name for seafarers’ certificates.', url: SITE, logo: SITE + 'icon.svg', sameAs: [REPO, 'https://www.instagram.com/building_nacre/'] }
+const org = { '@type': 'Organization', '@id': SITE + '#project', name: 'Nacre Chat', alternateName: ['Nacre', 'Nacre messenger', 'building_nacre'], disambiguatingDescription: 'The open-source project for post-quantum encrypted chat and calls on Matrix. Not the app of the same name for seafarers’ certificates.', url: SITE, logo: SITE + 'icon.svg', sameAs: [REPO, 'https://www.instagram.com/building_nacre/', 'https://www.youtube.com/@building_nacre'] }
 const site = { '@type': 'WebSite', '@id': SITE + '#site', url: SITE, name: 'Nacre Chat', alternateName: ['Nacre', 'Nacre encrypted chat', 'Nacre messenger'], description: 'Nacre Chat is an open-source app for post-quantum encrypted chats and calls, on a server of your own.', inLanguage: 'en', publisher: { '@id': SITE + '#project' } }
 export const software = {
   '@type': 'SoftwareApplication', '@id': SITE + '#app', name: 'Nacre Chat', alternateName: ['Nacre', 'Nacre messenger'], sameAs: [REPO], url: SITE, image: SITE + 'share/home.jpg', applicationCategory: 'CommunicationApplication',
@@ -90,7 +90,7 @@ ${ld(graph)}
 </div>
 </main>
 <section class="next" aria-labelledby="more"><h2 id="more">Read on</h2>${cards(pages, root, p.slug)}</section>
-<footer><p>Nacre Chat is early work, and no outside expert has reviewed it yet. Don’t rely on it for anything sensitive. Free under the <a href="${REPO}/blob/main/LICENSE">Apache License 2.0</a>, without any warranty.</p><p>This page has no cookies, no tracking and no scripts, and loads nothing from anyone else.</p><p>Follow the build on <a href="https://www.instagram.com/building_nacre/">Instagram</a>, and read <a href="${REPO}">the code on GitHub</a>.</p></footer>
+<footer><p>Nacre Chat is early work, and no outside expert has reviewed it yet. Don’t rely on it for anything sensitive. Free under the <a href="${REPO}/blob/main/LICENSE">Apache License 2.0</a>, without any warranty.</p><p>This page has no cookies, no tracking and no scripts, and loads nothing from anyone else.</p><p>Follow the build on <a href="https://www.instagram.com/building_nacre/">Instagram</a> and <a href="https://www.youtube.com/@building_nacre">YouTube</a>, and read <a href="${REPO}">the code on GitHub</a>.</p></footer>
 </body>
 </html>
 `, root, pages)
