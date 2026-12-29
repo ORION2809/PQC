@@ -45,6 +45,8 @@ jobs:
       - run: |
           "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0 && cargo install --locked cargo-audit@0.23.0
       - run: for folder in app core/matrix-rust-sdk core/vodozemac; do (cd $folder && cargo audit) || failed=1; done; exit ${failed:-0}
+      # That skips the two libraries that lie here as copies.
+      - run: tests/audit_copies.sh
       - working-directory: app/ui
         run: npm audit
       # The one that's left out is in a part of Pillow that Synapse doesn't use, and has no newer version yet.

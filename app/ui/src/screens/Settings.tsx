@@ -7,6 +7,7 @@ import { lockNow } from '../lock'
 import { portrait } from '../media'
 import { allowNotifications } from '../notifications'
 import { app, attempt, identities, lockAfter, notify, readReceipts, say, shieldScreen, stayConnected, textSize, theme, type Theme, useStore } from '../store'
+import { PHONE, shieldScreenHere } from '../system'
 import type { Person } from '../types'
 import { PersonRow } from './NewChat'
 import { Prove, Recovery, StartOver } from './Start'
@@ -276,10 +277,10 @@ function OneField({ title, label, now = '', action, secret, danger, onDone, chil
 function ShieldSwitch() {
   const locked = useStore(app).has_passcode
   const on = useStore(shieldScreen) ?? locked
-  if (!window.NacreScreen) return null
+  if (!shieldScreenHere) return null
   return (
     <section className="card">
-      <Switch label="Shield the screen" hint="No screenshots, nothing to see in the list of open apps, and no presses through what another app lays over it." on={on} onChange={shieldScreen.set} />
+      <Switch label="Shield the screen" hint={PHONE ? 'No screenshots, nothing to see in the list of open apps, and no presses through what another app lays over it.' : 'No screenshots of this window and no recordings, by you, by other programs or by the system. When you share your screen, others don’t see it.'} on={on} onChange={shieldScreen.set} />
     </section>
   )
 }

@@ -6,6 +6,7 @@
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
+    "core:window:allow-set-content-protected",
     "dialog:allow-save",
     "fs:allow-write-file",
     "notification:default",
