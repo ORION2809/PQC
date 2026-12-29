@@ -81,17 +81,18 @@ export const disappearChoices: [number, string][] = [
 export const disappearWords = (seconds: number | null) =>
   disappearChoices.find(([value]) => value === (seconds ?? 0))?.[1] ?? `${seconds} seconds`
 
-/** One line that says what a message holds. */
+/** One line that says what a message holds. Of a long text, more than fits anywhere. */
 export function gist(content: Content | undefined, me: string | undefined, sender?: string, name?: string | null): string {
+  const text = content?.text && [...content.text.slice(0, 1000)].slice(0, 400).join('')
   if (!content) return 'Message'
   const who = content.person === me ? 'You' : (content.person_name ?? shortName(content.person ?? sender ?? ''))
   switch (content.kind) {
     case 'message':
       if (content.type !== 'text') {
         const kind = FILE_WORDS[content.type ?? 'file'] ?? 'File'
-        return content.text ? `${kind}: ${content.text}` : content.type === 'file' ? (content.file?.name ?? kind) : kind
+        return text ? `${kind}: ${text}` : content.type === 'file' ? (content.file?.name ?? kind) : kind
       }
-      return content.text ?? ''
+      return text ?? ''
     case 'deleted':
       return 'Message deleted'
     case 'disappeared':

@@ -4,6 +4,7 @@ import { Avatar, Button, Confirm, Dialog, Field, IconButton, Menu, onEnter, Row 
 import { run } from '../engine'
 import { people, disappearChoices, keysMissing, disappearWords, shortName } from '../format'
 import { portrait } from '../media'
+import { pieces } from '../names'
 import { attempt, identities, openRoom, say, useStore } from '../store'
 import type { Keys, Person, RoomInfo, RoomSummary } from '../types'
 import { PersonRow, usePeople } from './NewChat'
@@ -62,7 +63,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           </span>
           <h3>{info.name}{!info.direct && info.can.rename && <IconButton icon={Pencil} label="Rename" size={15} onClick={() => setAsking('rename')} />}</h3>
           {other && <p className="mono">{other.user_id}</p>}
-          {info.topic && <p>{info.topic}</p>}
+          {info.topic && <p>{pieces(info.topic)}</p>}
         </div>
 
         {other && (

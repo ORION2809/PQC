@@ -4,7 +4,7 @@ import { run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, length, machine, membership, profileChange, size, thumbnail } from '../format'
 import { callWords, setting } from '../notes'
 import { hold, mediaUrl, useMedia, useNotHere } from '../media'
-import { elsewhere, links, plainName, steady } from '../names'
+import { elsewhere, links, pieces, plainName, steady } from '../names'
 import { attempt, say } from '../store'
 import { openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote } from '../types'
@@ -225,7 +225,7 @@ function linked(text: string, mentions: string[] | undefined, nameOf: (user: str
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const named = names.length ? new RegExp(`(${names.map(escape).join('|')})`, 'g') : null
   const marked = (part: string, key: number): ReactNode[] =>
-    named ? part.split(named).map((one, index) => (index % 2 ? <span key={`${key} ${index}`} className="mention">{one}</span> : one)) : [part]
+    named ? part.split(named).map((one, index) => (index % 2 ? <span key={`${key} ${index}`} className="mention">{one}</span> : pieces(one))).flat() : pieces(part)
   const whole = steady(text)
   const parts: ReactNode[] = []
   let done = 0
@@ -235,7 +235,7 @@ function linked(text: string, mentions: string[] | undefined, nameOf: (user: str
     const real = elsewhere(href)
     parts.push(real
       ? <UnclearLink key={at} link={link} {...real} />
-      : <a key={at} href={href} target="_blank" rel="noopener noreferrer nofollow">{link}</a>)
+      : <a key={at} href={href} target="_blank" rel="noopener noreferrer nofollow">{pieces(link)}</a>)
   }
   parts.push(...marked(whole.slice(done), done))
   return parts

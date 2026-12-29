@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { elsewhere, fileName, fold, links, plainName, steady, tidy, twins, unmarked } from '../src/names.ts'
+import { elsewhere, fileName, fold, links, pieces, plainName, steady, tidy, twins, unmarked } from '../src/names.ts'
 
 test('A file’s name is only a name', () => {
   for (const [given, wanted] of [
@@ -116,4 +116,16 @@ test('The addresses in a text', () => {
   const start = performance.now()
   for (const many of [')', '(', '.', '()', 'www.', 'https://', '@']) [...links(`https://example.org/${many.repeat(50_000)}`)]
   assert.ok(performance.now() - start < 1500)
+})
+
+test('A long text stands in parts that are the same text', () => {
+  assert.deepEqual(pieces('Hello there'), ['Hello there'])
+  for (const text of [')'.repeat(46_000), 'ب'.repeat(23_000), 'www.'.repeat(11_000), 'word '.repeat(9000), 'a\u0301'.repeat(15_000), '👩‍🚀'.repeat(4000), '\u0301'.repeat(20_000), '\ud83d'.repeat(5000)]) {
+    const parts = pieces(text)
+    assert.equal(parts.join(''), text)
+    assert.ok(parts.every((part) => part.length <= 800), text.slice(0, 8))
+  }
+  // No accent and no half of a joined sign goes to the next line alone.
+  assert.ok(pieces('a\u0301'.repeat(15_000)).every((part) => part.startsWith('a')))
+  assert.ok(pieces('👩‍🚀'.repeat(4000)).every((part) => part.startsWith('👩')))
 })
