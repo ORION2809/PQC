@@ -3,9 +3,10 @@ import { type ReactNode, memo, useEffect, useRef, useState } from 'react'
 import { run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, length, machine, membership, profileChange, size, thumbnail } from '../format'
 import { callWords, setting } from '../notes'
+import { call } from '../call'
 import { hold, mediaUrl, useMedia, useNotHere } from '../media'
 import { elsewhere, links, pieces, plainName, steady } from '../names'
-import { attempt, say } from '../store'
+import { attempt, ringing, say } from '../store'
 import { openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote } from '../types'
 import { Avatar, Confirm, IconButton, Menu, spot } from './basics'
@@ -336,6 +337,13 @@ function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose
 /** One sound at a time: the next one ends the one before. */
 let sounding: HTMLAudioElement | null = null
 export const hush = () => sounding?.pause()
+// Whoever is called hears the ring, and nobody in the call hears what someone else said before.
+ringing.subscribe(() => ringing.get() && hush())
+let calling = false
+call.subscribe(() => {
+  if (!calling && call.get()) hush()
+  calling = Boolean(call.get())
+})
 
 function Sound({ file, voice }: { file: FileInfo; voice: boolean }) {
   const audio = useRef<HTMLAudioElement | null>(null)

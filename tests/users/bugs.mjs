@@ -2243,6 +2243,27 @@ const BUGS = {
       return { there: !(back && changed && !texts.includes('a secret') && !texts.includes('the first plan')), seen: { texts } }
     },
   },
+  B126: {
+    words: 'A voice message goes on playing when someone calls, and into the call',
+    async run({ ann, ben, cleo, pair, second }, c) {
+      await c.move(ben, 'voice', { room: pair, ms: 7000, away: false })
+      await ann.enter(pair)
+      const play = ann.page.getByRole('button', { name: 'Play voice message' }).last()
+      await play.waitFor({ timeout: 20_000 })
+      await ann.page.evaluate(() => { window.sounds = []; const { Audio } = window; window.Audio = function (...args) { const one = new Audio(...args); window.sounds.push(one); return one } })
+      await play.click()
+      const loud = () => ann.page.evaluate(() => window.sounds.some((one) => !one.paused && !one.ended))
+      const began = await until(loud, 8000)
+      await c.move(cleo, 'call', { room: second, video: false })
+      const rang = await until(async () => (await ann.look()).incoming, 15_000)
+      await wait(300)
+      const over = await ann.page.evaluate(() => window.sounds.at(-1).ended), goesOn = await loud()
+      await ann.button('Decline').click().catch(() => {}); await wait(500)
+      await cleo.button('Leave the call').first().click({ timeout: 4000 }).catch(() => {})
+      await ann.reload()
+      return { there: !began || !rang || over ? null : goesOn, seen: { began: Boolean(began), rang: Boolean(rang), over, goesOn } }
+    },
+  },
   B125: {
     words: 'In a call that fills the window, Ctrl V turns the camera on, and a held M turns the microphone on and off',
     async run({ ann, ben, pair }, c) {
