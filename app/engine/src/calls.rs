@@ -21,7 +21,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::StreamExt;
 use matrix_sdk::{
     Room, RoomState,
-    encryption::identities::Device,
+    encryption::{Encryption, identities::Device},
     ruma::{
         MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
         UInt, UserId,
@@ -914,13 +914,21 @@ impl Engine {
         }
         let content: Raw<AnyToDeviceEventContent> =
             Raw::new(message).expect("valid JSON").cast_unchecked();
-        let strategy = CollectStrategy::IdentityBasedStrategy;
-        let sent = encryption
-            .encrypt_and_send_raw_to_device(devices.iter().collect(), kind, content, strategy)
-            .await;
-        if let Err(error) = sent {
-            tracing::warn!("{kind} wasn't sent: {error}");
+        send_to(&encryption, kind, &content, &mut devices).await;
+        if devices.is_empty() {
+            return;
         }
+        // Those that it didn't reach get it once more, without anyone waiting for that.
+        let kind = kind.to_owned();
+        active.spawn(async move {
+            for pause in [1, 4] {
+                tokio::time::sleep(Duration::from_secs(pause)).await;
+                send_to(&encryption, &kind, &content, &mut devices).await;
+                if devices.is_empty() {
+                    return;
+                }
+            }
+        });
     }
 
     /// Hang up wherever the chat says that this device is in a call and it isn't: the app was closed
@@ -1109,6 +1117,31 @@ impl Engine {
         // connecting on this device.
         self.emit_key(room, &message.call, sender, message.index, &message.key);
         Ok(())
+    }
+}
+
+/// Afterwards `devices` holds those that it didn't reach.
+async fn send_to(
+    encryption: &Encryption,
+    kind: &str,
+    content: &Raw<AnyToDeviceEventContent>,
+    devices: &mut Vec<Device>,
+) {
+    let strategy = CollectStrategy::IdentityBasedStrategy;
+    let sent = encryption
+        .encrypt_and_send_raw_to_device(devices.iter().collect(), kind, content.clone(), strategy)
+        .await;
+    match sent {
+        Ok(missed) => devices.retain(|device| {
+            let is_this = |(user, id): &(OwnedUserId, OwnedDeviceId)| {
+                user == device.user_id() && id == device.device_id()
+            };
+            missed.iter().any(is_this)
+        }),
+        Err(error) => tracing::warn!("{kind} wasn't sent: {error}"),
+    }
+    if !devices.is_empty() {
+        tracing::warn!("{kind} didn't reach {} devices", devices.len());
     }
 }
 

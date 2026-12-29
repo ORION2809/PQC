@@ -119,6 +119,9 @@ fn allow_test_servers<R: tauri::Runtime>(mut context: tauri::Context<R>) -> taur
 pub fn run() {
     // Only this app's own words, and never what someone wrote.
     let filter = tracing_subscriber::EnvFilter::new("nacre_engine=warn,nacre_app=warn");
+    // Nobody writes anything there that isn't made up.
+    #[cfg(feature = "test-driver")]
+    let filter = tracing_subscriber::EnvFilter::new("warn");
     #[cfg(debug_assertions)]
     let filter = tracing_subscriber::EnvFilter::try_from_env("NACRE_LOG").unwrap_or(filter);
     tracing_subscriber::fmt().with_env_filter(filter).init();
