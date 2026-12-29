@@ -65,7 +65,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
           if (yes) await attempt(run('account.logout'))
           setLeaving(false)
         }}>
-          <p>Your chats go from this device. You need your recovery key or another device to read them again.</p>
+          <p>Your chats go from this device. When you sign in again, your recovery key or another device opens the messages that the server still has. Older ones don’t come back.</p>
           {state.has_passcode && <p>App lock goes off as well. Turn it on again after you sign in.</p>}
         </Confirm>
       )}
