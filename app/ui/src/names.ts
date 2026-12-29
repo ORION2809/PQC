@@ -63,7 +63,7 @@ export function* links(text: string): Generator<{ at: number; link: string; href
     const link = found.slice(0, end)
     // The end of another word, or of a mail address.
     if (/^www/i.test(link) && /[\p{L}\p{N}@./_-]$/u.test(text.slice(Math.max(0, at - 2), at))) continue
-    if (/^(https?:\/\/|www\.)[^/?#]/i.test(link)) yield { at, link, href: /^www/i.test(link) ? `https://${link}` : link }
+    if (/^(https?:\/\/|www\.)[^/?#]/i.test(link)) yield { at, link, href: /^www/i.test(link) ? `https://${link}` : link.replace(/^https?/i, (scheme) => scheme.toLowerCase()) }
   }
 }
 

@@ -160,7 +160,8 @@ impl Drop for OpenTimeline {
     }
 }
 
-/// So many chats stay open, whenever they were looked at.
+/// So many chats stay open, whenever they were looked at: the one on the screen, one that something
+/// is just forwarded to, and those that someone goes back to.
 const STAY_OPEN: usize = 5;
 /// For so long every chat stays open. A big file can still be on its way into it.
 const OPEN_AT_LEAST: Duration = Duration::from_secs(15 * 60);
@@ -1031,10 +1032,6 @@ fn missing_quote(item: &EventTimelineItem) -> Option<OwnedEventId> {
     reply.event.is_unavailable().then(|| reply.event_id.clone())
 }
 
-/// Put the quoted messages into the replies to them, if this device has them.
-///
-/// Asking the server for one would tell it who answers what. The interface loads
-/// page after page instead, when someone taps on the quote.
 async fn keep_draft(room: &Room, text: String) -> Result<()> {
     if text.trim().is_empty() {
         room.clear_composer_draft(None).await?;
@@ -1093,6 +1090,10 @@ fn must_fit(text: &str, longest: usize) -> Result<()> {
     Ok(())
 }
 
+/// Put the quoted messages into the replies to them, if this device has them.
+///
+/// Asking the server for one would tell it who answers what. The interface loads
+/// page after page instead, when someone taps on the quote.
 fn fill_quotes<'a>(timeline: &Arc<Timeline>, items: impl Iterator<Item = &'a Arc<TimelineItem>>) {
     let missing: Vec<_> = items
         .filter_map(|item| item.as_event())

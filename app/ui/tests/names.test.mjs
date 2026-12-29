@@ -100,7 +100,7 @@ test('The addresses in a text', () => {
     ['see https://example.org/a?x=1&y=2#z.', 'https://example.org/a?x=1&y=2#z'],
     ['(https://example.org/a)', 'https://example.org/a'],
     ['https://en.example.org/wiki/Nacre_(shell), and (https://en.example.org/wiki/Nacre_(shell))', 'https://en.example.org/wiki/Nacre_(shell)', 'https://en.example.org/wiki/Nacre_(shell)'],
-    ['Https://Example.org', 'Https://Example.org'],
+    ['Https://Example.org', 'https://Example.org'],
     ['www.example.org/map!', 'https://www.example.org/map'],
     ['请看https://example.org/地图，谢谢。', 'https://example.org/地图'],
     ['「https://example.org/a」です', 'https://example.org/a'],
