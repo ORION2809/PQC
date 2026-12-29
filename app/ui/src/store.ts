@@ -171,6 +171,7 @@ export async function openChat(room: string, event: string | null = null) {
   if (!chats.get()[room]) patch(room, {})
   opening.set(room, (opening.get(room) ?? 0) + 1)
   const mine = life
+  openedNow.add(room)
   try {
     // Changes to the new snapshot can arrive before the snapshot itself.
     if (!early.has(room)) early.set(room, [])
@@ -181,6 +182,7 @@ export async function openChat(room: string, event: string | null = null) {
     patch(room, { items, loading: false, draft: draft ?? '', problem: null, atStart: items.some((item) => item.kind === 'start') })
     if (items.filter((item) => item.event).length < 25) void loadOlder(room)
   } catch (error) {
+    openedNow.delete(room)
     // What was read before stays readable.
     if (mine === life) patch(room, chats.get()[room]?.items.length ? { loading: false } : { loading: false, problem: words(error) })
   } finally {
@@ -194,6 +196,8 @@ export async function openChat(room: string, event: string | null = null) {
 }
 
 type Changes = { room: string; session: number; changes: Change[] }
+/** The chats that were opened since the engine last said how things are. */
+const openedNow = new Set<string>()
 /** How often a chat is being opened at this moment. */
 const opening = new Map<string, number>()
 const early = new Map<string, Changes[]>()
@@ -212,11 +216,17 @@ const loadingOlder = new Map<string, Promise<boolean>>()
 async function getOlder(room: string) {
   const messages = () => chats.get()[room]?.items.filter((item) => item.event).length ?? 0
   const before = messages()
+  let opened = sessions.get(room)
   try {
     // A page can hold nothing that is shown, so go on until something came.
     for (let page = 0; page < 10; page++) {
       const { at_start } = await run<{ at_start: boolean }>('timeline.older', { room })
       if (!chats.get()[room]) return true
+      // Opened again meanwhile: the answer is about what was loaded before, and that is gone.
+      if (sessions.get(room) !== opened) {
+        opened = sessions.get(room)
+        continue
+      }
       patch(room, { atStart: at_start })
       if (at_start || messages() >= before + 15) break
     }
@@ -333,6 +343,7 @@ export async function refresh() {
     if (app.get().phase === 'starting') setTimeout(() => void refresh(), 5000)
     return
   }
+  openedNow.clear()
   app.set(state)
   if (state.connection) connection.set(state.connection)
   if (state.user_id) {
@@ -340,8 +351,9 @@ export async function refresh() {
     const { inCall } = await import('./call')
     if (!inCall()) void run('calls.leave').catch(() => {})
     await loadRooms()
-    // On a busy phone someone can be reading in it already, on the way to a message they tapped.
+    // On a busy phone someone can have opened one meanwhile and be reading in it. Opened again, it
+    // would start with its newest messages, and they would lose their place.
     const room = openRoom.get()
-    if (room) void openChat(room, wantedEvent.get())
+    if (room && !openedNow.has(room)) void openChat(room, wantedEvent.get())
   }
 }
