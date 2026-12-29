@@ -160,6 +160,7 @@ class Locator {
   allTextContents() { return this.ask('texts') }
   async textContent() { await this.waitFor(); return (await this.ask('texts'))[0] }
   inputValue() { return this.ask('value') }
+  isVisible() { return this.ask('shows') }
   async waitFor({ state = 'visible', timeout = 45_000 } = {}) {
     await this.until(timeout, state === 'detached' ? 'it’s still there' : 'it isn’t there', async () => (state === 'detached' ? !(await this.ask('count')) : this.ask('shows')))
   }
