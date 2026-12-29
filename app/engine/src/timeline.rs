@@ -848,7 +848,7 @@ impl Engine {
             None => {
                 let mut rooms = active.client.joined_rooms();
                 for room in active.client.rooms() {
-                    if rooms::is_over(&room) {
+                    if rooms::is_over(&room).await {
                         rooms.push(room);
                     }
                 }

@@ -834,7 +834,7 @@ async fn a_file_goes_only_with_the_message_it_came_with() {
     let Some(server) = server() else { return };
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     let between = Between::new(&server).await;
-    let ((alice, _, _), (bob, bob_id, _), carol) = tokio::join!(
+    let ((alice, alice_id, _), (bob, bob_id, _), carol) = tokio::join!(
         register(&server, "alice"),
         register(&between.address, "bob"),
         Anyone::new(&server)
@@ -903,27 +903,36 @@ async fn a_file_goes_only_with_the_message_it_came_with() {
         assert!(is_here(&bob).await, "it went with Carol's message");
     }
 
-    // A deletion that nobody asked for, or could ask for.
+    // Deletions that the server makes up: of someone who couldn't, and in Alice's own name. Her
+    // app signs its deletions, and says so inside the encryption.
     let event = first["event"].clone();
-    let answers = Mutex::new(0);
-    let invented = json!({ "pos": "0", "rooms": { room: { "timeline": [{
-        "type": "m.room.redaction", "event_id": "$invented", "sender": "@nobody:pqc.localhost",
-        "origin_server_ts": 1_700_000_000_000_u64, "redacts": event, "content": { "redacts": event },
-    }] } } });
-    between.set(move |request| {
-        let mut answers = answers.lock().unwrap();
-        if request.contains("/sync") && *answers < 6 {
-            *answers += 1;
-            return Some((200, invented.clone()));
-        }
-        forgotten(request)
-    });
-    tokio::time::sleep(Duration::from_secs(8)).await;
-    bob.sees(room, "The pier").await;
-    assert!(
-        is_here(&bob).await,
-        "it went with a deletion that didn't count"
-    );
+    let proof = format!("io.github.orion2809.deletion.1:{}", "A".repeat(86));
+    for (sender, reason) in [
+        ("@nobody:pqc.localhost", None),
+        (alice_id.as_str(), None),
+        (alice_id.as_str(), Some(proof)),
+    ] {
+        let answers = Mutex::new(0);
+        let invented = json!({ "pos": "0", "rooms": { room: { "timeline": [{
+            "type": "m.room.redaction", "event_id": format!("$invented{}", reason.is_some()),
+            "sender": sender, "origin_server_ts": 1_700_000_000_000_u64, "redacts": event,
+            "content": { "redacts": event, "reason": reason },
+        }] } } });
+        between.set(move |request| {
+            let mut answers = answers.lock().unwrap();
+            if request.contains("/sync") && *answers < 6 {
+                *answers += 1;
+                return Some((200, invented.clone()));
+            }
+            forgotten(request)
+        });
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        bob.sees(room, "The pier").await;
+        assert!(
+            is_here(&bob).await,
+            "it went with a deletion that didn't count"
+        );
+    }
 
     // With its own message it goes.
     alice
@@ -1204,6 +1213,10 @@ async fn only_the_identity_that_was_shown_is_accepted() {
     let ((alice, _, _), (bob, bob_id, _)) =
         tokio::join!(register(&server, "alice"), register(&server, "bob"));
     let room = chat(&alice, &bob, &bob_id).await;
+    let early = json!({ "room": room, "text": "Said too early" });
+    bob.run("timeline.send", early).await;
+    alice.sees(&room, "Said too early").await;
+    let early = bob.sees(&room, "Said too early").await["event"].clone();
     let new_identity = async |before: Value| {
         bob.run("trust.start_over", json!({ "password": PASSWORD }))
             .await;
@@ -1262,6 +1275,11 @@ async fn only_the_identity_that_was_shown_is_accepted() {
         .dispatch("timeline.send", message.clone())
         .await;
     assert_eq!(unsent.unwrap_err().code, "identity_changed");
+    // What Bob deletes meanwhile could be the server's doing. It goes once Alice accepted that identity.
+    let deletion = json!({ "room": room, "event": early });
+    bob.run("timeline.delete", deletion).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    alice.sees(&room, "Said too early").await;
 
     alice
         .run(
@@ -1271,6 +1289,11 @@ async fn only_the_identity_that_was_shown_is_accepted() {
         .await;
     alice.run("timeline.send", message).await;
     bob.sees(&room, "for Bob alone").await;
+    alice
+        .messages(&room, "the deletion", |items| {
+            find(items, "Said too early").is_none()
+        })
+        .await;
 }
 
 /// What anyone gets from the server about a device.
@@ -2414,6 +2437,62 @@ async fn a_chat_that_the_server_denies_stays_to_be_read() {
     bob.sees(&room, "Still here?").await;
     bob.run("timeline.send", say("Yes")).await;
     alice.sees(&room, "Yes").await;
+}
+
+/// The server turns a chat into an invitation, and then says that it was declined.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_isnt_taken_for_an_old_invitation() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((alice, alice_id, _), (bob, bob_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&between.address, "bob")
+    );
+    let room = chat(&alice, &bob, &bob_id).await;
+    let text = json!({ "room": room, "text": "Remember this" });
+    alice.run("timeline.send", text).await;
+    bob.sees(&room, "Remember this").await;
+
+    let member = |sender: &str, membership: &str| {
+        json!([{
+            "type": "m.room.member", "state_key": bob_id, "sender": sender,
+            "event_id": format!("${membership}"), "origin_server_ts": 1_700_000_000_000_u64,
+            "content": { "membership": membership },
+        }])
+    };
+    let mut left = member(&bob_id, "leave");
+    left[0]["unsigned"] = json!({});
+    let answers = [
+        json!({ "invite_state": member(&alice_id, "invite") }),
+        json!({ "required_state": left, "timeline": [] }),
+    ];
+    let answers = answers.map(|answer| json!({ "pos": "0", "rooms": { &room: answer } }));
+    let turn = Mutex::new(0);
+    between.set(move |request| {
+        if request.contains("/joined_rooms") {
+            return Some((200, json!({ "joined_rooms": [] })));
+        }
+        if !request.contains("/sync") {
+            return None;
+        }
+        let mut turn = turn.lock().unwrap();
+        *turn += 1;
+        (*turn <= 12).then(|| (200, answers[usize::from(*turn > 6)].clone()))
+    });
+    let mine = |list: &Value| {
+        let rooms = list["rooms"].as_array().unwrap();
+        rooms.iter().find(|one| one["id"] == *room).cloned()
+    };
+    let list = bob
+        .until("the end", "rooms.list", json!({}), |list| {
+            mine(list).is_none_or(|one| one["over"] == true)
+        })
+        .await;
+    assert!(mine(&list).is_some(), "the chat is hidden");
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let list = bob.run("rooms.list", json!({})).await;
+    assert!(mine(&list).is_some(), "the server took the chat away");
+    bob.sees(&room, "Remember this").await;
 }
 
 /// Deleting a chat takes everything that belongs to it, from all devices of the one who does.

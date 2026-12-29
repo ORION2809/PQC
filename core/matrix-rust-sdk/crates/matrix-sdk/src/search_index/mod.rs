@@ -31,7 +31,8 @@ use matrix_sdk_base::{
 use matrix_sdk_search::{
     error::IndexError,
     index::{
-        IndexableEvent, RoomIndex, RoomIndexOperation, SearchResult, builder::RoomIndexBuilder,
+        IndexableEvent, RoomIndex, RoomIndexOperation, SearchResult,
+        builder::{RoomIndexBuilder, directory_name},
     },
 };
 use ruma::{
@@ -163,7 +164,7 @@ impl SearchIndex {
         room_indexes.remove(room_id);
 
         let Some(directory) = self.directory() else { return Ok(()) };
-        match std::fs::remove_dir_all(directory.join(room_id.as_str())) {
+        match std::fs::remove_dir_all(directory.join(directory_name(room_id))) {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             result => result,
         }
@@ -288,7 +289,7 @@ impl SearchIndexGuard<'_> {
             || match self.search_index_store_kind {
                 SearchIndexStoreKind::UnencryptedDirectory(path)
                 | SearchIndexStoreKind::EncryptedDirectory(path, _) => {
-                    path.join(room_id.as_str()).exists()
+                    path.join(directory_name(room_id)).exists()
                 }
                 SearchIndexStoreKind::InMemory => false,
             }

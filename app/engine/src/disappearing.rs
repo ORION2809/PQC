@@ -107,6 +107,14 @@ pub(crate) async fn delete_for_everyone(room: &Room, event: &EventId) -> Result<
     let cache = client
         .event_cache()
         .ok_or_else(|| internal("There’s no event cache"))?;
+    // Without it the others wouldn't believe that the message was deleted.
+    let keys = client.encryption().cross_signing_status().await;
+    if !keys.is_some_and(|keys| keys.has_self_signing) {
+        return Err(Error::new(
+            "device_not_approved",
+            "Approve this device first.",
+        ));
+    }
     let (cache, _guard) = cache.room(room.room_id()).await.map_err(internal)?;
     let related = cache
         .find_event_with_relations(event, Some(vec![RelationType::Replacement]))
@@ -122,8 +130,14 @@ pub(crate) async fn delete_for_everyone(room: &Room, event: &EventId) -> Result<
     }
     let mut all = true;
     for edit in edits {
-        // Anyone can say that they edited it. The sender can't delete what others wrote.
-        if edit.sender() != message.sender() || is_deleted(edit.raw()) {
+        // Anyone can say that they edited it. The sender can't delete what others wrote. And this
+        // device signs that its owner deletes the event, so the server can't be the one who says
+        // which: what isn't from inside the encryption doesn't count.
+        let encrypted = edit.encryption_info();
+        if encrypted.is_none_or(|info| Some(&info.sender) != message.sender().as_ref())
+            || edit.sender() != message.sender()
+            || is_deleted(edit.raw())
+        {
             continue;
         }
         let Some(id) = edit.event_id() else { continue };
