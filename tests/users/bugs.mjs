@@ -1541,7 +1541,7 @@ const BUGS = {
       for (let n = 0; n < 4; n++) rooms.push(await c.together(g.owner, [ben.owner], `Full ${n}`))
       const items = async (who, room) => (await ask(who, 'timeline.open', { room })).items ?? []
       for (const room of rooms) for (const text of ['to change', 'to delete']) await ask(g, 'timeline.send', { room, text, mentions: [] })
-      const first = {}
+      const first = {}, said = []
       for (const room of rooms) await until(async () => (first[room] = (await items(ben, room)).filter((one) => /^to /.test(one.text ?? ''))).length === 2, 20_000)
       let go = true
       const flicker = (async () => { while (go) { ben.engine.fullDisk(true); await wait(20 + Math.random() * 150); ben.engine.fullDisk(false); await wait(20 + Math.random() * 150) } })()
@@ -1549,7 +1549,7 @@ const BUGS = {
         ben.engine.line.set('cut')
         for (let n = 0; n < 24; n++) await Promise.all(rooms.map((room) => ask(g, 'timeline.send', { room, text: `part ${part} ${n} word${part}x${n}x`, mentions: [] })))
         if (part === 1) for (const room of rooms) for (const one of first[room]) {
-          if (one.text === 'to change') await ask(g, 'timeline.edit', { room, event: one.event, text: 'changed', mentions: [] })
+          if (one.text === 'to change') said.push(await ask(g, 'timeline.edit', { room, event: one.event, text: 'changed', mentions: [] }))
           if (one.text === 'to delete') await ask(g, 'timeline.delete', { room, event: one.event })
         }
         ben.engine.line.set('good'); await wait(5000)
@@ -1580,24 +1580,24 @@ const BUGS = {
       await until(async () => !(await unfound()).length, 30_000, 2000)
       const hidden = await unfound()
       if (lost.length) await ben.crash(100)
-      return { there: lost.length > 0 || old.length > 0 || hidden.length > 0, seen: { lost, old, hidden, of: rooms.length } }
+      return { there: lost.length > 0 || old.length > 0 || hidden.length > 0 || said.some((one) => one.error), seen: { lost, old, hidden, said, of: rooms.length } }
     },
   },
   B75: {
     words: 'The key of a message gets to the backup only after a new device was signed in: the new device can never open the message',
     async run({ ben }, c) {
-      const mei = c.people.mei ?? await c.add('mei', ['phone', 'desktop'])
-      const room = await c.together(ben.owner, [mei], 'Late keys')
+      const tara = await c.add('tara', ['phone', 'desktop'])
+      const room = await c.together(ben.owner, [tara], 'Late keys')
       await many(ben, room, 1, 'before'); await wait(6000)
       const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).catch((error) => ({ error: error.message })), [command, args])
-      for (const one of mei.gadgets) one.engine.line.set('cut')
+      for (const one of tara.gadgets) one.engine.line.set('cut')
       // Opened again, the app writes with a new key.
       await ben.crash(100); await until(async () => (await ben.look()).heading === 'home', 40_000)
       await many(ben, room, 1, 'late')
-      const other = await c.another(mei, 'small', `mei-new-${Date.now() % 1000}`)
+      const other = await c.another(tara, 'small', `tara-new-${Date.now() % 1000}`)
       const shown = async () => (await ask(other, 'timeline.open', { room })).items?.at(-1)
       const closed = await until(async () => (await shown())?.kind === 'undecryptable', 30_000)
-      for (const one of mei.gadgets) one.engine.line.set('good')
+      for (const one of tara.gadgets) one.engine.line.set('good')
       const opened = await until(async () => (await shown())?.text === 'late 1', 100_000, 2000)
       return { there: closed ? !opened : null, seen: { closed: Boolean(closed), last: await shown() } }
     },

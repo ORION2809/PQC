@@ -74,10 +74,10 @@ mod tests {
         assert!((0..20).any(|_| about(-3_600_000)));
         // One that was held back says nothing about now.
         heard(&answer(SystemTime::now() + hour * 5), Duration::from_secs(30));
-        assert!(super::ahead().unwrap() < 4 * 3_600_000);
+        assert!(ahead().unwrap() < 4 * 3_600_000);
         heard(&HeaderMap::new(), Duration::ZERO);
         // What was known before doesn't count any more.
         start_with(5 * 3_600_000);
-        assert!(super::ahead().unwrap() < 4 * 3_600_000);
+        assert!(ahead().unwrap() < 4 * 3_600_000);
     }
 }

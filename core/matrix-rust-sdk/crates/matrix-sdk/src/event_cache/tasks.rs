@@ -16,7 +16,6 @@ use std::{
     collections::HashMap,
     ops::ControlFlow,
     sync::{Arc, Weak},
-    time::Duration,
 };
 
 use eyeball::Subscriber;
@@ -448,9 +447,9 @@ async fn handle_thread_subscriber_linked_chunk_update(
 
 /// How long to wait before trying again to write to the search index.
 #[cfg(feature = "experimental-search")]
-const SHORTEST_PAUSE: Duration = Duration::from_secs(2);
+const SHORTEST_PAUSE: std::time::Duration = std::time::Duration::from_secs(2);
 #[cfg(feature = "experimental-search")]
-const LONGEST_PAUSE: Duration = Duration::from_secs(300);
+const LONGEST_PAUSE: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// How many events of one room wait for that at most.
 #[cfg(feature = "experimental-search")]
@@ -522,9 +521,14 @@ pub(super) async fn search_indexing_task(
             if again {
                 let mut still_there = Vec::with_capacity(events.len());
 
-                for event_id in events.iter().filter_map(|event| event.event_id()) {
-                    if let Ok(Some(event)) = room_cache.find_event(event_id).await {
-                        still_there.push(event);
+                for event in events {
+                    let Some(event_id) = event.event_id() else { continue };
+
+                    match room_cache.find_event(event_id).await {
+                        Ok(Some(event)) => still_there.push(event),
+                        Ok(None) => {}
+                        // It can't be read either at the moment.
+                        Err(_) => still_there.push(event),
                     }
                 }
 

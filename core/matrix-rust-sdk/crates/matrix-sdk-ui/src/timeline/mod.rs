@@ -606,7 +606,18 @@ impl Timeline {
     ) -> Result<(), Error> {
         let items = self.items().await;
         let Some((_pos, item)) = rfind_event_by_item_id(&items, item_id) else {
-            return Err(Error::EventNotInTimeline(item_id.clone()));
+            // Not part of the upstream SDK: while someone changes a message, a
+            // lot of news can push it out of what's loaded. It's still there.
+            let TimelineEventItemId::EventId(event_id) = item_id else {
+                return Err(Error::EventNotInTimeline(item_id.clone()));
+            };
+            let content = self
+                .room()
+                .make_edit_event(event_id, new_content)
+                .await
+                .map_err(EditError::RoomError)?;
+            self.send(content).await?;
+            return Ok(());
         };
 
         match item.handle() {

@@ -273,6 +273,12 @@ impl EventCacheStore for ControlledMemoryStore {
     }
 
     async fn save_event(&self, room_id: &RoomId, event: Event) -> Result<(), Self::Error> {
+        if self.writes_failing.load(Ordering::SeqCst) {
+            return Err(EventCacheStoreError::backend(std::io::Error::other(
+                "the event cache store is failing on purpose",
+            )));
+        }
+
         self.inner.save_event(room_id, event).await
     }
 
