@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Self-hosted post-quantum messengers: what works in 2026</title>
+<meta name="description" content="Self-hosted messengers with post-quantum encryption: SimpleX has it for chats for two, Rocket.Chat plans it for January 2027, Matrix is working on it.">
+<link rel="canonical" href="https://orion2809.github.io/PQC/self-hosted-post-quantum-messenger/">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta property="og:type" content="article"><meta property="og:site_name" content="Nacre Chat"><meta property="og:url" content="https://orion2809.github.io/PQC/self-hosted-post-quantum-messenger/">
+<meta property="og:title" content="Self-hosted post-quantum messengers: what works in 2026"><meta property="og:description" content="Self-hosted messengers with post-quantum encryption: SimpleX has it for chats for two, Rocket.Chat plans it for January 2027, Matrix is working on it.">
+<meta property="og:image" content="https://orion2809.github.io/PQC/share/self-hosted-post-quantum-messenger.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="Thousands of plates whirl around a dark sea under a green sky, with a small light in the middle">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="alternate" type="application/atom+xml" title="Nacre Chat: new pages" href="https://orion2809.github.io/PQC/feed.xml">
+<meta property="article:modified_time" content="2026-12-29"><meta property="article:published_time" content="2026-12-29">
+<meta name="theme-color" content="#0a1a20">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<link rel="preload" href="../grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../read.css?v=1665d76b93">
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://orion2809.github.io/PQC/#project","name":"Nacre Chat","alternateName":["Nacre","Nacre messenger","building_nacre"],"disambiguatingDescription":"The open-source project for post-quantum encrypted chat and calls on Matrix. Not the app of the same name for seafarers’ certificates.","url":"https://orion2809.github.io/PQC/","logo":"https://orion2809.github.io/PQC/icon.svg","sameAs":["https://github.com/ORION2809/PQC","https://www.instagram.com/building_nacre/","https://www.youtube.com/@building_nacre"]},{"@type":"WebSite","@id":"https://orion2809.github.io/PQC/#site","url":"https://orion2809.github.io/PQC/","name":"Nacre Chat","alternateName":["Nacre","Nacre encrypted chat","Nacre messenger"],"description":"Nacre Chat is an open-source app for post-quantum encrypted chats and calls, on a server of your own.","inLanguage":"en","publisher":{"@id":"https://orion2809.github.io/PQC/#project"}},{"@type":"TechArticle","@id":"https://orion2809.github.io/PQC/self-hosted-post-quantum-messenger/#article","headline":"Which post-quantum messenger can you host yourself?","description":"Self-hosted messengers with post-quantum encryption: SimpleX has it for chats for two, Rocket.Chat plans it for January 2027, Matrix is working on it.","url":"https://orion2809.github.io/PQC/self-hosted-post-quantum-messenger/","mainEntityOfPage":"https://orion2809.github.io/PQC/self-hosted-post-quantum-messenger/","image":["https://orion2809.github.io/PQC/share/self-hosted-post-quantum-messenger.jpg","https://orion2809.github.io/PQC/stills/storm.webp"],"datePublished":"2026-12-29","dateModified":"2026-12-29","inLanguage":"en","isAccessibleForFree":true,"wordCount":1063,"author":{"@id":"https://orion2809.github.io/PQC/#project"},"publisher":{"@id":"https://orion2809.github.io/PQC/#project"},"isPartOf":{"@id":"https://orion2809.github.io/PQC/#site"},"about":[{"@type":"Thing","name":"Self-hosting (web services)","sameAs":"https://en.wikipedia.org/wiki/Self-hosting_(web_services)"},{"@type":"Thing","name":"Post-quantum cryptography","sameAs":"https://en.wikipedia.org/wiki/Post-quantum_cryptography"},{"@type":"Thing","name":"Instant messaging","sameAs":"https://en.wikipedia.org/wiki/Instant_messaging"}]},{"@type":"FAQPage","@id":"https://orion2809.github.io/PQC/self-hosted-post-quantum-messenger/#questions","isPartOf":{"@id":"https://orion2809.github.io/PQC/self-hosted-post-quantum-messenger/#article"},"mainEntity":[{"@type":"Question","name":"Can I host Signal myself?","acceptedAnswer":{"@type":"Answer","text":"The server’s code is public, but the apps are made for Signal’s own service. You’d need your own versions of the apps, and couldn’t write to anyone on the normal Signal."}},{"@type":"Question","name":"Is there a post-quantum alternative to Slack that I can host?","acceptedAnswer":{"@type":"Answer","text":"Not a finished one with post-quantum keys from person to person. Rocket.Chat says it will have them in January 2027."}},{"@type":"Question","name":"Does a post-quantum VPN make my chat server quantum-safe?","acceptedAnswer":{"@type":"Answer","text":"It protects the way to the server, like post-quantum TLS. Someone who copies the server still gets messages whose keys were agreed the old way."}},{"@type":"Question","name":"Do I need special hardware?","acceptedAnswer":{"@type":"Answer","text":"No. All of this is ordinary software. What it costs in bytes and milliseconds is on a page of its own."}}]},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Nacre Chat","item":"https://orion2809.github.io/PQC/"},{"@type":"ListItem","position":2,"name":"Which post-quantum messenger can you host yourself?","item":"https://orion2809.github.io/PQC/self-hosted-post-quantum-messenger/"}]}]}</script>
+</head>
+<body>
+<a class="skip" href="#words">Skip to the words</a>
+<main>
+<div class="hero">
+<picture><source media="(max-aspect-ratio: 1/1)" srcset="../stills/storm-tall.webp" width="780" height="1400"><img src="../stills/storm.webp" width="1600" height="1000" alt="Thousands of plates whirl around a dark sea under a green sky, with a small light in the middle" fetchpriority="high"></picture>
+<header><a class="mark" href="../"><svg viewBox="12 8 46 48" width="26" height="27" aria-hidden="true"><path d="M32 13c11.6 0 20 8.300 20 18.600C52 42 43.600 50 33 50c-8.700 0-15.500-6.200-15.500-14.200 0-6.900 5.500-12.300 12.500-12.300 5.900 0 10.300 4.200 10.300 9.600 0 4.600-3.500 8.100-7.900 8.100-3.600 0-6.300-2.400-6.300-5.600" fill="none" stroke="currentColor" stroke-width="5.500" stroke-linecap="round"/></svg>Nacre</a><a class="go" href="https://github.com/ORION2809/PQC">Code on GitHub</a></header>
+<div class="title"><p class="crumb"><a href="../">See it in 3D, byte by byte</a></p><h1>Which post-quantum messenger can you host yourself?</h1><p class="deck">Signal, iMessage and WhatsApp have post-quantum keys, but only on their makers’ servers. This is what exists for a server of your own, and how far each one is.</p><p class="dates">Checked on <time datetime="2026-12-29">29 December 2026</time>. About 5 minutes to read.</p></div>
+</div>
+<div class="sheet" id="words">
+<div class="toc"><nav aria-labelledby="on"><h2 id="on">On this page</h2><ol><li><a href="#the-list">The list</a></li><li><a href="#two-connections-two-answers">Two connections, two answers</a></li><li><a href="#which-one-for-whom">Which one for whom</a></li><li><a href="#what-a-server-of-your-own-changes">What a server of your own changes</a></li><li><a href="#where-nacre-stands">Where Nacre stands</a></li><li><a href="#five-questions-for-any-product">Five questions for any product</a></li><li><a href="#questions-and-short-answers">Questions and short answers</a></li></ol></nav></div>
+<article>
+<p class="answer">For chats between two people, SimpleX: its servers are open source and easy to run yourself, and chats for two have post-quantum keys by default. For calls, Linphone with its own SIP server. For a team chat with groups, files and calls in one, nothing finished exists today. Rocket.Chat has announced it for January 2027, and Matrix is working on it.</p>
+<p>That’s how it stood on 29 December 2026. The project behind this site, Nacre, is meant to fill the last gap. It isn’t ready either, so read it here as one more entry in the list.</p>
+
+<section id="the-list">
+<h2>The list</h2>
+<div class="table"><table role="table">
+<caption>Chat software for your own server, and its post-quantum encryption between people, checked on 29 December 2026</caption>
+<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Software</th><th scope="col" role="columnheader">Post-quantum between people?</th><th scope="col" role="columnheader">What to know</th></tr></thead>
+<tbody role="rowgroup">
+<tr role="row"><th scope="row" role="rowheader">SimpleX</th><td role="cell" data-l="Post-quantum between people?"><b>Yes, for chats for two</b></td><td role="cell" data-l="What to know"><a href="https://simplex.chat/blog/20240426-simplex-legally-binding-transparency-v5-7-better-user-experience.html">By default since April 2024</a>, with sntrup761. For groups and calls we found no such statement. No accounts at all, so no list of staff to manage</td></tr>
+<tr role="row"><th scope="row" role="rowheader">Linphone and Flexisip</th><td role="cell" data-l="Post-quantum between people?"><b>Yes, for calls</b></td><td role="cell" data-l="What to know"><a href="https://www.linphone.org/en/resources/secure-voice-video-ip-post-quantum-encryption/">Kyber beside an elliptic curve</a>, as a setting. A phone system first, and a chat second</td></tr>
+<tr role="row"><th scope="row" role="rowheader">Rocket.Chat</th><td role="cell" data-l="Post-quantum between people?"><b>January 2027, says the maker</b></td><td role="cell" data-l="What to know">Announced <a href="https://rocketchat.com/blog/nsa-post-quantum-advisory">for version 9.3</a>. Today its end-to-end encryption <a href="https://docs.rocket.chat/docs/end-to-end-encryption-specifications">hands out keys with RSA</a>. The connection to the server can be post-quantum already</td></tr>
+<tr role="row"><th scope="row" role="rowheader">Element, Matrix</th><td role="cell" data-l="Post-quantum between people?"><b>Being worked on</b></td><td role="cell" data-l="What to know">End-to-end encrypted by default, mature, with calls. <a href="../is-matrix-quantum-safe/">Post-quantum keys are a priority</a> since December, without a date</td></tr>
+<tr role="row"><th scope="row" role="rowheader">Wire</th><td role="cell" data-l="Post-quantum between people?"><b>Being prepared</b></td><td role="cell" data-l="What to know">New suites <a href="https://isitpq.com/wire/">are in the code</a>, with the advice to leave them off</td></tr>
+<tr role="row"><th scope="row" role="rowheader">XMPP with OMEMO</th><td role="cell" data-l="Post-quantum between people?"><b>No</b></td><td role="cell" data-l="What to know">OMEMO <a href="https://isitpq.com/omemo/">uses elliptic curves</a>. There are trials of a new version</td></tr>
+<tr role="row"><th scope="row" role="rowheader">Mattermost, Zulip</th><td role="cell" data-l="Post-quantum between people?"><b>No end-to-end encryption</b></td><td role="cell" data-l="What to know">The server can read everything, <a href="https://blogs.lupyd.com/blog/open-source-team-chat-end-to-end-encryption-compared/">by design</a>. If you alone run it, that may be fine</td></tr>
+<tr role="row"><th scope="row" role="rowheader">Nextcloud Talk</th><td role="cell" data-l="Post-quantum between people?"><b>No</b></td><td role="cell" data-l="What to know">Chat isn’t end-to-end encrypted, <a href="https://blogs.lupyd.com/blog/open-source-team-chat-end-to-end-encryption-compared/">and calls only if you switch it on</a></td></tr>
+<tr role="row"><th scope="row" role="rowheader">Nacre, our project</th><td role="cell" data-l="Post-quantum between people?"><b>In code, not ready for use</b></td><td role="cell" data-l="What to know">Chats, groups, files and calls on Synapse and LiveKit. No outside review, no downloads yet</td></tr>
+</tbody></table></div>
+<p>There are also young projects on GitHub that say in their description that they do this, such as <a href="https://qrypt.chat/">QryptChat</a>, <a href="https://git.hloth.dev/hloth/byom">byom</a> and <a href="https://github.com/mgolcu00/pqmsg">pqmsg</a>. We haven’t tested them, and found no outside review of any. The same caution holds for them as for us.</p>
+</section>
+
+<section id="two-connections-two-answers">
+<h2>Two connections, two answers</h2>
+<p>“Post-quantum” on a server product can mean two different things:</p>
+<ol>
+<li><b>From the app to your server.</b> That’s TLS. With a current web server in front it’s post-quantum already, whatever chat software runs behind it.</li>
+<li><b>From person to person.</b> That’s the end-to-end encryption inside the app. It decides what someone gets who copies your server.</li>
+</ol>
+<p>Do the first one today, since it costs an update. <a href="https://isitpq.com/caddy/">Caddy has it switched on since version 2.10.</a> <a href="https://isitpq.com/nginx/">nginx needs OpenSSL 3.5 or newer</a>, and an old line in its settings can switch it off. It takes the network out of the picture: your provider, a hotel, a cable. For the second one you depend on the app.</p>
+</section>
+
+<section id="which-one-for-whom">
+<h2>Which one for whom</h2>
+<ul>
+<li><b>A family or a few friends:</b> SimpleX with your own relay, if mostly two people talk at a time. Otherwise Signal, without a server of your own. It’s post-quantum for groups too.</li>
+<li><b>A team that needs channels, search and a user list:</b> Element on Synapse, or Rocket.Chat. Both have a way to post-quantum keys. Keep the server closed to others, delete old messages, and update early.</li>
+<li><b>Something that must stay secret for decades:</b> not a chat server that somebody set up on an evening. Ask someone who does this for a living, and look at whether it has to be written in a chat at all.</li>
+<li><b>Curious people:</b> take one of the young projects, put it on a test machine and try to break it. They need that more than praise.</li>
+</ul>
+</section>
+
+<figure class="pic"><img src="../stills/server.webp" width="1600" height="1000" loading="lazy" decoding="async" alt="A long corridor of grey server racks built from thousands of plates, with a few coloured messages passing through that stay sealed"><figcaption>Your own server is one place less where a recording can be made. The other places are the phones.</figcaption></figure>
+
+<section id="what-a-server-of-your-own-changes">
+<h2>What a server of your own changes</h2>
+<p>Recording now and decrypting later needs a recording. On a big service there’s one place that sees the encrypted messages of millions. On your own there’s one that sees yours, and you decide who gets near it. You also know where who-writes-to-whom is kept, which no end-to-end encryption hides from a server.</p>
+<p>The other side of it: you’re now the one who installs updates on Sunday evening. A forgotten server with an old system is a worse place than a well-kept big one. If nobody wants that job, don’t host.</p>
+</section>
+
+<section id="where-nacre-stands">
+<h2>Where Nacre stands</h2>
+<p>Nacre uses an unmodified Synapse for chats and an unmodified LiveKit for calls. What’s new sits in the app: <a href="../post-quantum-matrix/">each session between two devices</a> starts and renews its keys with X25519 and ML-KEM together, and the keys for groups, files and calls travel through these sessions. People, devices and the keys that start a chat are signed with Ed25519 and ML-DSA-65 together.</p>
+<p>One script <a href="../self-host-encrypted-chat/">turns an empty Ubuntu machine into such a server</a>, and a free one is enough for a small group. What’s missing is just as important: no outside expert has reviewed it, there are no ready-made apps, it hasn’t been tested on real phones, and it can’t talk to Element. For real conversations, that means wait.</p>
+</section>
+
+<section id="five-questions-for-any-product">
+<h2>Five questions for any product</h2>
+<ol>
+<li>Is it post-quantum between people, or only up to the server?</li>
+<li>For groups, files, calls and the key backup too, or only for chats for two?</li>
+<li>What happens with someone whose app is old? Does it fall back without saying so?</li>
+<li>Who has reviewed it, and can you read the report?</li>
+<li>Can you get your data out if the project ends?</li>
+</ol>
+<p>If a vendor answers the first with a paragraph about TLS, the answer is no.</p>
+</section>
+
+<section id="questions-and-short-answers">
+<h2>Questions and short answers</h2>
+<h3>Can I host Signal myself?</h3>
+<p>The server’s code is public, but the apps are made for Signal’s own service. You’d need your own versions of the apps, and couldn’t write to anyone on the normal Signal.</p>
+<h3>Is there a post-quantum alternative to Slack that I can host?</h3>
+<p>Not a finished one with post-quantum keys from person to person. Rocket.Chat says it will have them in January 2027.</p>
+<h3>Does a post-quantum VPN make my chat server quantum-safe?</h3>
+<p>It protects the way to the server, like post-quantum TLS. Someone who copies the server still gets messages whose keys were agreed the old way.</p>
+<h3>Do I need special hardware?</h3>
+<p>No. All of this is ordinary software. <a href="../post-quantum-encryption-cost/">What it costs in bytes and milliseconds</a> is on a page of its own.</p>
+</section>
+
+<section id="how-this-page-was-made"><h2>How this page was made</h2><p class="notes">Written with AI for the Nacre project, from the project’s own design, code and test results and the pages linked here, and checked against them on 29 December 2026. Links into the code point at one commit, so they stay right. Something wrong? Please <a href="https://github.com/ORION2809/PQC/issues">open an issue</a>.</p></section>
+</article>
+</div>
+</main>
+<section class="next" aria-labelledby="more"><h2 id="more">Read on</h2><ul class="cards"><li><a href="../self-host-encrypted-chat/"><img src="../stills/home.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>Self-host encrypted chat and calls on one Ubuntu server</b><span>One fresh machine, two names and one script: chats, files, group calls and invites on a server of your own.</span></a></li><li><a href="../is-matrix-quantum-safe/"><img src="../stills/send.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>Is Matrix quantum-safe?</b><span>Not yet. What in Element and other Matrix apps a quantum computer could open, what the team is doing, and what an admin can do now.</span></a></li><li><a href="../check-what-your-matrix-server-can-read/"><img src="../stills/server.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>Check for yourself what your Matrix server can read</b><span>A test for Synapse admins: send a secret word, search the whole server for it, and find every room that isn’t encrypted. With commands to copy.</span></a></li><li><a href="../post-quantum-messaging-apps/"><img src="../stills/scale.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>Post-quantum chat and calling apps, compared</b><span>Signal, iMessage, WhatsApp and nine more: which protect chats, groups and calls, and which run on a server of your own.</span></a></li><li><a href="../quantum-safe-video-calls/"><img src="../stills/call.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>Which video calls are quantum-safe?</b><span>Google Meet, Zoom, FaceTime, WhatsApp, Signal, Teams, Discord, Linphone: which calls have post-quantum keys, and for which you have to switch something on.</span></a></li></ul><h3>All the other pages</h3><ul class="plain"><li><a href="../quantum-encrypted-chat-app/">What is a quantum-encrypted chat app?</a></li><li><a href="../post-quantum-group-chats/">Are group chats post-quantum encrypted?</a></li><li><a href="../harvest-now-decrypt-later/">Harvest now, decrypt later: what it means for your chats</a></li><li><a href="../post-quantum-encryption-cost/">What does post-quantum encryption cost?</a></li><li><a href="../post-quantum-matrix/">What it takes to make Matrix encryption post-quantum</a></li><li><a href="../post-quantum-double-ratchet/">A double ratchet with ML-KEM, byte by byte</a></li><li><a href="../what-a-chat-server-sees/">What can a Matrix chat server see?</a></li><li><a href="../post-quantum-calls/">Group calls through a server that can’t watch</a></li><li><a href="../about/">What is Nacre Chat?</a></li></ul></section>
+<footer><p>Nacre Chat is early work, and no outside expert has reviewed it yet. Don’t rely on it for anything sensitive. Free under the <a href="https://github.com/ORION2809/PQC/blob/main/LICENSE">Apache License 2.0</a>, without any warranty.</p><p>This page has no cookies, no tracking and no scripts, and loads nothing from anyone else.</p><p>Follow the build on <a href="https://www.instagram.com/building_nacre/">Instagram</a> and <a href="https://www.youtube.com/@building_nacre">YouTube</a>, and read <a href="https://github.com/ORION2809/PQC">the code on GitHub</a>.</p></footer>
+</body>
+</html>

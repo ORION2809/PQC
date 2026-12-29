@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Check what your Matrix (Synapse) server can read</title>
+<meta name="description" content="Test end-to-end encryption on your own Synapse server: search the database and files for a canary word, list rooms without encryption, and close the gaps.">
+<link rel="canonical" href="https://orion2809.github.io/PQC/check-what-your-matrix-server-can-read/">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta property="og:type" content="article"><meta property="og:site_name" content="Nacre Chat"><meta property="og:url" content="https://orion2809.github.io/PQC/check-what-your-matrix-server-can-read/">
+<meta property="og:title" content="Check what your Matrix (Synapse) server can read"><meta property="og:description" content="Test end-to-end encryption on your own Synapse server: search the database and files for a canary word, list rooms without encryption, and close the gaps.">
+<meta property="og:image" content="https://orion2809.github.io/PQC/share/check-what-your-matrix-server-can-read.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="A long corridor of grey server racks built from thousands of plates, with a few coloured messages passing through that stay sealed">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="alternate" type="application/atom+xml" title="Nacre Chat: new pages" href="https://orion2809.github.io/PQC/feed.xml">
+<meta property="article:modified_time" content="2026-12-29"><meta property="article:published_time" content="2026-12-29">
+<meta name="theme-color" content="#0a1a20">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<link rel="preload" href="../grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../read.css?v=1665d76b93">
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://orion2809.github.io/PQC/#project","name":"Nacre Chat","alternateName":["Nacre","Nacre messenger","building_nacre"],"disambiguatingDescription":"The open-source project for post-quantum encrypted chat and calls on Matrix. Not the app of the same name for seafarers’ certificates.","url":"https://orion2809.github.io/PQC/","logo":"https://orion2809.github.io/PQC/icon.svg","sameAs":["https://github.com/ORION2809/PQC","https://www.instagram.com/building_nacre/","https://www.youtube.com/@building_nacre"]},{"@type":"WebSite","@id":"https://orion2809.github.io/PQC/#site","url":"https://orion2809.github.io/PQC/","name":"Nacre Chat","alternateName":["Nacre","Nacre encrypted chat","Nacre messenger"],"description":"Nacre Chat is an open-source app for post-quantum encrypted chats and calls, on a server of your own.","inLanguage":"en","publisher":{"@id":"https://orion2809.github.io/PQC/#project"}},{"@type":"TechArticle","@id":"https://orion2809.github.io/PQC/check-what-your-matrix-server-can-read/#article","headline":"Check for yourself what your Matrix server can read","description":"Test end-to-end encryption on your own Synapse server: search the database and files for a canary word, list rooms without encryption, and close the gaps.","url":"https://orion2809.github.io/PQC/check-what-your-matrix-server-can-read/","mainEntityOfPage":"https://orion2809.github.io/PQC/check-what-your-matrix-server-can-read/","image":["https://orion2809.github.io/PQC/share/check-what-your-matrix-server-can-read.jpg","https://orion2809.github.io/PQC/stills/server.webp"],"datePublished":"2026-12-29","dateModified":"2026-12-29","inLanguage":"en","isAccessibleForFree":true,"wordCount":1104,"author":{"@id":"https://orion2809.github.io/PQC/#project"},"publisher":{"@id":"https://orion2809.github.io/PQC/#project"},"isPartOf":{"@id":"https://orion2809.github.io/PQC/#site"},"about":[{"@type":"Thing","name":"End-to-end encryption","sameAs":"https://en.wikipedia.org/wiki/End-to-end_encryption"},{"@type":"Thing","name":"Matrix (protocol)","sameAs":"https://en.wikipedia.org/wiki/Matrix_(protocol)"},{"@type":"Thing","name":"Database dump","sameAs":"https://en.wikipedia.org/wiki/Database_dump"}]},{"@type":"FAQPage","@id":"https://orion2809.github.io/PQC/check-what-your-matrix-server-can-read/#questions","isPartOf":{"@id":"https://orion2809.github.io/PQC/check-what-your-matrix-server-can-read/#article"},"mainEntity":[{"@type":"Question","name":"Can a Matrix admin read my messages?","acceptedAnswer":{"@type":"Answer","text":"In a room without encryption, yes, all of them. In an encrypted one, no. They still see who writes in which room and when."}},{"@type":"Question","name":"Are Matrix rooms encrypted by default?","acceptedAnswer":{"@type":"Answer","text":"In Element, new private chats and rooms are. Public rooms usually aren’t, and rooms made by bots, bridges or old apps often aren’t either."}},{"@type":"Question","name":"Can I encrypt old messages afterwards?","acceptedAnswer":{"@type":"Answer","text":"No. Switching it on counts from that moment. What was written before stays readable until it’s deleted."}},{"@type":"Question","name":"Does it work with SQLite?","acceptedAnswer":{"@type":"Answer","text":"Yes, for small test servers. Use sqlite3 homeserver.db .dump in place of pg_dump. We tried the other commands with PostgreSQL only."}}]},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Nacre Chat","item":"https://orion2809.github.io/PQC/"},{"@type":"ListItem","position":2,"name":"Check for yourself what your Matrix server can read","item":"https://orion2809.github.io/PQC/check-what-your-matrix-server-can-read/"}]}]}</script>
+</head>
+<body>
+<a class="skip" href="#words">Skip to the words</a>
+<main>
+<div class="hero">
+<picture><source media="(max-aspect-ratio: 1/1)" srcset="../stills/server-tall.webp" width="780" height="1400"><img src="../stills/server.webp" width="1600" height="1000" alt="A long corridor of grey server racks built from thousands of plates, with a few coloured messages passing through that stay sealed" fetchpriority="high"></picture>
+<header><a class="mark" href="../"><svg viewBox="12 8 46 48" width="26" height="27" aria-hidden="true"><path d="M32 13c11.6 0 20 8.300 20 18.600C52 42 43.600 50 33 50c-8.700 0-15.500-6.200-15.500-14.200 0-6.900 5.500-12.300 12.500-12.300 5.900 0 10.300 4.200 10.300 9.600 0 4.600-3.500 8.100-7.900 8.100-3.600 0-6.300-2.400-6.300-5.600" fill="none" stroke="currentColor" stroke-width="5.500" stroke-linecap="round"/></svg>Nacre</a><a class="go" href="https://github.com/ORION2809/PQC">Code on GitHub</a></header>
+<div class="title"><p class="crumb"><a href="../">See it in 3D, byte by byte</a></p><h1>Check for yourself what your Matrix server can read</h1><p class="deck">You don’t have to believe anyone that chats are end-to-end encrypted. With a made-up word and a few commands, you can look for it on your own server.</p><p class="dates">Checked on <time datetime="2026-12-29">29 December 2026</time>. About 5 minutes to read.</p></div>
+</div>
+<div class="sheet" id="words">
+<div class="toc"><nav aria-labelledby="on"><h2 id="on">On this page</h2><ol><li><a href="#before-you-start">Before you start</a></li><li><a href="#1-send-the-word">1. Send the word</a></li><li><a href="#2-search-the-database">2. Search the database</a></li><li><a href="#3-search-the-files">3. Search the files</a></li><li><a href="#4-find-the-rooms-without-encryption">4. Find the rooms without encryption</a></li><li><a href="#5-look-at-a-sealed-message">5. Look at a sealed message</a></li><li><a href="#what-the-result-means">What the result means</a></li><li><a href="#close-the-gaps">Close the gaps</a></li><li><a href="#what-this-test-cant-show">What this test can’t show</a></li><li><a href="#questions-and-short-answers">Questions and short answers</a></li></ol></nav></div>
+<article>
+<p class="answer">Send a made-up word in the chat that you want to check. Then copy the database with pg_dump and search the copy and the media folder for it. In an encrypted room you’ll find nothing. In an open room the word shows up in plain text, at least twice. Then list all rooms that have no encryption: on many servers there are more than people think.</p>
+<p>It takes about ten minutes, and it only reads. You need to be the admin of the server. All commands were run for this page on Synapse 1.167.1 with PostgreSQL 16, on 29 December 2026.</p>
+
+<section id="before-you-start">
+<h2>Before you start</h2>
+<p>Tell the people on the server what you’re doing, and use a chat of your own for the test. The search looks for one word that you made up, and shows you no message of anyone else. The list of rooms does show their names.</p>
+<p>The commands use a database called <code>synapse</code>. If yours has another name, it’s in <code>homeserver.yaml</code> under <code>database</code>. With Docker, put <code>docker exec</code> and the name of the database container in front.</p>
+</section>
+
+<section id="1-send-the-word">
+<h2>1. Send the word</h2>
+<p>Take a word that surely isn’t anywhere, like <code>canary-7f3k</code>. In Element, send it in two rooms:</p>
+<ul>
+<li>in the encrypted chat that you want to check, once as a message and once inside a small text file,</li>
+<li>in a new room for which you switch encryption off. This one shows that your search works. A search that finds nothing anywhere proves nothing.</li>
+</ul>
+</section>
+
+<section id="2-search-the-database">
+<h2>2. Search the database</h2>
+<pre tabindex="0"><code>sudo -u postgres pg_dump synapse &gt; dump.sql
+grep -c canary-7f3k dump.sql</code></pre>
+<p>The number says in how many lines the word stands. On our test server there were two, both from the open room: the message itself, and the index for the server’s own search. To see where they are:</p>
+<pre tabindex="0"><code>awk '/^COPY/ {t=$2} /canary-7f3k/ {print t}' dump.sql</code></pre>
+<p>Now search for something that the server has to know, like your own user name. It will turn up dozens of times. That’s the second proof that the search works, and a look at what encryption doesn’t hide.</p>
+<p>Delete the copy when you’re done, with <code>rm dump.sql</code>. It holds everything your server knows.</p>
+</section>
+
+<section id="3-search-the-files">
+<h2>3. Search the files</h2>
+<pre tabindex="0"><code>sudo grep -rl canary-7f3k /var/lib/matrix-synapse/media/</code></pre>
+<p>That’s the usual folder on Debian and Ubuntu. Yours is in <code>homeserver.yaml</code> under <code>media_store_path</code>. A text file sent in an open room lies there as it was. One from an encrypted room is there too, but as noise.</p>
+<p>This works with a text file. Pictures and PDFs are packed inside, so the word wouldn’t show even without encryption.</p>
+</section>
+
+<figure class="pic"><img src="../stills/open.webp" width="1600" height="1000" loading="lazy" decoding="async" alt="Rows of plates in a wall of ciphertext, with one line of it lit where a word is searched"><figcaption>What you hope to see: a wall in which your word doesn’t stand out, because it isn’t there.</figcaption></figure>
+
+<section id="4-find-the-rooms-without-encryption">
+<h2>4. Find the rooms without encryption</h2>
+<p>This is the part that finds real problems. Open the database with <code>sudo -u postgres psql synapse</code> and ask:</p>
+<pre tabindex="0"><code>SELECT room_id, name, encryption
+FROM room_stats_state
+ORDER BY encryption NULLS FIRST;</code></pre>
+<p>Rooms with nothing in the last column aren’t encrypted, and they stand on top. To see which of them hold how many messages:</p>
+<pre tabindex="0"><code>SELECT e.room_id, count(*)
+FROM events e
+WHERE e.type = 'm.room.message'
+  AND NOT EXISTS (
+    SELECT 1 FROM current_state_events s
+    WHERE s.room_id = e.room_id
+      AND s.type = 'm.room.encryption')
+GROUP BY e.room_id
+ORDER BY 2 DESC;</code></pre>
+<p>And what kinds of events your server holds in all:</p>
+<pre tabindex="0"><code>SELECT type, count(*) FROM events
+WHERE state_key IS NULL
+GROUP BY type ORDER BY 2 DESC;</code></pre>
+<p><code>m.room.message</code> is readable text. <code>m.room.encrypted</code> is sealed. <code>m.reaction</code> is an emoji under a message, and Matrix leaves those readable even in encrypted rooms.</p>
+</section>
+
+<section id="5-look-at-a-sealed-message">
+<h2>5. Look at a sealed message</h2>
+<pre tabindex="0"><code>SELECT json FROM event_json
+JOIN events USING (event_id)
+WHERE type = 'm.room.encrypted'
+ORDER BY origin_server_ts DESC LIMIT 1;</code></pre>
+<p>You’ll see who sent it, in which room and when, and a long <code>ciphertext</code>. That’s what a thief would get, too. <a href="../what-a-chat-server-sees/">The whole list of what stays readable</a> has a page of its own.</p>
+</section>
+
+<section id="what-the-result-means">
+<h2>What the result means</h2>
+<div class="table"><table role="table">
+<caption>Reading the result of the test</caption>
+<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">You see</th><th scope="col" role="columnheader">It means</th></tr></thead>
+<tbody role="rowgroup">
+<tr role="row"><th scope="row" role="rowheader">The word only from the open room</th><td role="cell" data-l="It means">The encrypted chat works, and so does the test</td></tr>
+<tr role="row"><th scope="row" role="rowheader">The word nowhere, not even from the open room</th><td role="cell" data-l="It means">The search is wrong. Another database, or another folder?</td></tr>
+<tr role="row"><th scope="row" role="rowheader">The word from the encrypted chat</th><td role="cell" data-l="It means">Someone or something wrote it in the clear: often a bridge to another service, a bot, or the room wasn’t encrypted yet</td></tr>
+<tr role="row"><th scope="row" role="rowheader">Many rooms without encryption</th><td role="cell" data-l="It means">Normal for old or public rooms. Decide for each one whether that’s right</td></tr>
+</tbody></table></div>
+</section>
+
+<section id="close-the-gaps">
+<h2>Close the gaps</h2>
+<ul>
+<li><b>Switch encryption on in the room.</b> In Element: room settings, security. It holds for new messages, can’t be switched off again, and leaves old messages as they are.</li>
+<li><b>Make it the default for new rooms.</b> In <code>homeserver.yaml</code>: <code>encryption_enabled_by_default_for_room_type: invite</code>, and restart Synapse. The value <code>all</code> takes in public rooms too, where it makes little sense.</li>
+<li><b>Look at bridges.</b> A bridge to another chat service has to read messages in order to pass them on. Whoever runs it can read them.</li>
+<li><b>Delete what’s old.</b> Synapse has <a href="https://element-hq.github.io/synapse/latest/message_retention_policies.html">rules for how long messages stay</a>.</li>
+</ul>
+</section>
+
+<section id="what-this-test-cant-show">
+<h2>What this test can’t show</h2>
+<p>It shows what lies on the disk today. It doesn’t show what a changed server could try: adding a device in someone’s name, or a person to a room. Against that, people verify each other’s devices in the app.</p>
+<p>It also doesn’t say anything about the future. The sealed messages were sealed with keys that travelled <a href="../is-matrix-quantum-safe/">under elliptic curves</a>, which a large quantum computer could undo one day. For that, the kind of key has to change.</p>
+<p>Nacre, the project behind this site, runs such a search by itself: on every change, made-up people chat and send files, and then the server’s database and folders are searched for all of it. <a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/TESTS.md">What was tested is written down here.</a> It’s still early work, and no outside expert has reviewed it. A search that finds nothing is a good sign, and not a proof.</p>
+</section>
+
+<section id="questions-and-short-answers">
+<h2>Questions and short answers</h2>
+<h3>Can a Matrix admin read my messages?</h3>
+<p>In a room without encryption, yes, all of them. In an encrypted one, no. They still see who writes in which room and when.</p>
+<h3>Are Matrix rooms encrypted by default?</h3>
+<p>In Element, new private chats and rooms are. Public rooms usually aren’t, and rooms made by bots, bridges or old apps often aren’t either.</p>
+<h3>Can I encrypt old messages afterwards?</h3>
+<p>No. Switching it on counts from that moment. What was written before stays readable until it’s deleted.</p>
+<h3>Does it work with SQLite?</h3>
+<p>Yes, for small test servers. Use <code>sqlite3 homeserver.db .dump</code> in place of pg_dump. We tried the other commands with PostgreSQL only.</p>
+</section>
+
+<section id="how-this-page-was-made"><h2>How this page was made</h2><p class="notes">Written with AI for the Nacre project, from the project’s own design, code and test results and the pages linked here, and checked against them on 29 December 2026. Links into the code point at one commit, so they stay right. Something wrong? Please <a href="https://github.com/ORION2809/PQC/issues">open an issue</a>.</p></section>
+</article>
+</div>
+</main>
+<section class="next" aria-labelledby="more"><h2 id="more">Read on</h2><ul class="cards"><li><a href="../what-a-chat-server-sees/"><img src="../stills/server.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>What can a Matrix chat server see?</b><span>The whole list: what an admin of an encrypted chat server can read, what stays sealed, and for how long it’s kept.</span></a></li><li><a href="../is-matrix-quantum-safe/"><img src="../stills/send.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>Is Matrix quantum-safe?</b><span>Not yet. What in Element and other Matrix apps a quantum computer could open, what the team is doing, and what an admin can do now.</span></a></li><li><a href="../self-host-encrypted-chat/"><img src="../stills/home.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>Self-host encrypted chat and calls on one Ubuntu server</b><span>One fresh machine, two names and one script: chats, files, group calls and invites on a server of your own.</span></a></li><li><a href="../self-hosted-post-quantum-messenger/"><img src="../stills/storm.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>Which post-quantum messenger can you host yourself?</b><span>SimpleX today, Rocket.Chat from January, Matrix later: what you can run on your own server, what it protects, and what to set up now.</span></a></li><li><a href="../harvest-now-decrypt-later/"><img src="../stills/storm.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>Harvest now, decrypt later: what it means for your chats</b><span>What someone can do with a recording of encrypted messages, whether it matters for yours, and what helps.</span></a></li></ul><h3>All the other pages</h3><ul class="plain"><li><a href="../post-quantum-messaging-apps/">Post-quantum chat and calling apps, compared</a></li><li><a href="../quantum-encrypted-chat-app/">What is a quantum-encrypted chat app?</a></li><li><a href="../post-quantum-group-chats/">Are group chats post-quantum encrypted?</a></li><li><a href="../quantum-safe-video-calls/">Which video calls are quantum-safe?</a></li><li><a href="../post-quantum-encryption-cost/">What does post-quantum encryption cost?</a></li><li><a href="../post-quantum-matrix/">What it takes to make Matrix encryption post-quantum</a></li><li><a href="../post-quantum-double-ratchet/">A double ratchet with ML-KEM, byte by byte</a></li><li><a href="../post-quantum-calls/">Group calls through a server that can’t watch</a></li><li><a href="../about/">What is Nacre Chat?</a></li></ul></section>
+<footer><p>Nacre Chat is early work, and no outside expert has reviewed it yet. Don’t rely on it for anything sensitive. Free under the <a href="https://github.com/ORION2809/PQC/blob/main/LICENSE">Apache License 2.0</a>, without any warranty.</p><p>This page has no cookies, no tracking and no scripts, and loads nothing from anyone else.</p><p>Follow the build on <a href="https://www.instagram.com/building_nacre/">Instagram</a> and <a href="https://www.youtube.com/@building_nacre">YouTube</a>, and read <a href="https://github.com/ORION2809/PQC">the code on GitHub</a>.</p></footer>
+</body>
+</html>
