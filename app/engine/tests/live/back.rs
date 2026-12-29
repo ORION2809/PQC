@@ -112,8 +112,12 @@ async fn an_app_that_was_put_back_gives_out_new_one_time_keys() {
         let algorithm = "io.github.orion2809.signed_curve25519_mlkem1024_mldsa65";
         let keys = json!({ "one_time_keys": { &alice_id: { &device: algorithm } } });
         let answer = hand.ask("POST", "keys/claim", keys).await;
-        let keys = answer["one_time_keys"][&alice_id][&device].as_object().cloned();
-        let (name, key) = keys.and_then(|keys| keys.into_iter().next()).expect("a key");
+        let keys = answer["one_time_keys"][&alice_id][&device]
+            .as_object()
+            .cloned();
+        let (name, key) = keys
+            .and_then(|keys| keys.into_iter().next())
+            .expect("a key");
         (name, key["fallback"] == true)
     };
 
@@ -129,11 +133,17 @@ async fn an_app_that_was_put_back_gives_out_new_one_time_keys() {
                 seen.push(next_key().await.0);
             }
             tokio::time::sleep(Duration::from_secs(3)).await;
-            between.set(|request| (!request.ends_with("/login")).then(|| ended(true)).flatten());
+            between.set(|request| {
+                (!request.ends_with("/login"))
+                    .then(|| ended(true))
+                    .flatten()
+            });
         })
         .await;
     alice
-        .event("app.state", |state: &Value| state["phase"] == "needs_password")
+        .event("app.state", |state: &Value| {
+            state["phase"] == "needs_password"
+        })
         .await;
     between.set(|_| None);
     alice
