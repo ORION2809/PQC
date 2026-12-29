@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { run } from './engine'
 import { inCall } from './call'
+import { inUse } from './media'
 import { app, lockAfter, refresh } from './store'
 import type { AppState } from './types'
 
@@ -33,6 +34,8 @@ export function useAutoLock(state: AppState) {
     if (!on) return
     let last = Date.now()
     const check = () => {
+      // Whoever speaks into a voice message or listens to one touches nothing meanwhile.
+      if (inUse()) last = Date.now()
       const over = !inCall() && Date.now() - last > lockAfter.get() * 60_000
       if (over) void lockNow().catch(() => {})
       return over

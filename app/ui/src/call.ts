@@ -18,7 +18,8 @@ import {
 } from 'livekit-client'
 import MediaWorker from './media-worker?worker'
 import { code, listen, run, words } from './engine'
-import { attempt, say, Store } from './store'
+import { hush } from './media'
+import { attempt, ringing, say, Store } from './store'
 import { shortName } from './format'
 import { type Key, userOf, withKey } from './keys'
 import { twins } from './names'
@@ -59,6 +60,13 @@ sendEvenly()
 
 export const call = new Store<Call | null>(null)
 export const inCall = () => call.get() !== null
+// Whoever is called hears the ring, and nobody in the call hears what someone else said before.
+ringing.subscribe(() => void (ringing.get() && hush()))
+let calling = false
+call.subscribe(() => {
+  if (!calling && inCall()) hush()
+  calling = inCall()
+})
 
 async function material(bytes: Uint8Array<ArrayBuffer>) {
   const key = await crypto.subtle.importKey('raw', bytes, 'HKDF', false, ['deriveBits', 'deriveKey'])

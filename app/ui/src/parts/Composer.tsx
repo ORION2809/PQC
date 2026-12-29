@@ -2,13 +2,12 @@ import { ArrowUp, Check, Hourglass, Mic, Paperclip, Smile, Trash2, X } from 'luc
 import { type ClipboardEvent, type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
-import { prepare, type Ready, VoiceRecorder } from '../media'
+import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { fileName, folded } from '../names'
 import { app, attempt, draftOf, handOver, keepDraft, say, sendVoice, unsentVoices, useStore } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Avatar, Button, composing, Dialog, IconButton, onEnter } from './basics'
 import { EmojiPicker } from './Emoji'
-import { hush } from './Message'
 
 /** How tall the text box is by now. What floats over the messages stays above it. */
 function measured(footer: HTMLElement | null) {

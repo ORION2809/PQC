@@ -288,8 +288,20 @@ async function firstFrame(file: File): Promise<Partial<Ready>> {
   }
 }
 
+/** One sound at a time: the next one ends the one before. */
+let sounding: HTMLAudioElement | null = null
+export const hush = () => sounding?.pause()
+export function plays(sound: HTMLAudioElement) {
+  if (sounding !== sound) hush()
+  sounding = sound
+}
+/** Someone listens, watches or speaks, and touches nothing meanwhile. */
+export const inUse = () =>
+  VoiceRecorder.running > 0 || Boolean(sounding && !sounding.paused) || [...document.querySelectorAll('video')].some((video) => !video.paused && !video.muted)
+
 /** Records a voice message and measures how loud it is over time. */
 export class VoiceRecorder {
+  static running = 0
   private chunks: Blob[] = []
   private levels: number[] = []
   private timer = 0
@@ -312,8 +324,9 @@ export class VoiceRecorder {
     context.createMediaStreamSource(stream).connect(meter)
     const samples = new Float32Array(meter.fftSize)
     voice.recorder.ondataavailable = ({ data }) => voice.chunks.push(data)
-    voice.recorder.addEventListener('stop', () => { voice.over = performance.now(); clearInterval(voice.timer) })
+    voice.recorder.addEventListener('stop', () => { VoiceRecorder.running--; voice.over = performance.now(); clearInterval(voice.timer) })
     voice.recorder.start(250)
+    VoiceRecorder.running++
     voice.timer = window.setInterval(() => {
       meter.getFloatTimeDomainData(samples)
       const level = Math.min(1, Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length) * 4)

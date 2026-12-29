@@ -2243,6 +2243,49 @@ const BUGS = {
       return { there: !(back && changed && !texts.includes('a secret') && !texts.includes('the first plan')), seen: { texts } }
     },
   },
+  B129: {
+    words: 'With app lock after one minute, the app locks while someone still speaks into a voice message or listens to one, and what they said is gone',
+    async run({ ann, ben, pair }, c) {
+      await ann.enter(pair)
+      await ann.page.evaluate(() => window.ear.run('app.set_passcode', { passcode: '271828' }))
+      const skip = (ms) => ann.page.evaluate((ms) => { const now = Date.now; Date.now = () => now() + ms }, ms)
+      await settings(ann, 'App lock'); await ann.page.getByLabel('Lock after').selectOption('1'); await ann.home(); await ann.enter(pair)
+      await ann.button('Record a voice message').click(); await wait(1500)
+      // Two minutes go by for the app.
+      await skip(125_000); await wait(2500)
+      const speaking = await ann.look()
+      const goesOn = speaking.heading !== 'Locked.' && speaking.recording
+      if (goesOn) { await ann.button('Throw away').click(); await wait(1500); await skip(125_000) }
+      // Without any of that it locks.
+      const locks = await until(async () => (await ann.look()).heading === 'Locked.', 6000)
+      if (locks) { await ann.page.getByLabel('Passcode').fill('271828'); await ann.button('Unlock').click(); await until(async () => (await ann.look()).heading !== 'Locked.', 20_000) }
+      await ann.page.evaluate(() => window.ear.run('app.set_passcode', { passcode: null, current: '271828' }))
+      await ann.reload()
+      return { there: !goesOn || !locks, seen: { goesOn: Boolean(goesOn), locks: Boolean(locks) } }
+    },
+  },
+  B128: {
+    words: 'Someone reads further up, and five messages come at once after the connection was away: the button to the end says “1”',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], 'Counting')
+      for (let n = 1; n < 25; n++) await c.move(ann, 'say', { room, text: `line ${n}\nand another\nand one more` })
+      await ann.enter(room); await wait(800)
+      await ann.page.locator('.timeline').evaluate((view) => view.scrollBy(0, -900)); await wait(600)
+      const say = async (text) => ben.page.evaluate(([room, text]) => window.ear.run('timeline.send', { room, text, mentions: [] }), [room, text])
+      ann.engine.line.set('cut')
+      await ben.enter(room)
+      for (let n = 1; n <= 5; n++) await say(`news ${n}`)
+      await wait(4000)
+      ann.engine.line.set('good')
+      const badge = ann.page.locator('.to-end .badge')
+      await badge.waitFor({ timeout: 40_000 }); await wait(2500)
+      const says = await badge.innerText()
+      await say('one more'); await wait(2500)
+      const then = await badge.innerText()
+      await ann.page.locator('.to-end').click(); await ann.home()
+      return { there: says !== '5' || then !== '6', seen: { says, then } }
+    },
+  },
   B127: {
     words: 'Someone flies to another time zone with the app open: all times stay those of home until the app is started again',
     async run({ ann, ben, pair }, c) {

@@ -256,11 +256,16 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
     return () => observer.disconnect()
   }, [])
 
+  const newestBefore = useRef(last?.id)
   useEffect(() => {
+    // Several can come at once, after the connection was away.
+    const at = shown.findLastIndex((item) => item.id === newestBefore.current)
+    const came = at < 0 ? 1 : shown.slice(at + 1).filter((item) => !item.own && isBubble(item)).length
+    newestBefore.current = last?.id
     if (atEnd) setMissed(0)
     // Whoever writes wants to see it.
     else if (last?.own && last.state !== 'sent') setAtEnd(true)
-    else if (last && !last.own) setMissed((count) => count + 1)
+    else if (last && !last.own) setMissed((count) => count + came)
   }, [last?.id])
 
   useEffect(() => {
@@ -394,7 +399,7 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
         </div>
       </div>
       {!atEnd && (
-        <button type="button" className="to-end" onClick={() => setAtEnd(true)} aria-label={missed ? `${missed} new messages, go to the end` : 'Go to the end'}>
+        <button type="button" className="to-end" onClick={() => setAtEnd(true)} aria-label={missed ? `${missed === 1 ? '1 new message' : `${missed} new messages`}, go to the end` : 'Go to the end'}>
           <ArrowDown size={18} aria-hidden />{missed > 0 && <span className="badge">{missed}</span>}
         </button>
       )}
