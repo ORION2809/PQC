@@ -6,7 +6,7 @@ LIBCRUX_DISABLE_SIMD128 = "1"
 LIBCRUX_DISABLE_SIMD256 = "1"
 # Goes into the web view of the Android app: the keyboard is asked not to learn from what is written
 # here. Its suggestions would repeat words of a chat in every other app, and some keyboards send
-# what they learned to their maker. See docs/DECISIONS.md #179.
+# what they learned to their maker. See docs/DECISIONS.md #180.
 WRY_RUSTWEBVIEW_CLASS_EXTENSION = """
 override fun onCreateInputConnection(field: android.view.inputmethod.EditorInfo): android.view.inputmethod.InputConnection? {
         val connection = super.onCreateInputConnection(field)
