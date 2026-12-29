@@ -359,6 +359,25 @@ impl SharingView<'_> {
     }
 }
 
+/// How much to add to the payload of a message, so that its length says little:
+/// up to the next 256 bytes, and for a long one up to the next eighth of its
+/// size.
+#[cfg(feature = "post-quantum")]
+fn padding(length: usize) -> usize {
+    /// What the field itself takes: its name, its quotes, the colon and the comma.
+    const FIELD: usize = r#","io.github.orion2809.pad":"""#.len();
+    /// An event can have 64 KB, and the encryption makes it a third longer.
+    const LONGEST: usize = 40_000;
+
+    let length = length + FIELD;
+    if length > LONGEST {
+        return 0;
+    }
+    // At least one, because the field is left out when it's empty.
+    let step = (length.next_power_of_two() / 8).max(256);
+    (length + 1).next_multiple_of(step) - length
+}
+
 impl OutboundGroupSession {
     pub(super) fn session_config(
         algorithm: &EventEncryptionAlgorithm,
@@ -618,9 +637,25 @@ impl OutboundGroupSession {
                 skip_serializing_if = "std::ops::Not::not"
             )]
             signed_deletions: bool,
+            #[serde(rename = "io.github.orion2809.pad", skip_serializing_if = "str::is_empty")]
+            pad: &'a str,
         }
 
-        let payload = Payload { event_type, content, room_id: &self.room_id, signed_deletions };
+        #[allow(unused_mut)]
+        let mut payload =
+            Payload { event_type, content, room_id: &self.room_id, signed_deletions, pad: "" };
+
+        // The length of what is encrypted can be seen, and a yes is shorter than
+        // most answers.
+        #[cfg(feature = "post-quantum")]
+        let pad = {
+            let length = serde_json::to_string(&payload).map_or(0, |json| json.len());
+            " ".repeat(padding(length))
+        };
+        #[cfg(feature = "post-quantum")]
+        {
+            payload.pad = &pad;
+        }
 
         // The relation tells which message this one reacts to, replies to or
         // changes, and for a reaction also the emoji. The post-quantum mode
