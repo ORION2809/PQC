@@ -1034,8 +1034,11 @@ impl Engine {
             }
             Some(RING_EVENT) => {
                 let ring: Ring = raw.get_field("content").ok().flatten().ok_or(malformed)?;
-                if ring.until <= now() || sender.user == room.own_user_id() {
+                if sender.user == room.own_user_id() {
                     return Ok(());
+                }
+                if ring.until <= now() {
+                    return Err("it rang earlier, and that is over");
                 }
                 if active.client.is_user_ignored(&sender.user).await {
                     return Err("its sender is blocked");

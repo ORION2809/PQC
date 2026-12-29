@@ -66,5 +66,6 @@ answers http://127.0.0.1:4173/
 cat > "$dir/env" <<ENV
 export NACRE_TEST_LIVEKIT_KEYS=$key:$secret
 export NACRE_TEST_LIVEKIT_PID=$(cat "$dir/livekit.pid")
+export NACRE_BRIDGE_LOG=$dir/logs/bridge.log
 ENV
 echo "Everything runs. Logs are in $dir/logs."
