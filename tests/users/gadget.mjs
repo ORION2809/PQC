@@ -29,7 +29,7 @@ function ear({ skew }) {
   // What the engine told the interface about each open chat, put together without any hurry. When a
   // message is missing on the screen, this says which of the two lost it.
   ear.told = {}
-  const name = (item) => ({ event: item.event ?? null, kind: item.kind, text: (item.text ?? '').slice(-24) })
+  const name = (item) => ({ event: item.event ?? null, kind: item.kind, text: (item.text ?? '').slice(-24), ...(item.problem && { problem: item.problem }) })
   ear.follow = (room, session, changes, items) => {
     const all = (ear.told[room] ??= {})
     const one = (all[session] ??= { early: [], items: null, steps: [] })
@@ -187,6 +187,10 @@ export class Gadget {
       const from = last?.[1].items ?? []
       return { sessions: Object.keys(all), told: from.some((one) => one.event === event), toldCount: from.length, steps: last?.[1].steps.slice(-25), tail: from.slice(-4), is: from.find((one) => one.event === event) ?? null, drawn: Boolean(document.querySelector(`[data-event="${event}"]`)) }
     }, [room, event])
+  }
+  /** What the engine wrote down about messages that it couldn't send. */
+  unsent() {
+    try { return readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => /when sending request/.test(line)).slice(-4).map((line) => line.replace(/access_token=[^&\s]+/g, '…').slice(0, 500)) } catch { return [] }
   }
   /** Asks the engine itself for older messages, and tells what it says and how long that takes. */
   askOlder(room) {
