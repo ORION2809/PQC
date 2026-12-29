@@ -398,7 +398,11 @@ impl Engine {
                     /// and more can have arrived by then.
                     event: Option<OwnedEventId>,
                 }
-                let Read { room, quietly, event } = parse(args)?;
+                let Read {
+                    room,
+                    quietly,
+                    event,
+                } = parse(args)?;
                 let timeline = self.timeline(&active, &room).await?;
                 // Without read receipts nobody else hears of it. The person's own devices have to,
                 // or what was read would count as unread for ever.

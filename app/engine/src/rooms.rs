@@ -540,7 +540,11 @@ impl Engine {
 fn address(typed: &str) -> Option<OwnedUserId> {
     let typed = typed.trim();
     let typed = typed.strip_prefix("https://matrix.to/#/").unwrap_or(typed);
-    let typed = typed.split('?').next()?.replace("%40", "@").replace("%3A", ":");
+    let typed = typed
+        .split('?')
+        .next()?
+        .replace("%40", "@")
+        .replace("%3A", ":");
     let (name, server) = typed.split_once(':')?;
     if server.is_empty() || typed.contains(char::is_whitespace) {
         return None;
@@ -1297,8 +1301,19 @@ mod tests {
         ] {
             assert_eq!(address(typed).unwrap(), "@zara:example.org", "{typed}");
         }
-        assert_eq!(address("zara:example.org:8448").unwrap(), "@zara:example.org:8448");
-        for typed in ["", "zara", "@zara", "zara:", ":example.org", "Zara: hello there", "https://example.org"] {
+        assert_eq!(
+            address("zara:example.org:8448").unwrap(),
+            "@zara:example.org:8448"
+        );
+        for typed in [
+            "",
+            "zara",
+            "@zara",
+            "zara:",
+            ":example.org",
+            "Zara: hello there",
+            "https://example.org",
+        ] {
             assert_eq!(address(typed), None, "{typed}");
         }
     }
