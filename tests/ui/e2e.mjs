@@ -56,6 +56,7 @@ async function step(items, name, work) {
     if (phone === 'android') for (const ask of ['uptime', 'top -b -n 1 -m 12', 'dumpsys window | grep -E "mCurrentFocus|mDreaming|mAwake"', 'dumpsys activity lastanr | head -40']) {
       try { console.log(execFileSync('adb', ['shell', ask], { timeout: 15_000 }).toString().replace(/^/gm, '     > ')) } catch (problem) { console.log(`     > ${ask}: ${problem.message}`) }
     }
+    if (phone === 'ios') try { console.log(people.tomas.app.look().replace(/^/gm, '     > ')) } catch (problem) { console.log(`     > ${problem.message}`) }
     // What the engines said in the minutes before, the phone's and everyone else's.
     if (phone) for (const [whose, log] of [['phone', 'logcat-live.txt'], ['others', process.env.NACRE_BRIDGE_LOG]]) {
       try {

@@ -193,6 +193,13 @@ export class Gadget {
   unsent() {
     try { return readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => /when sending request/.test(line)).slice(-4).map((line) => line.replace(/access_token=[^&\s]+/g, '…').slice(0, 500)) } catch { return [] }
   }
+  /** What the engine wrote down about keys around a time, for a message that can't be opened. */
+  aboutKeys(at) {
+    try {
+      const near = (line) => { const then = Date.parse(line.slice(0, 27)); return then > at - 90_000 && then < at + 20_000 }
+      return readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => /^\d{4}-/.test(line) && near(line) && /sendToDevice|to-device|claim|session|room key|withheld|been deleted|one-time/i.test(line)).slice(-6).map((line) => line.replace(/access_token=[^&\s]+/g, '…').slice(0, 260))
+    } catch { return [] }
+  }
   /** Asks the engine itself for older messages, and tells what it says and how long that takes. */
   askOlder(room) {
     return this.page.evaluate(async (room) => {

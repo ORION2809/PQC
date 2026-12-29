@@ -24,7 +24,7 @@ jobs:
         run: |
           ../ui/node_modules/.bin/tauri android init --ci
           python3 mobile/prepare_android.py
-          ../ui/node_modules/.bin/tauri android build --ci --apk --aab --target aarch64
+          ../../tests/ci/again.sh ../ui/node_modules/.bin/tauri android build --ci --apk --aab --target aarch64
           mkdir -p ../../out && find gen/android \( -name '*.apk' -o -name '*.aab' \) -exec cp {} ../../out/ \;
           ../../tests/release_is_clean.sh ../../out/*
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

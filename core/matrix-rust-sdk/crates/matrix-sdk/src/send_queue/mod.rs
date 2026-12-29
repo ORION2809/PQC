@@ -522,6 +522,10 @@ async fn while_it_moves<T>(
     }
 }
 
+/// What a send guard says when it couldn't find out whether the message may go,
+/// and the next try can be different. The message waits then.
+pub const TRY_AGAIN: &str = "try_again";
+
 /// Whether something couldn't be stored, because there was no room for it. The
 /// store's own error is below several others that hide its type, and the send
 /// guard only gives a reason.
@@ -549,6 +553,13 @@ fn is_recoverable(error: &crate::Error) -> bool {
         // again later, and nobody has to look at the message
         // for that.
         error if is_full_disk(error) => true,
+
+        // The send guard had to ask the server first, and the
+        // server didn't answer or had too much to do.
+        crate::Error::SendQueueWedgeError(error) => matches!(
+            &**error,
+            QueueWedgeError::GenericApiError { msg } if msg == TRY_AGAIN
+        ),
 
         // As of 2024-06-27, all other error types are
         // considered unrecoverable.
@@ -3896,7 +3907,7 @@ mod tests {
     use eyeball::SharedObservable;
     use matrix_sdk_base::store::{
         ChildTransactionId, DependentQueuedRequest, DependentQueuedRequestKind,
-        SerializableEventContent,
+        QueueWedgeError, SerializableEventContent,
     };
     use matrix_sdk_test::{JoinedRoomBuilder, SyncResponseBuilder, TestRoom, User, async_test};
     use ruma::{
@@ -3909,7 +3920,7 @@ mod tests {
 
     use super::{
         RoomSendQueueUpdate, build_redaction_event, build_timeline_event,
-        canonicalize_dependent_requests, while_it_moves,
+        TRY_AGAIN, canonicalize_dependent_requests, is_recoverable, while_it_moves,
     };
     use crate::{
         SessionChange, TransmissionProgress,
@@ -3971,6 +3982,17 @@ mod tests {
         assert_eq!(msg.body(), "edit");
         assert_eq!(res[0].parent_transaction_id, txn);
         assert_eq!(res[0].created_at, created_at);
+    }
+
+    #[test]
+    fn test_a_guard_that_could_not_ask_is_asked_again() {
+        let said = |msg: &str| {
+            let error = QueueWedgeError::GenericApiError { msg: msg.to_owned() };
+            crate::Error::SendQueueWedgeError(Box::new(error))
+        };
+        assert!(is_recoverable(&said(TRY_AGAIN)));
+        // Someone has to look at this one.
+        assert!(!is_recoverable(&said("identity_changed")));
     }
 
     #[async_test]

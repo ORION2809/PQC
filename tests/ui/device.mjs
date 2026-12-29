@@ -8,11 +8,13 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { SWIPE, words } from './person.mjs'
+import { SERVER, SWIPE, words } from './person.mjs'
 
 const APP = 'io.github.orion2809.nacre'
 const wait = (ms) => new Promise((done) => setTimeout(done, ms))
 
+/** Where the engine on the iPhone writes. The simulator's apps can write anywhere on the Mac. */
+export const PHONE_LOG = join(tmpdir(), 'nacre-phone')
 const PORTS = [8018, 7880, 7881, 4999]
 /** How long the phone was away until now, in milliseconds. Whoever waits for something adds it. */
 export let phoneAway = 0
@@ -70,7 +72,9 @@ const PLATFORMS = {
     back: (page) => page.evaluate(SWIPE),
     start() {
       for (const one of ['microphone', 'camera']) execFileSync('xcrun', ['simctl', 'privacy', 'booted', 'grant', one, APP])
-      execFileSync('xcrun', ['simctl', 'launch', 'booted', APP])
+      // What the engine writes down is kept, each start in a file of its own.
+      const log = `${PHONE_LOG}-${(this.starts = (this.starts ?? 0) + 1)}.log`
+      execFileSync('xcrun', ['simctl', 'launch', `--stdout=${log}`, `--stderr=${log}`, 'booted', APP], { env: { ...process.env, SIMCTL_CHILD_NACRE_LOG: 'warn,nacre_engine=info,matrix_sdk_ui::sync_service=info' } })
     },
     picture() {
       const file = join(mkdtempSync(join(tmpdir(), 'nacre-shot-')), 'shot.png')
@@ -79,7 +83,10 @@ const PLATFORMS = {
     },
     stop: () => execFileSync('xcrun', ['simctl', 'terminate', 'booted', APP]),
     /** What the Mac and the app are doing. The simulator's apps are processes of the Mac. */
-    busy: `uptime; top -l 2 -n 12 -o cpu -stats pid,command,cpu,mem | tail -13
+    busy: `for one in ${PHONE_LOG}-*.log; do echo "== $one"; tail -n 25 "$one" | cut -c1-260; done
+      for one in $(pgrep -x Nacre); do lsof -nP -a -p $one -iTCP | awk '{print $8, $9, $10}' | sort | uniq -c | head -15; done
+      curl -s -m 10 -o /dev/null -w 'the server answers %{http_code} after %{time_total} s\\n' ${SERVER}/_matrix/client/versions
+      uptime; top -l 2 -n 12 -o cpu -stats pid,command,cpu,mem | tail -13
       for one in $(pgrep -x Nacre) $(ps -axo pid,comm | grep WebKit.WebContent | awk '{print $1}' | tail -2); do
         ps -o pid,etime,comm -p $one | cut -c1-200; sample $one 2 -mayDie 2> /dev/null | sed -n '/Call graph/,/Total number/p' | cut -c1-170 | head -60
       done`,
@@ -336,7 +343,10 @@ export async function device(kind, server) {
       for (const one of (await link.getStats()).values()) if (/bound-rtp/.test(one.type)) media.push(`${link.connectionState} ${one.type} ${one.kind} packets ${one.packetsReceived ?? one.packetsSent} frames ${one.framesDecoded ?? one.framesEncoded ?? '-'} ${one.decoderImplementation ?? one.encoderImplementation ?? ''}`)
     }
     const view = document.querySelector('.timeline')
-    return { looks: `${document.visibilityState}, focus ${document.hasFocus()}, ${innerWidth}x${innerHeight} at ${devicePixelRatio}, timeline ${view ? `${view.scrollTop}+${view.clientHeight} of ${view.scrollHeight}` : 'closed'}`, browser: navigator.userAgent, transform: typeof window.RTCRtpScriptTransform, streams: typeof window.RTCRtpSender?.prototype.createEncodedStreams, devices: (await navigator.mediaDevices?.enumerateDevices().catch(() => []))?.map((one) => one.kind), media, log: window.nacreLog.splice(0).slice(-40) }
+    // Whether the engine still answers, and what it thinks of its connection.
+    const ask = (command) => Promise.race([window.__TAURI_INTERNALS__?.invoke('engine', { command, args: {} }).then((one) => JSON.stringify(one).slice(0, 200), (error) => `no: ${JSON.stringify(error)}`), new Promise((done) => setTimeout(() => done('nothing for 5 s'), 5000))])
+    const engine = { state: await ask('app.state'), profile: await ask('account.profile') }
+    return { engine, looks: `${document.visibilityState}, focus ${document.hasFocus()}, ${innerWidth}x${innerHeight} at ${devicePixelRatio}, timeline ${view ? `${view.scrollTop}+${view.clientHeight} of ${view.scrollHeight}` : 'closed'}`, browser: navigator.userAgent, transform: typeof window.RTCRtpScriptTransform, streams: typeof window.RTCRtpSender?.prototype.createEncodedStreams, devices: (await navigator.mediaDevices?.enumerateDevices().catch(() => []))?.map((one) => one.kind), media, log: window.nacreLog.splice(0).slice(-40) }
   })
   const problems = []
   /** Closes the whole app, runs `meanwhile`, and opens it again. */
@@ -348,6 +358,8 @@ export async function device(kind, server) {
     await meanwhile?.()
     await open()
   }
-  const app = { report, reopen, sweep: platform.sweep, async close() { platform.stop(); line?.destroy(); listener.close() } }
+  /** What the machine and the engine are doing, for the moment when a step fails. */
+  const look = platform.busy && (() => execFileSync('bash', ['-c', platform.busy], { maxBuffer: 1 << 26, timeout: 60_000 }).toString())
+  const app = { report, look, reopen, sweep: platform.sweep, async close() { platform.stop(); line?.destroy(); listener.close() } }
   return words({ app, page, problems, server, back: platform.back && (() => platform.back(page)) })
 }

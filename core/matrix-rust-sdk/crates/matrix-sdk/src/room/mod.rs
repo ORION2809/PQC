@@ -4015,6 +4015,13 @@ impl Room {
         // closed, the rest can still be found and forgotten later.
         self.client.base_client().forget_room(room_id).await?;
 
+        // What it knew of messages that couldn't be sent would stay on top
+        // for good if the user comes back, and it would never hear of new
+        // events, because it listens to the old event cache.
+        if let Some(latest_events) = self.client.latest_events().await {
+            latest_events.forget_room(room_id).await;
+        }
+
         Ok(())
     }
 

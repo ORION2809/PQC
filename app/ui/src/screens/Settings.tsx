@@ -417,8 +417,11 @@ function AccountPage() {
         event.preventDefault()
         setBusy(true)
         try {
-          await run('account.change_password', { old, new: next, sign_out_others: others })
-          say('Your password is changed')
+          const stay = await run('account.change_password', { old, new: next, sign_out_others: others }).then(() => null, (error) => {
+            if (code(error) !== 'others_stay') throw error
+            return words(error)
+          })
+          say(stay ?? 'Your password is changed')
           setOld('')
           setNext('')
           setProblem(null)

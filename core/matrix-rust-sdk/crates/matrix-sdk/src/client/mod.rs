@@ -4751,7 +4751,9 @@ impl Client {
     /// have changed since the app looked at it. The guard sees the same members
     /// that the key would go to. When it says no, the message stays in the
     /// queue as failed, with the guard's reason as a
-    /// [`QueueWedgeError::GenericApiError`]. Only the first guard counts.
+    /// [`QueueWedgeError::GenericApiError`]. With
+    /// [`TRY_AGAIN`](crate::send_queue::TRY_AGAIN) it waits instead. Only the
+    /// first guard counts.
     ///
     /// [`QueueWedgeError::GenericApiError`]: matrix_sdk_base::store::QueueWedgeError::GenericApiError
     #[cfg(feature = "post-quantum")]
