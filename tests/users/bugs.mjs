@@ -1821,6 +1821,29 @@ const BUGS = {
       return { there: said.some((one) => one.gone === false || one.words === 0), seen: { said } }
     },
   },
+  B93: {
+    words: 'Someone’s app is closed in the middle of a call: whoever calls back at once sees “Ringing…”, and nothing rings there',
+    async run({ ann, ben, pair }, c) {
+      await c.move(ann, 'call', { room: pair, video: false })
+      if (!(await until(async () => (await ben.look()).incoming, 30_000, 100))) return { there: null, seen: 'the first call didn’t ring' }
+      await c.move(ben, 'answer')
+      await until(async () => (await ann.look()).call === 'on' || (await ann.page.locator('[data-testid=call][data-status=on]').count()), 20_000)
+      await ben.crash(500)
+      if ((await ann.look()).call) await c.move(ann, 'hangup')
+      await c.move(ann, 'call', { room: pair, video: false })
+      const from = Date.now()
+      const rang = await until(async () => (await ben.look()).incoming, 25_000, 100)
+      const after = Date.now() - from
+      // It goes on ringing, and can be answered.
+      await wait(2500)
+      const still = Boolean((await ben.look()).incoming)
+      if (still) await c.move(ben, 'answer')
+      const on = still && await until(async () => ann.page.locator('[data-testid=call][data-status=on]').count(), 20_000)
+      const seen = { rang: Boolean(rang), after, still, on: Boolean(on) }
+      if ((await ann.look()).call) await c.move(ann, 'hangup').catch(() => {})
+      return { there: !(rang && still && on), seen }
+    },
+  },
   B92: {
     words: 'A message or a change that doesn’t go through comes back into the text box while its writer is at something else, and takes the box away from it',
     async run({ ben, pair }) {
