@@ -356,6 +356,24 @@ fn other_encodings_of_a_message_are_refused() {
     );
 }
 
+/// Both layers of a first message name the same version, and one that exists.
+#[test]
+fn a_first_message_with_another_version_is_refused() {
+    let alice = Account::new();
+    let mut bob = Account::new();
+    let (message_type, bytes) = outbound(&alice, &mut bob).encrypt("x").unwrap().to_parts();
+    assert_eq!(bytes[0], 5);
+
+    for version in [0, 3, 6] {
+        let mut other = bytes.clone();
+        other[0] = version;
+        assert_matches!(
+            OlmMessage::from_parts(message_type, &other),
+            Err(DecodeError::InvalidVersion(..))
+        );
+    }
+}
+
 #[test]
 fn sizes() {
     let alice = Account::new();
