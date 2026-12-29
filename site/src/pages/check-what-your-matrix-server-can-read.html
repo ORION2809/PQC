@@ -10,7 +10,7 @@
 "heroAlt": "A long corridor of grey server racks built from thousands of plates, with a few coloured messages passing through that stay sealed",
 "about": [["End-to-end encryption", "https://en.wikipedia.org/wiki/End-to-end_encryption"], ["Matrix (protocol)", "https://en.wikipedia.org/wiki/Matrix_(protocol)"], ["Database dump", "https://en.wikipedia.org/wiki/Database_dump"]]
 }-->
-<p class="answer">Send a made-up word in the chat that you want to check. Then search the whole database and the media folder for it, by hand or with the script on this page. In an encrypted room you’ll find nothing. In an open room the word shows up in plain text, at least twice. Then list all rooms that have no encryption: on many servers there are more than people think.</p>
+<p class="answer">Send a made-up word in the chat that you want to check. Then search the whole database and the media folder for it, by hand or with the script on this page. In an encrypted room you’ll find nothing. In an open room the word shows up in plain text, at least twice. Then list all rooms that have no encryption: often old ones, public ones, and ones made by bots or bridges.</p>
 <p>It takes about ten minutes, and it only reads. You need to be the admin of the server. The script and the commands were tried for this page on Synapse 1.167.1 with PostgreSQL 16, on 29 December 2026.</p>
 
 <section><h2>Before you start</h2>
@@ -127,7 +127,7 @@ ORDER BY origin_server_ts DESC LIMIT 1;</code></pre>
 <h3>Can a Matrix admin read my messages?</h3>
 <p>In a room without encryption, yes, all of them. In an encrypted one, no. They still see who writes in which room and when.</p>
 <h3>Can an admin log in as me?</h3>
-<p>On many servers, yes, and act in your name. Your old encrypted messages stay closed to them, since the keys are on your devices and not on the server. Open rooms they can read anyway.</p>
+<p>On many servers, yes, and act in your name. Your old encrypted messages stay closed to them, since the keys are on your devices, and on the server at most in a backup that’s locked with your recovery key. Open rooms they can read anyway.</p>
 <h3>Are Matrix rooms encrypted by default?</h3>
 <p>In Element, new private chats and rooms are. Public rooms usually aren’t, and rooms made by bots, bridges or old apps often aren’t either.</p>
 <h3>Can I encrypt old messages afterwards?</h3>
