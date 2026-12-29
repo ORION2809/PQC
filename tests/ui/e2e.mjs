@@ -1011,9 +1011,9 @@ await step(['C2'], 'Blocking hides someone and can be undone', async () => {
   await T.getByText('This chat goes from your devices').waitFor()
   await T.getByText('they see that you left this chat').waitFor()
   await tomas.button('Block').click()
-  await until(async () => (await T.locator('.chat-row', { hasText: 'Ines' }).count()) === 0, 'the chat is still there')
+  await until(async () => (await T.locator('.chat-row', { hasText: 'Ines Okafor' }).count()) === 0, 'the chat is still there')
   // What the question said is what happens.
-  await ines.sees('left this chat')
+  await I.getByText('left this chat').waitFor()
   await settings(tomas, 'Blocked people')
   await T.locator('.person', { hasText: `ines${id}` }).click()
   await T.getByText('You haven’t blocked anyone.').waitFor()
