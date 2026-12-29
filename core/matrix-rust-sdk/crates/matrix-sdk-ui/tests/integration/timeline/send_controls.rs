@@ -720,7 +720,7 @@ async fn test_retry_resends_without_touching_the_room_queue() {
 }
 
 #[async_test]
-async fn test_abort_unblocks_the_rest_of_the_queue() {
+async fn test_a_wedged_message_does_not_block_the_rest_of_the_queue() {
     let room_id = room_id!("!a:b.c");
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
@@ -730,8 +730,8 @@ async fn test_abort_unblocks_the_rest_of_the_queue() {
     let timeline = room.timeline().await.unwrap();
     let (_, mut stream) = timeline.subscribe().await;
 
-    // The first message wedges. The success mock is only mounted further down,
-    // so a request sneaking past the wedge fails loudly.
+    // Changed from the upstream SDK, where later messages wait until someone
+    // looks after the first one, which wedges.
     server.mock_room_send().error_too_large().mock_once().mount().await;
 
     timeline.send(RoomMessageEventContent::text_plain("first").into()).await.unwrap();
@@ -747,23 +747,21 @@ async fn test_abort_unblocks_the_rest_of_the_queue() {
         Some(EventSendState::SendingFailed { is_recoverable: false, .. })
     );
 
-    // A second message piles up behind the wedged one, and stays there.
+    // A second message goes out all the same.
+    server.mock_room_send().ok(event_id!("$second")).mock_once().mount().await;
     timeline.send(RoomMessageEventContent::text_plain("second").into()).await.unwrap();
     assert_let_timeout!(Some(updates) = stream.next());
     assert_let!(VectorDiff::PushBack { value: item } = &updates[0]);
     assert_matches!(item.as_event().unwrap().send_state(), Some(EventSendState::NotSentYet { .. }));
-    assert_pending!(stream);
 
-    // Dropping the failed one lets the rest of the queue flow again.
-    server.mock_room_send().ok(event_id!("$second")).mock_once().mount().await;
+    assert_let_timeout!(Some(updates) = stream.next());
+    assert_let!(VectorDiff::Set { index: 2, value: item } = &updates[0]);
+    assert_matches!(item.as_event().unwrap().send_state(), Some(EventSendState::Sent { .. }));
+
+    // And the first one can still be dropped.
     assert!(timeline.abort_send(&first_id, SendTarget::Event).await.unwrap());
-
     assert_let_timeout!(Some(updates) = stream.next());
     assert_matches!(&updates[0], VectorDiff::Remove { index: 1 });
-
-    assert_let_timeout!(Some(updates) = stream.next());
-    assert_let!(VectorDiff::Set { index: 1, value: item } = &updates[0]);
-    assert_matches!(item.as_event().unwrap().send_state(), Some(EventSendState::Sent { .. }));
 }
 
 #[async_test]

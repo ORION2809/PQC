@@ -78,7 +78,7 @@ function inward(args) {
 }
 
 // Clocks that are wrong by some minutes are common. Kofi's phone is late, Mei's tablet is early.
-const { world, book, people, context, register, signIn, close } = await cast(out, { seed: options.seed, offset: Number(options.offset), heard, ...(options.phone && { phone: { who: chosen[0], kind: options.phone } }), skews: options.trouble !== '0' ? { 'kofi-phone': -420, 'mei-tablet': 200 } : {} })
+const { world, book, people, context, register, signIn, close } = await cast(out, { seed: options.seed, offset: Number(options.offset), heard, ...(options.phone && { phone: { who: chosen[0], kind: options.phone } }), skews: options.trouble !== '0' ? { 'kofi-phone': -420, 'mei-tablet': 200, 'sofia-desktop': 3600 } : {} })
 context.calls = options.calls !== '0'
 
 // ------------------------------------------------------------------------------- one device's day
