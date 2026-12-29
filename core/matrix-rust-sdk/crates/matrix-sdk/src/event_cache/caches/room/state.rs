@@ -20,8 +20,8 @@ use matrix_sdk_base::{
     RoomInfoNotableUpdateReasons, apply_redaction,
     event_cache::{Event, Gap, store::EventCacheStoreLockGuard},
     linked_chunk::{
-        ChunkContent, ChunkIdentifierGenerator, LinkedChunkId, OwnedLinkedChunkId, Position,
-        Update, lazy_loader,
+        ChunkContent, ChunkIdentifier, ChunkIdentifierGenerator, LinkedChunkId, OwnedLinkedChunkId,
+        Position, Update, lazy_loader,
     },
     serde_helpers::extract_redaction_target,
     sync::Timeline,
@@ -546,6 +546,54 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             .expect("failed to remove an event");
 
         self.propagate_changes().await
+    }
+
+    /// Drop the gaps that stand before this one with no events in between.
+    ///
+    /// Not part of the upstream SDK. In a busy room each sync brings a gap and
+    /// the newest events. When a gap is filled, one answer of the server holds
+    /// the events of many syncs, and their gaps stay behind, one after the
+    /// other. What was missing there came with that answer, or comes with what
+    /// this gap leads to. Each of them would cost a request that brings
+    /// nothing.
+    ///
+    /// The chunk right before the first one in memory stays, even if it's
+    /// empty, because the one in memory knows it.
+    pub(super) async fn drop_needless_gaps_before(
+        &mut self,
+        gap: ChunkIdentifier,
+    ) -> Result<(), EventCacheError> {
+        if self.state.room_linked_chunk.first_chunk().identifier() != gap {
+            return Ok(());
+        }
+
+        let linked_chunk_id = LinkedChunkId::Room(&self.state.room_id);
+        let mut needless = Vec::new();
+        let mut waiting = Vec::new();
+        let mut current = gap;
+        let mut is_next_to_memory = true;
+
+        while let Some(chunk) = self.store.load_previous_chunk(linked_chunk_id, current).await? {
+            current = chunk.identifier;
+
+            match chunk.content {
+                ChunkContent::Items(events) if !events.is_empty() => break,
+                _ if is_next_to_memory => is_next_to_memory = false,
+                ChunkContent::Items(_) => waiting.push(current),
+                ChunkContent::Gap(_) => {
+                    // Empty chunks go only together with a gap before them. The
+                    // very first chunk can be an empty one, and stays.
+                    needless.append(&mut waiting);
+                    needless.push(current);
+                }
+            }
+        }
+
+        if needless.is_empty() {
+            return Ok(());
+        }
+
+        self.apply_store_only_updates(needless.into_iter().map(Update::RemoveChunk).collect()).await
     }
 
     pub(super) async fn propagate_changes(&mut self) -> Result<(), EventCacheError> {

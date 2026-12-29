@@ -1659,6 +1659,8 @@ const BUGS = {
       // On and off, and on, off and on.
       await Promise.all([react(phone, events[0]), react(phone, events[0])])
       await Promise.all([react(phone, events[1]), react(phone, events[1]), react(phone, events[1])])
+      // What is still on its way when the line breaks is another matter: the server can have it although nobody says so.
+      const early = await until(async () => JSON.stringify((await seen())[0]) === '[0,1,0]', 15_000, 500); await wait(1000)
       // From two devices that don't know of each other.
       phone.engine.line.set('cut'); await wait(300)
       await react(phone, events[2]); await react(desktop, events[2]); await wait(1500)
@@ -1669,7 +1671,7 @@ const BUGS = {
       await react(phone, events[1]); await react(desktop, events[2])
       await until(async () => same(await seen(), [0, 0, 0]), 20_000, 1000)
       const last = await seen()
-      return { there: !same(first, [0, 1, 1]) || !same(last, [0, 0, 0]), seen: { first, last } }
+      return { there: !early || !same(first, [0, 1, 1]) || !same(last, [0, 0, 0]), seen: { early: Boolean(early), first, last } }
     },
   },
   B79: {
@@ -1773,6 +1775,28 @@ const BUGS = {
       await until(() => g.page.evaluate(() => window.lateStart === 'came'), 20_000); await wait(2500)
       const after = await inView()
       return { there: early && inTime && before ? !after : null, seen: { early, inTime, before, after } }
+    },
+  },
+  B84: {
+    words: 'On a slow line someone takes a reaction back and gives it again at once: a moment later it’s gone for everyone',
+    async run({ ben }, c) {
+      const tara = c.people.tara ?? await c.add('tara', ['phone', 'desktop'])
+      const room = await c.together(ben.owner, [tara], 'On off on')
+      const [phone, desktop] = tara.gadgets
+      await many(ben, room, 1, 'like')
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).catch((error) => ({ error: error.message })), [command, args])
+      const item = async (who) => (await ask(who, 'timeline.open', { room })).items?.find((one) => one.text === 'like 1')
+      const event = await until(async () => (await item(phone))?.event, 20_000)
+      const react = () => ask(phone, 'timeline.react', { room, event, key: '👍' })
+      await react()
+      if (!(await until(async () => (await item(ben))?.reactions.length === 1, 20_000))) return { there: null, seen: 'the first reaction didn’t come' }
+      await wait(1500)
+      phone.engine.line.set('slow'); await wait(300)
+      const said = await Promise.all([react(), react()])
+      phone.engine.line.set('good'); await wait(6000)
+      const seen = []
+      for (const who of [ben, phone, desktop]) seen.push((await item(who))?.reactions.length)
+      return { there: seen.some((one) => one !== 1), seen: { seen, said } }
     },
   },
   B83: {

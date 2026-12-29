@@ -45,6 +45,7 @@ use super::{
             deduplicator::{DeduplicationOutcome, filter_duplicate_events},
         },
         TimelineVectorDiffs,
+        event_linked_chunk::AroundGap,
         pagination::{
             BackPaginationOutcome, LoadMoreEventsBackwardsOutcome, PaginatedCache, Pagination,
         },
@@ -407,14 +408,25 @@ impl PaginatedCache for Arc<RoomEventCacheInner> {
         // timeline ordering of [D, E, F, A, B, C], which is incorrect. So we do
         // have to remove all the events, in case this happens (see also #4746).
 
-        let all_duplicates = all_duplicates
+        let all_known = in_memory_duplicated_event_ids.len() + in_store_duplicated_event_ids.len()
+            == events.len();
+        let all_duplicates = all_known
             && state.room_linked_chunk().stand_in_this_order(
                 events.iter().rev(),
                 &[&in_memory_duplicated_event_ids, &in_store_duplicated_event_ids],
             )
-            && !prev_gap_id.is_some_and(|gap| {
-                state.room_linked_chunk().is_any_behind_gap(gap, &in_memory_duplicated_event_ids)
-            });
+            && match prev_gap_id.zip(events.last()).map_or(AroundGap::Right, |(gap, oldest)| {
+                state.room_linked_chunk().around_gap(
+                    gap,
+                    oldest,
+                    events.len(),
+                    &in_memory_duplicated_event_ids,
+                )
+            }) {
+                AroundGap::Right => all_duplicates,
+                AroundGap::RightAfterOlderOnes => true,
+                AroundGap::Wrong => false,
+            };
 
         if !all_duplicates {
             // Let's forget all the previous events.
@@ -427,6 +439,10 @@ impl PaginatedCache for Arc<RoomEventCacheInner> {
             // The gap can be ditched too, as it won't be useful to backpaginate
             // any further.
             new_token = None;
+        }
+
+        if let Some(gap) = prev_gap_id {
+            state.drop_needless_gaps_before(gap).await?;
         }
 
         // `/messages` has been called with `dir=b` (backwards), so the events

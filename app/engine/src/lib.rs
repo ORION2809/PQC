@@ -101,8 +101,8 @@ pub(crate) struct Active {
     pub files: files::Files,
     pub gone: gone::GoneChats,
     pub missing: keys::Missing,
-    /// One reaction is given after the other.
-    pub reacting: tokio::sync::Mutex<()>,
+    /// One reaction is given after the other. How often each was given.
+    pub reacting: tokio::sync::Mutex<HashMap<String, u64>>,
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
 }
 
