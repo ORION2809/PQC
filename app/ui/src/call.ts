@@ -123,12 +123,20 @@ listen('calls.members', ({ room, call: running, members: all }: Members) => {
     members = new Set(all.map((one) => one.identity))
     look()
   }
-  // Two people started at the same moment. Everyone goes to the older call.
-  if (now && now.room === room && running && running !== now.call && now.status !== 'connecting') {
-    void joinCall({ ...now, id: now.room }, wanted.camera, wanted.mic).catch((error) => say(words(error), 'error'))
-  }
+  if (now?.room !== room || !running) return
+  right = running
+  if (!starting) follow(now)
 })
-listen('calls.declined', ({ room }: { room: string }) => {
+/** The call that this device belongs in, as the engine said last. */
+let right: string | null = null
+/** Two people started at the same moment. Everyone goes to the older call. */
+function follow(now: Call) {
+  if (!right || right === now.call || now.status === 'connecting') return
+  void joinCall({ ...now, id: now.room }, wanted.camera, wanted.mic).catch((error) => say(words(error), 'error'))
+}
+listen('calls.declined', ({ room, event }: { room: string; event: string }) => {
+  // The other one called at the same moment, and gave that up to come into this call.
+  if (started && ring && event !== ring) return
   const now = call.get()
   if (now?.room === room && now.direct && now.seats.length < 2) {
     // The one who called can also have given up, just when we answered.
@@ -205,6 +213,8 @@ let turn = 0
 let starting = false
 /** This device called. Otherwise it answered. */
 let started = false
+/** What rings on the others' devices, if this one called. */
+let ring: string | null = null
 /** How long the others' devices ring. */
 const RINGS = 45_000
 
@@ -221,11 +231,13 @@ export async function joinCall(chat: Chat, video: boolean, mic = true) {
   const over = () => turn !== mine
   starting = true
   started = false
+  right = null
   call.set({ room: chat.id, name: chat.name, avatar: chat.avatar, direct: chat.direct, contact: chat.contact, names: {}, call: '', status: 'connecting', since: null, mic, camera: video, screen: false, seats: [], small: false })
   try {
     const ticket = await run<Ticket>('calls.join', { room: chat.id, video })
     if (over()) return
     started = ticket.started ?? false
+    ring = ticket.ring ?? null
     void run<RoomInfo>('rooms.info', { room: chat.id }).then(({ people }) => {
       if (over()) return
       const all = people.map((person) => ({ user: person.user_id, name: person.name ?? shortName(person.user_id) }))
@@ -259,6 +271,9 @@ export async function joinCall(chat: Chat, video: boolean, mic = true) {
     if (without.camera) say('Allow the camera for Nacre in your system’s settings.', 'error')
     starting = false
     look()
+    // It can have said so while this device was still connecting.
+    const now = call.get()
+    if (now && right && right !== now.call) return follow(now)
     if (started && chat.direct) void nobodyAnswers(mine)
   } catch (error) {
     if (over()) return
@@ -294,7 +309,7 @@ async function nobodyAnswers(mine: number) {
   await leaveCall()
 }
 
-type Ticket = { call: string; url: string; token: string; identity: string; index: number; key: string; started?: boolean }
+type Ticket = { call: string; url: string; token: string; identity: string; index: number; key: string; started?: boolean; ring?: string | null }
 
 async function connect(ticket: Ticket) {
   const keys = new Keys()
