@@ -1,8 +1,10 @@
 //! Someone adds a device to the account.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde_json::{Value, json};
 
-use crate::{Device, PASSWORD, forger::Liar, register, server};
+use crate::{Between, Device, PASSWORD, forger::Liar, register, server};
 
 /// The other devices learn of it, also if the server keeps quiet about it, until the user says that
 /// it's theirs. The question itself comes an hour later.
@@ -57,4 +59,38 @@ async fn an_added_device_is_news_until_its_owner_knows_it() {
     alice.run("trust.know_devices", known).await;
     let list = alice.run("trust.devices", json!({})).await;
     assert_eq!(find(&list).unwrap()["added"], Value::Null);
+}
+
+/// Nothing gets through any more once the password is changed, as if the app were closed there. The
+/// other devices are out all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_password_that_is_cut_short_leaves_nobody_else_in() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let (phone, user, recovery) = register(&between.address, "phone").await;
+    let laptop = Device::new().await;
+    let login = json!({ "server": server, "username": user, "password": PASSWORD });
+    laptop.run("account.login", login).await;
+    laptop
+        .run("trust.unlock_recovery", json!({ "recovery_key": recovery }))
+        .await;
+    let changed = AtomicBool::new(false);
+    between.set(move |request| {
+        changed.fetch_or(request.ends_with("/account/password"), Ordering::SeqCst);
+        let late = changed.load(Ordering::SeqCst) && request.contains("/delete_devices");
+        late.then_some((403, json!({ "errcode": "M_FORBIDDEN", "error": "Not now" })))
+    });
+
+    let wrong = json!({ "old": "not this one", "new": "another horse battery 43", "sign_out_others": true });
+    let wrong = phone
+        .engine
+        .dispatch("account.change_password", wrong)
+        .await;
+    assert_eq!(wrong.unwrap_err().code, "wrong_password");
+    assert_eq!(laptop.run("app.state", json!({})).await["phase"], "ready");
+
+    let args =
+        json!({ "old": PASSWORD, "new": "another horse battery 43", "sign_out_others": true });
+    let _ = phone.engine.dispatch("account.change_password", args).await;
+    laptop.event("account.signed_out_by_server", |_| true).await;
 }

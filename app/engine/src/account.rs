@@ -296,6 +296,12 @@ impl Engine {
                     });
                     client.send(request).await.map(drop).map_err(wrong_password)
                 };
+                // First, because the app can be closed between the two, and then nobody would hear
+                // that whoever knew the old password is still in.
+                if sign_out_others {
+                    let gone = sign_out_others_of(&client, &old).await;
+                    gone.map_err(wrong_password)?;
+                }
                 let mut result = change(&old).await;
                 // Without an answer nobody knows which password counts now. The server takes the
                 // new one from whoever shows the new one, so that is how it says.
@@ -309,6 +315,7 @@ impl Engine {
                     }
                 }
                 result?;
+                // Whoever has signed in meanwhile, with the old one.
                 if sign_out_others && let Err(error) = sign_out_others_of(&client, &new).await {
                     tracing::warn!("The other devices are still signed in: {error}");
                     return Err(Error::new(
