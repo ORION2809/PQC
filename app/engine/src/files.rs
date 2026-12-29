@@ -348,37 +348,9 @@ impl Engine {
             move |event: OriginalSyncRoomMessageEvent, info: Option<EncryptionInfo>, room: Room| {
                 let (engine, weak) = (engine.clone(), weak.clone());
                 async move {
-                    let (Some(active), Some(_)) = (weak.upgrade(), info) else {
-                        return;
-                    };
-                    let sources = everything_in(&event.content.msgtype);
-                    if sources.is_empty() {
-                        return;
+                    if let (Some(active), Some(_)) = (weak.upgrade(), info) {
+                        engine.keep_files_of(&active, &event, &room).await;
                     }
-                    let own = event.sender == room.own_user_id();
-                    let at = event.origin_server_ts.get().into();
-                    let files: Vec<_> = sources.iter().map(|one| one.source.clone()).collect();
-                    active.claim_files(&event.event_id, at, own, files).await;
-                    let from = (!own).then_some(event.sender);
-                    active.wait_for_files(&sources, from).await;
-                    // Not here: messages wait until this function is through.
-                    let again = weak.clone();
-                    active.spawn(async move {
-                        for Named { source: file, .. } in &sources {
-                            for wait in AGAIN {
-                                tokio::time::sleep(Duration::from_secs(wait)).await;
-                                let Some(active) = again.upgrade() else {
-                                    return;
-                                };
-                                engine.keep(&active, file).await;
-                                let waiting = active.waiting().await;
-                                let mut waiting = waiting.iter().filter(|one| !one.later);
-                                if !waiting.any(|one| is(&one.source, file)) {
-                                    break;
-                                }
-                            }
-                        }
-                    });
                 }
             },
         );
@@ -420,6 +392,43 @@ impl Engine {
                 }
                 drop(active);
                 tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+            }
+        });
+    }
+
+    /// What a message brings along gets here by itself, a moment later.
+    pub(crate) async fn keep_files_of(
+        &self,
+        active: &Arc<Active>,
+        event: &OriginalSyncRoomMessageEvent,
+        room: &Room,
+    ) {
+        let sources = everything_in(&event.content.msgtype);
+        if sources.is_empty() {
+            return;
+        }
+        let own = event.sender == room.own_user_id();
+        let at = event.origin_server_ts.get().into();
+        let files: Vec<_> = sources.iter().map(|one| one.source.clone()).collect();
+        active.claim_files(&event.event_id, at, own, files).await;
+        let from = (!own).then(|| event.sender.clone());
+        active.wait_for_files(&sources, from).await;
+        // Not here: messages wait until this function is through.
+        let (engine, again) = (self.clone(), Arc::downgrade(active));
+        active.spawn(async move {
+            for Named { source: file, .. } in &sources {
+                for wait in AGAIN {
+                    tokio::time::sleep(Duration::from_secs(wait)).await;
+                    let Some(active) = again.upgrade() else {
+                        return;
+                    };
+                    engine.keep(&active, file).await;
+                    let waiting = active.waiting().await;
+                    let mut waiting = waiting.iter().filter(|one| !one.later);
+                    if !waiting.any(|one| is(&one.source, file)) {
+                        break;
+                    }
+                }
             }
         });
     }

@@ -11,9 +11,11 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use futures_util::StreamExt;
 use matrix_sdk::{
     Room,
     deserialized_responses::{EncryptionInfo, TimelineEvent},
+    event_cache::RedecryptorReport,
     event_handler::RawEvent,
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, RoomId,
@@ -34,6 +36,8 @@ const STORE_KEY: &[u8] = b"nacre.disappearing";
 /// How long the sender's own device has before others step in.
 const GRACE: u64 = 60 * 60 * 1000;
 const TRY_AGAIN: Duration = Duration::from_secs(30);
+/// A message whose key took longer than this isn't new any more.
+const LATEST: u64 = 24 * 60 * 60 * 1000;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Ending {
@@ -214,6 +218,43 @@ impl Engine {
                 tokio::select! {
                     _ = tokio::time::sleep(wait) => (),
                     _ = endings.changed.notified() => (),
+                }
+            }
+        });
+    }
+
+    /// The key of a message can get here after the message, and then nobody is told that a message
+    /// arrived. It has its time and its files all the same, also while its chat stays closed.
+    pub(crate) fn watch_late_messages(&self, active: &Arc<Active>) {
+        let Some(cache) = active.client.event_cache() else {
+            return;
+        };
+        let mut reports = Box::pin(cache.subscribe_to_decryption_reports());
+        let (engine, weak) = (self.clone(), Arc::downgrade(active));
+        active.spawn(async move {
+            while let Some(report) = reports.next().await {
+                let Ok(RedecryptorReport::ResolvedUtds { room_id, events }) = report else {
+                    continue;
+                };
+                let Some(active) = weak.upgrade() else { return };
+                let Some(room) = active.client.get_room(&room_id) else {
+                    continue;
+                };
+                for id in events {
+                    let Some(event) = on_this_device(&room, &id).await else {
+                        continue;
+                    };
+                    active.remember_ending(&room, &id, event.raw()).await;
+                    // Older ones come from the history that a new device reads. Their files wait
+                    // until someone looks at them.
+                    let message = event
+                        .raw()
+                        .deserialize_as_unchecked::<OriginalSyncRoomMessageEvent>();
+                    if let Ok(message) = message
+                        && now().saturating_sub(message.origin_server_ts.get().into()) < LATEST
+                    {
+                        engine.keep_files_of(&active, &message, &room).await;
+                    }
                 }
             }
         });

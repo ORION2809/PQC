@@ -946,6 +946,7 @@ impl Engine {
         self.watch_calls(&active);
         self.watch_disappearing(&active);
         self.watch_files(&active).await;
+        self.watch_late_messages(&active);
         self.empty_logs_now_and_then(&active);
         client
             .send_queue()

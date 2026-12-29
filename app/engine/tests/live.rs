@@ -770,6 +770,48 @@ async fn files_come_by_themselves_but_not_without_end() {
 
 /// Needs `NACRE_TEST_FILES` as above.
 #[tokio::test(flavor = "multi_thread")]
+async fn a_message_whose_key_comes_later_has_its_files_as_well() {
+    let Some(server) = server() else { return };
+    if std::env::var("NACRE_TEST_FILES").as_deref() != Ok("50000,120000") {
+        eprintln!("NACRE_TEST_FILES isn't set, so this test is skipped");
+        return;
+    }
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let line = Line::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&line.address, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    // Bob asks for keys once more, and from then on that gets lost. Messages still come.
+    *line.stuck.lock().unwrap() = Some(r#""conn_id":"encryption""#);
+    alice
+        .run("timeline.send", json!({ "room": room, "text": "Hello" }))
+        .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    // More than comes by itself, so it's listed as soon as Bob's device knows of it.
+    let file = json!({
+        "room": room, "name": "file.pdf", "mime": "application/pdf", "caption": "",
+        "data": STANDARD.encode([7; 60_000]),
+    });
+    carol.run("timeline.send_file", file).await;
+    // Nobody opens the chat meanwhile.
+    bob.until("something new", "rooms.list", json!({}), |list| {
+        let rooms = list["rooms"].as_array().unwrap();
+        rooms.iter().any(|r| r["unread"].as_u64() > Some(1))
+    })
+    .await;
+    assert_eq!(bob.run("media.waiting", json!({})).await, json!([]));
+    *line.stuck.lock().unwrap() = None;
+    bob.until("the file", "media.waiting", json!({}), |list| {
+        list.as_array().is_some_and(|all| all.len() == 1)
+    })
+    .await;
+}
+
+/// Needs `NACRE_TEST_FILES` as above.
+#[tokio::test(flavor = "multi_thread")]
 async fn files_that_cant_be_opened_count_as_well() {
     let Some(server) = server() else { return };
     if std::env::var("NACRE_TEST_FILES").as_deref() != Ok("50000,120000") {
