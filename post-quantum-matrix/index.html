@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Post-quantum encryption for Matrix: what has to change</title>
+<meta name="description" content="Which parts of Olm and Megolm a quantum computer could break, how X25519 with ML-KEM replaces them, what that costs, and what stays classical.">
+<link rel="canonical" href="https://orion2809.github.io/PQC/post-quantum-matrix/">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta property="og:type" content="article"><meta property="og:site_name" content="Nacre"><meta property="og:url" content="https://orion2809.github.io/PQC/post-quantum-matrix/">
+<meta property="og:title" content="Post-quantum encryption for Matrix: what has to change"><meta property="og:description" content="Which parts of Olm and Megolm a quantum computer could break, how X25519 with ML-KEM replaces them, what that costs, and what stays classical.">
+<meta property="og:image" content="https://orion2809.github.io/PQC/share/post-quantum-matrix.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="A large disc of mother-of-pearl plates, one for each byte of an ML-KEM-1024 public key, passes through a bronze ring that stands for the chat server">
+<meta name="twitter:card" content="summary_large_image">
+<meta property="article:modified_time" content="2026-12-29">
+<meta name="theme-color" content="#0a1a20">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<link rel="preload" href="../grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../read.css">
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://orion2809.github.io/PQC/#project","name":"Nacre","url":"https://orion2809.github.io/PQC/","logo":"https://orion2809.github.io/PQC/icon.svg","sameAs":["https://github.com/ORION2809/PQC","https://www.instagram.com/building_nacre/"]},{"@type":"WebSite","@id":"https://orion2809.github.io/PQC/#site","url":"https://orion2809.github.io/PQC/","name":"Nacre","alternateName":"Nacre encrypted chat","description":"Post-quantum encrypted chat and calls on a server of your own, taken apart byte by byte.","inLanguage":"en","publisher":{"@id":"https://orion2809.github.io/PQC/#project"}},{"@type":"TechArticle","@id":"https://orion2809.github.io/PQC/post-quantum-matrix/#article","headline":"What it takes to make Matrix encryption post-quantum","description":"Which parts of Olm and Megolm a quantum computer could break, how X25519 with ML-KEM replaces them, what that costs, and what stays classical.","url":"https://orion2809.github.io/PQC/post-quantum-matrix/","mainEntityOfPage":"https://orion2809.github.io/PQC/post-quantum-matrix/","image":["https://orion2809.github.io/PQC/share/post-quantum-matrix.jpg","https://orion2809.github.io/PQC/stills/publish.webp"],"datePublished":"2026-12-29","dateModified":"2026-12-29","inLanguage":"en","isAccessibleForFree":true,"wordCount":1655,"author":{"@id":"https://orion2809.github.io/PQC/#project"},"publisher":{"@id":"https://orion2809.github.io/PQC/#project"},"isPartOf":{"@id":"https://orion2809.github.io/PQC/#site"},"about":[{"@type":"Thing","name":"Matrix (protocol)","sameAs":"https://en.wikipedia.org/wiki/Matrix_(protocol)"},{"@type":"Thing","name":"Post-quantum cryptography","sameAs":"https://en.wikipedia.org/wiki/Post-quantum_cryptography"},{"@type":"Thing","name":"ML-KEM","sameAs":"https://en.wikipedia.org/wiki/ML-KEM"}]},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Nacre","item":"https://orion2809.github.io/PQC/"},{"@type":"ListItem","position":2,"name":"What it takes to make Matrix encryption post-quantum","item":"https://orion2809.github.io/PQC/post-quantum-matrix/"}]}]}</script>
+</head>
+<body>
+<a class="skip" href="#words">Skip to the words</a>
+<main>
+<div class="hero">
+<picture><source media="(max-aspect-ratio: 1/1)" srcset="../stills/publish-tall.webp" width="780" height="1400"><img src="../stills/publish.webp" width="1600" height="1000" alt="A large disc of mother-of-pearl plates, one for each byte of an ML-KEM-1024 public key, passes through a bronze ring that stands for the chat server" fetchpriority="high"></picture>
+<header><a class="mark" href="../"><svg viewBox="12 8 46 48" width="26" height="27" aria-hidden="true"><path d="M32 13c11.6 0 20 8.300 20 18.600C52 42 43.600 50 33 50c-8.700 0-15.500-6.200-15.500-14.200 0-6.900 5.500-12.300 12.500-12.300 5.900 0 10.300 4.200 10.300 9.600 0 4.600-3.500 8.100-7.900 8.100-3.600 0-6.300-2.400-6.300-5.600" fill="none" stroke="currentColor" stroke-width="5.500" stroke-linecap="round"/></svg>Nacre</a><a class="go" href="https://github.com/ORION2809/PQC">Code on GitHub</a></header>
+<div class="title"><p class="crumb"><a href="../">See it in 3D, byte by byte</a></p><h1>What it takes to make Matrix encryption post-quantum</h1><p class="deck">Olm and Megolm protect Matrix chats well today. One of the two rests on elliptic curves alone. Here is each path that a key takes, what we changed, and what it costs.</p><p class="dates">Checked on <time datetime="2026-12-29">29 December 2026</time>. About 8 minutes to read.</p></div>
+</div>
+<div class="sheet" id="words">
+<div class="toc"><nav aria-labelledby="on"><h2 id="on">On this page</h2><ol><li><a href="#where-matrix-stands-today">Where Matrix stands today</a></li><li><a href="#megolm-isnt-the-weak-part">Megolm isn’t the weak part</a></li><li><a href="#every-path-that-a-key-takes">Every path that a key takes</a></li><li><a href="#the-new-handshake">The new handshake</a></li><li><a href="#no-way-back-to-the-old-one">No way back to the old one</a></li><li><a href="#what-it-costs">What it costs</a></li><li><a href="#signed-twice">Signed twice</a></li><li><a href="#what-is-still-classical">What is still classical</a></li><li><a href="#check-it-yourself">Check it yourself</a></li></ol></nav></div>
+<article>
+<p class="answer">Matrix encrypts messages with AES-256, which quantum computers don’t threaten in any practical way. But the keys for those messages travel through Olm, and Olm agrees on its secrets with X25519 alone. Whoever breaks one recorded Olm session gets every message key that went through it.</p>
+<p>As of 29 December 2026, no released version of the Matrix encryption libraries closes that gap. Nacre, the app this site is about, uses changed copies of those libraries that do. This page explains the change, so that you can judge it, or do it differently.</p>
+
+<section id="where-matrix-stands-today">
+<h2>Where Matrix stands today</h2>
+<p>The question has been open as <a href="https://github.com/matrix-org/matrix-spec/issues/975">issue 975</a> of the Matrix specification for years. Its maintainers wrote there that post-quantum encryption was planned, but less urgent than other work.</p>
+<p>That changed this month. In its <a href="https://matrix.org/blog/2026/12/24/metadata-private-matrix/">post of 24 December 2026</a>, the Matrix team says that the people who look after vodozemac, its encryption library, have made PQXDH their priority. PQXDH is Signal’s quantum-safe way to start a session. In October, a team that works on Brazil’s government messenger <a href="https://cfp.2026.matrix.org/matrix-conference-2026/talk/TZ8ZYX/">presented a post-quantum extension of vodozemac</a> that covers both the start of a session and its ratchet.</p>
+<p>So an official answer is on its way. Nacre isn’t it, and nobody at Matrix made or endorsed it.</p>
+</section>
+
+<section id="megolm-isnt-the-weak-part">
+<h2>Megolm isn’t the weak part</h2>
+<p>Matrix uses two protocols, one inside the other.</p>
+<p><b>Megolm</b> encrypts what people write. A group shares one key, and each message moves it a step on. It’s built from AES-256 and HMAC-SHA-256. These are symmetric, and the best known quantum attack on them still leaves AES-256 far out of reach.</p>
+<p><b>Olm</b> carries that group key to each device, through a separate session with each one. Olm starts with three X25519 exchanges and renews its keys with more of them. X25519 is what a large quantum computer would break.</p>
+<p>That makes the repair smaller than it sounds. Megolm can stay as it is, as long as everything that ever carries one of its keys is changed. The word that matters is <em>everything</em>.</p>
+</section>
+
+<section id="every-path-that-a-key-takes">
+<h2>Every path that a key takes</h2>
+<p>This is the list we worked through. One path left on elliptic curves would undo the rest, because a message key that leaks later opens the messages it protected.</p>
+<div class="table"><table role="table">
+<caption>Paths of secrets in the Matrix Rust SDK, and what Nacre does with each</caption>
+<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Path</th><th scope="col" role="columnheader">Safe from a recorder with a quantum computer?</th><th scope="col" role="columnheader">In Nacre</th></tr></thead>
+<tbody role="rowgroup">
+<tr role="row"><th scope="row" role="rowheader">Start of an Olm session</th><td role="cell" data-l="Safe from a recorder with a quantum computer?">No, X25519 alone</td><td role="cell" data-l="In Nacre">Replaced: X25519 and ML-KEM-1024 together</td></tr>
+<tr role="row"><th scope="row" role="rowheader">Olm’s ratchet</th><td role="cell" data-l="Safe from a recorder with a quantum computer?">No, X25519 alone</td><td role="cell" data-l="In Nacre">Replaced: X25519 and ML-KEM-768 at each change of direction</td></tr>
+<tr role="row"><th scope="row" role="rowheader">Megolm messages</th><td role="cell" data-l="Safe from a recorder with a quantum computer?">Yes, symmetric</td><td role="cell" data-l="In Nacre">Kept</td></tr>
+<tr role="row"><th scope="row" role="rowheader">Sharing and forwarding group keys</th><td role="cell" data-l="Safe from a recorder with a quantum computer?">As safe as Olm</td><td role="cell" data-l="In Nacre">Safe once Olm is</td></tr>
+<tr role="row"><th scope="row" role="rowheader">Key backup on the server</th><td role="cell" data-l="Safe from a recorder with a quantum computer?">No. The server holds every message key, wrapped to an X25519 key</td><td role="cell" data-l="In Nacre">Refused. A symmetric backup takes its place, with XChaCha20-Poly1305</td></tr>
+<tr role="row"><th scope="row" role="rowheader">Signing in by QR code</th><td role="cell" data-l="Safe from a recorder with a quantum computer?">No, X25519 carries the account’s secrets</td><td role="cell" data-l="In Nacre">Off</td></tr>
+<tr role="row"><th scope="row" role="rowheader">Files</th><td role="cell" data-l="Safe from a recorder with a quantum computer?">Yes, the key is inside the message</td><td role="cell" data-l="In Nacre">Kept</td></tr>
+<tr role="row"><th scope="row" role="rowheader">Keys for calls</th><td role="cell" data-l="Safe from a recorder with a quantum computer?">As safe as Olm</td><td role="cell" data-l="In Nacre">Safe once Olm is, see <a href="../post-quantum-calls/">calls</a></td></tr>
+<tr role="row"><th scope="row" role="rowheader">Comparing emoji</th><td role="cell" data-l="Safe from a recorder with a quantum computer?">Carries no message key, but proves who’s who with X25519 alone</td><td role="cell" data-l="In Nacre">Changed: the pictures depend on every key of both sides, the post-quantum ones too</td></tr>
+</tbody></table></div>
+<p>The backup is the row that’s easiest to miss. The standard one is asymmetric on purpose, so that a device can add keys without being able to read the others. For a recorder with patience, it’s also a complete set of keys in one place.</p>
+</section>
+
+<figure class="pic"><img src="../stills/mix.webp" width="1600" height="1000" loading="lazy" decoding="async" alt="Streams of glowing plates run down into a dark whirl, where the secrets from X25519 and ML-KEM are mixed into one root key"><figcaption>The four secrets of a handshake on their way into one hash. In the 3D version you can take one of the two kinds away and watch the message stay shut.</figcaption></figure>
+
+<section id="the-new-handshake">
+<h2>The new handshake</h2>
+<p>It has the shape of PQXDH, on top of the three exchanges that Olm always had. Bob publishes one-time keys with two halves, X25519 and ML-KEM-1024, signed with Ed25519 and with ML-DSA-65. Because each signature covers both halves, a server can’t drop the new half or pair halves from different keys.</p>
+<p>Alice checks both signatures, makes an ephemeral key, and locks one more secret, <code>ss</code>, to Bob’s ML-KEM key. Then:</p>
+<pre tabindex="0"><code>T        = SHA-256(label || "_SETUP" || IA || IB || EA || EB || KB || ct)
+R0 || C0 = HKDF-SHA-256(salt = 32 zero bytes,
+                        ikm  = 32 × 0xFF || DH1 || DH2 || DH3 || ss,
+                        info = label || "_ROOT" || T)</code></pre>
+<p>An attacker needs every secret in that line. Breaking X25519 gives the three <code>DH</code> values and not <code>ss</code>. Breaking ML-KEM gives <code>ss</code> and none of the others. <code>T</code> is a hash of every public key and of the ciphertext, so changing any of them changes the result.</p>
+<p>After that, each change of direction mixes in a new exchange of both kinds. <a href="../post-quantum-double-ratchet/">The ratchet has a page of its own.</a></p>
+</section>
+
+<section id="no-way-back-to-the-old-one">
+<h2>No way back to the old one</h2>
+<p>Hybrid keys protect nobody if a server can talk two devices out of using them. Nacre speaks one version only, so there’s nothing to negotiate.</p>
+<div class="table"><table role="table">
+<caption>What a dishonest server might try, and what happens</caption>
+<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">The server</th><th scope="col" role="columnheader">The app</th></tr></thead>
+<tbody role="rowgroup">
+<tr role="row"><td role="cell" data-l="The server">hides the new version from a device’s list</td><td role="cell" data-l="The app">The list is signed, so the signature no longer fits</td></tr>
+<tr role="row"><td role="cell" data-l="The server">hands out an old kind of one-time key</td><td role="cell" data-l="The app">Refuses it by its type</td></tr>
+<tr role="row"><td role="cell" data-l="The server">hands out no key, or a changed one</td><td role="cell" data-l="The app">Makes no session, sends nothing there and says so</td></tr>
+<tr role="row"><td role="cell" data-l="The server">switches the standard key backup on</td><td role="cell" data-l="The app">Ignores it</td></tr>
+<tr role="row"><td role="cell" data-l="The server">sets the chat to another algorithm</td><td role="cell" data-l="The app">Refuses to send</td></tr>
+</tbody></table></div>
+<p>One moment is different. At the very first contact, a server could present keys and an identity of its own, as in any messenger. Comparing seven pictures with the other person, over the phone or face to face, is what rules that out. If their identity changes later, nothing is sent until you’ve accepted the change.</p>
+<p>The price is real: Nacre can’t chat with Element or any other Matrix app. Allowing that would need a chat that isn’t post-quantum and says so.</p>
+</section>
+
+<section id="what-it-costs">
+<h2>What it costs</h2>
+<dl class="bars">
+<div class="old"><dt><b>32 bytes</b> for an X25519 public key</dt><dd style="--w:1.08"></dd></div>
+<div><dt><b>1,568 bytes</b> for an ML-KEM-1024 public key, and as many for its ciphertext</dt><dd style="--w:53.1"></dd></div>
+<div><dt><b>2,365 bytes</b> for a later Olm message that carries nothing</dt><dd style="--w:80.1"></dd></div>
+<div><dt><b>2,951 bytes</b> for a first Olm message that carries nothing</dt><dd style="--w:100"></dd></div>
+</dl>
+<p>That sounds like a lot, until you see where it lands. Only Olm messages grow, and Olm carries keys, not chat text. What people write goes through Megolm and stays small. The app fills each message up to the next 256 bytes, but that’s there to hide its length. Handing a new group key to 300 devices takes about 1.8 MB, once for up to 100 messages or a day, and twice that if every session is new.</p>
+<p>Time is no problem. Starting a session takes about 0.3 ms on one core of our test computer. Synapse needs no change either: it stores the new kinds of keys by name, without looking inside.</p>
+</section>
+
+<section id="signed-twice">
+<h2>Signed twice</h2>
+<p>Keys are only worth something if you know whose they are. Matrix proves that with Ed25519 signatures. A forged one can’t open an old recording, but someone who can forge one while you’re setting up a chat could pose as your contact.</p>
+<p>Since 29 December 2026, Nacre signs people, their devices and the keys that start a chat with Ed25519 and ML-DSA-65 together. ML-DSA is NIST’s post-quantum standard for signatures. Both signatures have to be right, so a forger would have to break both.</p>
+<ul>
+<li><b>Where they’re kept:</b> each device publishes a certificate of 12.6 KB among the signatures of its own keys. An ordinary Synapse keeps it and shows it to everyone.</li>
+<li><b>New contacts</b> need one from the first day. Otherwise a server could take it away at the first meeting and nobody would notice.</li>
+<li><b>Contacts from before</b> go on without one until they’ve updated, and their chat says so. After the first certificate there’s no way back.</li>
+<li><b>Sessions:</b> a device also signs each session that it opens. That adds about 5.9 KB to its messages until the other side has confirmed it.</li>
+<li><b>Nothing new to store:</b> the ML-DSA keys are made from the seeds of the Ed25519 keys, so the recovery key stays as it was.</li>
+</ul>
+<p>The reason got stronger in December 2026. On the 2nd, the NSA asked the owners of its most sensitive systems to speed up their move and to look for elliptic curves other than P-384 and P-521, and for the family that Ed25519 belongs to. On the 5th, <a href="https://openai.com/index/joint-statement-recent-advances-cryptography/">OpenAI and Anthropic said</a> that they had found weaknesses in the mathematics of some cryptography in use. They didn’t name it, and said that NIST’s post-quantum standards aren’t affected. Several cryptographers suspect curves of 256 bits, like the ones behind X25519 and Ed25519. Others doubt it, and nothing has been published that proves it.</p>
+<p>For message keys, this is what a hybrid is for: if X25519 fell, ML-KEM would still have to be broken. For signatures, ML-DSA next to Ed25519 does the same.</p>
+</section>
+
+<section id="what-is-still-classical">
+<h2>What is still classical</h2>
+<p class="warn"><b>Single messages in a group.</b> Each is signed with Ed25519 alone, since a second signature would make every message some 6 KB longer. To write in another member’s name, someone would need the group’s key, control of the server and a way to break Ed25519. The signature under a deletion is Ed25519 alone too.</p>
+<p><b>Metadata</b> is the other gap. No new key exchange hides who writes to whom. <a href="../what-a-chat-server-sees/">Here’s what the server still sees.</a></p>
+</section>
+
+<section id="check-it-yourself">
+<h2>Check it yourself</h2>
+<ul>
+<li><a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/DESIGN.md">The design</a>, with every derivation and what isn’t proven. No outside cryptographer has reviewed it yet.</li>
+<li><a href="https://github.com/ORION2809/PQC/blob/235b98e/core/vodozemac/src/types/mlkem.rs">The ML-KEM part</a> and <a href="https://github.com/ORION2809/PQC/blob/235b98e/core/vodozemac/src/types/mldsa.rs">the ML-DSA part</a> of the changed vodozemac, and <a href="https://github.com/ORION2809/PQC/blob/235b98e/UPSTREAM.md">the list of every file we changed</a>.</li>
+<li><a href="https://github.com/ORION2809/PQC/blob/235b98e/core/vodozemac/contrib/check_olm_v3_vectors.py">A second implementation in Python</a> that recomputes the test vectors on its own.</li>
+<li><a href="../#agree">The same handshake, running in your browser</a>, where you can break either half.</li>
+</ul>
+<h3>Sources</h3>
+<ul class="notes">
+<li>Matrix specification, <a href="https://github.com/matrix-org/matrix-spec/issues/975">issue 975, quantum-resistant crypto</a></li>
+<li>Matrix.org, <a href="https://matrix.org/blog/2026/12/24/metadata-private-matrix/">holiday special, 24 December 2026</a></li>
+<li>The Matrix Conference 2026, <a href="https://cfp.2026.matrix.org/matrix-conference-2026/talk/TZ8ZYX/">Towards a post-quantum Matrix protocol</a></li>
+<li>NIST, <a href="https://csrc.nist.gov/pubs/fips/203/final">FIPS 203, the standard for ML-KEM</a></li>
+<li>Bruce Schneier, <a href="https://schneier.com/blog/archives/2026/12/nsa-urging-transition-to-post-quantum-cryptography.html">on the NSA’s advice of December 2026</a></li>
+</ul>
+</section>
+
+<section id="how-this-page-was-made"><h2>How this page was made</h2><p class="notes">Written with AI for the Nacre project, from the project’s own design, code and test results and the pages linked here, and checked against them on 29 December 2026. Links into the code point at one commit, so they stay right. Something wrong? Please <a href="https://github.com/ORION2809/PQC/issues">open an issue</a>.</p></section>
+</article>
+</div>
+</main>
+<section class="next" aria-labelledby="more"><h2 id="more">Read on</h2><ul class="cards"><li><a href="../post-quantum-double-ratchet/"><img src="../stills/ratchet.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>A double ratchet with ML-KEM, byte by byte</b><span>Why ML-KEM doesn’t simply drop into a double ratchet, what one turn looks like, and where its 2,365 bytes go.</span></a></li><li><a href="../harvest-now-decrypt-later/"><img src="../stills/storm.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>Harvest now, decrypt later: where chat apps stand</b><span>What someone can do with a recording of encrypted messages, and which messengers have closed that door.</span></a></li><li><a href="../what-a-chat-server-sees/"><img src="../stills/server.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>What can the server see?</b><span>The whole list: what an admin of an encrypted chat server can read, what stays sealed, and for how long it’s kept.</span></a></li><li><a href="../self-host-encrypted-chat/"><img src="../stills/home.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>Self-host encrypted chat and calls on one Ubuntu server</b><span>One fresh machine, two names and one script: chats, files, group calls and invites on a server of your own.</span></a></li><li><a href="../post-quantum-calls/"><img src="../stills/call.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>Group calls through a server that can’t watch</b><span>How sound and picture stay sealed on their way through a media server, and where the post-quantum part sits.</span></a></li></ul></section>
+<footer><p>Nacre is early work, and no outside expert has reviewed it yet. Don’t rely on it for anything sensitive. Free under the <a href="https://github.com/ORION2809/PQC/blob/main/LICENSE">Apache License 2.0</a>, without any warranty.</p><p>This page has no cookies, no tracking and no scripts, and loads nothing from anyone else.</p></footer>
+</body>
+</html>

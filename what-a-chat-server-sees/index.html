@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>What can a Matrix server admin see, and what stays sealed?</title>
+<meta name="description" content="Even with end-to-end encryption, a Matrix server’s admin sees who talks to whom, when and how much. What’s readable, what’s sealed, and for how long.">
+<link rel="canonical" href="https://orion2809.github.io/PQC/what-a-chat-server-sees/">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta property="og:type" content="article"><meta property="og:site_name" content="Nacre"><meta property="og:url" content="https://orion2809.github.io/PQC/what-a-chat-server-sees/">
+<meta property="og:title" content="What can a Matrix server admin see, and what stays sealed?"><meta property="og:description" content="Even with end-to-end encryption, a Matrix server’s admin sees who talks to whom, when and how much. What’s readable, what’s sealed, and for how long.">
+<meta property="og:image" content="https://orion2809.github.io/PQC/share/what-a-chat-server-sees.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="A long corridor of grey server racks built from thousands of plates, with a few coloured messages passing through that stay sealed">
+<meta name="twitter:card" content="summary_large_image">
+<meta property="article:modified_time" content="2026-12-29">
+<meta name="theme-color" content="#0a1a20">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<link rel="preload" href="../grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../read.css">
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://orion2809.github.io/PQC/#project","name":"Nacre","url":"https://orion2809.github.io/PQC/","logo":"https://orion2809.github.io/PQC/icon.svg","sameAs":["https://github.com/ORION2809/PQC","https://www.instagram.com/building_nacre/"]},{"@type":"WebSite","@id":"https://orion2809.github.io/PQC/#site","url":"https://orion2809.github.io/PQC/","name":"Nacre","alternateName":"Nacre encrypted chat","description":"Post-quantum encrypted chat and calls on a server of your own, taken apart byte by byte.","inLanguage":"en","publisher":{"@id":"https://orion2809.github.io/PQC/#project"}},{"@type":"TechArticle","@id":"https://orion2809.github.io/PQC/what-a-chat-server-sees/#article","headline":"What can the server see?","description":"Even with end-to-end encryption, a Matrix server’s admin sees who talks to whom, when and how much. What’s readable, what’s sealed, and for how long.","url":"https://orion2809.github.io/PQC/what-a-chat-server-sees/","mainEntityOfPage":"https://orion2809.github.io/PQC/what-a-chat-server-sees/","image":["https://orion2809.github.io/PQC/share/what-a-chat-server-sees.jpg","https://orion2809.github.io/PQC/stills/server.webp"],"datePublished":"2026-12-29","dateModified":"2026-12-29","inLanguage":"en","isAccessibleForFree":true,"wordCount":1249,"author":{"@id":"https://orion2809.github.io/PQC/#project"},"publisher":{"@id":"https://orion2809.github.io/PQC/#project"},"isPartOf":{"@id":"https://orion2809.github.io/PQC/#site"},"about":[{"@type":"Thing","name":"Metadata","sameAs":"https://en.wikipedia.org/wiki/Metadata"},{"@type":"Thing","name":"Matrix (protocol)","sameAs":"https://en.wikipedia.org/wiki/Matrix_(protocol)"},{"@type":"Thing","name":"End-to-end encryption","sameAs":"https://en.wikipedia.org/wiki/End-to-end_encryption"}]},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Nacre","item":"https://orion2809.github.io/PQC/"},{"@type":"ListItem","position":2,"name":"What can the server see?","item":"https://orion2809.github.io/PQC/what-a-chat-server-sees/"}]}]}</script>
+</head>
+<body>
+<a class="skip" href="#words">Skip to the words</a>
+<main>
+<div class="hero">
+<picture><source media="(max-aspect-ratio: 1/1)" srcset="../stills/server-tall.webp" width="780" height="1400"><img src="../stills/server.webp" width="1600" height="1000" alt="A long corridor of grey server racks built from thousands of plates, with a few coloured messages passing through that stay sealed" fetchpriority="high"></picture>
+<header><a class="mark" href="../"><svg viewBox="12 8 46 48" width="26" height="27" aria-hidden="true"><path d="M32 13c11.6 0 20 8.300 20 18.600C52 42 43.600 50 33 50c-8.700 0-15.500-6.200-15.500-14.200 0-6.900 5.500-12.300 12.500-12.300 5.900 0 10.300 4.200 10.300 9.600 0 4.600-3.500 8.100-7.900 8.100-3.600 0-6.300-2.400-6.300-5.600" fill="none" stroke="currentColor" stroke-width="5.500" stroke-linecap="round"/></svg>Nacre</a><a class="go" href="https://github.com/ORION2809/PQC">Code on GitHub</a></header>
+<div class="title"><p class="crumb"><a href="../">See it in 3D, byte by byte</a></p><h1>What can the server see?</h1><p class="deck">End-to-end encryption hides what people say. It doesn’t hide that they talk. This is the whole list for a Matrix server, and for one that runs Nacre.</p><p class="dates">Checked on <time datetime="2026-12-29">29 December 2026</time>. About 6 minutes to read.</p></div>
+</div>
+<div class="sheet" id="words">
+<div class="toc"><nav aria-labelledby="on"><h2 id="on">On this page</h2><ol><li><a href="#one-message-as-the-server-stores-it">One message, as the server stores it</a></li><li><a href="#the-whole-list">The whole list</a></li><li><a href="#what-ordinary-matrix-leaves-readable">What ordinary Matrix leaves readable</a></li><li><a href="#curious-is-one-thing-hostile-is-another">Curious is one thing, hostile is another</a></li><li><a href="#how-long-it-stays">How long it stays</a></li><li><a href="#the-second-server-calls">The second server: calls</a></li><li><a href="#can-this-get-better">Can this get better?</a></li><li><a href="#how-we-checked">How we checked</a></li></ol></nav></div>
+<article>
+<p class="answer">The admin of an encrypted chat server can’t read messages, open files or listen to calls. They can see who is in which chat, when someone writes, how much, from which address, and what the people and chats are called.</p>
+<p>If you run a server for your team, you’re that admin. It’s fair to tell people what you can see. If someone else runs it for you, it’s good to know what you’re trusting them with.</p>
+
+<section id="one-message-as-the-server-stores-it">
+<h2>One message, as the server stores it</h2>
+<p>Someone writes “Lunch at one?”. This is what arrives:</p>
+<pre tabindex="0"><code>{
+  "type": "m.room.encrypted",
+  "sender": "@alice:chat.example.com",
+  "room_id": "!kQ2…:chat.example.com",
+  "origin_server_ts": 1798453425000,
+  "content": {
+    "algorithm": "m.megolm.v1.aes-sha2",
+    "session_id": "u0pVq1…",
+    "ciphertext": "AwgCEpABq3J0…"
+  }
+}</code></pre>
+<p>Alice wrote something, in this chat, at this second. The server also sees about how long it is: the app fills a message up to the next 256 bytes, so “yes” and “lunch at one?” look equally long. What she wrote is in the last field, and the server never had the key in a form that it could use.</p>
+<a class="go-see" href="../#server">Type a message and watch what arrives</a>
+</section>
+
+<section id="the-whole-list">
+<h2>The whole list</h2>
+<p>This holds for a server that runs <a href="../self-host-encrypted-chat/">Nacre’s setup</a>. The server software is Synapse, unchanged, so most of the left side is the same for any Matrix server.</p>
+<div class="table"><table role="table">
+<caption>What a chat server with Nacre can and can’t read</caption>
+<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">The server can read</th><th scope="col" role="columnheader">Sealed on the devices</th></tr></thead>
+<tbody role="rowgroup">
+<tr role="row"><td role="cell" data-l="The server can read">Account names, display names, profile pictures</td><td role="cell" data-l="Sealed on the devices">What people write</td></tr>
+<tr role="row"><td role="cell" data-l="The server can read">Who is in which chat, in what role, and since when</td><td role="cell" data-l="Sealed on the devices">Photos, videos, documents, voice messages, and their names</td></tr>
+<tr role="row"><td role="cell" data-l="The server can read">Names, pictures and descriptions of the chats, and settings such as how soon messages disappear</td><td role="cell" data-l="Sealed on the devices">Reactions, and which message someone answers</td></tr>
+<tr role="row"><td role="cell" data-l="The server can read">When someone sends or deletes something, about how long a message is, and how big a file</td><td role="cell" data-l="Sealed on the devices">The sound and picture of a call, and its keys</td></tr>
+<tr role="row"><td role="cell" data-l="The server can read">How far each person has read, and that someone is typing</td><td role="cell" data-l="Sealed on the devices">The backup of the message keys</td></tr>
+<tr role="row"><td role="cell" data-l="The server can read">Who calls whom, when, and for how long, and who compared pictures with whom</td><td role="cell" data-l="Sealed on the devices">Search in messages: it runs on the device</td></tr>
+<tr role="row"><td role="cell" data-l="The server can read">The names of people’s devices, IP addresses, whom someone has blocked, and which chats they’ve muted, pinned or archived</td><td role="cell" data-l="Sealed on the devices">The recovery key</td></tr>
+<tr role="row"><td role="cell" data-l="The server can read">What someone types to find a person, and a password while they sign in. It stores only a hash of that password</td><td role="cell" data-l="Sealed on the devices">Drafts, and the history on each device</td></tr>
+</tbody></table></div>
+<p>There’s no phone number, no e-mail address and no uploaded address book in that list, because the app doesn’t ask for them.</p>
+</section>
+
+<figure class="pic"><img src="../stills/send.webp" width="1600" height="1000" loading="lazy" decoding="async" alt="Pearl discs and small bundles of coloured plates float through a bronze ring over a calm sea"><figcaption>A message on its way through the server, here drawn as a ring. It passes everything on and can open none of it.</figcaption></figure>
+
+<section id="what-ordinary-matrix-leaves-readable">
+<h2>What ordinary Matrix leaves readable</h2>
+<p>Encryption in Matrix covers the content of a message. Some things sit next to it, in the clear:</p>
+<ul>
+<li><b>Reactions.</b> In ordinary Matrix, <a href="https://blog.erethon.com/blog/2022/07/13/what-a-malicious-matrix-homeserver-admin-can-do/">an admin can see who reacted to what, and with which emoji</a>. Nacre encrypts reactions like messages, and ignores ones that aren’t encrypted.</li>
+<li><b>Replies.</b> The link from an answer to its question is readable as well. Nacre puts it inside.</li>
+<li><b>The addresses of links.</b> If a chat has previews switched on, the server fetches the page and so learns its address. Nacre has no previews.</li>
+</ul>
+<p>Names and members of a chat are readable everywhere, in Nacre too. The server needs to know the members, or it couldn’t deliver anything.</p>
+</section>
+
+<section id="curious-is-one-thing-hostile-is-another">
+<h2>Curious is one thing, hostile is another</h2>
+<p>So far, the admin only looked. A server that wants to do harm can do more. Whoever controls it can:</p>
+<ul>
+<li>refuse, hold back or delete messages, or shut the whole thing down,</li>
+<li>change the name of a chat or add someone to it,</li>
+<li>add a device to someone’s account and hope that it gets keys.</li>
+</ul>
+<p>The last two are where encryption is really tested, because a message is only as private as the list of devices it’s encrypted for. In ordinary Matrix, an unknown device shows up with a warning that <a href="https://blog.erethon.com/blog/2022/07/13/what-a-malicious-matrix-homeserver-admin-can-do/">many people overlook</a>.</p>
+<p>Nacre sends keys only to devices that their owner has approved from another device or with the recovery key. An added device gets nothing until then. For new contacts, that approval has to be signed twice, with Ed25519 and with ML-DSA, which is made to withstand quantum computers. A new member shows up in the chat, and never gets the keys of older messages. If someone else turns up in a chat for two, nothing is sent there any more. A message that’s already on a device stays there when the server deletes its own copy. Since 29 December 2026, taking a message back needs a signature of whoever wrote it. While they still have a device with an older app, their name is enough, and a hostile server could write that itself.</p>
+<p>One moment is different: the first contact. A server could then hand out keys of its own and stand in the middle, as with any messenger. Comparing seven pictures with the other person shows whether the keys are theirs. If they change later, the app stops sending until you’ve accepted it.</p>
+<p class="warn">These are the rules in the design and in our tests. Nobody outside the project has checked them yet, so give a server that you don’t trust nothing that would hurt you.</p>
+</section>
+
+<section id="how-long-it-stays">
+<h2>How long it stays</h2>
+<p>What isn’t there can’t leak. A server that’s set up with Nacre’s script deletes messages and files 30 days after they were sent, whether everyone has them or not. Copies of the database are kept for two days. So after 32 days, no message is left on it, not even an encrypted one. IP addresses go after 7 days.</p>
+<p>What stays is the frame: accounts, public keys, who is and was in which chat, names and pictures with the earlier ones, who was in which call, and when the last message was sent. Each account also has one sealed note for every person whose keys a device has seen. The server can count them, but not see who they’re about.</p>
+<p>The other side of that choice: people’s own devices hold the only full history, with very large files only if someone opened them. Whoever loses their only device loses what’s older than 30 days.</p>
+</section>
+
+<section id="the-second-server-calls">
+<h2>The second server: calls</h2>
+<p>Calls run through a media server of their own, LiveKit. It sees who takes part, by their chat address and device, from which IP addresses, when, how much data flows, and who’s talking. It gets a hash in place of the chat’s name. Sound and picture arrive there already encrypted. <a href="../post-quantum-calls/">More about calls.</a></p>
+</section>
+
+<section id="can-this-get-better">
+<h2>Can this get better?</h2>
+<p>Yes, but not cheaply. On 24 December 2026 the Matrix team <a href="https://matrix.org/blog/2026/12/24/metadata-private-matrix/">described an experiment</a> in which servers learn far less about who’s in a room, and said plainly that it isn’t ready for use. Until something like it is, the honest answer is a short list, a server of your own, and quick deletion.</p>
+</section>
+
+<section id="how-we-checked">
+<h2>How we checked</h2>
+<p>Made-up people sign up, chat, send files and call each other on a real Synapse server. Then a script searches its database and its files for every message and file they sent. It finds none of them. The names of people and chats are there to read, as the table says. Every encrypted message between devices was of the new kind.</p>
+<ul class="notes">
+<li><a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/evidence/interface/server-is-blind.txt">The result of that search</a></li>
+<li><a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/PRIVACY.md">What the app does with data</a>, the document behind the table</li>
+<li>Dionysis Grigoropoulos, <a href="https://blog.erethon.com/blog/2022/07/13/what-a-malicious-matrix-homeserver-admin-can-do/">What a malicious Matrix homeserver admin can do</a>, 2022</li>
+<li>Matrix.org, <a href="https://matrix.org/blog/2026/12/24/metadata-private-matrix/">on metadata in Matrix</a>, December 2026</li>
+</ul>
+</section>
+
+<section id="how-this-page-was-made"><h2>How this page was made</h2><p class="notes">Written with AI for the Nacre project, from the project’s own design, code and test results and the pages linked here, and checked against them on 29 December 2026. Links into the code point at one commit, so they stay right. Something wrong? Please <a href="https://github.com/ORION2809/PQC/issues">open an issue</a>.</p></section>
+</article>
+</div>
+</main>
+<section class="next" aria-labelledby="more"><h2 id="more">Read on</h2><ul class="cards"><li><a href="../post-quantum-matrix/"><img src="../stills/publish.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>What it takes to make Matrix encryption post-quantum</b><span>Every path that a Matrix key takes, which of them a quantum computer could open, and what replaces them.</span></a></li><li><a href="../post-quantum-double-ratchet/"><img src="../stills/ratchet.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>A double ratchet with ML-KEM, byte by byte</b><span>Why ML-KEM doesn’t simply drop into a double ratchet, what one turn looks like, and where its 2,365 bytes go.</span></a></li><li><a href="../harvest-now-decrypt-later/"><img src="../stills/storm.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>Harvest now, decrypt later: where chat apps stand</b><span>What someone can do with a recording of encrypted messages, and which messengers have closed that door.</span></a></li><li><a href="../self-host-encrypted-chat/"><img src="../stills/home.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>Self-host encrypted chat and calls on one Ubuntu server</b><span>One fresh machine, two names and one script: chats, files, group calls and invites on a server of your own.</span></a></li><li><a href="../post-quantum-calls/"><img src="../stills/call.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>Group calls through a server that can’t watch</b><span>How sound and picture stay sealed on their way through a media server, and where the post-quantum part sits.</span></a></li></ul></section>
+<footer><p>Nacre is early work, and no outside expert has reviewed it yet. Don’t rely on it for anything sensitive. Free under the <a href="https://github.com/ORION2809/PQC/blob/main/LICENSE">Apache License 2.0</a>, without any warranty.</p><p>This page has no cookies, no tracking and no scripts, and loads nothing from anyone else.</p></footer>
+</body>
+</html>

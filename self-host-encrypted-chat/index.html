@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Self-host encrypted chat and video calls on Ubuntu 24.04</title>
+<meta name="description" content="Your own server for end-to-end encrypted chat and group video calls on Ubuntu 24.04, from one script: Synapse, LiveKit, certificates, invites, costs.">
+<link rel="canonical" href="https://orion2809.github.io/PQC/self-host-encrypted-chat/">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta property="og:type" content="article"><meta property="og:site_name" content="Nacre"><meta property="og:url" content="https://orion2809.github.io/PQC/self-host-encrypted-chat/">
+<meta property="og:title" content="Self-host encrypted chat and video calls on Ubuntu 24.04"><meta property="og:description" content="Your own server for end-to-end encrypted chat and group video calls on Ubuntu 24.04, from one script: Synapse, LiveKit, certificates, invites, costs.">
+<meta property="og:image" content="https://orion2809.github.io/PQC/share/self-host-encrypted-chat.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="A closed nautilus shell of mother-of-pearl plates stands alone on a calm sea at first light">
+<meta name="twitter:card" content="summary_large_image">
+<meta property="article:modified_time" content="2026-12-29">
+<meta name="theme-color" content="#0a1a20">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<link rel="preload" href="../grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../read.css">
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://orion2809.github.io/PQC/#project","name":"Nacre","url":"https://orion2809.github.io/PQC/","logo":"https://orion2809.github.io/PQC/icon.svg","sameAs":["https://github.com/ORION2809/PQC","https://www.instagram.com/building_nacre/"]},{"@type":"WebSite","@id":"https://orion2809.github.io/PQC/#site","url":"https://orion2809.github.io/PQC/","name":"Nacre","alternateName":"Nacre encrypted chat","description":"Post-quantum encrypted chat and calls on a server of your own, taken apart byte by byte.","inLanguage":"en","publisher":{"@id":"https://orion2809.github.io/PQC/#project"}},{"@type":"TechArticle","@id":"https://orion2809.github.io/PQC/self-host-encrypted-chat/#article","headline":"Self-host encrypted chat and calls on one Ubuntu server","description":"Your own server for end-to-end encrypted chat and group video calls on Ubuntu 24.04, from one script: Synapse, LiveKit, certificates, invites, costs.","url":"https://orion2809.github.io/PQC/self-host-encrypted-chat/","mainEntityOfPage":"https://orion2809.github.io/PQC/self-host-encrypted-chat/","image":["https://orion2809.github.io/PQC/share/self-host-encrypted-chat.jpg","https://orion2809.github.io/PQC/stills/home.webp"],"datePublished":"2026-12-29","dateModified":"2026-12-29","inLanguage":"en","isAccessibleForFree":true,"wordCount":1028,"author":{"@id":"https://orion2809.github.io/PQC/#project"},"publisher":{"@id":"https://orion2809.github.io/PQC/#project"},"isPartOf":{"@id":"https://orion2809.github.io/PQC/#site"},"about":[{"@type":"Thing","name":"Self-hosting (web services)","sameAs":"https://en.wikipedia.org/wiki/Self-hosting_(web_services)"},{"@type":"Thing","name":"Synapse (software)","sameAs":"https://github.com/element-hq/synapse"},{"@type":"Thing","name":"LiveKit","sameAs":"https://github.com/livekit/livekit"}]},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Nacre","item":"https://orion2809.github.io/PQC/"},{"@type":"ListItem","position":2,"name":"Self-host encrypted chat and calls on one Ubuntu server","item":"https://orion2809.github.io/PQC/self-host-encrypted-chat/"}]}]}</script>
+</head>
+<body>
+<a class="skip" href="#words">Skip to the words</a>
+<main>
+<div class="hero">
+<picture><source media="(max-aspect-ratio: 1/1)" srcset="../stills/home-tall.webp" width="780" height="1400"><img src="../stills/home.webp" width="1600" height="1000" alt="A closed nautilus shell of mother-of-pearl plates stands alone on a calm sea at first light" fetchpriority="high"></picture>
+<header><a class="mark" href="../"><svg viewBox="12 8 46 48" width="26" height="27" aria-hidden="true"><path d="M32 13c11.6 0 20 8.300 20 18.600C52 42 43.600 50 33 50c-8.700 0-15.500-6.200-15.500-14.200 0-6.900 5.500-12.300 12.500-12.300 5.900 0 10.300 4.200 10.300 9.600 0 4.600-3.500 8.100-7.900 8.100-3.600 0-6.300-2.400-6.300-5.600" fill="none" stroke="currentColor" stroke-width="5.500" stroke-linecap="round"/></svg>Nacre</a><a class="go" href="https://github.com/ORION2809/PQC">Code on GitHub</a></header>
+<div class="title"><p class="crumb"><a href="../">See it in 3D, byte by byte</a></p><h1>Self-host encrypted chat and calls on one Ubuntu server</h1><p class="deck">Chats, files and group calls on a machine of your own, from one script. What you need, the five steps, what it costs, and when something else is the better choice.</p><p class="dates">Checked on <time datetime="2026-12-29">29 December 2026</time>. About 5 minutes to read.</p></div>
+</div>
+<div class="sheet" id="words">
+<div class="toc"><nav aria-labelledby="on"><h2 id="on">On this page</h2><ol><li><a href="#what-youre-setting-up">What you’re setting up</a></li><li><a href="#the-five-steps">The five steps</a></li><li><a href="#what-it-costs">What it costs</a></li><li><a href="#who-decides-what-runs-on-it">Who decides what runs on it</a></li><li><a href="#backups-and-what-a-break-in-means">Backups, and what a break-in means</a></li><li><a href="#how-big-can-it-get">How big can it get?</a></li><li><a href="#when-something-else-is-the-better-choice">When something else is the better choice</a></li></ol></nav></div>
+<article>
+<p class="answer">You need one fresh Ubuntu 24.04 machine with a public address, two names that point to it, and one script. It sets up chats, encrypted files, group calls, certificates, updates and invites. A machine with 2 processors and 12 GB of memory will do for a small team.</p>
+<p class="warn"><b>Try it, but don’t trust it yet.</b> Nacre’s encryption is new and no outside expert has reviewed it. Use it with people who know that it’s a test, and keep real secrets somewhere else until that review is done.</p>
+
+<section id="what-youre-setting-up">
+<h2>What you’re setting up</h2>
+<div class="table"><table role="table">
+<caption>The parts on the machine</caption>
+<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Part</th><th scope="col" role="columnheader">What it does</th><th scope="col" role="columnheader">What it can see</th></tr></thead>
+<tbody role="rowgroup">
+<tr role="row"><th scope="row" role="rowheader">Synapse</th><td role="cell" data-l="What it does">Accounts, chats and encrypted files. The best-known Matrix server, unchanged</td><td role="cell" data-l="What it can see">Who talks to whom and when, never what</td></tr>
+<tr role="row"><th scope="row" role="rowheader">PostgreSQL</th><td role="cell" data-l="What it does">The database behind it</td><td role="cell" data-l="What it can see">The same</td></tr>
+<tr role="row"><th scope="row" role="rowheader">LiveKit</th><td role="cell" data-l="What it does">Passes sound and picture on during calls, unchanged</td><td role="cell" data-l="What it can see">Who is in a call, sizes and timing</td></tr>
+<tr role="row"><th scope="row" role="rowheader">A small ticket service</th><td role="cell" data-l="What it does">Lets signed-in people into a call. The only server part of our own</td><td role="cell" data-l="What it can see">User name, device, a random name for the call</td></tr>
+<tr role="row"><th scope="row" role="rowheader">nginx and Caddy, with a certificate from Let’s Encrypt</th><td role="cell" data-l="What it does">The door to the internet</td><td role="cell" data-l="What it can see">Addresses and timing</td></tr>
+</tbody></table></div>
+<p>The encryption happens in the apps, before anything reaches the machine. <a href="../what-a-chat-server-sees/">What the server still sees is on a page of its own.</a></p>
+</section>
+
+<section id="the-five-steps">
+<h2>The five steps</h2>
+<ol class="steps">
+<li><b>Get a machine and two names.</b> Any fresh Ubuntu 24.04 server will do. Point one name at it for chats and one for calls, such as <code>chat.example.com</code> and <code>turn.example.com</code>. Everyone’s address ends with the first name and it can’t change later, so choose it with care. Without names of your own, the script makes one from the machine’s IP address. That’s fine for a trial, and just as permanent.</li>
+<li><b>Open the ports.</b> TCP 80, 443 and 7881, and UDP 3478 and 7882. People in strict networks can still call, since calls also get through on port 443.</li>
+<li><b>Run the script.</b> Fill in the three lines at its top first. With <code>terms=yes</code> you accept the terms of Let’s Encrypt, who sign the certificate.
+<pre tabindex="0"><code>curl -fsSLO https://raw.githubusercontent.com/ORION2809/PQC/deployment/hosting/oracle-setup.sh
+nano oracle-setup.sh     # terms=yes  name=chat.example.com  turn=turn.example.com
+sudo bash oracle-setup.sh</code></pre>
+Despite its name, it isn’t only for Oracle. What it does is written to <code>/var/log/nacre-setup.log</code>.</li>
+<li><b>Invite people.</b> Accounts need an invite code, so strangers stay out.
+<pre tabindex="0"><code>sudo nacre-invite          # one person, one day
+sudo nacre-invite 10 48    # ten people, two days</code></pre></li>
+<li><b>Get the apps.</b> There are no ready-made downloads yet. Fork the repository, run <b>Release build</b> under Actions, and GitHub makes the files for Android, Windows and Linux. iPhone and Mac need a Mac and an Apple developer account. In the app, everyone enters your server’s name, a user name and their code.</li>
+</ol>
+<p>The guide in the repository has <a href="https://github.com/ORION2809/PQC#set-it-up-for-your-business">every step with its details</a>.</p>
+</section>
+
+<figure class="pic"><img src="../stills/group.webp" width="1600" height="1000" loading="lazy" decoding="async" alt="A flower of light in dark water sends threads of plates to sixty discs around it, one for each device"><figcaption>A group of 60 devices. Each thread is one group key on its way to one device, in an encrypted session of its own.</figcaption></figure>
+
+<section id="what-it-costs">
+<h2>What it costs</h2>
+<p>The software is free, under the Apache License 2.0. Synapse, which it uses, has a licence of its own, the AGPL: running it as it is asks nothing of you.</p>
+<p>The machine can be free as well. Oracle’s always-free offer covers one Arm server with 2 processors and 12 GB of memory, 200 GB of disk and 10 TB of traffic a month, as of December 2026. It isn’t always available in every region. <a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/HOSTING.md">A workflow in the repository</a> can make that machine for you, and stops before anything would cost money. Any paid server of that size works too.</p>
+<p>What remains is your time, and somebody who feels responsible.</p>
+</section>
+
+<section id="who-decides-what-runs-on-it">
+<h2>Who decides what runs on it</h2>
+<p>This question gets skipped in most guides, so here it is. Your server looks for a new version every two minutes and installs it once its tests have passed. That keeps it up to date, and it means that whoever maintains this project decides what runs on your machine.</p>
+<p>If you don’t want that, make a fork with its own <code>deployment</code> branch and put its name into the script. Then nothing arrives that you didn’t push. Nobody has tried that yet.</p>
+<p>If a new version fails its checks on your machine, it goes back to the one before, with the copied database if need be.</p>
+</section>
+
+<section id="backups-and-what-a-break-in-means">
+<h2>Backups, and what a break-in means</h2>
+<p>The database is copied every night, and each copy is kept for two days. That’s short on purpose: messages and files are deleted after 30 days, and older copies would keep them alive. You can change the time in <code>/etc/nacre/answers</code>.</p>
+<p>If you ever have to go back to a copy, use <code>sudo nacre-restore</code> and nothing else. It tells the apps first that the server was put back. Without that, every device looks as if it had been removed, and deletes what it holds. <a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/HOSTING.md#going-back-to-a-copy">What a copy can’t bring back</a> is in the guide.</p>
+<p>Someone who takes the whole machine gets names, members and times. They get no message, no file, no call, and no key that opens one. They do get the sign-ins that are active at that moment, and could use them to act towards the server in people’s names. The repository has <a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/HOSTING.md#after-a-break-in">the steps that make a stolen copy worthless</a>.</p>
+</section>
+
+<section id="how-big-can-it-get">
+<h2>How big can it get?</h2>
+<p>We’ve tested a group of 60 people and a video call with eight, everyone with a camera. Larger ones may work, but nobody has tried. Calls are what fills a machine first, since every picture passes through it.</p>
+</section>
+
+<section id="when-something-else-is-the-better-choice">
+<h2>When something else is the better choice</h2>
+<ul>
+<li><b>You need it to work today, for real conversations:</b> run Synapse with Element. It’s used by governments and large companies, its encryption has been reviewed, and its apps are in the stores. It isn’t post-quantum yet, but <a href="../post-quantum-matrix/">that’s being worked on</a>.</li>
+<li><b>You don’t want to look after a server:</b> use Signal. It has post-quantum chats already.</li>
+<li><b>You want to talk with people on other servers:</b> that’s ordinary Matrix as well. Nacre talks only to Nacre.</li>
+<li><b>You want to understand and try post-quantum chat on your own machine,</b> and maybe find its mistakes: that’s where Nacre stands now. You can also <a href="https://github.com/ORION2809/PQC#try-it-on-one-computer">run all of it on one computer</a>, without any server.</li>
+</ul>
+</section>
+
+<section id="how-this-page-was-made"><h2>How this page was made</h2><p class="notes">Written with AI for the Nacre project, from the project’s own design, code and test results and the pages linked here, and checked against them on 29 December 2026. Links into the code point at one commit, so they stay right. Something wrong? Please <a href="https://github.com/ORION2809/PQC/issues">open an issue</a>.</p></section>
+</article>
+</div>
+</main>
+<section class="next" aria-labelledby="more"><h2 id="more">Read on</h2><ul class="cards"><li><a href="../post-quantum-matrix/"><img src="../stills/publish.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>What it takes to make Matrix encryption post-quantum</b><span>Every path that a Matrix key takes, which of them a quantum computer could open, and what replaces them.</span></a></li><li><a href="../post-quantum-double-ratchet/"><img src="../stills/ratchet.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>A double ratchet with ML-KEM, byte by byte</b><span>Why ML-KEM doesn’t simply drop into a double ratchet, what one turn looks like, and where its 2,365 bytes go.</span></a></li><li><a href="../harvest-now-decrypt-later/"><img src="../stills/storm.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>Harvest now, decrypt later: where chat apps stand</b><span>What someone can do with a recording of encrypted messages, and which messengers have closed that door.</span></a></li><li><a href="../what-a-chat-server-sees/"><img src="../stills/server.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>What can the server see?</b><span>The whole list: what an admin of an encrypted chat server can read, what stays sealed, and for how long it’s kept.</span></a></li><li><a href="../post-quantum-calls/"><img src="../stills/call.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>Group calls through a server that can’t watch</b><span>How sound and picture stay sealed on their way through a media server, and where the post-quantum part sits.</span></a></li></ul></section>
+<footer><p>Nacre is early work, and no outside expert has reviewed it yet. Don’t rely on it for anything sensitive. Free under the <a href="https://github.com/ORION2809/PQC/blob/main/LICENSE">Apache License 2.0</a>, without any warranty.</p><p>This page has no cookies, no tracking and no scripts, and loads nothing from anyone else.</p></footer>
+</body>
+</html>

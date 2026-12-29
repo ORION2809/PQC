@@ -1,4 +1,257 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Nacre</title>
-<style>html{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#07161b;color:#eef4f2;font:500 1.125rem/1.6 system-ui,sans-serif;text-align:center}a{color:#8fe0d3}</style></head>
-<body><main><p>The website of Nacre opens here soon.</p><p><a href="https://github.com/ORION2809/PQC">The code is on GitHub</a></p></main></body></html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Nacre: post-quantum encrypted chat and calls, self-hosted</title>
+<meta name="description" content="Open-source app for encrypted chat and calls on a server of your own, with keys from X25519 and ML-KEM. This page runs the key exchange in 3D, byte by byte.">
+<link rel="canonical" href="https://orion2809.github.io/PQC/">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta property="og:type" content="website"><meta property="og:site_name" content="Nacre"><meta property="og:url" content="https://orion2809.github.io/PQC/">
+<meta property="og:title" content="Nacre: post-quantum encrypted chat and calls, self-hosted"><meta property="og:description" content="Open-source app for encrypted chat and calls on a server of your own, with keys from X25519 and ML-KEM. This page runs the key exchange in 3D, byte by byte.">
+<meta property="og:image" content="https://orion2809.github.io/PQC/share/home.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="Inside a mother-of-pearl shell built from thousands of plates, one for each byte of an encrypted chat">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="claude:search" content="An interactive 3D website that takes a post-quantum encrypted chat apart, byte by byte. The page runs a real X25519 and ML-KEM key exchange in the browser and builds every scene from its bytes. Visitors break one half of the key, scrub a ratchet, flip bits and see what a server stores. Mother-of-pearl shells, water and storms; technical explainer, landing page.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a1a20">
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://orion2809.github.io/PQC/#project","name":"Nacre","url":"https://orion2809.github.io/PQC/","logo":"https://orion2809.github.io/PQC/icon.svg","sameAs":["https://github.com/ORION2809/PQC","https://www.instagram.com/building_nacre/"]},{"@type":"WebSite","@id":"https://orion2809.github.io/PQC/#site","url":"https://orion2809.github.io/PQC/","name":"Nacre","alternateName":"Nacre encrypted chat","description":"Post-quantum encrypted chat and calls on a server of your own, taken apart byte by byte.","inLanguage":"en","publisher":{"@id":"https://orion2809.github.io/PQC/#project"}},{"@type":"SoftwareApplication","@id":"https://orion2809.github.io/PQC/#app","name":"Nacre","url":"https://orion2809.github.io/PQC/","image":"https://orion2809.github.io/PQC/share/home.jpg","applicationCategory":"CommunicationApplication","description":"Open-source app for end-to-end encrypted chats, files and group calls on a server of your own. Every message key comes from X25519 and ML-KEM together. Early work: no outside expert has reviewed it, and there are no ready-made downloads.","operatingSystem":"Android, iOS, Windows, macOS, Linux","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"https://github.com/ORION2809/PQC/blob/main/LICENSE","softwareHelp":"https://github.com/ORION2809/PQC#readme","releaseNotes":"https://github.com/ORION2809/PQC#what-isnt-ready","creativeWorkStatus":"In development","author":{"@id":"https://orion2809.github.io/PQC/#project"},"featureList":["Chats for two and for groups","Encrypted files and voice messages","Voice and video calls with end-to-end encrypted sound and pictures","Your own server: Synapse and LiveKit, unmodified"]},{"@type":"SoftwareSourceCode","@id":"https://github.com/ORION2809/PQC#code","name":"Nacre","codeRepository":"https://github.com/ORION2809/PQC","license":"https://www.apache.org/licenses/LICENSE-2.0","programmingLanguage":["Rust","JavaScript"],"targetProduct":{"@id":"https://orion2809.github.io/PQC/#app"}},{"@type":"FAQPage","@id":"https://orion2809.github.io/PQC/#questions","isPartOf":{"@id":"https://orion2809.github.io/PQC/#site"},"mainEntity":[{"@type":"Question","name":"Signal and iMessage already do this. Why another one?","acceptedAnswer":{"@type":"Answer","text":"They do, and WhatsApp has begun to. If you want a private messenger today, use Signal. Nacre’s point is to have chats and calls on a server of your own, with code that anyone can check."}},{"@type":"Question","name":"Why a full ML-KEM exchange at every turn?","acceptedAnswer":{"@type":"Answer","text":"Apple’s PQ3 uses the same two sizes but renews about every 50 messages. Signal spreads the bytes over many messages. Both save data. These sessions carry keys and not chat text, so messages are few, and the simple form is far easier to review. It costs about 3 KB a message."}},{"@type":"Question","name":"Can a server talk the app into older encryption?","acceptedAnswer":{"@type":"Answer","text":"There’s no older mode to talk it into. If a server withholds keys, offers older ones, or changes a contact’s identity later, the message isn’t sent, and the app says so. At the very first contact, comparing seven pictures is what shows that the keys are really theirs. The price: Nacre can’t chat with ordinary Matrix apps."}},{"@type":"Question","name":"What was changed in the libraries?","acceptedAnswer":{"@type":"Answer","text":"Two forks. vodozemac got version 3 of the Olm protocol, next to the versions it had. matrix-rust-sdk got a mode that allows nothing else. Every changed file is listed. Synapse and LiveKit run as they come."}},{"@type":"Question","name":"Which ML-KEM code does it use?","acceptedAnswer":{"@type":"Answer","text":"libcrux, always its portable version, because that’s the one best covered by machine-checked proofs. Starting a session takes about 0.3 ms on one core of the test computer."}},{"@type":"Question","name":"What happens to old messages?","acceptedAnswer":{"@type":"Answer","text":"The server deletes messages and files after 30 days, and its nightly copies are gone two days later. Your devices keep theirs. Very large files are kept once you’ve opened them. Whoever loses their only phone loses what’s older. That was a choice: a break-in should find little."}}]}]}</script>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<noscript><style>.tool,.loading,nav.rail{display:none!important}.scene{height:auto!important}.stick{position:relative!important}</style></noscript>
+</head>
+<body>
+<a class="skip" href="#facts">Skip to the facts in plain text</a>
+<div id="stage" aria-hidden="true">
+  <picture><source media="(max-aspect-ratio: 1/1)" srcset="stills/open-tall.webp"><img src="stills/open.webp" alt="" width="1600" height="1000" fetchpriority="high"></picture>
+  <canvas id="c"></canvas><div class="shade"></div><div id="tags"></div><div id="byte"></div>
+</div>
+<header class="top">
+  <a class="mark" href="#open"><svg viewBox="12 8 46 48" width="26" height="27" aria-hidden="true"><path d="M32 13c11.6 0 20 8.300 20 18.600C52 42 43.600 50 33 50c-8.700 0-15.500-6.200-15.500-14.200 0-6.900 5.500-12.300 12.500-12.300 5.900 0 10.300 4.200 10.300 9.600 0 4.600-3.500 8.100-7.900 8.100-3.600 0-6.300-2.400-6.300-5.600" fill="none" stroke="currentColor" stroke-width="5.500" stroke-linecap="round"/></svg>Nacre</a>
+  <button id="sound" type="button" aria-pressed="false">Sound</button>
+  <a class="go" href="https://github.com/ORION2809/PQC">Code on GitHub</a>
+</header>
+<nav class="rail" aria-label="Chapters"><ol></ol></nav>
+
+<main>
+<section class="scene first" id="open" data-name="Start" data-still="open"><div class="stick"><div class="panel">
+  <h1>Every plate you see is one byte of an encrypted chat.</h1>
+  <p class="lead">Nacre is an open-source app for chats and calls on a server of your own, with keys made to withstand quantum computers. <span class="live">Your browser just ran its key exchange: <b data-v="messages">13</b> messages, <b data-v="plates">34,752</b> bytes, <b data-v="ms">60</b> ms.</span></p>
+  <p class="early">Early work. No outside expert has reviewed it yet, so don’t rely on it for anything sensitive.</p>
+  <p class="next"><a class="button" href="#scale">Take it apart</a></p>
+</div></div></section>
+
+<section class="scene" id="scale" data-name="Two keys, to scale" data-still="scale" style="--len:2.4"><div class="stick"><div class="panel">
+  <div class="say">
+  <h2>Two public keys, drawn to scale</h2>
+  <p>The small disc is an <b>X25519</b> key: 32 bytes. The large one is an <b>ML-KEM-1024</b> key: 1,568. Both do the same job, which is to agree on a secret with someone you’ve never met.</p>
+  <p>X25519 has protected chats for years, but a large quantum computer could undo it. None is known to exist. A recording made today can wait for one, or for a better idea: since December 2026, some experts suspect that curves of this size are weaker than thought.</p>
+  <p>ML-KEM is made to withstand that machine, but it’s young. So Nacre never picks one. It uses both for every message key. <a href="harvest-now-decrypt-later/">Which chat apps do this already?</a></p>
+  <p class="hint">Point at any plate, or press it, to read its byte.</p>
+  <p class="src"><a href="https://csrc.nist.gov/pubs/fips/203/final">FIPS 203</a> <a href="https://github.com/ORION2809/PQC/blob/235b98e/core/vodozemac/src/types/mlkem.rs#L69">mlkem.rs</a></p>
+  </div>
+</div></div></section>
+
+<section class="scene" id="publish" data-name="The handshake" data-still="publish" style="--len:1.9"><div class="stick"><div class="panel">
+  <div class="say">
+  <h2>The handshake</h2>
+  <p>Alice wants to write to Bob, who’s asleep. Between them stands a server that can’t read what they write: the ring.</p>
+  <p><b>Bob left keys there earlier.</b> Each one-time key has two halves, X25519 and ML-KEM-1024, signed twice: with <b>Ed25519</b> and <b>ML-DSA-65</b>. Each signature covers both halves, so the server can’t swap one, or drop the new one and hope that nobody notices. What it could do is hand out keys of its own, the very first time. Comparing seven pictures with Bob is what shows that they’re really his.</p>
+  <p class="src"><a href="post-quantum-matrix/">What this changes in Matrix</a> <a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/DESIGN.md#4-session-setup">Design, section 4</a></p>
+  </div>
+</div></div></section>
+<section class="scene" id="agree" data-still="agree" style="--len:1.9"><div class="stick"><div class="panel">
+  <div class="say">
+  <h3>Alice makes four secrets</h3>
+  <p>She checks both signatures and makes a key of her own for this one session. Three X25519 exchanges give her <b>DH1, DH2 and DH3</b>.</p>
+  <p>Then she locks a fourth secret, <b>ss</b>, to Bob’s ML-KEM key. The locked box is the second large disc: a ciphertext of 1,568 bytes.</p>
+  <p>The glowing discs are the secrets. They never leave her phone.</p>
+  </div>
+</div></div></section>
+<section class="scene" id="send" data-still="send" style="--len:2"><div class="stick"><div class="panel">
+  <div class="say">
+  <h3>One message carries all Bob needs</h3>
+  <p>Her two public keys, the ciphertext and the first encrypted message cross together: <b data-v="first">2,983</b> bytes. When Bob wakes up, he makes the same four secrets from his side.</p>
+  <dl class="pair box"><div><dt>Alice’s root key</dt><dd data-hex="alice"></dd></div><div><dt>Bob’s root key</dt><dd data-hex="bob"></dd></div></dl>
+  <p class="small">Both were worked out separately, just now, in this tab. This page leaves out the signatures; in the app, they add about 5.9 KB to the first messages. And what crosses there is keys for the chat rather than the text itself. Short lines stand in for them, so that you can see what opens.</p>
+  </div>
+</div></div></section>
+
+<section class="scene" id="mix" data-name="Break one half" data-still="mix" style="--len:2.6"><div class="stick"><div class="panel">
+  <div class="say">
+  <h2>160 bytes go in, 64 come out</h2>
+  <pre class="formula" tabindex="0" aria-label="How the root key and the chain key are made"><span data-part="out">R0 ‖ C0</span> = HKDF-SHA-256(
+  salt = 0³²,
+  ikm  = FF³² ‖ <span data-part="dh">DH1 ‖ DH2 ‖ DH3</span> ‖ <span data-part="ss">ss</span>,
+  info = label ‖ "_ROOT" ‖ T )</pre>
+  <p>T is a hash of every public key and ciphertext in the handshake. Now play the attacker, years from now, with a full recording.</p>
+  </div>
+  <div class="pin">
+  <div class="tool" role="group" aria-label="What the attacker has broken">
+    <button type="button" class="switch" role="switch" aria-checked="false" id="breakX">X25519 is broken</button>
+    <button type="button" class="switch" role="switch" aria-checked="false" id="breakK">ML-KEM is broken</button>
+    <dl class="pair"><div><dt>The real key</dt><dd data-hex="root"></dd></div><div><dt>The attacker’s</dt><dd id="guess">nothing yet</dd></div></dl>
+    <p class="says" id="mixSays" aria-live="polite">Break one of the two and see what they get.</p>
+  </div>
+  </div>
+  <div class="say more">
+  <p class="src"><a href="https://github.com/ORION2809/PQC/blob/235b98e/core/vodozemac/src/olm/shared_secret.rs#L111">shared_secret.rs</a></p>
+  </div>
+</div></div></section>
+
+<section class="scene" id="ratchet" data-name="The ratchet" data-still="ratchet" style="--len:2.8"><div class="stick"><div class="panel">
+  <div class="say">
+  <h2>Every answer adds a chamber</h2>
+  <p>Each time the conversation changes direction, both phones throw the old keys away and make new ones, again from X25519 and ML-KEM together, this time ML-KEM-768. That costs <b>2,304 bytes</b> of public keys and ciphertext a turn.</p>
+  <p>The glowing thread is the root key. It runs through every wall, and each wall changes it.</p>
+  </div>
+  <div class="pin">
+  <div class="tool">
+    <label for="turn">Chamber <output id="turnNo" for="turn">6</output></label>
+    <input type="range" id="turn" min="0" max="12" value="6" step="1">
+    <dl class="pair"><div><dt>Message</dt><dd id="turnLine" class="plain"></dd></div><div><dt>Root key</dt><dd id="turnRoot"></dd></div></dl>
+    <div class="row"><button type="button" id="stealChain">Steal this chain key</button><button type="button" id="stealAll">Steal all keys of that moment</button></div>
+    <p class="says" id="turnSays" aria-live="polite">Steal something and see how far it gets you. Gold chambers are the ones that open.</p>
+  </div>
+  </div>
+  <div class="say more">
+  <p class="small">A ratchet protects what’s on its way. What’s already on a phone is only as safe as the phone itself.</p>
+  <p class="src"><a href="post-quantum-double-ratchet/">The ratchet, byte by byte</a> <a href="https://github.com/ORION2809/PQC/blob/235b98e/core/vodozemac/src/olm/session/root_key.rs#L109">root_key.rs</a> <a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/DESIGN.md#5-ratchet">Design, section 5</a></p>
+  </div>
+</div></div></section>
+
+<section class="scene" id="storm" data-name="Broken messages" data-still="storm" style="--len:2.3"><div class="stick"><div class="panel">
+  <div class="say">
+  <h2>Change one bit</h2>
+  <p>This disc is a whole message on the wire, <b data-v="wire">2,397</b> bytes. Every one of them counts towards the check at its end, a full 32-byte HMAC.</p>
+  </div>
+  <div class="pin">
+  <div class="tool">
+    <div class="row"><button type="button" id="flip">Flip a random bit</button><button type="button" id="flood">Send 1,000 broken copies</button></div>
+    <p class="says" id="stormSays" aria-live="polite">You can also press any plate of the disc.</p>
+  </div>
+  </div>
+  <div class="say more">
+  <p>The app’s own library got a harder time: <b>more than 1.5 billion</b> random inputs in two hours, without a crash or a hang. That shows this door didn’t fall over in two hours. It doesn’t show that there’s no other way in.</p>
+  <p class="src"><a href="https://github.com/ORION2809/PQC/tree/235b98e/core/vodozemac/afl/olm-v3-decryption">The fuzzer</a> <a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/TESTS.md">All tests</a></p>
+  </div>
+</div></div></section>
+
+<section class="scene" id="server" data-name="What the server has" data-still="server" style="--len:2.6"><div class="stick"><div class="panel">
+  <div class="say">
+  <h2>What your server has</h2>
+  <p>Write something. This is all that the server stores of it.</p>
+  </div>
+  <div class="pin">
+  <div class="tool">
+    <label for="say">Your message</label><input type="text" id="say" maxlength="120" value="The keys are in the blue drawer." autocomplete="off">
+    <pre id="event" tabindex="0" aria-label="The event as the server stores it"></pre>
+    <p class="small">Encrypted here, in this tab, as Matrix does it for chats (Megolm). It isn’t sent anywhere.</p>
+  </div>
+  </div>
+  <div class="say more">
+  <p>It also knows who has an account, who is in which chat, who wrote or called and when, about how much, and from which IP address. Names and pictures of people and chats, and how far each person has read, aren’t encrypted either. Running the server yourself decides who gets to see it.</p>
+  <p>It can’t read or forge a message, but it can hold messages back, delete them, and put someone into a group. The app shows everyone who is in a chat.</p>
+  <p class="src"><a href="what-a-chat-server-sees/">The whole list, explained</a> <a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/PRIVACY.md">Everything it can see</a> <a href="https://github.com/ORION2809/PQC/blob/235b98e/tests/check_server_is_blind.py">The test that searches it</a></p>
+  </div>
+</div></div></section>
+
+<section class="scene" id="group" data-name="Sixty devices" data-still="group" style="--len:2.3"><div class="stick"><div class="panel">
+  <div class="say">
+  <h2>Sixty devices, one key for each writer</h2>
+  <p>In a group, each person’s messages have a key of their own, AES-256. It travels to every approved device over a session like the one you just saw, one by one.</p>
+  <p>It’s replaced after 100 messages, after a day, and when someone leaves.</p>
+  </div>
+  <div class="pin">
+  <div class="tool">
+    <div class="row"><button type="button" id="leave">Remove someone</button><button type="button" id="back" hidden>Let everyone back in</button></div>
+    <p class="says" id="groupSays" aria-live="polite">60 devices have the key.</p>
+  </div>
+  </div>
+  <div class="say more">
+  <p class="small">Tested with 60 people in one group. For 300 devices, handing out one key takes about 1.8 MB, and twice that if every session is new.</p>
+  <p class="src"><a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/DESIGN.md#6-groups">Design, section 6</a></p>
+  </div>
+</div></div></section>
+
+<section class="scene" id="call" data-name="A call" data-still="call" style="--len:2.3"><div class="stick"><div class="panel">
+  <div class="say">
+  <h2>A call through a server that can’t watch</h2>
+  <p>Every call runs through a media server, even between two people. Each device locks its sound and picture before they leave, with AES-GCM and a 256-bit key that travels the same way as every other.</p>
+  </div>
+  <div class="pin">
+  <div class="tool seats" id="seats">
+    <figure><canvas id="seatA" width="96" height="72"></canvas><figcaption>Alice’s camera</figcaption></figure>
+    <figure><canvas id="seatS" width="96" height="72"></canvas><figcaption>The media server</figcaption></figure>
+    <figure><canvas id="seatB" width="96" height="72"></canvas><figcaption>Bob’s screen</figcaption></figure>
+  </div>
+  </div>
+  <div class="say more">
+  <p class="small">Live: this drawing is encrypted here with AES-256-GCM, frame by frame. A few bytes of each frame, its size and its timing stay readable to the server, and so do who’s in the call and who’s talking.</p>
+  <p class="src"><a href="post-quantum-calls/">How calls are sealed</a> <a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/DESIGN.md#7-calls">Design, section 7</a> <a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/evidence/interface/outsider.json">What a listener got</a></p>
+  </div>
+</div></div></section>
+
+<div class="paper" id="facts" data-name="The facts">
+  <section aria-labelledby="h-ready"><h2 id="h-ready">What isn’t ready</h2>
+    <p class="wide">Please read this before you think about using it.</p>
+    <ul class="open">
+      <li><b>No outside review.</b> The only reviews so far are our own, made by an AI model, like the code. They don’t replace a cryptographer.</li>
+      <li><b>No proof.</b> Mixing two secrets and hashing the whole handshake are standard moves, but this exact protocol has no published proof.</li>
+      <li><b>Group messages have one signature, not two.</b> Ed25519 and ML-DSA-65 together vouch for people, devices and the keys that start a chat. A single message in a group is still signed with Ed25519 alone. To write in another member’s name, someone would need the group’s key, control of the server and a way to break Ed25519. That wouldn’t open old recordings.</li>
+      <li><b>The second signature is new.</b> It came on 29 December 2026. Contacts with an older version of the app keep working without it for now, and their chat says so.</li>
+      <li><b>No real phones yet.</b> It was tested on an Android emulator, iPhone simulators and computers.</li>
+      <li><b>No push on iPhones.</b> Messages and calls arrive there only while the app is open.</li>
+      <li><b>No downloads.</b> You build the apps yourself, or let GitHub build them from a fork.</li>
+    </ul>
+  </section>
+  <section aria-labelledby="h-test"><h2 id="h-test">What was tested</h2>
+    <p class="wide">On every change, made-up people sign up, chat, call and lose their connection, and meet a server that cheats. Then the server’s database and files are searched for every message and file they sent.</p>
+    <dl class="figures">
+      <div><dt>steps on an Android 15 emulator</dt><dd>47 of 47</dd></div>
+      <div><dt>steps on a clean Arm server</dt><dd>44 of 44</dd></div>
+      <div><dt>messages and files from the test people that could be read on the server</dt><dd>0</dd></div>
+      <div><dt>tests of the encryption library, and a second version in Python that gets the same results</dt><dd>241</dd></div>
+    </dl>
+    <p class="wide">Runs of 29 December 2026: <a href="https://github.com/ORION2809/PQC/actions/runs/52478808262">Android</a>, <a href="https://github.com/ORION2809/PQC/actions/runs/52478808279">server</a>, <a href="https://github.com/ORION2809/PQC/actions/runs/52478808281">library</a>. <b>The iPhone is behind:</b> its last full passes, 40 of 40 steps, were with older versions of the app, <a href="https://github.com/ORION2809/PQC/actions/runs/52232401941">on iOS 18</a> on 28 December and <a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/evidence/iphone-26/README.md">on iOS 26</a> on 24 December. The newest version hasn’t got through the whole test there yet. This page’s own copy of the protocol opens the app’s test messages too.</p>
+  </section>
+  <section aria-labelledby="h-ask"><h2 id="h-ask">Questions you might have</h2>
+    <details><summary>Signal and iMessage already do this. Why another one?</summary><p>They do, and WhatsApp has begun to. If you want a private messenger today, use Signal. Nacre’s point is to have chats and calls on a server of your own, with code that anyone can check.</p></details>
+    <details><summary>Why a full ML-KEM exchange at every turn?</summary><p>Apple’s PQ3 uses the same two sizes but renews about every 50 messages. Signal spreads the bytes over many messages. Both save data. These sessions carry keys and not chat text, so messages are few, and the simple form is far easier to review. It costs about 3 KB a message.</p></details>
+    <details><summary>Can a server talk the app into older encryption?</summary><p>There’s no older mode to talk it into. If a server withholds keys, offers older ones, or changes a contact’s identity later, the message isn’t sent, and the app says so. At the very first contact, comparing seven pictures is what shows that the keys are really theirs. The price: Nacre can’t chat with ordinary Matrix apps.</p></details>
+    <details><summary>What was changed in the libraries?</summary><p>Two forks. <code>vodozemac</code> got version 3 of the Olm protocol, next to the versions it had. <code>matrix-rust-sdk</code> got a mode that allows nothing else. <a href="https://github.com/ORION2809/PQC/blob/235b98e/UPSTREAM.md">Every changed file is listed.</a> Synapse and LiveKit run as they come.</p></details>
+    <details><summary>Which ML-KEM code does it use?</summary><p>libcrux, always its portable version, because that’s the one best covered by machine-checked proofs. Starting a session takes about 0.3 ms on one core of the test computer.</p></details>
+    <details><summary>What happens to old messages?</summary><p>The server deletes messages and files after 30 days, and its nightly copies are gone two days later. Your devices keep theirs. Very large files are kept once you’ve opened them. Whoever loses their only phone loses what’s older. That was a choice: a break-in should find little.</p></details>
+  </section>
+  <section aria-labelledby="h-deep"><h2 id="h-deep">Read the long version</h2>
+    <p class="wide">Six pages, without the 3D. Each answers one question in depth.</p>
+    <ul class="cards"><li><a href="post-quantum-matrix/"><img src="stills/publish.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>What it takes to make Matrix encryption post-quantum</b><span>Every path that a Matrix key takes, which of them a quantum computer could open, and what replaces them.</span></a></li><li><a href="post-quantum-double-ratchet/"><img src="stills/ratchet.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>A double ratchet with ML-KEM, byte by byte</b><span>Why ML-KEM doesn’t simply drop into a double ratchet, what one turn looks like, and where its 2,365 bytes go.</span></a></li><li><a href="harvest-now-decrypt-later/"><img src="stills/storm.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>Harvest now, decrypt later: where chat apps stand</b><span>What someone can do with a recording of encrypted messages, and which messengers have closed that door.</span></a></li><li><a href="what-a-chat-server-sees/"><img src="stills/server.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>What can the server see?</b><span>The whole list: what an admin of an encrypted chat server can read, what stays sealed, and for how long it’s kept.</span></a></li><li><a href="self-host-encrypted-chat/"><img src="stills/home.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>Self-host encrypted chat and calls on one Ubuntu server</b><span>One fresh machine, two names and one script: chats, files, group calls and invites on a server of your own.</span></a></li><li><a href="post-quantum-calls/"><img src="stills/call.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>Group calls through a server that can’t watch</b><span>How sound and picture stay sealed on their way through a media server, and where the post-quantum part sits.</span></a></li></ul>
+  </section>
+  <section aria-labelledby="h-run"><h2 id="h-run">Run it</h2>
+    <div class="two">
+      <div><h3>Try it on one computer</h3><p>The servers and the app on your own machine, talking to yourself in two windows. Nothing goes to the internet.</p>
+        <pre tabindex="0">git clone --depth 1 https://github.com/ORION2809/PQC nacre
+cd nacre
+(cd app/ui && npm ci && npm run build)
+(cd app && cargo build --locked -p nacre-bridge -p nacre-call-token)</pre>
+        <p><a href="https://github.com/ORION2809/PQC#try-it-on-one-computer">The remaining steps</a></p></div>
+      <div><h3>Set up a server for a team</h3><p>One file turns a fresh Ubuntu 24.04 machine into a server: chats, calls, certificate, updates and invites. The free one from Oracle will do. It takes its updates from this project, unless you point it at a fork of yours. Wait for the outside review before real conversations go over it.</p>
+        <pre tabindex="0">nano oracle-setup.sh   # terms, and names of your own: they can’t change later
+sudo bash oracle-setup.sh
+sudo nacre-invite 10 48   # ten people, two days</pre>
+        <p><a href="self-host-encrypted-chat/">The five steps, costs and limits</a></p></div>
+    </div>
+  </section>
+</div>
+
+<section class="scene last" id="home" data-name="Your turn" data-still="home" style="--len:1.6"><div class="stick"><div class="panel">
+  <h2>You were inside it the whole time.</h2>
+  <p class="lead">The same <span data-v="plates">34,752</span> bytes, from outside. If you know cryptography, please try to break it: start with sections 4 and 5 of the design.</p>
+  <p class="next"><a class="button" href="https://github.com/ORION2809/PQC/blob/main/docs/DESIGN.md">Read the design</a> <a class="button quiet" href="https://github.com/ORION2809/PQC">Code on GitHub</a></p>
+  <p class="small">Found a weakness? <a href="https://github.com/ORION2809/PQC/blob/main/SECURITY.md">Here’s how to report it.</a> Follow the build on <a href="https://www.instagram.com/building_nacre/">Instagram</a>.</p>
+</div></div>
+<footer><p>Nacre is a working name. Free under the <a href="https://github.com/ORION2809/PQC/blob/main/LICENSE">Apache License 2.0</a>, without any warranty. It stands on vodozemac, the Matrix Rust SDK, Synapse, LiveKit, libcrux and Tauri; none of them made or endorsed it.</p><p>This page has no cookies and no tracking, and loads nothing from anyone else.</p></footer>
+</section>
+</main>
+<script src="main.js" defer></script>
+</body>
+</html>

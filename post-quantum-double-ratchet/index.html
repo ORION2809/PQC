@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>A post-quantum double ratchet with ML-KEM, byte by byte</title>
+<meta name="description" content="How a double ratchet mixes X25519 with ML-KEM-768 at every turn: the steps, the formula, every field’s size, and how PQ3 and Signal’s SPQR differ.">
+<link rel="canonical" href="https://orion2809.github.io/PQC/post-quantum-double-ratchet/">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta property="og:type" content="article"><meta property="og:site_name" content="Nacre"><meta property="og:url" content="https://orion2809.github.io/PQC/post-quantum-double-ratchet/">
+<meta property="og:title" content="A post-quantum double ratchet with ML-KEM, byte by byte"><meta property="og:description" content="How a double ratchet mixes X25519 with ML-KEM-768 at every turn: the steps, the formula, every field’s size, and how PQ3 and Signal’s SPQR differ.">
+<meta property="og:image" content="https://orion2809.github.io/PQC/share/post-quantum-double-ratchet.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="A nautilus shell of dark plates seen in section, with a line of light running from chamber to chamber: each chamber is one turn of the ratchet">
+<meta name="twitter:card" content="summary_large_image">
+<meta property="article:modified_time" content="2026-12-29">
+<meta name="theme-color" content="#0a1a20">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<link rel="preload" href="../grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../read.css">
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://orion2809.github.io/PQC/#project","name":"Nacre","url":"https://orion2809.github.io/PQC/","logo":"https://orion2809.github.io/PQC/icon.svg","sameAs":["https://github.com/ORION2809/PQC","https://www.instagram.com/building_nacre/"]},{"@type":"WebSite","@id":"https://orion2809.github.io/PQC/#site","url":"https://orion2809.github.io/PQC/","name":"Nacre","alternateName":"Nacre encrypted chat","description":"Post-quantum encrypted chat and calls on a server of your own, taken apart byte by byte.","inLanguage":"en","publisher":{"@id":"https://orion2809.github.io/PQC/#project"}},{"@type":"TechArticle","@id":"https://orion2809.github.io/PQC/post-quantum-double-ratchet/#article","headline":"A double ratchet with ML-KEM, byte by byte","description":"How a double ratchet mixes X25519 with ML-KEM-768 at every turn: the steps, the formula, every field’s size, and how PQ3 and Signal’s SPQR differ.","url":"https://orion2809.github.io/PQC/post-quantum-double-ratchet/","mainEntityOfPage":"https://orion2809.github.io/PQC/post-quantum-double-ratchet/","image":["https://orion2809.github.io/PQC/share/post-quantum-double-ratchet.jpg","https://orion2809.github.io/PQC/stills/ratchet.webp"],"datePublished":"2026-12-29","dateModified":"2026-12-29","inLanguage":"en","isAccessibleForFree":true,"wordCount":1290,"author":{"@id":"https://orion2809.github.io/PQC/#project"},"publisher":{"@id":"https://orion2809.github.io/PQC/#project"},"isPartOf":{"@id":"https://orion2809.github.io/PQC/#site"},"about":[{"@type":"Thing","name":"Double Ratchet Algorithm","sameAs":"https://en.wikipedia.org/wiki/Double_Ratchet_Algorithm"},{"@type":"Thing","name":"ML-KEM","sameAs":"https://en.wikipedia.org/wiki/ML-KEM"},{"@type":"Thing","name":"Forward secrecy","sameAs":"https://en.wikipedia.org/wiki/Forward_secrecy"}]},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Nacre","item":"https://orion2809.github.io/PQC/"},{"@type":"ListItem","position":2,"name":"A double ratchet with ML-KEM, byte by byte","item":"https://orion2809.github.io/PQC/post-quantum-double-ratchet/"}]}]}</script>
+</head>
+<body>
+<a class="skip" href="#words">Skip to the words</a>
+<main>
+<div class="hero">
+<picture><source media="(max-aspect-ratio: 1/1)" srcset="../stills/ratchet-tall.webp" width="780" height="1400"><img src="../stills/ratchet.webp" width="1600" height="1000" alt="A nautilus shell of dark plates seen in section, with a line of light running from chamber to chamber: each chamber is one turn of the ratchet" fetchpriority="high"></picture>
+<header><a class="mark" href="../"><svg viewBox="12 8 46 48" width="26" height="27" aria-hidden="true"><path d="M32 13c11.6 0 20 8.300 20 18.600C52 42 43.600 50 33 50c-8.700 0-15.500-6.200-15.500-14.200 0-6.900 5.500-12.300 12.500-12.300 5.900 0 10.300 4.200 10.300 9.600 0 4.600-3.500 8.100-7.900 8.100-3.600 0-6.300-2.400-6.300-5.600" fill="none" stroke="currentColor" stroke-width="5.500" stroke-linecap="round"/></svg>Nacre</a><a class="go" href="https://github.com/ORION2809/PQC">Code on GitHub</a></header>
+<div class="title"><p class="crumb"><a href="../">See it in 3D, byte by byte</a></p><h1>A double ratchet with <span class="nb">ML-KEM</span>, byte by byte</h1><p class="deck">A ratchet gives a chat new keys as it goes, so that a stolen one stops working. This is what changes when those keys have to withstand a quantum computer too.</p><p class="dates">Checked on <time datetime="2026-12-29">29 December 2026</time>. About 6 minutes to read.</p></div>
+</div>
+<div class="sheet" id="words">
+<div class="toc"><nav aria-labelledby="on"><h2 id="on">On this page</h2><ol><li><a href="#why-ml-kem-doesnt-simply-drop-in">Why ML-KEM doesn’t simply drop in</a></li><li><a href="#one-turn-step-by-step">One turn, step by step</a></li><li><a href="#where-the-2-365-bytes-go">Where the 2,365 bytes go</a></li><li><a href="#why-1024-at-the-start-and-768-after-that">Why 1024 at the start and 768 after that</a></li><li><a href="#what-healing-means-here">What healing means here</a></li><li><a href="#three-ways-to-pay-for-it">Three ways to pay for it</a></li><li><a href="#what-to-watch-out-for-if-you-build-one">What to watch out for if you build one</a></li><li><a href="#read-the-originals">Read the originals</a></li></ol></nav></div>
+<article>
+<p class="answer">Each time a conversation changes direction, both sides throw their old keys away and agree on new ones. In a post-quantum ratchet, that takes two exchanges at once: X25519, and ML-KEM. In the version described here, each message then carries 2,304 bytes of public keys and ciphertext, where an ordinary one carries 32.</p>
+<p>This is the ratchet in Nacre, version 3 of Matrix’s Olm protocol. It’s one of several ways to do it, and the simplest. Below is how it works, what we gave up for that, and how Apple and Signal chose differently.</p>
+
+<section id="why-ml-kem-doesnt-simply-drop-in">
+<h2>Why ML-KEM doesn’t simply drop in</h2>
+<p>With X25519, both sides do the same thing. Each has a private and a public key, each combines its own private key with the other’s public one, and both get the same secret. One public key of 32 bytes per turn is enough, because the new key works with the one that the other side sent last.</p>
+<p>ML-KEM isn’t symmetric like that. It’s a way to <em>send</em> a secret:</p>
+<ol>
+<li>Bob gives Alice a public key.</li>
+<li>Alice locks a fresh random secret to it. What comes out is a ciphertext.</li>
+<li>Bob opens the ciphertext with his private key. Now both have the secret.</li>
+</ol>
+<p>So each turn has to carry two things: a ciphertext made for the key that the other side sent last, and a new public key for their next answer. For ML-KEM-768 that’s 1,088 bytes and 1,184 bytes.</p>
+</section>
+
+<section id="one-turn-step-by-step">
+<h2>One turn, step by step</h2>
+<p>Bob answers a message from Alice. He has her last two public keys, <code>T</code> for X25519 and <code>K</code> for ML-KEM.</p>
+<ol class="steps">
+<li><b>New keys.</b> He makes a new X25519 pair and a new ML-KEM-768 pair.</li>
+<li><b>Two secrets.</b> He combines his new X25519 key with hers. And he locks a new secret, <code>ss</code>, to her ML-KEM key.</li>
+<li><b>One mix.</b> Both secrets go into the old root key. Out come a new root key, and a chain key for the messages he’s about to send.</li>
+<li><b>Old keys go.</b> When Alice has checked his message, she does the same mix from her side, and deletes the private keys that she no longer needs.</li>
+</ol>
+<pre tabindex="0"><code>(ct, ss)     = ML-KEM-768.Encaps(K_old)
+H            = SHA-256(label || "_STEP" || T_old || T_new || K_old || ct || K_new)
+R_new || C   = HKDF-SHA-256(salt = R_old,
+                            ikm  = X25519(T_new, T_old) || ss,
+                            info = label || "_RATCHET" || H)</code></pre>
+<p>The old root key is the salt, so everything that came before still counts. The two new secrets stand side by side, so an attacker has to break both. The hash binds the exact keys and the ciphertext that crossed the wire, so nobody can exchange one of them without the result changing.</p>
+<a class="go-see" href="../#ratchet">Turn this ratchet yourself, and steal a key from it</a>
+</section>
+
+<section id="where-the-2-365-bytes-go">
+<h2>Where the 2,365 bytes go</h2>
+<p>An Olm message that says nothing at all, in version 3:</p>
+<dl class="bars">
+<div><dt><b>1,184 bytes</b>, new ML-KEM-768 public key</dt><dd style="--w:75.5"></dd></div>
+<div><dt><b>1,088 bytes</b>, ML-KEM-768 ciphertext</dt><dd style="--w:69.4"></dd></div>
+<div class="old"><dt><b>32 bytes</b>, new X25519 public key</dt><dd style="--w:2.04"></dd></div>
+<div class="old"><dt><b>32 bytes</b>, HMAC-SHA-256 over all of it</dt><dd style="--w:2.04"></dd></div>
+<div class="old"><dt><b>16 bytes</b>, one block of AES that holds only padding</dt><dd style="--w:1.02"></dd></div>
+<div class="old"><dt><b>13 bytes</b>, version, counter and field lengths</dt><dd style="--w:.83"></dd></div>
+</dl>
+<p>A first message is bigger, 2,951 bytes. It also carries three X25519 keys and an ML-KEM-1024 ciphertext of 1,568 bytes, and it has no ratchet ciphertext yet, since there’s nothing to answer.</p>
+<p>In the app, there’s more around it. A device signs each session that it opens with ML-DSA-65, and sends that signature along, about 5.9 KB, until the other side has confirmed it.</p>
+<p>All messages that one side sends in a row repeat the same keys and ciphertext. That looks wasteful, and it’s on purpose: any one of them is enough for the other side to follow. Messages can get lost or arrive in the wrong order, and nothing waits for a missing piece.</p>
+</section>
+
+<figure class="pic"><img src="../stills/scale.webp" width="1600" height="1000" loading="lazy" decoding="async" alt="A small dark disc of 32 plates beside a huge pearl disc of 1,568 plates, standing in the sea at sunset"><figcaption>An X25519 public key, 32 bytes, next to one for ML-KEM-1024, 1,568 bytes. Each plate is one byte.</figcaption></figure>
+
+<section id="why-1024-at-the-start-and-768-after-that">
+<h2>Why 1024 at the start and 768 after that</h2>
+<p>ML-KEM comes in three sizes. NIST lists them in order of rising strength: 512, 768 and 1024. Nacre uses the strongest for the first handshake and the middle one for every turn after it. Apple’s PQ3 made the same split.</p>
+<p>The first handshake happens once per session, so its size hardly matters, and everything later builds on it. The turns happen all the time, and each adds a secret of its own to those before it.</p>
+</section>
+
+<section id="what-healing-means-here">
+<h2>What healing means here</h2>
+<p>Two promises come from a ratchet, and they point in opposite directions.</p>
+<ul>
+<li><b>Backwards:</b> someone who steals the keys of a session can’t open what came through it before that moment, because the keys for that are gone.</li>
+<li><b>Forwards:</b> once both sides have written again, the stolen keys no longer open anything new. Fresh secrets went into the mix that the thief never saw.</li>
+</ul>
+<p>With a hybrid ratchet, both hold even if one of the two methods falls. A start that is quantum-safe with an ordinary ratchet behind it would protect the recording, but would never heal from a stolen key against an attacker who can break X25519.</p>
+<p>A limit of this design: if only one side ever writes, nothing turns, so nothing heals. That’s how Olm has always been.</p>
+<p>And a ratchet protects what’s on its way, not what has arrived. A phone keeps its history, or nobody could scroll back. Whoever gets into the phone gets that, with any messenger.</p>
+</section>
+
+<section id="three-ways-to-pay-for-it">
+<h2>Three ways to pay for it</h2>
+<p>Everyone who built this had to find room for about two kilobytes per turn.</p>
+<div class="table"><table role="table">
+<caption>Post-quantum ratchets in three designs, from their own descriptions</caption>
+<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Design</th><th scope="col" role="columnheader">When new ML-KEM keys go in</th><th scope="col" role="columnheader">How the bytes travel</th><th scope="col" role="columnheader">What that means</th></tr></thead>
+<tbody role="rowgroup">
+<tr role="row"><th scope="row" role="rowheader">Nacre, Olm version 3</th><td role="cell" data-l="When new ML-KEM keys go in">At every change of direction</td><td role="cell" data-l="How the bytes travel">Whole, in every message</td><td role="cell" data-l="What that means">Simple to follow and to check. About 3 KB more per message once it’s in text form</td></tr>
+<tr role="row"><th scope="row" role="rowheader"><a href="https://security.apple.com/blog/imessage-pq3/">iMessage, PQ3</a></th><td role="cell" data-l="When new ML-KEM keys go in">About every 50 messages, and at least once in 7 days</td><td role="cell" data-l="How the bytes travel">Whole, now and then</td><td role="cell" data-l="What that means">Little data, and longer until it heals</td></tr>
+<tr role="row"><th scope="row" role="rowheader"><a href="https://signal.org/blog/spqr/">Signal, SPQR</a></th><td role="cell" data-l="When new ML-KEM keys go in">All the time, in the background</td><td role="cell" data-l="How the bytes travel">In small pieces spread over many messages, any of which can go missing</td><td role="cell" data-l="What that means">Little data per message, and much more to get right</td></tr>
+</tbody></table></div>
+<p>Why can Nacre afford the simple one? Because in Matrix, these sessions don’t carry the chat. They carry group keys, now and then. The chat itself runs on Megolm, which stays as it was. For a messenger that sends every message through its ratchet, like Signal, 3 KB each time would be a poor trade.</p>
+</section>
+
+<section id="what-to-watch-out-for-if-you-build-one">
+<h2>What to watch out for if you build one</h2>
+<ul>
+<li><b>ML-KEM never says no.</b> A damaged ciphertext gives a different secret and no error. So nothing may change in the session until the message’s MAC has been checked.</li>
+<li><b>Put the public keys into the hash.</b> A KEM promises less about which key a secret belongs to than X25519 users expect. Hashing keys and ciphertext costs nothing and settles it.</li>
+<li><b>Keep private keys as seeds.</b> 64 bytes instead of 2,400 for ML-KEM-768, and no half-checked keys on disk.</li>
+<li><b>Test it with a half missing.</b> Take <code>ss</code> or the X25519 secret out of the formula. If the two sides still agree, one half was never in it.</li>
+</ul>
+<p class="warn"><b>What isn’t proven.</b> Building a ratchet on a KEM was analysed by Alwen, Coretti and Dodis in 2018, and mixing two secrets is standard practice. But this exact protocol has no published proof, and no outside cryptographer has reviewed it. If that’s your field, please take a look.</p>
+</section>
+
+<section id="read-the-originals">
+<h2>Read the originals</h2>
+<ul class="notes">
+<li>Nacre, <a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/DESIGN.md#5-ratchet">design, section 5</a>, and <a href="https://github.com/ORION2809/PQC/blob/235b98e/core/vodozemac/src/olm/session/double_ratchet.rs">the ratchet’s code</a></li>
+<li>NIST, <a href="https://csrc.nist.gov/pubs/fips/203/final">FIPS 203, the standard for ML-KEM</a></li>
+<li>Apple, <a href="https://security.apple.com/blog/imessage-pq3/">iMessage with PQ3</a>, February 2024</li>
+<li>Signal, <a href="https://signal.org/blog/spqr/">Signal Protocol and post-quantum ratchets</a>, October 2025</li>
+<li>Alwen, Coretti and Dodis, <a href="https://eprint.iacr.org/2018/1037">The double ratchet: security notions, proofs, and modularization</a></li>
+</ul>
+</section>
+
+<section id="how-this-page-was-made"><h2>How this page was made</h2><p class="notes">Written with AI for the Nacre project, from the project’s own design, code and test results and the pages linked here, and checked against them on 29 December 2026. Links into the code point at one commit, so they stay right. Something wrong? Please <a href="https://github.com/ORION2809/PQC/issues">open an issue</a>.</p></section>
+</article>
+</div>
+</main>
+<section class="next" aria-labelledby="more"><h2 id="more">Read on</h2><ul class="cards"><li><a href="../post-quantum-matrix/"><img src="../stills/publish.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>What it takes to make Matrix encryption post-quantum</b><span>Every path that a Matrix key takes, which of them a quantum computer could open, and what replaces them.</span></a></li><li><a href="../harvest-now-decrypt-later/"><img src="../stills/storm.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>Harvest now, decrypt later: where chat apps stand</b><span>What someone can do with a recording of encrypted messages, and which messengers have closed that door.</span></a></li><li><a href="../what-a-chat-server-sees/"><img src="../stills/server.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>What can the server see?</b><span>The whole list: what an admin of an encrypted chat server can read, what stays sealed, and for how long it’s kept.</span></a></li><li><a href="../self-host-encrypted-chat/"><img src="../stills/home.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>Self-host encrypted chat and calls on one Ubuntu server</b><span>One fresh machine, two names and one script: chats, files, group calls and invites on a server of your own.</span></a></li><li><a href="../post-quantum-calls/"><img src="../stills/call.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>Group calls through a server that can’t watch</b><span>How sound and picture stay sealed on their way through a media server, and where the post-quantum part sits.</span></a></li></ul></section>
+<footer><p>Nacre is early work, and no outside expert has reviewed it yet. Don’t rely on it for anything sensitive. Free under the <a href="https://github.com/ORION2809/PQC/blob/main/LICENSE">Apache License 2.0</a>, without any warranty.</p><p>This page has no cookies, no tracking and no scripts, and loads nothing from anyone else.</p></footer>
+</body>
+</html>

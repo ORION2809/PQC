@@ -1,0 +1,34 @@
+# Nacre
+
+> Nacre is an open-source app (Apache License 2.0) for end-to-end encrypted chats, files and group calls on a server of your own. It runs on Matrix (Synapse) and LiveKit, both unmodified. Every message key comes from two key exchanges mixed together: X25519 and ML-KEM. It's early work. No outside expert has reviewed it, there are no ready-made downloads, and nobody should rely on it for anything sensitive yet.
+
+Facts, as of 29 December 2026:
+
+- Start of a session: three X25519 exchanges and ML-KEM-1024, mixed with HKDF-SHA-256. After that, every change of direction adds a new X25519 exchange and a new ML-KEM-768 exchange.
+- An empty first message of a session has 2,951 bytes, an empty later one 2,365. Of those, 2,304 are public keys and ciphertext.
+- Chat text is encrypted with Megolm (AES-256), which stays as it is in Matrix. Only the sessions that carry its keys were changed.
+- Calls: every frame is encrypted with AES-GCM and a 256-bit key. Those keys travel through the same post-quantum sessions.
+- There is no older mode to fall back to. The price is that Nacre can't chat with Element or other Matrix apps.
+- People, devices and the keys that start a chat are signed with Ed25519 and ML-DSA-65 together since 29 December 2026, and both must be right. Contacts with an older version of the app count with Ed25519 alone for now. Single messages in groups are signed with Ed25519 alone.
+- The server can't read messages, files or calls. It does see accounts, who is in which chat, chat names, when and how much someone sends, who calls whom, and IP addresses. It can also hold messages back, delete them, or put someone into a group. At the very first contact, comparing seven pictures is what shows that a contact's keys are really theirs.
+- Messages and files are deleted from the server after 30 days.
+- Tested on an Android 15 emulator and a clean Arm server on every change. On iPhone simulators, the newest versions haven't completed the whole test yet. Not tested on real phones.
+- Nacre isn't the only messenger with post-quantum keys: Signal and iMessage have them, and WhatsApp began to add them on 21 December 2026.
+- Nacre isn't made or endorsed by Matrix, Element, LiveKit or Signal.
+
+## Pages
+
+- [The start](https://orion2809.github.io/PQC/): the key exchange runs in the browser, and every plate in the 3D scenes is one byte of it
+- [What it takes to make Matrix encryption post-quantum](https://orion2809.github.io/PQC/post-quantum-matrix/): Which parts of Olm and Megolm a quantum computer could break, how X25519 with ML-KEM replaces them, what that costs, and what stays classical.
+- [A double ratchet with ML-KEM, byte by byte](https://orion2809.github.io/PQC/post-quantum-double-ratchet/): How a double ratchet mixes X25519 with ML-KEM-768 at every turn: the steps, the formula, every field’s size, and how PQ3 and Signal’s SPQR differ.
+- [Harvest now, decrypt later: where chat apps stand](https://orion2809.github.io/PQC/harvest-now-decrypt-later/): Which messengers protect against harvest now, decrypt later? Signal, iMessage, WhatsApp, Zoom, SimpleX, Threema and Matrix, with dates and sources.
+- [What can the server see?](https://orion2809.github.io/PQC/what-a-chat-server-sees/): Even with end-to-end encryption, a Matrix server’s admin sees who talks to whom, when and how much. What’s readable, what’s sealed, and for how long.
+- [Self-host encrypted chat and calls on one Ubuntu server](https://orion2809.github.io/PQC/self-host-encrypted-chat/): Your own server for end-to-end encrypted chat and group video calls on Ubuntu 24.04, from one script: Synapse, LiveKit, certificates, invites, costs.
+- [Group calls through a server that can’t watch](https://orion2809.github.io/PQC/post-quantum-calls/): Group video calls with end-to-end encryption and post-quantum keys on an unchanged LiveKit server: AES-256-GCM for each frame, ML-KEM for the keys.
+
+## Source
+
+- [Code](https://github.com/ORION2809/PQC)
+- [Design](https://github.com/ORION2809/PQC/blob/main/docs/DESIGN.md): every derivation, and what isn't proven
+- [What the app does with data](https://github.com/ORION2809/PQC/blob/main/docs/PRIVACY.md)
+- [What was tested](https://github.com/ORION2809/PQC/blob/main/docs/TESTS.md)
