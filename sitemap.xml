@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
 <url><loc>https://orion2809.github.io/PQC/</loc><lastmod>2026-12-29</lastmod><image:image><image:loc>https://orion2809.github.io/PQC/stills/open.webp</image:loc></image:image></url>
+<url><loc>https://orion2809.github.io/PQC/post-quantum-messaging-apps/</loc><lastmod>2026-12-29</lastmod><image:image><image:loc>https://orion2809.github.io/PQC/stills/scale.webp</image:loc></image:image><image:image><image:loc>https://orion2809.github.io/PQC/stills/mix.webp</image:loc></image:image></url>
 <url><loc>https://orion2809.github.io/PQC/post-quantum-matrix/</loc><lastmod>2026-12-29</lastmod><image:image><image:loc>https://orion2809.github.io/PQC/stills/publish.webp</image:loc></image:image><image:image><image:loc>https://orion2809.github.io/PQC/stills/mix.webp</image:loc></image:image></url>
 <url><loc>https://orion2809.github.io/PQC/post-quantum-double-ratchet/</loc><lastmod>2026-12-29</lastmod><image:image><image:loc>https://orion2809.github.io/PQC/stills/ratchet.webp</image:loc></image:image><image:image><image:loc>https://orion2809.github.io/PQC/stills/scale.webp</image:loc></image:image></url>
 <url><loc>https://orion2809.github.io/PQC/harvest-now-decrypt-later/</loc><lastmod>2026-12-29</lastmod><image:image><image:loc>https://orion2809.github.io/PQC/stills/storm.webp</image:loc></image:image><image:image><image:loc>https://orion2809.github.io/PQC/stills/mix.webp</image:loc></image:image></url>
