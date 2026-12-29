@@ -330,7 +330,7 @@ export const MOVES = {
   search: {
     often: 0.8,
     async plan(g, c) {
-      const mine = [...c.book.notes.values()].filter((one) => one.user === g.owner.user && one.sent && !one.edited && !one.deleted && !one.file && one.at < Date.now() - 20_000 && c.book.fate(one.room, one.at).kind === 'stays')
+      const mine = [...c.book.notes.values()].filter((one) => one.user === g.owner.user && one.sent && !one.edited && !one.deleted && !one.file && one.at < c.book.now() - 20_000 && c.book.fate(one.room, one.at).kind === 'stays')
       const note = c.dice.pick(mine)
       const word = note && note.text.replace(TOKEN, '').match(/[\p{L}\p{M}]{4,}/u)?.[0]
       return word ? { word, token: note.token, room: note.room, jump: c.dice.chance(0.5) } : null
