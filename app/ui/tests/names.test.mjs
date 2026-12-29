@@ -82,3 +82,15 @@ test('Nothing in a message turns its links around', () => {
 test('Markup in a message stays text', () => {
   assert.equal(unmarked('<a href="https://x.example">Tom & Ann</a>'), '&lt;a href="https://x.example"&gt;Tom &amp; Ann&lt;/a&gt;')
 })
+
+test('an endless name takes no time', () => {
+  const long = 60_000
+  const start = performance.now()
+  for (let times = 0; times < 20; times++) {
+    fileName(`a${'.'.repeat(long)}b.pdf`)
+    fold(plainName(`क${'ः'.repeat(long)}`))
+    fold(plainName('a\u0300b'.repeat(long / 3)))
+  }
+  assert.ok(performance.now() - start < 1000)
+  assert.ok(fileName(`${'long '.repeat(5000)}end.pdf`).endsWith('end.pdf'))
+})
