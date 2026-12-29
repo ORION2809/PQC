@@ -67,6 +67,12 @@ export function* links(text: string): Generator<{ at: number; link: string; href
   }
 }
 
+/** A long text in parts, to be put behind each other. A line of forty thousand letters without a space
+ *  between them would stop the whole window for seconds: a system looks through all of it for each place where
+ *  the line could end. Looks and copies the same. No part begins with a sign that belongs to the letter before. */
+export const pieces = (text: string): string[] =>
+  text.length <= 1000 ? [text] : text.match(/[^]{1,400}(?<=\s)|[^]{1,400}(?<!\u200d)(?![\p{M}\p{Emoji_Modifier}\u200c\u200d])|[^]{1,400}/gu) ?? [text]
+
 /** A text with a link in it. Signs that turn letters around could make the link look like another one. The
  *  ones that only mark a word, as in Arabic and Hebrew texts, stay. */
 export const steady = (text: string) => (/https?:\/\/|www\./i.test(text) ? text.replace(/[\u202a-\u202e\u2066-\u2069]/g, '') : text)

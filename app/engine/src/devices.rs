@@ -37,6 +37,13 @@ impl Known {
         Self(all)
     }
 
+    /// The server says that these don't exist any more. One that comes back is news again: it was
+    /// signed out, or the server hid it just while the user looked at the list.
+    fn gone(&mut self, devices: &[String]) {
+        self.0
+            .retain(|one, since| since.is_some() || !devices.contains(one));
+    }
+
     fn added(&self, device: &str) -> Option<u64> {
         self.0.get(device).copied().flatten()
     }
@@ -87,6 +94,14 @@ pub(crate) async fn are_known(
         }
     }
     save(client, &known).await
+}
+
+/// Takes note that these aren't there any more, neither in the list nor among the keys.
+pub(crate) async fn are_gone(active: &Active, devices: &[Device]) -> Result<()> {
+    let _turn = active.own_devices.lock().await;
+    let mut known = saved(&active.client).await?.unwrap_or_default();
+    known.gone(&devices.iter().map(mark).collect::<Vec<_>>());
+    save(&active.client, &known).await
 }
 
 async fn save(client: &Client, known: &Known) -> Result<()> {
@@ -197,6 +212,12 @@ mod tests {
         known.0.insert("thief".to_owned(), None);
         let known = Known::look(Some(known), names(&["phone", "thief"]), 5000);
         assert_eq!(known.added("thief"), None);
+        // Signed out, and back again.
+        let mut known = Known::look(Some(known), names(&["phone", "new"]), 6000);
+        known.gone(&names(&["thief", "new"]));
+        let known = Known::look(Some(known), names(&["phone", "thief", "new"]), 7000);
+        let added = ["phone", "thief", "new"].map(|one| known.added(one));
+        assert_eq!(added, [None, Some(7000), Some(6000)]);
         assert_eq!(Known::look(None, Vec::new(), 1).0.len(), 0);
         assert_eq!(
             Known::look(Some(Known::default()), names(&["new"]), 7).added("new"),

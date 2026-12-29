@@ -4,6 +4,7 @@ import { Avatar, Button, Confirm, Dialog, Empty, Field, IconButton, Menu, onEnte
 import { run } from '../engine'
 import { people, disappearChoices, keysMissing, disappearWords, shortName } from '../format'
 import { portrait } from '../media'
+import { pieces } from '../names'
 import { attempt, identities, openRoom, say, useStore } from '../store'
 import type { Keys, Person, RoomInfo, RoomSummary } from '../types'
 import { PersonRow, usePeople } from './NewChat'
@@ -65,7 +66,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           </span>
           <h3>{info.name}{!info.direct && info.can.rename && <IconButton icon={Pencil} label="Rename" size={15} onClick={() => setAsking('rename')} />}</h3>
           {other && <p className="mono">{other.user_id}</p>}
-          {info.topic && <p>{info.topic}</p>}
+          {info.topic && <p>{pieces(info.topic)}</p>}
         </div>
 
         {other && (
@@ -119,7 +120,8 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           if (await attempt(run('people.block', { user: other.user_id, on: true }).then(() => true))) await leave()
           else setAsking(null)
         }}>
-          <p>You won’t see messages, invitations or calls from them. They aren’t told. You can undo it in Settings.</p>
+          <p>You won’t see messages, invitations or calls from them. This chat goes from your devices, and it doesn’t come back when you unblock them in Settings.</p>
+          <p>They aren’t told that you blocked them, but they see that you left this chat. In groups that you’re both in, they still see what you write.</p>
         </Confirm>
       )}
       {asking && typeof asking === 'object' && (
