@@ -1770,6 +1770,12 @@ impl Encryption {
     /// put back from a copy, and would use keys that it had used before.
     #[cfg(feature = "post-quantum")]
     pub async fn write_with_new_keys(&self) -> Result<()> {
+        let _nobody_shares = self.client.locks().sharing_room_keys.write().await;
+        self.replace_keys().await
+    }
+
+    #[cfg(feature = "post-quantum")]
+    async fn replace_keys(&self) -> Result<()> {
         let olm = self.client.olm_machine().await;
         let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
         olm.send_over_new_sessions().await?;
@@ -1785,15 +1791,25 @@ impl Encryption {
     /// it, see [`OlmMachine::went_back`].
     #[cfg(feature = "post-quantum")]
     pub(crate) async fn go_on_if_store_went_back(&self) -> Result<()> {
-        let went_back = {
-            let olm = self.client.olm_machine().await;
-            olm.as_ref().ok_or(Error::NoOlmMachine)?.went_back().await?
-        };
-        if went_back {
-            self.write_with_new_keys().await?;
-            self.use_up_one_time_keys().await;
+        if !self.went_back().await? {
+            return Ok(());
         }
+        {
+            // A room key that is just being shared would find no session any more.
+            let _nobody_shares = self.client.locks().sharing_room_keys.write().await;
+            if !self.went_back().await? {
+                return Ok(());
+            }
+            self.replace_keys().await?;
+        }
+        self.use_up_one_time_keys().await;
         Ok(())
+    }
+
+    #[cfg(feature = "post-quantum")]
+    async fn went_back(&self) -> Result<bool> {
+        let olm = self.client.olm_machine().await;
+        Ok(olm.as_ref().ok_or(Error::NoOlmMachine)?.went_back().await?)
     }
 
     /// Take back the one-time keys that the server still has for this device, so

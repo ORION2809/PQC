@@ -2560,6 +2560,8 @@ impl Room {
                 self.ask_send_guard().await?;
                 #[cfg(feature = "post-quantum")]
                 self.client.encryption().go_on_if_store_went_back().await?;
+                #[cfg(feature = "post-quantum")]
+                let _sharing = self.client.locks().sharing_room_keys.read().await;
 
                 {
                     let members = self
