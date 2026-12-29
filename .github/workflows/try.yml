@@ -1,0 +1,15 @@
+# A push to a branch under try/ has all checks run on it before it goes to main. Each is a run of its
+# own under Actions. A failure there is news for whoever pushed the try, and mails nobody.
+name: Try before main
+on:
+  push:
+    branches: ["try/**"]
+permissions: { contents: read, actions: write }
+
+jobs:
+  start:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: for one in checks server bugs android; do gh workflow run $one.yml --repo ${{ github.repository }} --ref "$GITHUB_REF_NAME"; done
+        env: { GH_TOKEN: "${{ github.token }}" }

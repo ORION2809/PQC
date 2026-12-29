@@ -2,6 +2,7 @@
 # have to stay away.
 name: Bugs that were fixed
 on:
+  workflow_dispatch:
   push:
     branches: [main, ui-remodel]
     paths: ["app/**", "core/**", "tests/users/**", ".github/workflows/bugs.yml"]
