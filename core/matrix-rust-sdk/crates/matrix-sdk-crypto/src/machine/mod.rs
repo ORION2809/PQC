@@ -1523,6 +1523,33 @@ impl OlmMachine {
         self.inner.group_session_manager.invalidate_group_session(room_id).await
     }
 
+    /// Not part of the upstream SDK: start with new Olm sessions, and use those
+    /// from before only for what others still send over them.
+    ///
+    /// This store may have been put back from a copy. Then the others have seen
+    /// later messages of these sessions, can't open any earlier ones again, and
+    /// the same keys would encrypt two different messages. Room keys have the
+    /// same trouble, see [`Self::discard_room_key`].
+    #[cfg(feature = "post-quantum")]
+    pub async fn send_over_new_sessions(&self) -> StoreResult<()> {
+        let mut changes = Changes::default();
+
+        for user in self.tracked_users().await? {
+            for device in self.get_user_devices(&user, None).await?.devices() {
+                let Some(key) = device.curve25519_key() else { continue };
+                let Some(sessions) = self.store().get_sessions(&key.to_base64()).await? else {
+                    continue;
+                };
+                for session in sessions.lock().await.iter_mut() {
+                    session.creation_time = crate::olm::ONLY_FOR_READING;
+                    changes.sessions.push(session.clone());
+                }
+            }
+        }
+
+        self.store().save_changes(changes).await
+    }
+
     /// Get to-device requests to share a room key with users in a room.
     ///
     /// # Arguments

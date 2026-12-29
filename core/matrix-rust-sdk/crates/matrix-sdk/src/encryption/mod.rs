@@ -1763,6 +1763,12 @@ impl Encryption {
             let olm = self.client.olm_machine().await;
             let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
             olm.store().delete_next_batch_token().await?;
+
+            // It may also be this device that was put back.
+            olm.send_over_new_sessions().await?;
+            for room in self.client.rooms() {
+                olm.discard_room_key(room.room_id()).await?;
+            }
         }
 
         let Some(device) = self.get_own_device().await? else { return Ok(()) };
