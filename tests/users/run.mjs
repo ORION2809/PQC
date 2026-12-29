@@ -267,6 +267,7 @@ try {
         day++
         write({ kind: 'trouble', what: 'day', days: day })
         world.clock(day * 86_400)
+        book.ahead += 86_400_000
         for (const g of all) { g.skew += 86_400 }
         lastTrouble = Date.now()
       }

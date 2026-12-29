@@ -32,25 +32,24 @@
 > **Don't rely on Nacre for anything sensitive yet.** Its encryption is new, and no outside expert has
 > reviewed it. Try it, read it and try to break it, but keep what must stay secret somewhere else.
 
-## What it is
+## What is Nacre Chat?
 
-Nacre Chat, or Nacre for short, is a free app for private messages, files and calls. You run the server yourself,
-so your chats don't live at another company, and everything people say is encrypted on their own devices first. The
-server passes it on without being able to read it.
+Nacre Chat, or Nacre for short, is a free, open-source messenger with post-quantum end-to-end encryption. Some call that
+a quantum-safe or quantum-encrypted chat app. It has chats for two and groups, files, voice messages, and voice and
+video calls. You host the server yourself: an ordinary Matrix server (Synapse), with LiveKit for the calls. It passes
+on what people say without being able to read it.
 
-At its heart is how the keys are made. Every message key comes from today's proven method **and** from one made to
-withstand quantum computers, both together. There is no older mode that the app could fall back to. Signal and
-iMessage protect chats in a similar way. Nacre's point is to have chats and calls on a server of your own, with
-code that anyone can check.
+At its heart is how the keys are made. Every message key comes from today's proven method, X25519, **and** from ML-KEM,
+which is made to withstand quantum computers, both together. There is no older mode that the app could fall back to.
+Signal and iMessage protect chats in a similar way. Nacre's point is to have chats and calls on a server of your own,
+with code that anyone can check.
 
-**[See the encryption in 3D, byte by byte, on the website](https://orion2809.github.io/PQC/)**, or read how Nacre
-[compares with Signal, iMessage, WhatsApp and other post-quantum apps](https://orion2809.github.io/PQC/post-quantum-messaging-apps/).
-Short films about how it's built are on [Instagram](https://www.instagram.com/building_nacre/) and
+**[See the encryption in 3D, byte by byte, on the website](https://orion2809.github.io/PQC/)**. Short films about how it's
+built are on [Instagram](https://www.instagram.com/building_nacre/) and
 [YouTube](https://www.youtube.com/@building_nacre), both as building_nacre.
 
 It's meant for teams and businesses that want their conversations on their own machine, and for people
-who like to look inside. "Nacre" is a working name: it's the layer inside a shell, laid down one sheet
-at a time. It has nothing to do with the app called Nacre on Google Play, which checks seafarers' certificates.
+who like to look inside. Nacre is the layer inside a shell, laid down one sheet at a time. It has nothing to do with the app called Nacre on Google Play, which checks seafarers' certificates.
 
 <p align="center">
   <picture>
@@ -70,6 +69,22 @@ ML-KEM is a newer way to agree on a key, standardized by NIST in 2024 as
 [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final), and made to withstand quantum computers. Because it's
 young, Nacre never uses it alone. It mixes it with X25519, which has protected chats for years. Someone would
 have to break both.
+
+## Questions people ask
+
+| Question | Short answer |
+|---|---|
+| [Which chat apps are post-quantum today?](https://orion2809.github.io/PQC/post-quantum-messaging-apps/) | Signal and iMessage by default. WhatsApp began in December 2026. Sixteen apps compared, with sources |
+| [What is a quantum-encrypted chat app?](https://orion2809.github.io/PQC/quantum-encrypted-chat-app/) | Nearly always one with post-quantum encryption: ordinary software, and nothing quantum in it |
+| [Is Matrix quantum-safe? Is Element?](https://orion2809.github.io/PQC/is-matrix-quantum-safe/) | Not yet. The Matrix team works on it as a priority |
+| [Are group chats protected too?](https://orion2809.github.io/PQC/post-quantum-group-chats/) | In Signal and iMessage, yes. In most others not yet |
+| [Which video calls are quantum-safe?](https://orion2809.github.io/PQC/quantum-safe-video-calls/) | Google Meet on the web, Zoom with a setting, Linphone with a setting |
+| [Which post-quantum messenger can I host myself?](https://orion2809.github.io/PQC/self-hosted-post-quantum-messenger/) | SimpleX for chats between two people. A finished one for teams doesn't exist yet |
+| [What can my Matrix server read?](https://orion2809.github.io/PQC/check-what-your-matrix-server-can-read/) | Find out with one script that searches your own server for a word you made up |
+| [What does it cost in bytes and time?](https://orion2809.github.io/PQC/post-quantum-encryption-cost/) | A few kilobytes where keys change, and less than a millisecond |
+| [Who makes Nacre Chat, and how far is it?](https://orion2809.github.io/PQC/about/) | The facts on one page |
+
+These were checked on 29 December 2026.
 
 ## What it does
 

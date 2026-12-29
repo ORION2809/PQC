@@ -1,3 +1,9 @@
+# What Nacre changed in vodozemac and the Matrix Rust SDK
+
+Nacre Chat builds on two open-source libraries of the Matrix project and makes their encryption post-quantum. This page names
+the exact versions it started from and every file that was changed. What the changes do:
+[post-quantum encryption for Matrix](https://orion2809.github.io/PQC/post-quantum-matrix/). Matrix neither made nor endorsed them.
+
 # Pinned upstream commits (23 December 2026)
 matrix-org/matrix-rust-sdk 0b5a3e131fd3ea1ab707f39b9e39266ac6842e96
 matrix-org/vodozemac       a2e272355c9dda8b0aaeb4fad8fa61f89e021f8d (0.12.0)

@@ -1,5 +1,12 @@
 # Post-quantum chat and calls on Matrix: encryption design
 
+This is the full encryption design of Nacre Chat, an open-source messenger. In short: it keeps Matrix's Megolm for
+messages and changes Olm, which carries the keys. Each session starts with X25519 and ML-KEM-1024 together and renews its
+keys with X25519 and ML-KEM-768 together. The keys for groups, files and calls travel only through these sessions.
+Easier to read, with pictures: [what it takes to make Matrix post-quantum](https://orion2809.github.io/PQC/post-quantum-matrix/),
+[the ratchet, byte by byte](https://orion2809.github.io/PQC/post-quantum-double-ratchet/) and
+[how calls are sealed](https://orion2809.github.io/PQC/post-quantum-calls/).
+
 Status: 29 December 2026. Implemented as described and tested, see [TESTS.md](TESTS.md). **No outside
 cryptographer has reviewed it. It must not protect real people until that review is done.**
 

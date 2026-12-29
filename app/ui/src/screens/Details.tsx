@@ -38,6 +38,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
     await attempt(run('rooms.change', { room: room.id, ...args }))
     await onChange()
   }
+  const heir = info.people.find((one) => one.user_id === info.heir)
   const leave = async () => {
     const left = await attempt(run('rooms.leave', { room: room.id }).then(() => true))
     if (left) openRoom.set(null)
@@ -105,7 +106,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
       )}
       {asking === 'leave' && (
         <Confirm title={gone ? 'Delete this chat?' : 'Leave this group?'} action={gone ? 'Delete' : 'Leave'} danger onDone={(yes) => (yes ? leave() : setAsking(null))}>
-          <p>{room.over ? 'It goes from your devices.' : info.direct ? 'It goes from your devices. The other person keeps their copy.' : 'You won’t get new messages from it, and it goes from your devices.'}</p>
+          <p>{room.over ? 'It goes from your devices.' : info.direct ? 'It goes from your devices. The other person keeps their copy.' : 'You won’t get new messages from it, and it goes from your devices.'}{heir && ` You’re its only admin, so ${heir.name ?? shortName(heir.user_id)} becomes one.`}</p>
         </Confirm>
       )}
       {asking === 'block' && other && (

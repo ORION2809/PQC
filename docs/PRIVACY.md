@@ -1,4 +1,8 @@
-# What the app does with data
+# Privacy: what Nacre Chat's servers can see, and what they can't
+
+The chat server can't read messages or files, and the media server can't hear or watch calls. They do see who talks to
+whom, when and how much, and the names of people and chats. Below is the whole list, taken from the code. In plainer words,
+and compared with ordinary Matrix: [what can a Matrix chat server see?](https://orion2809.github.io/PQC/what-a-chat-server-sees/)
 
 This describes what the code does. It isn't a privacy policy: whoever runs the servers has to write one,
 with their name, place and contact, and have it checked. The app stores ask for it too.

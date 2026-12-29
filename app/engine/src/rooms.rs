@@ -167,6 +167,7 @@ impl Engine {
             "rooms.leave" => {
                 let RoomArg { room } = parse(args)?;
                 let room = self.room(&active, &room)?;
+                hand_over(&room).await;
                 active.delete_chat(&room).await?;
                 self.emit("rooms.list", room_list(&active).await?);
                 let (engine, account) = (self.clone(), Arc::downgrade(&active));
@@ -988,6 +989,69 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
     }
 }
 
+fn is_admin(member: &RoomMember) -> bool {
+    match member.normalized_power_level() {
+        UserPowerLevel::Infinite => true,
+        UserPowerLevel::Int(level) => level >= Int::from(50),
+        _ => false,
+    }
+}
+
+/// Who has to become admin when this person goes, because no other admin would be left: whoever
+/// joined first. Nobody could rename the group, take someone out or name an admin ever again.
+async fn heir(room: &Room, members: &[RoomMember]) -> Option<OwnedUserId> {
+    if room.state() != RoomState::Joined || is_direct(room).await {
+        return None;
+    }
+    let own = room.own_user_id();
+    let me = members.iter().find(|member| member.user_id() == own)?;
+    let there = |member: &&RoomMember| {
+        member.user_id() != own && *member.membership() == MembershipState::Join
+    };
+    if !me.can_send_state(StateEventType::RoomPowerLevels)
+        || members.iter().filter(there).any(is_admin)
+    {
+        return None;
+    }
+    let since = |member: &&RoomMember| {
+        let at = member.event().origin_server_ts();
+        (at.is_none(), at, member.user_id().to_owned())
+    };
+    let first = members.iter().filter(there).min_by_key(since)?;
+    Some(first.user_id().to_owned())
+}
+
+/// Leaves a group with an admin, before the only one goes. It's no reason to stay if that fails.
+async fn hand_over(room: &Room) {
+    let Ok(members) = members(room).await else {
+        return;
+    };
+    if let Some(user) = heir(room, &members).await
+        && let Err(error) = room
+            .update_power_levels(vec![(&user, Int::from(100))])
+            .await
+    {
+        tracing::warn!("The group is left without an admin: {error}");
+    }
+}
+
+/// The same for every group, before an account goes. The password has to be right already.
+pub(crate) async fn hand_all_over(client: &Client, password: &str) -> Result<()> {
+    let mut left_alone = Vec::new();
+    for room in client.joined_rooms() {
+        if let Ok(members) = members(&room).await
+            && heir(&room, &members).await.is_some()
+        {
+            left_alone.push(room);
+        }
+    }
+    if !left_alone.is_empty() {
+        crate::account::check_password(client, password).await?;
+        join_all(left_alone.iter().map(hand_over)).await;
+    }
+    Ok(())
+}
+
 async fn info(room: &Room) -> Result<Value> {
     let members = members(room).await?;
     let own = room.own_user_id();
@@ -1009,11 +1073,7 @@ async fn info(room: &Room) -> Result<Value> {
                 "user_id": member.user_id(),
                 "name": member.name(),
                 "avatar": member.avatar_url(),
-                "admin": match member.normalized_power_level() {
-                    UserPowerLevel::Infinite => true,
-                    UserPowerLevel::Int(level) => level >= Int::from(50),
-                    _ => false,
-                },
+                "admin": is_admin(member),
                 "invited": *member.membership() == MembershipState::Invite,
                 "me": member.user_id() == own,
                 "keys": keys.filter(|_| member.user_id() != own),
@@ -1032,6 +1092,7 @@ async fn info(room: &Room) -> Result<Value> {
         "encrypted": room.encryption_state().is_encrypted(),
         "disappearing": disappearing(room).await,
         "people": people,
+        "heir": heir(room, &members).await,
         "can": {
             "rename": can(|me| me.can_send_state(StateEventType::RoomName)),
             "invite": can(|me| me.can_invite()),

@@ -85,7 +85,8 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     await page.getByLabel('Recovery key').fill(owner.key)
     await g.button('Approve with the key').click()
     await page.getByRole('heading', { name: 'Chats' }).waitFor({ timeout: 60_000 })
-    g.since = g.approved = Date.now()
+    g.since = Date.now()
+    g.approved = book.now()
   }
   async function another(owner, size, name) {
     const one = await gadget(owner, size, name)
