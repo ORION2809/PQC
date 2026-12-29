@@ -27,7 +27,7 @@
 <p>So an ML-KEM-768 key is 37 times as large as an X25519 key. That sounds dramatic, until you set it beside a photo of three million bytes.</p>
 </section>
 
-{{still:publish|A large disc of mother-of-pearl plates passes through a bronze ring that stands for the chat server|One plate is one byte: the 1,568 of an ML-KEM-1024 public key on their way through a server. An X25519 key would be the small cluster of 32.}}
+{{still:publish|A large disc of mother-of-pearl plates passes through a bronze ring that stands for the chat server|One plate is one byte: the 1,568 of an ML-KEM-1024 public key on their way through a server. An X25519 key would be a cluster of 32.}}
 
 <section><h2>The time</h2>
 <p>Measured on one core of an ordinary computer, with the cautious, portable version of the code and not the fastest one:</p>
@@ -56,10 +56,10 @@
 <section><h2>In a group</h2>
 <p>This is where the bytes add up, because a new group key goes to each device by itself.</p>
 <dl class="bars">
-<div style="--w:3"><dt>10 devices</dt><dd>60 KB</dd></div>
-<div style="--w:17"><dt>50 devices</dt><dd>300 KB</dd></div>
-<div style="--w:33"><dt>100 devices</dt><dd>600 KB</dd></div>
-<div style="--w:100"><dt>300 devices</dt><dd>1.8 MB</dd></div>
+<div><dt><b>60 KB</b> for 10 devices</dt><dd style="--w:3.3"></dd></div>
+<div><dt><b>300 KB</b> for 50 devices</dt><dd style="--w:16.7"></dd></div>
+<div><dt><b>600 KB</b> for 100 devices</dt><dd style="--w:33.3"></dd></div>
+<div><dt><b>1.8 MB</b> for 300 devices</dt><dd style="--w:100"></dd></div>
 </dl>
 <p>The figure for 300 devices is from Nacre’s design, about 6 KB each. The others follow from it. If the devices have never talked before, it’s twice that. Then the key serves for up to 100 messages or a day. Split over 100 messages, a group of 50 devices pays about 6 KB per message, less than a sticker.</p>
 <p>On the server that’s small change, but not nothing: each of these small packets is stored until its device picks it up.</p>
