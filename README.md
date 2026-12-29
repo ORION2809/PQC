@@ -122,7 +122,7 @@ The full story: [design](docs/DESIGN.md) · [decisions and reasons](docs/DECISIO
 | Messages, reactions, and which message someone answers | Who has an account, their name and picture |
 | Photos, files and voice messages | Who is in which chat, and the chat's name and picture |
 | Sound and picture of calls | Who writes to or calls whom, when, and how much |
-| The keys, the recovery key and the encrypted backup of old messages | IP addresses, device names, and how far someone has read |
+| The keys, the recovery key and the encrypted backup of old messages | IP addresses, device names, how far someone has read, and whom they blocked |
 
 A server set up as below deletes messages and files after 30 days. The devices keep theirs. There is no
 other copy: whoever loses their only phone loses what was older. More in [docs/PRIVACY.md](docs/PRIVACY.md).
