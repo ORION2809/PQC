@@ -71,7 +71,7 @@ sudo nacre-invite 10 48    # ten people, two days</code></pre></li>
 <section id="what-it-costs">
 <h2>What it costs</h2>
 <p>The software is free, under the Apache License 2.0. Synapse, which it uses, has a licence of its own, the AGPL: running it as it is asks nothing of you.</p>
-<p>The machine can be free as well. Oracle’s always-free offer covers one Arm server with 2 processors and 12 GB of memory, 200 GB of disk and 10 TB of traffic a month, as of December 2026. It isn’t always available in every region. <a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/HOSTING.md">A workflow in the repository</a> can make that machine for you, and stops before anything would cost money. Any paid server of that size works too.</p>
+<p>The machine can be free as well. Oracle’s always-free offer covers one Arm server with 2 processors and 12 GB of memory, 200 GB of disk and 10 TB of traffic a month, as of December 2026. It isn’t always available in every region. <a href="https://github.com/ORION2809/PQC/blob/main/docs/HOSTING.md">A workflow in the repository</a> can make that machine for you, and stops before anything would cost money. Any paid server of that size works too.</p>
 <p>What remains is your time, and somebody who feels responsible.</p>
 </section>
 
@@ -85,8 +85,8 @@ sudo nacre-invite 10 48    # ten people, two days</code></pre></li>
 <section id="backups-and-what-a-break-in-means">
 <h2>Backups, and what a break-in means</h2>
 <p>The database is copied every night, and each copy is kept for two days. That’s short on purpose: messages and files are deleted after 30 days, and older copies would keep them alive. You can change the time in <code>/etc/nacre/answers</code>.</p>
-<p>If you ever have to go back to a copy, use <code>sudo nacre-restore</code> and nothing else. It tells the apps first that the server was put back. Without that, every device looks as if it had been removed, and deletes what it holds. <a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/HOSTING.md#going-back-to-a-copy">What a copy can’t bring back</a> is in the guide.</p>
-<p>Someone who takes the whole machine gets names, members and times. They get no message, no file, no call, and no key that opens one. They do get the sign-ins that are active at that moment, and could use them to act towards the server in people’s names. The repository has <a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/HOSTING.md#after-a-break-in">the steps that make a stolen copy worthless</a>.</p>
+<p>If you ever have to go back to a copy, use <code>sudo nacre-restore</code> and nothing else. It tells the apps first that the server was put back. Without that, every device looks as if it had been removed, and deletes what it holds. <a href="https://github.com/ORION2809/PQC/blob/main/docs/HOSTING.md#going-back-to-a-copy">What a copy can’t bring back</a> is in the guide.</p>
+<p>Someone who takes the whole machine gets names, members and times. They get no message, no file, no call, and no key that opens one. They do get the sign-ins that are active at that moment, and could use them to act towards the server in people’s names. The repository has <a href="https://github.com/ORION2809/PQC/blob/main/docs/HOSTING.md#after-a-break-in">the steps that make a stolen copy worthless</a>.</p>
 </section>
 
 <section id="how-big-can-it-get">

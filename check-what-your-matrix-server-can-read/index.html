@@ -150,7 +150,7 @@ ORDER BY origin_server_ts DESC LIMIT 1;</code></pre>
 <h2>What this test can’t show</h2>
 <p>It shows what lies on the disk today. It doesn’t show what an admin or a changed server could try. Synapse has, for example, <a href="https://element-hq.github.io/synapse/latest/admin_api/user_admin_api.html">a command that lets an admin act as any user</a>. That gives no keys for old encrypted messages, but it does let someone write in that person’s name. A server could also add a device or a person to a room. Against that, people verify each other’s devices in the app.</p>
 <p>It also doesn’t say anything about the future. The sealed messages were sealed with keys that travelled <a href="../is-matrix-quantum-safe/">under elliptic curves</a>, which a large quantum computer could undo one day. For that, the kind of key has to change.</p>
-<p>Nacre, the project behind this site, runs such a search by itself: on every change, made-up people chat and send files, and then the server’s database and folders are searched for all of it. <a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/TESTS.md">What was tested is written down here.</a> It’s still early work, and no outside expert has reviewed it. A search that finds nothing is a good sign, and not a proof.</p>
+<p>Nacre, the project behind this site, runs such a search by itself: on every change, made-up people chat and send files, and then the server’s database and folders are searched for all of it. <a href="https://github.com/ORION2809/PQC/blob/main/docs/TESTS.md">What was tested is written down here.</a> It’s still early work, and no outside expert has reviewed it. A search that finds nothing is a good sign, and not a proof.</p>
 </section>
 
 <section id="questions-and-short-answers">
