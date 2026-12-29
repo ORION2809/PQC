@@ -13,7 +13,7 @@ use std::{
 
 use matrix_sdk::{
     Room,
-    deserialized_responses::EncryptionInfo,
+    deserialized_responses::{EncryptionInfo, TimelineEvent},
     event_handler::RawEvent,
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, RoomId,
@@ -84,7 +84,8 @@ pub(crate) fn is_over<T>(event: &Raw<T>) -> bool {
     expires_at(event).is_some_and(|at| at <= now())
 }
 
-/// An edit carries no time of its own. The first version has it.
+/// An edit carries no time of its own. The first version has it. If that isn't here, the time that
+/// holds in this chat counts.
 pub(crate) async fn edits_what_is_over<T>(room: &Room, event: &Raw<T>) -> bool {
     let json: Value = event.deserialize_as_unchecked().unwrap_or_default();
     let relation = &json["content"]["m.relates_to"];
@@ -93,8 +94,21 @@ pub(crate) async fn edits_what_is_over<T>(room: &Room, event: &Raw<T>) -> bool {
         .filter(|_| relation["rel_type"] == "m.replace")
         .and_then(|id| EventId::parse(id).ok());
     let Some(first) = first else { return false };
-    let first = room.load_or_fetch_event(&first, None).await;
-    first.is_ok_and(|first| is_over(first.raw()))
+    if let Some(first) = on_this_device(room, &first).await {
+        return is_over(first.raw());
+    }
+    let sent = sane(json["origin_server_ts"].as_u64().unwrap_or(0));
+    let seconds = crate::rooms::disappearing(room).await;
+    seconds.is_some_and(|seconds| sent + seconds * 1000 <= now())
+}
+
+/// This device's own copy of a message. Asking the server for one that isn't here would tell it which
+/// messages belong together, or what someone was looking for.
+pub(crate) async fn on_this_device(room: &Room, event: &EventId) -> Option<TimelineEvent> {
+    let client = room.client();
+    let cache = client.event_cache()?;
+    let (cache, _guard) = cache.room(room.room_id()).await.ok()?;
+    cache.find_event(event).await.ok().flatten()
 }
 
 /// Delete a message for everyone, with every earlier version of it. The server
@@ -163,14 +177,7 @@ pub(crate) fn is_deleted<T>(event: &Raw<T>) -> bool {
 
 /// Whether this device's own copy of a message was deleted.
 pub(crate) async fn is_deleted_here(room: &Room, event: &EventId) -> bool {
-    let client = room.client();
-    let Some(cache) = client.event_cache() else {
-        return false;
-    };
-    let Ok((cache, _guard)) = cache.room(room.room_id()).await else {
-        return false;
-    };
-    let known = cache.find_event(event).await.ok().flatten();
+    let known = on_this_device(room, event).await;
     known.is_some_and(|known| is_deleted(known.raw()))
 }
 
