@@ -64,11 +64,12 @@ R_new || C   = HKDF-SHA-256(salt = R_old,
 <section><h2>What healing means here</h2>
 <p>Two promises come from a ratchet, and they point in opposite directions.</p>
 <ul>
-<li><b>Backwards:</b> someone who steals a phone’s keys can’t open the messages before that moment, because the keys for those are gone.</li>
+<li><b>Backwards:</b> someone who steals the keys of a session can’t open what came through it before that moment, because the keys for that are gone.</li>
 <li><b>Forwards:</b> once both sides have written again, the stolen keys no longer open anything new. Fresh secrets went into the mix that the thief never saw.</li>
 </ul>
 <p>With a hybrid ratchet, both hold even if one of the two methods falls. A start that is quantum-safe with an ordinary ratchet behind it would protect the recording, but would never heal from a stolen key against an attacker who can break X25519.</p>
 <p>A limit of this design: if only one side ever writes, nothing turns, so nothing heals. That’s how Olm has always been.</p>
+<p>And a ratchet protects what’s on its way, not what has arrived. A phone keeps its history, or nobody could scroll back. Whoever gets into the phone gets that, with any messenger.</p>
 </section>
 
 <section><h2>Three ways to pay for it</h2>

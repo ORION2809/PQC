@@ -40,7 +40,7 @@
   <p>X25519 has protected chats for years, but a large quantum computer could undo it. None is known to exist. A recording made today can wait for one, or for a better idea: since December 2026, some experts suspect that curves of this size are weaker than thought.</p>
   <p>ML-KEM is made to withstand that machine, but it’s young. So Nacre never picks one. It uses both for every message key. <a href="{{p:harvest-now-decrypt-later}}">Which chat apps do this already?</a></p>
   <p class="hint">Point at any plate, or press it, to read its byte.</p>
-  <p class="src"><a href="https://csrc.nist.gov/pubs/fips/203/final">FIPS 203</a> <a href="https://github.com/ORION2809/PQC/blob/30f074c/core/vodozemac/src/types/mlkem.rs#L69">mlkem.rs</a></p>
+  <p class="src"><a href="https://csrc.nist.gov/pubs/fips/203/final">FIPS 203</a> <a href="https://github.com/ORION2809/PQC/blob/5e461f3/core/vodozemac/src/types/mlkem.rs#L69">mlkem.rs</a></p>
   </div>
 </div></div></section>
 
@@ -49,7 +49,7 @@
   <h2>The handshake</h2>
   <p>Alice wants to write to Bob, who’s asleep. Between them stands a server that can’t read what they write: the ring.</p>
   <p><b>Bob left keys there earlier.</b> Each one-time key has two halves, X25519 and ML-KEM-1024, signed twice: with <b>Ed25519</b> and <b>ML-DSA-65</b>. Each signature covers both halves, so the server can’t swap one, or drop the new one and hope that nobody notices. What it could do is hand out keys of its own, the very first time. Comparing seven pictures with Bob is what shows that they’re really his.</p>
-  <p class="src"><a href="{{p:post-quantum-matrix}}">What this changes in Matrix</a> <a href="https://github.com/ORION2809/PQC/blob/30f074c/docs/DESIGN.md#4-session-setup">Design, section 4</a></p>
+  <p class="src"><a href="{{p:post-quantum-matrix}}">What this changes in Matrix</a> <a href="https://github.com/ORION2809/PQC/blob/5e461f3/docs/DESIGN.md#4-session-setup">Design, section 4</a></p>
   </div>
 </div></div></section>
 <section class="scene" id="agree" data-still="agree" style="--len:1.9"><div class="stick"><div class="panel">
@@ -87,7 +87,7 @@
   </div>
   </div>
   <div class="say more">
-  <p class="src"><a href="https://github.com/ORION2809/PQC/blob/30f074c/core/vodozemac/src/olm/shared_secret.rs#L111">shared_secret.rs</a></p>
+  <p class="src"><a href="https://github.com/ORION2809/PQC/blob/5e461f3/core/vodozemac/src/olm/shared_secret.rs#L111">shared_secret.rs</a></p>
   </div>
 </div></div></section>
 
@@ -102,12 +102,13 @@
     <label for="turn">Chamber <output id="turnNo" for="turn">6</output></label>
     <input type="range" id="turn" min="0" max="12" value="6" step="1">
     <dl class="pair"><div><dt>Message</dt><dd id="turnLine" class="plain"></dd></div><div><dt>Root key</dt><dd id="turnRoot"></dd></div></dl>
-    <div class="row"><button type="button" id="stealChain">Steal this chain key</button><button type="button" id="stealAll">Steal the whole phone’s keys</button></div>
+    <div class="row"><button type="button" id="stealChain">Steal this chain key</button><button type="button" id="stealAll">Steal all keys of that moment</button></div>
     <p class="says" id="turnSays" aria-live="polite">Steal something and see how far it gets you. Gold chambers are the ones that open.</p>
   </div>
   </div>
   <div class="say more">
-  <p class="src"><a href="{{p:post-quantum-double-ratchet}}">The ratchet, byte by byte</a> <a href="https://github.com/ORION2809/PQC/blob/30f074c/core/vodozemac/src/olm/session/root_key.rs#L109">root_key.rs</a> <a href="https://github.com/ORION2809/PQC/blob/30f074c/docs/DESIGN.md#5-ratchet">Design, section 5</a></p>
+  <p class="small">A ratchet protects what’s on its way. What’s already on a phone is only as safe as the phone itself.</p>
+  <p class="src"><a href="{{p:post-quantum-double-ratchet}}">The ratchet, byte by byte</a> <a href="https://github.com/ORION2809/PQC/blob/5e461f3/core/vodozemac/src/olm/session/root_key.rs#L109">root_key.rs</a> <a href="https://github.com/ORION2809/PQC/blob/5e461f3/docs/DESIGN.md#5-ratchet">Design, section 5</a></p>
   </div>
 </div></div></section>
 
@@ -124,7 +125,7 @@
   </div>
   <div class="say more">
   <p>The app’s own library got a harder time: <b>more than 1.5 billion</b> random inputs in two hours, without a crash or a hang. That shows this door didn’t fall over in two hours. It doesn’t show that there’s no other way in.</p>
-  <p class="src"><a href="https://github.com/ORION2809/PQC/tree/30f074c/core/vodozemac/afl/olm-v3-decryption">The fuzzer</a> <a href="https://github.com/ORION2809/PQC/blob/30f074c/docs/TESTS.md">All tests</a></p>
+  <p class="src"><a href="https://github.com/ORION2809/PQC/tree/5e461f3/core/vodozemac/afl/olm-v3-decryption">The fuzzer</a> <a href="https://github.com/ORION2809/PQC/blob/5e461f3/docs/TESTS.md">All tests</a></p>
   </div>
 </div></div></section>
 
@@ -143,7 +144,7 @@
   <div class="say more">
   <p>It also knows who has an account, who is in which chat, who wrote or called and when, how much, and from which IP address. Names and pictures of people and chats, and how far each person has read, aren’t encrypted either. Running the server yourself decides who gets to see it.</p>
   <p>It can’t read or forge a message, but it can hold messages back, delete them, and put someone into a group. The app shows everyone who is in a chat.</p>
-  <p class="src"><a href="{{p:what-a-chat-server-sees}}">The whole list, explained</a> <a href="https://github.com/ORION2809/PQC/blob/30f074c/docs/PRIVACY.md">Everything it can see</a> <a href="https://github.com/ORION2809/PQC/blob/30f074c/tests/check_server_is_blind.py">The test that searches it</a></p>
+  <p class="src"><a href="{{p:what-a-chat-server-sees}}">The whole list, explained</a> <a href="https://github.com/ORION2809/PQC/blob/5e461f3/docs/PRIVACY.md">Everything it can see</a> <a href="https://github.com/ORION2809/PQC/blob/5e461f3/tests/check_server_is_blind.py">The test that searches it</a></p>
   </div>
 </div></div></section>
 
@@ -161,7 +162,7 @@
   </div>
   <div class="say more">
   <p class="small">Tested with 60 people in one group. For 300 devices, handing out one key takes about 1.8 MB, and twice that if every session is new.</p>
-  <p class="src"><a href="https://github.com/ORION2809/PQC/blob/30f074c/docs/DESIGN.md#6-groups">Design, section 6</a></p>
+  <p class="src"><a href="https://github.com/ORION2809/PQC/blob/5e461f3/docs/DESIGN.md#6-groups">Design, section 6</a></p>
   </div>
 </div></div></section>
 
@@ -179,7 +180,7 @@
   </div>
   <div class="say more">
   <p class="small">Live: this drawing is encrypted here with AES-256-GCM, frame by frame. A few bytes of each frame, its size and its timing stay readable to the server, and so do who’s in the call and who’s talking.</p>
-  <p class="src"><a href="{{p:post-quantum-calls}}">How calls are sealed</a> <a href="https://github.com/ORION2809/PQC/blob/30f074c/docs/DESIGN.md#7-calls">Design, section 7</a> <a href="https://github.com/ORION2809/PQC/blob/30f074c/docs/evidence/interface/outsider.json">What a listener got</a></p>
+  <p class="src"><a href="{{p:post-quantum-calls}}">How calls are sealed</a> <a href="https://github.com/ORION2809/PQC/blob/5e461f3/docs/DESIGN.md#7-calls">Design, section 7</a> <a href="https://github.com/ORION2809/PQC/blob/5e461f3/docs/evidence/interface/outsider.json">What a listener got</a></p>
   </div>
 </div></div></section>
 
@@ -199,18 +200,18 @@
   <section aria-labelledby="h-test"><h2 id="h-test">What was tested</h2>
     <p class="wide">On every change, made-up people sign up, chat, call and lose their connection, and meet a server that cheats. Then the server’s database and files are searched for every message and file they sent.</p>
     <dl class="figures">
-      <div><dt>steps on an Android 15 emulator</dt><dd>46 of 46</dd></div>
-      <div><dt>steps on a clean Arm server</dt><dd>43 of 43</dd></div>
+      <div><dt>steps on an Android 15 emulator</dt><dd>47 of 47</dd></div>
+      <div><dt>steps on a clean Arm server</dt><dd>44 of 44</dd></div>
       <div><dt>messages and files from the test people that could be read on the server</dt><dd>0</dd></div>
       <div><dt>tests of the encryption library, and a second version in Python that gets the same results</dt><dd>241</dd></div>
     </dl>
-    <p class="wide"><a href="https://github.com/ORION2809/PQC/actions/runs/52404412542">Android</a> and <a href="https://github.com/ORION2809/PQC/actions/runs/52404412526">server</a>: runs of 28 December 2026, with the last version before the second signature. <a href="https://github.com/ORION2809/PQC/actions/runs/52413110660">Library</a>: 29 December, with it. <b>The iPhone is behind:</b> its last full passes, 40 of 40 steps, were with older versions of the app, <a href="https://github.com/ORION2809/PQC/actions/runs/52232401941">on iOS 18</a> on 28 December and <a href="https://github.com/ORION2809/PQC/blob/30f074c/docs/evidence/iphone-26/README.md">on iOS 26</a> on 24 December. The newest version hasn’t got through the whole test there yet. This page’s own copy of the protocol opens the app’s test messages too.</p>
+    <p class="wide">Runs of 29 December 2026: <a href="https://github.com/ORION2809/PQC/actions/runs/52442292997">Android</a>, <a href="https://github.com/ORION2809/PQC/actions/runs/52434068985">server</a>, <a href="https://github.com/ORION2809/PQC/actions/runs/52442292962">library</a>. <b>The iPhone is behind:</b> its last full passes, 40 of 40 steps, were with older versions of the app, <a href="https://github.com/ORION2809/PQC/actions/runs/52232401941">on iOS 18</a> on 28 December and <a href="https://github.com/ORION2809/PQC/blob/5e461f3/docs/evidence/iphone-26/README.md">on iOS 26</a> on 24 December. The newest version hasn’t got through the whole test there yet. This page’s own copy of the protocol opens the app’s test messages too.</p>
   </section>
   <section aria-labelledby="h-ask"><h2 id="h-ask">Questions you might have</h2>
     <details><summary>Signal and iMessage already do this. Why another one?</summary><p>They do, and WhatsApp has begun to. If you want a private messenger today, use Signal. Nacre’s point is to have chats and calls on a server of your own, with code that anyone can check.</p></details>
     <details><summary>Why a full ML-KEM exchange at every turn?</summary><p>Apple’s PQ3 uses the same two sizes but renews about every 50 messages. Signal spreads the bytes over many messages. Both save data. These sessions carry keys and not chat text, so messages are few, and the simple form is far easier to review. It costs about 3 KB a message.</p></details>
     <details><summary>Can a server talk the app into older encryption?</summary><p>There’s no older mode to talk it into. If a server withholds keys, offers older ones, or changes a contact’s identity later, the message isn’t sent, and the app says so. At the very first contact, comparing seven pictures is what shows that the keys are really theirs. The price: Nacre can’t chat with ordinary Matrix apps.</p></details>
-    <details><summary>What was changed in the libraries?</summary><p>Two forks. <code>vodozemac</code> got version 3 of the Olm protocol, next to the versions it had. <code>matrix-rust-sdk</code> got a mode that allows nothing else. <a href="https://github.com/ORION2809/PQC/blob/30f074c/UPSTREAM.md">Every changed file is listed.</a> Synapse and LiveKit run as they come.</p></details>
+    <details><summary>What was changed in the libraries?</summary><p>Two forks. <code>vodozemac</code> got version 3 of the Olm protocol, next to the versions it had. <code>matrix-rust-sdk</code> got a mode that allows nothing else. <a href="https://github.com/ORION2809/PQC/blob/5e461f3/UPSTREAM.md">Every changed file is listed.</a> Synapse and LiveKit run as they come.</p></details>
     <details><summary>Which ML-KEM code does it use?</summary><p>libcrux, always its portable version, because that’s the one best covered by machine-checked proofs. Starting a session takes about 0.3 ms on one core of the test computer.</p></details>
     <details><summary>What happens to old messages?</summary><p>The server deletes messages and files after 30 days, and its nightly copies are gone two days later. Your devices keep theirs. Very large files are kept once you’ve opened them. Whoever loses their only phone loses what’s older. That was a choice: a break-in should find little.</p></details>
   </section>
