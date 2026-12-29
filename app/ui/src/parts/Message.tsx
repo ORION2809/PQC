@@ -1,5 +1,6 @@
 import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, FileText, Forward, Hourglass, LockKeyholeOpen, Pause, Pencil, Phone, PhoneMissed, Play, RotateCcw, ShieldAlert, SmilePlus, Trash2, TriangleAlert, Video } from 'lucide-react'
-import { type ReactNode, memo, useEffect, useRef, useState } from 'react'
+import { type MouseEvent, type ReactNode, memo, useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, length, machine, membership, profileChange, size, thumbnail, shortName } from '../format'
 import { callWords, setting } from '../notes'
@@ -330,6 +331,21 @@ function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose
   const { url, failed } = useMedia(file.source, file.info?.mimetype, kind === 'image', file.info?.size)
   const box = useRef<HTMLDialogElement>(null)
   useEffect(() => modal(box.current!), [])
+  const stage = useRef<HTMLDivElement>(null)
+  /** How wide it is while someone looks at it closely. */
+  const [wide, setWide] = useState<number | null>(null)
+  /** Closer to where they pressed, or back. A long screenshot gets as wide as the window. */
+  function closer(event: MouseEvent<HTMLImageElement>) {
+    event.stopPropagation()
+    if (wide) return setWide(null)
+    const { left, top, width, height } = event.currentTarget.getBoundingClientRect()
+    const { clientWidth, clientHeight } = stage.current!
+    const times = Math.min(event.currentTarget.naturalWidth / width, Math.max(clientWidth / width, clientHeight / height, 2.5))
+    if (times < 1.2) return onClose()
+    const [x, y] = [event.clientX - left, event.clientY - top]
+    flushSync(() => setWide(width * times))
+    stage.current!.scrollTo(x * times - clientWidth / 2, y * times - clientHeight / 2)
+  }
   return (
     <dialog ref={box} className="viewer" onCancel={onClose} onClick={(event) => (event.target as HTMLElement).tagName !== 'VIDEO' && onClose()} aria-label={file.name}>
       <header onClick={(event) => event.stopPropagation()}>
@@ -337,7 +353,7 @@ function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose
         <button type="button" onClick={() => save(file)}>Save</button>
         <button type="button" onClick={onClose}>Close</button>
       </header>
-      {url ? kind === 'image' ? <img src={url} alt={file.name} /> : <video src={url} controls autoPlay playsInline /> : failed ? <p>Nacre can’t show this file. You can still save it.</p> : <span className="spinner" />}
+      {url ? kind === 'image' ? <div ref={stage} className="viewer-stage" data-large={Boolean(wide)} tabIndex={wide ? 0 : undefined}><img src={url} alt={file.name} onClick={closer} style={wide ? { width: wide } : undefined} /></div> : <video src={url} controls autoPlay playsInline /> : failed ? <p>Nacre can’t show this file. You can still save it.</p> : <span className="spinner" />}
     </dialog>
   )
 }

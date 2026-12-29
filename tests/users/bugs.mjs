@@ -3263,6 +3263,32 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !came ? null : shown.length !== 2 || !mine.some((one) => one.file === `one ${mark}.bin`) || mine.some((one) => one.reply) || stays !== `it was changed ${mark}`, seen: { shown, stays, mine } }
     },
   },
+  B148: {
+    words: 'A long screenshot, of a whole chat or a receipt, arrives so small that nobody can read it, and there’s no way to look at a picture more closely',
+    async run({ ann, ben, pair }) {
+      await ann.enter(pair); await ben.enter(pair)
+      await ann.page.evaluate(async () => {
+        const one = document.createElement('canvas'); one.width = 1080; one.height = 9000
+        const pen = one.getContext('2d'); pen.fillStyle = '#fff'; pen.fillRect(0, 0, 1080, 9000); pen.fillStyle = '#111'; pen.font = '34px sans-serif'
+        for (let y = 60; y < 9000; y += 60) pen.fillText(`Line at ${y}: the train leaves at 7:15`, 40, y)
+        const blob = await new Promise((done) => one.toBlob(done, 'image/png'))
+        const data = new DataTransfer(); data.items.add(new File([blob], 'the whole chat.png', { type: 'image/png' }))
+        document.querySelector('.conversation').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }))
+      })
+      await ann.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click()
+      const came = ben.page.getByRole('button', { name: /^Open photo the whole chat/ }).last()
+      await came.waitFor({ timeout: 40_000 }); await wait(1000)
+      await came.click()
+      const picture = ben.page.locator('.viewer img'); await picture.waitFor({ timeout: 20_000 }); await wait(500)
+      const look = () => picture.evaluate((one) => ({ width: Math.round(one.getBoundingClientRect().width), points: one.naturalWidth, window: innerWidth }))
+      const before = await look()
+      await picture.click(); await wait(500)
+      const close = await until(look, 1000).catch(() => null)
+      const back = close && await picture.click().then(() => wait(500)).then(look).catch(() => null)
+      if (await ben.page.locator('.viewer').count()) await ben.page.locator('.viewer').getByRole('button', { name: 'Close' }).click()
+      return { there: before.points < 1000 || !close || close.width < Math.min(close.points, close.window) * 0.9 || back?.width !== before.width, seen: { before, close, back } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

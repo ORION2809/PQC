@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { cleaned, cleanVideo, kindOf, moves, plainName, sizeOf } from '../src/pictures.ts'
+import { cleaned, cleanVideo, kindOf, moves, plainName, sizeOf, scaleFor } from '../src/pictures.ts'
 
 /** Three points wide and two high. All but the last two have PLACE written into them, and png, gif and webp move. */
 const PICTURES = {
@@ -107,4 +107,18 @@ test('The name that a phone gave to a picture doesn’t say when it was made', (
   assert.equal(plainName('VID_20261229_165400.mp4', 'Video'), 'Video.mp4')
   assert.equal(plainName('20261229', 'Photo'), 'Photo')
   for (const name of ['Cat.jpg', 'Plan for the garden 2.png', 'Mont Blanc 4807.jpg', 'Imagine.png']) assert.equal(plainName(name, 'Photo'), name)
+})
+
+test('a long screenshot stays readable, and a photo gets as small as before', () => {
+  const small = (width, height, ...rest) => { const scale = scaleFor(width, height, ...rest); return [Math.round(width * scale), Math.round(height * scale)] }
+  assert.deepEqual(small(4000, 3000, 2560, 1080), [2560, 1920])
+  assert.deepEqual(small(1440, 3200, 2560, 1080), [1152, 2560])
+  assert.deepEqual(small(800, 600, 2560, 1080), [800, 600])
+  assert.deepEqual(small(1080, 12000, 2560, 1080), [1080, 12000])
+  // What no system can draw any more gets smaller.
+  const [width, height] = small(1080, 60000, 2560, 1080)
+  assert.ok(height <= 16_000 && width * height <= 16e6)
+  assert.deepEqual(small(4000, 3000, 640, 320, 1e6), [640, 480])
+  const [w, h] = small(1080, 12000, 640, 320, 1e6)
+  assert.ok(w > 250 && w * h <= 1.01e6, `${w} x ${h}`)
 })

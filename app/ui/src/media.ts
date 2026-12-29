@@ -1,7 +1,7 @@
 /** Files: opening encrypted ones, and getting ones ready to send. All of it happens on the device. */
 import { useEffect, useState } from 'react'
 import { run } from './engine'
-import { cleaned, cleanVideo, kindOf, moves, plainName, sizeOf } from './pictures'
+import { cleaned, cleanVideo, kindOf, moves, plainName, sizeOf, scaleFor } from './pictures'
 import { notHere, useStore } from './store'
 import { PHONE } from './system'
 import type { MediaSource } from './types'
@@ -184,8 +184,8 @@ export type Ready = {
   thumbnail_height?: number
 }
 
-async function shrink(source: CanvasImageSource, width: number, height: number, longest: number, quality: number) {
-  const scale = Math.min(1, longest / Math.max(width, height))
+async function shrink(source: CanvasImageSource, width: number, height: number, longest: number, quality: number, shortest?: number, points?: number) {
+  const scale = scaleFor(width, height, longest, shortest, points)
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(1, Math.round(width * scale))
   canvas.height = Math.max(1, Math.round(height * scale))
@@ -205,8 +205,8 @@ async function redrawn(file: Blob) {
   if (!picture) return null
   try {
     return {
-      full: await shrink(picture, picture.width, picture.height, 2560, 0.86),
-      small: await shrink(picture, picture.width, picture.height, 640, 0.72),
+      full: await shrink(picture, picture.width, picture.height, 2560, 0.86, 1080),
+      small: await shrink(picture, picture.width, picture.height, 640, 0.72, 320, 1e6),
     }
   } finally {
     picture.close()

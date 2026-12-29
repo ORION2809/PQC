@@ -278,3 +278,12 @@ export function plainName(name: string, kind: 'Photo' | 'Video'): string {
   const given = !/^(img|vid|pxl|mvimg|dsc|dcim|burst|screen|signal-|whatsapp|photo[-_ ]\d)|(19|20)\d\d\D?\d\d\D?\d\d|\d{9}/i.test(name)
   return given ? name : kind + (/\.\w{1,5}$/.exec(name)?.[0].toLowerCase() ?? '')
 }
+
+/**
+ * `longest`: how long the longer side may be. A screenshot of a whole page is so long that nobody could
+ * read it then. So the shorter side keeps up to `shortest`, within what every system can draw.
+ */
+export function scaleFor(width: number, height: number, longest: number, shortest = 0, points = 16e6) {
+  const [short, long] = [Math.min(width, height), Math.max(width, height)]
+  return Math.min(1, Math.max(longest / long, Math.min(shortest / short, Math.sqrt(points / (width * height)), 16_000 / long)))
+}
