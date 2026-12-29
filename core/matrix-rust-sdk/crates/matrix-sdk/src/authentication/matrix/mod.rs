@@ -18,9 +18,10 @@
 
 #[cfg(feature = "sso-login")]
 use std::future::Future;
-use std::{borrow::Cow, fmt, time::Duration};
+use std::{borrow::Cow, fmt, sync::Arc, time::Duration};
 
 use matrix_sdk_base::{SessionMeta, store::RoomLoadSettings};
+use matrix_sdk_common::executor::spawn;
 use ruma::{
     api::{
         OutgoingRequestExt,
@@ -37,11 +38,12 @@ use ruma::{
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokio::sync::watch;
 use tracing::{debug, error, info, instrument};
 
 use crate::{
     Client, Error, RefreshTokenError, Result,
-    authentication::AuthData,
+    authentication::{AuthData, RefreshResult},
     client::SessionChange,
     error::{HttpError, HttpResult},
     utils::UrlOrQuery,
@@ -64,6 +66,23 @@ const KEEP_TOKENS_PAUSE: Duration = Duration::from_millis(250);
 #[derive(Debug, Clone)]
 pub struct MatrixAuth {
     client: Client,
+}
+
+/// A token refresh in its own task. However that ends, the next one can begin
+/// before anyone hears of this one's result.
+struct UnderWay {
+    auth: MatrixAuth,
+    tell: watch::Sender<RefreshResult>,
+    result: RefreshResult,
+}
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        *self.auth.client.auth_ctx().refreshing.lock() = None;
+        if let Some(result) = self.result.take() {
+            self.tell.send_replace(Some(result));
+        }
+    }
 }
 
 /// Errors that can occur when using the SSO API.
@@ -512,66 +531,65 @@ impl MatrixAuth {
     /// [restore the session]: Client::restore_session
     /// [`ClientBuilder::handle_refresh_tokens()`]: crate::ClientBuilder::handle_refresh_tokens
     pub async fn refresh_access_token(&self) -> Result<(), RefreshTokenError> {
-        macro_rules! fail {
-            ($lock:expr, $err:expr) => {
-                let error = $err;
-                *$lock = Err(error.clone());
-                return Err(error);
-            };
-        }
-
-        let refresh_token_lock = &self.client.auth_ctx().refresh_token_lock;
-        let Ok(mut guard) = refresh_token_lock.try_lock() else {
-            // Somebody else is also doing a token refresh; wait for it to
-            // finish first.
-            return refresh_token_lock.lock().await.clone();
+        // The refresh runs in a task of its own. The one that asks for it can pause
+        // before it's done, to do something else first, and everything else that
+        // needs the server would wait for it, perhaps for ever.
+        let mut result = {
+            let mut refreshing = self.client.auth_ctx().refreshing.lock();
+            match refreshing.as_ref() {
+                Some(result) => result.clone(),
+                None => {
+                    let (tell, result) = watch::channel(None);
+                    *refreshing = Some(result.clone());
+                    let mut under_way = UnderWay { auth: self.clone(), tell, result: None };
+                    spawn(async move {
+                        let result = under_way.auth.refresh_access_token_now().await;
+                        under_way.result = Some(result);
+                        drop(under_way);
+                    });
+                    result
+                }
+            }
         };
+        match result.wait_for(Option::is_some).await {
+            Ok(result) => result.clone().expect("just waited for it"),
+            // The task was stopped.
+            Err(_) => Err(RefreshTokenError::MatrixAuth(Arc::new(HttpError::Ended))),
+        }
+    }
 
+    async fn refresh_access_token_now(&self) -> Result<(), RefreshTokenError> {
         let Some(mut session_tokens) = self.client.session_tokens() else {
-            fail!(guard, RefreshTokenError::RefreshTokenRequired);
+            return Err(RefreshTokenError::RefreshTokenRequired);
         };
         let Some(refresh_token) = session_tokens.refresh_token.clone() else {
-            fail!(guard, RefreshTokenError::RefreshTokenRequired);
+            return Err(RefreshTokenError::RefreshTokenRequired);
         };
 
         let request = refresh_token::v3::Request::new(refresh_token);
         let res = self.client.send_inner(request, None, Default::default()).await;
+        let res = res.map_err(|error| RefreshTokenError::MatrixAuth(error.into()))?;
 
-        match res {
-            Ok(res) => {
-                session_tokens.access_token = res.access_token;
-                if let Some(refresh_token) = res.refresh_token {
-                    session_tokens.refresh_token = Some(refresh_token);
-                }
-
-                if !self.keep_tokens(&session_tokens).await {
-                    fail!(guard, RefreshTokenError::NotSaved);
-                }
-
-                *guard = Ok(());
-                self.client.auth_ctx().set_session_tokens(session_tokens);
-
-                if let Some(save_session_callback) =
-                    self.client.inner.auth_ctx.save_session_callback.get()
-                    && let Err(err) = save_session_callback(self.client.clone())
-                {
-                    error!("when saving session after refresh: {err}");
-                }
-
-                _ = self
-                    .client
-                    .inner
-                    .auth_ctx
-                    .session_change_sender
-                    .send(SessionChange::TokensRefreshed);
-
-                Ok(())
-            }
-            Err(error) => {
-                let error = RefreshTokenError::MatrixAuth(error.into());
-                fail!(guard, error);
-            }
+        session_tokens.access_token = res.access_token;
+        if let Some(refresh_token) = res.refresh_token {
+            session_tokens.refresh_token = Some(refresh_token);
         }
+
+        if !self.keep_tokens(&session_tokens).await {
+            return Err(RefreshTokenError::NotSaved);
+        }
+
+        self.client.auth_ctx().set_session_tokens(session_tokens);
+
+        if let Some(save_session_callback) = self.client.inner.auth_ctx.save_session_callback.get()
+            && let Err(err) = save_session_callback(self.client.clone())
+        {
+            error!("when saving session after refresh: {err}");
+        }
+
+        _ = self.client.inner.auth_ctx.session_change_sender.send(SessionChange::TokensRefreshed);
+
+        Ok(())
     }
 
     /// Save the new tokens before the server sees them for the first time. A
@@ -584,6 +602,10 @@ impl MatrixAuth {
             match keep(tokens) {
                 Ok(()) => return true,
                 Err(error) => error!("The new session tokens couldn't be saved: {error}"),
+            }
+            // Another account can be here a moment later.
+            if self.client.inner.http_client.ended.is_cancelled() {
+                break;
             }
             matrix_sdk_common::sleep::sleep(KEEP_TOKENS_PAUSE).await;
         }

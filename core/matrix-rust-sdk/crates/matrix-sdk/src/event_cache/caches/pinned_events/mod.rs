@@ -33,7 +33,7 @@ use ruma::{
     room_version_rules::RoomVersionRules,
 };
 use tokio::sync::broadcast::Receiver;
-use tracing::{debug, instrument, trace, warn};
+use tracing::{debug, error, instrument, trace, warn};
 
 pub(super) use self::updates::PinnedEventsCacheUpdateSender;
 #[cfg(feature = "e2e-encryption")]
@@ -411,13 +411,22 @@ impl<'a> StateLockWriteGuard<'a, PinnedEventsCacheState> {
     async fn send_updates_to_store(&mut self, updates: Vec<Update<Event, Gap>>) -> Result<()> {
         let linked_chunk_id = OwnedLinkedChunkId::PinnedEvents(self.room_id.clone());
 
-        send_updates_to_store(
+        let result = send_updates_to_store(
             &self.store,
             linked_chunk_id,
             &self.state.linked_chunk_update_sender,
             updates,
         )
-        .await
+        .await;
+
+        // Not part of the upstream SDK, see `go_back_to_what_is_stored`.
+        if result.is_err()
+            && let Err(error) = self.reload_from_storage().await
+        {
+            error!(room_id = ?self.state.room_id, %error, "Couldn't go back to the stored events");
+        }
+
+        result
     }
 
     /// Notify subscribers of timeline updates.

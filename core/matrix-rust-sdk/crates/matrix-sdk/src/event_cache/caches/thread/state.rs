@@ -48,7 +48,7 @@ use super::{
             deduplicator::{DeduplicationOutcome, filter_duplicate_events},
             persistence::{
                 find_event, find_event_with_relations, load_linked_chunk_metadata,
-                send_updates_to_store,
+                go_back_to_what_is_stored, send_updates_to_store,
             },
             states::{ReloadPreprocessing, StateLockReadGuard, StateLockWriteGuard},
         },
@@ -299,8 +299,24 @@ impl ThreadEventCacheState {
         let linked_chunk_id =
             OwnedLinkedChunkId::Thread(self.room_id.clone(), self.thread_id.clone());
 
-        send_updates_to_store(store, linked_chunk_id, &self.linked_chunk_update_sender, updates)
-            .await
+        let result = send_updates_to_store(
+            store,
+            linked_chunk_id.clone(),
+            &self.linked_chunk_update_sender,
+            updates,
+        )
+        .await;
+
+        if result.is_err() {
+            go_back_to_what_is_stored(
+                store,
+                linked_chunk_id.as_ref(),
+                &mut self.thread_linked_chunk,
+            )
+            .await;
+        }
+
+        result
     }
 }
 

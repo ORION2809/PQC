@@ -49,7 +49,7 @@ use super::{
             deduplicator::{DeduplicationOutcome, filter_duplicate_events},
             persistence::{
                 find_event, find_event_relations, find_event_with_relations,
-                load_linked_chunk_metadata, send_updates_to_store,
+                go_back_to_what_is_stored, load_linked_chunk_metadata, send_updates_to_store,
             },
             states::{ReloadPreprocessing, StateLockReadGuard, StateLockWriteGuard},
         },
@@ -573,13 +573,29 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
     ) -> Result<(), EventCacheError> {
         let linked_chunk_id = OwnedLinkedChunkId::Room(self.state.room_id.clone());
 
-        send_updates_to_store(
+        let result = send_updates_to_store(
             &self.store,
-            linked_chunk_id,
+            linked_chunk_id.clone(),
             &self.state.linked_chunk_update_sender,
             updates,
         )
-        .await
+        .await;
+
+        if result.is_err() {
+            go_back_to_what_is_stored(
+                &self.store,
+                linked_chunk_id.as_ref(),
+                &mut self.state.room_linked_chunk,
+            )
+            .await;
+            self.state.send_queue_events_missed_by_sync.clear();
+            // As after every reload.
+            self.state
+                .pagination_status
+                .set(SharedPaginationStatus::Idle { hit_timeline_start: false });
+        }
+
+        result
     }
 
     /// Handle the result of a sync.

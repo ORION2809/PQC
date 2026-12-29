@@ -443,6 +443,44 @@ async fn test_refresh_token_rate_limit_preserves_session_and_recovers() {
     assert_eq!(changes.try_recv(), Err(TryRecvError::Empty));
 }
 
+/// Someone starts something and does something else before it's done. The
+/// refresh it began mustn't hold up everything else from then on.
+#[async_test]
+async fn test_refresh_goes_on_without_the_request_that_began_it() {
+    let server = MatrixMockServer::new().await;
+    let client = server
+        .client_builder()
+        .unlogged()
+        .on_builder(|builder| builder.handle_refresh_tokens())
+        .build()
+        .await;
+    client.matrix_auth().restore_session(session(), RoomLoadSettings::default()).await.unwrap();
+
+    server
+        .mock_refresh(Some(TestAuthToken::RefreshDefault))
+        .with_delay(Duration::from_millis(500))
+        .ok()
+        .expect(1)
+        .mount()
+        .await;
+    server.mock_who_am_i().error_unknown_token(true).mount().await;
+    server
+        .mock_who_am_i()
+        .expect_access_token(TestAuthToken::AccessAlt1)
+        .ok()
+        .expect(1)
+        .mount()
+        .await;
+
+    // This one waits for the refresh when its task turns to something else.
+    let mut first = Box::pin(client.whoami());
+    assert!(tokio::time::timeout(Duration::from_millis(250), &mut first).await.is_err());
+
+    let second = tokio::time::timeout(Duration::from_secs(5), client.whoami()).await;
+    second.expect("the refresh ends by itself").unwrap();
+    drop(first);
+}
+
 #[async_test]
 async fn test_refresh_token_handled_multi_success() {
     let server = MatrixMockServer::new().await;

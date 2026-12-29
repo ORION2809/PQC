@@ -37,6 +37,7 @@ use matrix_sdk::{
     executor::{JoinHandle, spawn},
     sleep::sleep,
 };
+use ruma::time::Instant;
 use thiserror::Error;
 use tokio::sync::{
     Mutex as AsyncMutex, OwnedMutexGuard,
@@ -52,6 +53,9 @@ use crate::{
 };
 
 const OFFLINE_MODE_SLEEP_TIME: Duration = Duration::from_secs(1);
+
+/// The longest pause between two syncs that failed at once.
+const LONGEST_PAUSE: Duration = Duration::from_secs(5);
 
 /// Current state of the application.
 ///
@@ -159,6 +163,7 @@ impl SyncTaskSupervisor {
     async fn offline_check(
         client: &Client,
         receiver: &mut Receiver<TerminationReport>,
+        pause: Duration,
     ) -> Option<TerminationReport> {
         info!("Entering the offline mode");
 
@@ -186,6 +191,7 @@ impl SyncTaskSupervisor {
         };
 
         let wait_to_be_online = async move {
+            sleep(pause).await;
             loop {
                 // Encountering network failures when sending a request which
                 // has with no retry limit set in the `RequestConfig` are
@@ -260,7 +266,13 @@ impl SyncTaskSupervisor {
         let parent_span = inner.parent_span.clone();
 
         let future = async move {
+            // Not part of the upstream SDK: the server can be there and the
+            // sync still fail each time, on a full disk for example. Trying
+            // again at once would keep the device and the server busy.
+            let mut pause = Duration::ZERO;
+
             loop {
+                let started = Instant::now();
                 let (room_list_task, encryption_sync_task) = Self::spawn_child_tasks(
                     room_list_service.clone(),
                     encryption_sync.clone(),
@@ -350,11 +362,15 @@ impl SyncTaskSupervisor {
 
                 if let Some(error) = report.error {
                     if offline_mode & !has_unknown_token {
+                        pause = match started.elapsed() < OFFLINE_MODE_SLEEP_TIME {
+                            true => (pause * 2).clamp(Duration::from_millis(100), LONGEST_PAUSE),
+                            false => Duration::ZERO,
+                        };
                         state.set(State::Offline);
 
                         let client = room_list_service.client();
 
-                        if let Some(report) = Self::offline_check(client, &mut receiver).await {
+                        if let Some(report) = Self::offline_check(client, &mut receiver, pause).await {
                             if let Some(error) = report.error {
                                 state.set(State::Error(Arc::new(error)));
                             } else {
