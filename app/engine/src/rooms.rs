@@ -413,26 +413,37 @@ impl Engine {
         let weak = Arc::downgrade(active);
         active.spawn(async move {
             use tokio::sync::broadcast::error::RecvError;
+            // An answer that left the server before the chat was deleted can come as late as answers
+            // do, and brings the chat back. So there's a second look.
+            let mut again: Option<Instant> = None;
             loop {
-                tokio::select! {
+                let second = async {
+                    match again {
+                        Some(at) => tokio::time::sleep_until(at.into()).await,
+                        None => std::future::pending().await,
+                    }
+                };
+                let news = tokio::select! {
                     change = changes.recv() => match change {
                         Ok(change) if !change.reasons.contains(RoomInfoNotableUpdateReasons::MEMBERSHIP) => continue,
                         Err(RecvError::Closed) => return,
-                        _ => (),
+                        _ => true,
                     },
                     now = state.next() => match now {
-                        Some(matrix_sdk_ui::sync_service::State::Running) => (),
+                        Some(matrix_sdk_ui::sync_service::State::Running) => true,
                         Some(_) => continue,
                         None => return,
                     },
+                    () = second => false,
+                };
+                again = None;
+                if news {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    changes = changes.resubscribe();
+                    again = Some(Instant::now() + Duration::from_secs(32));
                 }
-                // An answer that left the server before the chat was deleted can come as late as
-                // answers do, and brings the chat back.
-                for pause in [3, 32] {
-                    tokio::time::sleep(Duration::from_secs(pause)).await;
-                    let Some(active) = weak.upgrade() else { return };
-                    engine.look_for_deleted(&active).await;
-                }
+                let Some(active) = weak.upgrade() else { return };
+                engine.look_for_deleted(&active).await;
             }
         });
     }
