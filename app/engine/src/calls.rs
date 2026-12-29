@@ -9,9 +9,9 @@
 //! The server sees who is in a call and when, but no key.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{
-        Arc,
+        Arc, LazyLock,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -1195,7 +1195,7 @@ async fn everyone_in_calls(room: &Room) -> Result<Vec<InCall>> {
         .into_iter()
         .filter_map(|event| match event {
             RawAnySyncOrStrippedState::Sync(event) => {
-                in_call(&event.deserialize_as_unchecked().ok()?)
+                last_word(room.room_id(), &event.deserialize_as_unchecked().ok()?)
             }
             _ => None,
         })
@@ -1204,6 +1204,37 @@ async fn everyone_in_calls(room: &Room) -> Result<Vec<InCall>> {
         .collect();
     all.sort_by(|a, b| (a.since, &a.member).cmp(&(b.since, &b.member)));
     Ok(all)
+}
+
+/// What each device in a call last said about itself, by chat and state key.
+static LAST_WORDS: LazyLock<std::sync::Mutex<HashMap<(OwnedRoomId, String), InCall>>> =
+    LazyLock::new(Default::default);
+
+/// Everyone in a chat may write about their own part in a call, and the server lets them write over
+/// that of others too. That takes nobody out: what the device itself said last still holds.
+fn last_word(room: &RoomId, event: &Value) -> Option<InCall> {
+    let key = event["state_key"].as_str()?;
+    let place = (room.to_owned(), key.to_owned());
+    let mut words = LAST_WORDS.lock().expect("not poisoned");
+    let sender = event["sender"].as_str()?;
+    if key.starts_with(&format!("_{sender}_")) {
+        let now = in_call(event);
+        match &now {
+            Some(now) => drop(words.insert(place, now.clone())),
+            None => drop(words.remove(&place)),
+        }
+        return now;
+    }
+    // The server passes on what stood there before.
+    let before = &event["unsigned"];
+    let before = in_call(&json!({
+        "state_key": key,
+        "sender": before["prev_sender"],
+        "content": before["prev_content"],
+        // Nobody knows when it began. It isn't the call that everyone goes to.
+        "origin_server_ts": event["origin_server_ts"],
+    }));
+    words.get(&place).cloned().or(before)
 }
 
 fn in_call(event: &Value) -> Option<InCall> {
@@ -1267,9 +1298,36 @@ fn random_name() -> String {
 
 #[cfg(test)]
 mod tests {
-    use matrix_sdk::ruma::user_id;
+    use matrix_sdk::ruma::{room_id, user_id};
 
     use super::*;
+
+    #[test]
+    fn nobody_takes_someone_else_out_of_a_call() {
+        let room = room_id!("!calls:example.org");
+        let bens = "_@ben:example.org_PHONE_m.call";
+        let there = json!({ "device_id": "PHONE", "io.github.orion2809.call": "one" });
+        let word = |sender: &str, content: &Value, unsigned: Value| {
+            let event = json!({
+                "sender": sender, "state_key": bens, "origin_server_ts": 5,
+                "content": content, "unsigned": unsigned,
+            });
+            last_word(room, &event).map(|one| one.member.user.to_string())
+        };
+        let (ben, eve) = ("@ben:example.org", "@eve:example.org");
+        // Not seen before, but the server says what stood there.
+        let before = json!({ "prev_sender": ben, "prev_content": there });
+        assert_eq!(word(eve, &json!({}), before).as_deref(), Some(ben));
+        assert_eq!(word(eve, &there, json!({})), None);
+
+        assert_eq!(word(ben, &there, json!({})).as_deref(), Some(ben));
+        for content in [json!({}), json!({ "x": 1 }), there.clone()] {
+            assert_eq!(word(eve, &content, json!({})).as_deref(), Some(ben));
+        }
+        // Ben leaves, or the server says so because Ben's device asked it to.
+        assert_eq!(word(ben, &json!({}), json!({})), None);
+        assert_eq!(word(eve, &json!({ "x": 2 }), json!({})), None);
+    }
 
     #[test]
     fn a_call_gives_way_only_to_one_that_started_at_the_same_moment() {
