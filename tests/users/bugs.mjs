@@ -2251,8 +2251,8 @@ const BUGS = {
       const skip = (ms) => ann.page.evaluate((ms) => { const now = Date.now; Date.now = () => now() + ms }, ms)
       await settings(ann, 'App lock'); await ann.page.getByLabel('Lock after').selectOption('1'); await ann.home(); await ann.enter(pair)
       await ann.button('Record a voice message').click(); await wait(1500)
-      // Two minutes go by for the app.
-      await skip(125_000); await wait(2500)
+      // Two minutes go by for the app, bit by bit. All at once would be a computer that slept, and that one has to lock.
+      for (let n = 0; n < 5; n++) { await skip(25_000); await wait(1500) }
       const speaking = await ann.look()
       const goesOn = speaking.heading !== 'Locked.' && speaking.recording
       if (goesOn) { await ann.button('Throw away').click(); await wait(1500); await skip(125_000) }
