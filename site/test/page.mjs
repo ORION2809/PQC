@@ -7,12 +7,13 @@ import assert from 'node:assert/strict'
 import { webcrypto } from 'node:crypto'
 import { JSDOM, VirtualConsole } from 'jsdom'
 import { createCanvas, ImageData } from '@napi-rs/canvas'
+import { studio } from './still.mjs'
 const require = createRequire(import.meta.url), createGL = require('gl'), at = (p) => new URL(p, import.meta.url)
-export async function open({ webgl = true, reduced = false, width = 1280, height = 800, phone = false } = {}) {
+export async function open({ webgl = true, reduced = false, width = 1280, height = 800, phone = false, live = true, ratio = 1 } = {}) {
   const errors = [], vc = new VirtualConsole(); vc.on('jsdomError', (e) => { if (!/Not implemented/.test(e.message)) errors.push(e.message) }); vc.on('error', (e) => errors.push(String(e)))
   const html = readFileSync(at('../dist/index.html'), 'utf8').replace(/<script src[^>]*><\/script>/, '').replace(/<link rel="(stylesheet|preload)"[^>]*>/g, '')
-  const dom = new JSDOM(html, { url: 'http://localhost/', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: vc }), w = dom.window, d = w.document
-  Object.defineProperty(w, 'innerWidth', { value: width }); Object.defineProperty(w, 'innerHeight', { value: height }); Object.defineProperty(w, 'crypto', { value: webcrypto })
+  const dom = new JSDOM(html, { url: 'http://localhost/' + (live ? '?live' : ''), runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: vc }), w = dom.window, d = w.document
+  Object.defineProperty(w, 'innerWidth', { value: width }); Object.defineProperty(w, 'innerHeight', { value: height }); Object.defineProperty(w, 'devicePixelRatio', { value: ratio }); Object.defineProperty(w, 'crypto', { value: webcrypto })
   let y = 0; Object.defineProperty(w, 'scrollY', { get: () => y })
   const order = [...d.querySelectorAll('.scene, .paper')], tall = new Map(order.map((s) => [s, s.matches('.paper') ? 4000 : s.matches('.first') ? 1.7 * height : 2.4 * height])); const top = (s) => order.slice(0, order.indexOf(s)).reduce((n, x) => n + tall.get(x), 0)
   w.HTMLElement.prototype.getBoundingClientRect = function () { if (!tall.has(this)) return { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }; const t = top(this) - y; return { top: t, bottom: t + tall.get(this), height: tall.get(this), width } }
@@ -21,11 +22,13 @@ export async function open({ webgl = true, reduced = false, width = 1280, height
   w.ResizeObserver = class { observe() {} }; w.IntersectionObserver = class { constructor(f) { this.f = f } observe() { w.seen = () => this.f([{ isIntersecting: true }]) } }
   w.TextEncoder = TextEncoder; w.TextDecoder = TextDecoder; w.ImageData = ImageData; w.Uint8Array = Uint8Array
   let gl = null; const flat = new WeakMap()
-  w.HTMLCanvasElement.prototype.getContext = function (kind) { if (kind === 'webgl2') return webgl ? (gl ??= createGL(width, height, { antialias: false, alpha: false, preserveDrawingBuffer: true }, { contextType: 'webgl2' })) : null; if (!flat.has(this)) flat.set(this, createCanvas(this.width, this.height).getContext('2d')); return flat.get(this) }
+  // As in a browser, the canvas starts with 300 by 150 pixels, and WebGL draws on as many as the page asks for, no more.
+  const big = d.getElementById('c'), dots = { width: 300, height: 150 }; for (const k of ['width', 'height']) Object.defineProperty(big, k, { get: () => dots[k], set: (v) => { dots[k] = v; gl?.getExtension('STACKGL_resize_drawingbuffer').resize(dots.width, dots.height) } })
+  w.HTMLCanvasElement.prototype.getContext = function (kind) { if (kind === 'webgl2') return webgl ? (gl ??= createGL(dots.width, dots.height, { antialias: false, alpha: false, preserveDrawingBuffer: true }, { contextType: 'webgl2' })) : null; if (!flat.has(this)) flat.set(this, createCanvas(this.width, this.height).getContext('2d')); return flat.get(this) }
   const t = Date.now(); w.eval(`(function(){${readFileSync(at('../dist/main.js'), 'utf8').replace(/export\{([^}]*)\};?/, (_, x) => 'window.page={' + x.split(',').map((p) => { const [a, b] = p.split(' as '); return `${b ?? a}:${a}` }).join(',') + '};')}})()`)
   const wait = (ms) => new Promise((r) => setTimeout(r, ms)), go = async (id, ms = 300, into = .5) => { const s = d.getElementById(id); y = top(s) + into * (tall.get(s) - height); w.dispatchEvent(new w.Event('scroll')); await wait(ms) }
   const click = async (sel, ms = 150) => { d.querySelector(sel).click(); await wait(ms) }
-  const shot = (file) => { const px = new Uint8Array(width * height * 4); gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, px); const c = createCanvas(width, height), g = c.getContext('2d'), im = g.createImageData(width, height); for (let r = 0; r < height; r++) im.data.set(px.subarray((height - 1 - r) * width * 4, (height - r) * width * 4), r * width * 4); g.putImageData(im, 0, 0); writeFileSync(file, c.toBuffer('image/png')) }
+  const shot = (file) => { const { width: W, height: H } = dots, px = new Uint8Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px); const c = createCanvas(W, H), g = c.getContext('2d'), im = g.createImageData(W, H); for (let r = 0; r < H; r++) im.data.set(px.subarray((H - 1 - r) * W * 4, (H - r) * W * 4), r * W * 4); g.putImageData(im, 0, 0); if (file) writeFileSync(file, c.toBuffer('image/png')); return { W, H, data: im.data } }
   return { w, d, go, click, wait, errors, shot, startup: Date.now() - t, text: (s) => d.querySelector(s).textContent, gl: () => gl, scroll: (v) => { y = v; w.dispatchEvent(new w.Event('scroll')) } }
 }
 // The marked chapter follows the reader, and what lies on the light sheet turns dark.
@@ -51,8 +54,18 @@ const parts = {
   await p.go('call'); p.w.seen(); await p.wait(300); await p.go('home'); assert.equal(p.gl().getError(), 0); await marks(p); assert.match(text('.hint'), /Point at any plate/); assert.deepEqual(p.errors, [])
   console.log('page: every control does what its words say, with WebGL2; first script run', p.startup, 'ms')
   },
+  // The moving scene has to show what its picture shows, at every shape and pixel density. This compares the two, coarsely.
+  async framing() {
+  for (const [width, height, ratio, phone] of [[480, 190, 1.75, false], [480, 300, 1, false], [195, 400, 2, true]]) {
+    const p = await open({ width, height, ratio, phone, reduced: true }); await p.wait(900); const a = p.shot(process.env.SHOW && `${process.env.SHOW}-${width}.png`)
+    assert.deepEqual([a.W, a.H], [Math.round(width * ratio), Math.round(height * ratio)], 'the canvas has a pixel for each pixel that is drawn')
+    const s = studio(width, height, phone ? 'low' : 'high', phone ? 7 : 12), b = s.shoot(null, { u: 0, v: .7, calm: 1 }), N = 8, block = (m) => { const o = new Float64Array(N * N * 3); for (let y = 0; y < m.H; y++) for (let x = 0; x < m.W; x++) for (let c = 0; c < 3; c++) o[(Math.floor(y * N / m.H) * N + Math.floor(x * N / m.W)) * 3 + c] += m.data[(y * m.W + x) * 4 + c] * N * N / m.W / m.H; return o }
+    const x = block(a), y = block(b), off = x.reduce((n, v, i) => n + Math.abs(v - y[i]), 0) / x.length; console.log(`  framing at ${width} by ${height}, ratio ${ratio}: differs from its picture by ${off.toFixed(1)} of 255`); assert.ok(off < 9, 'the moving scene is framed like its picture'); assert.deepEqual(p.errors, []); p.w.close()
+  }
+  },
   async pictures() {
-  const q = await open({ webgl: false }); await q.wait(200); assert.ok(q.d.documentElement.classList.contains('still')); await q.go('mix'); await q.click('#breakX'); assert.match(q.text('#mixSays'), /stays shut/); assert.match(q.d.querySelector('#stage img').src, /mix\.webp/); await marks(q); assert.match(q.text('.hint'), /can’t draw the 3D/); assert.doesNotMatch(q.text('#turnSays') + q.text('#stormSays'), /Gold|plate/); assert.deepEqual(q.errors, []); console.log('page: works without WebGL, with pictures'); q.w.close()
+  const all = await open({ live: false, width: 240, height: 160 }); await all.wait(200); assert.ok(all.d.documentElement.classList.contains('still'), 'everyone gets the pictures for now'); assert.equal(all.d.querySelector('meta[name=robots][content=noindex]'), null); await all.go('ratchet'); for (const [k, f] of [['source', '-tall'], ['source + source', '-wide']]) assert.ok(all.d.querySelector('#stage ' + k).srcset.includes(`ratchet${f}.webp`)); all.w.close()
+  const q = await open({ webgl: false }); await q.wait(200); assert.ok(q.d.documentElement.classList.contains('still')); await q.go('mix'); await q.click('#breakX'); assert.match(q.text('#mixSays'), /stays shut/); assert.match(q.d.querySelector('#stage img').src, /mix\.webp/); await marks(q); assert.match(q.text('.hint'), /still pictures/); assert.doesNotMatch(q.text('#turnSays') + q.text('#stormSays'), /Gold|plate/); assert.deepEqual(q.errors, []); console.log('page: works without WebGL, with pictures'); q.w.close()
   },
   async reduced() {
   const r = await open({ reduced: true, width: 240, height: 160, phone: true }); await r.wait(500); await r.go('ratchet', 800); await r.click('#stealAll'); assert.deepEqual(r.errors, []); console.log('page: works with reduced motion'); r.w.close()

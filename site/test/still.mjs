@@ -17,7 +17,7 @@ export function studio(w, h, tier = 'high', turns = 12) {
     const c = createCanvas(w, h), g = c.getContext('2d'), im = g.createImageData(w, h)
     for (let y = 0; y < h; y++) im.data.set(px.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4)
     for (let i = 3; i < im.data.length; i += 4) im.data[i] = 255
-    g.putImageData(im, 0, 0); writeFileSync(file, file.endsWith('.webp') ? c.toBuffer('image/webp', o.quality ?? 82) : c.toBuffer('image/png'))
+    g.putImageData(im, 0, 0); if (!file) return { W: w, H: h, data: im.data }; writeFileSync(file, file.endsWith('.webp') ? c.toBuffer('image/webp', o.quality ?? 82) : c.toBuffer('image/png'))
   }
   return { gl, world, P, talk, shoot }
 }

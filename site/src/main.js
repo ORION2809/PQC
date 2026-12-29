@@ -22,14 +22,18 @@ const theirs = O.respond(talk.IB, talk.EB, talk.KB, O.parseFirst(talk.first))
 const keys = { alice: talk.setup.root, bob: theirs.root, root: O.join(talk.setup.root, talk.setup.chain) }
 $$('[data-hex]').forEach((el) => words(el, hex(keys[el.dataset.hex], 32)))
 
-// ---- 2. The world. Without WebGL2 each scene is a picture.
+// ---- 2. The world. Without WebGL2 each scene is a picture. Until the moving scenes have been seen on more real
+// computers, everyone gets the pictures, and ?live shows the moving ones.
+const LIVE = new URLSearchParams(location.search).has('live')
 let world = null, level = 0
 const still = () => {
   root.classList.add('still'); root.classList.remove('live'); world = null
-  words($('.hint'), 'This browser can’t draw the 3D scenes, so you see pictures of them. Everything you can press still runs the real encryption.')
+  words($('.hint'), 'You’re looking at still pictures of the 3D scenes. Everything you can press runs the real encryption.')
   words($('#turnSays'), 'Steal something and see how far it gets you.'); words($('#stormSays'), 'Break something and see whether it opens.')
 }
 try {
+  if (!LIVE) throw new Error('the moving scenes are off for now')
+  document.head.append(Object.assign(document.createElement('meta'), { name: 'robots', content: 'noindex' }))
   const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' })
   if (!gl) throw new Error('no WebGL2')
   world = createWorld(gl, P, small ? 'low' : 'high')
@@ -39,7 +43,7 @@ try {
 let shownStill = 'open'
 function picture() { // for .still
   const s = scenes[clamp(Math.round(where().u), 0, scenes.length - 1)].dataset.still; if (s === shownStill) return
-  shownStill = s; $('#stage source').srcset = `stills/${s}-tall.webp`; $('#stage img').src = `stills/${s}.webp`
+  shownStill = s; const [tall, wide] = $$('#stage source'), img = $('#stage img'), to = `stills/${s}`; tall.srcset = `${to}-tall.webp`; wide.srcset = `${to}-wide.webp`; img.srcset = `${to}.webp 1600w, ${to}-large.webp 2880w`; img.src = `${to}.webp`
 }
 
 // ---- 3. Where the reader is. A scene settles while its words stand still, and changes while they move on.
@@ -92,7 +96,7 @@ function placeTags(u) {
 
 // ---- 6. The frame
 let pointer = null, touch = 0, wanted = 0, pick = -1, nudge = [0, 0], aim = [0, 0], running = false, slow = [], lastU = -1, time = 0, before = 0, calmU = -1
-function resize() { measure(); if (world) { const cap = [small ? 2 : 1.75, 1.35, 1, .75][level] ?? .75; world.resize(stage.clientWidth, stage.clientHeight, Math.min(devicePixelRatio || 1, cap)) } calmU = -1; place(); wake() }
+function resize() { measure(); if (world) { const cap = [small ? 2 : 1.75, 1.35, 1, .75][level] ?? .75; world.resize(stage.clientWidth, stage.clientHeight, Math.min(devicePixelRatio || 1, cap)); [canvas.width, canvas.height] = world.size } calmU = -1; place(); wake() }
 function tick(now) {
   running = false
   if (!world || document.hidden) return
