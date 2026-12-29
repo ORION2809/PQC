@@ -1,4 +1,8 @@
-# Feature list
+# What Nacre Chat can do: every feature and its state
+
+Chats for two and for groups, files, voice messages, voice and video calls, several devices, and recovery with a key. What
+people say and send is end-to-end encrypted with post-quantum keys. What isn't ready is on the list as well. The project in short:
+[What is Nacre Chat?](https://orion2809.github.io/PQC/about/)
 
 Each item is done only when its test has passed against the local Synapse and LiveKit servers.
 What each test does and its evidence: [TESTS.md](TESTS.md).

@@ -1,7 +1,10 @@
-# Running the servers
+# Host Nacre Chat yourself: Synapse, LiveKit and the rest
 
-What the app needs when it goes live. The tests run exactly these parts on one computer
-([tests/servers.sh](../tests/servers.sh)); nothing here has run in production yet.
+You need one Ubuntu 24.04 machine with a public address and two names that point to it. One script sets up chats, calls,
+certificates and updates. The short way, step by step, with costs and with when to choose something else:
+[self-host encrypted chat and calls on one Ubuntu server](https://orion2809.github.io/PQC/self-host-encrypted-chat/).
+This page has the details. These are the parts, and the tests run them on one computer
+([tests/servers.sh](../tests/servers.sh)):
 
 | Part | What it does | What it can see |
 |---|---|---|
