@@ -1441,6 +1441,27 @@ const BUGS = {
       return { there: !seen, seen: { drawnBefore: drawn, oldMessageShown: Boolean(seen) } }
     },
   },
+  B70: {
+    words: 'Someone’s app is closed during a call, and the server misses its moment to take them out: the chat says for hours that a call is going on, also after the app starts again',
+    async run({ ben, cleo }, c) {
+      const eli = (c.people.eli ?? await c.add('eli', ['phone'])).gadgets[0]
+      const room = await c.together(cleo.owner, [eli.owner], 'Left behind')
+      const run = (one, command, args) => one.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? {}, (error) => ({ error: error.message })), [command, args])
+      const began = await run(eli, 'calls.join', { room, video: false })
+      const seen = await until(async () => (await run(cleo, 'calls.members', { room })).members?.length, 10_000)
+      await eli.engine.kill()
+      await c.world.stopServer()
+      const db = new DatabaseSync(c.world.db)
+      const lost = db.prepare('DELETE FROM delayed_events').run().changes
+      db.close()
+      await c.world.startServer()
+      await eli.engine.up(); await eli.reload()
+      await until(async () => (await eli.look()).heading === 'home', 60_000)
+      const over = await until(async () => (await run(cleo, 'calls.members', { room })).members?.length === 0, 25_000, 500)
+      if (!over) await run(eli, 'calls.join', { room, video: false }).then(() => run(eli, 'calls.leave', {}))
+      return { there: seen && lost ? !over : null, seen: { began: began.error ?? 'joined', lost, over: Boolean(over) } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

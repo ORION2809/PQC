@@ -916,7 +916,35 @@ impl Engine {
         }
     }
 
+    /// Hang up wherever the chat says that this device is in a call and it isn't: the app was closed
+    /// during a call, or a word from a bad connection came after everything that could take it back.
+    /// Everyone else would see that call going on for hours.
+    fn watch_forgotten_calls(&self, active: &Arc<Active>) {
+        let mut changes = active.client.room_info_notable_update_receiver();
+        let mut state = active.sync.state();
+        let weak = Arc::downgrade(active);
+        active.spawn(async move {
+            use tokio::sync::broadcast::error::RecvError;
+            loop {
+                tokio::select! {
+                    change = changes.recv() => if matches!(change, Err(RecvError::Closed)) { return },
+                    now = state.next() => match now {
+                        Some(matrix_sdk_ui::sync_service::State::Running) => (),
+                        Some(_) => continue,
+                        None => return,
+                    },
+                }
+                // The news of the last goodbye may be on its way.
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                changes = changes.resubscribe();
+                let Some(active) = weak.upgrade() else { return };
+                leave_forgotten_calls(&active).await;
+            }
+        });
+    }
+
     pub(crate) fn watch_calls(&self, active: &Arc<Active>) {
+        self.watch_forgotten_calls(active);
         // Keys from the other devices in a call.
         let (engine, weak) = (self.clone(), Arc::downgrade(active));
         let mut messages = Box::pin(active.client.subscribe_to_custom_to_device_messages(vec![
@@ -1085,6 +1113,35 @@ struct InCall {
 }
 
 /// Who is in the call in this chat, oldest first, and which call it is.
+async fn leave_forgotten_calls(active: &Active) {
+    let (Some(user), Some(device)) = (active.client.user_id(), active.client.device_id()) else {
+        return;
+    };
+    let me = Member {
+        user: user.to_owned(),
+        device: device.to_owned(),
+    };
+    for room in active.client.joined_rooms() {
+        if !room.has_active_room_call() {
+            continue;
+        }
+        // Nobody joins or leaves meanwhile.
+        let _turn = active.joining.turn.lock().await;
+        let open = active.call.lock().await.clone();
+        if open.is_some_and(|open| open.room.room_id() == room.room_id()) {
+            continue;
+        }
+        let there = everyone_in_calls(&room).await;
+        if !there.is_ok_and(|all| all.iter().any(|one| one.member == me)) {
+            continue;
+        }
+        tracing::warn!("Leaving a call that this device isn't in any more");
+        let key = state_key(&me);
+        let leave = room.send_state_event_raw(CALL_MEMBER, &key, json!({}));
+        let _ = tokio::time::timeout(LEAVE_WITHIN, leave.into_future()).await;
+    }
+}
+
 async fn members(room: &Room) -> Result<(Option<String>, Vec<Member>)> {
     let all = everyone_in_calls(room).await?;
     // If two calls start at the same moment, everyone picks the older one.

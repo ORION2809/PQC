@@ -188,7 +188,7 @@ export class Gadget {
       const all = window.ear?.told[room] ?? {}
       const last = Object.entries(all).at(-1)
       const from = last?.[1].items ?? []
-      return { sessions: Object.keys(all), told: from.some((one) => one.event === event), toldCount: from.length, steps: last?.[1].steps.slice(-25), tail: from.slice(-4) }
+      return { sessions: Object.keys(all), told: from.some((one) => one.event === event), toldCount: from.length, steps: last?.[1].steps.slice(-25), tail: from.slice(-4), is: from.find((one) => one.event === event) ?? null, drawn: Boolean(document.querySelector(`[data-event="${event}"]`)) }
     }, [room, event])
   }
   /** Asks the engine itself for older messages, and tells what it says and how long that takes. */

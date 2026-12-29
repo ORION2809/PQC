@@ -153,7 +153,7 @@ export async function check({ world, book, people, note, shots }) {
         // One that disappears can be gone from the list a moment after the chat was read.
         if (token && lastToken && token !== lastToken && lastAt === last && !last.dies) add('list-behind', 'The list of chats shows an older message than the chat', { ...where, seen: { list: preview.text?.slice(0, 60), chat: last.text.slice(0, 60), tail: messages.slice(-6).map((one) => [TOKEN.exec(one.text || one.file || '')?.[1] ?? one.kind ?? one.text.slice(0, 20), one.state, byId.get(one.event)?.depth, order.get(one.event)]), listed: [...book.events].filter(([, key]) => book.notes.get(key)?.token === token).map(([event]) => [byId.get(event)?.depth, order.get(event), byId.get(event)?.relation]) } })
       }
-      if (line?.in_call) add('call-ghost', 'The chat says that a call is going on, but everyone has left', { ...where, seen: { since: line.in_call, members: calls(events) }, whose: gadgets.find((other) => calls(events).some((one) => one.startsWith(`_${other.owner.user}_`)))?.name })
+      if (line?.in_call) add('call-ghost', 'The chat says that a call is going on, but everyone has left', { ...where, seen: { since: line.in_call, members: calls(events), here: await g.page.evaluate((room) => window.ear?.run('calls.members', { room }).catch((error) => error.message), room).catch(() => null) }, whose: gadgets.find((other) => calls(events).some((one) => one.startsWith(`_${other.owner.user}_`)))?.name })
     }
   }
 
@@ -189,10 +189,15 @@ export async function check({ world, book, people, note, shots }) {
     const reactions = new Map()
     // Whoever blocked someone doesn't see that person's reactions either.
     for (const g of devices.filter((one) => !one.owner.everBlocked.size)) for (const one of shown.get(g).get(room)) if (one.event && !one.quiet && !(truth.get(room).find(({ id }) => id === one.event)?.at < g.approved)) reactions.set(one.event, [...(reactions.get(one.event) ?? []), [g.name, one.reactions.map((key) => key.replace('*', '')).join(' ')]])
+    // Whoever was out of the chat for a while after the message never gets what was said then.
+    for (const [event, all] of reactions) {
+      const at = truth.get(room).find(({ id }) => id === event)?.at ?? 0
+      reactions.set(event, all.filter(([name]) => { const user = devices.find((g) => g.name === name).owner.user; return !truth.get(room).some((one) => one.type === 'm.room.member' && one.key === user && one.at > at - 5000 && ['leave', 'ban'].includes(one.content.membership)) }))
+    }
     for (const [event, all] of reactions) if (new Set(all.map(([, key]) => key)).size > 1) add('reactions-differ', 'People see different reactions on the same message', { room, device: all[0][0], seen: { event, all, server: truth.get(room).filter((one) => one.relation === 'm.annotation' && one.content['m.relates_to'].event_id === event).map((one) => ({ from: byUser.get(one.sender)?.id ?? one.sender, key: one.content['m.relates_to'].key, at: one.at, redacted: one.redacted })) } })
     // A group without a name of its own is called after the others in it, so by everyone in another way.
     const names = new Set()
-    if (truth.get(room).some((one) => one.type === 'm.room.name' && one.content.name)) for (const g of devices) { const one = (await g.rooms())?.find((line) => line.id === room); if (one && !one.direct) names.add(one.name) }
+    if (truth.get(room).some((one) => one.type === 'm.room.name' && one.content.name)) for (const g of devices) { const one = (await g.rooms())?.find((line) => line.id === room); if (one && !one.direct && !one.over) names.add(one.name) }
     if (names.size > 1) add('names-differ', 'The group has different names on different devices', { room, seen: [...names] })
   }
   for (const g of gadgets) {
