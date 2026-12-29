@@ -1,13 +1,11 @@
 // Starts the real interface for one person and gives short words for what they do.
-import { createRequire } from 'node:module'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { electron } from './electron.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const need = createRequire(join(here, '../../app/ui/package.json'))
-const { _electron } = need('playwright-core')
 
 export const BRIDGE = process.env.NACRE_BRIDGE ?? 'http://127.0.0.1:4173'
 export const SERVER = process.env.NACRE_TEST_SERVER ?? 'http://127.0.0.1:8008'
@@ -25,12 +23,10 @@ export const SWIPE = () => {
 export async function person(profile, size = DESKTOP, server = SERVER) {
   // To try the iPhone's way back without an iPhone.
   const swipes = process.env.NACRE_SWIPE && size === PHONE
-  const app = await _electron.launch({
-    executablePath: need('electron'),
+  const { app, page } = await electron({
     args: ['--no-sandbox', ...(process.env.NACRE_TEST_ANY_CERTIFICATE ? ['--ignore-certificate-errors'] : []), ...(swipes ? ['--user-agent=iPhone'] : []), join(here, 'window.cjs')],
     env: { ...process.env, NACRE_WINDOW_DATA: mkdtempSync(join(tmpdir(), 'nacre-window-')), NACRE_WINDOW_SIZE: size, NACRE_WINDOW_URL: `${BRIDGE}/?profile=${profile}` },
   })
-  const page = await app.firstWindow()
   page.setDefaultTimeout(process.env.NACRE_PHONE === 'ios' ? 90_000 : 30_000)
   // Web views on phones that are some years old encrypt media in another way.
   if (process.env.NACRE_OLD_WEBVIEW) {

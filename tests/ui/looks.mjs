@@ -5,15 +5,13 @@
 //
 // `only` is a part of a picture's name, to redo a few.
 import { mkdirSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { mkdtempSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { electron } from './electron.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const need = createRequire(join(here, '../../app/ui/package.json'))
-const { _electron } = need('playwright-core')
 const DEV = process.env.NACRE_DEV ?? 'http://127.0.0.1:5173'
 const out = process.argv[2] ?? join(tmpdir(), 'nacre-looks')
 const only = process.argv[3]
@@ -83,13 +81,11 @@ const SHOTS = [
 
 for (const [name, size, query, theme, act] of SHOTS) {
   if (only && !name.includes(only)) continue
-  const app = await _electron.launch({
-    executablePath: need('electron'),
+  const { app, page } = await electron({
     args: ['--no-sandbox', join(here, 'window.cjs')],
     env: { ...process.env, NACRE_WINDOW_DATA: mkdtempSync(join(tmpdir(), 'nacre-window-')), NACRE_WINDOW_SIZE: size, NACRE_WINDOW_URL: `${DEV}/?${query}` },
   })
   try {
-    const page = await app.firstWindow()
     page.setDefaultTimeout(15_000)
     const problems = []
     page.on('pageerror', (error) => problems.push(error.message))

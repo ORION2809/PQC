@@ -1,13 +1,11 @@
 // One device in someone's hand: the real interface in a window, with an ear on what it asks the engine.
-import { createRequire } from 'node:module'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { REPO } from './stack.mjs'
 import { until, wait } from './dice.mjs'
+import { electron } from '../ui/electron.mjs'
 
-const need = createRequire(join(REPO, 'app/ui/package.json'))
-const { _electron } = need('playwright-core')
 export const SIZES = { phone: '390x844', small: '320x568', desktop: '1280x820', tablet: '820x1180' }
 
 /** Runs in the page before the app does. */
@@ -158,12 +156,11 @@ export class Gadget {
     Object.assign(this, { owner, engine, size, heard, name: engine.name, problems: [], skew: 0 })
   }
   async open() {
-    this.app = await _electron.launch({
-      executablePath: need('electron'),
+    const { app, page } = await electron({
       args: ['--no-sandbox', '--js-flags=--expose-gc', join(REPO, 'tests/ui/window.cjs')],
       env: { ...process.env, LD_PRELOAD: '', LC_ALL: 'C.UTF-8', NACRE_WINDOW_DATA: (this.data ??= mkdtempSync(join(tmpdir(), 'nacre-user-'))), NACRE_WINDOW_SIZE: SIZES[this.size], NACRE_WINDOW_URL: 'about:blank' },
     })
-    this.page = await this.app.firstWindow()
+    Object.assign(this, { app, page })
     this.page.setDefaultTimeout(12_000)
     this.page.on('pageerror', (error) => this.trouble('page', error.message))
     this.page.on('crash', () => this.trouble('crash', 'the window crashed'))
@@ -306,7 +303,7 @@ export class Gadget {
   /** What it takes to keep the app running. */
   async cost() {
     const memory = (pid) => { try { return Math.round(Number(/VmRSS:\s+(\d+)/.exec(readFileSync(`/proc/${pid}/status`, 'utf8'))[1]) / 1024) } catch { return null } }
-    const files = (pid) => { try { return need('fs').readdirSync(`/proc/${pid}/fd`).length } catch { return null } }
+    const files = (pid) => { try { return readdirSync(`/proc/${pid}/fd`).length } catch { return null } }
     const page = await this.page.evaluate(() => { window.gc?.(); return { heap: Math.round(performance.memory.usedJSHeapSize / 1e6), nodes: document.querySelectorAll('*').length } }).catch(() => ({}))
     return { engine: memory(this.engine.pid()), files: files(this.engine.pid()), ...page }
   }
