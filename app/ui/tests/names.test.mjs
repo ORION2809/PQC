@@ -41,13 +41,17 @@ test('Names lose what turns text around or can’t be seen', () => {
   assert.equal(plainName(' Ann \n Lee\u200b '), 'Ann Lee')
   assert.equal(plainName('\u2060\u3164'), 'No name')
   assert.equal(plainName('రామ 👩‍🚀'), 'రామ 👩‍🚀')
+  assert.equal(plainName('A\u2800nn' + '\u0301'.repeat(240)), 'Ann' + '\u0301'.repeat(4))
 })
 
 test('Names that look the same are the same', () => {
   for (const other of ['ann', ' A n n', 'Аnn', 'Ánn', 'Ann\u200d', 'Ａｎｎ', 'ANN']) assert.equal(fold(other), fold('Ann'), other)
+  for (const other of ['Ann\u20e8', 'Ann\u1dca', 'Ann\ufe20', 'Ann\u093c', 'ᴀnn', 'Ꭺnn', 'An\u2800n']) assert.equal(fold(other), fold('Ann'), other)
+  for (const [other, name] of [['Bօb', 'Bob'], ['Sսsan', 'Susan'], ['ɡreɡ', 'Greg'], ['Pauӏ', 'Paul'], ['ʟɪʟʏ', 'Lily']]) assert.equal(fold(other), fold(name), other)
   assert.equal(fold('PayPal'), fold('PayPaI'))
   assert.notEqual(fold('Ann'), fold('Anna'))
   assert.notEqual(fold('రామ'), fold('రమ'))
+  assert.notEqual(fold('किरण'), fold('करण'))
 })
 
 test('Everyone whose name isn’t theirs alone is found', () => {

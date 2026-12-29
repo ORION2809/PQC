@@ -1,17 +1,25 @@
 /** Names that others chose: made harmless to show, and compared the way eyes compare them. */
 
 /** They change the direction of what stands around them, or can't be seen at all. Not the joiners that emoji and some scripts need. */
-const UNSEEN = /[\u00ad\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0]/gu
+const UNSEEN = /[\u00ad\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0]/gu
+/** More signs on one letter than any script needs. They'd cover what stands above and below. */
+const PILED = /(\p{M}{4})\p{M}+/gu
 
-export const plainName = (name: string) => name.replace(UNSEEN, '').replace(/[\s\p{Cc}]+/gu, ' ').trim() || 'No name'
+export const plainName = (name: string) => name.replace(UNSEEN, '').replace(PILED, '$1').replace(/[\s\p{Cc}]+/gu, ' ').trim() || 'No name'
 
-/** Letters of other scripts that look like these. */
-const LOOKS = { a: 'аαɑ', b: 'Ьвβ', c: 'сϲ', d: 'ԁ', e: 'еёε', h: 'һн', i: 'іιıl1|', j: 'ј', k: 'кκ', m: 'м', n: 'пη', o: 'оοо0σ', p: 'рρ', q: 'ԛ', s: 'ѕ', t: 'тτ', u: 'υ', v: 'ѵν', w: 'ԝω', x: 'хχ', y: 'уүγ' }
-const LIKE = new Map(Object.entries(LOOKS).flatMap(([letter, all]) => [...all].map((one) => [one, letter] as const)))
+/** Letters of other scripts, and capitals in the size of small letters, that look like these. */
+const LOOKS = {
+  a: 'аαɑᴀᎪꓮ⍺', b: 'ЬвβʙᏴᏏꓐ', c: 'сϲᴄᏟꓚⲥ', d: 'ԁᴅᎠᏧꓓ', e: 'еёεᴇᎬꓰҽ℮', f: 'ꜰꓝքẝ', g: 'ɡɢցᏀꓖ', h: 'һнʜᎻꓧհᏂ',
+  i: 'іιıl1|ӏɪɩǀꓲꓡʟᏞᎥⵏן∣', j: 'јᴊᎫꓙϳ', k: 'кκᴋᏦꓗ', m: 'мᴍᎷꓟ', n: 'пηɴꓠոռ', o: 'оο0σᴏօჿⲟꓳ०০೦౦', p: 'рρᴘᏢꓑⲣ', q: 'ԛզգ',
+  r: 'гʀᎡᏒꓣᴦⲅ', s: 'ѕꜱᏚꓢ', t: 'тτᴛᎢꓔ', u: 'υᴜսʋꓴ', v: 'ѵνᴠᏙꓦ∨', w: 'ԝωᴡᎳꓪա', x: 'хχꓫ×', y: 'уүγʏꓬყɣ', z: 'ᴢᏃꓜ',
+}
+const LIKE = new Map(Object.entries(LOOKS).flatMap(([letter, all]) => [...all.toLowerCase()].map((one) => [one, letter] as const)))
+/** Signs on letters that have none of their own, as in "Ánn". In scripts like Telugu they are what tells names apart. */
+const SIGNS = /\p{Script=Inherited}|(?<=[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}]\p{M}*)\p{M}/gu
 
 /** The same for names that look the same. */
 export const fold = (name: string) =>
-  [...name.normalize('NFKD').toLowerCase().replace(/[\u0300-\u036f\p{C}\p{Z}\s\u115f\u1160\u3164]/gu, '')].map((one) => LIKE.get(one) ?? one).join('')
+  [...name.normalize('NFKD').toLowerCase().replace(SIGNS, '').replace(/[\p{C}\p{Z}\s\u115f\u1160\u2800\u3164]/gu, '')].map((one) => LIKE.get(one) ?? one).join('')
 
 type Named = { user: string; name: string }
 /** People whose name someone else has too, or whose name looks like an address. Theirs is shown with their address. */
