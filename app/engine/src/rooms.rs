@@ -114,10 +114,10 @@ impl Engine {
                     return Err(Error::new("yourself", "That’s your own address."));
                 }
                 let mut existing = None;
-                for room in client.get_dm_rooms(&user) {
-                    // The server keeps the list of who a chat is with, so look
-                    // at who is really in it.
-                    if room.state() == RoomState::Joined
+                for room in client.joined_rooms() {
+                    // The server keeps the list of who a chat is with. So what this device wrote down
+                    // comes first, and then who is really in it.
+                    if other_person(&room).await.as_ref() == Some(&user)
                         && room.encryption_state().is_encrypted()
                         && is_for_two(&room).await
                         && !has_left(&room, &user).await
@@ -690,8 +690,12 @@ async fn summary(room: &Room) -> Value {
     let over = !invited && room.state() != RoomState::Joined;
     let (preview, at) = preview(room).await;
     let tags = room.tags().await.ok().flatten().unwrap_or_default();
-    let is_dm = room.is_direct().await.unwrap_or(false) && is_for_two(room).await;
-    let contact = is_dm.then(|| contact(room)).flatten();
+    let is_dm = is_direct(room).await;
+    let contact = if is_dm {
+        other_person(room).await
+    } else {
+        None
+    };
     let inviter = if invited {
         room.invite_details().await.ok().map(|details| {
             json!({
@@ -859,6 +863,13 @@ async fn is_for_two(room: &Room) -> bool {
     intruders(room).await.is_empty()
 }
 
+/// Whether this is a chat for two, and only two are in it. The server's word on it counts until
+/// something was sent there, see `remember_contact`.
+async fn is_direct(room: &Room) -> bool {
+    let known = remembered(room).await.is_some() || room.is_direct().await.unwrap_or(false);
+    known && is_for_two(room).await
+}
+
 async fn avatar(room: &Room, contact: Option<&UserId>) -> Option<String> {
     if let Some(avatar) = room.avatar_url() {
         return Some(avatar.to_string());
@@ -979,7 +990,7 @@ async fn info(room: &Room) -> Result<Value> {
         "id": room.room_id(),
         "name": name(room).await,
         "topic": room.topic(),
-        "direct": room.is_direct().await.unwrap_or(false) && is_for_two(room).await,
+        "direct": is_direct(room).await,
         "encrypted": room.encryption_state().is_encrypted(),
         "disappearing": disappearing(room).await,
         "people": people,
