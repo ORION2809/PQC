@@ -1777,6 +1777,37 @@ const BUGS = {
       return { there: early && inTime && before ? !after : null, seen: { early, inTime, before, after } }
     },
   },
+  B85: {
+    words: 'Someone reads near the beginning of a chat, and the word that it is the beginning comes a moment later: the next move of the wheel throws them down by half a page',
+    async run({ ann: g, ben, cleo }, c) {
+      const room = await c.together(g.owner, [ben.owner, cleo.owner], 'From the start')
+      // More than are drawn at once.
+      await many(ben, room, 135, 'word')
+      await g.enter(room)
+      if (!(await until(async () => (await g.messages()).at(-1)?.text === 'word 135', 150_000))) return { there: null, seen: 'the messages didn’t come' }
+      const third = await until(async () => { const { items } = await ben.page.evaluate((room) => window.ear.run('timeline.open', { room }), room); await ben.page.evaluate((room) => window.ear.run('timeline.older', { room }), room); return items.find((one) => one.text === 'word 3')?.event }, 20_000)
+      // The mark for the beginning comes four seconds after the messages.
+      await g.page.addInitScript(() => {
+        const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(WebSocket.prototype), 'onmessage')
+        window.mark = null
+        const hold = (heard) => (event) => ['"timeline.changes"', '"kind":"start"'].every((part) => String(event.data).includes(part)) ? void (window.mark = 'held', setTimeout(() => { heard(event); window.mark = 'came' }, 4000)) : heard(event)
+        Object.defineProperty(WebSocket.prototype, 'onmessage', { set(heard) { set.call(this, hold(heard)) } })
+      })
+      await g.crash(100)
+      await until(async () => (await g.rooms())?.some((one) => one.id === room), 15_000)
+      if (!(await g.enter(room))) return { there: null, seen: 'the chat didn’t open' }
+      const view = g.page.locator('.timeline')
+      const box = await until(() => view.boundingBox(), 15_000); await g.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+      const row = () => g.page.evaluate((event) => { const view = document.querySelector('.timeline'), one = document.querySelector(`[data-event="${event}"]`); return one ? Math.round(one.getBoundingClientRect().top - view.getBoundingClientRect().top) : null }, third)
+      const up = async () => { await g.page.mouse.wheel(0, -4000); await wait(150); return (await row()) !== null && g.page.evaluate(() => document.querySelector('.timeline').scrollTop < 5) }
+      if (!(await until(up, 25_000))) return { there: null, seen: 'the oldest messages didn’t come' }
+      const held = await g.page.evaluate(() => window.mark)
+      await until(() => g.page.evaluate(() => window.mark === 'came'), 15_000); await wait(500)
+      const before = await row(); await g.page.mouse.wheel(0, 20); await wait(800)
+      const after = await row()
+      return { there: Math.abs(before - after) > 60, seen: { held, before, after } }
+    },
+  },
   B84: {
     words: 'On a slow line someone takes a reaction back and gives it again at once: a moment later it’s gone for everyone',
     async run({ ben }, c) {

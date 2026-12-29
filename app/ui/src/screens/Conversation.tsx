@@ -165,6 +165,8 @@ function Changed({ people, nameOf }: { people: ChangedPerson[]; nameOf: (user: s
 
 const visible = (now: number, direct: boolean) => (item: Item) =>
   item.kind !== 'hidden' &&
+  // The words at the beginning stand for it, and nothing is above them.
+  item.kind !== 'start' &&
   // Your own you know, and in a group the pictures of others aren't news.
   !(item.kind === 'profile' && (item.own || (item.change === 'picture' && !direct))) &&
   !(item.kind === 'state' && !shownState(item.type)) &&
@@ -215,7 +217,7 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
     if (atEnd) view.scrollTop = view.scrollHeight
     else if (moved) view.scrollTop = top + moved
     anchor.current = { ...placeIn(view), first }
-  }, [items, first, atEnd, atStart])
+  }, [items, first, atEnd, atStart, start])
 
   // Pictures that load make the content taller.
   useEffect(() => {
@@ -341,7 +343,6 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
             const index = start + place
             if (item.kind === 'day') return <div key={item.id} className="day"><span>{day(item.at)}</span></div>
             if (item.kind === 'unread') return <div key={item.id} className="new-line"><span>New</span></div>
-            if (item.kind === 'start') return null
             if (NOTES.includes(item.kind)) return <Note key={item.id} item={item} me={me} nameOf={nameOf} />
             const before = shown[index - 1]
             const after = shown[index + 1]
