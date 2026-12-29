@@ -105,6 +105,7 @@ use std::{
 };
 
 use matrix_sdk_base::{
+    linked_chunk::ChunkContent,
     read_receipts::{LatestReadReceipt, ReadReceipts},
     serde_helpers::extract_relation,
     store::DynStateStore,
@@ -582,6 +583,19 @@ async fn try_find_stored_receipts<T>(
     }
 }
 
+/// Whether events are missing somewhere after this one.
+fn stands_before_a_gap(linked_chunk: &EventLinkedChunk, event_id: &EventId) -> bool {
+    linked_chunk
+        .rchunks()
+        .find_map(|chunk| match chunk.content() {
+            ChunkContent::Gap(_) => Some(true),
+            ChunkContent::Items(events) => {
+                events.iter().any(|event| event.event_id() == Some(event_id)).then_some(false)
+            }
+        })
+        .unwrap_or(false)
+}
+
 /// Given a set of events coming from sync, for a _timeline_, update the
 /// [`ReadReceipts`]'s counts of unread messages, notifications and highlights'
 /// in place.
@@ -636,6 +650,16 @@ pub(crate) async fn compute_unread_counts<T>(
                 .revents()
                 .filter_map(|(_pos, event)| event_filter.filter(event).then_some(event)),
         );
+
+        // Not part of the upstream SDK: after a long break the server sends only
+        // the newest events, and those between the receipt and the gap before
+        // them aren't here. They count too.
+        if let Some(back_pagination_queue) = back_pagination_queue
+            && stands_before_a_gap(linked_chunk, &event_id)
+        {
+            let targets = HashSet::from([event_id]);
+            paginate_for_read_receipt(back_pagination_queue, event_filter.room_id(), targets);
+        }
 
         debug!(?read_receipts, "after finding a better receipt");
         return;
