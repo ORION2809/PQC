@@ -11,7 +11,7 @@
 "about": [["End-to-end encryption", "https://en.wikipedia.org/wiki/End-to-end_encryption"], ["Matrix (protocol)", "https://en.wikipedia.org/wiki/Matrix_(protocol)"], ["Database dump", "https://en.wikipedia.org/wiki/Database_dump"]]
 }-->
 <p class="answer">Send a made-up word in the chat that you want to check. Then copy the database with pg_dump and search the copy and the media folder for it. In an encrypted room you’ll find nothing. In an open room the word shows up in plain text, at least twice. Then list all rooms that have no encryption: on many servers there are more than people think.</p>
-<p>It takes about ten minutes, and it only reads. You need to be the admin of the server. All commands were run for this page on Synapse 1.167.1 with PostgreSQL 16, on 29 December 2026.</p>
+<p>It takes about ten minutes, and it only reads. You need to be the admin of the server. The database commands were tried for this page on Synapse 1.167.1 with PostgreSQL 16, on 29 December 2026.</p>
 
 <section><h2>Before you start</h2>
 <p>Tell the people on the server what you’re doing, and use a chat of your own for the test. The search looks for one word that you made up, and shows you no message of anyone else. The list of rooms does show their names.</p>

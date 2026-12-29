@@ -20,7 +20,7 @@ export function load() {
   return order.map((slug) => { const t = readFileSync(at(`src/pages/${slug}.html`), 'utf8'), m = t.match(/^<!--(\{[\s\S]*?\})-->/); return { slug, ...JSON.parse(m[1]), body: t.slice(m[0].length) } })
 }
 /** On a phone each row of a table becomes a block, so every cell gets its column's name, and roles keep it a table for screen readers. */
-const tables = (html) => html.replace(/<table>[\s\S]*?<\/table>/g, (t) => { const names = [...t.matchAll(/<th scope="col">(.*?)<\/th>/g)].map((m) => plain(m[1])); return t.replace('<table>', '<table role="table">').replace(/<(thead|tbody)>/g, '<$1 role="rowgroup">').replace(/<tr>([\s\S]*?)<\/tr>/g, (_, r) => { let k = 0; return '<tr role="row">' + r.replace(/<(th scope="(col|row)"|td)( class="n")?>/g, (_, tag, kind, c) => `<${tag}${c || ''} role="${kind === 'col' ? 'columnheader' : kind === 'row' ? 'rowheader' : 'cell'}"${kind ? (k++, '') : ` data-l="${esc(names[k++])}"`}>`) + '</tr>' }) })
+const tables = (html) => html.replace(/<table>[\s\S]*?<\/table>/g, (t) => { const names = [...t.matchAll(/<th scope="col">(.*?)<\/th>/g)].map((m) => plain(m[1])); return t.replace('<table>', '<table role="table">').replace(/<(thead|tbody)>/g, '<$1 role="rowgroup">').replace(/<tr>([\s\S]*?)<\/tr>/g, (_, r) => { let k = 0; return '<tr role="row">' + r.replace(/<(th scope="(col|row)"|td)( class="n")?>/g, (_, tag, kind, c) => `<${tag}${c || ''} role="${kind === 'col' ? 'columnheader' : kind === 'row' ? 'rowheader' : 'cell'}"${kind ? (k++, '') : names.length < 3 ? '' : ` data-l="${esc(names[k++])}"`}>`) + '</tr>' }) })
 export const url = (slug) => SITE + (slug ? slug + '/' : '')
 export const mark = '<svg viewBox="12 8 46 48" width="26" height="27" aria-hidden="true"><path d="M32 13c11.6 0 20 8.300 20 18.600C52 42 43.600 50 33 50c-8.700 0-15.500-6.200-15.500-14.200 0-6.900 5.500-12.300 12.500-12.300 5.900 0 10.300 4.200 10.300 9.600 0 4.600-3.500 8.100-7.900 8.100-3.600 0-6.300-2.400-6.300-5.600" fill="none" stroke="currentColor" stroke-width="5.500" stroke-linecap="round"/></svg>'
 
@@ -95,7 +95,7 @@ ${ld(graph)}
 <main>
 <div class="hero">
 <picture><source media="(max-aspect-ratio: 1/1)" srcset="${root}stills/${p.hero}-tall.webp" width="780" height="1400"><img src="${root}stills/${p.hero}.webp" width="1600" height="1000" alt="${esc(p.heroAlt)}" fetchpriority="high"></picture>
-<header><a class="mark" href="{{home}}">${mark}Nacre</a><a class="calm" href="{{home}}#h-deep">Questions</a><a class="calm" href="{{p:about}}">About</a><a class="go" href="${REPO}">Code on GitHub</a></header>
+<header><a class="mark" href="{{home}}">${mark}Nacre</a><a class="calm" href="{{home}}#h-deep">Questions</a><a class="calm" href="{{p:about}}">About</a><a class="go" href="${REPO}">Code<span class="long">&nbsp;on GitHub</span></a></header>
 <div class="title"><p class="crumb"><a href="{{home}}">See it in 3D, byte by byte</a></p><h1>${p.h1.replace(/ML-KEM/g, '<span class="nb">ML-KEM</span>')}</h1><p class="deck">${p.deck}</p><p class="dates">Checked on <time datetime="${p.checked || CHANGED}">${day(p.checked || CHANGED)}</time>. About ${Math.max(3, Math.round(n / 220))} minutes to read.</p></div>
 </div>
 <div class="sheet" id="words">

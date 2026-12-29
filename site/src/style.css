@@ -138,6 +138,7 @@ footer { position: relative; padding: 26px var(--side) max(26px, env(safe-area-i
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto } *, ::before, ::after { transition-duration: .01s !important } .still #stage img { transition: opacity .6s !important } }
 @media (prefers-contrast: more) { .shade { background: rgb(5 16 21 / .78) } .tool { background: #08161b } }
 @media (forced-colors: active) { .switch::before { border: 1px solid; background: Canvas } .switch[aria-checked=true]::before { background: Highlight } }
+#h-deep, #h-how { scroll-margin-top: 88px }
 .again { margin-top: clamp(56px, 7vw, 92px) }
 .cards { list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 32px 24px; margin-top: 34px }
 .cards a { display: block; color: #10282a; text-decoration: none } .cards img { display: block; width: 100%; height: auto; aspect-ratio: 16/10; object-fit: cover; border-radius: 12px } .cards b { display: block; margin-top: 12px; font-size: 1.1875rem; line-height: 1.22; letter-spacing: -.012em } .cards a:hover b { text-decoration: underline } .cards span { display: block; margin-top: 5px; font-size: 1rem; line-height: 1.42; color: #42595b }

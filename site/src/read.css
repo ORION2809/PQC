@@ -19,7 +19,7 @@ a { color: var(--link); text-underline-offset: .2em; text-decoration-thickness: 
 .hero header { position: relative; display: flex; align-items: center; gap: 8px; padding: max(12px, env(safe-area-inset-top)) var(--side) 12px }
 .hero a { color: inherit }
 .mark { display: inline-flex; align-items: center; gap: 9px; margin-right: auto; min-height: 44px; font-weight: 700; text-decoration: none; letter-spacing: -.01em }
-.calm { min-height: 44px; display: inline-flex; align-items: center; padding: 0 12px; font-weight: 550; font-size: .9375rem; text-decoration: none } .calm:hover { text-decoration: underline } @media (max-width: 480px) { .calm { padding: 0 6px } .hero header { gap: 2px } }
+.calm { min-height: 44px; display: inline-flex; align-items: center; padding: 0 12px; font-weight: 550; font-size: .9375rem; text-decoration: none } .calm:hover { text-decoration: underline } @media (max-width: 480px) { .calm { padding: 0 8px } .hero header { gap: 2px } .go .long { display: none } } @media (max-width: 340px) { .calm + .calm { display: none } }
 .go { min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 22px; border: 1px solid rgb(255 255 255 / .24); background: rgb(6 20 25 / .5); font-weight: 550; font-size: .9375rem; text-decoration: none }
 .title { position: relative; margin-top: auto; padding: 72px var(--side) clamp(28px, 5svh, 56px) }
 .title > * { max-width: 62rem }
