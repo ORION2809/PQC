@@ -825,9 +825,11 @@ const BUGS = {
     async run({ ann: g, ben, pair }) {
       const run = (command, args) => g.page.evaluate(([command, args]) => window.ear.run(command, args), [command, { room: pair, ...args }])
       await g.enter(pair); await ben.enter(pair)
-      // More than the server takes in one message.
-      await run('timeline.send', { text: `far too long ${'x'.repeat(90_000)}`, mentions: [] })
+      // Another server can take less than ours. What is too long for any isn't even taken by the app.
+      g.engine.line.set('toolarge')
+      await run('timeline.send', { text: 'far too long for this server', mentions: [] })
       const failed = await until(async () => (await g.messages()).some((one) => one.text.startsWith('far too long') && one.state === 'failed'), 20_000)
+      g.engine.line.set('good')
       await post(g, pair, 'does this one go?')
       const there = await until(async () => (await texts(ben)).includes('does this one go?'), 15_000)
       const state = (await g.messages()).findLast((one) => one.text === 'does this one go?')?.state
