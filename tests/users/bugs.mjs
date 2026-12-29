@@ -2809,6 +2809,49 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: Boolean(wrong) || !refused.length || !over, seen: { wrong: Boolean(wrong), refused, over } }
     },
   },
+  B131: {
+    words: 'When a call breaks and comes back, the chosen microphone is the system’s one again and the shared screen is gone; and the next call doesn’t know the microphone either',
+    async run({ ann, cleo, second }, c) {
+      await ann.app.evaluate(({ session, desktopCapturer }) => session.defaultSession.setDisplayMediaRequestHandler((_, done) => desktopCapturer.getSources({ types: ['screen'] }).then(([screen]) => done({ video: screen }))))
+      const begin = async () => {
+        await ann.enter(second); await ann.button('Voice call').first().click()
+        await cleo.button('Answer').first().click({ timeout: 30_000 })
+        await ann.page.locator('section.call[data-status=on]').waitFor({ timeout: 40_000 })
+      }
+      const list = ann.page.locator('.dialog select').first()
+      const microphone = async (choose) => {
+        await ann.button('Microphone, camera and speaker').click(); await list.waitFor({ timeout: 8000 }); await wait(500)
+        if (choose) { await list.selectOption({ index: (await list.locator('option').count()) - 1 }); await wait(1000) }
+        const now = await list.evaluate((one) => one.selectedOptions[0]?.textContent)
+        await ann.button('Done').click(); await wait(500)
+        return now
+      }
+      await begin()
+      const chosen = await microphone(true)
+      await ann.button('Share your screen').click()
+      const wide = () => cleo.page.evaluate(() => [...document.querySelectorAll('.call video')].some((video) => video.videoWidth > 0 && !video.paused))
+      const shared = await until(wide, 20_000)
+      // A media server that begins anew knows nobody any more, so the app makes a new connection.
+      const again = c.world.restartMedia()
+      const broke = await ann.page.locator('section.call[data-status=reconnecting]').waitFor({ timeout: 90_000 }).then(() => true, () => false)
+      await again
+      await ann.page.locator('section.call[data-status=on]').waitFor({ timeout: 90_000 })
+      // Both ends have to come back, and the button can still say what was before.
+      await wait(8000)
+      const back = await until(async () => await ann.button('Stop sharing').count(), 15_000)
+      const seen = back && await until(wide, 20_000)
+      const after = await microphone()
+      // Ends for good with a press.
+      if (back) { await ann.button('Stop sharing').click(); await until(async () => await ann.button('Share your screen').count(), 8000) }
+      const ended = await until(async () => !(await wide()), 10_000)
+      await ann.button('Leave the call').first().click(); await until(async () => !(await cleo.look()).call, 15_000); await wait(3000)
+      await begin()
+      const next = await microphone()
+      const quiet = await ann.button('Share your screen').count()
+      await ann.button('Leave the call').first().click(); await until(async () => !(await cleo.look()).call, 15_000)
+      return { there: !shared || !broke ? null : !back || !seen || after !== chosen || next !== chosen || !ended || !quiet, seen: { chosen, shared, broke, back: Boolean(back), seen, after, ended, next } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

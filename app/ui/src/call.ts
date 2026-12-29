@@ -19,7 +19,7 @@ import {
 import MediaWorker from './media-worker?worker'
 import { code, listen, run, words } from './engine'
 import { hush } from './media'
-import { attempt, ringing, say, Store } from './store'
+import { attempt, kept, ringing, say, Store } from './store'
 import { shortName } from './format'
 import { type Key, userOf, withKey } from './keys'
 import { twins } from './names'
@@ -353,15 +353,24 @@ async function nobodyAnswers(mine: number) {
 
 type Ticket = { call: string; url: string; token: string; identity: string; index: number; key: string; started?: boolean; ring?: string | null }
 
+/** The microphone, camera and speaker that this person chose, for the next call too. */
+const picked = kept<Partial<Record<MediaDeviceKind, string>>>('call-devices', {}, true)
+/** The camera on the back of a phone, until the call is over. */
+let facing: 'user' | 'environment' | undefined
+
 async function connect(ticket: Ticket) {
+  const { audioinput, videoinput, audiooutput } = picked.get()
+  // Without the microphone or camera of last time the system's own one goes on. A speaker has to be there.
+  const speaker = audiooutput && (await devices('audiooutput')).some((one) => one.deviceId === audiooutput)
   const keys = new Keys()
   const worker = new MediaWorker()
   const room = new Room({
     encryption: { keyProvider: keys, worker },
     adaptiveStream: true,
     dynacast: true,
-    videoCaptureDefaults: { resolution: VideoPresets.h720.resolution },
-    audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    videoCaptureDefaults: { resolution: VideoPresets.h720.resolution, ...(facing ? { facingMode: facing } : { deviceId: videoinput }) },
+    audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, deviceId: audioinput },
+    ...(speaker && { audioOutput: { deviceId: audiooutput } }),
     publishDefaults: { simulcast: true, red: true, dtx: false },
     disconnectOnPageLeave: true,
   })
@@ -475,6 +484,8 @@ async function joinAgain(now: Call) {
       if (without.mic) wanted.mic = true
       if (without.camera) wanted.camera = true
       if (call.get()?.call !== now.call || !live) return
+      await shareAgain(live.room)
+      if (call.get()?.call !== now.call || !live) return
       void checkPictures(live.room, [])
       return
     } catch (error) {
@@ -549,6 +560,8 @@ async function drop() {
 
 async function hangUp() {
   turn++
+  facing = undefined
+  forgetShared()
   starting = false
   known = []
   missing.clear()
@@ -590,10 +603,30 @@ export async function setCamera(on: boolean) {
 }
 
 export async function setScreen(on: boolean) {
-  if (!live || starting) return
+  if (recovering && !on) {
+    forgetShared()
+    call.set((now) => now && { ...now, screen: false })
+  }
+  if (!live || starting || recovering) return
   // Closing the system's picker isn't a mistake.
-  await live.room.localParticipant.setScreenShareEnabled(on, { audio: true }).catch(() => {})
+  const me = live.room.localParticipant
+  await me.setScreenShareEnabled(on, { audio: true }).catch(() => {})
+  forgetShared()
+  if (me.isScreenShareEnabled) for (const source of [Track.Source.ScreenShare, Track.Source.ScreenShareAudio]) {
+    const track = me.getTrackPublication(source)?.track?.mediaStreamTrack.clone()
+    if (track) shared.push({ source, track })
+  }
   look()
+}
+
+/** What the person shares, for a new connection. Nobody but them can choose it again. It ends when they stop it in the system. */
+const shared: { source: Track.Source; track: MediaStreamTrack }[] = []
+const forgetShared = () => shared.splice(0).forEach(({ track }) => track.stop())
+async function shareAgain(room: Room) {
+  for (const { source, track } of shared) {
+    if (track.readyState !== 'live') continue
+    await room.localParticipant.publishTrack(track.clone(), { source }).catch((error) => console.warn('Sharing again failed', error))
+  }
 }
 
 export const canShareScreen = Boolean(navigator.mediaDevices?.getDisplayMedia) && !/Android|iPhone|iPad/.test(navigator.userAgent)
@@ -601,10 +634,14 @@ export const canShareScreen = Boolean(navigator.mediaDevices?.getDisplayMedia) &
 export async function flipCamera() {
   const camera = live?.room.localParticipant.getTrackPublication(Track.Source.Camera)?.videoTrack
   if (!camera) return
-  const back = camera.mediaStreamTrack.getSettings().facingMode === 'user'
-  await attempt(camera.restartTrack({ facingMode: back ? 'environment' : 'user' }))
+  const next = camera.mediaStreamTrack.getSettings().facingMode === 'user' ? 'environment' : 'user'
+  if (await attempt(camera.restartTrack({ facingMode: next }).then(() => true))) facing = next
 }
 
 export const devices = (kind: MediaDeviceKind) => Room.getLocalDevices(kind, false).catch(() => [] as MediaDeviceInfo[])
 export const chosen = (kind: MediaDeviceKind) => live?.room.getActiveDevice(kind)
-export const choose = (kind: MediaDeviceKind, id: string) => attempt(live ? live.room.switchActiveDevice(kind, id) : Promise.resolve(false))
+export async function choose(kind: MediaDeviceKind, id: string) {
+  if (!live || !(await attempt(live.room.switchActiveDevice(kind, id)))) return
+  picked.set({ ...picked.get(), [kind]: id })
+  if (kind === 'videoinput') facing = undefined
+}
