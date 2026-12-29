@@ -248,12 +248,14 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
       <form className="stack" onSubmit={async (event) => {
         event.preventDefault()
         if (typed.trim() !== last) return setWrong(true)
+        // First what the engine says of it: without that, the start screen would take the settings' place for a moment.
+        const state = await attempt(run('trust.recovery_kept'))
+        if (!state) return
         setCopied(false)
         newRecovery.set({ busy: false, key: null })
         recoveryKept.set(true)
+        app.set(state)
         onDone?.()
-        const state = await attempt(run('trust.recovery_kept'))
-        if (state) app.set(state)
       }}>
         <Field label="Last group" hint={`It has ${last.length} characters.`} error={wrong ? 'That’s not the last group. Look at your copy again.' : null}>
           {(id) => <input id={id} value={typed} onChange={(e) => { setTyped(e.target.value); setWrong(false) }} className="mono" autoCapitalize="none" autoComplete="off" spellCheck={false} autoFocus />}
