@@ -176,15 +176,19 @@ type Device = { id: string; name: string | null; last_seen: number | null; this:
 /** Whoever adds a device to someone's account reads everything from then on. So its owner is asked. */
 export function NewDevices() {
   const { new_devices: added = [], phase } = useStore(app)
-  const [page, setPage] = useState<'question' | 'devices' | 'account' | 'later'>('question')
-  if (phase !== 'ready' || !added.length || page === 'later') return null
-  if (page !== 'question') {
+  const which = added.map((device) => device.id).join()
+  const [page, setPage] = useState<'devices' | 'account' | null>(null)
+  /** Looked at, but not answered. The next start asks again, and another device does at once. */
+  const [later, setLater] = useState('')
+  if (phase !== 'ready') return null
+  if (page) {
     return (
-      <Dialog title={TITLES[page]} onClose={() => setPage('later')} wide>
+      <Dialog key={page} title={TITLES[page]} onClose={() => { setPage(null); setLater(which) }} wide>
         {page === 'devices' ? <DevicesPage onAccount={() => setPage('account')} /> : <AccountPage />}
       </Dialog>
     )
   }
+  if (!which || later === which) return null
   const one = added.length === 1
   return (
     <Dialog title={one ? 'Did you add this device?' : 'Did you add these devices?'} footer={
