@@ -168,7 +168,7 @@ export async function check({ world, book, people, note, shots }) {
     if (mine.length > one.sent + one.unsure) add('sent-twice', `One press on “Send” made ${mine.length} messages`, { room: one.room, device: one.device, seen: { token: one.token, sent: one.sent, unsure: one.unsure, file: one.file } })
     const author = devices.find((g) => g.owner.user === one.user)
     const stuck = author && shown.get(author).get(one.room).some((message) => !message.event && `${message.text} ${message.file ?? ''}`.includes(`#${one.token}`))
-    if (author && mine.length < one.sent && fate.kind === 'stays' && !stuck && !one.deleted && one.at > (author.approved ?? 0) && !wentOut(one.room, one.user, one.at)) add('lost', 'The app took a message, and it’s nowhere', { room: one.room, device: one.device, seen: { token: one.token, text: one.text.slice(0, 50), sent: one.sent, there: mine.length } })
+    if (author && mine.length < one.sent && fate.kind === 'stays' && !stuck && !one.deleted && one.at > (author.approved ?? 0) && ![one.user, ...(one.by ?? [])].some((user) => wentOut(one.room, user, one.at))) add('lost', 'The app took a message, and it’s nowhere', { room: one.room, device: one.device, seen: { token: one.token, text: one.text.slice(0, 50), sent: one.sent, there: mine.length } })
     // Whoever leaves takes along what still waited for a connection.
     const wentAway = one.edited && wentOut(one.room, one.user, one.edited)
     for (const g of devices) {
