@@ -1815,6 +1815,29 @@ const BUGS = {
       return { there: said.some((one) => one.gone === false || one.words === 0), seen: { said } }
     },
   },
+  B88: {
+    words: 'The line breaks before the server says that it has a message, and the sender changes the words: the others keep the first ones for ever',
+    async run({ ben }, c) {
+      const tara = c.people.tara ?? await c.add('tara', ['phone', 'desktop'])
+      const room = await c.together(ben.owner, [tara], 'Changed words')
+      const [phone] = tara.gadgets
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).catch((error) => ({ error: error.message })), [command, args])
+      const texts = async (who) => ((await ask(who, 'timeline.open', { room })).items ?? []).filter((one) => /^at /.test(one.text)).map((one) => one.text)
+      // The first message takes the keys along.
+      await ask(phone, 'timeline.send', { room, text: 'hello', mentions: [] })
+      if (!(await until(async () => ((await ask(ben, 'timeline.open', { room })).items ?? []).some((one) => one.text === 'hello'), 20_000))) return { there: null, seen: 'the first message didn’t come' }
+      phone.engine.line.set('deaf')
+      await ask(phone, 'timeline.send', { room, text: 'at eight', mentions: [] })
+      const came = await until(async () => (await texts(ben)).includes('at eight'), 10_000, 100)
+      await wait(500); phone.engine.line.set('cut'); await wait(300)
+      const mine = (await ask(phone, 'timeline.open', { room })).items.find((one) => one.text === 'at eight')
+      const said = await ask(phone, 'timeline.edit', { room, transaction: mine?.transaction, event: mine?.event, text: 'at nine' })
+      await wait(500); const own = await texts(phone)
+      phone.engine.line.set('good')
+      const right = await until(async () => JSON.stringify([await texts(ben), await texts(phone)]) === '[["at nine"],["at nine"]]', 25_000, 500)
+      return { there: came ? !right : null, seen: { said, own, ben: await texts(ben), phone: await texts(phone) } }
+    },
+  },
   B87: {
     words: 'Three quick taps give a reaction, take it back and give it again: in one of five cases it’s gone in the end',
     async run({ ben }, c) {

@@ -134,7 +134,7 @@
 //! remembered and fixed up into the media event, just before sending it.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     future::IntoFuture,
     str::FromStr as _,
     sync::{
@@ -556,6 +556,40 @@ fn is_recoverable(error: &crate::Error) -> bool {
     }
 }
 
+/// Redacts an event that the server says is ours, if it is.
+///
+/// The server can name any event in its answer, and a redaction is signed: so
+/// look at what it is before.
+async fn redact_own_event(
+    room: &Room,
+    event_id: &EventId,
+    content: &Raw<AnyMessageLikeEventContent>,
+    reason: Option<&str>,
+    transaction_id: Option<OwnedTransactionId>,
+) -> Result<(), crate::Error> {
+    let config = RequestConfig::new().disable_retry();
+    let event = room.event(event_id, Some(config)).await?;
+    let there = event.raw().get_field::<serde_json::Value>("content").ok().flatten();
+    let same = match (&there, &content.deserialize_as_unchecked()?) {
+        (Some(serde_json::Value::Object(there)), serde_json::Value::Object(ours)) => {
+            ours.iter().all(|(key, value)| there.get(key) == Some(value))
+        }
+        _ => false,
+    };
+
+    if same && event.sender().as_deref() == Some(room.own_user_id()) {
+        room.redact(event_id, reason, transaction_id).await?;
+    } else {
+        debug!(%event_id, "the server doesn't have the cancelled event");
+    }
+
+    Ok(())
+}
+
+fn tried_key(transaction_id: &TransactionId) -> Vec<u8> {
+    format!("nacre.tried.{transaction_id}").into_bytes()
+}
+
 /// Whether the server can have what was sent, though it ended with this error.
 fn may_have_arrived(error: &crate::Error) -> bool {
     match error {
@@ -929,6 +963,10 @@ impl RoomSendQueue {
                 continue;
             }
 
+            // Whatever ends the next lines, a crash too, the server may have it then.
+            let first_try = matches!(queued_request.kind, QueuedRequestKind::Event { .. })
+                && queue.mark_as_tried(&txn_id, true).await;
+
             // If this is a media/gallery upload, prepare the following:
             //
             // - transaction id for the related media event request,
@@ -1232,8 +1270,8 @@ impl RoomSendQueue {
 
                 Err(err) => {
                     let is_recoverable = is_recoverable(&err);
-                    if may_have_arrived(&err) {
-                        queue.not_sent.lock().remove(&txn_id);
+                    if first_try && !may_have_arrived(&err) {
+                        queue.mark_as_tried(&txn_id, false).await;
                     }
 
                     if is_recoverable {
@@ -1324,24 +1362,8 @@ impl RoomSendQueue {
             .response
             .event_id;
 
-        // The server can name any event, so look at what it is before it's deleted.
-        let event = room.event(&event_id, Some(config)).await?;
-        let there = event.raw().get_field::<serde_json::Value>("content").ok().flatten();
-        let (cancelled, _) = content.raw();
-        let cancelled: serde_json::Value = cancelled.deserialize_as_unchecked()?;
-        let same = match (&there, &cancelled) {
-            (Some(serde_json::Value::Object(there)), serde_json::Value::Object(cancelled)) => {
-                cancelled.iter().all(|(key, value)| there.get(key) == Some(value))
-            }
-            _ => false,
-        };
-
-        if same && event.sender().as_deref() == Some(room.own_user_id()) {
-            debug!(%event_id, "the server had the cancelled event");
-            room.redact(&event_id, reason, None).await?;
-        }
-
-        Ok(())
+        let (content, _) = content.raw();
+        redact_own_event(room, &event_id, content, reason, None).await
     }
 
     /// Handles a single request and returns the [`SentRequestKey`] on success
@@ -1761,10 +1783,6 @@ struct QueueStorage {
     /// others do. Since we access the thumbnails by their index within the
     /// gallery, the vector needs to hold optional usize's.
     thumbnail_file_sizes: Arc<SyncMutex<HashMap<OwnedTransactionId, Vec<Option<usize>>>>>,
-
-    /// The requests that certainly never reached the server. Those of an
-    /// earlier run aren't in here, because it can have ended at any moment.
-    not_sent: Arc<SyncMutex<HashSet<OwnedTransactionId>>>,
 }
 
 impl QueueStorage {
@@ -1780,7 +1798,6 @@ impl QueueStorage {
             room_id: room,
             store: StoreLock { client, being_sent: Default::default() },
             thumbnail_file_sizes: Default::default(),
-            not_sent: Default::default(),
         }
     }
 
@@ -1793,7 +1810,6 @@ impl QueueStorage {
         created_at: MilliSecondsSinceUnixEpoch,
     ) -> Result<OwnedTransactionId, RoomSendQueueStorageError> {
         let transaction_id = TransactionId::new();
-        self.not_sent.lock().insert(transaction_id.clone());
 
         self.store
             .lock()
@@ -1963,7 +1979,7 @@ impl QueueStorage {
         }
 
         self.thumbnail_file_sizes.lock().remove(transaction_id);
-        self.not_sent.lock().remove(transaction_id);
+        self.forget_tries(store, transaction_id).await;
 
         Ok(())
     }
@@ -2004,20 +2020,63 @@ impl QueueStorage {
         self.drop_or_take_back(client.state_store(), transaction_id, reason).await
     }
 
+    /// Notes that a request is about to be sent, or that the server certainly
+    /// didn't get it. Returns whether that is news.
+    ///
+    /// Not part of the upstream SDK, which has no word for "nobody knows".
+    async fn mark_as_tried(&self, transaction_id: &TransactionId, tried: bool) -> bool {
+        if !cfg!(feature = "post-quantum") {
+            return false;
+        }
+        let guard = self.store.lock().await;
+        let Ok(client) = guard.client() else { return false };
+        let store = client.state_store();
+        let key = tried_key(transaction_id);
+        let before = if tried {
+            store.set_custom_value(&key, vec![1]).await
+        } else {
+            store.remove_custom_value(&key).await
+        };
+        match before {
+            Ok(before) => before.is_some() != tried,
+            Err(err) => {
+                warn!("couldn't note that a request is tried: {err}");
+                false
+            }
+        }
+    }
+
+    async fn forget_tries(&self, store: &DynStateStore, transaction_id: &TransactionId) {
+        if cfg!(feature = "post-quantum")
+            && let Err(err) = store.remove_custom_value(&tried_key(transaction_id)).await
+        {
+            warn!("couldn't forget that a request was tried: {err}");
+        }
+    }
+
+    /// Whether the server can have an event that's still in the queue, because
+    /// a try to send it ended without its answer.
+    async fn may_be_on_server(
+        &self,
+        store: &DynStateStore,
+        transaction_id: &TransactionId,
+    ) -> Result<bool, RoomSendQueueStorageError> {
+        Ok(cfg!(feature = "post-quantum")
+            && store.get_custom_value(&tried_key(transaction_id)).await?.is_some())
+    }
+
     /// Removes a request that is over from the queue.
     async fn remove(
         &self,
         transaction_id: &TransactionId,
     ) -> Result<bool, RoomSendQueueStorageError> {
         let guard = self.store.lock().await;
-        let removed = guard
-            .client()?
-            .state_store()
-            .remove_send_queue_request(&self.room_id, transaction_id)
-            .await?;
+        let client = guard.client()?;
+        let store = client.state_store();
+        let removed = store.remove_send_queue_request(&self.room_id, transaction_id).await?;
 
         self.thumbnail_file_sizes.lock().remove(transaction_id);
-        self.not_sent.lock().remove(transaction_id);
+        self.forget_tries(store, transaction_id).await;
 
         Ok(removed)
     }
@@ -2035,7 +2094,7 @@ impl QueueStorage {
         self.thumbnail_file_sizes.lock().remove(transaction_id);
 
         // Not part of the upstream SDK, which forgets the event here.
-        if cfg!(feature = "post-quantum") && !self.not_sent.lock().contains(transaction_id) {
+        if self.may_be_on_server(store, transaction_id).await? {
             let requests = store.load_send_queue_requests(&self.room_id).await?;
             let request = requests.into_iter().find(|one| one.transaction_id == transaction_id);
             match request.map(|one| one.kind) {
@@ -2053,7 +2112,6 @@ impl QueueStorage {
             }
         }
 
-        self.not_sent.lock().remove(transaction_id);
         Ok(store.remove_send_queue_request(&self.room_id, transaction_id).await?)
     }
 
@@ -2096,6 +2154,9 @@ impl QueueStorage {
 
         if guard.being_sent.as_ref().map(|info| info.transaction_id.as_ref())
             == Some(transaction_id)
+            // If the server has it already, it keeps the first words, whatever comes with the
+            // same transaction ID.
+            || self.may_be_on_server(store, transaction_id).await?
         {
             // Save the intent to edit the associated event.
             store
@@ -2499,11 +2560,24 @@ impl QueueStorage {
             })
             .collect();
 
+        let dependent_requests = store.load_dependent_queued_requests(&self.room_id).await?;
+        // The newest words of each event that was edited while the server may have it.
+        let mut edits: HashMap<OwnedTransactionId, SerializableEventContent> = dependent_requests
+            .iter()
+            .filter_map(|dep| match &dep.kind {
+                DependentQueuedRequestKind::EditEvent { new_content, .. } => {
+                    Some((dep.parent_transaction_id.clone(), new_content.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+
         let local_requests = queued_requests.into_iter().filter_map(|queued| {
             Some(LocalEcho {
                 transaction_id: queued.transaction_id.clone(),
                 content: match queued.kind {
                     QueuedRequestKind::Event { content, extra_content, .. } => {
+                        let content = edits.remove(&queued.transaction_id).unwrap_or(content);
                         LocalEchoContent::Event {
                             serialized_event: upload::merge_extra_content(content, extra_content)
                                 .ok()?,
@@ -2544,13 +2618,11 @@ impl QueueStorage {
             })
         });
 
-        let dependent_requests = store.load_dependent_queued_requests(&self.room_id).await?;
-
         let reactions_and_medias =
             dependent_requests.into_iter().filter_map(|dep| match dep.kind {
                 DependentQueuedRequestKind::EditEvent { .. }
                 | DependentQueuedRequestKind::RedactEventWithReason { .. } => {
-                    // TODO: reflect local edits/redacts too?
+                    // TODO: reflect local redacts too?
                     None
                 }
 
@@ -2791,6 +2863,11 @@ impl QueueStorage {
                     // The parent event is still local; update the local echo.
                     let parent_transaction_id = &dependent_request.parent_transaction_id;
 
+                    if self.may_be_on_server(store, parent_transaction_id).await? {
+                        // Its first words go first, and the edit after them.
+                        return Ok(false);
+                    }
+
                     let request = QueuedRequestKind::Event {
                         content: new_content,
                         extra_content,
@@ -2813,12 +2890,6 @@ impl QueueStorage {
 
             DependentQueuedRequestKind::RedactEventWithReason { reason } => {
                 if let Some(parent_key) = parent_key {
-                    let Some(event_id) = parent_key.into_event_id() else {
-                        return Err(RoomSendQueueError::StorageError(
-                            RoomSendQueueStorageError::InvalidParentKey,
-                        ));
-                    };
-
                     // The parent event has been sent; send a redaction.
                     let room = client
                         .get_room(&self.room_id)
@@ -2828,16 +2899,34 @@ impl QueueStorage {
                     // but the protocol has changed the shape of a
                     // room.redaction after v11, so keep it simple and try once
                     // here.
+                    let transaction_id = Some(dependent_request.own_transaction_id.into());
+                    let result = match parent_key {
+                        #[cfg(feature = "post-quantum")]
+                        SentRequestKey::Event { event_id, event, .. } => {
+                            redact_own_event(
+                                &room,
+                                &event_id,
+                                &event,
+                                reason.as_deref(),
+                                transaction_id,
+                            )
+                            .await
+                        }
+                        parent_key => {
+                            let Some(event_id) = parent_key.into_event_id() else {
+                                return Err(RoomSendQueueError::StorageError(
+                                    RoomSendQueueStorageError::InvalidParentKey,
+                                ));
+                            };
+                            room.redact(&event_id, reason.as_deref(), transaction_id)
+                                .await
+                                .map(|_| ())
+                                .map_err(crate::Error::from)
+                        }
+                    };
 
-                    if let Err(err) = room
-                        .redact(
-                            &event_id,
-                            reason.as_deref(),
-                            Some(dependent_request.own_transaction_id.into()),
-                        )
-                        .await
-                    {
-                        warn!("error when sending a redact for {event_id}: {err}");
+                    if let Err(err) = result {
+                        warn!("error when sending a redact for a cancelled event: {err}");
                         return Ok(false);
                     }
                 } else {
