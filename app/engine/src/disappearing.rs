@@ -99,7 +99,7 @@ pub(crate) async fn edits_what_is_over<T>(room: &Room, event: &Raw<T>) -> bool {
     }
     let sent = sane(json["origin_server_ts"].as_u64().unwrap_or(0));
     let seconds = crate::rooms::disappearing(room).await;
-    seconds.is_some_and(|seconds| sent + seconds * 1000 <= now())
+    seconds.is_some_and(|seconds| sent + seconds * 1000 <= crate::clock::there())
 }
 
 /// This device's own copy of a message. Asking the server for one that isn't here would tell it which
