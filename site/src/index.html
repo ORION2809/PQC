@@ -49,7 +49,7 @@
   <h2>The handshake</h2>
   <p>Alice wants to write to Bob, who’s asleep. Between them stands a server that can’t read what they write: the ring.</p>
   <p><b>Bob left keys there earlier.</b> Each one-time key has two halves, X25519 and ML-KEM-1024, signed twice: with <b>Ed25519</b> and <b>ML-DSA-65</b>. Each signature covers both halves, so the server can’t swap one, or drop the new one and hope that nobody notices. What it could do is hand out keys of its own, the very first time. Comparing seven pictures with Bob is what shows that they’re really his.</p>
-  <p class="src"><a href="{{p:post-quantum-matrix}}">What this changes in Matrix</a> <a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/DESIGN.md#4-session-setup">Design, section 4</a></p>
+  <p class="src"><a href="{{p:post-quantum-matrix}}">What this changes in Matrix</a> <a href="https://github.com/ORION2809/PQC/blob/main/docs/DESIGN.md#4-session-setup">Design, section 4</a></p>
   </div>
 </div></div></section>
 <section class="scene" id="agree" data-still="agree" style="--len:1.9"><div class="stick"><div class="panel">
@@ -108,7 +108,7 @@
   </div>
   <div class="say more">
   <p class="small">A ratchet protects what’s on its way. What’s already on a phone is only as safe as the phone itself.</p>
-  <p class="src"><a href="{{p:post-quantum-double-ratchet}}">The ratchet, byte by byte</a> <a href="https://github.com/ORION2809/PQC/blob/235b98e/core/vodozemac/src/olm/session/root_key.rs#L109">root_key.rs</a> <a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/DESIGN.md#5-ratchet">Design, section 5</a></p>
+  <p class="src"><a href="{{p:post-quantum-double-ratchet}}">The ratchet, byte by byte</a> <a href="https://github.com/ORION2809/PQC/blob/235b98e/core/vodozemac/src/olm/session/root_key.rs#L109">root_key.rs</a> <a href="https://github.com/ORION2809/PQC/blob/main/docs/DESIGN.md#5-ratchet">Design, section 5</a></p>
   </div>
 </div></div></section>
 
@@ -162,7 +162,7 @@
   </div>
   <div class="say more">
   <p class="small">Tested with 60 people in one group. For 300 devices, handing out one key takes about 1.8 MB, and twice that if every session is new.</p>
-  <p class="src"><a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/DESIGN.md#6-groups">Design, section 6</a></p>
+  <p class="src"><a href="https://github.com/ORION2809/PQC/blob/main/docs/DESIGN.md#6-groups">Design, section 6</a></p>
   </div>
 </div></div></section>
 
@@ -180,7 +180,7 @@
   </div>
   <div class="say more">
   <p class="small">Live: this drawing is encrypted here with AES-256-GCM, frame by frame. A few bytes of each frame, its size and its timing stay readable to the server, and so do who’s in the call and who’s talking.</p>
-  <p class="src"><a href="{{p:post-quantum-calls}}">How calls are sealed</a> <a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/DESIGN.md#7-calls">Design, section 7</a> <a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/evidence/interface/outsider.json">What a listener got</a></p>
+  <p class="src"><a href="{{p:post-quantum-calls}}">How calls are sealed</a> <a href="https://github.com/ORION2809/PQC/blob/main/docs/DESIGN.md#7-calls">Design, section 7</a> <a href="https://github.com/ORION2809/PQC/blob/235b98e/docs/evidence/interface/outsider.json">What a listener got</a></p>
   </div>
 </div></div></section>
 
