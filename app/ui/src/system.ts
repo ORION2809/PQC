@@ -57,3 +57,10 @@ if (inApp) {
 
 /** Whether someone looks at the app. A web view on a phone can be in front without having the focus. */
 export const inView = () => (PHONE ? document.visibilityState === 'visible' : document.hasFocus())
+
+/** Windows that lie over everything else, like the settings or a picture. */
+export const OPEN_WINDOWS = 'dialog[open]:not(.incoming)'
+/** Before something that the person asked for would show behind them. As if they had pressed Escape. */
+export const closeWindows = () => {
+  for (const one of [...document.querySelectorAll(OPEN_WINDOWS)].reverse()) one.dispatchEvent(new Event('cancel', { cancelable: true }))
+}

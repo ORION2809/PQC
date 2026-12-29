@@ -3073,6 +3073,37 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !shown || !reach || !rings || !inCall || !big, seen: { told: Boolean(told), shown, open, reach, rings, answered, inCall: Boolean(inCall), big: Boolean(big) } }
     },
   },
+  B140: {
+    words: 'Whoever presses a notification while the settings are open, or in a call, sees nothing: the chat opens behind that',
+    async run({ ann, ben, pair, second }, c) {
+      await ann.enter(second)
+      await ann.page.evaluate(() => {
+        window.notes = []
+        window.Notification = class {
+          static permission = 'granted'
+          static requestPermission = async () => 'granted'
+          constructor(title, { body }) { Object.assign(this, { body }); window.notes.push(this) }
+          close() {}
+        }
+      })
+      const look = async () => { const { title, dialogs, call } = await ann.look(); return { title, dialogs, covered: await ann.page.locator('section.call').count(), call: Boolean(call) } }
+      const pressed = async (text) => {
+        const had = await ann.page.evaluate(() => { document.hasFocus = () => false; return window.notes.length })
+        await c.move(ben, 'say', { room: pair, text })
+        const came = await until(() => ann.page.evaluate((had) => window.notes.length > had, had), 15_000)
+        await ann.page.evaluate(() => { document.hasFocus = () => true; window.notes.at(-1)?.onclick() }); await wait(1200)
+        return { came, ...await look() }
+      }
+      await settings(ann, 'Account')
+      const settled = await pressed('Are you there?')
+      await ann.home(); await ann.enter(second); await ann.button('Voice call').first().click()
+      await ann.page.locator('section.call').waitFor({ timeout: 15_000 }); await wait(2500)
+      const inCall = await pressed('And now?')
+      await ann.button('Leave the call').first().click(); await until(async () => !(await ann.look()).call, 10_000)
+      const right = [settled, inCall].every((one) => one.title === 'Ben' && !one.dialogs.length && !one.covered) && inCall.call
+      return { there: !settled.came || !inCall.came ? null : !right, seen: { settled, inCall } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

@@ -7,6 +7,7 @@ import { listen, run } from '../engine'
 import { length, shortName } from '../format'
 import { app, attempt, connection, openChat, ringing, rooms, say, stopRinging, useStore } from '../store'
 import { endCall, showCall } from '../notifications'
+import { closeWindows, OPEN_WINDOWS } from '../system'
 import type { Ringing, RoomInfo } from '../types'
 
 export function CallLayer() {
@@ -63,7 +64,6 @@ function useRing(kind: 'in' | 'out' | null) {
   }, [kind])
 }
 
-const WINDOWS = 'dialog[open]:not(.incoming)'
 /** `below`: someone else called after that, and is on top for now. */
 function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
   const room = useStore(rooms)?.find((one) => one.id === ring.room)
@@ -124,7 +124,7 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     if (dialog.open) dialog.close()
     if (below) return
     const before = document.activeElement as HTMLElement | null
-    if (document.querySelector(WINDOWS)) {
+    if (document.querySelector(OPEN_WINDOWS)) {
       dialog.showModal()
       // Not on a button: whoever is typing would decline with the next space.
       dialog.focus()
@@ -139,7 +139,7 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     stopRinging(ring)
     if (!room) return
     // The call would be behind them.
-    for (const one of [...document.querySelectorAll(WINDOWS)].reverse()) one.dispatchEvent(new Event('cancel', { cancelable: true }))
+    closeWindows()
     void openChat(ring.room)
     await attempt(joinCall(room, video, { rings: false }))
   }
