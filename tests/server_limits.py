@@ -124,8 +124,30 @@ fits(status == 403 and answer["errcode"] == "M_RESOURCE_LIMIT_EXCEEDED", "with a
 fits(ask("PUT", f"{device}four", to_ann, ben["access_token"])[0] == 200, "but people can still write")
 guard(NACRE_NO_FILES_AT="0", NACRE_NO_WRITING_AT="0")
 fits(ask("PUT", f"{device}five", to_ann, ben["access_token"])[0] == 403, "until it's fuller still")
+filters = f"{CLIENT}/user/{ben['user_id']}/filter"
+fits(ask("POST", filters, {}, ben["access_token"])[0] == 403, "and nothing else takes up room then either")
+fits(ask("POST", f"{CLIENT}/keys/query", {"device_keys": {}}, ben["access_token"])[0] == 200, "what keeps nothing goes on")
+# An app asks for its next sign-in with nothing but the old one's other half, every few minutes. A made-up one isn't known.
+renewed = lambda: ask("POST", f"{CLIENT}/refresh", {"refresh_token": "syr_made-up"})[1].get("errcode") == "M_UNKNOWN_TOKEN"
+fits(renewed(), "and nobody is signed out by it")
+news = lambda who: ask("POST", "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync", {"lists": {}}, who["access_token"])[0] == 200
+fits(news(ben), "and everyone still hears what comes")
 subprocess.run(["systemctl", "start", "nacre-guard"], check=True)
 fits(ask("POST", UPLOAD, picture(), ann["access_token"])[0] == 200, "with room on the disk everything goes on")
+
+
+# Files have an end for each person already.
+setting = lambda i, who, more="", token=True: ask("PUT", f"{CLIENT}/user/{who['user_id']}/account_data/a.test.{i}{more}", {"it": base64.b64encode(os.urandom(1_500_000)).decode()}, who["access_token"] if token else None)
+fits(all(setting(i, ann)[0] == 200 for i in range(6)), "someone stores a lot that isn't a file")
+guard(NACRE_STORED_MB="8")
+status, answer = setting(7, ann)
+fits(status == 403 and answer["errcode"] == "M_RESOURCE_LIMIT_EXCEEDED", "that has an end for each person too", answer)
+fits(setting(8, ann, f"?access_token={ann['access_token']}", token=False)[0] == 401, "also with the sign-in in another place")
+fits(ask("GET", f"{CLIENT}/account/whoami", token=ann["access_token"])[0] == 200, "who is there can still read")
+fits(setting(1, ben)[0] == 200, "and nobody else notices")
+fits(news(ann) and renewed(), "who is there also hears what comes, and stays signed in")
+guard(NACRE_STORED_MB="900")
+fits(setting(9, ann)[0] == 200, "below it everything goes on")
 
 
 def ticket(who, proof=None):

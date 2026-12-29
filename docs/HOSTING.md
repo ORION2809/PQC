@@ -85,7 +85,9 @@ starts `nacre-update`, which does the first setup the same way as every later up
   `nacre-forget` looks every night after what it leaves behind. `NACRE_KEEP_DAYS` in
   `/etc/nacre/answers` changes the time.
 - **The disk:** each person can send files up to a fiftieth of the disk in a day, and a tenth of it in
-  30 days. `nacre-guard` looks every minute: with the disk 90% full nobody can send files any more, at
+  30 days. Everything else that someone keeps on
+  the server, like messages and settings, may take a fiftieth of it, or 1 GB if that's more; whoever is
+  over it can only read and take things away until there's less (`NACRE_STORED_MB`). `nacre-guard` looks every minute: with the disk 90% full nobody can send files any more, at
   96% nobody can write, and it goes on by itself once there's room. `NACRE_NO_FILES_AT` and
   `NACRE_NO_WRITING_AT` in `/etc/nacre/answers` change the two. `journalctl -u nacre-guard` says when
   that was. This shows who takes the most room:
