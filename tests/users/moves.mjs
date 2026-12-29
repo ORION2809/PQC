@@ -514,7 +514,7 @@ export const MOVES = {
       const { page } = g
       await g.home()
       await page.keyboard.press('Control+k')
-      await page.keyboard.type(name.slice(0, 12))
+      await page.keyboard.type([...name].slice(0, 12).join(''))
       await wait(500)
       await page.keyboard.press('ArrowDown')
       if (!(await page.evaluate(() => document.activeElement?.classList.contains('chat-row')))) { await g.home(); return { note: 'the arrow key found no chat' } }
