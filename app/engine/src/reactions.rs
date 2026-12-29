@@ -3,11 +3,14 @@
 //! The server can't see what a reaction is, so it also takes the same one twice: after two quick
 //! taps, or from two devices. Whoever takes theirs back means all of them.
 
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use matrix_sdk::{
     Room,
-    ruma::{EventId, events::relation::RelationType},
+    ruma::{EventId, OwnedEventId, events::relation::RelationType},
 };
 use matrix_sdk_ui::timeline::{Timeline, TimelineEventItemId};
 use serde_json::Value;
@@ -57,23 +60,28 @@ impl Active {
     ) -> Result<()> {
         // Two quick taps are one that gives and one that takes back, so the second has to see the
         // first. Taking back shows at once, and may wait for the server without anyone else.
-        let turn = self.reacting.lock().await;
+        let what = format!("{id:?} {key}");
+        let mut given = self.reacting.lock().await;
         if is_mine(timeline, id, key).await {
+            let before = given.get(&what).copied();
+            // From then on it's the next tap that says whether there is one.
+            let gone = AtomicBool::new(false);
             // The server's answer can take long, and the next tap only waits until it shows here.
             let next = async {
                 for _ in 0..TRIES {
                     if shows(timeline, id, key, false).await {
+                        gone.store(true, Ordering::Relaxed);
                         break;
                     }
                 }
-                drop(turn);
+                drop(given);
             };
             // Between its sending and the answer a reaction can't be taken back for a moment.
             // Nothing happens then.
             let take_back = async {
                 for _ in 0..TRIES {
                     timeline.toggle_reaction(id, key).await?;
-                    if shows(timeline, id, key, false).await {
+                    if gone.load(Ordering::Relaxed) || shows(timeline, id, key, false).await {
                         break;
                     }
                 }
@@ -81,22 +89,35 @@ impl Active {
             };
             tokio::join!(next, take_back).1?;
             if let TimelineEventItemId::EventId(event) = id {
-                take_back_all(timeline.room(), event, key).await?;
+                let given = self.reacting.lock().await;
+                // Given again meanwhile, and that one stays.
+                if given.get(&what).copied() != before {
+                    return Ok(());
+                }
+                let left = all_mine(timeline.room(), event, key).await?;
+                drop(given);
+                take_back_all(timeline.room(), left).await?;
             }
             return Ok(());
         }
+        *given.entry(what).or_default() += 1;
         if timeline.toggle_reaction(id, key).await? {
-            shows(timeline, id, key, true).await;
+            // On a busy device it can take seconds.
+            for _ in 0..TRIES {
+                if shows(timeline, id, key, true).await {
+                    break;
+                }
+            }
         }
         Ok(())
     }
 }
 
 /// What is left of someone's own reaction to a message after one of them was taken back.
-async fn take_back_all(room: &Room, event: &EventId, key: &str) -> Result<()> {
+async fn all_mine(room: &Room, event: &EventId, key: &str) -> Result<Vec<OwnedEventId>> {
     let client = room.client();
     let Some(cache) = client.event_cache() else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let (cache, _guard) = cache.room(room.room_id()).await.map_err(internal)?;
     let related = cache
@@ -104,7 +125,7 @@ async fn take_back_all(room: &Room, event: &EventId, key: &str) -> Result<()> {
         .await
         .map_err(internal)?;
     let Some((_, reactions)) = related else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let own = room.own_user_id();
     let mut left: Vec<_> = reactions
@@ -114,15 +135,19 @@ async fn take_back_all(room: &Room, event: &EventId, key: &str) -> Result<()> {
             let content = one.raw().get_field::<Value>("content").ok().flatten();
             content.is_some_and(|content| content["m.relates_to"]["key"] == key)
         })
-        .filter_map(|one| one.event_id())
+        .filter_map(|one| one.event_id().map(ToOwned::to_owned))
         .collect();
+    left.dedup();
+    Ok(left)
+}
+
+async fn take_back_all(room: &Room, left: Vec<OwnedEventId>) -> Result<()> {
     // Usually the only one is the one that is going already.
     if left.len() < 2 {
         return Ok(());
     }
-    left.dedup();
     for id in left {
-        room.redact(id, None, None).await.map_err(Error::from)?;
+        room.redact(&id, None, None).await.map_err(Error::from)?;
     }
     Ok(())
 }

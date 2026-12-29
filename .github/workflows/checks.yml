@@ -17,7 +17,8 @@ jobs:
         include:
           - { name: Encryption library, folder: core/vodozemac, run: "cargo test --all-features && python3 -m venv /tmp/v && /tmp/v/bin/pip install -q cryptography==50.0.1 && /tmp/v/bin/python contrib/check_olm_v3_vectors.py && /tmp/v/bin/python contrib/check_ml_dsa_vectors.py && OLM_V3_CONVERSATION=/tmp/conversation.json cargo test --lib --all-features write_conversation -- --ignored && /tmp/v/bin/python contrib/check_olm_v3_conversation.py /tmp/conversation.json" }
           - { name: Matrix encryption, folder: core/matrix-rust-sdk, run: "cargo test -p matrix-sdk-crypto --lib --features post-quantum && python3 -m venv /tmp/v && /tmp/v/bin/pip install -q cryptography==50.0.1 && /tmp/v/bin/python crates/matrix-sdk-crypto/contrib/check_certificate.py" }
-          - { name: "Matrix encryption, original mode", folder: core/matrix-rust-sdk, run: "cargo test -p matrix-sdk-crypto --lib" }
+          - { name: "Matrix encryption, original mode", folder: core/matrix-rust-sdk, run: "cargo test -p matrix-sdk-crypto --lib && cargo test -p matrix-sdk-search --lib" }
+          - { name: Chats as they are stored, folder: core/matrix-rust-sdk, run: "cargo test -p matrix-sdk --features testing,experimental-search --lib --test integration event_cache" }
           - { name: Engine, folder: app, run: "cargo test --locked -p nacre-engine --lib && cargo build --locked -p nacre-call-token -p nacre-bridge" }
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04

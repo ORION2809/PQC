@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::BTreeSet;
+
 use as_variant::as_variant;
 use eyeball_im::VectorDiff;
 pub use matrix_sdk_base::event_cache::{Event, Gap};
@@ -50,6 +52,19 @@ impl Default for EventLinkedChunk {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Where known events stand that the server tells about a gap.
+///
+/// Not part of the upstream SDK.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AroundGap {
+    /// Before the gap, or going on behind it without a break.
+    Right,
+    /// All behind the gap, and older ones before them.
+    RightAfterOlderOnes,
+    /// Some of them have to move.
+    Wrong,
 }
 
 impl EventLinkedChunk {
@@ -250,24 +265,62 @@ impl EventLinkedChunk {
         places.is_sorted()
     }
 
-    /// Whether one of these events stands behind this gap.
+    /// How these known events, in their order, already stand around this gap.
+    /// `oldest` is the first of what the server tells about it.
     ///
-    /// Not part of the upstream SDK. What the server tells about a gap belongs
-    /// into it. One of our events that was sent during the gap, and whose
-    /// answer came only after the gappy sync, stands at the end instead.
-    pub fn is_any_behind_gap(
+    /// Not part of the upstream SDK. What the server tells about a gap ends
+    /// right before the gap, or the gap wasn't one:
+    ///
+    /// - The answer goes on without a break behind the gap. Nothing was
+    ///   missing.
+    /// - All of it stands behind the gap, together with older events. The
+    ///   server can name a batch that begins before the one that made this
+    ///   gap, as when a room is opened and more events are asked for. That
+    ///   batch comes with a gap of its own, which was filled first. Moved into
+    ///   this gap, the newer events would stand before the older ones.
+    ///
+    /// Otherwise an event behind the gap belongs into it: one of ours that was
+    /// sent during the gap, and whose answer came only after the gappy sync.
+    pub fn around_gap(
         &self,
         gap: ChunkIdentifier,
+        oldest: &Event,
+        number_of_events: usize,
         duplicates: &[(ruma::OwnedEventId, Position)],
-    ) -> bool {
-        self.chunks()
-            .skip_while(|chunk| chunk.identifier() != gap)
-            .skip(1)
-            .any(|chunk| {
-                duplicates
-                    .iter()
-                    .any(|(_, position)| position.chunk_identifier() == chunk.identifier())
+    ) -> AroundGap {
+        let chunks_behind = || self.chunks().skip_while(|chunk| chunk.identifier() != gap).skip(1);
+        let behind = chunks_behind().map(|chunk| chunk.identifier()).collect::<BTreeSet<_>>();
+
+        let places = duplicates
+            .iter()
+            .filter(|(_, position)| behind.contains(&position.chunk_identifier()))
+            .filter_map(|(_, position)| self.event_order(*position))
+            .collect::<BTreeSet<_>>();
+        let (Some(first), Some(last)) = (places.first(), places.last()) else {
+            return AroundGap::Right;
+        };
+
+        let Some((first_chunk, first_event)) =
+            chunks_behind().find_map(|chunk| match chunk.content() {
+                ChunkContent::Items(events) => Some((chunk.identifier(), events.first()?)),
+                ChunkContent::Gap(_) => None,
             })
+        else {
+            return AroundGap::Right;
+        };
+
+        if self.event_order(Position::new(first_chunk, 0)) == Some(*first) {
+            if last - first + 1 == places.len() { AroundGap::Right } else { AroundGap::Wrong }
+        } else if places.len() == number_of_events
+            && first_event
+                .timestamp()
+                .zip(oldest.timestamp())
+                .is_some_and(|(first, oldest)| first < oldest)
+        {
+            AroundGap::RightAfterOlderOnes
+        } else {
+            AroundGap::Wrong
+        }
     }
 
     #[cfg(any(test, debug_assertions))]

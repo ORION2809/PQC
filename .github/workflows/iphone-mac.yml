@@ -1,0 +1,123 @@
+# The whole test, with one person on an iPhone simulator. The workflow "iPhone simulator" starts it and
+# waits for the result, because Macs are rare: see tests/ci/on_a_mac.py.
+name: iPhone test on a Mac
+run-name: "iPhone test on ${{ inputs.mac }} ${{ inputs.mark }}"
+on:
+  workflow_dispatch:
+    inputs:
+      mac: { description: macos-26 or macos-15, default: macos-26 }
+      mark: { description: Tells the runs apart, default: by hand }
+permissions: { contents: read }
+
+jobs:
+  simulator:
+    runs-on: ${{ inputs.mac }}
+    timeout-minutes: 200
+    env: { CARGO_INCREMENTAL: 0 }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with: { go-version: stable, cache: false }
+      - name: Prepare the machine
+        run: |
+          rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+          rustup target add aarch64-apple-ios-sim
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install -q xcodegen
+          # LiveKit has no ready-made build for Macs.
+          git clone -q --depth 1 --branch v1.14.1 https://github.com/livekit/livekit /tmp/livekit
+          (cd /tmp/livekit && go build -o livekit-server ./cmd/server && sudo cp livekit-server /usr/local/bin/)
+          xcodebuild -version && df -h /
+      # When only the test changed, the app of an earlier run is still the same one.
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: built
+        with:
+          path: built
+          key: built-${{ inputs.mac }}-${{ hashFiles('app/**', 'core/**') }}
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            app/target
+          key: ${{ inputs.mac }}-${{ hashFiles('app/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: ${{ inputs.mac }}-${{ hashFiles('app/Cargo.lock') }}-
+      - name: Synapse for the test
+        run: python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
+      - name: Interface
+        working-directory: app/ui
+        # Electron comes here already, not in the middle of the test.
+        run: npm ci && npm run build && node node_modules/electron/install.js
+      - name: Engine and services for this machine
+        if: steps.built.outputs.cache-hit != 'true'
+        working-directory: app
+        run: cargo build --locked -p nacre-bridge -p nacre-call-token
+      - name: iPhone app
+        if: steps.built.outputs.cache-hit != 'true'
+        working-directory: app/shell
+        run: |
+          python3 ../licences.py
+          (cd ../ui && npx vite build)
+          ../ui/node_modules/.bin/tauri ios init --ci
+          # It builds the app and then wants to pack it for the store, which needs a signature. The
+          # simulator takes the app without one, so only the first half has to work.
+          ../ui/node_modules/.bin/tauri ios build --ci --debug --target aarch64-sim --features test-driver || true
+          app=$(find ~/Library/Developer/Xcode/DerivedData -path '*Build/Products/debug-iphonesimulator/Nacre.app' -maxdepth 7 | head -1)
+          test -x "$app/Nacre" && mkdir -p ../../built && ditto "$app" ../../built/Nacre.app && file "$app/Nacre"
+          cp ../target/debug/nacre-{bridge,call-token} ../../built/
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          path: built
+          key: ${{ steps.built.outputs.cache-primary-key }}
+      # Kept even when a later step fails, so that the next run starts from here.
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: always() && steps.built.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            app/target
+          key: ${{ inputs.mac }}-${{ hashFiles('app/Cargo.lock') }}-${{ github.sha }}
+      - name: Simulator
+        run: tests/ui/simulator.sh ${{ inputs.mac == 'macos-26' && 26 || 18 }} built/Nacre.app
+      - name: The whole test, with one person on the simulator
+        run: |
+          mkdir -p out
+          PYTHON=~/synapse/bin/python tests/servers.sh ~/servers "$PWD/built"
+          source ~/servers/env
+          NACRE_PHONE=ios node tests/ui/e2e.mjs out/evidence
+      # On the same Mac, since the wait for another one can be long.
+      - name: The whole test again, on iOS 26
+        if: ${{ !cancelled() && inputs.mac != 'macos-26' && hashFiles('built/Nacre.app/Nacre') != '' }}
+        run: |
+          tests/ui/simulator.sh 26 built/Nacre.app
+          source ~/servers/env
+          NACRE_PHONE=ios node tests/ui/e2e.mjs out/evidence-26
+      - name: Is the server blind?
+        if: always()
+        run: python3 tests/check_server_is_blind.py ~/servers/synapse/homeserver.db ~/servers/synapse/media_store mira | tee out/server-is-blind.txt
+      - name: Keep what happened
+        if: always()
+        run: |
+          mkdir -p out && cp ~/servers/logs/{tickets,livekit,bridge}.log out/ || true
+          grep -ivE 'token|eyJ' ~/servers/logs/bridge.log | tail -40 | cut -c1-300 || true
+          xcrun simctl spawn booted launchctl list | grep -i nacre || echo 'The app is not running'
+          for report in $(ls -t ~/Library/Logs/DiagnosticReports/Nacre*.ips 2> /dev/null | head -2); do
+            echo "$report"; cp "$report" out/
+            python3 - "$report" <<'PY'
+          import json, sys
+          text = open(sys.argv[1]).read().split('\n', 1)[1]
+          crash = json.loads(text)
+          print(crash.get('exception'), crash.get('termination'), crash.get('asi'))
+          images = crash['usedImages']
+          for thread in crash['threads']:
+              if thread.get('triggered'):
+                  for frame in thread['frames'][:40]:
+                      print(' ', images[frame['imageIndex']].get('name'), frame.get('symbol'), frame.get('sourceLine', ''))
+          PY
+          done
+          xcrun simctl spawn booted log show --last 60m --predicate 'process == "Nacre" OR process == "nacre"' --style compact > out/phone.log 2>&1 || true
+          xcrun simctl spawn booted log show --last 60m --style compact --predicate '(process == "SpringBoard" OR process == "runningboardd" OR process == "ReportCrash") AND eventMessage CONTAINS "orion2809"' 2>&1 | grep -iE 'terminat|exit|crash|watchdog|jetsam|kill' | cut -c1-300 | tail -20 || true
+          grep -E ' (E|F) |panicked|fatal|terminat|exceed' out/phone.log | grep -vi token | cut -c1-260 | tail -50 || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: "${{ inputs.mac }}", path: out }

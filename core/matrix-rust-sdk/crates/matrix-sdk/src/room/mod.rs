@@ -887,7 +887,7 @@ impl Room {
         if let Some(event_cache) = self.client.event_cache() {
             match event_cache.room(self.room_id()).await {
                 Ok((room_event_cache, _drop_handles)) => {
-                    if let Some(event) = room_event_cache.find_event(event_id).await? {
+                    if let Ok(Some(event)) = room_event_cache.find_event(event_id).await {
                         return Ok(event);
                     }
                     // Fallthrough: try with a request.
@@ -1001,8 +1001,8 @@ impl Room {
             Some(event_cache) => {
                 match event_cache.room(self.room_id()).await {
                     Ok((event_cache, drop_handles)) => {
-                        if let Some((event, mut relations)) =
-                            event_cache.find_event_with_relations(event_id, filter.clone()).await?
+                        if let Ok(Some((event, mut relations))) =
+                            event_cache.find_event_with_relations(event_id, filter.clone()).await
                         {
                             if relations.is_empty() {
                                 // The event cache doesn't have any relations

@@ -34,8 +34,9 @@ use futures_util::{
 use matrix_sdk::{
     Client,
     config::RequestConfig,
-    executor::{JoinHandle, spawn},
+    executor::{JoinError, JoinHandle, spawn},
     sleep::sleep,
+    timeout::timeout,
 };
 use ruma::time::Instant;
 use thiserror::Error;
@@ -43,7 +44,7 @@ use tokio::sync::{
     Mutex as AsyncMutex, OwnedMutexGuard,
     mpsc::{Receiver, Sender},
 };
-use tracing::{Instrument, Level, Span, error, info, instrument, trace, warn};
+use tracing::{Instrument, Level, Span, debug, error, info, instrument, trace};
 
 use crate::{
     encryption_sync_service::{self, EncryptionSyncPermit, EncryptionSyncService},
@@ -112,6 +113,23 @@ impl MaybeAcquiredPermit {
         match self {
             MaybeAcquiredPermit::Acquired(owned_mutex_guard) => owned_mutex_guard,
             MaybeAcquiredPermit::Unacquired(lock) => lock.lock_owned().await,
+        }
+    }
+}
+
+/// Ask a task to stop, again and again, and wait until it's over.
+///
+/// Not part of the upstream SDK. There, the task was asked once. When one sync
+/// failed before the other had begun to listen, on a full disk for example, the
+/// other one went on for ever and the supervisor waited for it: no keys arrived
+/// any more, and new messages couldn't be opened until the app was started
+/// again.
+async fn until_over<T>(mut task: JoinHandle<T>, stop: impl Fn()) -> Result<T, JoinError> {
+    loop {
+        stop();
+
+        if let Ok(result) = timeout(&mut task, Duration::from_millis(100)).await {
+            return result;
         }
     }
 }
@@ -306,32 +324,34 @@ impl SyncTaskSupervisor {
                 // their infinite loops, and their tasks will gracefully
                 // terminate.
 
-                if stop_room_list {
-                    if let Err(err) = room_list_service.stop_sync() {
-                        warn!(?report, "unable to stop room list service: {err:#}");
+                // Whoever hasn't begun to listen yet doesn't hear the first
+                // word, so say it until each of them is over.
+                if let Err(err) = until_over(room_list_task, || {
+                    if stop_room_list && let Err(err) = room_list_service.stop_sync() {
+                        debug!(?report, "unable to stop room list service: {err:#}");
                     }
-
-                    if report.has_expired() {
-                        room_list_service.expire_sync_session().await;
-                    }
-                }
-
-                if let Err(err) = room_list_task.await {
+                })
+                .await
+                {
                     error!("when awaiting room list service: {err:#}");
                 }
 
-                if stop_encryption {
-                    if let Err(err) = encryption_sync.stop_sync() {
-                        warn!(?report, "unable to stop encryption sync: {err:#}");
-                    }
-
-                    if report.has_expired() {
-                        encryption_sync.expire_sync_session().await;
-                    }
+                if stop_room_list && report.has_expired() {
+                    room_list_service.expire_sync_session().await;
                 }
 
-                if let Err(err) = encryption_sync_task.await {
+                if let Err(err) = until_over(encryption_sync_task, || {
+                    if stop_encryption && let Err(err) = encryption_sync.stop_sync() {
+                        debug!(?report, "unable to stop encryption sync: {err:#}");
+                    }
+                })
+                .await
+                {
                     error!("when awaiting encryption sync: {err:#}");
+                }
+
+                if stop_encryption && report.has_expired() {
+                    encryption_sync.expire_sync_session().await;
                 }
 
                 // An expired session is a normal reset, not a connectivity
@@ -370,7 +390,9 @@ impl SyncTaskSupervisor {
 
                         let client = room_list_service.client();
 
-                        if let Some(report) = Self::offline_check(client, &mut receiver, pause).await {
+                        if let Some(report) =
+                            Self::offline_check(client, &mut receiver, pause).await
+                        {
                             if let Some(error) = report.error {
                                 state.set(State::Error(Arc::new(error)));
                             } else {
@@ -973,4 +995,33 @@ pub enum Error {
     /// An error had occurred in the sync task supervisor, likely due to a bug.
     #[error("the supervisor channel has run into an unexpected error")]
     Supervisor,
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use std::time::Duration;
+
+    use matrix_sdk::{executor::spawn, sleep::sleep, timeout::timeout};
+    use matrix_sdk_test::async_test;
+    use tokio::sync::broadcast;
+
+    use super::until_over;
+
+    #[async_test]
+    async fn test_a_task_that_listens_late_is_stopped_too() {
+        let (stop, _) = broadcast::channel(4);
+        let sender = stop.clone();
+
+        let task = spawn(async move {
+            // The first word comes before this.
+            sleep(Duration::from_millis(150)).await;
+            let mut stopped = sender.subscribe();
+            let _ = stopped.recv().await;
+        });
+
+        timeout(until_over(task, || drop(stop.send(()))), Duration::from_secs(5))
+            .await
+            .expect("the task never heard that it has to stop")
+            .unwrap();
+    }
 }

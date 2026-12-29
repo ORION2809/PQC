@@ -6,14 +6,16 @@
 //! devices stop showing it on time by themselves.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use futures_util::StreamExt;
 use matrix_sdk::{
     Room,
-    deserialized_responses::EncryptionInfo,
+    deserialized_responses::{EncryptionInfo, TimelineEvent},
+    event_cache::RedecryptorReport,
     event_handler::RawEvent,
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, RoomId,
@@ -34,6 +36,8 @@ const STORE_KEY: &[u8] = b"nacre.disappearing";
 /// How long the sender's own device has before others step in.
 const GRACE: u64 = 60 * 60 * 1000;
 const TRY_AGAIN: Duration = Duration::from_secs(30);
+/// A message whose key took longer than this isn't new any more.
+const LATEST: u64 = 24 * 60 * 60 * 1000;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Ending {
@@ -41,6 +45,12 @@ struct Ending {
     /// Milliseconds since 1970.
     at: u64,
     own: bool,
+    /// Someone took it back. This is the rest of that work, if it was cut short.
+    #[serde(default)]
+    taken_back: bool,
+    /// The user heard that it didn't work. So it goes on only if the server did get it.
+    #[serde(default)]
+    if_begun: bool,
 }
 
 /// What is going to disappear, kept in the encrypted store.
@@ -48,6 +58,30 @@ struct Ending {
 pub(crate) struct Endings {
     list: tokio::sync::Mutex<Option<BTreeMap<OwnedEventId, Ending>>>,
     changed: tokio::sync::Notify,
+    /// What someone is taking back right now.
+    at_work: std::sync::Mutex<HashSet<OwnedEventId>>,
+}
+
+impl Endings {
+    fn is_at_work(&self, id: &EventId) -> bool {
+        self.at_work.lock().expect("not poisoned").contains(id)
+    }
+}
+
+struct AtWork<'a>(&'a Endings, &'a EventId);
+
+impl<'a> AtWork<'a> {
+    fn on(endings: &'a Endings, id: &'a EventId) -> Self {
+        let mut all = endings.at_work.lock().expect("not poisoned");
+        all.insert(id.to_owned());
+        Self(endings, id)
+    }
+}
+
+impl Drop for AtWork<'_> {
+    fn drop(&mut self) {
+        self.0.at_work.lock().expect("not poisoned").remove(self.1);
+    }
 }
 
 pub(crate) fn now() -> u64 {
@@ -84,7 +118,8 @@ pub(crate) fn is_over<T>(event: &Raw<T>) -> bool {
     expires_at(event).is_some_and(|at| at <= now())
 }
 
-/// An edit carries no time of its own. The first version has it.
+/// An edit carries no time of its own. The first version has it. If that isn't here, the time that
+/// holds in this chat counts.
 pub(crate) async fn edits_what_is_over<T>(room: &Room, event: &Raw<T>) -> bool {
     let json: Value = event.deserialize_as_unchecked().unwrap_or_default();
     let relation = &json["content"]["m.relates_to"];
@@ -93,8 +128,21 @@ pub(crate) async fn edits_what_is_over<T>(room: &Room, event: &Raw<T>) -> bool {
         .filter(|_| relation["rel_type"] == "m.replace")
         .and_then(|id| EventId::parse(id).ok());
     let Some(first) = first else { return false };
-    let first = room.load_or_fetch_event(&first, None).await;
-    first.is_ok_and(|first| is_over(first.raw()))
+    if let Some(first) = on_this_device(room, &first).await {
+        return is_over(first.raw());
+    }
+    let sent = sane(json["origin_server_ts"].as_u64().unwrap_or(0));
+    let seconds = crate::rooms::disappearing(room).await;
+    seconds.is_some_and(|seconds| sent + seconds * 1000 <= crate::clock::there())
+}
+
+/// This device's own copy of a message. Asking the server for one that isn't here would tell it which
+/// messages belong together, or what someone was looking for.
+pub(crate) async fn on_this_device(room: &Room, event: &EventId) -> Option<TimelineEvent> {
+    let client = room.client();
+    let cache = client.event_cache()?;
+    let (cache, _guard) = cache.room(room.room_id()).await.ok()?;
+    cache.find_event(event).await.ok().flatten()
 }
 
 /// Delete a message for everyone, with every earlier version of it. The server
@@ -102,7 +150,7 @@ pub(crate) async fn edits_what_is_over<T>(room: &Room, event: &Raw<T>) -> bool {
 ///
 /// An error is about the message itself. `false` means that an earlier version
 /// of it is still there and that trying again can help.
-pub(crate) async fn delete_for_everyone(room: &Room, event: &EventId) -> Result<bool> {
+async fn delete_for_everyone(room: &Room, event: &EventId) -> Result<bool> {
     let client = room.client();
     let cache = client
         .event_cache()
@@ -163,14 +211,7 @@ pub(crate) fn is_deleted<T>(event: &Raw<T>) -> bool {
 
 /// Whether this device's own copy of a message was deleted.
 pub(crate) async fn is_deleted_here(room: &Room, event: &EventId) -> bool {
-    let client = room.client();
-    let Some(cache) = client.event_cache() else {
-        return false;
-    };
-    let Ok((cache, _guard)) = cache.room(room.room_id()).await else {
-        return false;
-    };
-    let known = cache.find_event(event).await.ok().flatten();
+    let known = on_this_device(room, event).await;
     known.is_some_and(|known| is_deleted(known.raw()))
 }
 
@@ -212,6 +253,43 @@ impl Engine {
         });
     }
 
+    /// The key of a message can get here after the message, and then nobody is told that a message
+    /// arrived. It has its time and its files all the same, also while its chat stays closed.
+    pub(crate) fn watch_late_messages(&self, active: &Arc<Active>) {
+        let Some(cache) = active.client.event_cache() else {
+            return;
+        };
+        let mut reports = Box::pin(cache.subscribe_to_decryption_reports());
+        let (engine, weak) = (self.clone(), Arc::downgrade(active));
+        active.spawn(async move {
+            while let Some(report) = reports.next().await {
+                let Ok(RedecryptorReport::ResolvedUtds { room_id, events }) = report else {
+                    continue;
+                };
+                let Some(active) = weak.upgrade() else { return };
+                let Some(room) = active.client.get_room(&room_id) else {
+                    continue;
+                };
+                for id in events {
+                    let Some(event) = on_this_device(&room, &id).await else {
+                        continue;
+                    };
+                    active.remember_ending(&room, &id, event.raw()).await;
+                    // Older ones come from the history that a new device reads. Their files wait
+                    // until someone looks at them.
+                    let message = event
+                        .raw()
+                        .deserialize_as_unchecked::<OriginalSyncRoomMessageEvent>();
+                    if let Ok(message) = message
+                        && now().saturating_sub(message.origin_server_ts.get().into()) < LATEST
+                    {
+                        engine.keep_files_of(&active, &message, &room).await;
+                    }
+                }
+            }
+        });
+    }
+
     /// Delete what is due. Returns how long to sleep.
     async fn end_what_is_over(&self, active: &Active) -> Duration {
         let mut wait = Duration::from_secs(60 * 60);
@@ -226,12 +304,35 @@ impl Engine {
                 wait = wait.min(Duration::from_millis(due - now()));
                 continue;
             }
-            crate::ended::remember(&active.client, &id, ending.at).await;
-            active.forget_files_of(&id).await;
+            if active.endings.is_at_work(&id) {
+                continue;
+            }
+            if !ending.taken_back {
+                crate::ended::remember(&active.client, &id, ending.at).await;
+            }
             let Some(room) = active.client.get_room(&ending.room) else {
+                active.forget_files_of(&id).await;
                 gone.push(id);
                 continue;
             };
+            if ending.if_begun {
+                match room.event(&id, None).await {
+                    Ok(event) if is_deleted(event.raw()) => (),
+                    Ok(_) => {
+                        gone.push(id);
+                        continue;
+                    }
+                    Err(error) => {
+                        if is_final(&error.into()) {
+                            gone.push(id);
+                        } else {
+                            wait = wait.min(TRY_AGAIN);
+                        }
+                        continue;
+                    }
+                }
+            }
+            active.forget_files_of(&id).await;
             if !ending.own && !self.may_step_in(&room, &id).await {
                 gone.push(id);
                 continue;
@@ -283,6 +384,8 @@ impl Active {
             // The server writes the time of sending. It can't put the end off.
             at: at.min(now() + seconds * 1000),
             own: json["sender"] == json!(room.own_user_id()),
+            taken_back: false,
+            if_begun: false,
         };
         crate::ended::remember(&self.client, id, ending.at).await;
         self.change_endings(|all| drop(all.insert(id.to_owned(), ending)))
@@ -290,16 +393,49 @@ impl Active {
         self.endings.changed.notify_one();
     }
 
-    /// What is left of a message that was deleted by hand goes as soon as possible.
-    pub(crate) async fn finish_deleting(&self, room: &Room, id: &EventId) {
-        let ending = Ending {
+    /// Delete a message with all its versions because the user says so. That takes several requests,
+    /// so it's written down first: if the app ends in between, the next start goes on.
+    pub(crate) async fn take_back(&self, room: &Room, id: &EventId) -> Result<()> {
+        let mut rest = Ending {
             room: room.room_id().to_owned(),
             at: now(),
             own: true,
+            taken_back: true,
+            if_begun: false,
         };
-        self.change_endings(|all| drop(all.insert(id.to_owned(), ending)))
-            .await;
+        let at_work = AtWork::on(&self.endings, id);
+        // If it can't be written down, it's still worth a try.
+        let before = self.endings().await.get(id).cloned();
+        self.put_ending(id, Some(rest.clone())).await;
+        let result = delete_for_everyone(room, id).await;
+        match &result {
+            Ok(true) => {
+                self.forget_files_of(id).await;
+                self.put_ending(id, None).await;
+            }
+            Ok(false) => {
+                self.forget_files_of(id).await;
+            }
+            // An answer that didn't get here says nothing about what the server did.
+            Err(error) if error.code == "offline" && before.is_none() => {
+                rest.if_begun = true;
+                self.put_ending(id, Some(rest)).await;
+            }
+            Err(_) => self.put_ending(id, before).await,
+        }
+        drop(at_work);
         self.endings.changed.notify_one();
+        result.map(|_| ())
+    }
+
+    async fn put_ending(&self, id: &EventId, ending: Option<Ending>) {
+        self.change_endings(|all| {
+            match ending {
+                Some(ending) => drop(all.insert(id.to_owned(), ending)),
+                None => drop(all.remove(id)),
+            };
+        })
+        .await;
     }
 
     /// In a chat that is deleted nothing has to disappear any more.

@@ -530,6 +530,40 @@ impl SqliteStateStore {
             return Ok(());
         }
 
+        if from < 18 {
+            debug!("Upgrading database to version 18");
+            // Custom values were saved without encryption, whatever they held.
+            let this = self.clone();
+            conn.with_immediate_transaction(move |txn| -> Result<()> {
+                let mut open = Vec::new();
+                {
+                    let mut rows = txn.prepare("SELECT key, value FROM kv_blob")?;
+                    let mut rows = rows.query(())?;
+                    while let Some(row) = rows.next()? {
+                        let (key, value) = (row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?);
+                        // The others in this table are encrypted already.
+                        if this.decode_value(&value).is_err() {
+                            open.push((key, value));
+                        }
+                    }
+                }
+                for (key, value) in open {
+                    txn.set_kv_blob(&key, &this.encode_value(value)?)?;
+                }
+                Ok(())
+            })
+            .await?;
+            // Free pages and the log can still hold them, and older ones. If the
+            // disk is full, the next start tries again.
+            if self.store_cipher.is_none() || conn.try_vacuum().await {
+                conn.set_kv("version", vec![18]).await?;
+            }
+        }
+
+        if to == Some(18) {
+            return Ok(());
+        }
+
         Ok(())
     }
 
@@ -2115,13 +2149,14 @@ impl StateStore for SqliteStateStore {
     }
 
     async fn get_custom_value(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        self.read().await?.get_kv_blob(self.encode_custom_key(key)).await
+        let value = self.read().await?.get_kv_blob(self.encode_custom_key(key)).await?;
+        value.map(|value| Ok(self.decode_value(&value)?.into_owned())).transpose()
     }
 
     async fn set_custom_value_no_read(&self, key: &[u8], value: Vec<u8>) -> Result<()> {
         let conn = self.write().await?;
         let key = self.encode_custom_key(key);
-        conn.set_kv_blob(key, value).await?;
+        conn.set_kv_blob(key, self.encode_value(value)?).await?;
         Ok(())
     }
 
@@ -2129,8 +2164,8 @@ impl StateStore for SqliteStateStore {
         let conn = self.write().await?;
         let key = self.encode_custom_key(key);
         let previous = conn.get_kv_blob(key.clone()).await?;
-        conn.set_kv_blob(key, value).await?;
-        Ok(previous)
+        conn.set_kv_blob(key, self.encode_value(value)?).await?;
+        previous.map(|value| Ok(self.decode_value(&value)?.into_owned())).transpose()
     }
 
     async fn remove_custom_value(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
@@ -2140,7 +2175,7 @@ impl StateStore for SqliteStateStore {
         if previous.is_some() {
             conn.delete_kv_blob(key).await?;
         }
-        Ok(previous)
+        previous.map(|value| Ok(self.decode_value(&value)?.into_owned())).transpose()
     }
 
     async fn remove_room(&self, room_id: &RoomId) -> Result<()> {
@@ -3668,6 +3703,76 @@ mod migration_tests {
         let room_c = room_infos.iter().find(|r| r.room_id() == room_c_id).unwrap();
         assert_eq!(room_c.name(), None);
         assert_eq!(room_c.creators(), Some(vec![room_c_create_sender.to_owned()]));
+    }
+
+    #[async_test]
+    pub async fn test_custom_values_are_encrypted_also_those_from_before_v18() {
+        use matrix_sdk_base::store::StateStoreDataKey;
+
+        use super::SqliteObjectStateStoreExt as _;
+
+        let path = new_path();
+        let secret = b"the key of the backup";
+        let is_on_disk = || {
+            std::fs::read_dir(&path).unwrap().any(|file| {
+                let bytes = std::fs::read(file.unwrap().path()).unwrap();
+                bytes.windows(secret.len()).any(|part| part == secret)
+            })
+        };
+
+        {
+            let db = create_fake_db(&path, 17).await.unwrap();
+            let conn = db.write().await.unwrap();
+            conn.set_kv_blob(db.encode_custom_key(b"old"), secret.to_vec()).await.unwrap();
+            let token = db.encode_state_store_data_key(StateStoreDataKey::SyncToken);
+            let value = db.serialize_value(&"token".to_owned()).unwrap();
+            conn.set_kv_blob(token, value).await.unwrap();
+        }
+        assert!(is_on_disk());
+
+        // This also upgrades the database.
+        let store = SqliteStateStore::open(&path, Some(SECRET)).await.unwrap();
+        assert!(!is_on_disk());
+        assert_eq!(store.get_custom_value(b"old").await.unwrap().unwrap(), secret);
+        let token = store.get_kv_data(StateStoreDataKey::SyncToken).await.unwrap();
+        assert_eq!(token.unwrap().into_sync_token().unwrap(), "token");
+
+        assert!(store.set_custom_value(b"new", secret.to_vec()).await.unwrap().is_none());
+        store.set_custom_value_no_read(b"newer", secret.to_vec()).await.unwrap();
+        assert!(!is_on_disk());
+        let before = store.set_custom_value(b"new", vec![]).await.unwrap();
+        assert_eq!(before.unwrap(), secret);
+        assert_eq!(store.get_custom_value(b"new").await.unwrap().unwrap(), b"");
+        assert_eq!(store.remove_custom_value(b"newer").await.unwrap().unwrap(), secret);
+        assert_eq!(store.get_custom_value(b"newer").await.unwrap(), None);
+    }
+
+    #[async_test]
+    pub async fn test_nothing_of_a_removed_value_stays_on_disk() {
+        let path = new_path();
+        // Without a key, so that it can be found.
+        let store = SqliteStateStore::open(&path, None).await.unwrap();
+        let word = b"lighthouse";
+        let files_with = |word: &[u8]| {
+            let files = std::fs::read_dir(&path).unwrap().map(|file| file.unwrap().path());
+            files
+                .filter(|file| {
+                    std::fs::read(file).unwrap().windows(word.len()).any(|part| part == word)
+                })
+                .count()
+        };
+
+        store.set_custom_value(b"key", word.repeat(50)).await.unwrap();
+        store.set_custom_value(b"big", word.repeat(5_000)).await.unwrap();
+        crate::empty_logs(&path).unwrap();
+        assert_eq!(files_with(word), 1);
+
+        store.remove_custom_value(b"key").await.unwrap();
+        store.set_custom_value(b"big", b"small".to_vec()).await.unwrap();
+        assert!(files_with(word) > 0, "the log should be emptied later");
+        crate::empty_logs(&path).unwrap();
+        assert_eq!(files_with(word), 0);
+        assert_eq!(store.get_custom_value(b"big").await.unwrap().unwrap(), b"small");
     }
 
     #[async_test]

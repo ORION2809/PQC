@@ -1849,6 +1849,49 @@ impl Encryption {
         Ok(())
     }
 
+    /// Not part of the upstream SDK: make sure that the server has the identity
+    /// that this device holds, and this device's approval by it.
+    ///
+    /// Both are stored here before they are sent. If the app ends in between,
+    /// the device would go by an identity that nobody else ever sees. Nothing
+    /// new is made: the server gets the same keys once more, which it takes
+    /// without a password as long as it has none.
+    ///
+    /// Returns whether something was missing there.
+    pub async fn complete_identity_on_server(&self) -> Result<bool> {
+        let olm = self.client.olm_machine().await;
+        let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+        use identities::ManualVerifyError;
+        let whole = olm.cross_signing_status().await.is_complete();
+        // A reset has a way of its own to go on.
+        if !whole || olm.has_kept_cross_signing_reset().await? {
+            return Ok(false);
+        }
+
+        let (request_id, request) = olm.query_keys_for_users([olm.user_id()]);
+        let answer = self.client.keys_query(&request_id, request.device_keys).await?;
+        if !answer.master_keys.contains_key(olm.user_id()) {
+            // An answer without anything about the user isn't about them.
+            if answer.failures.is_empty() {
+                self.bootstrap_cross_signing(None).await?;
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        if let Some(device) = self.get_own_device().await?
+            && !device.is_cross_signed_by_owner()
+        {
+            match device.verify().await {
+                Ok(()) => (),
+                Err(ManualVerifyError::Http(error)) => return Err(error.into()),
+                Err(error) => return Err(Error::UnknownError(Box::new(error))),
+            }
+            self.query_own_keys(olm).await;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// Reset the cross-signing keys.
     ///
     /// # Example

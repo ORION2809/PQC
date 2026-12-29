@@ -86,7 +86,8 @@ impl OlmMachine {
     pub(super) async fn shown_own_keys(
         &self,
     ) -> StoreResult<Option<(DeviceKeys, OwnUserIdentityData)>> {
-        if !self.inner.own_certificate.lock().await.look || !self.can_certify().await {
+        let look = self.inner.own_certificate.lock().await.look;
+        if !look || !self.can_certify().await {
             return Ok(None);
         }
 

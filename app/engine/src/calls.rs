@@ -388,11 +388,14 @@ impl Engine {
         self.share_key(active, &open, others).await;
         self.watch_call(active, &open);
 
-        if starts {
-            still()?;
-            let event = self.ring(active, &room, video).await?;
-            *open.rings.lock().await = Some(event);
-        }
+        let ring = match starts {
+            true => {
+                still()?;
+                Some(self.ring(active, &room, video).await?)
+            }
+            false => None,
+        };
+        open.rings.lock().await.clone_from(&ring);
         let state = open.state.lock().await;
         Ok(json!({
             "call": call,
@@ -402,6 +405,7 @@ impl Engine {
             "index": state.index,
             "key": STANDARD.encode(*state.key),
             "started": starts,
+            "ring": ring,
         }))
     }
 

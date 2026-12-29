@@ -12,7 +12,7 @@ const { _electron } = need('playwright-core')
 export const BRIDGE = process.env.NACRE_BRIDGE ?? 'http://127.0.0.1:4173'
 export const SERVER = process.env.NACRE_TEST_SERVER ?? 'http://127.0.0.1:8008'
 export const PHONE = '390x844'
-export const DESKTOP = '1280x820'
+export const DESKTOP = process.env.NACRE_TEST_DESKTOP ?? '1280x820'
 
 /** A finger from the left edge to the middle. */
 export const SWIPE = () => {

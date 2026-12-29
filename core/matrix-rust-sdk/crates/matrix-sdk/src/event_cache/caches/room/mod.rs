@@ -205,16 +205,10 @@ impl RoomEventCache {
     /// It starts by looking into loaded events before looking inside the
     /// storage.
     pub async fn find_event(&self, event_id: &EventId) -> Result<Option<Event>> {
-        Ok(self
-            .inner
-            .state
-            .read()
-            .await?
-            .find_event(event_id)
-            .await
-            .ok()
-            .flatten()
-            .map(|(_loc, event)| event))
+        // Not part of the upstream SDK, which says that there's no such event when
+        // the store can't be read. Whoever asks could take that for an answer.
+        let found = self.inner.state.read().await?.find_event(event_id).await?;
+        Ok(found.map(|(_loc, event)| event))
     }
 
     /// Try to find an event by ID in this room, along with its related events.
@@ -234,15 +228,8 @@ impl RoomEventCache {
         filter: Option<Vec<RelationType>>,
     ) -> Result<Option<(Event, Vec<Event>)>> {
         // Search in all loaded or stored events.
-        Ok(self
-            .inner
-            .state
-            .read()
-            .await?
-            .find_event_with_relations(event_id, filter)
-            .await
-            .ok()
-            .flatten())
+        // An error is an error here too, see `find_event`.
+        self.inner.state.read().await?.find_event_with_relations(event_id, filter).await
     }
 
     /// Try to find the related events for an event by ID in this room.
@@ -1673,7 +1660,7 @@ mod timed_tests {
         let room_id = room_id!("!r:localhost");
 
         server.sync_joined_room(&client, room_id).await;
-        let (room_event_cache, _drop_handles) = 
+        let (room_event_cache, _drop_handles) =
             client.event_cache().unwrap().room(room_id).await.unwrap();
 
         let f = EventFactory::new().room(room_id);
@@ -1687,11 +1674,7 @@ mod timed_tests {
         // `$y`, and the answer to `$a` comes after that.
         room_event_cache
             .handle_joined_room_update(
-                Timeline {
-                    limited: true,
-                    prev_batch: Some("gap".to_owned()),
-                    events: vec![ev_y],
-                },
+                Timeline { limited: true, prev_batch: Some("gap".to_owned()), events: vec![ev_y] },
                 MaybeReceiptEventContent::none(),
                 Default::default(),
                 Default::default(),
@@ -1706,17 +1689,167 @@ mod timed_tests {
         server
             .mock_room_messages()
             .match_from("gap")
-            .ok(RoomMessagesResponseTemplate::default()
-                .end_token("older")
-                .events(vec![
-                    ev_a.raw().clone().cast_unchecked(),
-                    ev_x.raw().clone().cast_unchecked(),
-                ]))
+            .ok(RoomMessagesResponseTemplate::default().end_token("older").events(vec![
+                ev_a.raw().clone().cast_unchecked(),
+                ev_x.raw().clone().cast_unchecked(),
+            ]))
             .mock_once()
             .mount()
             .await;
         room_event_cache.pagination().run_backwards_once(20).await.unwrap();
         assert_eq!(event_ids(&room_event_cache).await, ["$x", "$a", "$y"]);
+    }
+
+    /// Nine events, `$e1` to `$e9`, and a server that tells about them.
+    async fn nine_events_on(
+        server: &crate::test_utils::mocks::MatrixMockServer,
+        room_id: &ruma::RoomId,
+        answers: &[(&str, Option<&str>, std::ops::Range<usize>, u64)],
+    ) -> Vec<Event> {
+        use ruma::{EventId, MilliSecondsSinceUnixEpoch, uint};
+
+        use crate::test_utils::mocks::RoomMessagesResponseTemplate;
+
+        let f = EventFactory::new().room(room_id);
+        let events = (1..=9_u32)
+            .map(|n| {
+                f.text_msg(n.to_string())
+                    .sender(User::Alice)
+                    .event_id(&EventId::parse(format!("$e{n}")).unwrap())
+                    .server_ts(MilliSecondsSinceUnixEpoch(uint!(1000) + n.into()))
+                    .into_event()
+            })
+            .collect::<Vec<_>>();
+
+        for (from, end, some, times) in answers.iter().cloned() {
+            let answer = events[some].iter().rev().map(|e| e.raw().clone().cast_unchecked());
+            let mut template =
+                RoomMessagesResponseTemplate::default().events(answer.collect::<Vec<_>>());
+            if let Some(end) = end {
+                template = template.end_token(end);
+            }
+            server.mock_room_messages().match_from(from).ok(template).expect(times).mount().await;
+        }
+
+        events
+    }
+
+    /// Not part of the upstream SDK.
+    #[async_test]
+    async fn test_gaps_that_a_later_answer_covers_are_not_asked_about() {
+        use ruma::room_id;
+
+        use crate::test_utils::mocks::MatrixMockServer;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = room_id!("!r:localhost");
+
+        server.sync_joined_room(&client, room_id).await;
+        let (room_event_cache, _drop_handles) =
+            client.event_cache().unwrap().room(room_id).await.unwrap();
+
+        let events = nine_events_on(
+            &server,
+            room_id,
+            &[
+                ("before 9", Some("before 3"), 2..8, 1),
+                ("before 8", Some("before 2"), 1..7, 0),
+                ("before 7", Some("before 1"), 0..6, 0),
+                ("before 3", None, 0..2, 1),
+            ],
+        )
+        .await;
+
+        // A busy room: each sync has only its newest event, and a gap before it.
+        for n in [7, 8, 9] {
+            room_event_cache
+                .handle_joined_room_update(
+                    Timeline {
+                        limited: true,
+                        prev_batch: Some(format!("before {n}")),
+                        events: vec![events[n - 1].clone()],
+                    },
+                    MaybeReceiptEventContent::none(),
+                    Default::default(),
+                    Default::default(),
+                    Default::default(),
+                )
+                .await
+                .unwrap();
+        }
+
+        while !room_event_cache.pagination().run_backwards_once(20).await.unwrap().reached_start {}
+
+        assert_eq!(
+            event_ids(&room_event_cache).await,
+            ["$e1", "$e2", "$e3", "$e4", "$e5", "$e6", "$e7", "$e8", "$e9"]
+        );
+    }
+
+    /// Not part of the upstream SDK.
+    #[async_test]
+    async fn test_a_gap_that_was_filled_from_behind_changes_no_order() {
+        use ruma::room_id;
+
+        use crate::test_utils::mocks::MatrixMockServer;
+
+        let server = MatrixMockServer::new().await;
+        let room_id = room_id!("!r:localhost");
+        let events =
+            nine_events_on(&server, room_id, &[("before 9", Some("before 5"), 4..8, 1)]).await;
+
+        // An earlier version could leave a gap with all of its events behind it.
+        let event_cache_store = Arc::new(MemoryStore::new());
+        event_cache_store
+            .handle_linked_chunk_updates(
+                LinkedChunkId::Room(room_id),
+                vec![
+                    Update::NewItemsChunk {
+                        previous: None,
+                        new: ChunkIdentifier::new(0),
+                        next: None,
+                    },
+                    Update::NewGapChunk {
+                        previous: Some(ChunkIdentifier::new(0)),
+                        new: ChunkIdentifier::new(1),
+                        next: None,
+                        gap: Gap { token: "before 9".to_owned() },
+                    },
+                    Update::NewItemsChunk {
+                        previous: Some(ChunkIdentifier::new(1)),
+                        new: ChunkIdentifier::new(2),
+                        next: None,
+                    },
+                    Update::PushItems {
+                        at: Position::new(ChunkIdentifier::new(2), 0),
+                        items: events,
+                    },
+                ],
+            )
+            .await
+            .unwrap();
+
+        let client = server
+            .client_builder()
+            .on_builder(|builder| {
+                builder.store_config(
+                    StoreConfig::new(CrossProcessLockConfig::multi_process("hodor"))
+                        .event_cache_store(event_cache_store),
+                )
+            })
+            .build()
+            .await;
+        server.sync_joined_room(&client, room_id).await;
+        let (room_event_cache, _drop_handles) =
+            client.event_cache().unwrap().room(room_id).await.unwrap();
+
+        while !room_event_cache.pagination().run_backwards_once(20).await.unwrap().reached_start {}
+
+        assert_eq!(
+            event_ids(&room_event_cache).await,
+            ["$e1", "$e2", "$e3", "$e4", "$e5", "$e6", "$e7", "$e8", "$e9"]
+        );
     }
 
     #[async_test]

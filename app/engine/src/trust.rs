@@ -1,7 +1,7 @@
 //! Devices, identities, the recovery key and the encrypted backup.
 
 use std::{
-    sync::{Arc, Weak},
+    sync::{Arc, Weak, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -209,6 +209,13 @@ pub(crate) fn is_from_own_device(client: &Client, message: &ToDeviceMessage) -> 
     message.encryption_info.as_ref().is_some_and(own)
 }
 
+#[derive(Default, Deserialize)]
+struct New {
+    /// The old recovery key is lost, and with it what only the backup has.
+    #[serde(default)]
+    without_old: bool,
+}
+
 impl Engine {
     pub(crate) async fn trust_command(&self, command: &str, args: Value) -> Result<Option<Value>> {
         let active = self.active().await?;
@@ -234,8 +241,20 @@ impl Engine {
                 {
                     self.must_be_proven()?;
                 }
+                let New { without_old } = parse(args)?;
                 let _turn = active.backup.lock().await;
                 let backup = encryption.symmetric_backup();
+                // Only the present recovery key opens that backup, and this would write over it.
+                if !without_old
+                    && !backup.is_enabled().await?
+                    && encryption.secret_storage().is_enabled().await?
+                    && backup.server_backup().await?.is_some()
+                {
+                    return Err(Error::new(
+                        "old_backup",
+                        "Older messages are in a backup that this device can’t open yet.",
+                    ));
+                }
                 // The old recovery key still works if this fails.
                 backup.prepare_renewal().await?;
                 let store = encryption
@@ -275,23 +294,37 @@ impl Engine {
                             "That recovery key doesn’t fit this account.",
                         ),
                     })?;
+                let _turn = active.backup.lock().await;
+                let backup = encryption.symmetric_backup();
+                // First of all, since nobody asks for the recovery key again once the device is
+                // approved. Without the backup's key the older messages would stay closed.
+                let has_backup = match in_time(backup.enable_from(&store)).await? {
+                    Ok(has_backup) => has_backup,
+                    Err(error) => {
+                        let error = Error::from(error);
+                        if error.code == "offline" {
+                            return Err(error);
+                        }
+                        // The device is approved all the same.
+                        tracing::warn!("The backup can't be used: {}", error.message);
+                        false
+                    }
+                };
                 in_time(store.import_secrets())
                     .await?
                     .map_err(secret_storage)?;
                 in_time(self.see_own_approval(client)).await??;
-                let _turn = active.backup.lock().await;
-                let backup = encryption.symmetric_backup();
                 let restoring = async {
-                    if !backup.enable_from(&store).await? {
+                    if !has_backup {
                         return Ok(0);
                     }
                     backup.restore().await
                 };
                 let restored = match timeout(Duration::from_secs(120), restoring).await {
                     Ok(Ok(count)) => count,
-                    // The device is approved all the same.
+                    // Single keys are fetched when a chat needs them.
                     Ok(Err(error)) => {
-                        tracing::warn!("The backup can't be used: {error}");
+                        tracing::warn!("The backup didn't come: {error}");
                         0
                     }
                     Err(_) => {
@@ -507,8 +540,9 @@ impl Engine {
         // The recovery key from before opens nothing of a new identity.
         let unfinished = encryption.has_unfinished_cross_signing_reset().await?;
         let recovery = if unfinished { Some(false) } else { recovery };
+        let refused = self.0.identity_refused.load(Ordering::Relaxed);
         Ok(Protection {
-            identity: encryption.get_user_identity(user).await?.is_some(),
+            identity: !refused && encryption.get_user_identity(user).await?.is_some(),
             device_approved: device.is_some_and(|device| device.is_cross_signed_by_owner())
                 && encryption
                     .cross_signing_status()
@@ -588,6 +622,7 @@ impl Engine {
             let made = self.new_identity(client, password).await;
             made.map_err(account::wrong_password)?;
         }
+        self.0.identity_refused.store(false, Ordering::Relaxed);
         // The new recovery key comes next.
         self.set_proven(true);
         self.leave_old_identity(client).await
@@ -640,6 +675,42 @@ impl Engine {
                         tracing::warn!("The new identity isn't in use yet: {error}");
                     }
                 }
+            }
+        });
+    }
+
+    /// The app may have ended while the account was made, or the connection was gone. Then this
+    /// device has an identity that the server never got, and nobody could read what it sends.
+    fn complete_identity(&self, active: &Arc<Active>) {
+        self.0.identity_refused.store(false, Ordering::Relaxed);
+        let (engine, account) = (self.clone(), Arc::downgrade(active));
+        active.spawn(async move {
+            let mut wait = Duration::from_secs(2);
+            loop {
+                let Some(active) = account.upgrade() else {
+                    return;
+                };
+                let encryption = active.client.encryption();
+                encryption.wait_for_e2ee_initialization_tasks().await;
+                match encryption.complete_identity_on_server().await {
+                    Ok(false) => return,
+                    Ok(true) => tracing::warn!("The server didn't have this identity yet"),
+                    // Some servers want the password for this. The user can make new keys.
+                    Err(error) if error.as_uiaa_response().is_some() => {
+                        engine.0.identity_refused.store(true, Ordering::Relaxed);
+                    }
+                    Err(error) => {
+                        tracing::warn!("Couldn't look at the own identity: {error}");
+                        drop(active);
+                        tokio::time::sleep(wait).await;
+                        wait = (wait * 2).min(Duration::from_secs(300));
+                        continue;
+                    }
+                }
+                if let Ok(state) = engine.state().await {
+                    engine.emit("app.state", state);
+                }
+                return;
             }
         });
     }
@@ -898,6 +969,7 @@ impl Engine {
             },
         );
         self.go_on_starting_over(active, false);
+        self.complete_identity(active);
         // New room keys go to the backup, a little later so that they go together.
         let (engine, encryption) = (self.clone(), client.encryption());
         let account = weak.clone();

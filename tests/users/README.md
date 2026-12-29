@@ -26,8 +26,8 @@ Needs what `tests/servers.sh` needs, and a C compiler.
 (cd app && cargo build --locked -p nacre-bridge -p nacre-call-token)
 cc -shared -fPIC -O2 -o /tmp/shim.so tests/users/shim.c -ldl
 export NACRE_BIN=$PWD/app/target/debug PYTHON=<python with matrix-synapse> LIVEKIT=<livekit-server> NACRE_SHIM_LIB=/tmp/shim.so
-xvfb-run -a -s "-screen 0 1600x1200x24" node tests/users/run.mjs --out /tmp/round --seed 7 --minutes 20
-xvfb-run -a -s "-screen 0 1600x1200x24" node tests/users/bugs.mjs --out /tmp/bugs
+tests/ci/on_a_screen.sh node tests/users/run.mjs --out /tmp/round --seed 7 --minutes 20
+tests/ci/on_a_screen.sh node tests/users/bugs.mjs --out /tmp/bugs
 ```
 
 The same seed gives the same people the same dice, but computers are never equally fast, so a round

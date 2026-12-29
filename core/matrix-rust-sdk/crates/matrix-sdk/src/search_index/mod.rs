@@ -57,7 +57,7 @@ use tokio::{
 };
 use tracing::{debug, warn};
 
-use crate::event_cache::RoomEventCache;
+use crate::event_cache::{EventCacheError, RoomEventCache};
 
 type Key = String;
 
@@ -208,7 +208,10 @@ impl SearchIndex {
             match task.expect("Task join error") {
                 // Keep the index opened meanwhile by the indexer, if any.
                 (room_id, Ok(index)) => {
-                    self.room_indexes.lock().await.entry(room_id).or_insert(index);
+                    let mut all = self.room_indexes.lock().await;
+                    if let Err(err) = all.entry(room_id).or_insert(index).clean() {
+                        warn!("Couldn't clean a search index: {err}");
+                    }
                 }
                 // The search will try again and report the error.
                 (room_id, Err(err)) => warn!(%room_id, "Failed to open the search index: {err}"),
@@ -229,7 +232,7 @@ impl SearchIndex {
     where
         T: Iterator<Item = TimelineEvent>,
     {
-        let operations = parse_timeline_events(events, room_cache, redaction_rules).await;
+        let operations = parse_timeline_events(events, room_cache, redaction_rules).await?;
         self.lock().await.bulk_execute(operations, room_id)
     }
 }
@@ -359,7 +362,7 @@ impl SearchIndexGuard<'_> {
         redaction_rules: &RedactionRules,
     ) -> Result<(), IndexError> {
         if let Some(index_operation) =
-            parse_timeline_event(room_cache, event, redaction_rules).await
+            parse_timeline_event(room_cache, event, redaction_rules).await?
         {
             self.execute(index_operation, room_id)
         } else {
@@ -379,9 +382,20 @@ impl SearchIndexGuard<'_> {
     where
         T: Iterator<Item = TimelineEvent>,
     {
-        let operations = parse_timeline_events(events, room_cache, redaction_rules).await;
+        let operations = parse_timeline_events(events, room_cache, redaction_rules).await?;
         self.bulk_execute(operations, room_id)
     }
+}
+
+/// What an event does to the index, if anything.
+///
+/// Not part of the upstream SDK, where a store that can't be read (its disk is
+/// full, for example) looks like an event without text. Such an event would
+/// never be found: nothing else brings it to the index.
+type Parsed = Result<Option<RoomIndexOperation>, IndexError>;
+
+fn unreadable(error: EventCacheError) -> IndexError {
+    IndexError::IO(std::io::Error::other(error))
 }
 
 /// Derive the [`RoomIndexOperation`]s to execute for the given events.
@@ -389,9 +403,9 @@ async fn parse_timeline_events(
     events: impl Iterator<Item = TimelineEvent>,
     room_cache: &RoomEventCache,
     redaction_rules: &RedactionRules,
-) -> Vec<RoomIndexOperation> {
+) -> Result<Vec<RoomIndexOperation>, IndexError> {
     let futures = events.map(|ev| parse_timeline_event(room_cache, ev, redaction_rules));
-    join_all(futures).await.into_iter().flatten().collect()
+    join_all(futures).await.into_iter().filter_map(Result::transpose).collect()
 }
 
 /// Given an event id this function returns the most recent edit on said event
@@ -399,14 +413,16 @@ async fn parse_timeline_events(
 async fn get_most_recent_edit(
     cache: &RoomEventCache,
     original: &EventId,
-) -> Option<OriginalSyncRoomMessageEvent> {
+) -> Result<Option<OriginalSyncRoomMessageEvent>, IndexError> {
     use ruma::events::{AnySyncTimelineEvent, relation::RelationType};
 
-    let Ok(Some((original_ev, related))) =
-        cache.find_event_with_relations(original, Some(vec![RelationType::Replacement])).await
+    let Some((original_ev, related)) = cache
+        .find_event_with_relations(original, Some(vec![RelationType::Replacement]))
+        .await
+        .map_err(unreadable)?
     else {
         debug!("Couldn't find relations for {}", original);
-        return None;
+        return Ok(None);
     };
 
     // Only index valid replacements (matching sender, type, etc.); otherwise
@@ -426,12 +442,12 @@ async fn get_most_recent_edit(
         })
         .unwrap_or(&original_ev);
 
-    match latest.raw().deserialize() {
+    Ok(match latest.raw().deserialize() {
         Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(latest))) => {
             latest.as_original().cloned()
         }
         _ => None,
-    }
+    })
 }
 
 /// Indexable text for a media message: its filename plus any caption.
@@ -487,22 +503,19 @@ async fn handle_possible_edit(
     event: &OriginalSyncRoomMessageEvent,
     timestamp: Option<MilliSecondsSinceUnixEpoch>,
     cache: &RoomEventCache,
-) -> Option<RoomIndexOperation> {
-    if let Some(Relation::Replacement(replacement_data)) = &event.content.relates_to {
-        if let Some(recent) = get_most_recent_edit(cache, &replacement_data.event_id).await {
-            return Some(
-                indexable_from_room_message(&recent, timestamp).map_or(
-                    RoomIndexOperation::Noop,
-                    |indexable| {
-                        RoomIndexOperation::Edit(replacement_data.event_id.clone(), indexable)
-                    },
-                ),
-            );
-        } else {
-            return Some(RoomIndexOperation::Noop);
-        }
-    }
-    None
+) -> Parsed {
+    let Some(Relation::Replacement(replacement)) = &event.content.relates_to else {
+        return Ok(None);
+    };
+    let recent = get_most_recent_edit(cache, &replacement.event_id).await?;
+
+    Ok(Some(
+        recent
+            .and_then(|recent| indexable_from_room_message(&recent, timestamp))
+            .map_or(RoomIndexOperation::Noop, |indexable| {
+                RoomIndexOperation::Edit(replacement.event_id.clone(), indexable)
+            }),
+    ))
 }
 
 /// Return a [`RoomIndexOperation::Edit`] or [`RoomIndexOperation::Add`]
@@ -511,18 +524,17 @@ async fn handle_room_message(
     event: SyncRoomMessageEvent,
     timestamp: Option<MilliSecondsSinceUnixEpoch>,
     cache: &RoomEventCache,
-) -> Option<RoomIndexOperation> {
-    if let Some(event) = event.as_original() {
-        return handle_possible_edit(event, timestamp, cache).await.or(get_most_recent_edit(
-            cache,
-            &event.event_id,
-        )
-        .await
-        .and_then(|recent| {
-            indexable_from_room_message(&recent, timestamp).map(RoomIndexOperation::Add)
-        }));
+) -> Parsed {
+    let Some(event) = event.as_original() else { return Ok(None) };
+
+    if let Some(edit) = handle_possible_edit(event, timestamp, cache).await? {
+        return Ok(Some(edit));
     }
-    None
+    let recent = get_most_recent_edit(cache, &event.event_id).await?;
+
+    Ok(recent
+        .and_then(|recent| indexable_from_room_message(&recent, timestamp))
+        .map(RoomIndexOperation::Add))
 }
 
 /// Return a [`RoomIndexOperation`] removing a redacted event from the index, or
@@ -532,24 +544,24 @@ async fn handle_room_redaction(
     timestamp: Option<MilliSecondsSinceUnixEpoch>,
     cache: &RoomEventCache,
     rules: &RedactionRules,
-) -> Option<RoomIndexOperation> {
-    let redacted_event_id = event.redacts(rules)?;
+) -> Parsed {
+    let Some(redacted_event_id) = event.redacts(rules) else { return Ok(None) };
 
     // If the redacted event was a room message edit, re-add the most recent
     // remaining version instead of just removing it.
-    if let Ok(Some(redacted_event)) = cache.find_event(redacted_event_id).await
+    if let Some(redacted_event) = cache.find_event(redacted_event_id).await.map_err(unreadable)?
         && let Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
             redacted_event,
         ))) = redacted_event.raw().deserialize()
         && let Some(redacted_event) = redacted_event.as_original()
-        && let Some(operation) = handle_possible_edit(redacted_event, timestamp, cache).await
+        && let Some(operation) = handle_possible_edit(redacted_event, timestamp, cache).await?
     {
-        return Some(operation);
+        return Ok(Some(operation));
     }
 
     // Otherwise remove the redacted event from the index. This covers plain
     // messages, stickers and polls.
-    Some(RoomIndexOperation::Remove(redacted_event_id.to_owned()))
+    Ok(Some(RoomIndexOperation::Remove(redacted_event_id.to_owned())))
 }
 
 /// Return a [`RoomIndexOperation::Add`] indexing a sticker's descriptive text.
@@ -640,23 +652,23 @@ async fn parse_timeline_event(
     cache: &RoomEventCache,
     event: TimelineEvent,
     redaction_rules: &RedactionRules,
-) -> Option<RoomIndexOperation> {
+) -> Parsed {
     use ruma::events::AnySyncTimelineEvent;
 
     if event.kind.is_utd() {
-        return None;
+        return Ok(None);
     }
 
     let timestamp = event.timestamp();
 
-    match event.raw().deserialize() {
+    Ok(match event.raw().deserialize() {
         Ok(event) => match event {
             AnySyncTimelineEvent::MessageLike(event) => match event {
                 AnySyncMessageLikeEvent::RoomMessage(event) => {
-                    handle_room_message(event, timestamp, cache).await
+                    handle_room_message(event, timestamp, cache).await?
                 }
                 AnySyncMessageLikeEvent::RoomRedaction(event) => {
-                    handle_room_redaction(event, timestamp, cache, redaction_rules).await
+                    handle_room_redaction(event, timestamp, cache, redaction_rules).await?
                 }
                 AnySyncMessageLikeEvent::Sticker(event) => handle_sticker(event, timestamp),
                 AnySyncMessageLikeEvent::PollStart(event) => handle_poll_start(event, timestamp),
@@ -672,7 +684,7 @@ async fn parse_timeline_event(
             warn!("failed to parse event: {e:?}");
             None
         }
-    }
+    })
 }
 
 #[cfg(test)]
@@ -832,6 +844,50 @@ mod tests {
 
         assert_eq!(response.events.len(), 1, "unexpected numbers of responses: {response:?}");
         assert_eq!(response.events[0].1, event_id, "event id doesn't match: {response:?}");
+    }
+
+    /// The store can't be read for a moment while a message comes, because the
+    /// disk is full.
+    #[cfg(feature = "experimental-search")]
+    #[async_test]
+    async fn test_a_message_is_indexed_once_the_store_can_be_read() {
+        use matrix_sdk_base::{
+            cross_process_lock::CrossProcessLockConfig, event_cache::store::ControlledMemoryStore,
+            store::StoreConfig,
+        };
+
+        let store = ControlledMemoryStore::new();
+        let mock_server = MatrixMockServer::new().await;
+        let client = mock_server
+            .client_builder()
+            .on_builder(|builder| {
+                builder.store_config(
+                    StoreConfig::new(CrossProcessLockConfig::SingleProcess)
+                        .event_cache_store(store.clone()),
+                )
+            })
+            .build()
+            .await;
+        store.fail_finding_relations(true);
+
+        let room_id = room_id!("!room_id:localhost");
+        let message = EventFactory::new()
+            .text_msg("this is a sentence")
+            .sender(user_id!("@user_id:localhost"))
+            .into_raw_sync();
+        let room = mock_server
+            .sync_room(&client, JoinedRoomBuilder::new(room_id).add_timeline_event(message))
+            .await;
+        crate::sleep::sleep(std::time::Duration::from_millis(500)).await;
+        store.fail_finding_relations(false);
+
+        for _ in 0..80 {
+            if !room.search("this", 5, None).await.unwrap().events.is_empty() {
+                return;
+            }
+            crate::sleep::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("the message is never found");
     }
 
     #[cfg(feature = "experimental-search")]

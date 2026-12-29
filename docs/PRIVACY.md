@@ -12,9 +12,13 @@ encrypted with a secret from the system's own key storage. Signing out deletes i
 
 Encrypted: messages, files, reactions, who answers what, the history backup and the keys of a call.
 
-Readable: account names, display names and profile pictures, a hash of the password, device names, who is in which
-chat, chat names and pictures, read marks, when and how much someone sends, who calls whom and when,
-and IP addresses for as long as the server's settings say.
+Readable: account names, display names and profile pictures, a hash of the password, who is in which
+chat with which role, chat names, descriptions and pictures, how long messages last in a chat, read marks,
+when and how much someone sends, who deleted something and when, who calls whom and when, who compared emoji
+with whom, and IP addresses for as long as the server's settings say. Also each person's own lists: whom they
+blocked, which chats they muted, pinned, archived or marked unread, and what they type to find a person.
+
+The names of someone's devices can be read by everyone with an account on the same server.
 
 ### How long it stays there
 
@@ -22,8 +26,9 @@ A server set up with [hosting/](../hosting) deletes messages and files 30 days a
 whether everyone has them or not. The devices keep theirs. The nightly copies of the database are two
 days old at most, so after 32 days nothing that anyone sent is left, in any copy.
 
-What stays until the account or the chat goes: accounts and their public keys, who is in which chat,
-chat names and pictures, how far each person has read, when the newest message of a chat was sent and
+What stays until the account or the chat goes: accounts and their public keys, who is and was in which chat,
+chat names, descriptions and pictures with the former ones, who was in which call and when, how far each
+person has read, when the newest message of a chat was sent and
 by whom (without what it said), the sealed keys of old messages, which open nothing any more, and in
 each account one sealed note for every person whose keys a device has seen, without their name.
 IP addresses go after 7 days.

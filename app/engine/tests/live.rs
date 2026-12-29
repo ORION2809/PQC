@@ -142,6 +142,30 @@ impl Device {
         }
     }
 
+    /// The app is closed, whatever it was doing, and opened again.
+    async fn starts_again(self) -> Self {
+        let passcode = json!({ "passcode": "2718281" });
+        self.run("app.set_passcode", passcode.clone()).await;
+        self.run("app.lock", json!({})).await;
+        let Self {
+            engine,
+            secret,
+            _dir,
+            ..
+        } = self;
+        drop(engine);
+        let engine = Engine::new(_dir.path(), secret.clone()).unwrap();
+        let again = Self {
+            events: engine.events(),
+            engine,
+            secret,
+            _dir,
+        };
+        again.run("app.start", json!({})).await;
+        again.run("app.unlock", passcode).await;
+        again
+    }
+
     /// Run a command that has to work.
     async fn run(&self, command: &str, args: Value) -> Value {
         match timeout(
@@ -770,6 +794,48 @@ async fn files_come_by_themselves_but_not_without_end() {
 
 /// Needs `NACRE_TEST_FILES` as above.
 #[tokio::test(flavor = "multi_thread")]
+async fn a_message_whose_key_comes_later_has_its_files_as_well() {
+    let Some(server) = server() else { return };
+    if std::env::var("NACRE_TEST_FILES").as_deref() != Ok("50000,120000") {
+        eprintln!("NACRE_TEST_FILES isn't set, so this test is skipped");
+        return;
+    }
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let line = Line::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&line.address, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    // Bob asks for keys once more, and from then on that gets lost. Messages still come.
+    *line.stuck.lock().unwrap() = Some(r#""conn_id":"encryption""#);
+    alice
+        .run("timeline.send", json!({ "room": room, "text": "Hello" }))
+        .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    // More than comes by itself, so it's listed as soon as Bob's device knows of it.
+    let file = json!({
+        "room": room, "name": "file.pdf", "mime": "application/pdf", "caption": "",
+        "data": STANDARD.encode([7; 60_000]),
+    });
+    carol.run("timeline.send_file", file).await;
+    // Nobody opens the chat meanwhile.
+    bob.until("something new", "rooms.list", json!({}), |list| {
+        let rooms = list["rooms"].as_array().unwrap();
+        rooms.iter().any(|r| r["unread"].as_u64() > Some(1))
+    })
+    .await;
+    assert_eq!(bob.run("media.waiting", json!({})).await, json!([]));
+    *line.stuck.lock().unwrap() = None;
+    bob.until("the file", "media.waiting", json!({}), |list| {
+        list.as_array().is_some_and(|all| all.len() == 1)
+    })
+    .await;
+}
+
+/// Needs `NACRE_TEST_FILES` as above.
+#[tokio::test(flavor = "multi_thread")]
 async fn files_that_cant_be_opened_count_as_well() {
     let Some(server) = server() else { return };
     if std::env::var("NACRE_TEST_FILES").as_deref() != Ok("50000,120000") {
@@ -826,6 +892,76 @@ async fn files_that_cant_be_opened_count_as_well() {
     assert_eq!(refused(&last, json!(45_000)).await, "later");
     let large = upload(3_000_000).await;
     assert_eq!(refused(&large, json!(null)).await, "too_big");
+}
+
+/// Who answers what is encrypted, so nobody may ask the server for an answered message.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quote_that_isnt_here_asks_the_server_for_nothing() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((alice, _, _), (carol, carol_id, _), (bob, bob_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "carol"),
+        register(&between.address, "bob")
+    );
+    let people = json!({ "name": "Crew", "people": [carol_id] });
+    let room = alice.run("rooms.start_group", people).await["room"].clone();
+    let room = room.as_str().unwrap();
+    let join = async |who: &Device| {
+        who.until("the invite", "rooms.list", json!({}), |list| {
+            list["rooms"][0]["id"] == *room
+        })
+        .await;
+        who.run("rooms.accept", json!({ "room": room })).await;
+    };
+    let write = async |text: &str, to: Value| {
+        let args = json!({ "room": room, "text": text, "reply_to": to });
+        alice.run("timeline.open", json!({ "room": room })).await;
+        alice.run("timeline.send", args).await;
+        alice
+            .messages(room, text, |items| {
+                find(items, text).is_some_and(|one| one["event"].is_string())
+            })
+            .await
+    };
+    join(&carol).await;
+    let items = write("Before Bob", Value::Null).await;
+    let old = find(&items, "Before Bob").unwrap()["event"].clone();
+
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    between.set(move |request| {
+        if request.contains("/event/") || request.contains("/context/") {
+            seen.lock().unwrap().push(request.to_owned());
+        }
+        None
+    });
+    let invite = json!({ "room": room, "user": bob_id });
+    alice.run("rooms.invite", invite).await;
+    join(&bob).await;
+    alice
+        .until("Bob", "rooms.info", json!({ "room": room }), |info| {
+            let people = info["people"].as_array().unwrap();
+            people.iter().filter(|one| one["invited"] == false).count() == 3
+        })
+        .await;
+
+    write("An answer to the old one", old.clone()).await;
+    let items = write("A new one", Value::Null).await;
+    let new = find(&items, "A new one").unwrap()["event"].clone();
+    write("An answer to the new one", new).await;
+
+    let items = bob
+        .messages(room, "both answers", |items| {
+            find(items, "An answer to the old one").is_some()
+                && find(items, "An answer to the new one")
+                    .is_some_and(|one| one["reply"]["content"]["text"] == "A new one")
+        })
+        .await;
+    let first = &find(&items, "An answer to the old one").unwrap()["reply"];
+    assert_eq!(first["event"], old);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(*asked.lock().unwrap(), [""; 0]);
 }
 
 /// Everyone in a chat can write the address of its files into a message of their own.
@@ -1112,6 +1248,38 @@ async fn chat_between_two_people() {
         .await;
     let new = bob.sees(&room, "MARKER from the laptop").await;
     assert_eq!(new["warning"], Value::Null);
+
+    // Whoever copies the app's folder can read nothing without the key.
+    for word in [
+        "MARKER",
+        &*bob_id,
+        &*room,
+        "mxc://",
+        "\"k\":",
+        "\"replaced\":",
+    ] {
+        assert_eq!(files_with(word, alice._dir.path()), [""; 0], "{word}");
+    }
+}
+
+fn files_with(word: &str, folder: &std::path::Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_with(word, &path));
+        } else {
+            // Files come and go while the app runs.
+            let bytes = std::fs::read(&path).unwrap_or_default();
+            if bytes
+                .windows(word.len())
+                .any(|part| part == word.as_bytes())
+            {
+                found.push(path.display().to_string());
+            }
+        }
+    }
+    found
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2479,6 +2647,10 @@ async fn a_chat_isnt_taken_for_an_old_invitation() {
         *turn += 1;
         (*turn <= 12).then(|| (200, answers[usize::from(*turn > 6)].clone()))
     });
+    // The request that waits at the server already is answered by it, at the latest after half a
+    // minute. This is sooner.
+    let text = json!({ "room": room, "text": "And this" });
+    alice.run("timeline.send", text).await;
     let mine = |list: &Value| {
         let rooms = list["rooms"].as_array().unwrap();
         rooms.iter().find(|one| one["id"] == *room).cloned()
@@ -2676,6 +2848,194 @@ async fn history_stays_on_the_phone_when_the_server_forgets_it() {
         STANDARD.decode(got["data"].as_str().unwrap()).unwrap(),
         picture
     );
+}
+
+/// The app ends while the account is made, right before the server gets the new identity. This
+/// device would go by one that nobody else can see, and nobody could read what it sends.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_whose_making_was_cut_short_still_gets_its_identity() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let (alice, bob) = (Device::new().await, register(&server, "bob"));
+    let (bob, bob_id, _) = bob.await;
+    let gone = json!({ "errcode": "M_UNKNOWN", "error": "gone" });
+    between.set(move |request| {
+        request
+            .contains("/device_signing/upload")
+            .then(|| (502, gone.clone()))
+    });
+    let name = format!(
+        "alice{:x}",
+        u32::from_be_bytes(random_secret()[..4].try_into().unwrap())
+    );
+    let account = json!({
+        "server": between.address, "username": name, "password": PASSWORD, "name": "Alice",
+    });
+    let making = alice.engine.dispatch("account.register", account);
+    timeout(Duration::from_secs(5), making)
+        .await
+        .expect_err("the identity never got there");
+    between.set(|_| None);
+
+    alice.run("app.start", json!({})).await;
+    alice
+        .until("the identity", "app.state", json!({}), |state| {
+            state["phase"] == "needs_recovery"
+        })
+        .await;
+    let recovery = alice.run("trust.create_recovery", json!({})).await["recovery_key"].clone();
+    let room = chat(&alice, &bob, &bob_id).await;
+    alice
+        .run(
+            "timeline.send",
+            json!({ "room": room, "text": "Can you read this?" }),
+        )
+        .await;
+    bob.sees(&room, "Can you read this?").await;
+
+    // And her key is good for her next device.
+    let laptop = Device::new().await;
+    let login = json!({ "server": server, "username": name, "password": PASSWORD });
+    laptop.run("account.login", login).await;
+    laptop
+        .run("trust.unlock_recovery", json!({ "recovery_key": recovery }))
+        .await;
+    laptop.sees(&room, "Can you read this?").await;
+}
+
+/// The app ends right after the new device was approved. From then on nobody asks for the recovery
+/// key again, so the backup has to be set up by then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_that_is_approved_has_the_backup() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, recovery), laptop) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        Device::new()
+    );
+    let room = chat(&alice, &bob, &bob_id).await;
+    let send = json!({ "room": room, "text": "From before" });
+    alice.run("timeline.send", send).await;
+    bob.sees(&room, "From before").await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+
+    let login = json!({ "server": between.address, "username": bob_id, "password": PASSWORD });
+    laptop.run("account.login", login).await;
+    let gone = json!({ "errcode": "M_UNKNOWN", "error": "gone" });
+    let approved = Mutex::new(false);
+    between.set(move |request| {
+        let mut approved = approved.lock().unwrap();
+        let answer = approved.then(|| (502, gone.clone()));
+        *approved |= request.contains("/keys/signatures/upload");
+        answer
+    });
+    let unlock = json!({ "recovery_key": recovery });
+    let cut = laptop
+        .engine
+        .dispatch("trust.unlock_recovery", unlock.clone());
+    let _ = timeout(Duration::from_secs(10), cut).await;
+    between.set(|_| None);
+    laptop
+        .until("the approval", "app.state", json!({}), |state| {
+            state["phase"] == "ready"
+        })
+        .await;
+    let state = laptop.run("app.state", json!({})).await;
+    assert_eq!(state["protection"]["backup"], true);
+    laptop.sees(&room, "From before").await;
+}
+
+/// A device without the backup doesn't write over the only key to it, unless its owner says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_recovery_key_doesnt_lock_the_old_backup_away() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, recovery), laptop) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        Device::new()
+    );
+    let room = chat(&alice, &bob, &bob_id).await;
+    let send = json!({ "room": room, "text": "From before" });
+    alice.run("timeline.send", send).await;
+    bob.sees(&room, "From before").await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+
+    // The server doesn't show the backup for a while.
+    let login = json!({ "server": between.address, "username": bob_id, "password": PASSWORD });
+    laptop.run("account.login", login).await;
+    let gone = json!({ "errcode": "M_NOT_FOUND", "error": "gone" });
+    between.set(move |request| {
+        request
+            .contains("/room_keys/version")
+            .then(|| (404, gone.clone()))
+    });
+    let unlock = json!({ "recovery_key": recovery });
+    laptop.run("trust.unlock_recovery", unlock.clone()).await;
+    between.set(|_| None);
+    let state = laptop.run("app.state", json!({})).await;
+    assert_eq!(state["phase"], "ready");
+    assert_eq!(state["protection"]["backup"], false);
+
+    let password = json!({ "password": PASSWORD });
+    laptop.run("account.prove", password.clone()).await;
+    let refused = laptop
+        .engine
+        .dispatch("trust.create_recovery", json!({}))
+        .await;
+    assert_eq!(refused.unwrap_err().code, "old_backup");
+    laptop.run("trust.unlock_recovery", unlock).await;
+    laptop.sees(&room, "From before").await;
+    laptop.run("account.prove", password).await;
+    laptop.run("trust.create_recovery", json!({})).await;
+}
+
+/// Someone deletes a message that they had edited, and closes the app at once. The newest words
+/// would stay on the server and with everyone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_that_was_cut_short_is_finished_at_the_next_start() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((alice, alice_id, _), (bob, bob_id, _)) = tokio::join!(
+        register(&between.address, "alice"),
+        register(&server, "bob")
+    );
+    let room = chat(&alice, &bob, &bob_id).await;
+    let bobs_hand = ByHand::new(&server, &bob_id).await;
+    let send = json!({ "room": room, "text": "first" });
+    alice.run("timeline.send", send).await;
+    let event = bob.sees(&room, "first").await["event"].clone();
+    let edit = json!({ "room": room, "event": event, "text": "corrected" });
+    alice.run("timeline.edit", edit).await;
+    bob.sees(&room, "corrected").await;
+    alice.sees(&room, "corrected").await;
+    assert_eq!(bobs_hand.left_of(&room, &alice_id).await, 2);
+
+    let first = Mutex::new(true);
+    let gone = json!({ "errcode": "M_UNKNOWN", "error": "gone" });
+    between.set(move |request| {
+        let mut first = first.lock().unwrap();
+        let answer = !*first;
+        *first &= !request.contains("/redact/");
+        answer.then(|| (502, gone.clone()))
+    });
+    let delete = json!({ "room": room, "event": event });
+    let cut = alice.engine.dispatch("timeline.delete", delete);
+    let _ = timeout(Duration::from_millis(400), cut).await;
+    let alice = alice.starts_again().await;
+    assert_eq!(bobs_hand.left_of(&room, &alice_id).await, 1);
+    between.set(|_| None);
+    for _ in 0..80 {
+        if bobs_hand.left_of(&room, &alice_id).await == 0 {
+            let items = alice.run("timeline.open", json!({ "room": room })).await["items"].clone();
+            let mut items = items.as_array().unwrap().iter();
+            assert!(items.any(|item| item["kind"] == "deleted"));
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    panic!("the edit is still on the server");
 }
 
 #[path = "live/forger.rs"]
