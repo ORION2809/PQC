@@ -526,9 +526,9 @@ impl Engine {
                 let Some(open) = call.upgrade() else { return };
                 let key = state_key(&me);
                 if refreshed {
-                    // An older goodbye, made on a bad connection, can have taken us out.
-                    let there = members(&room).await;
-                    if there.is_ok_and(|(_, members)| !members.contains(&me)) {
+                    // An older goodbye, made on a bad connection, can have taken us out. Or someone
+                    // wrote over our entry, which those who come later would go by.
+                    if !stands_there(&room, &me, &open.call).await {
                         let content = membership(&me, &open.call);
                         let _ = room.send_state_event_raw(CALL_MEMBER, &key, content).await;
                     }
@@ -1129,9 +1129,6 @@ async fn leave_forgotten_calls(active: &Active) {
         device: device.to_owned(),
     };
     for room in active.client.joined_rooms() {
-        if !room.has_active_room_call() {
-            continue;
-        }
         // Nobody joins or leaves meanwhile.
         let _turn = active.joining.turn.lock().await;
         let open = active.call.lock().await.clone();
@@ -1149,13 +1146,25 @@ async fn leave_forgotten_calls(active: &Active) {
     }
 }
 
+/// Whether the server has our own word that we're in this call. If it can't be found out, yes.
+async fn stands_there(room: &Room, me: &Member, call: &str) -> bool {
+    let key = state_key(me);
+    let kind = StateEventType::from(CALL_MEMBER);
+    match room.get_state_event(kind, &key).await {
+        Ok(Some(RawAnySyncOrStrippedState::Sync(event))) => {
+            let event = event.deserialize_as_unchecked().unwrap_or_default();
+            in_call(&event).is_some_and(|one| one.member == *me && one.call == call)
+        }
+        Ok(_) => false,
+        Err(_) => true,
+    }
+}
+
 /// Whether someone is in a call there.
 pub(crate) async fn goes_on(room: &Room) -> bool {
-    if crate::clock::is_right() && !room.has_active_room_call() {
-        return false;
-    }
-    // The library compares the end of each membership with the clock of this device, and it also
-    // counts those who were taken out of the chat, or left it, in the middle of the call.
+    // Not the library's answer. It compares the end of each membership with the clock of this
+    // device, counts those who were taken out of the chat, or left it, in the middle of the call,
+    // and doesn't count those whose entry someone else wrote over.
     let all = everyone_in_calls(room).await;
     all.is_ok_and(|all| !all.is_empty())
 }
@@ -1186,8 +1195,6 @@ fn right_call<'a>(all: &'a [InCall], mine: &'a str, started: u64) -> &'a str {
 }
 
 async fn everyone_in_calls(room: &Room) -> Result<Vec<InCall>> {
-    let joined: HashSet<_> = room.joined_user_ids().await?.into_iter().collect();
-    let intruders = crate::rooms::intruders(room).await;
     let events = room
         .get_state_events(StateEventType::from(CALL_MEMBER))
         .await?;
@@ -1199,9 +1206,15 @@ async fn everyone_in_calls(room: &Room) -> Result<Vec<InCall>> {
             }
             _ => None,
         })
-        .filter(|one| joined.contains(&one.member.user) && !intruders.contains(&one.member.user))
         .filter(|one| one.since.saturating_add(STALE_AFTER) >= now())
         .collect();
+    // As in nearly every chat.
+    if all.is_empty() {
+        return Ok(all);
+    }
+    let joined: HashSet<_> = room.joined_user_ids().await?.into_iter().collect();
+    let intruders = crate::rooms::intruders(room).await;
+    all.retain(|one| joined.contains(&one.member.user) && !intruders.contains(&one.member.user));
     all.sort_by(|a, b| (a.since, &a.member).cmp(&(b.since, &b.member)));
     Ok(all)
 }
@@ -1227,6 +1240,13 @@ fn last_word(room: &RoomId, event: &Value) -> Option<InCall> {
     }
     // The server passes on what stood there before.
     let before = &event["unsigned"];
+    let known = words.get(&place).cloned();
+    let own = before["prev_sender"]
+        .as_str()
+        .is_some_and(|sender| key.starts_with(&format!("_{sender}_")));
+    if !own {
+        return known;
+    }
     let before = in_call(&json!({
         "state_key": key,
         "sender": before["prev_sender"],
@@ -1234,7 +1254,17 @@ fn last_word(room: &RoomId, event: &Value) -> Option<InCall> {
         // Nobody knows when it began. It isn't the call that everyone goes to.
         "origin_server_ts": event["origin_server_ts"],
     }));
-    words.get(&place).cloned().or(before)
+    // That is what the device said last, also if we heard something else before, like that it's in.
+    match (known, before) {
+        (Some(known), Some(before)) if known.call == before.call => Some(known),
+        (_, before) => {
+            match &before {
+                Some(before) => drop(words.insert(place, before.clone())),
+                None => drop(words.remove(&place)),
+            }
+            before
+        }
+    }
 }
 
 fn in_call(event: &Value) -> Option<InCall> {
@@ -1327,6 +1357,17 @@ mod tests {
         // Ben leaves, or the server says so because Ben's device asked it to.
         assert_eq!(word(ben, &json!({}), json!({})), None);
         assert_eq!(word(eve, &json!({ "x": 2 }), json!({})), None);
+
+        // Ben left, and someone wrote over that before this device heard of it.
+        assert!(word(ben, &there, json!({})).is_some());
+        let left = json!({ "prev_sender": ben, "prev_content": {} });
+        assert_eq!(word(eve, &json!({ "x": 3 }), left), None);
+        assert_eq!(word(eve, &json!({ "x": 4 }), json!({})), None);
+        // Ben came back meanwhile, and that was written over twice.
+        let back = json!({ "prev_sender": ben, "prev_content": there });
+        assert!(word(eve, &json!({ "x": 5 }), back).is_some());
+        let twice = json!({ "prev_sender": eve, "prev_content": { "x": 5 } });
+        assert!(word(eve, &json!({ "x": 6 }), twice).is_some());
     }
 
     #[test]
