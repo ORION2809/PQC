@@ -65,15 +65,15 @@ const box = (name, ...parts) => {
   head.write(name, 4, 'latin1')
   return Buffer.concat([head, body])
 }
-const track = (holds, ...more) => box('trak', box('tkhd', 'turned'), box('mdia', box('hdlr', '\0\0\0\0\0\0\0\0' + holds), box('minf', ...more)), box('udta', 'PLACE'))
-const film = (...tracks) => new Uint8Array(Buffer.concat([box('ftyp', 'isom'), box('moov', ...tracks, box('udta', box('\xa9xyz', 'PLACE')), box('meta', 'PLACE')), box('uuid', 'PLACE'), box('mdat', 'pictures')]))
+const track = (holds, ...more) => box('trak', box('tkhd', '\x01\0\0\x07', 'WHENPLACEFILMED!', 'turned'), box('mdia', box('mdhd', '\0\0\0\0', 'WHENWHEN', 'speed'), box('hdlr', '\0\0\0\0\0\0\0\0' + holds, '\0'.repeat(16 - holds.length), 'PLACE'), box('minf', ...more)), box('udta', 'PLACE'))
+const film = (...tracks) => new Uint8Array(Buffer.concat([box('ftyp', 'isom'), box('moov', box('mvhd', '\0\0\0\0', 'WHENWHEN', 'speed'), ...tracks, box('udta', box('\xa9xyz', 'PLACE')), box('meta', 'PLACE')), box('uuid', 'PLACE'), box('mdat', 'pictures')]))
 
 test('A video loses where and with what it was made, and nothing in it moves', () => {
   const video = film(track('vide'), track('soun'))
   const length = video.length
   const at = Buffer.from(video).indexOf('pictures')
   assert.ok(cleanVideo(video))
-  assert.ok(!says(video) && says(video, 'turned'))
+  assert.ok(!says(video) && !says(video, 'WHEN') && says(video, 'turned') && says(video, 'speed'))
   assert.equal(video.length, length)
   assert.equal(Buffer.from(video).indexOf('pictures'), at)
 })
@@ -87,6 +87,13 @@ test('The same for WebM', () => {
   const part = (id, body) => Buffer.concat([Buffer.from(id, 'hex'), Buffer.from([0x40 | (body.length >> 8), body.length & 255]), Buffer.from(body)])
   const video = new Uint8Array(Buffer.concat([part('1a45dfa3', 'webm'), Buffer.from('1853806701ffffffffffffff', 'hex'), part('1254c367', 'x PLACE x'), part('1f43b675', 'pictures')]))
   assert.ok(cleanVideo(video) && !says(video) && says(video, 'pictures'))
+  const named = new Uint8Array(Buffer.concat([part('1a45dfa3', 'webm'), Buffer.from('1853806701ffffffffffffff', 'hex'),
+    part('1549a966', Buffer.concat([part('bf', 'sum!'), part('2ad7b1', 'speed'), part('7ba9', 'x PLACE x'), part('4461', 'PLACE'), part('7384', '/home/PLACE'), part('4d80', 'PLACE'), part('5741', 'PLACE')])),
+    part('1654ae6b', part('ae', Buffer.concat([part('d7', '1'), part('536e', 'PLACE'), part('86', 'V_VP8')]))),
+    part('1043a770', 'PLACE'), part('1f43b675', 'pictures')]))
+  const long = named.length
+  assert.ok(cleanVideo(named) && !says(named) && !says(named, '/home') && says(named, 'speed') && says(named, 'V_VP8') && says(named, 'pictures'))
+  assert.equal(named.length, long)
   const recorded = new Uint8Array(readFileSync(new URL('../../../tests/ui/media/clip.webm', import.meta.url)))
   const before = recorded.slice()
   assert.ok(cleanVideo(recorded))
