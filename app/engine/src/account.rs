@@ -916,12 +916,14 @@ impl Engine {
             endings: Default::default(),
             backup: Default::default(),
             files: Default::default(),
+            gone: Default::default(),
             tasks: Default::default(),
         });
 
         self.watch_session(&active);
         self.watch_connection(&active);
         self.watch_rooms(&active);
+        self.watch_gone(&active);
         self.watch_trust(&active);
         self.watch_calls(&active);
         self.watch_disappearing(&active);
@@ -1184,16 +1186,6 @@ async fn put_back_at(server: &url::Url) -> Option<(Option<u64>, Option<u64>)> {
     let text = restored.text().await.ok()?;
     let at = text.trim().parse().ok().filter(|_| known);
     Some((at, server_time))
-}
-
-/// Whether what the server doesn't know can be from after its last copy. Also when it can't say.
-pub(crate) async fn may_have_forgotten(client: &Client) -> bool {
-    const LATELY: u64 = 40 * 24 * 60 * 60 * 1000;
-    match put_back_at(&client.homeserver()).await {
-        Some((Some(at), time)) => at.saturating_add(LATELY) > time.unwrap_or_else(now),
-        Some((None, _)) => false,
-        None => true,
-    }
 }
 
 /// Whether the server was put back from a copy, at `restored`, after it last knew this device.

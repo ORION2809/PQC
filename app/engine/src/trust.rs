@@ -8,6 +8,7 @@ use std::{
 use futures_util::StreamExt;
 use matrix_sdk::{
     Client, Room, ToDeviceMessage,
+    encryption::identities::Device,
     encryption::{
         VerificationState,
         identities::UserIdentity,
@@ -188,6 +189,24 @@ async fn has_recovery(client: &Client) -> Option<bool> {
         Ok(Ok(enabled)) => Some(enabled),
         _ => None,
     }
+}
+
+/// This person's other devices, as far as they're approved.
+pub(crate) async fn own_other_devices(client: &Client) -> Result<Vec<Device>> {
+    let user = client.user_id().expect("signed in");
+    let all = client.encryption().get_user_devices(user).await?;
+    let devices = all.devices().filter(|device| {
+        device.is_cross_signed_by_owner() && Some(device.device_id()) != client.device_id()
+    });
+    Ok(devices.collect())
+}
+
+/// Whether an approved device of this person sent it, encrypted. The server can't say so.
+pub(crate) fn is_from_own_device(client: &Client, message: &ToDeviceMessage) -> bool {
+    let own = |info: &EncryptionInfo| {
+        Some(&*info.sender) == client.user_id() && info.verification_state == MessageState::Verified
+    };
+    message.encryption_info.as_ref().is_some_and(own)
 }
 
 impl Engine {
@@ -510,19 +529,12 @@ impl Engine {
     /// would have none otherwise until they get the new recovery key.
     async fn share_backup_key(&self, client: &Client) {
         let encryption = client.encryption();
-        let user = client.user_id().expect("signed in");
-        let (Ok(Some(key)), Ok(all)) = (
+        let (Ok(Some(key)), Ok(devices)) = (
             encryption.symmetric_backup().key().await,
-            encryption.get_user_devices(user).await,
+            own_other_devices(client).await,
         ) else {
             return;
         };
-        let devices: Vec<_> = all
-            .devices()
-            .filter(|device| {
-                device.is_cross_signed_by_owner() && Some(device.device_id()) != client.device_id()
-            })
-            .collect();
         if devices.is_empty() {
             return;
         }
@@ -547,11 +559,7 @@ impl Engine {
 
     /// Another device of ours made a new backup and sends its key.
     async fn receive_backup_key(&self, active: &Active, message: ToDeviceMessage) -> Result<()> {
-        let own = |info: &EncryptionInfo| {
-            Some(&*info.sender) == active.client.user_id()
-                && info.verification_state == MessageState::Verified
-        };
-        if !message.encryption_info.as_ref().is_some_and(own) {
+        if !is_from_own_device(&active.client, &message) {
             return Err(Error::bad_request("It isn’t from an approved device."));
         }
         let BackupKey { key } = message

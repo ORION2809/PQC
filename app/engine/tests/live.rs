@@ -1452,54 +1452,6 @@ async fn a_session_that_ends_for_now_keeps_what_the_device_holds() {
         .await;
 }
 
-/// Nor does it know the chats of today. The devices have the only copy left of what was said there.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_server_that_was_put_back_takes_no_chat() {
-    let Some(server) = server() else { return };
-    let between = Between::new(&server).await;
-    let ((mut alice, _, _), (bob, bob_id, _)) = tokio::join!(
-        register(&between.address, "alice"),
-        register(&server, "bob")
-    );
-    let room = chat(&alice, &bob, &bob_id).await;
-    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    let now = since.unwrap().as_millis() as u64;
-    let after = |restored: (u16, Value)| {
-        move |request: &str| {
-            if request.contains("/nacre/restored") {
-                return Some(restored.clone());
-            }
-            if request.ends_with("/joined_rooms") {
-                return Some((200, json!({ "joined_rooms": [] })));
-            }
-            let me = request.contains("/state/m.room.member/");
-            me.then(|| {
-                (
-                    403,
-                    json!({ "errcode": "M_FORBIDDEN", "error": "not in room" }),
-                )
-            })
-        }
-    };
-    let has = |list: &Value| {
-        let rooms = list["rooms"].as_array().unwrap();
-        rooms.iter().any(|one| one["id"] == json!(room))
-    };
-    // As when the app comes back after a while.
-    for restored in [(200, json!(now)), (502, json!({}))] {
-        between.set(after(restored));
-        alice.run("app.wake", json!({})).await;
-        tokio::time::sleep(Duration::from_secs(8)).await;
-        assert!(
-            has(&alice.run("rooms.list", json!({})).await),
-            "the only copy left is gone"
-        );
-    }
-    between.set(after((404, json!({}))));
-    alice.run("app.wake", json!({})).await;
-    alice.event("rooms.list", |list| !has(list)).await;
-}
-
 /// The server's disk broke, and it runs again with the copy of last night. It knows none of today's
 /// sessions, and says the same about them as about a device that was removed.
 #[tokio::test(flavor = "multi_thread")]
@@ -2407,6 +2359,133 @@ async fn a_chat_stays_to_be_read_when_someone_else_ends_it() {
             list["rooms"].as_array().unwrap().is_empty()
         })
         .await;
+    }
+}
+
+/// The server alone can't take a chat away from a device: that may have the only copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_that_the_server_denies_stays_to_be_read() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&between.address, "bob")
+    );
+    let room = chat(&alice, &bob, &bob_id).await;
+    let say = |text: &str| json!({ "room": room, "text": text });
+    alice.run("timeline.send", say("Remember this")).await;
+    bob.sees(&room, "Remember this").await;
+
+    between.set(|request| {
+        if request.contains("/joined_rooms") {
+            return Some((200, json!({ "joined_rooms": [] })));
+        }
+        let member = request.contains("/state/m.room.member/");
+        let no = json!({ "errcode": "M_FORBIDDEN", "error": "You're not in it" });
+        member.then_some((403, no))
+    });
+    let crew = json!({ "name": "Crew", "people": [] });
+    // Any news about who is in which chat makes the device look.
+    bob.run("rooms.start_group", crew).await;
+    let mine = |list: &Value| {
+        let rooms = list["rooms"].as_array().unwrap();
+        rooms.iter().find(|one| one["id"] == *room).cloned()
+    };
+    bob.until("the end", "rooms.list", json!({}), |list| {
+        mine(list).is_none_or(|one| one["over"] == true)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let list = bob.run("rooms.list", json!({})).await;
+    assert!(mine(&list).is_some(), "the server took the chat away");
+    bob.sees(&room, "Remember this").await;
+    let found = bob
+        .run("timeline.search", json!({ "query": "remember" }))
+        .await;
+    assert_eq!(found["results"][0]["room"], *room);
+
+    // The server comes to its senses, and the chat goes on.
+    between.set(|_| None);
+    alice.run("timeline.send", say("Still here?")).await;
+    bob.until("the chat", "rooms.list", json!({}), |list| {
+        mine(list).is_some_and(|one| one["over"] == false)
+    })
+    .await;
+    bob.sees(&room, "Still here?").await;
+    bob.run("timeline.send", say("Yes")).await;
+    alice.sees(&room, "Yes").await;
+}
+
+/// Deleting a chat takes everything that belongs to it, from all devices of the one who does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_chat_goes_from_all_own_devices_with_its_files() {
+    let Some(server) = server() else { return };
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let between = Between::new(&server).await;
+    let ((alice, _, _), (phone, bob_id, recovery), laptop) = tokio::join!(
+        register(&server, "alice"),
+        register(&between.address, "bob"),
+        Device::new()
+    );
+    let login = json!({ "server": between.address, "username": bob_id, "password": PASSWORD });
+    laptop.run("account.login", login).await;
+    laptop
+        .run("trust.unlock_recovery", json!({ "recovery_key": recovery }))
+        .await;
+    let gone = chat(&alice, &phone, &bob_id).await;
+    let stays = group(&alice, &[(&phone, &bob_id)]).await;
+    let mut files = Vec::new();
+    for room in [&gone, &stays] {
+        let picture = json!({
+            "room": room, "name": "pier.png", "mime": "image/png", "width": 40, "height": 30,
+            "data": STANDARD.encode(room.repeat(200)), "caption": "The pier",
+        });
+        alice.run("timeline.send_file", picture).await;
+        laptop
+            .until("the chat", "rooms.list", json!({}), |list| {
+                let rooms = list["rooms"].as_array().unwrap();
+                rooms.iter().any(|one| one["id"] == **room)
+            })
+            .await;
+        for one in [&phone, &laptop] {
+            files.push(one.sees(room, "The pier").await["file"]["source"].clone());
+        }
+    }
+    // They come by themselves. From then on the server doesn't have them any more.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    between.set(|request| {
+        let gone = json!({ "errcode": "M_NOT_FOUND", "error": "gone" });
+        request.contains("/media/").then_some((404, gone))
+    });
+    let is_here = async |who: &Device, file: &Value| {
+        let got = who.engine.dispatch("media.get", json!({ "source": file }));
+        got.await.is_ok()
+    };
+    let words = |who: &Device, room: &str| who._dir.path().join("search").join(room).exists();
+    for one in [&phone, &laptop] {
+        assert!(is_here(one, &files[0]).await && is_here(one, &files[2]).await);
+        let found = one.run("timeline.search", json!({ "query": "pier" })).await;
+        assert_eq!(found["results"].as_array().unwrap().len(), 2);
+        assert!(words(one, &gone) && words(one, &stays));
+    }
+
+    phone.run("rooms.leave", json!({ "room": gone })).await;
+    for one in [&phone, &laptop] {
+        one.until("one chat", "rooms.list", json!({}), |list| {
+            let rooms = list["rooms"].as_array().unwrap();
+            rooms.len() == 1 && rooms[0]["id"] == *stays
+        })
+        .await;
+        assert!(!is_here(one, &files[0]).await, "the picture is still here");
+        assert!(!words(one, &gone), "its words are still here");
+        assert!(is_here(one, &files[2]).await && words(one, &stays));
+    }
+
+    // Answers that were still on their way don't bring it back.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    for one in [&phone, &laptop] {
+        let list = one.run("rooms.list", json!({})).await;
+        assert_eq!(list["rooms"].as_array().unwrap().len(), 1);
     }
 }
 

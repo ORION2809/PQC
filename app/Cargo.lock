@@ -4100,8 +4100,12 @@ name = "nacre-app"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "block2",
  "keyring",
  "nacre-engine",
+ "objc2",
+ "objc2-foundation",
+ "objc2-ui-kit",
  "security-framework 3.5.1",
  "serde",
  "serde_json",

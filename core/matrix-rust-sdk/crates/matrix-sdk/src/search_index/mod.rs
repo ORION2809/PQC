@@ -155,6 +155,20 @@ impl SearchIndex {
         Ok(())
     }
 
+    /// Delete the index of a room, from memory and from disk.
+    pub(crate) async fn forget_room(&self, room_id: &RoomId) -> std::io::Result<()> {
+        // Hold the lock, so the index isn't opened or written to meanwhile.
+        let mut room_indexes = self.room_indexes.lock().await;
+        // Its files are closed before deletion.
+        room_indexes.remove(room_id);
+
+        let Some(directory) = self.directory() else { return Ok(()) };
+        match std::fs::remove_dir_all(directory.join(room_id.as_str())) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+
     /// Acquire [`SearchIndexGuard`] for this [`SearchIndex`].
     pub async fn lock(&self) -> SearchIndexGuard<'_> {
         SearchIndexGuard {

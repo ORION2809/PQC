@@ -138,3 +138,7 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 132 | Whether a chat stays at its end is known the moment someone scrolls, not after the next drawing | On a slow device everyone who scrolled up in a long chat was thrown back to the end |
 | 133 | A chat that the server knows nothing about any more stays on the device when the server was put back from a copy within the last 40 days | It would be the only copy left, see 110 |
 | 134 | The app hangs up wherever a chat says that this device is in a call and it isn't | The server's own goodbye can get lost, and then everyone sees a call for hours |
+| 135 | A chat goes from someone's other devices only when the device that deleted it says so, encrypted. When only the server says that they aren't in it any more, it stays, read only (in place of 133, and how 121 works) | A device may have the only copy, and the server could take it away at will. A chat that an older app deletes stays on the others as one that is over |
+| 136 | Deleting a chat also deletes its files and its words in the search | The app says that it goes from the devices |
+| 137 | The app's window shows no page but its own | What the engine says goes to whatever page is there |
+| 138 | On an iPhone a plain cover lies over the app while it's in the background | The system keeps a picture of the screen for the list of open apps |
