@@ -68,10 +68,15 @@ pub(super) async fn keep_known_events(
             };
             let target_sender = target.as_ref().and_then(|target| target.sender());
 
-            if !may_redact(room, event.sender(), target_sender.as_deref()).await
-                || !is_signed(room, target.as_ref(), event.sender(), reason_of(event)).await
-            {
+            if !may_redact(room, event.sender(), target_sender.as_deref()).await {
                 warn!(event_id = ?event.event_id(), ?target_id, "Ignoring a redaction");
+                continue;
+            }
+            if !is_signed(room, target.as_ref(), event.sender(), reason_of(event)).await {
+                warn!(event_id = ?event.event_id(), ?target_id, "Ignoring an unsigned redaction");
+                if event.sender() == target_sender {
+                    waiting::keep(room, event).await;
+                }
                 continue;
             }
         }
@@ -212,6 +217,124 @@ fn is_over(event: &Event) -> bool {
     let end = u64::from(sent.get()).saturating_add(seconds.saturating_mul(1000));
 
     end <= u64::from(MilliSecondsSinceUnixEpoch::now().get())
+}
+
+/// Signed redactions that may be right, though we can't say so yet.
+///
+/// Someone who starts over with a new identity signs with that from then on.
+/// Until we have it, and the user accepted it, their redactions don't count.
+pub(super) mod waiting {
+    use matrix_sdk_base::event_cache::Event;
+    use ruma::{
+        MilliSecondsSinceUnixEpoch, OwnedRoomId, events::AnySyncTimelineEvent, serde::Raw,
+    };
+    use serde::{Deserialize, Serialize};
+    use tracing::warn;
+
+    use super::{extract_redaction_target, is_signed, reason_of, redacted_by};
+    use crate::{Client, Room, event_cache::EventCache};
+
+    const STORE_KEY: &[u8] = b"io.github.orion2809.waiting_deletions";
+    /// The server could make up any number of them.
+    const MOST: usize = 500;
+    const LONGEST: u64 = 90 * 24 * 60 * 60 * 1000;
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[derive(Serialize, Deserialize)]
+    struct Waiting {
+        room: OwnedRoomId,
+        redaction: Raw<AnySyncTimelineEvent>,
+        /// In milliseconds since 1970.
+        since: u64,
+    }
+
+    async fn load(client: &Client) -> Vec<Waiting> {
+        let saved = client.state_store().get_custom_value(STORE_KEY).await.ok().flatten();
+        saved.and_then(|saved| serde_json::from_slice(&saved).ok()).unwrap_or_default()
+    }
+
+    async fn save(client: &Client, all: &[Waiting]) {
+        let Ok(value) = serde_json::to_vec(all) else { return };
+        if let Err(error) = client.state_store().set_custom_value(STORE_KEY, value).await {
+            warn!("Couldn't save the redactions that wait: {error}");
+        }
+    }
+
+    fn now() -> u64 {
+        MilliSecondsSinceUnixEpoch::now().get().into()
+    }
+
+    pub(super) async fn keep(room: &Room, redaction: &Event) {
+        // Without a signature there's nothing to wait for.
+        if !reason_of(redaction).is_some_and(|reason| reason.contains(':')) {
+            return;
+        }
+        let client = room.client();
+        let _turn = TURN.lock().await;
+        let mut all = load(&client).await;
+        let id = |event: &Raw<AnySyncTimelineEvent>| event.get_field::<String>("event_id").ok();
+        if all.iter().any(|one| id(&one.redaction) == id(redaction.raw())) {
+            return;
+        }
+        if all.len() >= MOST {
+            all.remove(0);
+        }
+        all.push(Waiting {
+            room: room.room_id().to_owned(),
+            redaction: redaction.raw().clone(),
+            since: now(),
+        });
+        save(&client, &all).await;
+    }
+
+    impl EventCache {
+        /// Look again at the redactions that couldn't be checked when they
+        /// came. Something about somebody's identity changed since.
+        pub async fn look_at_waiting_redactions(&self, client: &Client) {
+            let _turn = TURN.lock().await;
+            let all = load(client).await;
+            if all.is_empty() {
+                return;
+            }
+            let count = all.len();
+            let mut still = Vec::new();
+            for one in all {
+                let waits = self.redact_now(client, &one).await.unwrap_or_else(|error| {
+                    warn!("Couldn't look at a redaction again: {error}");
+                    true
+                });
+                if waits && now() < one.since.saturating_add(LONGEST) {
+                    still.push(one);
+                }
+            }
+            if still.len() != count {
+                save(client, &still).await;
+            }
+        }
+
+        /// Whether it still can't be said.
+        async fn redact_now(&self, client: &Client, one: &Waiting) -> super::Result<bool> {
+            let Some(room) = client.get_room(&one.room) else { return Ok(false) };
+            let rules = room.clone_info().room_version_rules_or_default().redaction;
+            let redaction = Event::from_plaintext(one.redaction.clone());
+            let Some(target_id) = extract_redaction_target(redaction.raw(), &rules) else {
+                return Ok(false);
+            };
+            let (cache, _drop_handles) = self.room(&one.room).await?;
+            let target = cache.find_event(&target_id).await?;
+            let Some(target) = target.filter(|target| redacted_by(target).is_none()) else {
+                return Ok(false);
+            };
+            if target.sender() != redaction.sender() {
+                return Ok(false);
+            }
+            if !is_signed(&room, Some(&target), redaction.sender(), reason_of(&redaction)).await {
+                return Ok(true);
+            }
+            cache.insert_redaction(redaction).await?;
+            Ok(false)
+        }
+    }
 }
 
 /// The reason that a redaction event gives.

@@ -331,6 +331,24 @@ impl RoomEventCache {
         self.inner.insert_sent_event_from_send_queue(event).await
     }
 
+    /// Not part of the upstream SDK. Handle a redaction that came earlier and
+    /// was found to be right only now.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn insert_redaction(&self, redaction: Event) -> Result<()> {
+        let state = self.inner.state.write().await?;
+        let timeline = Timeline { limited: false, prev_batch: None, events: vec![redaction] };
+
+        self.inner
+            .handle_timeline_inner(
+                state,
+                timeline,
+                MaybeReceiptEventContent::none(),
+                BTreeMap::new(),
+                None,
+            )
+            .await
+    }
+
     /// Return a nice debug string (a vector of lines) for the linked chunk of
     /// events for this room.
     pub async fn debug_string(&self) -> Vec<String> {

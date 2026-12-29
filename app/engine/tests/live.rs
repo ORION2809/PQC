@@ -1213,6 +1213,10 @@ async fn only_the_identity_that_was_shown_is_accepted() {
     let ((alice, _, _), (bob, bob_id, _)) =
         tokio::join!(register(&server, "alice"), register(&server, "bob"));
     let room = chat(&alice, &bob, &bob_id).await;
+    let early = json!({ "room": room, "text": "Said too early" });
+    bob.run("timeline.send", early).await;
+    alice.sees(&room, "Said too early").await;
+    let early = bob.sees(&room, "Said too early").await["event"].clone();
     let new_identity = async |before: Value| {
         bob.run("trust.start_over", json!({ "password": PASSWORD }))
             .await;
@@ -1271,6 +1275,11 @@ async fn only_the_identity_that_was_shown_is_accepted() {
         .dispatch("timeline.send", message.clone())
         .await;
     assert_eq!(unsent.unwrap_err().code, "identity_changed");
+    // What Bob deletes meanwhile could be the server's doing. It goes once Alice accepted that identity.
+    let deletion = json!({ "room": room, "event": early });
+    bob.run("timeline.delete", deletion).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    alice.sees(&room, "Said too early").await;
 
     alice
         .run(
@@ -1280,6 +1289,11 @@ async fn only_the_identity_that_was_shown_is_accepted() {
         .await;
     alice.run("timeline.send", message).await;
     bob.sees(&room, "for Bob alone").await;
+    alice
+        .messages(&room, "the deletion", |items| {
+            find(items, "Said too early").is_none()
+        })
+        .await;
 }
 
 /// What anyone gets from the server about a device.

@@ -952,6 +952,7 @@ impl Engine {
 
         // Tell the interface when someone's identity or our own approval changes.
         let (engine, encryption) = (self.clone(), client.encryption());
+        let account = weak.clone();
         let own = client.user_id().expect("signed in").to_owned();
         active.spawn(async move {
             let Ok(changes) = encryption.user_identities_stream().await else {
@@ -959,6 +960,12 @@ impl Engine {
             };
             let mut changes = std::pin::pin!(changes);
             while let Some(change) = changes.next().await {
+                // What someone deleted with an identity that wasn't known here.
+                if let Some(active) = account.upgrade()
+                    && let Some(cache) = active.client.event_cache()
+                {
+                    cache.look_at_waiting_redactions(&active.client).await;
+                }
                 let people: Vec<_> = change.new.keys().chain(change.changed.keys()).collect();
                 engine.emit("trust.identities", json!({ "people": people }));
                 if people.contains(&&own)

@@ -361,7 +361,7 @@ signed:  "io.github.orion2809.nacre/deletion/1" || "\n" || user || "\n" || room 
 
 The key is the person's self-signing key. All their approved devices have it, and it stays when a device
 goes. The signature of an identity that isn't the one that was known doesn't count until the new one is
-accepted.
+accepted. Such a deletion waits on the device, and then the message goes.
 
 Next to the content of each event, inside the encryption, stands `"io.github.orion2809.signed_deletions": true`.
 For such an event only a deletion with its sender's signature counts. That of a member who may delete what
