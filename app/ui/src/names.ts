@@ -5,7 +5,11 @@ const UNSEEN = /[\u00ad\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u202a-\u202e\u
 /** More signs on one letter than any script needs. They'd cover what stands above and below. */
 const PILED = /(\p{M}{4})\p{M}+/gu
 
-export const plainName = (name: string) => name.replace(UNSEEN, '').replace(PILED, '$1').replace(/[\s\p{Cc}]+/gu, ' ').trim() || 'No name'
+/** Nobody reads that far, and going through an endless name again and again would hold up the whole app. */
+const LONG = 1000
+const cut = (name: string, end = 0) => (name.length > LONG + end ? name.slice(0, LONG) + name.slice(name.length - end) : name)
+
+export const plainName = (name: string) => cut(name).replace(UNSEEN, '').replace(PILED, '$1').replace(/[\s\p{Cc}]+/gu, ' ').trim() || 'No name'
 
 /** Letters of other scripts, and capitals in the size of small letters, that look like these. */
 const LOOKS = {
@@ -54,7 +58,7 @@ const bytes = (text: string) => new TextEncoder().encode(text).length
 
 /** The name that a sender gave a file, without anything that would pick a folder, another computer or a device. */
 export function fileName(name: string): string {
-  let plain = name.replace(UNSEEN, '').replace(/[\u200c\u200d\p{Cc}\p{Cs}]/gu, '').replace(/\s+/gu, ' ')
+  let plain = cut(name, 100).replace(UNSEEN, '').replace(/[\u200c\u200d\p{Cc}\p{Cs}]/gu, '').replace(/\s+/gu, ' ')
   plain = plain.split(/[/\\]/).filter((part) => /[^\s.]/.test(part)).at(-1) ?? ''
   plain = plain.replace(/^\s*[a-z]:/i, '').replace(/[<>:"|?*]/g, '_').replace(/^[\s.]+|[\s.]+$/g, '')
   if (RESERVED.test(plain)) plain = `_${plain}`

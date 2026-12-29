@@ -1,6 +1,9 @@
 //! Errors in the form the interface needs: a stable code, and words for a person.
 
-use matrix_sdk::encryption::{secret_storage::SecretStorageError, symmetric_backup::BackupError};
+use matrix_sdk::encryption::{
+    secret_storage::{ImportError, SecretStorageError},
+    symmetric_backup::BackupError,
+};
 use serde::Serialize;
 
 use crate::vault::VaultError;
@@ -23,6 +26,10 @@ impl Error {
     }
     pub fn bad_request(message: impl Into<String>) -> Self {
         Self::new("bad_request", message)
+    }
+    /// The server didn't answer or was in trouble. A little later it may be different.
+    pub(crate) fn is_for_now(&self) -> bool {
+        ["offline", "server", "slow_down"].contains(&self.code)
     }
     pub fn not_found(what: &str) -> Self {
         Self::new("not_found", format!("That {what} isn’t here any more."))
@@ -168,7 +175,13 @@ impl From<BackupError> for Error {
     fn from(error: BackupError) -> Self {
         match error {
             BackupError::Sdk(error)
-            | BackupError::SecretStorage(SecretStorageError::Sdk(error)) => error.into(),
+            | BackupError::SecretStorage(
+                SecretStorageError::Sdk(error)
+                | SecretStorageError::ImportError {
+                    error: ImportError::Sdk(error),
+                    ..
+                },
+            ) => error.into(),
             other => internal(&other),
         }
     }

@@ -2078,8 +2078,46 @@ async fn the_recovery_key_opens_or_says_why_not() {
         .dispatch("trust.unlock_recovery", key.clone())
         .await;
     assert_eq!(unanswered.unwrap_err().code, "offline");
+
+    // Too busy just for the backup. The key isn't asked for again once the device is approved, so
+    // that isn't the moment for it.
+    for part in [
+        "/room_keys/version",
+        "/account_data/io.github.orion2809.megolm_backup",
+    ] {
+        between.set(move |request| {
+            let busy = json!({ "errcode": "M_UNKNOWN", "error": "Not now" });
+            request.contains(part).then_some((400, busy))
+        });
+        let busy = laptop
+            .engine
+            .dispatch("trust.unlock_recovery", key.clone())
+            .await;
+        assert_eq!(busy.unwrap_err().code, "server", "{part}");
+        let state = laptop.run("app.state", json!({})).await;
+        assert_eq!(state["phase"], "needs_approval", "{part}");
+    }
     between.set(|_| None);
-    laptop.run("trust.unlock_recovery", key).await;
+    let answer = laptop.run("trust.unlock_recovery", key.clone()).await;
+    assert_eq!(answer["locked"], false, "{answer}");
+
+    // The server swapped the backup: the device is approved, and the person hears what's missing.
+    let tablet = Device::new().await;
+    let sign_in = json!({ "server": between.address, "username": user, "password": PASSWORD });
+    tablet.run("account.login", sign_in).await;
+    between.set(|request| {
+        let other = json!({
+            "algorithm": "m.megolm_backup.v1.curve25519-aes-sha2",
+            "auth_data": { "public_key": "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE" },
+            "count": 1, "etag": "1", "version": "77",
+        });
+        let backup = request.contains("/room_keys/version");
+        backup.then_some((200, other))
+    });
+    let answer = tablet.run("trust.unlock_recovery", key).await;
+    assert_eq!(answer["locked"], true, "{answer}");
+    let state = tablet.run("app.state", json!({})).await;
+    assert_eq!(state["phase"], "ready");
 }
 
 /// This device lacks the key that signs other people, so comparing pictures can't verify anyone.
