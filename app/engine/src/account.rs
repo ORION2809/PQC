@@ -11,6 +11,7 @@ use std::{
 use futures_util::StreamExt;
 use matrix_sdk::{
     Client, SessionChange, SqliteStoreConfig,
+    cross_process_lock::CrossProcessLockConfig,
     authentication::{SessionTokens, matrix::MatrixSession},
     encryption::CrossSigningResetAuthType,
     encryption::EncryptionSettings,
@@ -603,6 +604,9 @@ impl Engine {
         };
         let client = builder
             .http_client(crate::http::client())
+            // No other program opens these databases. Otherwise each small thing would write a lock
+            // into them first, and again and again for as long as it takes.
+            .cross_process_store_config(CrossProcessLockConfig::SingleProcess)
             .sqlite_store_with_config_and_cache_path(store, None::<&std::path::Path>)
             .search_index_store(SearchIndexStoreKind::EncryptedDirectory(
                 self.0.dir.join("search"),

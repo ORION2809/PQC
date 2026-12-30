@@ -1067,9 +1067,15 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
     ///
     /// The ones sync returns are replaced in place. The others go before the
     /// first one sync hasn't returned yet, so they stay at the back.
+    ///
+    /// Not part of the upstream SDK: only those that were sent after what sync
+    /// has returned count for that. An older one can wait for a sync that
+    /// won't come, because it fell into a gap. Whatever follows in this sync
+    /// stands behind the returned ones, and not in front of the older one.
     fn insert_live_events_before_send_queue_events(&mut self, events: &[Event]) {
         // Positions may have changed since the duplicated events were removed.
-        let mut send_queue_events = self.send_queue_events_after_last_gap();
+        let send_queue_events = self.send_queue_events_after_last_gap();
+        let mut returned = 0;
         let mut replacements = Vec::new();
         let mut insertions: Vec<(Option<Position>, Vec<Event>)> = Vec::new();
 
@@ -1078,10 +1084,11 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
                 .iter()
                 .position(|(_, event_id, _)| event.event_id() == Some(event_id))
             {
-                let (position, ..) = send_queue_events.remove(index);
-                replacements.push((position, event.clone()));
+                let (position, ..) = &send_queue_events[index];
+                replacements.push((*position, event.clone()));
+                returned = returned.max(index + 1);
             } else {
-                let anchor = send_queue_events.first().map(|(position, ..)| *position);
+                let anchor = send_queue_events.get(returned).map(|(position, ..)| *position);
 
                 match insertions.last_mut() {
                     Some((last_anchor, group)) if *last_anchor == anchor => {

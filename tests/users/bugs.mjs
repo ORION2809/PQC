@@ -3628,6 +3628,17 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !/^true false,true false,true true(,true false)+$/.test(seen.time) || !seen.picture || !seen.over, seen }
     },
   },
+  B166: {
+    words: 'The app writes to the disk all the time, also while nobody uses it and nothing comes',
+    async run({ ann, group }) {
+      await ann.enter(group)
+      const written = () => Number(/syscw: (\d+)/.exec(readFileSync(`/proc/${ann.engine.pid()}/io`, 'utf8'))[1])
+      // What was on its way comes to its end first.
+      const quietest = { times: Infinity }
+      await until(async () => { const before = written(); await wait(4000); quietest.times = Math.min(quietest.times, written() - before); return quietest.times < 40 }, 24_000)
+      return { there: quietest.times >= 40, seen: quietest }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
