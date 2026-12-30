@@ -197,8 +197,8 @@ jobs:
         run: |
           nohup adb logcat -v time > logcat-live.txt 2>&1 &
           if [ -f "signed/before-$ABI.apk" ]; then
-            cp before/person.mjs tests/ui/person-before.mjs
-            export OLDER="signed/before-$ABI.apk" OLD_WORDS=$PWD/tests/ui/person-before.mjs
+            export OLDER="signed/before-$ABI.apk"
+            [ ! -f before/person.mjs ] || { cp before/person.mjs tests/ui/person-before.mjs; export OLD_WORDS=$PWD/tests/ui/person-before.mjs; }
           fi
           APK="signed/new-$ABI.apk" tests/ci/on_a_screen.sh node tests/ui/installed.mjs out
       - name: Why not
@@ -243,7 +243,7 @@ jobs:
         run: |
           export NACRE_BIN=$PWD/in/people-new NACRE_UI=$PWD/in/people-new/dist OLD_BIN=$PWD/in/people-before OLD_UI=$PWD/in/people-before/dist
           export PYTHON=~/synapse/bin/python LIVEKIT=/usr/local/bin/livekit-server NACRE_SHIM_LIB=/tmp/shim.so
-          cp in/people-before/person.mjs tests/ui/person-before.mjs; export OLD_WORDS=$PWD/tests/ui/person-before.mjs
+          [ ! -f in/people-before/person.mjs ] || { cp in/people-before/person.mjs tests/ui/person-before.mjs; export OLD_WORDS=$PWD/tests/ui/person-before.mjs; }
           tests/ci/on_a_screen.sh node --no-warnings tests/ui/versions.mjs ~/versions
       - name: Why not
         if: failure()
