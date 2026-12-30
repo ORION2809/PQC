@@ -77,8 +77,9 @@ copy_database() {
   (
     umask 077
     cd /
-    ulimit -f "$(($(df --output=avail -k "$state" | tail -1) * 9 / 10))"
-    runuser -u postgres -- pg_dump -Fc synapse > "$1.part"
+    room=$(($(df --output=avail -k "$state" | tail -1) * 9 / 10))
+    # Inside, because runuser gives the limits of the system back.
+    runuser -u postgres -- bash -c 'ulimit -f "$1" && exec pg_dump -Fc synapse' - "$room" > "$1.part"
   ) || {
     rm -f "$1.part"
     say "There's no room for a copy of the database"

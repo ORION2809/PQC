@@ -11,8 +11,9 @@ newest=$(find "$to" -name 'synapse-*.dump' | sort | tail -1)
 find "$to" -name 'synapse-*.dump' -mmin +2100 ! -path "$newest" -delete
 # A copy that doesn't fit would fill the disk to the last bit, and stop everything for everyone.
 if ! (
-  ulimit -f "$(($(df --output=avail -k "$to" | tail -1) * 9 / 10))"
-  runuser -u postgres -- pg_dump -Fc synapse > "$to/part"
+  room=$(($(df --output=avail -k "$to" | tail -1) * 9 / 10))
+  # Inside, because runuser gives the limits of the system back.
+  runuser -u postgres -- bash -c 'ulimit -f "$1" && exec pg_dump -Fc synapse' - "$room" > "$to/part"
 ); then
   rm -f "$to/part"
   echo "nacre-backup: there's no room for a copy. The last one is ${newest:-missing}"
