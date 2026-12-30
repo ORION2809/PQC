@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0a1a20">
 <!--ld-->
-<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="icon" href="icon-96.png" type="image/png" sizes="96x96"><link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="preload" href="grotesk.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 <noscript><style>.tool,.loading,nav.rail{display:none!important}.scene{height:auto!important}.stick{position:relative!important}</style></noscript>
@@ -210,7 +210,7 @@
   <section aria-labelledby="h-ask"><h2 id="h-ask">Questions you might have</h2>
     <details><summary>Signal and iMessage already do this. Why another one?</summary><p>They do, and WhatsApp has begun to. If you want a private messenger today, use Signal. Nacre’s point is to have chats and calls on a server of your own, with code that anyone can check.</p></details>
     <details><summary>Is Nacre a quantum-encrypted chat app?</summary><p>That’s what many people call it. The exact word is post-quantum: ordinary software on ordinary phones, whose keys come from X25519 and ML-KEM together, for chats, groups, files and calls. It’s an early, open-source project without an outside review. <a href="{{p:post-quantum-messaging-apps}}">Eighteen apps are compared here.</a></p></details>
-    <details><summary>Is this the Nacre on Google Play?</summary><p>No. That app checks the certificates of seafarers and has nothing to do with this one. This Nacre is on GitHub as ORION2809/PQC, and on Instagram and YouTube as building_nacre, and it isn’t in any app store yet.</p></details>
+    <!--maker--><details><summary>Is this the Nacre on Google Play, or Nacre Systems?</summary><p>No. That app checks the certificates of seafarers, and Nacre Systems is a company whose app for messages and calls is called Pearl. Nacre Chat isn’t connected to either. This Nacre is on GitHub as ORION2809/PQC, and on Instagram and YouTube as building_nacre, and it isn’t in any app store yet.</p></details>
     <details><summary>Why a full ML-KEM exchange at every turn?</summary><p>Apple’s PQ3 uses the same two sizes but renews about every 50 messages. Signal spreads the bytes over many messages. Both save data. These sessions carry keys and not chat text, so messages are few, and the simple form is far easier to review. It costs about 3 KB a message.</p></details>
     <details><summary>Can a server talk the app into older encryption?</summary><p>There’s no older mode to talk it into. If a server withholds keys, offers older ones, or changes a contact’s identity later, the message isn’t sent, and the app says so. At the very first contact, comparing seven pictures is what shows that the keys are really theirs. The price: Nacre can’t chat with ordinary Matrix apps.</p></details>
     <details><summary>What was changed in the libraries?</summary><p>Two forks. <code>vodozemac</code> got version 3 of the Olm protocol, next to the versions it had. <code>matrix-rust-sdk</code> got a mode that allows nothing else. <a href="https://github.com/ORION2809/PQC/blob/235b98e/UPSTREAM.md">Every changed file is listed.</a> Synapse and LiveKit run as they come.</p></details>
@@ -247,7 +247,7 @@ sudo nacre-invite 10 48   # ten people, two days</pre>
   <p class="next"><a class="button" href="https://github.com/ORION2809/PQC/blob/main/docs/DESIGN.md">Read the design</a> <a class="button quiet" href="https://github.com/ORION2809/PQC">Code on GitHub</a></p>
   <p class="small">Found a weakness? <a href="https://github.com/ORION2809/PQC/blob/main/SECURITY.md">Here’s how to report it.</a> Follow the build on <a href="https://www.instagram.com/building_nacre/">Instagram</a> and <a href="https://www.youtube.com/@building_nacre">YouTube</a>.</p>
 </div></div>
-<footer><p><a href="{{p:about}}">Nacre Chat</a>, Nacre for short, is free under the <a href="https://github.com/ORION2809/PQC/blob/main/LICENSE">Apache License 2.0</a>, without any warranty. It stands on vodozemac, the Matrix Rust SDK, Synapse, LiveKit, libcrux and Tauri; none of them made or endorsed it.</p><p>This page has no cookies and no tracking, and loads nothing from anyone else.</p></footer>
+<footer><p><a href="{{p:about}}">Nacre Chat</a>, Nacre for short, is free under the <a href="https://github.com/ORION2809/PQC/blob/main/LICENSE">Apache License 2.0</a>, without any warranty. It stands on vodozemac, the Matrix Rust SDK, Synapse, LiveKit, libcrux and Tauri; none of them made or endorsed it.</p><!--maker-foot--><p>This page has no cookies and no tracking, and loads nothing from anyone else.</p></footer>
 </section>
 </main>
 <script src="main.js" defer></script>

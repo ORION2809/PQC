@@ -9,7 +9,7 @@ mkdirSync(at('dist/stills'), { recursive: true })
 const shrink = { name: 'glsl', setup(b) { b.onLoad({ filter: /shaders\.js$/ }, (a) => ({ contents: readFileSync(a.path, 'utf8').replace(/^\s*\/\/.*$/gm, '').replace(/([;{}])\s*\/\/[^\n]*/g, '$1').replace(/\n[ \t]+/g, '\n'), loader: 'js' })) } }
 await build({ entryPoints: [at('src/main.js')], bundle: true, minify: true, format: 'iife', target: ['es2022', 'safari16'], outfile: at('dist/main.js'), legalComments: 'eof', plugins: [shrink] })
 for (const f of ['style', 'read']) await build({ entryPoints: [at(`src/${f}.css`)], bundle: true, minify: true, external: ['*.woff2'], outfile: at(`dist/${f}.css`) })
-for (const f of ['icon.svg', 'grotesk.woff2', 'grotesk-OFL.txt']) cpSync(at('src/' + f), at('dist/' + f))
+for (const f of ['icon.svg', 'icon-96.png', 'icon-512.png', 'grotesk.woff2', 'grotesk-OFL.txt']) cpSync(at('src/' + f), at('dist/' + f))
 if (existsSync(at('stills'))) cpSync(at('stills'), at('dist/stills'), { recursive: true })
 if (existsSync(at('share'))) cpSync(at('share'), at('dist/share'), { recursive: true })
 cpSync(at('tools'), at('dist'), { recursive: true })

@@ -1,10 +1,10 @@
 <!--{
-"title": "What is Nacre Chat? The project, its state and its links",
+"title": "What is Nacre Chat, and who builds it? State and links",
 "h1": "What is Nacre Chat?",
 "card": "Who makes it, what it does, what’s missing, its licence, and the only places where you’ll find the real one.",
-"deck": "All the facts about the project on one page: what it is, how far it is, and which code, site and channels belong to it.",
-"description": "Nacre Chat is an open-source app for post-quantum encrypted chats and calls on your own server. Its state, licence, code and official channels in one place.",
-"group": "about", "published": "2026-12-29",
+"deck": "All the facts about the project on one page: what it is, who builds it, how far it is, and which code, site and channels belong to it.",
+"description": "Nacre Chat is an open-source app for post-quantum encrypted chats and calls, built by Shreyas Suvarna. Its state, licence, code and official channels.",
+"group": "about", "published": "2026-12-29", "changed": "2026-12-30", "checked": "2026-12-30",
 "related": ["post-quantum-matrix", "self-host-encrypted-chat", "post-quantum-messaging-apps", "quantum-encrypted-chat-app", "what-a-chat-server-sees"],
 "hero": "home",
 "heroAlt": "A closed nautilus shell of mother-of-pearl plates stands alone on a calm sea at first light",
@@ -12,12 +12,14 @@
 }-->
 <p class="answer">Nacre Chat is an open-source app for post-quantum encrypted chats and calls, on a server of your own. For short it’s called Nacre. It builds on Matrix, an open standard for chat servers that anyone may run, and on LiveKit, an open-source server for calls. It costs nothing, and everyone may use and change the code. It’s early work: the code is public, there are no ready-made downloads, and no outside expert has reviewed it yet.</p>
 
+{{maker}}
 <section><h2>The facts</h2>
 <div class="table"><table>
-<caption>Nacre Chat in short, as of 29 December 2026</caption>
+<caption>Nacre Chat in short, as of 30 December 2026</caption>
 <thead><tr><th scope="col">What</th><th scope="col">Answer</th></tr></thead>
 <tbody>
 <tr><th scope="row">Name</th><td>Nacre Chat, or Nacre for short</td></tr>
+<tr><th scope="row">Built by</th><td>Shreyas Suvarna, with a lot of help from AI</td></tr>
 <tr><th scope="row">Kind of app</th><td>Messenger with chats for two, groups, files, voice messages, voice and video calls</td></tr>
 <tr><th scope="row">Encryption</th><td>End to end. Every message key comes from X25519 and ML-KEM together: ML-KEM-1024 to start a session, ML-KEM-768 each time it turns</td></tr>
 <tr><th scope="row">Signatures</th><td>Ed25519 and ML-DSA-65 together for people, devices and the keys that start a chat. Single messages in groups: Ed25519 alone</td></tr>
@@ -39,7 +41,7 @@
 <li><b>Short films:</b> <a href="https://www.youtube.com/@building_nacre">YouTube</a> and <a href="https://www.instagram.com/building_nacre/">Instagram</a>, both as building_nacre</li>
 </ul>
 <p>There’s nothing else. No app store has it, no website offers a finished download, and there’s no coin or token. If something else calls itself Nacre Chat, it isn’t from this project.</p>
-<p>Some other things share the first word. The app Nacre on Google Play checks the certificates of seafarers. And nacre is the material, also called mother of pearl.</p>
+<p>Some others share the first word. <a href="https://nacre.systems/">Nacre Systems</a> is a company, and its app for messages and calls is called Pearl. Nacre Chat isn’t connected to the company or to Pearl. The app Nacre on Google Play checks the certificates of seafarers. And nacre is the material, also called mother of pearl.</p>
 </section>
 
 <section><h2>Why that name</h2>
@@ -51,7 +53,7 @@
 
 <section><h2>What it’s for</h2>
 <p>There are good private messengers. <a href="https://signal.org/blog/pqxdh/">Signal has had post-quantum keys since 2023</a>, and if you want something for today, use it. What’s hard to find is the combination: post-quantum keys for chats and calls, on a server that you run yourself, with code that anyone may read, change and use. Nacre is meant for associations, small firms, families and schools who want their chats on their own machine, and for people who’d like to see how such a thing is built.</p>
-<p>It’s a small project, built in the open and with a lot of help from AI: for the code, the tests, and the words on this site. That’s a reason to look closely, and a reason why an outside review matters so much here.</p>
+<p>It’s a small project, built in the open and with a lot of help from AI. That’s a reason to look closely, and a reason why an outside review matters so much here.</p>
 </section>
 
 <section><h2>What works, and what doesn’t</h2>
@@ -84,6 +86,8 @@
 <p>Not as a finished app. You can build it from the code. Downloads come later, and will be linked from this site and the code page only.</p>
 <h3>Is Nacre Chat safe?</h3>
 <p>Nobody outside the project has checked that yet, so treat it as unproven. The design, the code and the tests are public.</p>
+<h3>Does Nacre Chat belong to Nacre Systems?</h3>
+<p>No. Nacre Systems is a company with an app called Pearl. Nacre Chat is an open-source project of its own, and the two aren’t connected.</p>
 <h3>Is it the same as Matrix or Element?</h3>
 <p>No. It uses a Matrix server, but its messages are encrypted in a way that other Matrix apps don’t understand.</p>
 <h3>Who runs the servers?</h3>

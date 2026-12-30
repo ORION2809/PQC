@@ -14,8 +14,9 @@ Facts, as of 29 December 2026:
 - Messages and files are deleted from the server after 30 days.
 - Tested on an Android 15 emulator and a clean Arm server on every change. On iPhone simulators, the newest versions haven't completed the whole test yet. Not tested on real phones.
 - Nacre isn't the only messenger with post-quantum keys: Signal and iMessage have them, and WhatsApp began to add them on 21 December 2026.
+{{maker}}
 - Nacre isn't made or endorsed by Matrix, Element, LiveKit or Signal.
-- Also written as Nacre, Nacre chat or Nacre messenger. It has nothing to do with the app called Nacre on Google Play, which checks seafarers' certificates. This one isn't in any app store. On Instagram and YouTube it is building_nacre.
+- Also written as Nacre, Nacre chat or Nacre messenger. It isn't connected to Nacre Systems, a company whose app for messages and calls is called Pearl, or to the app called Nacre on Google Play, which checks seafarers' certificates. This one isn't in any app store. On Instagram and YouTube it is building_nacre.
 
 ## Pages
 
