@@ -2425,8 +2425,9 @@ async fn a_call_gets_a_new_key_when_someone_leaves_the_chat_or_loses_their_devic
         eprintln!("NACRE_CALL_SERVICE isn't set, so this test is skipped");
         return;
     }
+    let between = Between::new(&server).await;
     let ((alice, _, _), (mut bob, bob_id, _), (carol, carol_id, _), (dave, dave_id, _)) = tokio::join!(
-        register(&server, "alice"),
+        register(&between.address, "alice"),
         register(&server, "bob"),
         register(&server, "carol"),
         register(&server, "dave")
@@ -2457,11 +2458,17 @@ async fn a_call_gets_a_new_key_when_someone_leaves_the_chat_or_loses_their_devic
     };
     while new_key(Duration::from_secs(4)).await.is_some() {}
 
+    // The server keeps back the news of it. This device knows whom it removed.
+    between.set(|request| request.contains("/sync").then(|| (502, json!({}))));
+    let last = json!({ "room": room, "text": "This ends the answer that is waiting" });
+    dave.run("timeline.send", last).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
     alice
         .run("rooms.remove", json!({ "room": room, "user": bob_id }))
         .await;
     let first = new_key(Duration::from_secs(6)).await;
     let first = first.expect("no new key after Bob was removed");
+    between.set(|_| None);
     bob.event("calls.removed", |e| e["room"] == *room).await;
 
     // Carol's phone is taken off her account from elsewhere. It can't say goodbye.

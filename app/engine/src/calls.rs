@@ -42,7 +42,10 @@ use matrix_sdk_base::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::{sync::Mutex, task::AbortHandle};
+use tokio::{
+    sync::{Mutex, Notify},
+    task::AbortHandle,
+};
 use url::Url;
 
 use crate::{
@@ -138,6 +141,8 @@ pub(crate) struct OpenCall {
     goodbye: Arc<std::sync::Mutex<Option<String>>>,
     /// The ringing that this device started, until someone else was in the call.
     rings: Mutex<Option<OwnedEventId>>,
+    /// To look at once who is still in it.
+    look: Arc<Notify>,
 }
 
 struct Keys {
@@ -401,6 +406,7 @@ impl Engine {
             looked_for: Default::default(),
             goodbye: Default::default(),
             rings: Default::default(),
+            look: Default::default(),
         });
         still()?;
         *active.call.lock().await = Some(open.clone());
@@ -637,6 +643,10 @@ impl Engine {
             };
             let changes = futures_util::stream::select(changes, devices);
             let mut changes = std::pin::pin!(changes);
+            let look = match call.upgrade() {
+                Some(open) => open.look.clone(),
+                None => return,
+            };
             loop {
                 {
                     let (Some(active), Some(open)) = (active.upgrade(), call.upgrade()) else {
@@ -645,9 +655,13 @@ impl Engine {
                     engine.follow_members(&active, &open).await;
                 }
                 // The timeout catches memberships that ran out by themselves.
-                match tokio::time::timeout(Duration::from_secs(20), changes.next()).await {
-                    Ok(None) => return,
-                    _ => continue,
+                tokio::select! {
+                    change = tokio::time::timeout(Duration::from_secs(20), changes.next()) => {
+                        if matches!(change, Ok(None)) {
+                            return;
+                        }
+                    }
+                    () = look.notified() => (),
                 }
             }
         });
@@ -726,6 +740,18 @@ impl Engine {
             .lock()
             .expect("not poisoned")
             .push(task.abort_handle());
+    }
+
+    /// This device has removed someone from a chat. If they're in the call with it, everyone who stays
+    /// gets a new key right away, and not when the server tells of the removal.
+    pub(crate) async fn call_goes_on_without(&self, active: &Active, room: &Room) {
+        let open = active.call.lock().await.clone();
+        if let Some(open) = open.filter(|open| open.room.room_id() == room.room_id()) {
+            if let Err(error) = room.sync_members().await {
+                tracing::warn!("Couldn't ask who is left in the chat: {error}");
+            }
+            open.look.notify_one();
+        }
     }
 
     fn emit_key(&self, room: &Room, call: &str, member: &Member, index: u8, key: &str) {
@@ -921,6 +947,8 @@ impl Engine {
     ) {
         let encryption = active.client.encryption();
         let mut devices: Vec<Device> = Vec::new();
+        // Somebody may have been removed a moment ago.
+        let _ = room.sync_members().await;
         for user in room.joined_user_ids().await.unwrap_or_default() {
             if self.is_changed(active, &user).await {
                 tracing::warn!("{kind} doesn't go to someone whose identity changed");
@@ -937,6 +965,7 @@ impl Engine {
             };
             devices.extend(all.devices().filter(|device| {
                 device.is_cross_signed_by_owner()
+                    && !device.is_blacklisted()
                     && Some(device.device_id()) != active.client.device_id()
             }));
         }
