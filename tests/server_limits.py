@@ -137,7 +137,7 @@ fits(ask("POST", UPLOAD, picture(), ann["access_token"])[0] == 200, "with room o
 
 
 # Files have an end for each person already.
-setting = lambda i, who, more="", token=True: ask("PUT", f"{CLIENT}/user/{who['user_id']}/account_data/a.test.{i}{more}", {"it": base64.b64encode(os.urandom(1_500_000)).decode()}, who["access_token"] if token else None)
+setting = lambda i, who, more="", token=True: ask("PUT", f"{CLIENT}/user/{who['user_id']}/account_data/io.github.orion2809.checked.{i}{more}", {"it": base64.b64encode(os.urandom(1_500_000)).decode()}, who["access_token"] if token else None)
 fits(all(setting(i, ann)[0] == 200 for i in range(6)), "someone stores a lot that isn't a file")
 guard(NACRE_STORED_MB="8")
 status, answer = setting(7, ann)
