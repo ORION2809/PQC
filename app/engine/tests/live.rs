@@ -1419,11 +1419,11 @@ async fn chat_between_two_people() {
             p["backup"] == true
         })
         .await;
-    tokio::time::sleep(Duration::from_secs(4)).await;
     let name = alice.run("app.state", json!({})).await["user_id"]
         .as_str()
         .unwrap()
         .to_owned();
+    keys_are_saved(&server, &token_of(&server, &name).await, 2).await;
     let laptop = Device::new().await;
     let state = laptop
         .run(
@@ -2079,6 +2079,18 @@ async fn ask(server: &str, token: &str, path: &str) -> (u16, Value) {
     )
 }
 
+/// The keys reach the backup a moment after it's there, on a busy computer a longer one.
+async fn keys_are_saved(server: &str, token: &str, how_many: u64) {
+    for _ in 0..60 {
+        let (_, backup) = ask(server, token, "/room_keys/version").await;
+        if backup["count"].as_u64().unwrap_or(0) >= how_many {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    panic!("the backup has too few keys");
+}
+
 /// Sign in without the engine.
 async fn token_of(server: &str, user: &str) -> String {
     let login = json!({
@@ -2174,14 +2186,7 @@ async fn a_new_recovery_key_makes_a_new_backup() {
     assert_eq!(status, 200);
     let last_version = last["version"].clone();
     assert_ne!(last_version, new["version"]);
-    // The keys follow a moment later, on a busy computer a longer one.
-    for _ in 0..60 {
-        let (_, last) = ask(&server, token, "/room_keys/version").await;
-        if last["count"].as_u64().unwrap_or(0) > 0 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    keys_are_saved(&server, token, 1).await;
     tokio::time::sleep(Duration::from_secs(4)).await;
     assert_eq!(
         laptop.run("trust.protection", json!({})).await["backup"],
@@ -3021,6 +3026,13 @@ async fn a_deleted_chat_goes_from_all_own_devices_with_its_files() {
             rooms.len() == 1 && rooms[0]["id"] == *stays
         })
         .await;
+        // On a busy computer the list is faster than the disk.
+        for _ in 0..20 {
+            if !is_here(one, &files[0]).await && !words(one, &gone) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
         assert!(!is_here(one, &files[0]).await, "the picture is still here");
         assert!(!words(one, &gone), "its words are still here");
         assert!(is_here(one, &files[2]).await && words(one, &stays));
