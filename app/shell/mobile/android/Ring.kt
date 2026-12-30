@@ -1,0 +1,72 @@
+package io.github.orion2809.nacre
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.util.Log
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.min
+import kotlin.math.sin
+
+/**
+ * A call rings as calls do on this phone: as loud as its ringtone, and not at all when it's silent. A page
+ * can only play its ring as if it were music, which goes on in a silent phone and is off where music is.
+ */
+object Ring {
+    private const val RATE = 22_050
+    private val how = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+        .build()
+    private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(how).build()
+    private var plays: AudioTrack? = null
+
+    /** The same three notes as in the page, and then a pause. */
+    private val notes: ShortArray by lazy {
+        ShortArray(RATE * 22 / 10) { at ->
+            val sum = doubleArrayOf(659.3, 830.6, 987.8).withIndex().sumOf { (index, high) ->
+                val time = at.toDouble() / RATE - index * 0.18
+                if (time < 0 || time > 1) 0.0 else sin(2 * PI * high * time) * min(1.0, time / 0.03) * exp(-6 * time)
+            }
+            (sum * 0.45 * Short.MAX_VALUE).toInt().coerceIn(-32_767, 32_767).toShort()
+        }
+    }
+
+    /** Whatever goes wrong here, the call still shows, and the phone's own sound for it comes with the notice. */
+    @Synchronized
+    fun set(context: Context, on: Boolean) {
+        val audio = context.getSystemService(AudioManager::class.java)
+        val shaker = context.getSystemService(Vibrator::class.java)
+        try {
+            plays?.run { stop(); release() }
+            plays = null
+            if (!on) {
+                shaker.cancel()
+                audio.abandonAudioFocusRequest(focus)
+                return
+            }
+            audio.requestAudioFocus(focus)
+            // The phone itself leaves this out when it's set to silent, or never to shake for calls.
+            shaker.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 400, 250, 400, 1150), 0), how)
+            plays = AudioTrack.Builder()
+                .setAudioAttributes(how)
+                .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(notes.size * 2)
+                .build()
+                .apply {
+                    write(notes, 0, notes.size)
+                    setLoopPoints(0, notes.size, -1)
+                    play()
+                }
+        } catch (problem: RuntimeException) {
+            Log.w("Nacre", "The phone doesn't ring", problem)
+        }
+    }
+}

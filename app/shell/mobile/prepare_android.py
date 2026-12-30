@@ -67,7 +67,7 @@ rules.write_text(
 )
 
 package = main / "java/io/github/orion2809/nacre"
-for one in ("DeviceSecret.kt", "MainActivity.kt", "CallService.kt"):
+for one in ("DeviceSecret.kt", "MainActivity.kt", "CallService.kt", "Ring.kt"):
     shutil.copy(here / "android" / one, package / one)
 keep = main.parents[1] / "proguard-rules.pro"
 rule = "-keep class io.github.orion2809.nacre.** { *; }\n"

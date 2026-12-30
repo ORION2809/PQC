@@ -82,6 +82,7 @@ class MainActivity : TauriActivity() {
         Log.w("Nacre", "The page is gone")
         if (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime() < 15_000) return false
         web = null
+        Ring.set(this, false)
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) startAgain()
         else {
             CallService.sayClosed(this)
@@ -91,6 +92,7 @@ class MainActivity : TauriActivity() {
     }
 
     override fun onDestroy() {
+        Ring.set(this, false)
         CallService.set(this, call = false, stay = false)
         super.onDestroy()
     }
@@ -135,6 +137,9 @@ class MainActivity : TauriActivity() {
         /** What goes on while another app is in front. Called again when the camera is turned on. */
         @JavascriptInterface
         fun keep(call: Boolean, connected: Boolean) = runOnUiThread { CallService.set(this@MainActivity, call, connected) }
+
+        @JavascriptInterface
+        fun ring(on: Boolean) = Ring.set(this@MainActivity, on)
 
         /** Whether to say so when the app isn't open any more, and nothing can reach the person. */
         @JavascriptInterface

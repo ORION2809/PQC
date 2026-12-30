@@ -449,8 +449,13 @@ if (phone === 'android') {
     // Android lays it over whatever else is open. One that isn't important enough waits in a list, and nobody sees that it rings.
     const records = adb('dumpsys', 'notification', '--noredact').split('NotificationRecord(').slice(1).filter((one) => one.includes(`pkg=${app}`) && /android\.text=\w+ \((Voice call|New message)\)/.test(one))
     check(records.length >= 1 && records.every((one) => /importance=4/.test(one)), `not important enough: ${records.map((one) => one.slice(0, 300)).join(' | ')}`)
-    console.log(`     while it rings: ${adb('dumpsys', 'audio').split('\n').filter((line) => /started/.test(line) && /AudioPlaybackConfiguration/.test(line)).map((line) => line.trim().slice(0, 200)).join(' | ')}`)
+    // It rings as calls do on this phone, so a silent one stays silent. As music it would ring there too.
+    const uid = adb('pm', 'list', 'packages', '-U', app).match(/uid:(\d+)/)[1]
+    const sounds = () => adb('dumpsys', 'audio').split('\n').filter((line) => /AudioPlaybackConfiguration/.test(line) && line.includes(`u/pid:${uid}/`) && /state:started/.test(line))
+    await until(() => sounds().some((line) => /USAGE_NOTIFICATION_RINGTONE/.test(line)), 'it doesn’t ring', 10_000).catch((error) => { throw new Error(`${error.message}: ${sounds().join(' | ')}`) })
+    check(sounds().every((line) => /USAGE_NOTIFICATION_RINGTONE/.test(line)), `it rings as something else: ${sounds().join(' | ')}`)
     await mira.button('Leave the call').click()
+    await until(() => !sounds().length, 'it goes on ringing')
     adb('am', 'start', '-n', `${app}/.MainActivity`)
     await tomas.sees('Are you still there?')
     await until(async () => !notices().some((one) => /New message/.test(one)), 'the notice stays after the message was read')

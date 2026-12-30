@@ -35,6 +35,12 @@ function useClock(since: number | null) {
 function useRing(kind: 'in' | 'out' | null) {
   useEffect(() => {
     if (!kind) return
+    // Android rings by itself: as loud as its ringtone is set, and not at all in a silent phone.
+    const phone = kind === 'in' && window.NacreScreen
+    if (phone) {
+      phone.ring(true)
+      return () => phone.ring(false)
+    }
     const context = new AudioContext()
     const note = (frequency: number, at: number, loud: number) => {
       const tone = context.createOscillator()
