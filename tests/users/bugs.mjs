@@ -2742,6 +2742,12 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const room = await c.together(g.owner, [ben.owner], 'Behind the lock')
       const run = (command, args = {}) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? 'done', (error) => ({ error: error.message })), [command, args])
       const passcode = 'long enough 8'
+      // The way the page does it when nobody touched it for long: with the words that aren't saved yet.
+      const lock = () => g.page.evaluate(() => {
+        const now = Date.now
+        Date.now = () => now() + 5 * 3600_000
+        try { document.dispatchEvent(new Event('visibilitychange')) } finally { Date.now = now }
+      })
       await run('app.set_passcode', { passcode }); const seen = []
       for (const [at, pause] of [0, 5, 15, 30, 45, 60, 80, 120].entries()) {
         await g.enter(room); const text = `behind ${at}.`
@@ -2750,7 +2756,9 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         const pressed = g.page.keyboard.press('Enter').catch(() => {})
         // At once still means after the press: this way to the engine can be faster than the keyboard's.
         if (!pause) await pressed
-        await wait(pause); await run('app.lock'); await pressed; await wait(300)
+        await wait(pause); await lock(); await pressed
+        if (!(await until(async () => (await g.look()).heading === 'Locked.', 10_000))) return { there: null, seen: 'the app didn’t lock' }
+        await wait(300)
         await run('app.unlock', { passcode })
         await until(async () => (await g.look()).state === 'ready', 20_000); await g.enter(room)
         await until(async () => (await g.look()).draft !== null, 10_000)
