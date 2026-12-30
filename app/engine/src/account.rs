@@ -213,6 +213,7 @@ impl Engine {
                 active.client.use_new_connections(crate::http::client());
                 active.sync.stop().await;
                 active.news.missed();
+                active.look_at_endings();
                 active.sync.start().await;
                 active.client.send_queue().set_enabled(true).await;
                 done()

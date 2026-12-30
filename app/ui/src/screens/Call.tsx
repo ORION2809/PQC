@@ -7,7 +7,7 @@ import { listen, run } from '../engine'
 import { length, shortName } from '../format'
 import { app, attempt, connection, openChat, ringing, rooms, say, stopRinging, useStore } from '../store'
 import { endCall, showCall } from '../notifications'
-import { closeWindows, OPEN_WINDOWS } from '../system'
+import { closeWindows, inView, OPEN_WINDOWS } from '../system'
 import type { Ringing, RoomInfo } from '../types'
 
 export function CallLayer() {
@@ -85,7 +85,8 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
       stopRinging(ring)
       say(`Missed call from ${ring.room_name}`)
       const about = chat()
-      if (about) showCall(about, 'Missed call')
+      if (inView()) endCall(ring.room)
+      else if (about) showCall(about, 'Missed call')
     }
     const end = setTimeout(missed, Math.max(0, ring.until - Date.now()))
     // Another device of ours answered or declined, or the caller gave up.

@@ -1740,6 +1740,8 @@ const BUGS = {
         let looks = 0, held = null
         window.asked = []
         WebSocket.prototype.send = function (text) {
+          // A call has a connection of its own, which doesn't speak JSON.
+          if (typeof text !== 'string') return send.call(this, text)
           const { command } = JSON.parse(text)
           if (/^(app.start|rooms.list|timeline.o)/.test(command)) window.asked.push(`${Math.round(performance.now())} ${command}`)
           if (after && held === null && String(text).includes('"rooms.list"')) { held = () => { held = undefined; send.call(this, text) }; return }
@@ -1783,7 +1785,7 @@ const BUGS = {
         const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(WebSocket.prototype), 'onmessage'), send = WebSocket.prototype.send
         let start = null
         WebSocket.prototype.send = function (text) {
-          const { id, command } = JSON.parse(text)
+          const { id, command } = JSON.parse(typeof text === 'string' ? text : '{}')
           if (command === 'app.start' && !window.lateStart) { start = id; window.lateStart = 'waits' }
           send.call(this, text)
         }
@@ -2012,6 +2014,8 @@ const BUGS = {
       await ben.page.evaluate(() => {
         const under = Object.getPrototypeOf(window.WebSocket).prototype, { send } = under
         under.send = function (data) {
+          // A call has a connection of its own, which doesn't speak JSON.
+          if (typeof data !== 'string') return send.call(this, data)
           const { id, command } = JSON.parse(data)
           if (!/^timeline\.(edit|send)$/.test(command)) return send.call(this, data)
           setTimeout(() => this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ id, error: { code: 'server', message: 'not now' } }) })), 1500)
@@ -4129,7 +4133,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await ann.page.addInitScript(() => {
         const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(WebSocket.prototype), 'onmessage'), send = WebSocket.prototype.send
         const slow = new Set()
-        WebSocket.prototype.send = function (text) { const { id, command } = JSON.parse(text); if (command === 'timeline.edit') slow.add(id); send.call(this, text) }
+        WebSocket.prototype.send = function (text) { const { id, command } = JSON.parse(typeof text === 'string' ? text : '{}'); if (command === 'timeline.edit') slow.add(id); send.call(this, text) }
         Object.defineProperty(WebSocket.prototype, 'onmessage', { set(heard) { set.call(this, (event) => (slow.has(JSON.parse(event.data).id) ? setTimeout(() => { window.lateEdit = 'came'; heard(event) }, 3000) : heard(event))) } })
       })
       await ann.crash(100); await ann.enter(room)
@@ -4326,7 +4330,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         if (!localStorage.getItem('slow list')) return
         const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(WebSocket.prototype), 'onmessage'), send = WebSocket.prototype.send
         const slow = new Set()
-        WebSocket.prototype.send = function (text) { const { id, command } = JSON.parse(text); if (command === 'rooms.list') slow.add(id); send.call(this, text) }
+        WebSocket.prototype.send = function (text) { const { id, command } = JSON.parse(typeof text === 'string' ? text : '{}'); if (command === 'rooms.list') slow.add(id); send.call(this, text) }
         Object.defineProperty(WebSocket.prototype, 'onmessage', { set(heard) { set.call(this, (event) => (slow.has(JSON.parse(event.data).id) ? setTimeout(() => { window.lateList = (window.lateList ?? 0) + 1; heard(event) }, 6000) : heard(event))) } })
       })
       try {
@@ -4347,7 +4351,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         if (!localStorage.getItem('slow leave')) return
         const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(WebSocket.prototype), 'onmessage'), send = WebSocket.prototype.send
         const slow = new Set()
-        WebSocket.prototype.send = function (text) { const { id, command } = JSON.parse(text); if (command === 'rooms.leave') slow.add(id); send.call(this, text) }
+        WebSocket.prototype.send = function (text) { const { id, command } = JSON.parse(typeof text === 'string' ? text : '{}'); if (command === 'rooms.leave') slow.add(id); send.call(this, text) }
         Object.defineProperty(WebSocket.prototype, 'onmessage', { set(heard) { set.call(this, (event) => (slow.has(JSON.parse(event.data).id) ? setTimeout(() => heard(event), 8000) : heard(event))) } })
       })
       const invite = async (name) => {
@@ -4447,7 +4451,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         if (!localStorage.getItem('slow profile')) return
         const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(WebSocket.prototype), 'onmessage'), send = WebSocket.prototype.send
         const slow = new Set()
-        WebSocket.prototype.send = function (text) { const { id, command } = JSON.parse(text); if (command === 'account.profile') slow.add(id); send.call(this, text) }
+        WebSocket.prototype.send = function (text) { const { id, command } = JSON.parse(typeof text === 'string' ? text : '{}'); if (command === 'account.profile') slow.add(id); send.call(this, text) }
         Object.defineProperty(WebSocket.prototype, 'onmessage', { set(heard) { set.call(this, (event) => (slow.has(JSON.parse(event.data).id) ? setTimeout(() => { window.lateProfile = (window.lateProfile ?? 0) + 1; heard(event) }, 5000) : heard(event))) } })
       })
       try {
@@ -4773,6 +4777,85 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: seen.picture || !seen.text.includes(name), seen }
     },
   },
+  B262: {
+    words: 'Someone answers on a slow line, and the other one has hung up before they’re connected: they hear it ring for ever, alone in the call',
+    async run({ ann, cleo }, c) {
+      const { room } = await cleo.page.evaluate((user) => window.ear.run('rooms.start_chat', { user }), ann.owner.user)
+      await until(async () => (await ann.rooms())?.find((one) => one.id === room), 15_000)
+      if ((await ann.rooms()).find((one) => one.id === room)?.invited) await ann.page.evaluate((room) => window.ear.run('rooms.accept', { room }), room)
+      await cleo.enter(room); await ann.enter(room)
+      const slow = (ms) => ann.app.evaluate(({ session }, ms) => session.defaultSession.webRequest.onBeforeRequest(ms ? { urls: ['ws://*/rtc*', 'http://*/rtc*'] } : null, ms ? (_, go) => setTimeout(() => go({}), ms) : null), ms)
+      try {
+        await slow(5000); await cleo.button('Voice call').first().click()
+        if (!(await until(async () => (await ann.look()).incoming, 20_000))) return { there: null, seen: 'it didn’t ring' }
+        await ann.button('Answer').click(); await wait(2000)
+        await cleo.button('Leave the call').first().click(); await wait(4000)
+        const over = await until(async () => !(await ann.look()).call, 15_000)
+        return { there: !over, seen: { over: Boolean(over), call: (await ann.look()).call } }
+      } finally { await slow(0); for (const g of [ann, cleo]) if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
+    },
+  },
+  B263: {
+    words: 'With app lock on, the app locks within a second after a long call, and whoever calls back after a break isn’t heard',
+    async run({ ann, cleo }, c) {
+      const room = await c.together(cleo.owner, [ann.owner], 'A long call')
+      await ann.page.evaluate(() => window.ear.run('app.set_passcode', { passcode: '271828' }))
+      const skip = (ms) => ann.page.evaluate((ms) => { const now = Date.now; Date.now = () => now() + ms }, ms)
+      await settings(ann, 'App lock'); await ann.page.getByLabel('Lock after').selectOption('1'); await ann.home(); await ann.enter(room); await cleo.enter(room)
+      try {
+        await cleo.button('Voice call').first().click(); if (!(await until(async () => (await ann.look()).incoming, 20_000))) return { there: null, seen: 'it didn’t ring' }
+        await ann.button('Answer').click(); if (!(await until(async () => (await ann.look()).call === 'on', 20_000))) return { there: null, seen: 'no call' }
+        // A minute and a half goes by for the app, bit by bit.
+        for (let n = 0; n < 12; n++) { await skip(7000); await wait(1100) }
+        await ann.page.evaluate(() => document.querySelector('section.call button[aria-label="Leave the call"]').click())
+        await wait(5000); const open = (await ann.look()).heading !== 'Locked.'
+        // Without any of that it locks.
+        for (let n = 0; n < 10; n++) { await skip(7000); await wait(1100) }
+        const locks = await until(async () => (await ann.look()).heading === 'Locked.', 6000)
+        return { there: !open || !locks, seen: { open, locks: Boolean(locks) } }
+      } finally {
+        if ((await ann.look()).heading === 'Locked.') { await ann.page.getByLabel('Passcode').fill('271828'); await ann.button('Unlock').click(); await until(async () => (await ann.look()).heading !== 'Locked.', 20_000) }
+        await ann.page.evaluate(() => window.ear.run('app.set_passcode', { passcode: null, current: '271828' })); await ann.reload()
+        if ((await cleo.look()).call) await cleo.button('Leave the call').first().click().catch(() => {})
+      }
+    },
+  },
+  B264: {
+    words: 'After a break the same newest message is announced again and again, with sound, each time that some of the missed ones come',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ben.owner, [ann.owner], 'After the tunnel'), other = await c.together(ben.owner, [ann.owner], 'Somewhere else')
+      await settings(ann, 'Notifications')
+      await ann.page.evaluate(() => { window.notes = []
+        window.Notification = class { static permission = 'granted'; static requestPermission = async () => 'granted'; constructor(title, { body }) { Object.assign(this, { body, closed: false }); window.notes.push(this) } close() { this.closed = true } } })
+      await wait(500); const one = ann.page.getByRole('switch').first(); if (await one.getAttribute('aria-checked') !== 'true') { await one.click(); await wait(800) }
+      await ann.home(); await ann.enter(other); await ann.page.evaluate(() => { document.hasFocus = () => false }); ann.engine.line.set('cut')
+      try {
+        for (let n = 1; n <= 70; n++) await ben.page.evaluate(([room, n]) => window.ear.run('timeline.send', { room, text: `missed ${n}`, mentions: [] }), [room, n])
+        ann.engine.line.set('good'); await ann.page.evaluate(() => dispatchEvent(new Event('online')))
+        const all = await until(async () => (await ann.rooms())?.find((one) => one.id === room)?.unread >= 70, 60_000); await wait(3000)
+        const notes = await ann.page.evaluate(() => window.notes.map((one) => one.body)), counts = {}
+        for (const body of notes) counts[body] = (counts[body] ?? 0) + 1
+        return { there: notes.length ? Object.values(counts).some((count) => count > 1) && !notes.includes('New message') || notes.length > 6 : null, seen: { all: Boolean(all), counts } }
+      } finally { ann.engine.line.set('good'); await ann.reload() }
+    },
+  },
+  B267: {
+    words: 'Someone brings the app to the front while it rings and doesn’t answer: the notification “Voice call” stays as if it still rang',
+    async run({ ann, ben, pair }) {
+      await settings(ann, 'Notifications')
+      await ann.page.evaluate(() => { window.notes = []
+        window.Notification = class { static permission = 'granted'; static requestPermission = async () => 'granted'; constructor(title, { body }) { Object.assign(this, { body, closed: false }); window.notes.push(this) } close() { this.closed = true } } })
+      await wait(500); const one = ann.page.getByRole('switch').first(); if (await one.getAttribute('aria-checked') !== 'true') { await one.click(); await wait(800) }
+      await ann.home(); await ann.page.evaluate(() => { document.hasFocus = () => false })
+      try {
+        await ben.enter(pair); await ben.button('Voice call').first().click()
+        const rang = await until(() => ann.page.evaluate(() => window.notes.some((one) => one.body === 'Voice call')), 20_000)
+        await ann.page.evaluate(() => { document.hasFocus = () => true }); await wait(1000); await ben.button('Leave the call').first().click()
+        const gone = await until(() => ann.page.evaluate(() => window.notes.every((one) => one.closed || one.body !== 'Voice call')), 12_000)
+        return { there: rang ? !gone : null, seen: { rang: Boolean(rang), gone: Boolean(gone) } }
+      } finally { await ann.reload() }
+    },
+  },
   B237: {
     words: 'The headset is pulled out in the middle of a call, there’s no other microphone, and the app doesn’t say that nobody hears the person any more',
     async run({ ann, cleo }, c) {
@@ -5084,7 +5167,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const large = (g) => g.page.evaluate(() => { const tile = document.querySelector('.tile.large'), video = tile?.querySelector('video.contain'); return video?.videoWidth ? tile.dataset.user : null })
       for (const g of both) await g.app.evaluate(({ session, desktopCapturer }) => session.defaultSession.setDisplayMediaRequestHandler((_, done) => desktopCapturer.getSources({ types: ['screen'] }).then(([screen]) => done({ video: screen }))))
       const room = await c.together(ann.owner, [cleo.owner], 'Two screens'), why = []
-      const hear = (said) => { if (/Sharing|isn’t shared yet|egotiat|econnect/.test(said.text())) why.push(said.text().slice(0, 300)) }
+      const hear = (said) => { if (/Sharing|isn’t shared yet|egotiat/.test(said.text())) why.push(said.text().slice(0, 300)) }
       for (const g of both) g.page.on('console', hear)
       try {
         await ann.enter(room); await cleo.enter(room); await ann.button('Voice call').first().click()

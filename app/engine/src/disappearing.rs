@@ -283,6 +283,13 @@ pub(crate) fn internal(error: impl ToString) -> Error {
     Error::new("internal", error.to_string())
 }
 
+impl Active {
+    /// Timers stand still while a device sleeps, so it looks at once when it's back.
+    pub(crate) fn look_at_endings(&self) {
+        self.endings.changed.notify_one();
+    }
+}
+
 impl Engine {
     pub(crate) fn watch_disappearing(&self, active: &Arc<Active>) {
         let (engine, weak) = (self.clone(), Arc::downgrade(active));

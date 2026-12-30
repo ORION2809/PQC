@@ -62,7 +62,8 @@ export function useNotifications(state: AppState) {
         const newer = room.unread > 0 && (room.at ?? 0) > (old?.at ?? 0) && room.preview?.content.kind === 'message' && !room.preview.content.edited
         const isNew = room.invited ? !old && !waiting(room.inviter?.user_id) : room.unread > (old?.unread ?? 0) || newer
         const looking = inView() && openRoom.get() === room.id
-        if (isNew && !room.muted && !looking && !room.preview?.own && room.preview?.content.kind !== 'blocked') show(room, me)
+        // What was missed comes in parts after a break, and each makes the number higher. The newest message is the same.
+        if (isNew && !(!room.invited && shown.get(room.id)?.at === (room.at ?? 0)) && !room.muted && !looking && !room.preview?.own && room.preview?.content.kind !== 'blocked') show(room, me)
       }
       before = new Map(list.map((room) => [room.id, room]))
     })

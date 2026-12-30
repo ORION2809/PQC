@@ -38,12 +38,17 @@ export function useAutoLock(state: AppState) {
     if (!on) return
     let last = Date.now()
     let touched = last
+    let looked = last
     const check = () => {
+      // A computer that slept in the middle of a call counts from before that.
+      const slept = Date.now() - looked > 10_000
+      looked = Date.now()
       const over = !inCall() && Date.now() - last > lockAfter.get() * 60_000
       if (over) void lockNow().catch(() => {})
       // Whoever speaks into a voice message or listens to one touches nothing meanwhile. A computer
       // that slept in the middle of that has locked by now.
-      else if (inUse() && Date.now() - touched < LISTENS) last = Date.now()
+      // After a call it counts from the end, or whoever is called back after a break would hear nothing.
+      else if ((inCall() && !slept) || (inUse() && Date.now() - touched < LISTENS)) last = Date.now()
       return over
     }
     // Timers stand still while a computer sleeps, so the first press can come before the next check.
