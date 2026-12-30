@@ -5,7 +5,7 @@ import { run } from '../engine'
 import { gist, OVER, people, shortName, when } from '../format'
 import { folded, twins } from '../names'
 import { missedCall } from '../notes'
-import { app, attempt, connection, leftOver, openChat, openRoom, readReceipts, rooms, typing, useStore } from '../store'
+import { app, attempt, connection, leftOver, openChat, openRoom, readReceipts, rooms, stillWaits, typing, useStore } from '../store'
 import type { Content, RoomSummary } from '../types'
 import type { Sheet } from './Home'
 
@@ -224,7 +224,8 @@ function Invite({ room }: { room: RoomSummary }) {
           <Button onClick={() => attempt(run('rooms.leave', { room: room.id }))}>Decline</Button>
           <Button look="main" busy={busy} onClick={async () => {
             setBusy(true)
-            if (await attempt(run('rooms.accept', { room: room.id }))) void openChat(room.id)
+            const waits = stillWaits()
+            if ((await attempt(run('rooms.accept', { room: room.id }))) && waits()) void openChat(room.id)
             setBusy(false)
           }}><Check size={16} aria-hidden /> Accept</Button>
         </div>

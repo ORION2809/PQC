@@ -1,9 +1,9 @@
 import { ArrowRight, Check, Search, Users, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Avatar, Button, Dialog, Empty, Field, onEnter, Row } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { shortName } from '../format'
-import { app, attempt, openChat, rooms, useStore } from '../store'
+import { app, attempt, openChat, rooms, say, useStore } from '../store'
 import type { Person } from '../types'
 
 export function usePeople(query: string) {
@@ -57,16 +57,25 @@ export function NewChat({ onClose }: { onClose: () => void }) {
   const people = usePeople(query)
   const server = useStore(app).user_id?.split(':').slice(1).join(':')
 
+  const closed = useRef(false)
+  useEffect(() => {
+    closed.current = false
+    return () => void (closed.current = true)
+  }, [])
   async function go(id: string, command: string, args: object) {
     if (busy) return
     setBusy(id)
     setProblem(null)
     try {
       const { room } = await run<{ room: string }>(command, args)
+      // The chat is in the list then.
+      if (closed.current) return
       onClose()
       void openChat(room)
     } catch (error) {
-      setProblem(code(error) === 'not_found' ? 'Nobody has that address.' : words(error))
+      const said = code(error) === 'not_found' ? 'Nobody has that address.' : words(error)
+      if (closed.current) return say(said, 'error')
+      setProblem(said)
       setBusy(null)
     }
   }

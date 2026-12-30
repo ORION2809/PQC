@@ -193,6 +193,15 @@ export function keepDraft(room: string, text: string, wait = 600) {
   else save()
 }
 
+let typed = 0
+if (typeof addEventListener === 'function') addEventListener('input', () => void typed++, { capture: true, passive: true })
+/** Ask before something that can take long on a bad line. The answer says whether the person still
+ * waits for it: whoever has gone to another chat or types something isn't taken away from there. */
+export function stillWaits() {
+  const [at, then] = [openRoom.get(), typed]
+  return () => openRoom.get() === at && typed === then
+}
+
 export async function openChat(room: string, event: string | null = null) {
   openRoom.set(room)
   wantedEvent.set(event)

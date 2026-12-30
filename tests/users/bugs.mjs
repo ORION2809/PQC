@@ -3423,6 +3423,31 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { await page.setViewportSize(before); await ben.home().catch(() => {}) }
     },
   },
+  B155: {
+    words: 'On a slow line: whoever closes “New chat”, or accepts an invitation, and writes in another chat meanwhile, is taken away in the middle of a word when the answer comes',
+    async run({ ann, second }, c) {
+      const one = (await c.add(`una${Date.now() % 10000}`, ['desktop'])).gadgets[0], two = (await c.add(`ugo${Date.now() % 10000}`, ['desktop'])).gadgets[0]
+      const seen = {}
+      const known = () => ann.page.locator('[data-room]').count()
+      try {
+        await ann.enter(second); const before = await known()
+        await ann.button('New chat').first().click(); await ann.page.getByLabel('Find people').fill(one.owner.user)
+        const person = ann.page.locator('.dialog .person', { hasText: one.owner.user }); await person.waitFor({ timeout: 20_000 })
+        ann.engine.line.set('slow'); await person.click(); await wait(100); await ann.page.keyboard.press('Escape'); await wait(200)
+        await ann.field.click(); await ann.page.keyboard.type('for Cl')
+        seen.made = Boolean(await until(async () => (await known()) > before, 40_000)); await until(async () => (await ann.look()).title !== 'Cleo', 12_000); await ann.page.keyboard.type('eo'); await wait(300)
+        seen.after = [await box(ann), (await ann.look()).title]
+        ann.engine.line.set('good'); await ann.field.fill('')
+        await two.page.evaluate((user) => window.ear.run('rooms.start_chat', { user }), ann.owner.user)
+        const invite = ann.page.getByTestId('invite').last(); await invite.waitFor({ timeout: 20_000 })
+        ann.engine.line.set('slow'); await invite.getByRole('button', { name: 'Accept' }).click()
+        await ann.field.click(); await ann.page.keyboard.type('for Cl')
+        seen.accepted = Boolean(await until(async () => !(await ann.page.getByTestId('invite').count()), 40_000)); await until(async () => (await ann.look()).title !== 'Cleo', 12_000); await ann.page.keyboard.type('eo'); await wait(300)
+        seen.then = [await box(ann), (await ann.look()).title]
+      } finally { ann.engine.line.set('good'); await ann.field.fill('').catch(() => {}) }
+      return { there: !seen.made || !seen.accepted ? null : `${seen.after} ${seen.then}` !== 'for Cleo,Cleo for Cleo,Cleo', seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

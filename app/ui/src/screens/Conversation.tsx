@@ -10,7 +10,7 @@ import { people, day, keysOf, OVER, shortName, shownState } from '../format'
 import { twins } from '../names'
 import { howCallsEnded } from '../notes'
 import { inView } from '../system'
-import { app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, markRead, openChat, openRoom, say, typing, useStore, wantedEvent } from '../store'
+import { app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, markRead, openChat, openRoom, say, stillWaits, typing, useStore, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -134,9 +134,10 @@ function Left({ room, contact }: { room: RoomSummary; contact: string }) {
       <span>{room.name} left this chat.</span>
       <Button busy={busy} onClick={async () => {
         setBusy(true)
+        const waits = stillWaits()
         const made = await attempt(run<{ room: string }>('rooms.start_chat', { user: contact }))
         setBusy(false)
-        if (!made) return
+        if (!made || !waits()) return
         const words = draftOf(room.id)
         if (words && !draftOf(made.room)) {
           keepDraft(made.room, words, 0)

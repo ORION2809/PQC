@@ -20,6 +20,7 @@ async function at(g, room) {
   if (!(await g.enter(room))) throw new Skip('the chat isn’t in the list any more')
   if (!(await until(async () => { const now = await g.look(); return now.draft !== null || now.changed || now.blocked }, 12_000, 80))) throw new Error('the chat has no place to write')
   const now = await g.look()
+  if (now.blocked) throw new Skip(`nothing can be written there: ${(await g.page.locator('.blocked').allTextContents()).join(' ').slice(0, 150)}`)
   if (now.changed) {
     if (g.owner.cautious) throw new Skip('waits for a changed identity')
     await g.page.getByRole('button', { name: 'I asked them' }).click()
