@@ -14,6 +14,8 @@ mod clipboard;
 mod clipboard;
 #[cfg(target_os = "ios")]
 mod cover;
+#[cfg(target_os = "linux")]
+mod desktop_keys;
 #[cfg(feature = "test-driver")]
 mod driver;
 #[cfg(target_os = "linux")]
