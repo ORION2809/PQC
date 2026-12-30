@@ -4679,6 +4679,24 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { for (const g of both) if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
     },
   },
+  B217: {
+    words: 'Someone leaves a group and is asked back a moment later: each of their devices makes the server forget the group again, and an invitation that comes at that moment never shows',
+    async run({ ann }, c) {
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const { gadgets: [other, second] } = await c.add('kofi', ['phone', 'desktop']), asked = []
+      const room = await c.together(ann.owner, [other.owner], 'Asked back')
+      const has = (g) => async () => (await g.rooms())?.some((one) => one.id === room)
+      if (!(await until(has(second), 20_000))) return { there: null, seen: 'the second device doesn’t have the group' }
+      try {
+        for (const g of [other, second]) g.engine.line.heard = (request) => { if (/\/forget(\?|$)/.test(request.url)) asked.push(g.name) }
+        await ask(other, 'rooms.leave', { room })
+        if (!(await until(async () => !(await has(second)()), 40_000))) return { there: null, seen: 'the group stays on the second device' }
+        await wait(1500); await ask(ann, 'rooms.invite', { room, user: other.owner.user })
+        const came = await until(async () => (await second.rooms())?.find((one) => one.id === room)?.invited && (await other.rooms())?.find((one) => one.id === room)?.invited, 20_000)
+        return { there: !came || asked.length !== 1, seen: { asked, came: Boolean(came) } }
+      } finally { for (const g of [other, second]) g.engine.line.heard = undefined }
+    },
+  },
   B212: {
     words: 'Someone blocks a person whose messages in a group they haven’t read: nobody sees those messages any more, but the group counts them as unread for ever',
     async run({ ann }, c) {
