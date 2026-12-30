@@ -4593,6 +4593,34 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { await added([]) }
     },
   },
+  B210: {
+    words: 'When the line breaks again, or the app is closed, while it fetches what came without a connection, that’s never fetched: the search doesn’t find it, and a message deleted meanwhile stays',
+    async run({ ben }, c) {
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => error.message), [command, args])
+      const owner = c.people.karl ?? (await c.add('karl', ['desktop', 'phone'])), [other, away] = owner.gadgets, seen = {}
+      const finds = async (word) => { const said = await ask(away, 'timeline.search', { query: word }); return (said.results ?? said).filter?.((one) => JSON.stringify(one).includes(word)).length ?? said }
+      for (const [how, first, ...words] of [['line', 'lantern', 'saddle', 'thimble', 'walnut'], ['closed', 'ladder', 'kettle', 'marble', 'pillow']]) {
+        const room = await c.together(owner, [ben.owner], `Broken off ${how}`), newest = words.at(-1)
+        await ask(ben, 'timeline.open', { room })
+        const say = (text) => ask(ben, 'timeline.send', { room, text, mentions: [] })
+        await say(`the ${first}`); if (!(await until(async () => (await finds(first)) === 1, 15_000))) return { there: null, seen: 'the first message didn’t come' }
+        away.engine.line.set('cut')
+        const item = (await ask(ben, 'timeline.open', { room })).items.find((one) => one.text === `the ${first}`)
+        await ask(ben, 'timeline.delete', { room, event: item.event, transaction: item.transaction })
+        for (const word of words) await say(`the ${word}`)
+        await other.enter(room); await until(async () => (await other.messages()).some((one) => one.text === `the ${newest}`), 20_000); await wait(2500)
+        away.engine.line.set('nohistory')
+        if (!(await until(async () => (await finds(newest)) === 1, 40_000))) return { there: null, seen: 'the newest message didn’t come' }
+        await wait(1500); if (how === 'closed') await away.crash(100)
+        away.engine.line.set('good')
+        const there = async () => Object.fromEntries(await Promise.all([first, ...words].map(async (word) => [word, await finds(word)])))
+        const right = (now) => now[first] === 0 && words.every((word) => now[word] === 1)
+        await until(async () => right(await there()), 45_000); seen[how] = await there()
+        seen[how].right = right(seen[how])
+      }
+      return { there: !seen.line.right || !seen.closed.right, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

@@ -631,6 +631,18 @@ impl EventCache {
         self.inner.all_caches_for_room(room_id).await?.has_gaps().await
     }
 
+    /// Not part of the upstream SDK: ask for what is missing between the saved
+    /// events of a room, if the app was closed before it all came. Returns
+    /// whether something is missing.
+    pub async fn fill_gaps(&self, room_id: &RoomId) -> Result<bool> {
+        let caches = self.inner.all_caches_for_room(room_id).await?;
+        let Some(event_id) = caches.last_before_oldest_gap().await? else { return Ok(false) };
+        if let Some(queue) = self.back_pagination_queue() {
+            queue.fill_gap(room_id, &event_id);
+        }
+        Ok(true)
+    }
+
     /// Not part of the upstream SDK: every event that gets into the store or
     /// changes there, wherever it comes from: a sync, older history, or a room
     /// key that arrived after its message. Redactions are among them, and what

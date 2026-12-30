@@ -42,6 +42,7 @@ use std::{
     num::NonZeroUsize,
     ops::ControlFlow,
     sync::{Arc, Weak},
+    time::Duration,
 };
 
 use matrix_sdk_base::{RoomState, locks::Mutex, task_monitor::TaskMonitor};
@@ -52,6 +53,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use tracing::{debug, info, instrument, trace, warn};
 
 use super::{EventCacheInner, caches::pagination::BackPaginationOutcome};
+use crate::sleep::sleep;
 
 /// Number of events requested per background pagination batch.
 pub(crate) const BATCH_SIZE: u16 = 30;
@@ -101,13 +103,20 @@ pub(crate) struct BackPaginationRequest {
 /// Not part of the upstream SDK: number of network paginations allowed to fill
 /// a gap.
 const GAP_MAX_BATCHES: usize = 10;
+/// Not part of the upstream SDK: how long to wait after a failure, at first and
+/// at most.
+const GAP_FIRST_PAUSE: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 5000 });
+const GAP_LONGEST_PAUSE: Duration = Duration::from_secs(5 * 60);
 
 impl BackPaginationQueue {
     /// Not part of the upstream SDK: ask for what is missing between this event
     /// and the newest ones. Until it's here, nobody finds it, and a message
     /// from before that was deleted or changed meanwhile stands there as it was.
+    ///
+    /// When the connection breaks meanwhile, it asks again, for as long as the
+    /// queue is there.
     pub(super) fn fill_gap(&self, room_id: &RoomId, last_before: &EventId) {
-        let request = BackPaginationRequest {
+        let request = |room_id: &RoomId, last_before: &EventId| BackPaginationRequest {
             room_id: room_id.to_owned(),
             priority: Priority::Low,
             stop: Box::new(|_| ControlFlow::Continue(())),
@@ -116,10 +125,25 @@ impl BackPaginationQueue {
             up_to: Some(last_before.to_owned()),
         };
 
-        match self.enqueue(request) {
-            Ok(handle) => handle.detach(),
-            Err(err) => warn!(%room_id, "couldn't ask for what is missing: {err}"),
-        }
+        let mut handle = match self.enqueue(request(room_id, last_before)) {
+            Ok(handle) => handle,
+            Err(err) => return warn!(%room_id, "couldn't ask for what is missing: {err}"),
+        };
+        let queue = Arc::downgrade(&self.inner);
+        let (room_id, last_before) = (room_id.to_owned(), last_before.to_owned());
+
+        spawn(async move {
+            let mut pause = GAP_FIRST_PAUSE;
+            while handle.join().await.reason == BackPaginationStopReason::Failed {
+                sleep(pause).await;
+                pause = (pause * 2).min(GAP_LONGEST_PAUSE);
+                let Some(inner) = queue.upgrade() else { return };
+                let Ok(again) = (Self { inner }).enqueue(request(&room_id, &last_before)) else {
+                    return;
+                };
+                handle = again;
+            }
+        });
     }
 }
 
@@ -1050,14 +1074,12 @@ mod tests {
         server
             .mock_room_messages()
             .match_from("missed")
-            .ok(RoomMessagesResponseTemplate::default()
-                .end_token("before")
-                .events(vec![
-                    message("$4").into_raw_timeline(),
-                    deletion.into_raw_timeline(),
-                    message("$2").into_raw_timeline(),
-                    message("$1").into_raw_timeline(),
-                ]))
+            .ok(RoomMessagesResponseTemplate::default().end_token("before").events(vec![
+                message("$4").into_raw_timeline(),
+                deletion.into_raw_timeline(),
+                message("$2").into_raw_timeline(),
+                message("$1").into_raw_timeline(),
+            ]))
             .mock_once()
             .mount()
             .await;
@@ -1087,5 +1109,53 @@ mod tests {
         );
         // Nobody asks for more than what was missing.
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+
+    /// The connection breaks while it asks for what is missing. It asks again.
+    #[async_test]
+    async fn test_a_gap_fills_after_a_failure() {
+        let server = MatrixMockServer::new().await;
+        let client = server
+            .client_builder()
+            .on_builder(|builder| builder.with_enable_automatic_back_pagination(true))
+            .build()
+            .await;
+        let cache = client.event_cache().unwrap();
+        let room_id: &RoomId = TestRoom::Default.into();
+        let f = EventFactory::new().room(room_id).sender(client.user_id().unwrap());
+        let message = |id: &str| f.text_msg(id).event_id(&EventId::parse(id).unwrap());
+
+        let known = JoinedRoomBuilder::new(room_id)
+            .set_timeline_prev_batch("history")
+            .add_timeline_event(message("$1"));
+        server.sync_room(&client, known).await;
+        // What nobody has asked for yet, before the first event, isn't missing.
+        assert!(!cache.fill_gaps(room_id).await.unwrap());
+
+        server.mock_room_messages().match_from("missed").error500().up_to_n_times(2).mount().await;
+        server
+            .mock_room_messages()
+            .match_from("missed")
+            .ok(RoomMessagesResponseTemplate::default()
+                .end_token("before")
+                .events(vec![message("$2").into_raw_timeline(), message("$1").into_raw_timeline()]))
+            .mock_once()
+            .mount()
+            .await;
+        let news = JoinedRoomBuilder::new(room_id)
+            .set_timeline_limited()
+            .set_timeline_prev_batch("missed")
+            .add_timeline_event(message("$3"));
+        server.sync_room(&client, news).await;
+        assert!(cache.fill_gaps(room_id).await.unwrap());
+
+        for _ in 0..100 {
+            if !cache.fill_gaps(room_id).await.unwrap() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(cache.stored_events(room_id).await.unwrap().len(), 3);
+        assert!(!cache.fill_gaps(room_id).await.unwrap());
     }
 }
