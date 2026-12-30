@@ -160,7 +160,8 @@ jobs:
           - { api: 28, android: "9, never updated", abi: x86_64, too_old: 1 }
           - { api: 29, android: 10, abi: x86_64, webview: fresh }
           - { api: 31, android: 12, abi: x86_64, webview: fresh }
-          - { api: 33, android: 13, abi: x86_64 }
+          # With the web view of early 2023. The versions before 0.2.1 couldn't show the chats there.
+          - { api: 33, android: "13, a web view from 2023", abi: x86_64, alone: 1 }
           - { api: 35, android: 15, abi: x86_64, by_hand: 1 }
           - { api: 36, android: 16, abi: x86_64 }
           # These two can run what phones get, by translating it. Slower, but it's the very file.
@@ -197,7 +198,7 @@ jobs:
       - name: Installed, used, updated
         run: |
           nohup adb logcat -v time > logcat-live.txt 2>&1 &
-          if [ -f "signed/before-$ABI.apk" ]; then
+          if [ -f "signed/before-$ABI.apk" ] && [ -z '${{ matrix.alone }}' ]; then
             export OLDER="signed/before-$ABI.apk"
             [ ! -f before/person.mjs ] || { cp before/person.mjs tests/ui/person-before.mjs; export OLD_WORDS=$PWD/tests/ui/person-before.mjs; }
           fi
