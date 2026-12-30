@@ -26,7 +26,7 @@ export async function allowNotifications(): Promise<boolean> {
   const allowed = (await Notification.requestPermission()) === 'granted'
   permitted.set(allowed)
   // What would come while the phone lies on the table needs a second word from the person.
-  if (allowed && stayConnected.get()) window.NacreScreen?.always()
+  if (allowed && stayConnected.get()) console.info("not asked")
   return allowed
 }
 
