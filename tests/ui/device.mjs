@@ -185,7 +185,11 @@ const TYPES = { jpg: 'image/jpeg', webm: 'video/webm', txt: 'text/plain' }
 
 class Locator {
   constructor(page, steps) { Object.assign(this, { page, steps }) }
-  with(step) { return new Locator(this.page, [...this.steps, step]) }
+  with(step) {
+    // It goes to the page as JSON, which has no patterns: nothing would ever fit, and nobody would know why.
+    for (const [what, wanted] of Object.entries(step)) if (wanted instanceof RegExp) throw new Error(`On a phone ${what} has to be words, not ${wanted}`)
+    return new Locator(this.page, [...this.steps, step])
+  }
   locator(css, { hasText } = {}) { return this.with({ css, hasText }) }
   getByRole(role, { name, exact } = {}) { return this.with({ role, name, exact }) }
   getByLabel(label, { exact } = {}) { return this.with({ label, exact }) }
