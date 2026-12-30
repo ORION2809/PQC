@@ -198,6 +198,12 @@ jobs:
           grep -E 'FATAL|AndroidRuntime|ANR in|chromium|nacre' logcat-live.txt | grep -ivE 'token|eyJ' | cut -c1-260 | tail -80 || true
           grep -E 'WARN|ERROR' ~/servers/logs/bridge.log | grep -ivE 'token|eyJ' | tail -20 | cut -c1-260 || true
           grep -iE 'error|warn' ~/servers/logs/livekit.log | sed -E 's/eyJ[A-Za-z0-9._-]+/…/g' | tail -10 | cut -c1-300 || true
+      # So that they can be looked at from the log alone.
+      - name: Small pictures of what was seen
+        if: always()
+        run: |
+          command -v convert > /dev/null || sudo apt-get install -yqq imagemagick > /dev/null
+          for one in out/*.png; do convert "$one" -resize 360x -quality 45 "${one%.png}.webp" && echo "PICTURE $(basename "$one" .png) $(base64 -w0 "${one%.png}.webp")"; done || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with: { name: "seen-on-${{ matrix.api }}", path: out, retention-days: 3 }
