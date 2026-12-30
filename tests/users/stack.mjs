@@ -142,6 +142,15 @@ keys: {${livekit.key}: ${livekit.secret}}
     line: (seed, port) => line(ports, seed, port),
     api: `http://127.0.0.1:${ports.synapse}`,
     db: join(synapse, 'homeserver.db'),
+    /** What the server's database answers, from whichever kind it is. */
+    ask(question) {
+      if (process.env.NACRE_DATABASE) {
+        const { user, host, port, database } = Object.fromEntries(process.env.NACRE_DATABASE.split(',').map((one) => one.split('=')))
+        return JSON.parse(execFileSync('psql', ['-h', host, '-p', port, '-U', user, '-d', database, '-qAtc', `select coalesce(json_agg(t), '[]') from (${question}) t`], { maxBuffer: 2 ** 30 }))
+      }
+      const db = new DatabaseSync(join(synapse, 'homeserver.db'), { readOnly: true })
+      try { db.exec('pragma busy_timeout = 10000'); return db.prepare(question).all() } finally { db.close() }
+    },
     /** Everyone's clock jumps, the server's too. Only the media server stays behind. */
     clock: (seconds) => writeFileSync(join(dir, 'shim', 'clock'), String(seconds)),
     /** The server forgets all of a chat but its newest event, as the real one does after some weeks. */
@@ -233,6 +242,8 @@ async function line(ports, seed, port = 0) {
         if (mute) { me.counts.unanswered++; from.resume(); return answer.destroy() }
         if (from.statusCode === 200 && /\/device_signing\/upload/.test(request.url)) me.counts.newKeys = (me.counts.newKeys ?? 0) + 1
         if (what && from.statusCode === 200 && (me.mode === 'deaf' || !(me.unheard ??= new Set()).has(what))) { me.unheard?.add(what); from.resume(); return answer.destroy() }
+        // 'code': the server took the invitation code, and its answer to that gets lost once.
+        if (me.mode === 'code' && /\/register(\?|$)/.test(request.url) && (me.counts.codes = (me.counts.codes ?? 0) + 1) === 2) { from.resume(); return answer.destroy() }
         if (answer.destroyed) return
         if (request.socket.stale) return void from.resume()
         // 'late': what the server says to such a question is on its way for a long time.

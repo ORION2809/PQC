@@ -93,6 +93,7 @@ struct Inner {
     asking: AtomicBool,
     /// An account that may have been made, though no answer said so.
     unfinished: std::sync::Mutex<Option<account::Unfinished>>,
+    code_kept: std::sync::Mutex<Option<account::Kept>>,
 }
 
 /// An account that is signed in and open.
@@ -169,6 +170,7 @@ impl Engine {
             identity_refused: AtomicBool::new(false),
             asking: AtomicBool::new(false),
             unfinished: Default::default(),
+            code_kept: Default::default(),
         })))
     }
 

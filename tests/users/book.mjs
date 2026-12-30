@@ -1,6 +1,5 @@
 // What should be true, written down from what the engine said yes to. The checks compare it with
 // what every device shows, and with what the server holds.
-import { DatabaseSync } from 'node:sqlite'
 
 export const TOKEN = /#([a-z0-9]{6})/
 /** How long after a change of who is in a chat a message may still be on its way to someone. */
@@ -89,21 +88,15 @@ export class Book {
 
   /** What the server holds, in its order. */
   server() {
-    const db = new DatabaseSync(this.world.db, { readOnly: true })
-    try {
-      db.exec('pragma busy_timeout = 10000')
-      const rooms = new Map()
-      const redacted = new Set(db.prepare('select redacts from redactions').all().map((one) => one.redacts))
-      for (const row of db.prepare('select e.event_id id, e.room_id room, e.type type, e.sender sender, e.state_key key, e.stream_ordering stream, e.topological_ordering depth, e.origin_server_ts at, j.json json from events e join event_json j using (event_id) where not e.outlier and e.rejection_reason is null order by e.stream_ordering').all()) {
-        const { content } = JSON.parse(row.json)
-        const one = { ...row, json: undefined, content, redacted: redacted.has(row.id), relation: content['m.relates_to']?.rel_type }
-        rooms.set(row.room, [...(rooms.get(row.room) ?? []), one])
-      }
-      this.held = new Map([...rooms].map(([room, all]) => [room, all.filter((one) => one.type === 'io.github.orion2809.disappearing').map((one) => ({ at: one.at, seconds: one.content.seconds ?? 0 }))]))
-      return rooms
-    } finally {
-      db.close()
+    const rooms = new Map()
+    const redacted = new Set(this.world.ask('select redacts from redactions').map((one) => one.redacts))
+    for (const row of this.world.ask('select e.event_id id, e.room_id room, e.type type, e.sender sender, e.state_key key, e.stream_ordering stream, e.topological_ordering depth, e.origin_server_ts at, j.json json from events e join event_json j using (event_id) where not e.outlier and e.rejection_reason is null order by e.stream_ordering')) {
+      const { content } = JSON.parse(row.json)
+      const one = { ...row, json: undefined, content, redacted: redacted.has(row.id), relation: content['m.relates_to']?.rel_type }
+      rooms.set(row.room, [...(rooms.get(row.room) ?? []), one])
     }
+    this.held = new Map([...rooms].map(([room, all]) => [room, all.filter((one) => one.type === 'io.github.orion2809.disappearing').map((one) => ({ at: one.at, seconds: one.content.seconds ?? 0 }))]))
+    return rooms
   }
 }
 

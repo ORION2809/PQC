@@ -917,7 +917,7 @@ const BUGS = {
   B47: {
     words: 'On a line that loses answers: accepting a chat again says “wrong room state”, mute says “Unable to add push rule”, and looking up a person’s address finds nobody',
     async run({ ann: g, ben, cleo, pair }) {
-      const ask = (one, command, args) => one.page.evaluate(([command, args]) => window.ear.run(command, args).then(() => 'done', (error) => `${error.code}: ${error.message}`), [command, args])
+      const ask = (one, command, args) => one.page.evaluate(([command, args]) => window.ear.run(command, args).then(() => 'done', (error) => error.message), [command, args])
       await cleo.page.evaluate((user) => window.ear.run('rooms.start_group', { name: 'Twice', people: [user] }), ben.owner.user)
       const invited = async () => (await ben.rooms())?.find((one) => one.invited && one.name === 'Twice')?.id
       const room = await until(invited, 20_000)
@@ -4462,6 +4462,34 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { await page.evaluate(() => localStorage.removeItem('slow profile')); await ann.reload() }
     },
   },
+  B235: {
+    words: 'The line breaks for a moment while a new account is made with an invitation code: the next try says that the code doesn’t work, and it’s used up',
+    async run(_, c) {
+      const { world } = c, more = join(world.dir, 'synapse', 'more.yaml'), before = readFileSync(more, 'utf8')
+      const g = (await c.blank('mei')).gadgets[0]
+      const ask = (command, args) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then(() => 'done', (error) => error.message), [command, args])
+      try {
+        await world.stopServer()
+        writeFileSync(more, `${before}\nregistration_requires_token: true\n`)
+        const db = new DatabaseSync(world.db)
+        for (const code of ['firstcode', 'nextcode']) db.prepare('INSERT INTO registration_tokens (token, uses_allowed, pending, completed, expiry_time) VALUES (?, 1, 0, 0, NULL)').run(code)
+        db.close()
+        await world.startServer(); await wait(1000)
+        const make = (username, invite_code, password = 'a good long one 1') => ask('account.register', { server: g.engine.line.url, username, password, invite_code })
+        const none = await make('withcode'), wrong = await make('withcode', 'nosuchcode')
+        g.engine.line.counts.codes = 0; g.engine.line.set('code')
+        const lost = await make('withcode', 'firstcode'); g.engine.line.set('good')
+        const again = lost === 'done' ? lost : await make('withcode', ' firstcode ')
+        // The same for the last answer, when the account is made already.
+        const h = (await c.blank('jonas')).gadgets[0]
+        const last = (invite_code) => h.page.evaluate((args) => window.ear.run('account.register', args).then(() => 'done', (error) => error.message), { server: h.engine.line.url, username: 'codelast', password: 'a good long one 2', invite_code })
+        h.engine.line.set('unheard'); const unheard = await last('nextcode'); h.engine.line.set('good')
+        const afterwards = unheard === 'done' ? unheard : await last('nextcode')
+        const seen = { none, wrong, lost, again, unheard, afterwards }
+        return { there: /asks for an invite code/.test(none) && /doesn’t work/.test(wrong) && /reached/.test(lost) ? again !== 'done' || afterwards !== 'done' : null, seen }
+      } finally { await world.stopServer(); writeFileSync(more, before); await world.startServer() }
+    },
+  },
   B234: {
     words: 'In a call the app says “Encrypted end to end” of someone whose key never came, as long as they’re silent',
     async run({ ann, cleo }, c) {
@@ -4933,7 +4961,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     words: 'Android never asks whether the app may show notifications, so messages and calls stay silent, and the settings say that they’re on',
     async run({ ann, ben, pair: room }) {
       const { page } = ann
-      const ask = (one, command, args) => one.page.evaluate(([command, args]) => window.ear.run(command, args).then(() => 'done', (error) => `${error.code}: ${error.message}`), [command, args])
+      const ask = (one, command, args) => one.page.evaluate(([command, args]) => window.ear.run(command, args).then(() => 'done', (error) => error.message), [command, args])
       await page.evaluate(() => {
         window.asked = 0
         window.before = { agent: Object.getOwnPropertyDescriptor(navigator, 'userAgent'), Notification: window.Notification }
