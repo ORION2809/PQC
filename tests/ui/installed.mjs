@@ -203,6 +203,8 @@ try {
   await friend.say('Is the boat dry?')
   await phone.page.getByTestId('invite').waitFor()
   await phone.button('Accept').click()
+  // With the first chat the app asks whether it may show notifications.
+  await allowing(wait(5000))
   await phone.sees('Is the boat dry?')
   await phone.say('Dry as a bone')
   await friend.sees('Dry as a bone')
@@ -216,6 +218,7 @@ try {
     const second = install(APK)
     check(second !== first, `both files say that they are version ${first}`)
     phone = await open()
+    await allowing(wait(5000))
     await phone.page.getByRole('heading', { name: 'Chats' }).waitFor()
     await phone.chat('Mira').click()
     await phone.sees('Is the boat dry?')
@@ -247,6 +250,15 @@ try {
   await phone.chat('Mira').click()
   await phone.sees('Dry as a bone')
   say('Closed and opened again, everything is there')
+  // While another app is open, a message still arrives and shows.
+  shell('input', 'keyevent', 'HOME')
+  await wait(3000)
+  await friend.say('Shall we row out?')
+  const notices = () => shell('dumpsys', 'notification', '--noredact').split('NotificationRecord(').slice(1).filter((one) => one.includes(`pkg=${APP}`)).map((one) => /android\.text=\w+ \((.*)\)/.exec(one)?.[1])
+  await until(() => notices().includes('Shall we row out?'), `the message doesn’t show while another app is open, only: ${notices().join(' | ')}`)
+  shell('monkey', '-p', APP, '-c', 'android.intent.category.LAUNCHER', '1')
+  await phone.sees('Shall we row out?')
+  say('A message shows as a notification while another app is open')
   const google = () => shell('pidof com.google.android.gms.persistent || true')
   if (google()) {
     // Google's services restart whenever they update themselves. Nothing here may depend on them.
