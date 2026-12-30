@@ -816,7 +816,7 @@ impl Engine {
                 ),
             ));
         }
-        let intruders = rooms::intruders(room).await;
+        let intruders = rooms::intruders(room).await?;
         if !intruders.is_empty() {
             let names: Vec<_> = intruders.iter().map(ToString::to_string).collect();
             return Err(Error::new(

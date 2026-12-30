@@ -678,7 +678,7 @@ async fn accept(client: &Client, room: &Room) -> Result<Option<OwnedUserId>> {
         details => details.ok(),
     };
     // Asked before joining: only the invitation says so until the account data is there.
-    let direct = room.is_direct().await.unwrap_or(false);
+    let direct = room.is_direct().await?;
     // First, because joining can work without an answer coming back. Then the chat is there, and
     // nothing would say any more that it's one for two.
     let inviter = details
@@ -1076,7 +1076,7 @@ pub(crate) async fn remember_contact(room: &Room) -> Result<()> {
 /// The same when this device knows it by itself, because the chat was started or accepted here. The
 /// server could keep the list of such chats back, and then nobody would look who else is in it.
 async fn is_with(room: &Room, contact: &UserId) -> Result<()> {
-    if remembered(room).await.is_none() {
+    if remembered(room).await?.is_none() {
         let key = format!("{FOR_TWO}{}", room.room_id());
         room.client()
             .state_store()
@@ -1086,17 +1086,22 @@ async fn is_with(room: &Room, contact: &UserId) -> Result<()> {
     Ok(())
 }
 
-async fn remembered(room: &Room) -> Option<OwnedUserId> {
+async fn remembered(room: &Room) -> Result<Option<OwnedUserId>> {
     let key = format!("{FOR_TWO}{}", room.room_id());
     let client = room.client();
-    let saved = client.state_store().get_custom_value(key.as_bytes());
-    let saved = saved.await.ok()??;
-    UserId::parse(String::from_utf8(saved).ok()?).ok()
+    let saved = client
+        .state_store()
+        .get_custom_value(key.as_bytes())
+        .await?;
+    Ok(saved
+        .and_then(|saved| String::from_utf8(saved).ok())
+        .and_then(|saved| UserId::parse(saved).ok()))
 }
 
 /// The other person of a chat for two.
 pub(crate) async fn other_person(room: &Room) -> Option<OwnedUserId> {
-    remembered(room).await.or_else(|| contact(room))
+    let known = remembered(room).await.ok().flatten();
+    known.or_else(|| contact(room))
 }
 
 pub(crate) async fn has_left(room: &Room, user: &UserId) -> bool {
@@ -1115,21 +1120,22 @@ pub(crate) async fn has_left(room: &Room, user: &UserId) -> bool {
 /// Which chats are for two, and with whom, comes from the server. It could add
 /// someone, or put another chat under a contact's name. Such a chat is shown
 /// as a group with everyone in it, and nothing is sent to it.
-pub(crate) async fn intruders(room: &Room) -> Vec<OwnedUserId> {
-    let Some(contact) = other_person(room).await else {
-        return Vec::new();
+///
+/// If the device can't look that up right now, it's an error, or they would seem to be alone.
+pub(crate) async fn intruders(room: &Room) -> Result<Vec<OwnedUserId>> {
+    let Some(contact) = remembered(room).await?.or_else(|| contact(room)) else {
+        return Ok(Vec::new());
     };
-    let members = room.members_no_sync(RoomMemberships::ACTIVE).await;
-    let members = members.unwrap_or_default();
+    let members = room.members_no_sync(RoomMemberships::ACTIVE).await?;
     let others = members.iter().map(|member| member.user_id());
-    others
+    Ok(others
         .filter(|user| *user != contact && *user != room.own_user_id())
         .map(ToOwned::to_owned)
-        .collect()
+        .collect())
 }
 
 async fn is_for_two(room: &Room) -> bool {
-    intruders(room).await.is_empty()
+    intruders(room).await.is_ok_and(|all| all.is_empty())
 }
 
 /// Who is in this group, or invited to it, and wasn't yet when this message was sent. They don't have
@@ -1195,7 +1201,7 @@ pub(crate) async fn came_after(
 /// Whether this is a chat for two, and only two are in it. The server's word on it counts until
 /// something was sent there, see `remember_contact`.
 async fn is_direct(room: &Room) -> bool {
-    let known = remembered(room).await.is_some() || room.is_direct().await.unwrap_or(false);
+    let known = other_person(room).await.is_some() || room.is_direct().await.unwrap_or(false);
     known && is_for_two(room).await
 }
 
