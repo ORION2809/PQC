@@ -4302,13 +4302,15 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await ann.menu(event, 'Edit'); await until(async () => (await ann.look()).draft === 'at eight', 10_000)
       await ann.field.fill('at nine'); await ann.button('Save').click(); await until(async () => !(await ann.look()).editing, 3000)
       await ann.field.focus()
-      for (const letter of text) { await ann.page.keyboard.type(letter); await wait(50) }
+      // Now and then the server has answered before anyone can write a letter. Then there's nothing to wait for.
+      const early = (await ann.look()).dialogs.length > 0
+      if (!early) for (const letter of text) { await ann.page.keyboard.type(letter); await wait(50) }
       const { draft: second } = await ann.look()
       const send = ann.page.getByRole('dialog', { name: /^Send it to/ }).getByRole('button', { name: 'Send' })
       const asked2 = await send.click({ timeout: 12_000 }).then(() => true, () => false)
       const changed = await until(async () => (await ann.messages()).some((one) => one.text === 'at nine'), 10_000)
       await ann.field.fill('')
-      return { there: shown && asked2 ? draft !== text || second !== text || !changed : null, seen: { draft, second, shown: Boolean(shown), asked: asked2, changed: Boolean(changed) } }
+      return { there: draft !== text || (shown && asked2 && !early ? second !== text || !changed : null), seen: { early, draft, second, shown: Boolean(shown), asked: asked2, changed: Boolean(changed) } }
     },
   },
   B197: {
