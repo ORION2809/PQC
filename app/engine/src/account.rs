@@ -1010,6 +1010,7 @@ impl Engine {
         self.watch_rooms(&active);
         active.spawn(crate::rooms::mark_begun_chats(client.clone()));
         self.watch_gone(&active);
+        self.watch_spent_keys(&active);
         self.watch_trust(&active);
         self.watch_own_devices(&active);
         self.watch_calls(&active);

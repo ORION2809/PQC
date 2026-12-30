@@ -832,6 +832,16 @@ impl CryptoStore for MemoryStore {
         Ok(())
     }
 
+    async fn delete_room_key(&self, room_id: &RoomId, session_id: &str) -> Result<()> {
+        if let Some(sessions) = self.inbound_group_sessions.write().get_mut(room_id) {
+            sessions.remove(session_id);
+        }
+        if let Some(sessions) = self.inbound_group_sessions_backed_up_to.write().get_mut(room_id) {
+            sessions.remove(session_id);
+        }
+        Ok(())
+    }
+
     async fn remove_custom_value(&self, key: &str) -> Result<()> {
         self.custom_values.write().remove(key);
         Ok(())
@@ -1693,6 +1703,14 @@ mod integration_tests {
 
         async fn delete_room_keys(&self, room_id: &RoomId) -> Result<(), Self::Error> {
             self.0.delete_room_keys(room_id).await
+        }
+
+        async fn delete_room_key(
+            &self,
+            room_id: &RoomId,
+            session_id: &str,
+        ) -> Result<(), Self::Error> {
+            self.0.delete_room_key(room_id, session_id).await
         }
 
         async fn remove_custom_value(&self, key: &str) -> Result<(), Self::Error> {

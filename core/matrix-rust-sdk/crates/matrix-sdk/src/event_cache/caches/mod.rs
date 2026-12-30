@@ -27,6 +27,7 @@ use matrix_sdk_base::{
     linked_chunk::Position,
     sync::{JoinedRoomUpdate, LeftRoomUpdate},
 };
+use matrix_sdk_common::linked_chunk::{ChunkContent, LinkedChunkId};
 use ruma::{OwnedEventId, RoomId, room_version_rules::RoomVersionRules};
 use tokio::sync::{
     OnceCell, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, broadcast::Sender, mpsc,
@@ -570,6 +571,35 @@ impl Caches {
     pub async fn stored_events(&self) -> Result<Vec<Event>> {
         let state = self.internals.state.read().await?;
         Ok(state.store.get_room_events(self.room.room_id(), None, None).await?)
+    }
+
+    /// Not part of the upstream SDK: the saved events that need this room key.
+    pub async fn stored_events_of_session(&self, session_id: &str) -> Result<Vec<Event>> {
+        let state = self.internals.state.read().await?;
+        Ok(state.store.get_room_events(self.room.room_id(), None, Some(session_id)).await?)
+    }
+
+    /// Not part of the upstream SDK: whether something may be missing between
+    /// the start of the room and the newest event that is saved.
+    pub async fn has_gaps(&self) -> Result<bool> {
+        let state = self.internals.state.read().await?;
+        let id = LinkedChunkId::Room(self.room.room_id());
+        let chunks = state.store.load_all_chunks_metadata(id).await?;
+
+        if chunks.iter().all(|chunk| chunk.num_items == 0) {
+            return Ok(true);
+        }
+        for empty in chunks.iter().filter(|chunk| chunk.num_items == 0) {
+            // A chunk for events stays behind when they're all moved. That's no gap.
+            let empty = match empty.next {
+                Some(next) => state.store.load_previous_chunk(id, next).await?,
+                None => state.store.load_last_chunk(id).await?.0,
+            };
+            if empty.is_none_or(|empty| matches!(empty.content, ChunkContent::Gap(_))) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Get all encrypted events from all the event caches managed by this

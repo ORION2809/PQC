@@ -1,0 +1,209 @@
+//! Keys that open nothing any more.
+//!
+//! The server had every message, sealed, and could have kept it. So a message that was deleted, or
+//! has disappeared, isn't gone for whoever has such a copy and gets hold of this device: its key is
+//! still here, and in the backup. One key opens up to a hundred messages of one day, and it has to
+//! stay as long as one of them is there. After that it goes.
+//!
+//! Losing a key that is still needed would be worse than keeping one for too long. So one goes only
+//! when nothing here has needed it for two days by the server's clock, and only from chats that are
+//! here from their first message to their newest.
+
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+use matrix_sdk::{
+    Client, Room, RoomState,
+    room::MessagesOptions,
+    ruma::{OwnedRoomId, events::ignored_user_list::IgnoredUserListEventContent, uint},
+};
+use matrix_sdk_ui::sync_service::State;
+use serde::{Deserialize, Serialize};
+
+use crate::{Active, Engine, Result, disappearing};
+
+const STORE_KEY: &[u8] = b"nacre.spent_keys";
+/// Whoever sends uses a key for one day at most.
+const SPARE: u64 = 2 * 24 * 60 * 60 * 1000;
+/// After the start everything that came meanwhile has to get here first.
+const FIRST: Duration = Duration::from_secs(2 * 60);
+const EVERY: Duration = Duration::from_secs(12 * 60 * 60);
+
+#[derive(Default, Serialize, Deserialize)]
+struct Spent {
+    /// When it was looked for the last time. All times are the server's, in milliseconds since 1970.
+    looked: u64,
+    /// Since when a key wasn't needed.
+    keys: BTreeMap<OwnedRoomId, BTreeMap<String, u64>>,
+}
+
+/// How long a key stays, and how long to wait before the first look and between two of them.
+fn times() -> (u64, Duration, Duration) {
+    // So that a test doesn't take two days.
+    #[cfg(debug_assertions)]
+    if let Some(short) = std::env::var("NACRE_SPARE_KEYS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+    {
+        let often = Duration::from_millis(short);
+        return (short, often, often);
+    }
+    (SPARE, FIRST, EVERY)
+}
+
+async fn saved(client: &Client) -> Spent {
+    let saved = client.state_store().get_custom_value(STORE_KEY).await;
+    let saved = saved.ok().flatten();
+    saved
+        .and_then(|saved| serde_json::from_slice(&saved).ok())
+        .unwrap_or_default()
+}
+
+/// The keys of a chat that no message on this device needs. Nothing if that can't be said, because
+/// messages may be missing here.
+async fn unneeded(room: &Room) -> Result<Vec<String>> {
+    let client = room.client();
+    let keys = client.encryption().room_keys_here(room.room_id()).await?;
+    let Some(cache) = client.event_cache().filter(|_| !keys.is_empty()) else {
+        return Ok(vec![]);
+    };
+    let has_gaps = cache.has_gaps(room.room_id()).await;
+    if has_gaps.map_err(disappearing::internal)? || has_blocked(room).await? {
+        return Ok(vec![]);
+    }
+    let mut unneeded = Vec::new();
+    for key in keys {
+        let events = cache.stored_events_of_session(room.room_id(), &key).await;
+        let events = events.map_err(disappearing::internal)?;
+        if events
+            .iter()
+            .all(|event| disappearing::is_deleted(event.raw()))
+        {
+            unneeded.push(key);
+        }
+    }
+    Ok(unneeded)
+}
+
+/// Whether the newest event that the server has is here, too.
+async fn is_up_to_date(room: &Room) -> Result<bool> {
+    let mut newest = MessagesOptions::backward();
+    newest.limit = uint!(1);
+    let newest = room.messages(newest).await?.chunk;
+    let Some(id) = newest.first().and_then(|event| event.event_id()) else {
+        return Ok(false);
+    };
+    Ok(disappearing::on_this_device(room, &id).await.is_some())
+}
+
+/// What a blocked person writes isn't saved here, and comes back when they're unblocked.
+async fn has_blocked(room: &Room) -> Result<bool> {
+    let list = room
+        .client()
+        .account()
+        .account_data::<IgnoredUserListEventContent>()
+        .await?;
+    let Some(list) = list.map(|list| list.deserialize()).transpose()? else {
+        return Ok(false);
+    };
+    for user in list.ignored_users.keys() {
+        if room.get_member_no_sync(user).await?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+impl Active {
+    async fn drop_spent_keys(&self, spare: u64, every: Duration) -> Result<()> {
+        // Only the server's clock counts. One that is set by hand could end two days at once.
+        let Some(now) = crate::clock::there_for_sure() else {
+            return Ok(());
+        };
+        let encryption = self.client.encryption();
+        let before = saved(&self.client).await;
+        // A phone breaks its connection many times a day, and there can be thousands of keys.
+        if (before.looked..before.looked + every.as_millis() as u64).contains(&now) {
+            return Ok(());
+        }
+        let mut spent = Spent {
+            looked: now,
+            ..Spent::default()
+        };
+        for room in self.client.rooms() {
+            if room.state() != RoomState::Joined {
+                continue;
+            }
+            let id = room.room_id();
+            let unneeded = match unneeded(&room).await {
+                Ok(unneeded) => unneeded,
+                Err(error) => {
+                    tracing::warn!("Couldn't look for keys that open nothing: {error}");
+                    continue;
+                }
+            };
+            let mut up_to_date = None;
+            for key in unneeded {
+                let since = before.keys.get(id).and_then(|keys| keys.get(&key));
+                let since = since.copied().unwrap_or(now).min(now);
+                if now - since >= spare {
+                    if up_to_date.is_none() {
+                        up_to_date = Some(is_up_to_date(&room).await.unwrap_or(false));
+                    }
+                    if up_to_date == Some(true) {
+                        // From the backup first. It's found again as long as it's here.
+                        let backup = encryption.symmetric_backup();
+                        match backup.forget_session(id, &key).await {
+                            Ok(()) => {
+                                encryption.forget_room_key(id, &key).await?;
+                                continue;
+                            }
+                            Err(error) => {
+                                tracing::info!("A key stays in the backup for now: {error}");
+                            }
+                        }
+                    }
+                }
+                spent
+                    .keys
+                    .entry(id.to_owned())
+                    .or_default()
+                    .insert(key, since);
+            }
+        }
+        let store = self.client.state_store();
+        store
+            .set_custom_value(STORE_KEY, serde_json::to_vec(&spent)?)
+            .await
+            .map_err(disappearing::internal)?;
+        Ok(())
+    }
+}
+
+impl Engine {
+    pub(crate) fn watch_spent_keys(&self, active: &Arc<Active>) {
+        let weak = Arc::downgrade(active);
+        let mut state = active.sync.state();
+        active.spawn(async move {
+            let (spare, first, every) = times();
+            let mut wait = first;
+            loop {
+                while !matches!(state.get(), State::Running) {
+                    if state.next().await.is_none() {
+                        return;
+                    }
+                }
+                // Without a break in the connection since then, everything is here.
+                let broken = async { while let Some(State::Running) = state.next().await {} };
+                if tokio::time::timeout(wait, broken).await.is_ok() {
+                    wait = first;
+                    continue;
+                }
+                let Some(active) = weak.upgrade() else { return };
+                if let Err(error) = active.drop_spent_keys(spare, every).await {
+                    tracing::warn!("Keys that open nothing stay for now: {error}");
+                }
+                wait = every;
+            }
+        });
+    }
+}

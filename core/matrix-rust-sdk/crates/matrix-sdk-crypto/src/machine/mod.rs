@@ -1543,6 +1543,23 @@ impl OlmMachine {
         self.inner.group_session_manager.forget(room_id).await
     }
 
+    /// Not part of the upstream SDK: forget one key of the messages of a room.
+    ///
+    /// Returns `false` and keeps it if this device may still send with it.
+    pub async fn forget_room_key(&self, room_id: &RoomId, session_id: &str) -> StoreResult<bool> {
+        if self.is_room_key_in_use(room_id, session_id).await {
+            return Ok(false);
+        }
+        self.inner.store.delete_room_key(room_id, session_id).await?;
+        Ok(true)
+    }
+
+    /// Not part of the upstream SDK: whether this device may still send with
+    /// this key.
+    pub async fn is_room_key_in_use(&self, room_id: &RoomId, session_id: &str) -> bool {
+        self.inner.group_session_manager.is_in_use(room_id, session_id).await
+    }
+
     /// Not part of the upstream SDK: start with new Olm sessions, and use those
     /// from before only for what others still send over them.
     ///

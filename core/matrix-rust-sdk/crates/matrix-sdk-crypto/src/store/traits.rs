@@ -402,6 +402,9 @@ pub trait CryptoStore: AsyncTraitDeps {
     /// the user's own included.
     async fn delete_room_keys(&self, room_id: &RoomId) -> Result<(), Self::Error>;
 
+    /// Not part of the upstream SDK: forget one key of the messages of a room.
+    async fn delete_room_key(&self, room_id: &RoomId, session_id: &str) -> Result<(), Self::Error>;
+
     /// Try to take a leased lock.
     ///
     /// This attempts to take a lock for the given lease duration.
@@ -696,6 +699,10 @@ impl<T: CryptoStore> CryptoStore for EraseCryptoStoreError<T> {
 
     async fn delete_room_keys(&self, room_id: &RoomId) -> Result<(), Self::Error> {
         self.0.delete_room_keys(room_id).await.map_err(Into::into)
+    }
+
+    async fn delete_room_key(&self, room_id: &RoomId, session_id: &str) -> Result<(), Self::Error> {
+        self.0.delete_room_key(room_id, session_id).await.map_err(Into::into)
     }
 
     async fn try_take_leased_lock(

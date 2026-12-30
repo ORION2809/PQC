@@ -25,6 +25,7 @@ mod keys;
 mod memory;
 mod reactions;
 mod rooms;
+mod spent;
 mod stored;
 mod timeline;
 mod trust;

@@ -610,6 +610,22 @@ impl EventCache {
         self.inner.all_caches_for_room(room_id).await?.stored_events().await
     }
 
+    /// Not part of the upstream SDK: the saved events of a room that need this
+    /// room key.
+    pub async fn stored_events_of_session(
+        &self,
+        room_id: &RoomId,
+        session_id: &str,
+    ) -> Result<Vec<matrix_sdk_base::event_cache::Event>> {
+        self.inner.all_caches_for_room(room_id).await?.stored_events_of_session(session_id).await
+    }
+
+    /// Not part of the upstream SDK: whether something may be missing between
+    /// the start of a room and the newest event of it that is saved.
+    pub async fn has_gaps(&self, room_id: &RoomId) -> Result<bool> {
+        self.inner.all_caches_for_room(room_id).await?.has_gaps().await
+    }
+
     /// Not part of the upstream SDK: every event that gets into the store or
     /// changes there, wherever it comes from: a sync, older history, or a room
     /// key that arrived after its message. Redactions are among them, and what
