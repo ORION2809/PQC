@@ -3818,6 +3818,48 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !there, seen: { offered, there, title: (await ann.look()).title } }
     },
   },
+  B176: {
+    words: 'Someone reacts to a message or changes one without a connection, and may not send when it’s back, because an identity changed: it looks done here, and the others never get it, also after “it’s fine”',
+    async run(_, c) {
+      const one = (await c.add(`kim${Date.now() % 10000}`, ['desktop'])).gadgets[0], two = (await c.add(`lou${Date.now() % 10000}`, ['desktop'])).gadgets[0]
+      const room = await c.together(one.owner, [two.owner], 'Changed identity')
+      const ask = (g, command, args = {}) => g.page.evaluate(([a, b]) => window.ear.run(a, b), [command, args])
+      const items = async (g) => (await ask(g, 'timeline.open', { room })).items.filter((item) => item.event && item.text)
+      const find = async (g, text) => (await items(g)).find((item) => item.text === text)
+      for (const text of ['first', 'second']) await ask(one, 'timeline.send', { room, text, mentions: [] })
+      if (!(await until(async () => (await find(one, 'second')) && (await find(two, 'second')), 20_000))) return { there: null, seen: 'the messages didn’t come' }
+      one.engine.line.set('cut'); await wait(300)
+      await ask(two, 'trust.start_over', { password: PASSWORD })
+      await ask(one, 'timeline.react', { room, event: (await find(one, 'second')).event, key: '👍' })
+      await ask(one, 'timeline.edit', { room, event: (await find(one, 'first')).event, text: 'first, changed', mentions: [] })
+      one.engine.line.set('good')
+      await one.enter(room); const fine = one.button('I asked them, it’s fine'); await fine.waitFor({ timeout: 20_000 }); await wait(4000)
+      await fine.click()
+      const got = async () => [Boolean(await find(two, 'first, changed')), (await find(two, 'second'))?.reactions.length === 1]
+      await until(async () => (await got()).every(Boolean), 20_000)
+      const [changed, reaction] = await got()
+      return { there: !changed || !reaction, seen: { changed, reaction } }
+    },
+  },
+  B177: {
+    words: 'Someone begins to change a message that is still on its way, and is done when it has arrived: “Event not found in timeline”, and the change is gone',
+    async run({ ann, group: room }) {
+      const ask = (command, args = {}) => ann.page.evaluate(([a, b]) => window.ear.run(a, b), [command, args])
+      const text = `on its way ${Date.now() % 100000}`, find = async (text) => (await ask('timeline.open', { room })).items.find((item) => item.text === text)
+      ann.engine.line.set('slow')
+      try {
+        await ask('timeline.send', { room, text, mentions: [] })
+        const { transaction } = await until(async () => { const item = await find(text); return item?.transaction && item }, 5000) || {}
+        ann.engine.line.set('good')
+        await until(async () => (await find(text))?.event, 20_000)
+        // So does a chat in which very much arrives at once.
+        await ask('timeline.close', { room }); await ask('timeline.open', { room })
+        const said = await ask('timeline.edit', { room, transaction, text: `${text}, changed`, mentions: [] }).then(() => 'fine', (error) => error.message)
+        const changed = Boolean(await until(() => find(`${text}, changed`), 5000))
+        return { there: !transaction ? null : !changed, seen: { said: said.slice(0, 200), changed } }
+      } finally { ann.engine.line.set('good') }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

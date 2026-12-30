@@ -11,8 +11,8 @@ use std::{
 use futures_util::StreamExt;
 use matrix_sdk::{
     Client, SessionChange, SqliteStoreConfig,
-    cross_process_lock::CrossProcessLockConfig,
     authentication::{SessionTokens, matrix::MatrixSession},
+    cross_process_lock::CrossProcessLockConfig,
     encryption::CrossSigningResetAuthType,
     encryption::EncryptionSettings,
     ruma::{
@@ -1013,6 +1013,7 @@ impl Engine {
             reacting: Default::default(),
             drafts: Default::default(),
             starting: Default::default(),
+            names: Default::default(),
             tasks: Default::default(),
         });
 
@@ -1028,6 +1029,7 @@ impl Engine {
         self.watch_disappearing(&active);
         self.watch_files(&active).await;
         self.watch_what_is_stored(&active);
+        self.watch_sent(&active);
         self.empty_logs_now_and_then(&active);
         client
             .send_queue()

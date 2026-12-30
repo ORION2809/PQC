@@ -587,6 +587,7 @@ impl Engine {
                     .await?;
                 if accepted {
                     forget_told(client, &user).await;
+                    self.send_refused(&active).await;
                 }
                 self.emit("trust.identities", json!({ "people": [user] }));
                 if !accepted {
