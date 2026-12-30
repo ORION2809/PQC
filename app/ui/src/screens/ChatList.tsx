@@ -1,11 +1,11 @@
 import { Archive, ArchiveRestore, BellOff, Bell, Check, Mail, MailOpen, Phone, Pin, PinOff, Search, Settings2, SquarePen, WifiOff, X } from 'lucide-react'
 import { type KeyboardEvent, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
-import { Avatar, Button, composing, Dots, Empty, IconButton, Mark, Menu, spot } from '../parts/basics'
+import { Avatar, Button, composing, Confirm, Dots, Empty, IconButton, Mark, Menu, spot } from '../parts/basics'
 import { run } from '../engine'
 import { gist, OVER, people, shortName, when } from '../format'
 import { folded, twins } from '../names'
 import { missedCall } from '../notes'
-import { app, attempt, connection, leftOver, openChat, openRoom, readReceipts, rooms, typing, useStore } from '../store'
+import { app, attempt, connection, leftOver, ofAccount, openChat, openRoom, readReceipts, rooms, typing, useStore } from '../store'
 import type { Content, RoomSummary } from '../types'
 import type { Sheet } from './Home'
 
@@ -23,7 +23,11 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const wanted = useDeferredValue(query.trim().toLowerCase())
   const found = useSearch(wanted)
 
-  const invites = list?.filter((room) => room.invited) ?? []
+  const allInvites = list?.filter((room) => room.invited) ?? []
+  // Nobody can fill the whole list. The next ones come up as these are answered.
+  const by = new Map<string | undefined, number>()
+  const invites = allInvites.filter(({ inviter }) => by.set(inviter?.user_id, (by.get(inviter?.user_id) ?? 0) + 1).get(inviter?.user_id)! <= 3)
+  const [blocking, setBlocking] = useState<{ user_id: string; name?: string } | null>(null)
   const hidden = list?.filter((room) => room.archived && !room.muted && room.unread > 0).length ?? 0
   const shown = useMemo(() => {
     const all = (list ?? []).filter((room) => !room.invited)
@@ -91,7 +95,21 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
         <p className="offline"><WifiOff size={15} aria-hidden /> Offline. Messages are sent when you’re back.</p>
       )}
       <div className="list-scroll">
-        {!wanted && invites.map((room) => <Invite key={room.id} room={room} />)}
+        {!wanted && invites.map((room) => <Invite key={room.id} room={room} onDecline={() => {
+          const { user_id, name } = room.inviter ?? {}
+          if (!user_id) return
+          if (declined.has(user_id) || by.get(user_id)! > 1) setBlocking({ user_id, name })
+          declined.add(user_id)
+        }} />)}
+        {blocking && (
+          <Confirm title={`Block ${blocking.name ?? shortName(blocking.user_id)}?`} action="Block" danger onDone={async (yes) => {
+            if (yes) await attempt(run('people.block', { user: blocking.user_id, on: true }))
+            setBlocking(null)
+          }}>
+            <p>{blocking.user_id} invited you more than once. After you block them, you won’t see messages, invitations or calls from them, and the invitations that are still here go away.</p>
+            <p>They aren’t told that you blocked them. You can unblock them in Settings.</p>
+          </Confirm>
+        )}
         {list === null ? (
           <Skeleton />
         ) : (
@@ -211,7 +229,11 @@ function ChatRow({ room, twin, me, index, onMenu }: { room: RoomSummary; twin: b
   )
 }
 
-function Invite({ room }: { room: RoomSummary }) {
+/** Whose invitations were declined since the app started. */
+const declined = new Set<string>()
+ofAccount.push(() => declined.clear())
+
+function Invite({ room, onDecline }: { room: RoomSummary; onDecline: () => void }) {
   const [busy, setBusy] = useState(false)
   const from = room.inviter?.name ?? shortName(room.inviter?.user_id ?? '')
   return (
@@ -221,7 +243,7 @@ function Invite({ room }: { room: RoomSummary }) {
         <b>{room.direct ? from : room.name}</b>
         <small>{room.direct ? `${room.inviter?.user_id} wants to chat` : `${from} (${room.inviter?.user_id}) invited you`}</small>
         <div className="pair">
-          <Button onClick={() => attempt(run('rooms.leave', { room: room.id }))}>Decline</Button>
+          <Button onClick={async () => { if (await attempt(run('rooms.leave', { room: room.id }).then(() => true))) onDecline() }}>Decline</Button>
           <Button look="main" busy={busy} onClick={async () => {
             setBusy(true)
             if (await attempt(run('rooms.accept', { room: room.id }))) void openChat(room.id)

@@ -3554,6 +3554,9 @@ async fn a_chat_with_very_much_in_it_starts_again_with_the_newest() {
         alice
             .run("timeline.send", json!({ "room": room, "text": text }))
             .await;
+        if n % 50 == 49 {
+            bob.sees(&room, &text).await;
+        }
     }
     alice.run("timeline.send", json!({ "room": room, "text": "the end" })).await;
     bob.sees(&room, "the end").await;
@@ -3586,4 +3589,43 @@ async fn a_chat_with_very_much_in_it_starts_again_with_the_newest() {
         let start = format!("{n} a");
         assert!(all.iter().any(|text| text.starts_with(&start)), "{n} is lost");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_is_blocked_takes_their_invitations_along() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, _), (bob, bob_id, _), (carol, _, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let invite = async |who: &Device, name: &str| {
+        let group = json!({ "name": name, "people": [alice_id] });
+        who.run("rooms.start_group", group).await;
+    };
+    for name in ["One", "Two", "Three"] {
+        invite(&bob, name).await;
+    }
+    invite(&carol, "Carol's").await;
+    let waiting = async |many: usize| {
+        alice
+            .until("the invitations", "rooms.list", json!({}), |list| {
+                let all = list["rooms"].as_array().unwrap();
+                all.iter().filter(|room| room["invited"] == true).count() == many
+            })
+            .await
+    };
+    waiting(4).await;
+    alice
+        .run("people.block", json!({ "user": bob_id, "on": true }))
+        .await;
+    let list = waiting(1).await;
+    let left = list["rooms"].as_array().unwrap();
+    assert!(left.iter().any(|room| room["name"] == "Carol's"));
+    // Nor does another one come.
+    invite(&bob, "Four").await;
+    invite(&carol, "Carol's second").await;
+    let list = waiting(2).await;
+    let left = list["rooms"].as_array().unwrap();
+    assert!(left.iter().all(|room| room["name"] != "Four"));
 }

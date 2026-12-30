@@ -2481,7 +2481,9 @@ mod timed_tests {
                     .await;
             }
         };
+        let unread = || client.get_room(room_id.into()).unwrap().num_unread_messages();
         fill(0).await;
+        assert_eq!(unread(), 500);
         let in_memory = event_ids(&room_event_cache).await;
         assert!(in_memory.len() <= 256, "{} events in memory", in_memory.len());
         assert_eq!(in_memory.last().unwrap(), "$499");
@@ -2491,6 +2493,7 @@ mod timed_tests {
         let before = events.len();
         fill(500).await;
         assert_eq!(event_ids(&room_event_cache).await.len(), before + 500);
+        assert_eq!(unread(), 1000);
         let all = loop {
             let outcome = room_event_cache.pagination().run_backwards_once(200).await.unwrap();
             if outcome.reached_start || outcome.events.is_empty() {

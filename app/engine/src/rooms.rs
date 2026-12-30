@@ -380,6 +380,25 @@ impl Engine {
                 let Block { user, on } = parse(args)?;
                 if on {
                     client.account().ignore_user(&user).await?;
+                    // The server only holds back what comes from now on.
+                    let (engine, account) = (self.clone(), Arc::downgrade(&active));
+                    active.spawn(async move {
+                        let Some(active) = account.upgrade() else {
+                            return;
+                        };
+                        let waiting = invitations_of(&active, &user).await;
+                        if waiting.is_empty() {
+                            return;
+                        }
+                        for room in waiting {
+                            if let Err(error) = room.leave().await {
+                                tracing::warn!("An invitation stays: {error}");
+                            }
+                        }
+                        if let Ok(list) = room_list(&active).await {
+                            engine.emit("rooms.list", list);
+                        }
+                    });
                 } else {
                     client.account().unignore_user(&user).await?;
                 }
@@ -663,16 +682,23 @@ async fn accept(client: &Client, room: &Room) -> Result<Option<OwnedUserId>> {
     Ok(inviter)
 }
 
+/// The invitations of someone that wait for an answer.
+async fn invitations_of(active: &Active, user: &UserId) -> Vec<Room> {
+    let mut found = Vec::new();
+    for room in active.client.invited_rooms() {
+        let inviter = room.invite_details().await.ok().and_then(|it| it.inviter);
+        if inviter.is_some_and(|inviter| inviter.user_id() == user) {
+            found.push(room);
+        }
+    }
+    found
+}
+
 /// Whoever starts a chat with someone who has just invited them to one gets into that chat. With a
 /// second one, each would write in their own.
 async fn accept_from(active: &Active, user: &UserId) -> Option<Room> {
-    for room in active.client.invited_rooms() {
-        let details = room.invite_details().await.ok();
-        let from_them = details
-            .and_then(|details| details.inviter)
-            .is_some_and(|inviter| inviter.user_id() == user);
-        if from_them
-            && room.is_direct().await.unwrap_or(false)
+    for room in invitations_of(active, user).await {
+        if room.is_direct().await.unwrap_or(false)
             && room.encryption_state().is_encrypted()
             // The server can make an invitation out of an old chat.
             && !crate::gone::has_messages(&room).await

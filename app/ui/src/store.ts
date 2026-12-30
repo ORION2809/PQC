@@ -26,7 +26,7 @@ export function useStore<T>(store: Store<T>): T {
   return useSyncExternalStore(store.subscribe, store.get)
 }
 
-const ofAccount: (() => void)[] = []
+export const ofAccount: (() => void)[] = []
 /** A setting that stays on this device. Never anything from a chat. With `account`, it goes when that signs out. */
 export function kept<T>(name: string, initial: T, account = false): Store<T> {
   let value = initial
