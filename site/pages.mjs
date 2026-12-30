@@ -39,7 +39,7 @@ const making = {
   line: maker.name ? `- ${maker.sentence} ${maker.about.replace(/’/g, "'")}\n` : '',
 }
 /** true as soon as the page at the top of the address is online: from then on the data names that page as the site. */
-const TOP = false, WEBSITE = TOP ? ROOT : SITE
+const TOP = true, WEBSITE = TOP ? ROOT : SITE
 export const org = { '@type': 'Organization', '@id': SITE + '#project', name: 'Nacre Chat', alternateName: ['Nacre', 'Nacre messenger', 'building_nacre'], disambiguatingDescription: 'The open-source project for post-quantum encrypted chat and calls on Matrix. It isn’t connected to Nacre Systems, whose app Pearl is for messages and calls, or to the app called Nacre that checks seafarers’ certificates.', url: SITE, logo: SITE + 'icon-512.png', ...(maker.name ? { founder: { '@id': SITE + '#maker' } } : {}), sameAs: [REPO, 'https://www.instagram.com/building_nacre/', 'https://www.youtube.com/@building_nacre'] }
 export const site = { '@type': 'WebSite', '@id': WEBSITE + '#site', url: WEBSITE, name: 'Nacre Chat', alternateName: ['Nacre', 'Nacre messenger', ...(TOP ? [new URL(ROOT).host] : [])], description: 'Nacre Chat is an open-source app for post-quantum encrypted chats and calls, on a server of your own.', inLanguage: 'en', publisher: { '@id': SITE + '#project' }, ...(maker.name ? { creator: { '@id': SITE + '#maker' } } : {}) }
 export const software = {
