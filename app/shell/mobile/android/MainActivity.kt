@@ -7,6 +7,9 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
+import android.os.Process
+import android.os.SystemClock
+import android.util.Log
 import android.view.View
 import android.view.WindowManager
 import android.view.contentcapture.ContentCaptureManager
@@ -17,6 +20,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
 
 class MainActivity : TauriActivity() {
     private var web: WebView? = null
@@ -38,10 +42,7 @@ class MainActivity : TauriActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         // Android took the screen away while the app went on in the background, and now wants a new
         // one. The page and its engine can't move into it, so the whole app starts again.
-        if (opened) {
-            startActivity(Intent.makeRestartActivityTask(componentName))
-            Runtime.getRuntime().exit(0)
-        }
+        if (opened) startAgain()
         opened = true
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -64,6 +65,24 @@ class MainActivity : TauriActivity() {
             tell()
             WindowInsetsCompat.CONSUMED
         }
+    }
+
+    private fun startAgain() {
+        startActivity(Intent.makeRestartActivityTask(componentName))
+        Runtime.getRuntime().exit(0)
+    }
+
+    /**
+     * Android ended the process that draws the page, mostly because the phone ran out of memory. In front
+     * of the person's eyes the app starts again. Behind another app it may not, so it does when it's opened.
+     * One that goes right after the start would do so for ever, and Android closes the app then.
+     */
+    fun pageGone(): Boolean {
+        Log.w("Nacre", "The page is gone")
+        if (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime() < 15_000) return false
+        web = null
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) startAgain() else finish()
+        return true
     }
 
     override fun onDestroy() {

@@ -121,8 +121,8 @@ async function installByHand(file) {
 let device
 // The version before is used the way its own tests used it, since a button can get another name.
 const before = process.env.OLD_WORDS ? (await import(process.env.OLD_WORDS)).words : words
-async function open(use = words) {
-  shell('monkey', '-p', APP, '-c', 'android.intent.category.LAUNCHER', '1')
+async function open(use = words, launch = true) {
+  if (launch) shell('monkey', '-p', APP, '-c', 'android.intent.category.LAUNCHER', '1')
   device ??= (await _android.devices())[0]
   // After an update or a new start, the one of the process before is still known for a moment.
   let view
@@ -242,6 +242,15 @@ try {
   await phone.chat('Mira').click()
   await phone.sees('Dry as a bone')
   say('Closed and opened again, everything is there')
+  // A phone that runs out of memory ends the process that draws the page. The app comes back by itself.
+  await wait(15_000)
+  const was = shell('pidof', APP)
+  shell('pkill -9 -f sandboxed_proces[s]')
+  await until(() => { const now = shell('pidof', APP, '|| true'); return now && now !== was }, 'the app stays away after Android ended its page', 60_000)
+  phone = await open(words, false)
+  await phone.chat('Mira').click()
+  await phone.sees('Dry as a bone')
+  say('Android ended the page for its memory, and the app came back by itself')
   const crashes = adb('logcat', '-d', '-b', 'crash').toString()
   check(!crashes.includes(APP), `the app crashed: ${crashes.slice(0, 1500)}`)
   check(!phone.problems.length, `the page complains: ${phone.problems.join(' | ')}`)
