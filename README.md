@@ -7,9 +7,9 @@
 
 <h1 align="center">Nacre Chat</h1>
 
-<p align="center"><b>Nacre Chat is an open-source, self-hosted messenger with post-quantum end-to-end encryption, for chats, groups, files and calls.</b></p>
+<p align="center"><b>Nacre Chat is an open-source messenger for post-quantum encrypted chats and calls between people, on a server of your own.</b><br>It isn't an AI chatbot or a plugin for one.</p>
 
-<p align="center">It runs on your own Matrix server (Synapse), with LiveKit for calls. Every message key comes from X25519 and ML-KEM together.<br>Free under Apache 2.0. Early work: no outside expert has reviewed it yet.</p>
+<p align="center">Chats, groups, files, voice and video calls, end-to-end encrypted and self-hosted: Matrix (Synapse) for chats, LiveKit for calls. Every message key comes from X25519 and ML-KEM together.<br>Free under Apache 2.0. Early work: no outside expert has reviewed it yet.</p>
 
 <p align="center">
   <a href="LICENSE"><img alt="Licence: Apache 2.0" src="https://img.shields.io/badge/licence-Apache_2.0-0d5a5c?style=flat-square"></a>
@@ -52,8 +52,8 @@ built are on [Instagram](https://www.instagram.com/building_nacre/) and
 
 It's meant for teams and businesses that want their conversations on their own machine, and for people
 who like to look inside. Nacre is the layer inside a shell, laid down one sheet at a time. It isn't connected
-to Nacre Systems, a company whose app for messages and calls is called Pearl, or to the app called Nacre on Google Play,
-which checks seafarers' certificates.
+to [other things called Nacre](https://orion2809.github.io/PQC/about/#other-things-called-nacre), such as the learning app
+for ChatGPT and Claude, the workspace nacre.ai, or Nacre Systems with its app Pearl.
 
 ### Who builds this?
 
@@ -95,7 +95,7 @@ have to break both.
 | [What can my Matrix server read?](https://orion2809.github.io/PQC/check-what-your-matrix-server-can-read/) | Find out with one script that searches your own server for a word you made up |
 | [What does it cost in bytes and time?](https://orion2809.github.io/PQC/post-quantum-encryption-cost/) | A few kilobytes where keys change, and less than a millisecond |
 | [How do I add ML-KEM to a chat app?](https://orion2809.github.io/PQC/build-a-post-quantum-messenger/) | Mix ML-KEM with X25519, then find every other path that a message key takes |
-| [Who makes Nacre Chat, and how far is it?](https://orion2809.github.io/PQC/about/) | The facts on one page |
+| [What is Nacre Chat, and who builds it?](https://orion2809.github.io/PQC/about/) | A messenger for chats and calls between people, not an AI chatbot. All the facts on one page |
 
 These were checked on 29 and 30 December 2026.
 
