@@ -22,7 +22,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const [menu, setMenu] = useState<{ room: RoomSummary; x: number; y: number } | null>(null)
   const open = useStore(openRoom)
   const wanted = useDeferredValue(query.trim().toLowerCase())
-  const found = useSearch(wanted)
+  const { found, more } = useSearch(wanted)
 
   const allInvites = list?.filter((room) => room.invited) ?? []
   // Nobody can fill the whole list. The next ones come up as these are answered.
@@ -140,6 +140,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
                 </li>
               ))}
             </ul>
+            {more && <p className="note">These are the newest 20 of each chat. Add a word to find older ones.</p>}
           </>
         )}
         {list && !shown.length && !(invites.length && !wanted) && found?.length === 0 && (
@@ -152,23 +153,23 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
 }
 
 /** `null` as long as nobody knows. Then nobody can say that nothing was found. */
-function useSearch(query: string): Found[] | null {
-  const [answer, setAnswer] = useState<{ query: string; results: Found[] }>({ query: '', results: [] })
+function useSearch(query: string): { found: Found[] | null; more: boolean } {
+  const [answer, setAnswer] = useState<{ query: string; results: Found[]; more?: boolean }>({ query: '', results: [] })
   // One letter finds everything, but one Chinese character is a word, and so is an emoji.
   const short = query.length < 2 && query < '\u0900'
   useEffect(() => {
     if (short) return
     let current = true
     const wait = setTimeout(async () => {
-      const found = await attempt(run<{ results: Found[] }>('timeline.search', { query }))
-      if (current) setAnswer({ query, results: found?.results ?? [] })
+      const found = await attempt(run<{ results: Found[]; more?: boolean }>('timeline.search', { query }))
+      if (current) setAnswer({ query, results: found?.results ?? [], more: found?.more })
     }, 220)
     return () => {
       current = false
       clearTimeout(wait)
     }
   }, [query])
-  return useMemo(() => (short ? [] : answer.query === query ? answer.results : null), [query, answer])
+  return useMemo(() => ({ found: short ? [] : answer.query === query ? answer.results : null, more: Boolean(!short && answer.more) }), [query, answer])
 }
 
 function moveInList(event: KeyboardEvent<HTMLUListElement>) {
@@ -281,7 +282,8 @@ function RoomMenu({ room, x, y, onClose }: { room: RoomSummary; x: number; y: nu
           ? { icon: MailOpen, label: 'Mark as read', run: async () => {
               if (!room.unread) return void attempt(run('rooms.mark_unread', { room: room.id, on: false }))
               // The list stays on the screen: nobody asked to see the chat.
-              await attempt(run('timeline.open', { room: room.id }).then(() => run('timeline.read', { room: room.id, quietly: !readReceipts.get() })))
+              // The one on the screen is open already, and opened anew here it would hear nothing more.
+              await attempt((room.id === openRoom.get() ? Promise.resolve() : run('timeline.open', { room: room.id })).then(() => run('timeline.read', { room: room.id, quietly: !readReceipts.get() })))
             } }
           : { icon: Mail, label: 'Mark as unread', run: flip('rooms.mark_unread', true) },
         room.pinned ? { icon: PinOff, label: 'Unpin', run: flip('rooms.pin', false) } : { icon: Pin, label: 'Pin', run: flip('rooms.pin', true) },

@@ -77,6 +77,8 @@ export async function check({ world, book, people, note, shots }) {
       // What is still on its way gets a minute and a half more.
       if (messages.some((one) => ['sending', 'waiting'].includes(one.state))) { await until(async () => !(await g.messages()).some((one) => ['sending', 'waiting'].includes(one.state)), 90_000, 1000); messages = await g.messages() }
       messages.readAt = book.now()
+      // Until this person says that a new identity is fine, what was deleted with it doesn't count here.
+      messages.undecided = (await g.look()).changed
       mine.set(room.id, messages)
       book.seen(room.id, messages)
       await g.toEnd()
@@ -113,7 +115,7 @@ export async function check({ world, book, people, note, shots }) {
       for (const one of messages) {
         if (['sending', 'waiting'].includes(one.state)) add('never-leaves', 'A message stays on “sending” although the connection is good', { ...where, seen: one })
         // One kind of the test users' files is a picture that nothing can open.
-        if (one.broken && !/photo broken #/.test(one.file)) add('picture-broken', 'A picture doesn’t load', { ...where, seen: one.file })
+        if (one.broken && !/photo (broken|logo) #/.test(one.file)) add('picture-broken', 'A picture doesn’t load', { ...where, seen: one.file })
         // To someone who has left a chat for two nothing goes any more, and the app says so.
         const alone = list.get(room)?.direct && events.findLast((other) => other.type === 'm.room.member' && other.key !== user)?.content.membership === 'leave'
         // Someone without a connection can write in a group that they were removed from a minute ago.
@@ -122,7 +124,7 @@ export async function check({ world, book, people, note, shots }) {
         const right = may.get(one.event)
         if (right && !right.may && !right.sameTime && !one.quiet && !one.own) add('reads-without-right', 'Someone who isn’t in the group reads a message', { ...where, private: true, seen: one })
         const sent = byId.get(one.event)
-        if (one.quiet && /doesn’t have the key|just as you were added/.test(one.text)) {
+        if (one.quiet && /doesn’t have the key|around the time you were added/.test(one.text)) {
           const sender = byUser.get(sent?.sender)
           const before = g.approved && sent?.at < g.approved
           // Written in the last moments of a phone that is gone, and its keys with it.
@@ -193,7 +195,7 @@ export async function check({ world, book, people, note, shots }) {
     for (const g of devices) {
       for (const message of shown.get(g).get(one.room)) {
         if (!mine.includes(message.event) || message.quiet) continue
-        if (one.gone?.has(message.event) && !left(one.room, g.owner.user, one.deleted?.at)) add('deleted-shows', 'A deleted message can still be read', { room: one.room, device: g.name, seen: { token: one.token, text: message.text.slice(0, 50) } })
+        if (one.gone?.has(message.event) && !shown.get(g).get(one.room).undecided && !left(one.room, g.owner.user, one.deleted?.at)) add('deleted-shows', 'A deleted message can still be read', { room: one.room, device: g.name, seen: { token: one.token, text: message.text.slice(0, 50) } })
         // Its time runs from when the server got it, by the clock of the device that shows it.
         const waited = Math.max(0, (truth.get(one.room)?.find((sent) => sent.id === message.event)?.at ?? 0) - one.at)
         if (fate.kind === 'goes' && message.dies && (shown.get(g).get(one.room).readAt ?? book.now()) > fate.by + waited + 90_000) add('expired-shows', 'A message that should have disappeared can still be read', { room: one.room, device: g.name, seen: { token: one.token, event: message.event, shows: message.text.slice(0, 40), late: (shown.get(g).get(one.room).readAt ?? book.now()) - fate.by - waited, at: one.at, there: truth.get(one.room)?.find((sent) => sent.id === message.event)?.at, timers: book.held?.get(one.room) ?? book.timers.get(one.room), here: (await g.page.evaluate((room) => window.ear.run('rooms.info', { room }), one.room).catch(() => null))?.disappearing } })
@@ -205,7 +207,7 @@ export async function check({ world, book, people, note, shots }) {
         if (!outside && !wentAway && !together && alive.includes(message.event) && !one.file && one.sent === 1 && !right.some((text) => plain(text) === plain(message.text))) add('text-differs', 'A message doesn’t say what its writer wrote last', { room: one.room, device: g.name, whose: one.changedOn, seen: { shows: message.text.slice(0, 90), wrote: one.text.slice(0, 90), edited: one.edited ?? null } })
       }
       // Nor in a quote.
-      if (one.gone?.size && alive.length === 0) for (const message of shown.get(g).get(one.room)) if (message.quote?.includes(`#${one.token}`) && !left(one.room, g.owner.user, one.deleted?.at)) add('deleted-in-quote', 'A deleted message can still be read in the answer to it', { room: one.room, device: g.name, seen: { token: one.token, quote: message.quote.slice(0, 60), reply: message.event, went: truth.get(one.room)?.filter((event) => event.type === 'm.room.member' && event.key === g.owner.user).map((event) => [event.at, event.content.membership]), deleted: one.deleted } })
+      if (one.gone?.size && alive.length === 0 && !shown.get(g).get(one.room).undecided) for (const message of shown.get(g).get(one.room)) if (message.quote?.includes(`#${one.token}`) && !left(one.room, g.owner.user, one.deleted?.at)) add('deleted-in-quote', 'A deleted message can still be read in the answer to it', { room: one.room, device: g.name, seen: { token: one.token, quote: message.quote.slice(0, 60), reply: message.event, went: truth.get(one.room)?.filter((event) => event.type === 'm.room.member' && event.key === g.owner.user).map((event) => [event.at, event.content.membership]), deleted: one.deleted } })
     }
   }
   // ------------------------------------------------ the same for everyone

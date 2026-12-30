@@ -254,6 +254,10 @@ export async function prepare(file: File, original = false): Promise<{ ready: Re
   }
   const still = video ? await firstFrame(file).catch(() => null) : null
   if (video && !original) clean = cleanVideo(bytes)
+  // A drawing (SVG), a scan or an iPhone's own format: no device shows it as it is, so it goes as a file that can be saved.
+  if (picture && !['jpeg', 'png', 'gif', 'webp', 'bmp'].includes(String(kind)) && mime !== 'image/avif') {
+    return { ready: { name: file.name, mime: 'application/octet-stream', data: await toBase64(new Blob([bytes])) }, clean }
+  }
   return { ready: { name: clean ? name : file.name, mime, data: await toBase64(new Blob([bytes])), ...still }, clean }
 }
 
@@ -343,8 +347,14 @@ export class VoiceRecorder {
     })
     // AAC first: iPhones play WebM only since iOS 17.4.
     const mimeType = ['audio/mp4;codecs=mp4a.40.2', 'audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'].find((type) => MediaRecorder.isTypeSupported(type))
-    const context = new AudioContext()
-    const voice = new VoiceRecorder(stream, new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 32_000 }), context)
+    let context: AudioContext, voice: VoiceRecorder
+    try {
+      context = new AudioContext()
+      voice = new VoiceRecorder(stream, new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 32_000 }), context)
+    } catch (error) {
+      stream.getTracks().forEach((track) => track.stop())
+      throw error
+    }
     const meter = context.createAnalyser()
     meter.fftSize = 512
     context.createMediaStreamSource(stream).connect(meter)

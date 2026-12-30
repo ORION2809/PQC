@@ -240,7 +240,7 @@ function Body({ item, nameOf, early }: { item: Item; nameOf: (user: string) => s
     case 'deleted':
       return <span className="body"><Ban size={14} aria-hidden /> Message deleted</span>
     case 'undecryptable':
-      return <span className="body"><Clock3 size={14} aria-hidden /> {early ? 'Written just as you were added to this chat, before the sender’s app knew. Ask for it again if you need it.' : 'This device doesn’t have the key for this message.'}</span>
+      return <span className="body"><Clock3 size={14} aria-hidden /> {early ? 'Written around the time you were added, so this device may not have got its key. Ask for it again if you need it.' : 'This device doesn’t have the key for this message.'}</span>
     case 'unprotected':
       return <span className="body"><LockKeyholeOpen size={14} aria-hidden /> Something arrived here without encryption. Nacre doesn’t show it, because anyone on the way could have written it.</span>
     case 'message':

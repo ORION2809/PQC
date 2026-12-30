@@ -58,9 +58,14 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
       if (recording.current) void keepVoice(room.id, recording.current)
     }
   }, [])
+  const starting = useRef(false)
   async function record() {
+    // A headset can take a moment. Whoever presses again meanwhile would get a second one that never ends.
+    if (starting.current) return
+    starting.current = true
     hush()
     const voice = await attempt(VoiceRecorder.start(() => {}))
+    starting.current = false
     if (gone.current) return void voice?.cancel()
     recording.current = voice ?? null
     setVoice(voice ?? null)
@@ -277,8 +282,9 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   }, [])
 
   async function sendSound(ready: Ready) {
-    const answered = editing
-    onEditing(null)
+    // Someone can pick a message to change while they speak. That waits until the voice message is gone.
+    const answered = editing?.kind === 'reply' ? editing : null
+    if (answered) onEditing(null)
     setUnsent(null)
     const sent = await sendVoice(room.id, ready, { reply_to: answered?.item.event, disappearing })
     if (sent || !latest.current.here) return
@@ -289,7 +295,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     return <Recording voice={voice} onStop={() => (recording.current = null)} onEnd={(ready) => {
       setVoice(null)
       if (ready) void sendSound(ready)
-      else onEditing(null)
+      else if (editing?.kind === 'reply') onEditing(null)
     }} />
   }
   // Whoever spoke for three minutes doesn't want to say it all again.

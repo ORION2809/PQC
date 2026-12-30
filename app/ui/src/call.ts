@@ -299,6 +299,8 @@ let ring: string | null = null
 /** How long the others' devices ring. */
 const RINGS = 45_000
 
+let presses = 0
+
 /** `rings`: whether it may ring for the others if nobody is there. Not for someone who answers. */
 export async function joinCall(chat: Chat, video: boolean, { mic = true, rings = true } = {}) {
   if (!isE2EESupported()) {
@@ -306,8 +308,11 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
   }
   // Pressed twice.
   if (call.get()?.room === chat.id && call.get()?.status === 'connecting') return
+  // The last goodbye can take a while on a slow line, and nothing shows until it's through. Only the last press counts.
+  const press = ++presses
   if (call.get()) await leaveCall()
   await leaving
+  if (press !== presses) return
   Object.assign(wanted, { mic, camera: video })
   const mine = ++turn
   const over = () => turn !== mine

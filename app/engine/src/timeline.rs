@@ -1035,19 +1035,29 @@ impl Engine {
         };
         let mut results = Vec::new();
         let mut failed = false;
+        // Whether a chat has older ones that aren't shown.
+        let mut more = false;
         for room in rooms {
             let reader = Reader::of(&room);
-            let mut pages = std::pin::pin!(room.search_messages(query.to_owned()));
-            let page = match pages.next().await {
-                Some(Ok(page)) => page,
-                Some(Err(error)) => {
-                    tracing::warn!("Couldn't search a chat: {error}");
-                    failed = true;
-                    continue;
-                }
-                None => continue,
-            };
-            for (at, event) in page.events.into_iter().take(20) {
+            let hits = room.search_messages(query.to_owned());
+            // Hits can turn out to be over, or from someone who is blocked. Those don't count, but
+            // in a huge chat it has to end some time.
+            let mut hits = std::pin::pin!(hits.take(10).flat_map(|page| {
+                futures_util::stream::iter(match page {
+                    Ok(page) => page.events.into_iter().map(Ok).collect(),
+                    Err(error) => vec![Err(error)],
+                })
+            }));
+            let mut found = 0;
+            while let Some(hit) = hits.next().await {
+                let (at, event) = match hit {
+                    Ok(hit) => hit,
+                    Err(error) => {
+                        tracing::warn!("Couldn't search a chat: {error}");
+                        failed = true;
+                        break;
+                    }
+                };
                 let Some(event) = disappearing::on_this_device(&room, &event).await else {
                     continue;
                 };
@@ -1066,6 +1076,11 @@ impl Engine {
                 {
                     continue;
                 }
+                if found == 20 {
+                    more = true;
+                    break;
+                }
+                found += 1;
                 results.push(json!({
                     "room": room.room_id(),
                     "room_name": rooms::name(&room).await,
@@ -1081,7 +1096,7 @@ impl Engine {
             return Err(Error::new("search", "The search doesn’t work right now."));
         }
         results.sort_by_key(|result| std::cmp::Reverse(result["at"].as_u64()));
-        Ok(json!({ "results": results }))
+        Ok(json!({ "results": results, "more": more }))
     }
 }
 

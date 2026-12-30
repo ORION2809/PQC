@@ -4,7 +4,7 @@ import { Avatar, Button, Dots, Empty, IconButton, Mark, measured } from '../part
 import { Boundary } from '../parts/Boundary'
 import { Composer, type Editing } from '../parts/Composer'
 import { type Called, MessageRow, Note } from '../parts/Message'
-import { call, joinCall } from '../call'
+import { call, joinCall, setCamera } from '../call'
 import { run } from '../engine'
 import { people, day, keysOf, OVER, shortName, shownState } from '../format'
 import { twins } from '../names'
@@ -58,6 +58,13 @@ export function Conversation({ room }: { room: RoomSummary }) {
   const writing = (useStore(typing)[room.id] ?? []).filter((person) => person !== me)
   const [info, reload] = useRoomInfo(room.id)
   const inThisCall = useStore(call)?.room === room.id
+  /** Whoever is in the call already wants to see it again, or to show themselves, and not to hang up. */
+  function callHere(video: boolean) {
+    if (!inThisCall) return void attempt(joinCall(room, video))
+    call.set((now) => now && { ...now, small: false })
+    const now = call.get()
+    if (video && now && !now.camera && now.status !== 'connecting') void attempt(setCamera(true))
+  }
   const online = useStore(connection)
   const changed = useChanged(room.id)
   const [details, setDetails] = useState(false)
@@ -106,8 +113,8 @@ export function Conversation({ room }: { room: RoomSummary }) {
               </small>
             </span>
           </button></h1>
-          {!room.over && !room.left && <IconButton icon={Phone} label="Voice call" onClick={() => attempt(joinCall(room, false))} />}
-          {!room.over && !room.left && <IconButton icon={Video} label="Video call" onClick={() => attempt(joinCall(room, true))} />}
+          {!room.over && !room.left && <IconButton icon={Phone} label="Voice call" onClick={() => callHere(false)} />}
+          {!room.over && !room.left && <IconButton icon={Video} label="Video call" onClick={() => callHere(true)} />}
           <IconButton icon={Info} label="Chat details" aria-pressed={details} onClick={() => setDetails(!details)} />
         </header>
         {online === 'offline' && <p className="offline in-chat"><WifiOff size={15} aria-hidden /> Offline. Messages are sent when you’re back.</p>}

@@ -525,8 +525,8 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .message:not([data-first='true']) .bubble { border-top-left-radius: 0.375rem; }
 .message[data-own='true']:not([data-first='true']) .bubble { border-top-left-radius: 1.125rem; border-top-right-radius: 0.375rem; }
 .message[data-state='sending'] .bubble, .message[data-state='waiting'] .bubble { opacity: 0.78; }
-.bubble.quiet, [data-own='true'] .bubble.quiet, :root[data-theme='dark'] .bubble.quiet { background: var(--steel-soft); box-shadow: none; color: var(--steel); font-size: 0.875rem; }
-.bubble.quiet .meta, [data-own='true'] .bubble.quiet .meta { color: var(--steel); }
+.bubble.quiet, [data-own='true'] .bubble.quiet, :root[data-theme='dark'] .bubble.quiet { background: var(--steel-soft); box-shadow: none; color: var(--soft); font-size: 0.875rem; }
+.bubble.quiet .meta, [data-own='true'] .bubble.quiet .meta { color: var(--soft); }
 .bubble.quiet .body svg { vertical-align: -0.125rem; margin-right: 0.25rem; }
 .bubble.bare, [data-own='true'] .bubble.bare, :root[data-theme='dark'] .bubble.bare { background: none; box-shadow: none; padding: 0.125rem 0.25rem; color: inherit; }
 .bubble.bare .body { font-size: 2.75rem; line-height: 1.15; }
