@@ -51,7 +51,7 @@ keys: {$key: $secret}
 room: {enable_remote_unmute: true}
 YAML
 start livekit livekit-server --config "$dir/livekit.yaml"
-MATRIX_SERVER_NAME=$name MATRIX_URL=http://127.0.0.1:8008 LIVEKIT_URL=ws://127.0.0.1:7880 \
+MATRIX_SERVER_NAME=$name MATRIX_URL=http://127.0.0.1:8008 LIVEKIT_URL=${NACRE_TEST_LIVEKIT_URL:-ws://127.0.0.1:7880} \
     LIVEKIT_KEY=$key LIVEKIT_SECRET=$secret start tickets "$bin/nacre-call-token"
 start front node "$repo/tests/ui/front.mjs"
 # One process for everyone in the test. A Mac allows it only 256 open files otherwise.

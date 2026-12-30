@@ -1,0 +1,15 @@
+# A push to a branch under try-release/ builds the Android app as for a release and tries it. The run is
+# started by GitHub's own bot, so a failure is news for whoever pushed, and mails nobody.
+name: Try a release
+on:
+  push:
+    branches: ["try-release/**"]
+permissions: { contents: read, actions: write }
+
+jobs:
+  start:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: gh workflow run release.yml --repo ${{ github.repository }} --ref "$GITHUB_REF_NAME" -f trial=true -f before=785251c
+        env: { GH_TOKEN: "${{ github.token }}" }
