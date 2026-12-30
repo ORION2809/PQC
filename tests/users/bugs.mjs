@@ -4480,6 +4480,31 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { await page.emulateMedia({ forcedColors: null }); await ann.tidy(); if ((await ann.look()).call) await ann.button('Leave the call').first().click().catch(() => {}) }
     },
   },
+  B241: {
+    words: 'Someone shares their screen right when a call begins, or while the connection breaks: nothing is shared, and they have to choose it again',
+    async run({ ann, cleo }, c) {
+      const wide = (g) => g.page.evaluate(() => [...document.querySelectorAll('.call video.contain')].some((video) => video.videoWidth > 0))
+      for (const g of [ann, cleo]) await g.app.evaluate(({ session, desktopCapturer }) => session.defaultSession.setDisplayMediaRequestHandler((_, done) => desktopCapturer.getSources({ types: ['screen'] }).then(([screen]) => done({ video: screen }))))
+      const room = await c.together(ann.owner, [cleo.owner], 'Shared at once'), seen = {}
+      try {
+        await ann.enter(room); await cleo.enter(room); await ann.button('Voice call').first().click()
+        if (!(await until(async () => (await cleo.look()).incoming, 20_000))) return { there: null, seen: 'it didn’t ring' }
+        // Pressed at the first moment at which the button is there.
+        await cleo.page.evaluate(() => {
+          const press = () => { const button = [...document.querySelectorAll('section.call button')].find((one) => one.getAttribute('aria-label') === 'Share your screen'); if (button && !button.disabled) return void button.click(); requestAnimationFrame(press) }
+          press()
+        })
+        await cleo.button('Answer').click()
+        seen.atOnce = Boolean(await until(() => wide(ann), 15_000))
+        if (seen.atOnce) { await cleo.button('Stop sharing').click(); await until(async () => !(await wide(ann)), 10_000) }
+        await until(async () => (await ann.look()).call === 'on', 10_000)
+        c.world.freezeMedia(); await ann.button('Share your screen').click(); await wait(1500)
+        await c.world.restartMedia()
+        seen.afterBreak = Boolean(await until(() => wide(cleo), 60_000)); seen.toasts = (await ann.look()).toasts.map((one) => one.text)
+        return { there: !seen.atOnce || !seen.afterBreak, seen }
+      } finally { for (const g of [ann, cleo]) if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
+    },
+  },
   B237: {
     words: 'The headset is pulled out in the middle of a call, there’s no other microphone, and the app doesn’t say that nobody hears the person any more',
     async run({ ann, cleo }, c) {

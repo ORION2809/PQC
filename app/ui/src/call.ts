@@ -677,22 +677,44 @@ export async function setScreen(on: boolean) {
     forgetShared()
     call.set((now) => now && { ...now, screen: false })
   }
-  if (!live) return
-  if (starting || recovering) return void (on && say('The call is still connecting. You can share your screen in a moment.'))
-  const me = live.room.localParticipant
-  await whileSwitching(me.setScreenShareEnabled(on, { audio: true })).catch((error: Error) => {
-    // Closing the system's picker isn't a mistake.
-    if (!on || ['NotAllowedError', 'AbortError'].includes(error?.name)) return
-    console.warn('Sharing the screen failed', error)
-    if (live?.room.localParticipant === me) say('Your screen couldn’t be shared. Try again.', 'error')
-  })
-  forgetShared()
-  if (me.isScreenShareEnabled) for (const source of [Track.Source.ScreenShare, Track.Source.ScreenShareAudio]) {
-    const track = me.getTrackPublication(source)?.track?.mediaStreamTrack.clone()
-    if (track) shared.push({ source, track })
+  if (!on) {
+    if (live) await whileSwitching(live.room.localParticipant.setScreenShareEnabled(false)).catch(() => {})
+    forgetShared()
+    return look()
   }
-  look()
+  // Someone who presses it as soon as the call stands. The system doesn't let the app wait for long.
+  for (let tries = 0; call.get() && (starting || recovering) && tries < 60; tries++) await wait(50)
+  if (!call.get()) return
+  if (!live || starting || recovering) return say('The call is still connecting. You can share your screen in a moment.')
+  const { room } = live
+  if (choosing || room.localParticipant.isScreenShareEnabled) return
+  choosing = true
+  try {
+    const tracks = await room.localParticipant.createScreenTracks({ audio: true })
+    forgetShared()
+    for (const { source, mediaStreamTrack } of tracks) shared.push({ source, track: mediaStreamTrack.clone() })
+    try {
+      if (live?.room === room) await whileSwitching(Promise.all(tracks.map((track) => room.localParticipant.publishTrack(track))))
+    } catch (error) {
+      if (live?.room === room && !recovering) throw error
+      console.warn('The connection broke while sharing the screen', error)
+    }
+    if (live?.room === room) return
+    // There's a new connection by now, or one that is just being made: that one shares it by itself.
+    tracks.forEach((track) => track.stop())
+    if (live && !recovering) await shareAgain(live.room)
+  } catch (error) {
+    forgetShared()
+    // Closing the system's picker isn't a mistake.
+    if (['NotAllowedError', 'AbortError'].includes((error as Error)?.name)) return
+    console.warn('Sharing the screen failed', error)
+    if (live) say('Your screen couldn’t be shared. Try again.', 'error')
+  } finally {
+    choosing = false
+    look()
+  }
 }
+let choosing = false
 
 /** What the person shares, for a new connection. Nobody but them can choose it again. It ends when they stop it in the system. */
 const shared: { source: Track.Source; track: MediaStreamTrack }[] = []
