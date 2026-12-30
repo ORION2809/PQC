@@ -84,6 +84,15 @@ impl<Item, Gap> AsVector<Item, Gap> {
     }
 }
 
+// Not part of the upstream SDK, see `UpdatesInner::forget_reader`.
+impl<Item, Gap> Drop for AsVector<Item, Gap> {
+    fn drop(&mut self) {
+        if let Ok(mut updates) = self.updates.write() {
+            updates.forget_reader(self.token);
+        }
+    }
+}
+
 /// Interface for a type accumulating updates from [`UpdateToVectorDiff::map`],
 /// and being returned as a result of this.
 pub(super) trait UpdatesAccumulator<Item>: Extend<VectorDiff<Item>> {

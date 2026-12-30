@@ -75,6 +75,9 @@ Changed:
 - `crates/matrix-sdk-base/src/sliding_sync.rs`
 - `crates/matrix-sdk-base/src/store/send_queue.rs`
 - `crates/matrix-sdk-common/src/deserialized_responses.rs`
+- `crates/matrix-sdk-common/src/linked_chunk/as_vector.rs`
+- `crates/matrix-sdk-common/src/linked_chunk/order_tracker.rs`
+- `crates/matrix-sdk-common/src/linked_chunk/updates.rs`
 - `crates/matrix-sdk-crypto/Cargo.toml`
 - `crates/matrix-sdk-crypto/src/backups/mod.rs`
 - `crates/matrix-sdk-crypto/src/error.rs`
