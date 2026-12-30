@@ -13,7 +13,12 @@ set -euo pipefail
 
 word=${1:-}
 db=${2:-synapse}
-media=${3:-/var/lib/matrix-synapse/media}
+media=${3:-}
+# Where the files are: the usual place of the Debian and Ubuntu package, or that of a Nacre Chat server.
+if [ -z "$media" ]; then
+  media=/var/lib/matrix-synapse/media
+  [ -d "$media" ] || [ ! -d /var/lib/synapse/media ] || media=/var/lib/synapse/media
+fi
 
 if [ "${#word}" -lt 8 ]; then
   echo "Give a made-up word of 8 letters or more, the one that you sent in the test:"
