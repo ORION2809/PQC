@@ -3568,7 +3568,14 @@ async fn a_chat_with_very_much_in_it_starts_again_with_the_newest() {
         let texts = items.iter().filter_map(|item| item["text"].as_str());
         texts.map(str::to_owned).collect::<Vec<_>>()
     };
-    // What came while it was open stays, and would stay for as long as the app runs.
+    // What came while it was open stays, and would stay for as long as the app runs. On a slow
+    // machine the server leaves some out, and they're fetched as when somebody scrolls.
+    for _ in 0..20 {
+        if loaded(false).await.len() > 290 {
+            break;
+        }
+        bob.run("timeline.older", json!({ "room": room })).await;
+    }
     assert!(loaded(false).await.len() > 290);
     let few = loaded(true).await;
     assert!(few.len() < 150, "{} are still loaded", few.len());

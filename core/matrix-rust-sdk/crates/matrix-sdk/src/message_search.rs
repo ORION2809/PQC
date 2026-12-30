@@ -388,7 +388,10 @@ mod tests {
     use futures_util::TryStreamExt as _;
     use matrix_sdk_search::index::SearchResult;
     use matrix_sdk_test::{JoinedRoomBuilder, User, async_test, event_factory::EventFactory};
-    use ruma::{MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, event_id, room_id, user_id};
+    use ruma::{
+        EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, RoomId, event_id,
+        events::room::message::RoomMessageEventContentWithoutRelation, room_id, user_id,
+    };
 
     use super::GLOBAL_SEARCH_PAGE_SIZE;
     use crate::{sleep::sleep, test_utils::mocks::MatrixMockServer};
@@ -467,6 +470,59 @@ mod tests {
         let results: Vec<SearchResult> =
             room.search_messages("world".to_owned()).try_collect().await.unwrap();
         assert_eq!(results[0].events.len(), 1);
+    }
+
+    // Not part of the upstream SDK: they are written together, as many as wait.
+    #[cfg(not(target_family = "wasm"))]
+    #[async_test]
+    async fn test_what_comes_in_faster_than_it_is_indexed_is_all_found() {
+        use crate::search_index::SearchIndexStoreKind;
+
+        let dir = tempfile::tempdir().unwrap();
+        let server = MatrixMockServer::new().await;
+        let kind = SearchIndexStoreKind::UnencryptedDirectory(dir.path().join("index"));
+        let client =
+            server.client_builder().on_builder(|b| b.search_index_store(kind)).build().await;
+
+        let rooms = [room_id!("!one:localhost"), room_id!("!two:localhost")];
+        for room_id in rooms {
+            server.sync_joined_room(&client, room_id).await;
+        }
+        client.event_cache().subscribe().unwrap();
+        let f = EventFactory::new().sender(user_id!("@user_id:localhost"));
+        let id = |i: usize| EventId::parse(format!("$event{i}:localhost")).unwrap();
+
+        for i in 0..60 {
+            let room_id = rooms[i % 2];
+            let event = match i {
+                // The one before in the same room gets other words, or goes.
+                20 => f
+                    .text_msg("* wonders")
+                    .edit(&id(18), RoomMessageEventContentWithoutRelation::text_plain("wonders")),
+                40 => {
+                    let event = f.redaction(&id(38)).room(room_id).event_id(&id(i));
+                    let update = JoinedRoomBuilder::new(room_id).add_timeline_event(event);
+                    server.sync_room(&client, update).await;
+                    continue;
+                }
+                _ => f.text_msg("hello world"),
+            };
+            let event = event.room(room_id).event_id(&id(i));
+            let update = JoinedRoomBuilder::new(room_id).add_timeline_event(event);
+            server.sync_room(&client, update).await;
+        }
+        sleep(Duration::from_secs(4)).await;
+
+        let find = async |room_id: &RoomId, text: &str| {
+            let room = client.get_room(room_id).unwrap();
+            let found: Vec<SearchResult> =
+                room.search_messages(text.to_owned()).try_collect().await.unwrap();
+            found.iter().map(|result| result.events.len()).sum::<usize>()
+        };
+        // Of the 30 one has other words, one is the change itself and two are the deletion's.
+        assert_eq!(find(rooms[0], "world").await, 26);
+        assert_eq!(find(rooms[0], "wonders").await, 1);
+        assert_eq!(find(rooms[1], "world").await, 30);
     }
 
     #[async_test]
