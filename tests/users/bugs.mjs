@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { parseArgs } from 'node:util'
 import { cast } from './cast.mjs'
 import { until, wait } from './dice.mjs'
-import { file, settings } from './moves.mjs'
+import { file, settings, unlock } from './moves.mjs'
 import { PASSWORD } from './people.mjs'
 
 const box = async (g) => (await g.look()).draft
@@ -3731,6 +3731,40 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally {
         await ann.button('Done').click().catch(() => {}); await wait(500)
         await ann.button('Leave the call').click().catch(() => {}); await ann.home(); await ann.reload()
+      }
+    },
+  },
+  B173: {
+    words: 'A locked app hears of no messages and calls, and doesn’t say so: on Android its notice even says that they can reach you',
+    async run({ ben }) {
+      // What the phone's own part hears.
+      await ben.page.addInitScript(() => {
+        if (sessionStorage.getItem('android')) window.NacreScreen = { ready() {}, dark() {}, shield() {}, copySecret() {}, keep(_, connected) { window.reaches = connected } }
+      })
+      await ben.page.evaluate(() => sessionStorage.setItem('android', '1'))
+      const code = '271828', reaches = (what) => until(() => ben.page.evaluate((what) => window.reaches === what, what), 8000)
+      const says = async () => (await ben.page.locator('.settings').last().innerText()).includes('no messages or calls reach this device')
+      let on = false
+      try {
+        await ben.reload(); await until(async () => (await ben.look()).heading === 'home', 15_000)
+        const open = Boolean(await reaches(true))
+        await settings(ben, 'App lock'); const before = await says()
+        await ben.page.getByLabel('Passcode', { exact: true }).fill(code); await ben.page.getByLabel('Again').fill(code); await ben.button('Turn on').click()
+        await ben.button('Lock now').waitFor(); on = true
+        const after = await says()
+        await ben.button('Lock now').click(); await until(async () => (await ben.look()).heading === 'Locked.', 15_000)
+        const locked = Boolean(await reaches(false))
+        await unlock(ben, code)
+        const again = Boolean(await reaches(true))
+        return { there: open ? !before || !after || !locked || !again : null, seen: { open, before, after, locked, again } }
+      } finally {
+        await ben.page.evaluate(() => sessionStorage.removeItem('android'))
+        if ((await ben.look()).heading === 'Locked.') await unlock(ben, code)
+        if (on) {
+          await settings(ben, 'App lock'); await ben.button('Turn app lock off').click()
+          await ben.page.getByLabel('Your passcode').fill(code); await ben.button('Turn off').click(); await wait(1500)
+        }
+        await ben.home(); await ben.reload()
       }
     },
   },

@@ -308,6 +308,8 @@ function ShieldSwitch() {
   )
 }
 
+const UNHEARD = 'While it’s locked, no messages or calls reach this device. They’re there when you unlock it.'
+
 function LockPage() {
   const { has_passcode: on, short_passcode: short } = useStore(app)
   const after = useStore(lockAfter)
@@ -315,7 +317,7 @@ function LockPage() {
   if (!on) {
     return (
       <div className="stack">
-        <p>Nacre then asks for a passcode after a while without use, and encrypts what’s on this device with it.</p>
+        <p>Nacre then asks for a passcode after a while without use, and encrypts what’s on this device with it. {UNHEARD}</p>
         <PasscodeForm onDone={() => say('App lock is on')} />
         <ShieldSwitch />
       </div>
@@ -325,7 +327,7 @@ function LockPage() {
     <div className="stack">
       <p>Everything on this device is encrypted with your passcode. If you forget it, nobody can open these chats. You can sign in again with your recovery key then, but only the messages that the server still has come back.</p>
       {short && <p className="notice"><ShieldAlert size={18} aria-hidden /> Your passcode is short, so it’s quickly guessed. Change it to one with at least 6 characters.</p>}
-      <Field label="Lock after">{(id) => (
+      <Field label="Lock after" hint={UNHEARD}>{(id) => (
         <select id={id} value={after} onChange={(event) => lockAfter.set(Number(event.target.value))}>
           {[[1, '1 minute'], [5, '5 minutes'], [15, '15 minutes'], [60, '1 hour']].map(([minutes, label]) => <option key={minutes} value={minutes}>{label}</option>)}
         </select>
