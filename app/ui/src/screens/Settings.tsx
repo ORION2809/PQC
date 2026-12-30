@@ -250,7 +250,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
   return (
     <div className="stack">
       <p>Remove any device you don’t know. If one isn’t approved, it can’t read your messages, but someone has your password.</p>
-      {list.toSorted((a, b) => Number(b.this) - Number(a.this)).map((device) => (
+      {[...list].sort((a, b) => Number(b.this) - Number(a.this)).map((device) => (
         <section className="card" key={device.id}>
           <Row
             icon={device.approved ? Laptop : ShieldAlert}

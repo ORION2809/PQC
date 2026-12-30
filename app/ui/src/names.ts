@@ -138,7 +138,7 @@ export function mentionedIn(text: string, picked: Called[], people: Called[]): s
   learn(people, chosen)
   for (const [name, users] of whose) if (users.size > 1 && !chosen.has(name)) whose.delete(name)
   // “@Jonas” isn't Jo.
-  const names = [...whose.keys()].toSorted((a, b) => b.length - a.length)
+  const names = [...whose.keys()].sort((a, b) => b.length - a.length)
   const found = new Set<string>()
   const lower = text.toLowerCase()
   for (let at = lower.indexOf('@'); at >= 0; at = lower.indexOf('@', at + 1)) {

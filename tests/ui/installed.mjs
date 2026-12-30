@@ -115,11 +115,14 @@ const hears = (one) => one.page.evaluate(() => [...document.querySelectorAll('au
 async function call(phone, friend, name) {
   await friend.button('Video call').click()
   await phone.button('Answer').click()
-  await allowing(Promise.all([phone, friend].map((one) => one.page.getByTestId('call-protected').waitFor({ timeout: 90_000 }))))
-  for (const [who, one] of [['the phone', phone], ['the friend', friend]]) {
-    await until(async () => (await hears(one)) >= 1, `${who} hears nothing in the call`)
-    await until(async () => (await playing(one)) >= 1, `${who} sees no picture in the call`)
-  }
+  // Android asks for the microphone and then for the camera, while the call has begun already.
+  await allowing((async () => {
+    await Promise.all([phone, friend].map((one) => one.page.getByTestId('call-protected').waitFor({ timeout: 90_000 })))
+    for (const [who, one] of [['the phone', phone], ['the friend', friend]]) {
+      await until(async () => (await hears(one)) >= 1, `${who} hears nothing in the call`, 120_000)
+      await until(async () => (await playing(one)) >= 1, `${who} sees no picture in the call`, 120_000)
+    }
+  })())
   await phone.button('Turn the camera on').click({ timeout: 4000 }).catch(() => {})
   await allowing(until(async () => (await playing(phone)) === 2 && (await playing(friend)) === 2, 'not both pictures are there in the call', 90_000))
   await wait(3000)
@@ -157,6 +160,7 @@ try {
   await phone.sees('Is the boat dry?')
   await phone.say('Dry as a bone')
   await friend.sees('Dry as a bone')
+  await wait(2500)
   picture('2-chat')
   say('Messages go both ways')
   await call(phone, friend, '3-call')

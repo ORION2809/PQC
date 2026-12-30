@@ -118,7 +118,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   const begins = (person: Person) => Number(folded(person.name ?? shortName(person.user_id)).startsWith(folded(asking!.word)))
   const suggestions = asking && !room.direct
     // Some people are called by their last name, or by the one in their address.
-    ? people.filter((person) => ` ${folded(person.name ?? '')} ${folded(shortName(person.user_id))}`.includes(` ${folded(asking.word)}`)).toSorted((a, b) => begins(b) - begins(a)).slice(0, 5)
+    ? people.filter((person) => ` ${folded(person.name ?? '')} ${folded(shortName(person.user_id))}`.includes(` ${folded(asking.word)}`)).sort((a, b) => begins(b) - begins(a)).slice(0, 5)
     : []
 
   // Without the list too: a draft doesn't remember what was picked, and some people type faster.
@@ -192,7 +192,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     const before = (now: string) => {
       const top = back.current.map((one) => one.words).join('\n')
       const stands = top !== '' && (now === top || now.startsWith(`${top}\n`))
-      back.current = [...(stands ? back.current : []), { number, words }].toSorted((a, b) => a.number - b.number)
+      back.current = [...(stands ? back.current : []), { number, words }].sort((a, b) => a.number - b.number)
       return [...back.current.map((one) => one.words), stands ? now.slice(top.length + 1) : now].filter(Boolean).join('\n')
     }
     const { here, editing: doing, text: now } = latest.current

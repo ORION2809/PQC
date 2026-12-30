@@ -259,7 +259,7 @@ function Body({ item, nameOf }: { item: Item; nameOf: (user: string) => string }
 /** Links are made here from plain text. Messages never carry markup. */
 function linked(text: string, mentions: string[] | undefined, nameOf: (user: string) => string): ReactNode[] {
   // The longest first, or “@Jonas” would be “@Jo” and three letters.
-  const names = (mentions ?? []).slice(0, 100).flatMap((user) => [`@${nameOf(user)}`, `@${shortName(user)}`]).filter((name) => name.length > 1).toSorted((a, b) => b.length - a.length)
+  const names = (mentions ?? []).slice(0, 100).flatMap((user) => [`@${nameOf(user)}`, `@${shortName(user)}`]).filter((name) => name.length > 1).sort((a, b) => b.length - a.length)
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const named = names.length ? new RegExp(`(${names.map(escape).join('|')})`, 'gi') : null
   const marked = (part: string, key: number): ReactNode[] =>

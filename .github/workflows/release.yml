@@ -157,8 +157,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { api: 28, android: 9, abi: x86_64 }
-          - { api: 31, android: 12, abi: x86_64 }
+          - { api: 28, android: 9, abi: x86_64, webview: fresh }
+          - { api: 31, android: 12, abi: x86_64, webview: fresh }
           - { api: 33, android: 13, abi: x86_64 }
           - { api: 35, android: 15, abi: x86_64 }
           - { api: 36, android: 16, abi: x86_64 }
@@ -189,7 +189,10 @@ jobs:
           sudo ip addr add 10.0.2.2/32 dev lo
           PYTHON=~/synapse/bin/python tests/servers.sh ~/servers new
       - name: A phone
-        run: tests/ci/emulator.sh start
+        run: |
+          [ '${{ matrix.webview }}' != fresh ] || tests/ci/fresh_webview.sh take ~/webview
+          tests/ci/emulator.sh start
+          [ '${{ matrix.webview }}' != fresh ] || tests/ci/fresh_webview.sh give ~/webview
       - name: Installed, used, updated
         run: |
           nohup adb logcat -v time > logcat-live.txt 2>&1 &
