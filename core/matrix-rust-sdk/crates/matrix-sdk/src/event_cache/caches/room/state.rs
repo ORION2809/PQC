@@ -552,9 +552,11 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             // this method takes a `&mut`, ensuring an exclusive access to the
             // state, ensuring no other subscribers can be created.
             let unread = self.state.all_unread().await;
+            let gap = self.state.unread_before.as_ref().is_some_and(UnreadBefore::has_gap);
             self.shrink_to_last_reloaded_chunk().await?;
+            let before = unread.and_then(|unread| self.state.unread_out_of_memory(&unread));
             self.state.unread_before =
-                unread.and_then(|unread| self.state.unread_out_of_memory(&unread));
+                if gap { before.map(UnreadBefore::with_gap) } else { before };
 
             Ok(Some(self.state.room_linked_chunk.updates_as_vector_diffs()))
         } else {
@@ -1008,7 +1010,13 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             // render it (yet).
             //
             // We must do this _after_ persisting these events to storage.
+            // Not part of the upstream SDK: what was counted until now stays, until the events
+            // in the gap are there and can be counted too.
+            let unread = self.state.all_unread().await;
             self.shrink_to_last_reloaded_chunk().await?;
+            self.state.unread_before = unread
+                .and_then(|unread| self.state.unread_out_of_memory(&unread))
+                .map(UnreadBefore::with_gap);
         }
 
         let timeline_event_diffs = self.room_linked_chunk.updates_as_vector_diffs();

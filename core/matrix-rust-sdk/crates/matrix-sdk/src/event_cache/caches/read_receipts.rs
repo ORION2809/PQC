@@ -707,6 +707,8 @@ pub(super) struct UnreadBefore {
     /// The first event in memory, at that time.
     first: OwnedEventId,
     counts: ReadReceipts,
+    /// Whether more events were left out by the server, which aren't counted.
+    gap: bool,
 }
 
 impl UnreadBefore {
@@ -743,13 +745,23 @@ impl UnreadBefore {
             read_receipts.num_notifications.saturating_sub(here.num_notifications);
         counts.num_mentions = read_receipts.num_mentions.saturating_sub(here.num_mentions);
 
-        Some(Self { first, counts })
+        Some(Self { first, counts, gap: false })
     }
 
-    /// Whether there are any, and the event that this begins with is still in
-    /// memory.
+    /// There are more unread events than these, perhaps.
+    pub fn with_gap(self) -> Self {
+        Self { gap: true, ..self }
+    }
+
+    pub fn has_gap(&self) -> bool {
+        self.gap
+    }
+
+    /// Whether there are any, all of them are counted, and the event that this
+    /// begins with is still in memory.
     pub fn fits(&self, linked_chunk: &EventLinkedChunk) -> bool {
-        self.counts.num_unread > 0
+        !self.gap
+            && self.counts.num_unread > 0
             && linked_chunk.events().any(|(_, event)| event.event_id() == Some(&*self.first))
     }
 
