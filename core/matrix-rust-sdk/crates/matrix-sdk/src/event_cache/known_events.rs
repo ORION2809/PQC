@@ -47,7 +47,9 @@ const EXPIRES_IN: &str = "io.github.orion2809.expires_in";
 ///   and [signed](is_signed) it if the event asks for that.
 /// - An encrypted event that we already have stays the way we have it.
 /// - An encrypted message that came before as another event is left out.
-/// - A [`TOLD_DELETION`] becomes the redaction that it stands for.
+/// - A [`TOLD_DELETION`] becomes the redaction that it stands for, if we have
+///   the event and its sender tells it. The server doesn't know what it says,
+///   so nobody else has looked at who may delete what.
 pub(super) async fn keep_known_events(
     room: &Room,
     store: &EventCacheStoreLockGuard,
@@ -55,8 +57,19 @@ pub(super) async fn keep_known_events(
 ) -> Result<Vec<Event>> {
     let redaction_rules = room.clone_info().room_version_rules_or_default().redaction;
     let mut kept = Vec::with_capacity(events.len());
-    let events: Vec<_> =
-        events.into_iter().map(|event| waiting::redaction_in(room, &event).unwrap_or(event)).collect();
+    let mut events = events;
+    for at in 0..events.len() {
+        let Some((redaction, target_id)) = waiting::redaction_in(room, &events[at]) else {
+            continue;
+        };
+        let target = match store.find_event(room.room_id(), &target_id).await? {
+            Some(target) => Some(target),
+            None => events.iter().find(|event| event.event_id() == Some(&target_id)).cloned(),
+        };
+        if target.is_some_and(|target| target.sender() == redaction.sender()) {
+            events[at] = redaction;
+        }
+    }
 
     for event in &events {
         if matches!(&event.kind, TimelineEventKind::UnableToDecrypt { utd_info, .. }
@@ -318,9 +331,10 @@ pub(super) mod waiting {
     }
 
     /// The redaction that an event of the type
-    /// [`TOLD_DELETION`](super::TOLD_DELETION) stands for.
-    pub(super) fn redaction_in(room: &Room, event: &Event) -> Option<Event> {
-        Waiting::told(room, event)?.event().ok()
+    /// [`TOLD_DELETION`](super::TOLD_DELETION) stands for, and of which event.
+    pub(super) fn redaction_in(room: &Room, event: &Event) -> Option<(Event, OwnedEventId)> {
+        let told = Waiting::told(room, event)?;
+        Some((told.event().ok()?, told.target))
     }
 
     pub(super) async fn load(client: &Client) -> Vec<Waiting> {
@@ -646,6 +660,23 @@ mod tests {
         let events = keep_known_events(&room, &state.store, vec![event]).await.unwrap();
         let kind = events[0].raw().get_field::<String>("type").unwrap().unwrap();
         assert_eq!((events.len(), kind.as_str()), (1, "m.room.redaction"));
+
+        // Not of something that we don't have: it can still come, and then it would look deleted.
+        let elsewhere = Raw::<ruma::events::AnyTimelineEvent>::from_json_string(
+            serde_json::json!({
+                "type": TOLD_DELETION, "event_id": "$other", "sender": OwnedUserId::from(User::Bob),
+                "origin_server_ts": 5, "content": { "event_id": "$unknown", "reason": signed },
+            })
+            .to_string(),
+        )
+        .unwrap();
+        for event in
+            [decrypted(told(User::Bob, &signed), User::Bob), decrypted(elsewhere, User::Bob)]
+        {
+            let events = keep_known_events(&room, &state.store, vec![event]).await.unwrap();
+            let kind = events[0].raw().get_field::<String>("type").unwrap().unwrap();
+            assert_eq!(kind, TOLD_DELETION);
+        }
     }
 
     #[async_test]

@@ -1215,6 +1215,92 @@ async fn a_file_goes_only_with_the_message_it_came_with() {
     panic!("the file is still on the device");
 }
 
+/// The server passes a redaction on only from who may delete the message. It doesn't know what is said
+/// inside the encryption, so this device has to look at that by itself, also for a message that it
+/// hasn't got yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_deletes_what_someone_else_wrote_by_telling_it() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _), carol) = tokio::join!(
+        register(&server, "alice"),
+        register(&between.address, "bob"),
+        Anyone::new(&server)
+    );
+    let people = json!({ "name": "Crew", "people": [bob_id, carol.user] });
+    let room = alice.run("rooms.start_group", people).await["room"].clone();
+    let room = room.as_str().unwrap();
+    bob.until("the invite", "rooms.list", json!({}), |list| {
+        list["rooms"][0]["id"] == *room
+    })
+    .await;
+    bob.run("rooms.accept", json!({ "room": room })).await;
+    carol.join(room).await;
+    for one in [&alice, &bob] {
+        one.until("everyone", "rooms.info", json!({ "room": room }), |info| {
+            let people = info["people"].as_array().unwrap();
+            people.iter().filter(|one| one["invited"] == false).count() == 3
+        })
+        .await;
+        one.run("timeline.open", json!({ "room": room })).await;
+    }
+    // From then on Bob has Carol's key, so he can read what she tells as soon as it comes.
+    let hello = json!({ "msgtype": "m.text", "body": "Hello" });
+    carol.send(room, "m.room.message", hello).await;
+    bob.sees(room, "Hello").await;
+    bob.run("timeline.send", json!({ "room": room, "text": "Bye" }))
+        .await;
+    alice.sees(room, "Bye").await;
+
+    between.set(|_| Some((502, json!({}))));
+    alice
+        .run(
+            "timeline.send",
+            json!({ "room": room, "text": "Noon at the pier" }),
+        )
+        .await;
+    let event = alice.sees(room, "Noon at the pier").await["event"].clone();
+    for number in 0..40 {
+        let text = json!({ "msgtype": "m.text", "body": format!("Filler {number}") });
+        carol.send(room, "m.room.message", text).await;
+    }
+    let proof = format!("io.github.orion2809.deletion.1:{}", "A".repeat(86));
+    let told = json!({ "event_id": event, "reason": proof });
+    carol
+        .send(room, "io.github.orion2809.deletion", told.clone())
+        .await;
+    carol
+        .send(
+            room,
+            "m.room.message",
+            json!({ "msgtype": "m.text", "body": "The last one" }),
+        )
+        .await;
+
+    between.set(|_| None);
+    bob.sees(room, "The last one").await;
+    for _ in 0..20 {
+        let shown = bob.run("timeline.open", json!({ "room": room })).await;
+        if find(shown["items"].as_array().unwrap(), "Bye").is_some() {
+            break;
+        }
+        bob.run("timeline.older", json!({ "room": room })).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    bob.sees(room, "Noon at the pier").await;
+    // And when it's here already.
+    carol.send(room, "io.github.orion2809.deletion", told).await;
+    carol
+        .send(
+            room,
+            "m.room.message",
+            json!({ "msgtype": "m.text", "body": "Now the last one" }),
+        )
+        .await;
+    bob.sees(room, "Now the last one").await;
+    bob.sees(room, "Noon at the pier").await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn chat_between_two_people() {
     let Some(server) = server() else { return };
