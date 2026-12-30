@@ -827,6 +827,10 @@ impl Engine {
                 ),
             ));
         }
+        let strangers = crate::let_in::strangers_by_now(room).await?;
+        if !strangers.is_empty() {
+            return Err(crate::let_in::error(&strangers));
+        }
         if let Some(contact) = rooms::other_person(room).await {
             if rooms::has_left(room, &contact).await {
                 return Err(Error::new(
@@ -1555,10 +1559,11 @@ fn expires_at(event: &EventTimelineItem) -> Option<u64> {
 }
 
 /// Why the guard doesn't let something go.
-pub(crate) const REFUSED: [&str; 8] = [
+pub(crate) const REFUSED: [&str; 9] = [
     "not_protected",
     "identity_changed",
     "someone_else",
+    "not_let_in",
     "contact_left",
     "contact_blocked",
     "needs_update",

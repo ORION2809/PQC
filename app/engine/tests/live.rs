@@ -4014,6 +4014,8 @@ mod devices;
 mod forger;
 #[path = "live/guards.rs"]
 mod guards;
+#[path = "live/people.rs"]
+mod people;
 #[path = "live/place.rs"]
 mod place;
 

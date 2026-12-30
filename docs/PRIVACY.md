@@ -17,9 +17,9 @@ encrypted with a secret from the system's own key storage. Signing out deletes i
 Encrypted: messages, files, reactions, who answers what, the history backup and the keys of a call.
 
 Readable: account names, display names and profile pictures, a hash of the password, who is in which
-chat with which role, chat names, descriptions and pictures, how long messages last in a chat, read marks
+chat with which role and who let them in, chat names, descriptions and pictures, how long messages last in a chat, read marks
 (with read receipts turned off, the server still has them and the people in the chat don't),
-who is writing in which chat at the moment, how large each file is to the byte,
+who is writing in which chat at the moment, about how large each file is,
 when and how much someone sends, who deleted something and when, who calls whom and when, who compared emoji
 with whom, and IP addresses for as long as the server's settings say. Also each person's own lists: whom they
 blocked, which chats they muted, pinned, archived or marked unread, and what they type to find a person.

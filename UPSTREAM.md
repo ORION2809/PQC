@@ -157,6 +157,7 @@ Changed:
 - `crates/matrix-sdk/src/client/futures.rs`
 - `crates/matrix-sdk/src/client/mod.rs`
 - `crates/matrix-sdk/src/encryption/backups/mod.rs`
+- `crates/matrix-sdk/src/encryption/futures.rs`
 - `crates/matrix-sdk/src/encryption/identities/devices.rs`
 - `crates/matrix-sdk/src/encryption/identities/users.rs`
 - `crates/matrix-sdk/src/encryption/mod.rs`

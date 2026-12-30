@@ -562,6 +562,27 @@ impl PrivateCrossSigningIdentity {
         certificate::certify(device_keys, device_key, &master.hybrid(), &self_signing.hybrid())
     }
 
+    /// Sign what this user says about a room, with both kinds of signatures.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn sign_words(
+        &self,
+        room: &ruma::RoomId,
+        words: &str,
+    ) -> Result<String, SignatureError> {
+        let master = self.master_key.lock().await;
+        let master = master.as_ref().ok_or(SignatureError::MissingSigningKey)?;
+        let self_signing = self.self_signing_key.lock().await;
+        let self_signing = self_signing.as_ref().ok_or(SignatureError::MissingSigningKey)?;
+
+        certificate::sign_words(
+            &self.user_id,
+            room,
+            words,
+            &master.hybrid(),
+            &self_signing.hybrid(),
+        )
+    }
+
     /// The fingerprint that a valid certificate has to show for this identity.
     #[cfg(feature = "post-quantum")]
     pub(crate) async fn fingerprint(&self) -> Option<[u8; 32]> {

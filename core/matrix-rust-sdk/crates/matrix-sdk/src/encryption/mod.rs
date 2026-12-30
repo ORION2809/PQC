@@ -1692,6 +1692,29 @@ impl Encryption {
         Ok(identity.map(|i| UserIdentity::new(self.client.clone(), i)))
     }
 
+    /// Sign what this user says about a room, with both kinds of signatures.
+    /// Nothing if this device isn't approved.
+    #[cfg(feature = "post-quantum")]
+    pub async fn sign_words(&self, room: &ruma::RoomId, words: &str) -> Option<String> {
+        self.client.olm_machine().await.as_ref()?.sign_words(room, words).await
+    }
+
+    /// Whether this user said that about the room, going by the identity that
+    /// this device knows of them.
+    #[cfg(feature = "post-quantum")]
+    pub async fn are_words_of(
+        &self,
+        user: &UserId,
+        room: &ruma::RoomId,
+        words: &str,
+        signature: &str,
+    ) -> bool {
+        match self.client.olm_machine().await.as_ref() {
+            Some(olm) => olm.are_words_of(user, room, words, signature).await,
+            None => false,
+        }
+    }
+
     /// Make sure that there's an Olm session with every one of these users.
     ///
     /// Returns those for whom the server didn't hand over a usable key. A

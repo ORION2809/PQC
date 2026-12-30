@@ -38,7 +38,7 @@ use std::collections::BTreeSet;
 
 use ruma::{
     DeviceId, DeviceKeyAlgorithm, DeviceKeyId, MilliSecondsSinceUnixEpoch, OwnedDeviceKeyId,
-    OwnedUserId, UserId, uint,
+    OwnedUserId, RoomId, UserId, uint,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -515,6 +515,112 @@ fn certify_as(
     );
 
     Ok(())
+}
+
+/// What someone says about a room, signed by their identity with both kinds of
+/// signatures. It names the identity in the same way as a certificate does, so
+/// that whoever has seen one can check it.
+///
+/// ```text
+/// base64(0x01 || master ML-DSA key || self-signing ML-DSA key || identity: both signatures
+///             || words: both signatures)
+/// ```
+pub(crate) fn sign_words(
+    user: &UserId,
+    room: &RoomId,
+    words: &str,
+    master: &HybridSigner<'_>,
+    self_signing: &HybridSigner<'_>,
+) -> Result<String, SignatureError> {
+    let identity = identity_statement(
+        user,
+        (&master.ed25519.public_key(), master.ml_dsa.public_key()),
+        (&self_signing.ed25519.public_key(), self_signing.ml_dsa.public_key()),
+    );
+    let signed = SignedWords {
+        master: master.ml_dsa.public_key().clone(),
+        self_signing: self_signing.ml_dsa.public_key().clone(),
+        identity: master.sign(&identity)?,
+        words: self_signing.sign(&words_statement(user, &identity, room, words))?,
+    };
+
+    Ok(base64_encode(signed.to_bytes()))
+}
+
+/// The identity that signed these words, if both kinds of signatures are right.
+/// Whoever asks has to compare it with the one that they know.
+pub(crate) fn who_signed(
+    room: &RoomId,
+    words: &str,
+    signature: &str,
+    master: &MasterPubkey,
+    self_signing: &SelfSigningPubkey,
+) -> Option<Fingerprint> {
+    let user = master.user_id();
+    if self_signing.user_id() != user {
+        return None;
+    }
+    let signed = SignedWords::from_bytes(&base64_decode(signature).ok()?)?;
+
+    master.verify_subkey(self_signing).ok()?;
+    let master = (&master.get_first_key()?, &signed.master);
+    let self_signing = (&self_signing.get_first_key()?, &signed.self_signing);
+    let identity = identity_statement(user, master, self_signing);
+    let statement = words_statement(user, &identity, room, words);
+
+    (signed.identity.is_by(master, &identity) && signed.words.is_by(self_signing, &statement))
+        .then(|| fingerprint(user, master))
+}
+
+fn words_statement(
+    user: &UserId,
+    identity: &LabelledMessage,
+    room: &RoomId,
+    words: &str,
+) -> LabelledMessage {
+    LabelledMessage::new(
+        "words about a room",
+        &[user.as_bytes(), &identity.digest(), room.as_bytes(), words.as_bytes()],
+    )
+}
+
+struct SignedWords {
+    master: MlDsa65PublicKey,
+    self_signing: MlDsa65PublicKey,
+    identity: HybridSignature,
+    words: HybridSignature,
+}
+
+impl SignedWords {
+    const VERSION: u8 = 0x01;
+    const LENGTH: usize = 1 + 2 * MlDsa65PublicKey::LENGTH + 2 * HybridSignature::LENGTH;
+
+    fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != Self::LENGTH || bytes.first() != Some(&Self::VERSION) {
+            return None;
+        }
+        let mut parts = Parts(&bytes[1..]);
+
+        Some(Self {
+            master: parts.key()?,
+            self_signing: parts.key()?,
+            identity: parts.signature()?,
+            words: parts.signature()?,
+        })
+    }
+
+    fn to_bytes(&self) -> Vec<u8> {
+        [
+            &[Self::VERSION][..],
+            self.master.as_bytes(),
+            self.self_signing.as_bytes(),
+            &self.identity.ed25519.to_bytes(),
+            self.identity.ml_dsa.as_bytes(),
+            &self.words.ed25519.to_bytes(),
+            self.words.ml_dsa.as_bytes(),
+        ]
+        .concat()
+    }
 }
 
 /// Take the certificate out, for places where the device's keys only name it.
@@ -1081,6 +1187,27 @@ mod tests {
             alice.check(&device_keys).unwrap().fingerprint,
             alice.check(&alice.device_keys).unwrap().fingerprint
         );
+
+        // The same holds for what they say about a room in her name.
+        let (room, words) = (ruma::room_id!("!room:example.org"), "Mallory belongs here");
+        let user = alice.master.user_id();
+        let signed_by = |signature: &str| {
+            who_signed(room, words, signature, &alice.master, &alice.self_signing)
+        };
+        let hers = alice.identity.sign_words(room, words).await.unwrap();
+        let real = alice.check(&alice.device_keys).unwrap().fingerprint;
+        assert_eq!(signed_by(&hers), Some(real));
+        let theirs =
+            sign_words(user, room, words, &their_master, &their_self_signing).unwrap();
+        assert_ne!(signed_by(&theirs).unwrap(), real);
+        // Nor can they put their words under the part that names her.
+        let words_only = |text: &str| {
+            let bytes = base64_decode(text).unwrap();
+            let (names, words) = bytes.split_at(bytes.len() - HybridSignature::LENGTH);
+            (names.to_vec(), words.to_vec())
+        };
+        let mixed = [words_only(&hers).0, words_only(&theirs).1].concat();
+        assert_eq!(signed_by(&base64_encode(mixed)), None);
     }
 
     #[async_test]

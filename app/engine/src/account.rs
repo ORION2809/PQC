@@ -1048,6 +1048,9 @@ impl Engine {
     async fn open(&self, client: Client) -> Result<()> {
         self.guard_sending(&client);
         crate::clock::start(&client).await;
+        if let Err(error) = crate::let_in::start(&client).await {
+            tracing::warn!("Couldn't note which groups were here before: {error}");
+        }
         let sync = SyncService::builder(client.clone())
             .with_offline_mode()
             .build()
@@ -1090,6 +1093,7 @@ impl Engine {
         self.watch_gone(&active);
         self.watch_spent_keys(&active);
         self.watch_trust(&active);
+        self.watch_people(&active);
         self.watch_own_devices(&active);
         self.watch_calls(&active);
         self.watch_disappearing(&active);

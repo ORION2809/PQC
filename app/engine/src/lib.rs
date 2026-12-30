@@ -24,6 +24,7 @@ mod files;
 mod gone;
 mod http;
 mod keys;
+mod let_in;
 mod memory;
 mod newest;
 mod reactions;

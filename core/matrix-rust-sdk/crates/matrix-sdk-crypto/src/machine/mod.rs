@@ -4168,6 +4168,8 @@ mod kept;
 mod own_certificate;
 #[cfg(feature = "post-quantum")]
 mod waiting_messages;
+#[cfg(feature = "post-quantum")]
+mod words;
 
 #[cfg(test)]
 pub(crate) mod test_helpers;

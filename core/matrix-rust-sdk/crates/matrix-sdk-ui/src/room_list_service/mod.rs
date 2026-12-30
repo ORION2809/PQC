@@ -112,12 +112,18 @@ const DEFAULT_REQUIRED_STATE: &[(StateEventType, &str)] = &[
 const DEFAULT_ROOM_SUBSCRIPTION_EXTRA_REQUIRED_STATE: &[(StateEventType, &str)] =
     &[(StateEventType::RoomPinnedEvents, "")];
 
-/// State that only this fork's app knows: how long messages in a room are kept.
-/// Without it here, the server would never tell the app about it.
+/// State that only this fork's app knows: how long messages in a room are kept,
+/// and whom each member let in. Without it here, the server would never tell the
+/// app about it.
 fn app_state() -> impl Iterator<Item = (StateEventType, String)> {
+    const KINDS: [(&str, &str); 2] =
+        [("io.github.orion2809.disappearing", ""), ("io.github.orion2809.people", "*")];
+
     cfg!(feature = "post-quantum")
-        .then(|| (StateEventType::from("io.github.orion2809.disappearing"), String::new()))
+        .then_some(KINDS)
         .into_iter()
+        .flatten()
+        .map(|(kind, key)| (StateEventType::from(kind), key.to_owned()))
 }
 
 /// The default Sliding Sync connection ID for the room list service.

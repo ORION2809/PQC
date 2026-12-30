@@ -52,6 +52,18 @@ function useChanged(room: string) {
   return changed
 }
 
+/** People in a group whom nobody let in who belongs there. Only the server says that they’re in it. */
+function useStrangers(room: string, membersSeen?: number) {
+  const [strangers, setStrangers] = useState<string[]>([])
+  const inOrder = useInOrder()
+  const seen = useStore(identities)
+  useEffect(() => {
+    const isNews = inOrder()
+    run<{ people: string[] }>('rooms.strangers', { room }).then(({ people }) => isNews() && setStrangers(people), () => {})
+  }, [room, seen, membersSeen, inOrder])
+  return strangers
+}
+
 export function Conversation({ room }: { room: RoomSummary }) {
   const chat = useStore(chats)[room.id]
   const me = useStore(app).user_id!
@@ -90,6 +102,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
   // Who joined or left changes what the header and the member list say. So does what others change,
   // and a chat that was accepted a moment ago isn't known as one for two yet.
   const memberEvents = chat?.items.filter((item) => ['membership', 'state', 'profile'].includes(item.kind)).length
+  const strangers = useStrangers(room.id, memberEvents)
   useEffect(() => void reload(), [memberEvents, room.direct, room.people, room.name, room.avatar, details, reload])
 
   const status = writing.length
@@ -132,6 +145,8 @@ export function Conversation({ room }: { room: RoomSummary }) {
           <Left room={room} contact={room.contact} />
         ) : changed.length > 0 ? (
           <Changed people={changed} nameOf={nameOf} />
+        ) : strangers.length > 0 ? (
+          <Strangers room={room.id} people={strangers} nameOf={nameOf} mayRemove={!!info?.can.remove} />
         ) : !room.encrypted ? (
           <p ref={measured} className="blocked">This chat isn’t encrypted, so Nacre doesn’t send anything to it.</p>
         ) : keys.nobody ? (
@@ -220,6 +235,24 @@ function Changed({ people, nameOf }: { people: ChangedPerson[]; nameOf: (user: s
             ? <Button onClick={() => people.forEach(({ user, identity }) => void attempt(run('trust.ask_again', { user, identity })))}>I’ll ask again</Button>
             : <Button onClick={() => people.forEach(({ user, identity }) => void attempt(run('trust.accept_identity', { user, identity })))}>I asked them, it’s fine</Button>}
           <Button look="main" onClick={() => attempt(run('trust.verify', { user: people[0].user }))}>Compare pictures</Button>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+function Strangers({ room, people, nameOf, mayRemove }: { room: string; people: string[]; nameOf: (user: string) => string; mayRemove: boolean }) {
+  const names = people.map((user) => `${nameOf(user)} (${user})`).join(', ')
+  const one = people.length === 1
+  return (
+    <section ref={measured} className="changed" role="alert" data-testid="strangers">
+      <ShieldAlert size={22} aria-hidden />
+      <div>
+        <b>Nobody you know let {names} into this group.</b>
+        <p>The server says that {one ? 'they’re' : 'they are all'} in it, but no member’s app confirms it. It would also look like this if the server had put someone in. Nothing is sent until you decide. Ask someone from the group in person or on the phone.</p>
+        <div className="pair">
+          <Button onClick={() => attempt(run('rooms.they_belong', { room, people }))}>I asked, {one ? 'they belong' : 'they all belong'} here</Button>
+          {mayRemove && <Button look="main" onClick={() => people.forEach((user) => void attempt(run('rooms.remove', { room, user })))}>Remove {one ? 'them' : 'them all'}</Button>}
         </div>
       </div>
     </section>

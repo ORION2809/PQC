@@ -38,7 +38,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    Active, Engine, Error, Result, done, ended, parse,
+    Active, Engine, Error, Result, done, ended, let_in, parse,
     timeline::{self, Reader},
     trust::Keys,
 };
@@ -199,7 +199,13 @@ impl Engine {
                 for person in &people {
                     self.must_be_reachable(&active, person).await?;
                 }
-                let room = create(client, Some(name), topic, people).await?;
+                let_in::begin(client, &people).await?;
+                let room = create(client, Some(name), topic, people.clone()).await?;
+                let_in::let_in(&room, &people).await?;
+                // The others wait for it before they write. If it fails, it's told again later.
+                if let Err(error) = let_in::tell(&room).await {
+                    tracing::warn!("Nobody knows yet who is in a new group: {error}");
+                }
                 Some(json!({ "room": room.room_id() }))
             }
             "rooms.accept" => {
@@ -281,7 +287,38 @@ impl Engine {
             "rooms.invite" => {
                 let RoomUser { room, user } = parse(args)?;
                 self.must_be_reachable(&active, &user).await?;
-                self.room(&active, &room)?.invite_user_by_id(&user).await?;
+                let room = self.room(&active, &room)?;
+                // First, or the others would hear of someone whom nobody let in.
+                if other_person(&room).await.is_none() {
+                    let_in::let_in(&room, std::slice::from_ref(&user)).await?;
+                    match let_in::tell(&room).await {
+                        Err(error) if error.code == "offline" => return Err(error),
+                        Err(error) => {
+                            tracing::warn!("The others can't hear who was let in: {error}")
+                        }
+                        Ok(()) => (),
+                    }
+                }
+                room.invite_user_by_id(&user).await?;
+                done()
+            }
+            // The people in this group whom nobody let in who belongs there.
+            "rooms.strangers" => {
+                let RoomArg { room } = parse(args)?;
+                let room = self.room(&active, &room)?;
+                members(&room).await?;
+                let people = let_in::strangers_by_now(&room).await?;
+                Some(json!({ "people": people }))
+            }
+            "rooms.they_belong" => {
+                #[derive(Deserialize)]
+                struct Belong {
+                    room: OwnedRoomId,
+                    people: Vec<OwnedUserId>,
+                }
+                let Belong { room, people } = parse(args)?;
+                let room = self.room(&active, &room)?;
+                self.they_belong(&active, &room, people).await?;
                 done()
             }
             "rooms.remove" => {
@@ -726,10 +763,12 @@ async fn accept(client: &Client, room: &Room) -> Result<Option<OwnedUserId>> {
     let direct = room.is_direct().await?;
     // First, because joining can work without an answer coming back. Then the chat is there, and
     // nothing would say any more that it's one for two.
-    let inviter = details
-        .filter(|_| direct)
-        // The server may leave out what else it knows about them.
-        .map(|details| details.inviter_id);
+    // The server may leave out what else it knows about them.
+    let host = details.map(|details| details.inviter_id);
+    if let Some(host) = host.as_ref().filter(|_| !direct) {
+        let_in::accepted(room, host).await?;
+    }
+    let inviter = host.filter(|_| direct);
     if let Some(inviter) = &inviter {
         client
             .account()
@@ -912,6 +951,8 @@ fn new_room(
         power_level_content_override: Some(
             Raw::new(&json!({ "events": {
                 CALL_MEMBER: 0,
+                // Each for themselves, see `let_in`.
+                let_in::PEOPLE: 0,
                 DISAPPEARING: if is_direct { 0 } else { 50 },
                 "m.room.encryption": 100,
                 "m.room.history_visibility": 100,
