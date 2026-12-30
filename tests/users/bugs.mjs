@@ -4659,6 +4659,26 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !(first !== 'Emoji' && second !== first && third !== second && after === 'Emoji' && picked && text === picked), seen }
     },
   },
+  B216: {
+    words: 'Two people share their screens in a call: each sees only their own, and nobody can look at the second one',
+    async run({ ann, cleo }, c) {
+      const both = [ann, cleo]
+      const large = (g) => g.page.evaluate(() => { const tile = document.querySelector('.tile.large'), video = tile?.querySelector('video.contain'); return video?.videoWidth ? tile.dataset.user : null })
+      for (const g of both) await g.app.evaluate(({ session, desktopCapturer }) => session.defaultSession.setDisplayMediaRequestHandler((_, done) => desktopCapturer.getSources({ types: ['screen'] }).then(([screen]) => done({ video: screen }))))
+      const room = await c.together(ann.owner, [cleo.owner], 'Two screens')
+      try {
+        await ann.enter(room); await cleo.enter(room); await ann.button('Voice call').first().click()
+        if (!(await until(async () => (await cleo.look()).incoming, 20_000))) return { there: null, seen: 'it didn’t ring' }
+        await cleo.button('Answer').click()
+        if (!(await until(async () => (await cleo.look()).call === 'on', 20_000))) return { there: null, seen: 'the call didn’t begin' }
+        await cleo.button('Share your screen').click()
+        if (!(await until(async () => (await large(ann)) === cleo.owner.user, 20_000))) return { there: null, seen: 'the first screen didn’t come' }
+        await ann.button('Share your screen').click(); await ann.button('Stop sharing').waitFor({ timeout: 15_000 }); await wait(1500)
+        const right = await until(async () => (await large(ann)) === cleo.owner.user && (await large(cleo)) === ann.owner.user, 15_000)
+        return { there: !right, seen: { ann: await large(ann), cleo: await large(cleo) } }
+      } finally { for (const g of both) if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
+    },
+  },
   B212: {
     words: 'Someone blocks a person whose messages in a group they haven’t read: nobody sees those messages any more, but the group counts them as unread for ever',
     async run({ ann }, c) {
