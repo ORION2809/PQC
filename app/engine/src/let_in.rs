@@ -32,8 +32,10 @@ use std::{
 
 use matrix_sdk::{
     Client, Room, RoomMemberships, RoomState,
+    room::RoomMember,
     ruma::{
         OwnedRoomId, OwnedUserId, UserId,
+        api::client::state::get_state_event_for_key,
         events::{
             AnyRoomAccountDataEvent, AnySyncStateEvent, RoomAccountDataEventType, StateEventType,
             SyncStateEvent, room::member::MembershipState,
@@ -46,7 +48,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{Active, Engine, Error, Result, clock::there, rooms};
+use crate::{
+    Active, Engine, Error, Result,
+    clock::{there, there_for_sure},
+    rooms,
+};
 
 /// In place of a person, for what this user's own devices noted.
 const NOTE: &str = "note";
@@ -61,6 +67,10 @@ const BEGUN: &[u8] = b"nacre.let_in.begun";
 const STEPS: u64 = 1_000;
 /// So long the word on someone new may take to come after the news that they're there.
 const ON_ITS_WAY: Duration = Duration::from_secs(5);
+/// So long it may take from the word that lets somebody in to their invitation, in milliseconds.
+const ABOUT_TO_COME: u64 = 60_000;
+/// More than this isn't believed, in milliseconds.
+const CLOCKS_DIFFER: u64 = 10_000;
 /// Before the same words are sent once more, because they haven't come back from the server.
 const SEND_AGAIN: Duration = Duration::from_secs(30);
 
@@ -122,14 +132,18 @@ impl Words {
     }
 
     /// Whoever is invited isn't there. They may have left a moment ago, and this device doesn't know it.
-    fn let_in_again(&mut self, user: &UserId) {
+    /// If the server says when they left, this is later: clocks differ a little.
+    fn let_in_again(&mut self, user: &UserId, left: Option<u64>) {
+        let now = there_for_sure().unwrap_or_else(there);
+        let left = left.map_or(0, |left| left.min(now + CLOCKS_DIFFER) + 1);
+        let at = now.max(left);
         self.inside.insert(user.to_owned(), self.most(user) + 1);
-        self.at.insert(user.to_owned(), there());
+        self.at.insert(user.to_owned(), at);
     }
 
     fn let_in(&mut self, user: &UserId) {
         if !self.has(user) {
-            self.let_in_again(user);
+            self.let_in_again(user, None);
         }
     }
 
@@ -277,11 +291,36 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
     save(client, STARTED, &true).await
 }
 
+/// When the server says that they came, or left.
+fn since(member: &RoomMember) -> Option<u64> {
+    let time = member.event().origin_server_ts()?;
+    Some(time.get().into())
+}
+
+/// The same, asked at the server. The news of it may not be here yet.
+async fn newest(room: &Room, user: &UserId) -> Option<u64> {
+    let mut ask = get_state_event_for_key::v3::Request::new(
+        room.room_id().to_owned(),
+        StateEventType::RoomMember,
+        user.to_string(),
+    );
+    ask.format = get_state_event_for_key::v3::StateEventFormat::Event;
+    let answer = crate::error::soon(room.client().send(ask)).await.ok()?;
+    let event: Value = serde_json::from_str(answer.event_or_content.get()).ok()?;
+    event["origin_server_ts"].as_u64()
+}
+
 /// This user wants these people in the chat.
 pub(crate) async fn let_in(room: &Room, people: &[OwnedUserId]) -> Result<()> {
+    let known: Book = load(&room.client(), &key(room)).await?;
+    let mut left = BTreeMap::new();
+    for user in people.iter().filter(|user| known.words.most(user) > 0) {
+        left.extend(newest(room, user).await.map(|time| (user, time)));
+    }
     change(room, |book| {
         for user in people {
-            book.words.let_in_again(user);
+            let left = left.get(user).copied();
+            book.words.let_in_again(user, left);
             book.mine.insert(user.clone());
         }
     })
@@ -402,7 +441,14 @@ async fn learn(room: &Room) -> Result<Book> {
     if gone.iter().any(|member| book.words.has(member.user_id())) {
         book = change(room, |book| {
             for member in &gone {
-                book.words.put_out(member.user_id());
+                // Somebody who is about to be invited again is let in first.
+                let user = member.user_id();
+                let let_in = book.words.at.get(user).copied().unwrap_or(0);
+                if there() > let_in.saturating_add(ABOUT_TO_COME) {
+                    book.words.put_out(user);
+                } else {
+                    book.words.left_at(user, since(member).unwrap_or(u64::MAX));
+                }
             }
         })
         .await?;
@@ -601,7 +647,8 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
     let to_say = is_old(&said.who)
         || book.mine.iter().any(|user| {
             let nameless = who.contains_key(user) && !said.who.contains_key(user);
-            book.words.has(user) && (!said.words.has(user) || nameless)
+            let unheard = said.words.most(user) < book.words.most(user);
+            book.words.has(user) && (unheard || nameless)
         });
     let mut known = said.words;
     known.take_in(&noted.words, true);
@@ -718,7 +765,11 @@ impl Engine {
         let now = async {
             learn(room).await?;
             tell(room).await?;
-            strangers(room).await
+            let mut now = strangers(room).await?;
+            let there = room.members_no_sync(RoomMemberships::ACTIVE).await?;
+            let there = there.iter().map(|member| member.user_id().to_owned());
+            now.extend(known_otherwise(room, there.collect()).await?);
+            Ok::<_, Error>(now)
         };
         let now = match now.await {
             Ok(now) => now,
@@ -832,7 +883,10 @@ mod tests {
         let first = anns.at[eve];
         let mut bens = anns.clone();
         // Ann doesn't know yet that Eve left.
-        anns.let_in_again(eve);
+        anns.let_in_again(eve, Some(first + 5_000));
+        assert!(anns.at[eve] >= first + 5_001);
+        anns.let_in_again(eve, Some(u64::MAX));
+        assert!(anns.at[eve] <= first + 20_000);
         anns.at.insert(eve.to_owned(), first + 60_000);
 
         let mut zoes = bens.clone();

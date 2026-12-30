@@ -126,6 +126,26 @@ async fn nobody_gets_into_a_group_on_the_servers_word_alone() {
     }
     never_reads(&carol, &room, "Not for Carol").await;
 
+    // Whom somebody lets in again is in again, for everyone.
+    let who = json!({ "room": room, "user": carol_id });
+    alice.run("rooms.remove", who.clone()).await;
+    alice.run("rooms.invite", who.clone()).await;
+    comes(&carol, &room).await;
+    are_there(&[&alice, &bob], &room, 3).await;
+    for one in [&alice, &bob, &carol] {
+        assert_eq!(strangers(one, &room).await, json!([]));
+    }
+    assert_eq!(says(&bob, &room, "Welcome back").await, "fine");
+    carol.sees(&room, "Welcome back").await;
+    alice.run("rooms.remove", who).await;
+    let invite = json!({ "user_id": carol_id });
+    forged
+        .ask("POST", &format!("rooms/{room}/invite"), invite)
+        .await;
+    comes(&carol, &room).await;
+    are_there(&[&alice], &room, 3).await;
+    assert_eq!(strangers(&alice, &room).await, json!([carol_id]));
+
     // Alice knows better, and says so. That counts for her alone.
     let belongs = json!({ "room": room, "people": [carol_id] });
     alice.run("rooms.they_belong", belongs).await;
