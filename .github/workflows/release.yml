@@ -59,7 +59,7 @@ jobs:
         id: built
         with:
           path: out
-          key: release-files-3-${{ matrix.which == 'new' && needs.ready.outputs.commit || needs.ready.outputs.before }}-${{ matrix.which == 'new' && needs.ready.outputs.version || needs.ready.outputs.old }}
+          key: release-files-4-${{ matrix.which == 'new' && needs.ready.outputs.commit || needs.ready.outputs.before }}-${{ matrix.which == 'new' && needs.ready.outputs.version || needs.ready.outputs.old }}
       - name: Prepare the machine
         if: steps.built.outputs.cache-hit != 'true'
         run: |
@@ -94,16 +94,34 @@ jobs:
           printf '%s\n' "${made[@]}"; [ "${#made[@]}" = 1 ]
           cp "${made[0]}" ../../out/unsigned.apk
           ../../tests/release_is_clean.sh ../../out/unsigned.apk
-      - name: The same version for the other people in the tests
-        if: steps.built.outputs.cache-hit != 'true'
-        working-directory: app
-        run: |
-          cargo build --locked -p nacre-bridge -p nacre-call-token
-          strip -o ../out/nacre-bridge "$CARGO_TARGET_DIR/debug/nacre-bridge" && strip -o ../out/nacre-call-token "$CARGO_TARGET_DIR/debug/nacre-call-token"
-          tar cf ../out/page.tar -C ui dist
-      - run: ls -l out && unzip -lv out/unsigned.apk | sort -k3 -n -r | head -12
+      - run: ls -l out && (unzip -lv out/unsigned.apk | sort -k3 -n -r | head -12 || true)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: "built-${{ matrix.which }}", path: out, retention-days: 1 }
+
+  # The same two versions for the other people in the tests, who sit at computers.
+  people:
+    needs: ready
+    strategy: { matrix: { which: "${{ fromJSON(needs.ready.outputs.versions) }}" } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ matrix.which == 'new' && needs.ready.outputs.commit || needs.ready.outputs.before }}" }
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: built
+        with:
+          path: out
+          key: release-people-${{ matrix.which == 'new' && needs.ready.outputs.commit || needs.ready.outputs.before }}
+      - if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          tests/ci/fetch.sh 300 rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+          (cd app/ui && npm ci && npx vite build)
+          (cd app && cargo build --locked -p nacre-bridge -p nacre-call-token)
+          mkdir -p out
+          for one in nacre-bridge nacre-call-token; do strip -o out/$one app/target/debug/$one; done
+          tar cf out/page.tar -C app/ui dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: "people-${{ matrix.which }}", path: out, retention-days: 1 }
 
   # Both versions with one throwaway key, because Android takes an update only from the same hand.
   throwaway:
@@ -128,7 +146,7 @@ jobs:
 
   # The finished file, not a test build, on the Android versions that people have.
   phones:
-    needs: [ready, throwaway]
+    needs: [ready, people, throwaway]
     strategy:
       fail-fast: false
       matrix:
@@ -147,7 +165,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { ref: "${{ needs.ready.outputs.commit }}" }
       - env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh run download "$GITHUB_RUN_ID" --name built-new --dir new && gh run download "$GITHUB_RUN_ID" --name throwaway --dir signed
+        run: gh run download "$GITHUB_RUN_ID" --name people-new --dir new && gh run download "$GITHUB_RUN_ID" --name throwaway --dir signed
       - name: Servers and the other person
         run: |
           sudo mkdir -p /mnt/avd && sudo chown "$USER" /mnt/avd
@@ -182,7 +200,7 @@ jobs:
 
   # The version that people have, the new one, and days that pass.
   versions:
-    needs: [ready, build]
+    needs: [ready, people]
     if: needs.ready.outputs.before != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -192,7 +210,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: 22 }
       - env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh run download "$GITHUB_RUN_ID" --pattern "built-*" --dir in
+        run: gh run download "$GITHUB_RUN_ID" --pattern "people-*" --dir in
       - run: |
           python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
           curl -fsSL --retry 5 --retry-all-errors https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz | sudo tar xz -C /usr/local/bin livekit-server
@@ -200,10 +218,10 @@ jobs:
           tests/ci/apt.sh xvfb > /dev/null
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null || true
           (cd app/ui && npm ci && node node_modules/electron/install.js)
-          for one in new before; do tar xf in/built-$one/page.tar -C in/built-$one && chmod +x in/built-$one/nacre-*; done
+          for one in new before; do tar xf in/people-$one/page.tar -C in/people-$one && chmod +x in/people-$one/nacre-*; done
       - name: They understand each other
         run: |
-          export NACRE_BIN=$PWD/in/built-new NACRE_UI=$PWD/in/built-new/dist OLD_BIN=$PWD/in/built-before OLD_UI=$PWD/in/built-before/dist
+          export NACRE_BIN=$PWD/in/people-new NACRE_UI=$PWD/in/people-new/dist OLD_BIN=$PWD/in/people-before OLD_UI=$PWD/in/people-before/dist
           export PYTHON=~/synapse/bin/python LIVEKIT=/usr/local/bin/livekit-server NACRE_SHIM_LIB=/tmp/shim.so
           tests/ci/on_a_screen.sh node --no-warnings tests/ui/versions.mjs ~/versions
       - name: Why not
