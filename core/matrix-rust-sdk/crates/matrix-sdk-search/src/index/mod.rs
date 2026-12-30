@@ -33,7 +33,7 @@ use tantivy::{
     query::{Query, TermQuery},
     schema::{Field, IndexRecordOption, Value},
 };
-use tracing::{debug, error};
+use tracing::{debug, error, warn};
 
 use crate::{
     OpStamp, TANTIVY_INDEX_MEMORY_BUDGET,
@@ -165,6 +165,15 @@ pub struct RoomIndex {
     /// It is costly to create one, so let's keep it in memory when needed; see
     /// [`RoomIndex::reader`] to learn more.
     reader: OnceCell<IndexReader>,
+    /// Not part of the upstream SDK: an older one couldn't be opened, and this one
+    /// stands in its place. The file says so until all is in it again.
+    incomplete: Option<Incomplete>,
+}
+
+/// See [`RoomIndex::take_began_anew`].
+struct Incomplete {
+    mark: std::path::PathBuf,
+    told: bool,
 }
 
 impl fmt::Debug for RoomIndex {
@@ -191,6 +200,28 @@ impl RoomIndex {
             uncommitted_adds: HashMap::new(),
             uncommitted_removes: HashSet::new(),
             reader: OnceCell::new(),
+            incomplete: None,
+        }
+    }
+
+    /// Not part of the upstream SDK: whether [`Self::take_began_anew`] has
+    /// something to say.
+    pub fn has_begun_anew(&self) -> bool {
+        self.incomplete.as_ref().is_some_and(|one| !one.told)
+    }
+
+    /// Not part of the upstream SDK: whether an older index couldn't be opened, so
+    /// that all older events are missing in this one. Says it once.
+    pub fn take_began_anew(&mut self) -> bool {
+        self.incomplete.as_mut().is_some_and(|one| !std::mem::replace(&mut one.told, true))
+    }
+
+    /// Not part of the upstream SDK: all of the room's events are in it again.
+    pub fn is_whole_again(&mut self) {
+        if let Some(Incomplete { mark, .. }) = self.incomplete.take()
+            && let Err(err) = std::fs::remove_file(&mark)
+        {
+            warn!("Couldn't note that a search index is whole again: {err}");
         }
     }
 
@@ -725,6 +756,21 @@ mod tests {
             .build()
             .unwrap();
         assert!(index.search("body", 10, None).unwrap().events.is_empty());
+        drop(index);
+
+        // Until everything is in it again, each start says once that something is missing.
+        let open = || {
+            RoomIndexBuilder::new_on_disk(tmpdir.path().to_path_buf(), room_id)
+                .encrypted("another key")
+                .build()
+                .unwrap()
+        };
+        let mut index = open();
+        assert!(index.take_began_anew());
+        assert!(!index.take_began_anew());
+        index.is_whole_again();
+        drop(index);
+        assert!(!open().take_began_anew());
     }
 
     #[test]

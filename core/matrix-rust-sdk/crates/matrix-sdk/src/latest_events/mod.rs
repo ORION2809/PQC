@@ -514,12 +514,15 @@ async fn listen_to_updates(
 ) -> ControlFlow<()> {
     select! {
         room_event_cache_generic_update = event_cache_generic_updates_subscriber.recv() => {
-            if let Ok(RoomEventCacheGenericUpdate { room_id }) = room_event_cache_generic_update {
+            if let Ok(RoomEventCacheGenericUpdate { room_id }) = &room_event_cache_generic_update {
+                let room_id = room_id.clone();
                 if registered_rooms.read().await.contains_key(&room_id) {
                     let _ = latest_event_queue_sender.send(LatestEventQueueUpdate::EventCache {
                         room_id
                     });
                 }
+            } else if lagged(&room_event_cache_generic_update) {
+                look_at_all_rooms(registered_rooms, latest_event_queue_sender).await;
             } else {
                 warn!("`event_cache_generic_updates` channel has been closed");
 
@@ -528,13 +531,16 @@ async fn listen_to_updates(
         }
 
         send_queue_generic_update = send_queue_generic_updates_subscriber.recv() => {
-            if let Ok(SendQueueUpdate { room_id, update }) = send_queue_generic_update {
+            if let Ok(SendQueueUpdate { room_id, update }) = &send_queue_generic_update {
+                let (room_id, update) = (room_id.clone(), update.clone());
                 if registered_rooms.read().await.contains_key(&room_id) {
                     let _ = latest_event_queue_sender.send(LatestEventQueueUpdate::SendQueue {
                         room_id,
                         update
                     });
                 }
+            } else if lagged(&send_queue_generic_update) {
+                look_at_all_rooms(registered_rooms, latest_event_queue_sender).await;
             } else {
                 warn!("`send_queue_generic_updates` channel has been closed");
 
@@ -543,7 +549,8 @@ async fn listen_to_updates(
         }
 
         room_info_update = room_info_updates_subscriber.recv() => {
-            if let Ok(RoomInfoNotableUpdate { room_id, reasons }) = room_info_update {
+            if let Ok(RoomInfoNotableUpdate { room_id, reasons }) = &room_info_update {
+                let (room_id, reasons) = (room_id.clone(), *reasons);
                 // Filter the update reasons we are interested by.
                 if
                     // Be careful: the `LATEST_EVENT` reason alone must always
@@ -564,6 +571,8 @@ async fn listen_to_updates(
                         reasons,
                     });
                 }
+            } else if lagged(&room_info_update) {
+                look_at_all_rooms(registered_rooms, latest_event_queue_sender).await;
             } else {
                 warn!("`room_info_updates` channel has been closed");
 
@@ -573,6 +582,35 @@ async fn listen_to_updates(
     }
 
     ControlFlow::Continue(())
+}
+
+/// Whether more came than the channel holds. It goes on after that.
+///
+/// Not part of the upstream SDK, where the listener ends then, and no room gets
+/// a new latest event any more until the next start.
+fn lagged<T>(received: &Result<T, broadcast::error::RecvError>) -> bool {
+    matches!(received, Err(broadcast::error::RecvError::Lagged(_)))
+}
+
+/// Nobody knows which rooms the missed updates were about, so every room is
+/// computed again.
+///
+/// Not part of the upstream SDK.
+async fn look_at_all_rooms(
+    registered_rooms: &RwLock<HashMap<OwnedRoomId, RoomLatestEvents>>,
+    latest_event_queue_sender: &mpsc::UnboundedSender<LatestEventQueueUpdate>,
+) {
+    warn!("Missed some updates, so all latest events are computed again");
+
+    for room_id in registered_rooms.read().await.keys() {
+        let _ = latest_event_queue_sender
+            .send(LatestEventQueueUpdate::EventCache { room_id: room_id.clone() });
+        // It can have been an invitation.
+        let _ = latest_event_queue_sender.send(LatestEventQueueUpdate::RoomInfo {
+            room_id: room_id.clone(),
+            reasons: RoomInfoNotableUpdateReasons::MEMBERSHIP,
+        });
+    }
 }
 
 /// The task responsible to compute new [`LatestEvent`] for a particular room or
@@ -1170,6 +1208,56 @@ mod tests {
             // A latest event computation has been triggered!
             assert!(latest_event_queue_receiver.is_empty().not());
         }
+    }
+
+    /// More comes at once than a channel holds. The task goes on, and looks at
+    /// every room, because nobody knows which ones were missed.
+    #[async_test]
+    async fn test_inputs_task_goes_on_after_it_missed_something() {
+        let room_ids = [owned_room_id!("!r0"), owned_room_id!("!r1")];
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let event_cache = client.event_cache().unwrap();
+        let registered_rooms = RwLock::new(HashMap::new());
+        for room_id in &room_ids {
+            let weak_room = WeakRoom::new(client.downgrade(), room_id.clone());
+            let latest_events = With::inner(RoomLatestEvents::new(weak_room, event_cache));
+            registered_rooms.write().await.insert(room_id.clone(), latest_events);
+        }
+
+        let (cache_sender, mut cache_receiver) = broadcast::channel(1);
+        let (_queue_sender, mut queue_receiver) = broadcast::channel::<SendQueueUpdate>(1);
+        let (_info_sender, mut info_receiver) = broadcast::channel(1);
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        for _ in 0..3 {
+            let update = RoomEventCacheGenericUpdate { room_id: room_ids[0].clone() };
+            cache_sender.send(update).unwrap();
+        }
+
+        assert!(
+            listen_to_updates(
+                &registered_rooms,
+                &mut cache_receiver,
+                &mut queue_receiver,
+                &mut info_receiver,
+                &sender,
+            )
+            .await
+            .is_continue()
+        );
+        let mut looked_at = Vec::new();
+        let mut membership = Vec::new();
+        while let Ok(update) = receiver.try_recv() {
+            match update {
+                LatestEventQueueUpdate::EventCache { room_id } => looked_at.push(room_id),
+                LatestEventQueueUpdate::RoomInfo { room_id, .. } => membership.push(room_id),
+                LatestEventQueueUpdate::SendQueue { .. } => panic!("nothing was sent"),
+            }
+        }
+        looked_at.sort();
+        membership.sort();
+        assert_eq!(looked_at, room_ids);
+        assert_eq!(membership, room_ids);
     }
 
     #[async_test]

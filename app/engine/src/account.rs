@@ -17,12 +17,13 @@ use matrix_sdk::{
     encryption::CrossSigningResetAuthType,
     encryption::EncryptionSettings,
     ruma::{
+        OwnedDeviceId,
         api::client::{
             account::{change_password, register},
             session::login,
             uiaa::{AuthData, Dummy, Password, RegistrationToken, UserIdentifier},
         },
-        OwnedDeviceId, assign,
+        assign,
         events::GlobalAccountDataEventType,
     },
     search_index::SearchIndexStoreKind,
@@ -1154,10 +1155,9 @@ impl Engine {
         self.fill_what_is_missing(&active);
         self.watch_sent(&active);
         self.empty_logs_now_and_then(&active);
-        client
-            .send_queue()
-            .respawn_tasks_for_rooms_with_unsent_requests()
-            .await;
+        let queues = client.send_queue();
+        queues.respawn_tasks_for_rooms_with_unsent_requests().await;
+        queues.respawn_tasks_for_rooms_with_waiting_changes().await;
         active.sync.start().await;
 
         *self.0.active.write().await = Some(active);

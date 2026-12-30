@@ -103,6 +103,8 @@ pub(crate) struct BackPaginationRequest {
 /// Not part of the upstream SDK: number of network paginations allowed to fill
 /// a gap.
 const GAP_MAX_BATCHES: usize = 10;
+/// Not part of the upstream SDK: so many empty pages in a row are followed.
+const MOST_EMPTY_PAGES: usize = 10;
 /// Not part of the upstream SDK: how long to wait after a failure, at first and
 /// at most.
 const GAP_FIRST_PAUSE: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 5000 });
@@ -679,6 +681,7 @@ async fn run_request(
     };
 
     let mut paginations = 0usize;
+    let mut empty_pages = 0usize;
 
     let reason = loop {
         if token.is_cancelled() {
@@ -715,8 +718,16 @@ async fn run_request(
             break BackPaginationStopReason::ReachedTimelineStart;
         }
 
+        // Not part of the upstream SDK: the server leaves out what people wrote
+        // whom the user has blocked, so a page of it can be empty, and there's more
+        // before it. A server that goes on like that for ever has an end, too.
         if outcome.events.is_empty() {
-            break BackPaginationStopReason::NoDataAvailable;
+            empty_pages += 1;
+            if !outcome.from_network || empty_pages >= MOST_EMPTY_PAGES {
+                break BackPaginationStopReason::NoDataAvailable;
+            }
+        } else {
+            empty_pages = 0;
         }
 
         paginations += request.limit.count(&outcome);
@@ -1157,5 +1168,57 @@ mod tests {
         }
         assert_eq!(cache.stored_events(room_id).await.unwrap().len(), 3);
         assert!(!cache.fill_gaps(room_id).await.unwrap());
+    }
+
+    /// The server leaves out what somebody wrote whom the user has blocked. A
+    /// page can be empty then, and what is missing comes after it.
+    #[async_test]
+    async fn test_a_gap_fills_behind_an_empty_page() {
+        let server = MatrixMockServer::new().await;
+        let client = server
+            .client_builder()
+            .on_builder(|builder| builder.with_enable_automatic_back_pagination(true))
+            .build()
+            .await;
+        let cache = client.event_cache().unwrap();
+        let room_id: &RoomId = TestRoom::Default.into();
+        let f = EventFactory::new().room(room_id).sender(client.user_id().unwrap());
+        let message = |id: &str| f.text_msg(id).event_id(&EventId::parse(id).unwrap());
+
+        let known = JoinedRoomBuilder::new(room_id)
+            .set_timeline_prev_batch("history")
+            .add_timeline_event(message("$1"));
+        server.sync_room(&client, known).await;
+
+        server
+            .mock_room_messages()
+            .match_from("missed")
+            .ok(RoomMessagesResponseTemplate::default().end_token("blocked"))
+            .mock_once()
+            .mount()
+            .await;
+        server
+            .mock_room_messages()
+            .match_from("blocked")
+            .ok(RoomMessagesResponseTemplate::default()
+                .end_token("before")
+                .events(vec![message("$2").into_raw_timeline(), message("$1").into_raw_timeline()]))
+            .mock_once()
+            .mount()
+            .await;
+        let news = JoinedRoomBuilder::new(room_id)
+            .set_timeline_limited()
+            .set_timeline_prev_batch("missed")
+            .add_timeline_event(message("$3"));
+        server.sync_room(&client, news).await;
+        cache.fill_gaps(room_id).await.unwrap();
+
+        for _ in 0..100 {
+            if cache.stored_events(room_id).await.unwrap().len() == 3 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(cache.stored_events(room_id).await.unwrap().len(), 3);
     }
 }

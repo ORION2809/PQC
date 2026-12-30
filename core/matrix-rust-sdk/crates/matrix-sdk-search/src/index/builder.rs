@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 use crate::{
     encrypted::encrypted_dir::EncryptedMmapDirectory,
     error::IndexError,
-    index::RoomIndex,
+    index::{Incomplete, RoomIndex},
     schema::{MatrixSearchIndexSchema, RoomMessageSchema},
 };
 
@@ -134,11 +134,31 @@ impl EncryptedPhysicalRoomIndexBuilder {
 
         // Any failure to open recreates the index, as it can't tell a wrong
         // key from other errors.
-        self.open(&path).or_else(|err| {
+        let mark = path.join("incomplete");
+        let mut index = self.open(&path).or_else(|err| {
             warn!(room_id = %self.room_id, "Recreating the search index: {err}");
-            fs::remove_dir_all(&path)?;
+            // Not part of the upstream SDK: a later start has to know it, too.
+            fs::write(&mark, [])?;
+            // Without this one the rest isn't an index any more. If the app ends in the
+            // middle of this, the next start mustn't take what's left for one.
+            match fs::remove_file(path.join("meta.json")) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err)?,
+                _ => {}
+            }
+            for entry in fs::read_dir(&path)? {
+                let entry = entry?.path();
+                if entry.is_dir() {
+                    fs::remove_dir_all(entry)?;
+                } else if entry != mark {
+                    fs::remove_file(entry)?;
+                }
+            }
             self.open(&path)
-        })
+        })?;
+        if mark.exists() {
+            index.incomplete = Some(Incomplete { mark, told: false });
+        }
+        Ok(index)
     }
 
     fn open(&self, path: &Path) -> Result<RoomIndex, IndexError> {

@@ -13,7 +13,7 @@ import { parseArgs } from 'node:util'
 import { cast } from './cast.mjs'
 import { check } from './checks.mjs'
 import { Dice, until, wait } from './dice.mjs'
-import { MOVES, Skip } from './moves.mjs'
+import { MOVES, Skip, unlock } from './moves.mjs'
 import { Phone, PHONE_MOVES } from './phone.mjs'
 import { PEOPLE } from './people.mjs'
 import { REPO } from './stack.mjs'
@@ -117,7 +117,9 @@ async function live(g, end) {
     const list = Object.entries(movesOf(g)).filter(([name]) => !options.only || options.only.split(',').includes(name)).map(([name, move]) => [name, move.often * (g.owner.likes?.[name] ?? 1)])
     const now = await g.look().catch(() => ({}))
     // The app isn't where it should be, for example because it was opened without a connection.
-    if (now.heading && !['home', 'splash'].includes(now.heading)) {
+    // The app lock was on, because its move was interrupted, and nobody pressed anything for minutes.
+    if (now.heading === 'Locked.' && g.owner.code) await unlock(g).catch(() => {})
+    else if (now.heading && !['home', 'splash'].includes(now.heading)) {
       if ((g.lostFor = (g.lostFor ?? 0) + 1) > 20) {
         g.lostFor = 0
         finding({ check: 'not-at-home', words: `The app shows “${now.heading}” instead of the chats`, device: g.name, seen: { line: g.engine.line.mode, online: now.online } })

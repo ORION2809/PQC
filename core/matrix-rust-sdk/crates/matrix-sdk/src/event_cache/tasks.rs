@@ -515,6 +515,10 @@ pub(super) async fn search_indexing_task(
     let mut next_try = tokio::time::Instant::now();
     let mut last_try = next_try;
     let mut pause = SHORTEST_PAUSE;
+    let anew = match client.get() {
+        Some(client) => client.search_index().news_of_anew(),
+        None => return,
+    };
 
     loop {
         let (again, todo) = tokio::select! {
@@ -559,6 +563,8 @@ pub(super) async fn search_indexing_task(
 
                 (false, todo)
             }
+            // A search has found an index that couldn't be opened. See below.
+            _ = anew.notified() => (false, Vec::new()),
             _ = tokio::time::sleep_until(next_try), if !waiting.is_empty() => {
                 (true, std::mem::take(&mut waiting))
             }
@@ -649,6 +655,16 @@ pub(super) async fn search_indexing_task(
             } else {
                 let sender = &event_cache.inner.linked_chunk_update_sender;
                 sender.has_indexed(&room_id, one.batches).await;
+            }
+        }
+
+        if let Some(client) = client.get() {
+            for room_id in client.search_index().began_anew().await {
+                let more = ToIndex { room_id, events: Vec::new(), all: true, batches: 0 };
+                match waiting.iter_mut().find(|one| one.room_id == more.room_id) {
+                    Some(same) => same.add(more),
+                    None => waiting.push(more),
+                }
             }
         }
 

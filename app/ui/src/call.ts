@@ -161,7 +161,8 @@ function follow(now: Call) {
 }
 listen('calls.declined', ({ room, event }: { room: string; event: string }) => {
   // The other one called at the same moment, and gave that up to come into this call.
-  if (started && ring && event !== ring) return
+  // Or the one who called says once more that they gave up an earlier ring.
+  if (ring && event !== ring) return
   const now = call.get()
   if (now?.room === room && now.direct && now.seats.length < 2) {
     // The one who called can also have given up, just when we answered.
@@ -175,7 +176,12 @@ listen('calls.removed', ({ room }: { room: string }) => {
   void leaveCall()
 })
 listen('app.state', ({ phase }: { phase: string }) => {
-  if (phase === 'locked' || phase === 'signed_out') void hangUp()
+  if (['locked', 'signed_out', 'needs_password'].includes(phase)) void hangUp()
+})
+/** The engine ends the call by itself, for example before it signs out. Nobody should be heard until that's done. */
+listen('calls.left', ({ room }: { room: string }) => {
+  const now = call.get()
+  if (now?.room === room && now.status !== 'connecting') void hangUp()
 })
 
 function seat(participant: Participant): Seat {
@@ -301,8 +307,8 @@ const RINGS = 45_000
 
 let presses = 0
 
-/** `rings`: whether it may ring for the others if nobody is there. Not for someone who answers. */
-export async function joinCall(chat: Chat, video: boolean, { mic = true, rings = true } = {}) {
+/** `rings`: whether it may ring for the others if nobody is there. Not for someone who answers: they say which ring, as `answers`. */
+export async function joinCall(chat: Chat, video: boolean, { mic = true, rings = true, answers = null }: { mic?: boolean; rings?: boolean; answers?: string | null } = {}) {
   if (!isE2EESupported()) {
     throw { code: 'no_media_encryption', message: 'This system can’t encrypt calls, so Nacre doesn’t start one. Update it and try again.' }
   }
@@ -318,13 +324,14 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
   const over = () => turn !== mine
   starting = true
   started = false
+  ring = answers
   right = null
   call.set({ room: chat.id, name: chat.name, avatar: chat.avatar, direct: chat.direct, contact: chat.contact, names: {}, call: '', status: 'connecting', since: null, mic, camera: video, screen: false, seats: [], small: false })
   try {
     const ticket = await run<Ticket>('calls.join', { room: chat.id, video })
     if (over()) return
     started = ticket.started ?? false
-    ring = ticket.ring ?? null
+    ring = ticket.ring ?? answers
     void run<RoomInfo>('rooms.info', { room: chat.id }).then(({ people }) => {
       if (over()) return
       const all = people.map((person) => ({ user: person.user_id, name: person.name ?? shortName(person.user_id) }))
@@ -348,6 +355,7 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
         if (call.get()?.call !== ticket.call) return
         if (tries === 3) throw error
         await wait(1500)
+        if (over()) return
       }
     }
     look()
@@ -386,11 +394,30 @@ async function switchOn(room: Room) {
       without.mic = await me.setMicrophoneEnabled(wanted.mic).then(worked, failed)
       if (without.mic) wanted.mic = false
     } else if (me.isCameraEnabled !== wanted.camera) {
-      without.camera = await me.setCameraEnabled(wanted.camera).then(worked, failed)
+      without.camera = await turnCamera(room, wanted.camera).then(worked, failed)
       if (without.camera) wanted.camera = false
     } else break
   }
   return without
+}
+
+/** What the camera of one connection is doing. One step after the other, or it would be opened twice. */
+let cameraWork: { room: Room; work: Promise<unknown> } | null = null
+/**
+ * Opening a camera takes a while, or waits for a permission. Whoever hung up meanwhile doesn't want its
+ * light on: LiveKit itself would hold on to it for 15 seconds then.
+ */
+function turnCamera(room: Room, on: boolean) {
+  const me = room.localParticipant
+  const step = async () => {
+    if (!on || me.getTrackPublication(Track.Source.Camera)) return void (await me.setCameraEnabled(on))
+    const tracks = await me.createTracks({ video: true })
+    if (live?.room !== room || !wanted.camera) return tracks.forEach((track) => track.stop())
+    for (const track of tracks) await me.publishTrack(track)
+  }
+  const work = (cameraWork?.room === room ? cameraWork.work.catch(() => {}) : Promise.resolve()).then(step)
+  cameraWork = { room, work }
+  return work
 }
 
 /**
@@ -399,12 +426,17 @@ async function switchOn(room: Room) {
  */
 async function ringIfAlone(mine: number, chat: Chat, video: boolean) {
   await wait(3000)
+  // The connection can be under repair just then.
+  while (turn === mine && call.get()?.status === 'reconnecting') await wait(500)
   const now = call.get()
   if (turn !== mine || !now || now.since || now.status !== 'waiting') return
   const ticket = await attempt(run<{ ring: string | null }>('calls.ring', { video }))
-  if (turn !== mine || !ticket?.ring) return
-  started = true
-  ring = ticket.ring
+  if (turn !== mine) return
+  if (ticket?.ring) {
+    started = true
+    ring = ticket.ring
+  }
+  // Also when it couldn't ring: it says so on the screen, but nobody will come then either.
   if (chat.direct) void nobodyAnswers(mine)
 }
 
@@ -425,9 +457,11 @@ const picked = kept<Partial<Record<MediaDeviceKind, string>>>('call-devices', {}
 let facing: 'user' | 'environment' | undefined
 
 async function connect(ticket: Ticket) {
+  const mine = turn
   const { audioinput, videoinput, audiooutput } = picked.get()
   // Without the microphone or camera of last time the system's own one goes on. A speaker has to be there.
   const speaker = audiooutput && (await devices('audiooutput')).some((one) => one.deviceId === audiooutput)
+  if (turn !== mine) throw { code: 'left', message: 'You hung up.' }
   const keys = new Keys()
   const worker = new MediaWorker()
   const room = new Room({
@@ -539,40 +573,51 @@ async function recover() {
   const now = call.get()
   if (recovering || !now || !live || now.status === 'connecting') return
   recovering = true
+  const mine = turn
   try {
-    await joinAgain(now)
+    await joinAgain()
   } finally {
-    recovering = false
-    look()
+    // Hanging up has ended it already, and the next call can be under repair by now.
+    if (turn === mine) {
+      recovering = false
+      look()
+    }
   }
 }
 
-async function joinAgain(now: Call) {
+async function joinAgain() {
+  // Someone can hang up at any moment here, and begin another call.
+  const mine = turn
+  const over = () => turn !== mine
   for (const pause of [0, 1000, 3000, 6000, 10_000]) {
     call.set((value) => value && { ...value, status: 'reconnecting', seats: [] })
     await wait(pause)
-    if (call.get()?.call !== now.call) return
+    if (over()) return
     await drop()
     try {
-      await connect(await run<Ticket>('calls.ticket'))
-      if (call.get()?.call !== now.call) return void drop()
+      const ticket = await run<Ticket>('calls.ticket')
+      if (over()) return
+      // It ends by itself when someone hangs up from here on.
+      await connect(ticket)
+      if (over()) return
       // The devices were allowed before, so a problem here isn't one of the connection.
       const without = await switchOn(live!.room)
       if (without.mic) wanted.mic = true
       if (without.camera) wanted.camera = true
-      if (call.get()?.call !== now.call || !live) return
+      if (over() || !live) return
       await shareAgain(live.room)
-      if (call.get()?.call !== now.call || !live) return
+      if (over() || !live) return
       void checkPictures(live.room, [])
       void onceMore(live.room, without)
       // The other one can have left meanwhile, and this new connection never saw them.
       void endWhenAlone(live.room)
       return
     } catch (error) {
+      if (over()) return
       console.warn('Joining the call again failed', error)
     }
   }
-  if (call.get()?.call !== now.call) return
+  if (over()) return
   say('The call was cut off.', 'error')
   await leaveCall()
 }
@@ -661,6 +706,7 @@ async function hangUp() {
   facing = undefined
   forgetShared()
   starting = false
+  recovering = false
   known = []
   missing.clear()
   members = new Set()
@@ -696,7 +742,7 @@ export async function setCamera(on: boolean) {
   switched++
   wanted.camera = on
   if (later({ camera: on }) && (on || !live)) return
-  await attempt(whileSwitching(live!.room.localParticipant.setCameraEnabled(on)).catch((error) => {
+  await attempt(whileSwitching(turnCamera(live!.room, on)).catch((error) => {
     throw { message: whyNot('camera', error) }
   }))
   look()

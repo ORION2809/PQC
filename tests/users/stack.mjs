@@ -191,7 +191,7 @@ async function line(ports, seed, port = 0) {
     // For how many days the server keeps messages. On the real one Caddy says it.
     if (me.keeps && request.url === '/.well-known/nacre/keep' && me.mode === 'good') return void answer.end(String(me.keeps))
     // 'unsent': everything works but messages. 'noticket': everything but joining calls. 'nonews': everything but what others do.
-    if (me.mode === 'cut' || (me.mode === 'unsent' && /\/send\/m\.room\./.test(request.url)) || (me.mode === 'noticket' && request.url.startsWith('/_nacre/call/')) || (me.mode === 'nonews' && /\/sync(\?|$)/.test(request.url))) return request.destroy()
+    if (me.mode === 'cut' || (me.mode === 'unsent' && /\/send\/m\.room\./.test(request.url)) || (me.mode === 'noticket' && request.url.startsWith('/_nacre/call/')) || (['nonews', 'halfway'].includes(me.mode) && /\/sync(\?|$)/.test(request.url))) return request.destroy()
     // 'nokeys': the server says that it took a key for someone, and throws it away.
     if (me.mode === 'nokeys' && request.url.includes('/sendToDevice/')) { me.counts.lost++; request.resume(); return void answer.writeHead(200, { 'content-type': 'application/json' }).end('{}') }
     // 'nohistory': everything but what was said before.
@@ -235,6 +235,8 @@ async function line(ports, seed, port = 0) {
     // answer gets lost.
     const what = me.mode === 'unheard' && request.method === 'POST' && request.url.match(/\/(createRoom|register|password|deactivate|logout|device_signing\/upload|signatures\/upload)\b/)?.[1]
       // 'lost': the same for everything that isn't only a question. 'deaf': every one, and no news come either.
+      // 'halfway': messages arrive, but their answers get lost, and no news come.
+      || me.mode === 'halfway' && /\/send\/m\.room\./.test(request.url) && 'send'
       || (me.mode === 'lost' || me.mode === 'deaf') && !/GET/.test(request.method) && !/\/sync(\?|$)/.test(request.url) && `${request.method} ${request.url.split('?')[0]}`
     const slow = me.mode === 'slow' ? dice.between(300, 2500) : bad ? dice.between(0, 600) : 0
     const port = request.url.startsWith('/_nacre/call/') ? ports.tickets : ports.synapse
@@ -242,7 +244,7 @@ async function line(ports, seed, port = 0) {
       const forward = http.request({ host: '127.0.0.1', port, path: request.url, method: request.method, headers: request.headers }, (from) => {
         if (mute) { me.counts.unanswered++; from.resume(); return answer.destroy() }
         if (from.statusCode === 200 && /\/device_signing\/upload/.test(request.url)) me.counts.newKeys = (me.counts.newKeys ?? 0) + 1
-        if (what && from.statusCode === 200 && (me.mode === 'deaf' || !(me.unheard ??= new Set()).has(what))) { me.unheard?.add(what); me.counts.unheard = (me.counts.unheard ?? 0) + 1; from.resume(); return answer.destroy() }
+        if (what && from.statusCode === 200 && (['deaf', 'halfway'].includes(me.mode) || !(me.unheard ??= new Set()).has(what))) { me.unheard?.add(what); me.counts.unheard = (me.counts.unheard ?? 0) + 1; from.resume(); return answer.destroy() }
         // 'code': the server took the invitation code, and its answer to that gets lost once.
         if (me.mode === 'code' && /\/register(\?|$)/.test(request.url) && (me.counts.codes = (me.counts.codes ?? 0) + 1) === 2) { from.resume(); return answer.destroy() }
         if (answer.destroyed) return
@@ -275,7 +277,7 @@ async function line(ports, seed, port = 0) {
     // What is on its way breaks off. A new network also means new connections.
     if (['cut', 'moved', 'deaf', 'gate', 'portal'].includes(mode)) sockets.forEach((socket) => socket.destroy())
     if (mode === 'moved') me.mode = 'good'
-    if (mode === 'nonews') me.listening.forEach((socket) => socket.destroy())
+    if (['nonews', 'halfway'].includes(mode)) me.listening.forEach((socket) => socket.destroy())
     // What hung goes on hanging until the device gives up, as it does in a tunnel.
     // 'stale': the same for the connections of now, as after a walk out of the Wi-Fi. New ones work.
     if (mode === 'stale') { sockets.forEach((socket) => { socket.stale = true }); me.mode = 'good' }

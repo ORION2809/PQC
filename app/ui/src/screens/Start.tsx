@@ -120,7 +120,7 @@ export function Welcome() {
     >
       <form onSubmit={submit} className="stack">
         <Field label="Server" hint="Where your account lives. Ask whoever runs it for the address." error={wrong(['bad_server'])}>
-          {(id) => <input id={id} value={address} onChange={(e) => setAddress(e.target.value)} placeholder="chat.example.org" autoCapitalize="none" spellCheck={false} required />}
+          {(id) => <input id={id} value={address} onChange={(e) => { setAddress(e.target.value); setNeedsInvite(false) }} placeholder="chat.example.org" autoCapitalize="none" spellCheck={false} required />}
         </Field>
         {creating && (
           <Field label="Your name" hint="People you write to see it, and so does the server.">
@@ -183,8 +183,8 @@ function useClearedCopy(copied: boolean, checking: boolean, done: () => void) {
   useEffect(() => () => { if (copied) void navigator.clipboard.writeText('').catch(() => {}) }, [copied])
 }
 
-/** Shows the recovery key once, and goes on only when it was really kept. In the settings with `onDone`. */
-export function Recovery({ onDone }: { onDone?: () => void }) {
+/** Shows the recovery key once, and goes on only when it was really kept. In the settings with `onDone`, which hears whether there's a new key. */
+export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
   const inSettings = Boolean(onDone)
   // Whoever closes the settings before the new key was kept sees it again on the big screen.
   useEffect(() => {
@@ -233,7 +233,7 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
         </ul>
         <Button look="main" wide busy={busy} onClick={() => create()}>Create recovery key</Button>
         {asking && <Prove title="Make a new recovery key" action="Go on" onDone={(proven) => { setAsking(false); if (proven) void create() }} />}
-        {oldBackup && <OldBackup onClose={() => setOldBackup(false)} onOpened={() => { setOldBackup(false); onDone?.() }} onLost={() => { setOldBackup(false); void create(true) }} />}
+        {oldBackup && <OldBackup onClose={() => setOldBackup(false)} onOpened={() => setOldBackup(false)} onLost={() => { setOldBackup(false); void create(true) }} />}
       </Frame>
     )
   }
@@ -273,14 +273,14 @@ export function Recovery({ onDone }: { onDone?: () => void }) {
           setTyped('')
           newRecovery.set({ busy: false, key: null })
           recoveryKept.set(newer)
-          if (newer) onDone?.()
+          if (newer) onDone?.(false)
           return
         }
         setCopied(false)
         newRecovery.set({ busy: false, key: null })
         recoveryKept.set(true)
         app.set(state)
-        onDone?.()
+        onDone?.(true)
       }}>
         <Field label="Last group" hint={`It has ${last.length} characters.`} error={wrong ? 'That’s not the last group. Look at your copy again.' : null}>
           {(id) => <input id={id} value={typed} onChange={(e) => { setTyped(e.target.value); setWrong(false) }} className="mono" autoCapitalize="none" autoComplete="off" spellCheck={false} autoFocus />}
@@ -365,10 +365,22 @@ export function Approve() {
       }}><Smartphone size={18} aria-hidden /> Use another device</Button>
       <div className="pair links">
         <button type="button" className="link" onClick={() => setLost(true)}>I have neither</button>
-        <button type="button" className="link" onClick={() => attempt(run('account.logout'))}>Sign out</button>
+        <SignOut />
       </div>
       {lost && <StartOver onClose={() => setLost(false)} />}
     </Frame>
+  )
+}
+
+/** It can take a while: the last keys go to the server first. */
+function SignOut() {
+  const [busy, setBusy] = useState(false)
+  return (
+    <button type="button" className="link" disabled={busy} aria-busy={busy} onClick={async () => {
+      setBusy(true)
+      await attempt(run('account.logout'))
+      setBusy(false)
+    }}>{busy ? 'Signing out…' : 'Sign out'}</button>
   )
 }
 
@@ -430,7 +442,7 @@ function NoIdentity() {
       <p>If you only just made this account and it was never finished, make its identity now.</p>
       <Button wide onClick={() => setMaking(true)}>Make a new identity</Button>
       <div className="pair links">
-        <button type="button" className="link" onClick={() => attempt(run('account.logout'))}>Sign out</button>
+        <SignOut />
       </div>
       {making && <StartOver onClose={() => setMaking(false)} />}
     </Frame>

@@ -783,6 +783,36 @@ impl UnreadBefore {
             && linked_chunk.events().any(|(_, event)| event.event_id() == Some(&*self.first))
     }
 
+    /// By how much there are fewer unread ones when an event is replaced.
+    pub fn change(
+        user_id: &UserId,
+        event_filter: &impl EventFilter,
+        old: &TimelineEvent,
+        new: &TimelineEvent,
+    ) -> ReadReceipts {
+        let count = |event| {
+            let mut counts = ReadReceipts::default();
+            if event_filter.counts(event) {
+                counts.process_event(event, user_id);
+            }
+            counts
+        };
+        let (mut change, new) = (count(old), count(new));
+        change.num_unread = change.num_unread.saturating_sub(new.num_unread);
+        change.num_notifications = change.num_notifications.saturating_sub(new.num_notifications);
+        change.num_mentions = change.num_mentions.saturating_sub(new.num_mentions);
+
+        change
+    }
+
+    pub fn take_off(&mut self, change: &ReadReceipts) {
+        let counts = &mut self.counts;
+        counts.num_unread = counts.num_unread.saturating_sub(change.num_unread);
+        counts.num_notifications =
+            counts.num_notifications.saturating_sub(change.num_notifications);
+        counts.num_mentions = counts.num_mentions.saturating_sub(change.num_mentions);
+    }
+
     /// Correct the counts, and say whether that was possible.
     pub fn add_to(
         &self,

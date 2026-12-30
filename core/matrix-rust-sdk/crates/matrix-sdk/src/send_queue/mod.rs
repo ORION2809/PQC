@@ -244,6 +244,25 @@ impl SendQueue {
         }
     }
 
+    /// The same for rooms where only a change waits, whose message is sent
+    /// already: the list above doesn't have them, because the store can't tell
+    /// for which rooms something like that waits. For once at the start.
+    ///
+    /// Not part of the upstream SDK.
+    pub async fn respawn_tasks_for_rooms_with_waiting_changes(&self) {
+        if !self.is_enabled() {
+            return;
+        }
+
+        for room in self.client.joined_rooms() {
+            let waiting =
+                self.client.state_store().load_dependent_queued_requests(room.room_id()).await;
+            if waiting.is_ok_and(|waiting| !waiting.is_empty()) {
+                let _ = self.for_room(room);
+            }
+        }
+    }
+
     /// Watches for the session getting a working access token again and
     /// unwedges the requests that were wedged because it didn't have one.
     async fn session_change_task(client: WeakClient) {
@@ -489,7 +508,8 @@ pub(super) struct SendQueueData {
 impl SendQueueData {
     /// Create the data for a send queue, in the given enabled state.
     pub fn new(globally_enabled: bool) -> Self {
-        let (global_update_sender, _) = broadcast::channel(32);
+        // Not as in the upstream SDK, where it's 32: many messages can fail at once.
+        let (global_update_sender, _) = broadcast::channel(512);
         let (error_sender, _) = broadcast::channel(32);
 
         Self {
@@ -509,6 +529,9 @@ impl SendQueueData {
 /// A part of the file can be on its way below us, in the buffers of the
 /// system, so this is longer than it takes to notice a dead connection.
 const UPLOAD_SILENCE: Duration = Duration::from_secs(120);
+
+/// For how long the server may take to give back a message that is edited.
+const MESSAGE_WITHIN: Duration = Duration::from_secs(5);
 
 /// Wait for an upload as long as it gets on. A connection can die without a
 /// word, and the file would hold up everything after it.
@@ -1112,8 +1135,11 @@ impl RoomSendQueue {
                                     use matrix_sdk_base::crypto::SIGNED_DELETIONS;
                                     event[SIGNED_DELETIONS] = true.into();
                                 }
+                                // If the answer to an earlier try got lost, the server has the
+                                // words from that one, in another place. Nobody would take a
+                                // change for this one then.
                                 #[cfg(feature = "post-quantum")]
-                                if let Some(place) = _place {
+                                if first_try && let Some(place) = _place {
                                     event[matrix_sdk_base::crypto::olm::PLACE] = place.into();
                                 }
 
@@ -2865,11 +2891,22 @@ impl QueueStorage {
                         }
                     };
 
-                    let edit_event = match room.make_edit_event(&event_id, edited_content).await {
+                    // Not part of the upstream SDK: it isn't kept here now and then, and then the
+                    // server is asked. Nothing new can be written in this room meanwhile.
+                    let edit_event = room.make_edit_event(&event_id, edited_content);
+                    let Ok(edit_event) = timeout(edit_event, MESSAGE_WITHIN).await else {
+                        warn!("the message to edit didn't come, trying again later");
+                        return Ok(false);
+                    };
+                    let edit_event = match edit_event {
                         Ok(e) => e,
                         Err(err) => {
                             warn!("couldn't create edited event: {err}");
-                            return Ok(true);
+                            // Not part of the upstream SDK: without a connection the change waits.
+                            return Ok(!matches!(
+                                &err,
+                                crate::room::edit::EditError::Fetch(err) if is_recoverable(err)
+                            ));
                         }
                     };
 

@@ -183,6 +183,7 @@ Changed:
 - `crates/matrix-sdk/src/http_client/native.rs`
 - `crates/matrix-sdk/src/latest_events/latest_event/builder.rs`
 - `crates/matrix-sdk/src/latest_events/latest_event/mod.rs`
+- `crates/matrix-sdk/src/latest_events/mod.rs`
 - `crates/matrix-sdk/src/latest_events/room_latest_events.rs`
 - `crates/matrix-sdk/src/lib.rs`
 - `crates/matrix-sdk/src/media.rs`

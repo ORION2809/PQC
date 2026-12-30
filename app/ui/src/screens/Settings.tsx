@@ -462,7 +462,7 @@ function AccountPage() {
   const [others, setOthers] = useState(false)
   const [problem, setProblem] = useState<{ code: string; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
-  if (asking === 'recovery') return <div className="embedded"><Recovery onDone={() => { say('Your new recovery key is ready'); setAsking(null) }} /></div>
+  if (asking === 'recovery') return <div className="embedded"><Recovery onDone={(made) => { if (made) say('Your new recovery key is ready'); setAsking(null) }} /></div>
   return (
     <div className="stack">
       <form className="stack" onSubmit={async (event) => {

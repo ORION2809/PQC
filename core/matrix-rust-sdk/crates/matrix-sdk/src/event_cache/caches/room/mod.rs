@@ -343,7 +343,10 @@ impl RoomEventCache {
     /// Not part of the upstream SDK: count what is unread once more, after our
     /// user has ignored someone, or doesn't ignore them any more.
     pub(in super::super) async fn count_unread_again(&self) -> Result<()> {
-        self.inner.state.write().await?.update_read_receipts(None).await
+        let mut state = self.inner.state.write().await?;
+        // Also those that aren't loaded at the moment.
+        state.count_all_again();
+        state.update_read_receipts(None).await
     }
 
     /// Not part of the upstream SDK: whether this event is in memory, and nothing

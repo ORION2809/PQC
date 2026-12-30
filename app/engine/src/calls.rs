@@ -354,20 +354,26 @@ impl Engine {
                 }
                 let Decline { room, event } = parse(args)?;
                 let room = self.room(&active, &room)?;
-                let content = room
-                    .make_decline_call_event(&event)
-                    .await
-                    .map_err(|_| Error::not_found("call"))?;
-                if let Err(error) = room.send(content).await {
-                    tracing::warn!("The chat doesn't say that the call was declined: {error}");
-                }
-                // The user's other devices stop ringing as well.
+                // The user's other devices stop ringing as well. First, because
+                // the chat's own note about the call may not be here, or not
+                // open yet.
                 let message = Declined {
                     room: room.room_id().to_owned(),
                     event,
                 };
                 self.tell_devices(&active, &room, DECLINE_EVENT, &message)
                     .await;
+                let declined = match room.make_decline_call_event(&message.event).await {
+                    Ok(content) => room
+                        .send(content)
+                        .await
+                        .err()
+                        .map(|error| error.to_string()),
+                    Err(error) => Some(error.to_string()),
+                };
+                if let Some(error) = declined {
+                    tracing::warn!("The chat doesn't say that the call was declined: {error}");
+                }
                 done()
             }
             _ => None,

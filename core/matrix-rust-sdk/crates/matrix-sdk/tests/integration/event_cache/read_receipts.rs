@@ -37,7 +37,7 @@ use matrix_sdk::{
 use matrix_sdk_base::event_cache::store::{EventCacheStore, MemoryStore};
 use matrix_sdk_test::{JoinedRoomBuilder, TestRoom, User, async_test, event_factory::EventFactory};
 use ruma::{
-    event_id,
+    EventId, event_id,
     events::{
         Mentions,
         receipt::{ReceiptThread, ReceiptType},
@@ -1166,4 +1166,107 @@ async fn test_compute_unread_counts_after_backfill_from_disk() {
     assert_let_timeout!(Duration::from_secs(2), Ok(_) = room_cache_updates.recv());
 
     assert_eq!(room.num_unread_messages(), 3);
+}
+
+/// What was counted before a room was shrunk stays right when one of those
+/// messages is deleted, and nothing has to be loaded for it.
+#[async_test]
+async fn test_a_deleted_message_out_of_memory_is_taken_off_the_unread_ones() {
+    let room_id = TestRoom::Default;
+    let f = EventFactory::new().room(room_id).sender(User::Bob);
+
+    let message = |id: &'static str| {
+        f.text_msg("hello").event_id(<&EventId>::try_from(id).unwrap()).into_event()
+    };
+    let event_cache_store = MemoryStore::new();
+    event_cache_store
+        .handle_linked_chunk_updates(
+            LinkedChunkId::Room(room_id.into()),
+            vec![
+                Update::NewItemsChunk { previous: None, new: ChunkIdentifier::new(0), next: None },
+                Update::PushItems {
+                    at: Position::new(ChunkIdentifier::new(0), 0),
+                    items: vec![message("$0")],
+                },
+                Update::NewItemsChunk {
+                    previous: Some(ChunkIdentifier::new(0)),
+                    new: ChunkIdentifier::new(1),
+                    next: None,
+                },
+                Update::PushItems {
+                    at: Position::new(ChunkIdentifier::new(1), 0),
+                    items: vec![message("$1"), message("$2"), message("$3"), message("$4")],
+                },
+                Update::NewItemsChunk {
+                    previous: Some(ChunkIdentifier::new(1)),
+                    new: ChunkIdentifier::new(2),
+                    next: None,
+                },
+                Update::PushItems {
+                    at: Position::new(ChunkIdentifier::new(2), 0),
+                    items: vec![message("$5"), message("$6")],
+                },
+            ],
+        )
+        .await
+        .unwrap();
+
+    let server = MatrixMockServer::new().await;
+    let client = server
+        .client_builder()
+        .on_builder(|builder| {
+            builder.store_config(
+                StoreConfig::new(CrossProcessLockConfig::MultiProcess {
+                    holder_name: "foo".to_owned(),
+                })
+                .event_cache_store(event_cache_store),
+            )
+        })
+        .build()
+        .await;
+    let own_user_id = client.user_id().unwrap();
+
+    let room = server.sync_joined_room(&client, room_id).await;
+    let (room_event_cache, _drop_handles) =
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
+    let is = async |unread: u64, in_memory: usize| {
+        for _ in 0..100 {
+            if room.num_unread_messages() == unread
+                && room_event_cache.events().await.unwrap().len() == in_memory
+            {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    };
+
+    // It is open, was read up to $2, and nobody has it open any more.
+    let (_, room_cache_updates) = room_event_cache.subscribe().await.unwrap();
+    room_event_cache.pagination().run_backwards_once(20).await.unwrap();
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_receipt(
+                f.read_receipts()
+                    .add(event_id!("$2"), own_user_id, ReceiptType::Read, ReceiptThread::Unthreaded)
+                    .into_event(),
+            ),
+        )
+        .await;
+    assert!(is(4, 6).await);
+    drop(room_cache_updates);
+    assert!(is(4, 2).await);
+
+    // Messages are deleted: one that was read long ago, one that wasn't read, and
+    // one that is in memory.
+    for (deleted, unread, in_memory) in
+        [(event_id!("$1"), 4, 3), (event_id!("$3"), 3, 4), (event_id!("$5"), 2, 5)]
+    {
+        let redaction = f.redaction(deleted).sender(User::Bob);
+        server
+            .sync_room(&client, JoinedRoomBuilder::new(room_id).add_timeline_event(redaction))
+            .await;
+        assert!(is(unread, in_memory).await, "{deleted}: {}", room.num_unread_messages());
+    }
 }
