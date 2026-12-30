@@ -4720,6 +4720,41 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { ann.engine.line.set('good') }
     },
   },
+  B219: {
+    words: 'One of two admins gives the role up, and the other one leaves before their app has heard of it: the group is left without an admin for good',
+    async run({ ann, ben, cleo }, c) {
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const room = await c.together(cleo.owner, [ann.owner, ben.owner], 'Two admins')
+      const admins = async (g) => (await ask(g, 'rooms.info', { room })).people?.filter((one) => one.admin).map((one) => one.user_id.slice(1).split(':')[0]).sort().join(' ')
+      try {
+        const said = [await ask(cleo, 'rooms.set_role', { room, user: ann.owner.user, admin: true })]
+        if (!(await until(async () => (await admins(ann)) === 'ann cleo' && (await admins(cleo)) === 'ann cleo', 20_000))) return { there: null, seen: said }
+        cleo.engine.line.set('nonews'); await wait(300)
+        said.push(await ask(ann, 'rooms.set_role', { room, user: ann.owner.user, admin: false }))
+        if (!(await until(async () => (await admins(ben)) === 'cleo', 10_000))) return { there: null, seen: said }
+        said.push(await ask(cleo, 'rooms.leave', { room }))
+        await until(async () => (await ask(ben, 'rooms.info', { room })).people?.length === 2, 10_000)
+        const right = await until(async () => (await admins(ben)) === 'ann', 5000)
+        return { there: !right, seen: { said, now: await admins(ben) } }
+      } finally { cleo.engine.line.set('good') }
+    },
+  },
+  B220: {
+    words: 'An admin can press “No longer admin” for another admin and for whoever made the group, and the server never lets them',
+    async run({ ann, ben, cleo }, c) {
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const room = await c.together(ann.owner, [ben.owner, cleo.owner], 'Three of a kind')
+      for (const one of [ben, cleo]) await ask(ann, 'rooms.set_role', { room, user: one.owner.user, admin: true })
+      if (!(await until(async () => (await ask(cleo, 'rooms.info', { room })).people?.filter((one) => one.admin).length === 3, 20_000))) return { there: null, seen: 'not all are admins' }
+      const offers = async (g, who) => {
+        await g.enter(room); await g.button('Chat details').first().click(); const row = g.page.locator('.details .person', { hasText: who.owner.user }).first()
+        await row.click(); await g.page.getByRole('menuitem', { name: 'Send a message' }).waitFor({ timeout: 8000 })
+        const there = await g.page.getByRole('menuitem', { name: 'No longer admin' }).count(); await g.page.keyboard.press('Escape'); await wait(400); await g.button('Close details').first().click(); await wait(400); return there
+      }
+      const seen = { another: await offers(cleo, ben), maker: await offers(cleo, ann), lower: await offers(ann, ben) }
+      return { there: seen.another > 0 || seen.maker > 0 || seen.lower !== 1, seen }
+    },
+  },
   B212: {
     words: 'Someone blocks a person whose messages in a group they haven’t read: nobody sees those messages any more, but the group counts them as unread for ever',
     async run({ ann }, c) {

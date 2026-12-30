@@ -116,6 +116,8 @@ export type Person = {
   name: string | null
   avatar: string | null
   admin?: boolean
+  /** Nobody can change it, or not this person: whoever made the group, and another admin. */
+  role_stays?: boolean
   invited?: boolean
   me?: boolean
   verified?: boolean
