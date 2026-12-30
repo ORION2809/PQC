@@ -100,6 +100,9 @@ keep_running() {
 # server, so GitHub doesn't hear from any of them.
 newest_app() {
   local to=/var/www/nacre/about/app asked=$state/asked-app new
+  # The app comes from this repository, also when your server follows a fork. Change it only if you
+  # give your people an app of your own.
+  local api=${NACRE_API:-https://api.github.com/repos/ORION2809/PQC}
   [ -z "$(find "$asked" -mmin -60 2> /dev/null)" ] || return 0
   touch "$asked"
   new=$(ask releases/latest 2> /dev/null | python3 -c 'import json, sys; print(json.load(sys.stdin)["tag_name"])' 2> /dev/null) || return 0
