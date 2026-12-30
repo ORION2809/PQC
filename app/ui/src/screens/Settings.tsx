@@ -6,7 +6,7 @@ import { exactly, shortName } from '../format'
 import { lockNow } from '../lock'
 import { portrait } from '../media'
 import { DOWNLOAD, newer, RELEASES, version } from '../newest'
-import { allowNotifications } from '../notifications'
+import { allowNotifications, askSystem, permitted } from '../notifications'
 import { app, attempt, connection, identities, lockAfter, notify, readReceipts, say, shieldScreen, stayConnected, textSize, theme, type Theme, useStore } from '../store'
 import { openLink, PHONE, shieldScreenHere } from '../system'
 import type { Person } from '../types'
@@ -393,15 +393,18 @@ function NotificationsPage() {
   const now = useStore(notify)
   const receipts = useStore(readReceipts)
   const connected = useStore(stayConnected)
+  // What the system doesn't allow isn't on, whatever was chosen here.
+  const on = useStore(permitted) && now.on
+  useEffect(() => void askSystem(), [])
   return (
     <div className="stack">
       <section className="card">
-        <Switch label="Show notifications" on={now.on} onChange={async (on) => {
+        <Switch label="Show notifications" on={on} onChange={async (on) => {
           if (on && !(await allowNotifications())) return say('Allow notifications for Nacre in your system’s settings.', 'error')
           notify.set({ ...now, on })
         }} />
-        <Switch label="Show names and messages in them" hint="Otherwise they only say that there’s something new." on={now.show_content} disabled={!now.on} onChange={(show_content) => notify.set({ ...now, show_content })} />
-        {window.NacreScreen && <Switch label="Stay connected" hint="Messages and calls reach you while another app is open. Android shows a small notice for it." on={now.on && connected} disabled={!now.on} onChange={stayConnected.set} />}
+        <Switch label="Show names and messages in them" hint="Otherwise they only say that there’s something new." on={now.show_content} disabled={!on} onChange={(show_content) => notify.set({ ...now, show_content })} />
+        {window.NacreScreen && <Switch label="Stay connected" hint="Messages and calls reach you while another app is open. Android shows a small notice for it." on={on && connected} disabled={!on} onChange={stayConnected.set} />}
       </section>
       <section className="card">
         <Switch label="Read receipts" hint="Others see when you’ve read their messages. An answer shows it too." on={receipts} onChange={(on) => {

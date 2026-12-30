@@ -4,13 +4,39 @@ import { gist } from './format'
 import { inApp } from './engine'
 import { unmarked } from './names'
 import { hasPassed } from './shown'
-import { notify, openChat, openRoom, rooms } from './store'
+import { notify, openChat, openRoom, recoveryKept, rooms, Store } from './store'
 import { closeWindows, inView, PHONE } from './system'
 import type { AppState, RoomSummary } from './types'
 
+/** Whether the system shows what this app reports. A phone only does once the person allowed it. */
+export const permitted = new Store(true)
+
+/** Looks again, because the person can allow it in the system's settings at any time. */
+export async function askSystem() {
+  if (inApp && PHONE) {
+    const { invoke } = await import('@tauri-apps/api/core')
+    // The page still believes what was true when the app started. Asked now, it learns it without a question to the person.
+    if (Notification.permission !== 'granted' && (await invoke('plugin:notification|is_permission_granted').catch(() => null))) await Notification.requestPermission()
+  }
+  permitted.set('Notification' in window && Notification.permission === 'granted')
+}
+
 export async function allowNotifications(): Promise<boolean> {
   if (!('Notification' in window)) return false
-  return (await Notification.requestPermission()) === 'granted'
+  const allowed = (await Notification.requestPermission()) === 'granted'
+  permitted.set(allowed)
+  return allowed
+}
+
+/**
+ * Android shows nothing until the person allowed it. The app asks once, when there's a chat that something
+ * can come from. An iPhone lets no app work in the background, so there it's asked in the settings.
+ */
+function askOnce() {
+  if (!/Android/.test(navigator.userAgent) || !('Notification' in window) || localStorage.getItem('notifications-asked')) return
+  if (!notify.get().on || !rooms.get()?.length || !recoveryKept.get() || !inView()) return
+  localStorage.setItem('notifications-asked', 'true')
+  if (Notification.permission !== 'granted') void allowNotifications().catch(() => {})
 }
 
 /** Shows what's new while the app runs. Nothing about it leaves the device. */
@@ -19,6 +45,8 @@ export function useNotifications(state: AppState) {
   useEffect(() => {
     if (!me) return
     let before: Map<string, RoomSummary> | null = null
+    const asking = [rooms, recoveryKept].map((store) => store.subscribe(askOnce))
+    askOnce()
     const stop = rooms.subscribe(() => {
       const list = rooms.get()
       if (!list) return
@@ -40,6 +68,7 @@ export function useNotifications(state: AppState) {
     })
     return () => {
       stop()
+      for (const one of asking) one()
       document.title = 'Nacre'
     }
   }, [me])
@@ -130,5 +159,6 @@ if (inApp && PHONE) {
     }
     openRoom.subscribe(seen)
     document.addEventListener('visibilitychange', seen)
+    document.addEventListener('visibilitychange', () => void (inView() && askSystem()))
   })
 }

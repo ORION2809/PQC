@@ -4877,6 +4877,31 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !/No microphone was found/.test(seen.none) || !/Another app/.test(seen.busy) || !/Allow the microphone/.test(seen.refused), seen }
     },
   },
+  B229: {
+    words: 'Android never asks whether the app may show notifications, so messages and calls stay silent, and the settings say that they’re on',
+    async run({ ann, ben, pair: room }) {
+      const { page } = ann
+      const ask = (one, command, args) => one.page.evaluate(([command, args]) => window.ear.run(command, args).then(() => 'done', (error) => `${error.code}: ${error.message}`), [command, args])
+      await page.evaluate(() => {
+        window.asked = 0
+        window.before = { agent: Object.getOwnPropertyDescriptor(navigator, 'userAgent'), Notification: window.Notification }
+        Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Mozilla/5.0 (Linux; Android 15) Chrome' })
+        document.hasFocus = () => true
+        localStorage.removeItem('notifications-asked')
+        window.Notification = class { static permission = 'default'; static requestPermission = async () => { window.asked++; return (this.permission = 'denied') } }
+      })
+      const seen = {}
+      try {
+        await ask(ben, 'timeline.open', { room }); await ask(ben, 'timeline.send', { room, text: `Hello ${Date.now()}`, mentions: [] })
+        await until(async () => page.evaluate(() => window.asked > 0), 10_000)
+        await ask(ben, 'timeline.send', { room, text: `Again ${Date.now()}`, mentions: [] }); await wait(2500)
+        seen.asked = await page.evaluate(() => window.asked)
+        await ann.button('Settings').first().click(); await page.getByText('Notifications', { exact: true }).first().click()
+        seen.on = await page.getByRole('switch', { name: 'Show notifications' }).getAttribute('aria-checked')
+      } finally { await page.evaluate(() => { delete navigator.userAgent; delete document.hasFocus; window.Notification = window.before.Notification }); await page.keyboard.press('Escape'); await page.keyboard.press('Escape') }
+      return { there: seen.asked !== 1 || seen.on !== 'false', seen }
+    },
+  },
   B212: {
     words: 'Someone blocks a person whose messages in a group they haven’t read: nobody sees those messages any more, but the group counts them as unread for ever',
     async run({ ann }, c) {

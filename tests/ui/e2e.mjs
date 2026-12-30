@@ -120,6 +120,7 @@ writeFileSync(file('list.txt'), 'rope\npaint\nsandpaper\n')
 
 const mira = (people.mira = await person(`mira${id}`, DESKTOP))
 // Tomás has the phone: a window of that size, or the app on an emulator.
+process.env.NACRE_ASKS = 'yes'
 const tomas = (people.tomas = await (phone ? device(phone, FRONT) : person(`tomas${id}`, PHONE)))
 const [M, T] = [mira.page, tomas.page]
 const settings = async (one, page) => {
@@ -170,7 +171,10 @@ await step(['U3'], 'Empty states say what to do', async () => {
   await M.getByText('Start your first chat').waitFor()
   await M.getByText('Pick a chat').waitFor()
 })
+// Android's question lies on top of the app as soon as there's a chat, so someone has to answer it while the next step runs.
+let answered
 await step(['C2', 'C3', 'C5'], 'A chat starts, the invitation is accepted, and the first message is there', async () => {
+  answered = phone === 'android' ? tomas.app.allow('POST_NOTIFICATIONS') : null
   await invite(mira, 'tomas', 'Tomás')
   await mira.say('Hej Tomás! Did you find the boat?')
   await T.getByTestId('invite').waitFor()
@@ -186,6 +190,11 @@ await step(['C2', 'C3', 'C5'], 'A chat starts, the invitation is accepted, and t
   await mira.say('Saturday is good. I’ll ask Ines for the key.')
   await M.locator('.meta .read').first().waitFor()
 })
+if (phone === 'android') {
+  await step(['U4'], 'Android asks once whether the app may show notifications', async () => {
+    check(await answered, 'the app never asked')
+  })
+}
 await step(['C4'], 'Reply, react, edit, delete, copy', async () => {
   await menu(mira, 'needs paint', 'Reply')
   await mira.say('What color?')
@@ -364,7 +373,9 @@ await step(['C6'], 'Photo with caption, video, file and voice message', async ()
   }
   // WebKit on Linux has no recorder.
   if (phone !== 'desktop') {
+    const allowed = phone === 'android' ? tomas.app.allow('RECORD_AUDIO') : true
     await tomas.button('Record a voice message').click()
+    check(await allowed, 'the app never asked for the microphone')
     await wait(2000)
     await tomas.button('Send voice message').click()
     await M.locator('.sound-play').click()
@@ -480,7 +491,9 @@ await step(['V1', 'V3', 'P5'], 'A voice call rings, is answered, becomes a video
   await wait(600)
   await picture('tomas', '10-voice-call')
   await mira.button('Turn the camera on').click()
+  const seen = phone === 'android' ? tomas.app.allow('CAMERA') : true
   await tomas.button('Turn the camera on').click()
+  check(await seen, 'the app never asked for the camera')
   const playing = (page) => page.evaluate(() => [...document.querySelectorAll('.tile video')].filter((video) => video.videoWidth > 0 && video.currentTime > 0.5).length === 2)
   await until(() => playing(M), 'no video at Mira’s')
   await until(() => playing(T), 'no video at Tomás’')
