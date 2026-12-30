@@ -4862,6 +4862,21 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: seen.toasts.some((one) => /signed out/.test(one)) || seen.pin === 'no answer' || !/reached/.test(seen.pin[0]) || !seen.came, seen }
     },
   },
+  B228: {
+    words: 'A computer has no microphone, or another app holds it, and the app says to allow it, which helps nobody',
+    async run({ ann, ben, pair }) {
+      const { page } = ann, seen = {}
+      const without = (name) => page.evaluate((name) => { const media = MediaDevices.prototype; media.before ??= media.getUserMedia; media.getUserMedia = function (want) { return name ? Promise.reject(new DOMException('no', name)) : media.before.call(this, want) } }, name)
+      const said = (what) => until(async () => (await ann.look()).toasts.map((one) => one.text).find((one) => what.test(one)), 8000)
+      await ann.enter(pair)
+      try {
+        await without('NotFoundError'); await ann.button('Record a voice message').click(); seen.none = await said(/microphone/); await wait(1000)
+        await without('NotReadableError'); await ann.button('Voice call').first().click(); seen.busy = await said(/doesn’t answer|so that the others/)
+        await without('NotAllowedError'); await ann.button('Unmute').click(); seen.refused = await said(/settings/)
+      } finally { await without(null); if ((await ann.look()).call) await ann.button('Leave the call').first().click(); await until(async () => !(await ben.look()).incoming, 10_000) }
+      return { there: !/No microphone was found/.test(seen.none) || !/Another app/.test(seen.busy) || !/Allow the microphone/.test(seen.refused), seen }
+    },
+  },
   B212: {
     words: 'Someone blocks a person whose messages in a group they haven’t read: nobody sees those messages any more, but the group counts them as unread for ever',
     async run({ ann }, c) {
