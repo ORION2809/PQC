@@ -4,7 +4,7 @@
   "about": "What “harvest now, decrypt later” means, in 35 seconds: encrypted messages can be copied today and kept until a large quantum computer exists.",
   "date": "2026-12-28",
   "note": "One thing to be exact about: “every key” means every message key. Single messages in groups are still signed the old way.",
-  "youtube": null,
+  "youtube": "https://www.youtube.com/shorts/cQb2gvuSfgY",
   "seconds": 35,
   "words": "Somebody could copy your private messages. They can’t read them. They’re scrambled. So they keep them. And wait. For a quantum computer, big enough to undo today’s locks. Nobody has one yet. But a copied message doesn’t expire. A diagnosis. A contract. A secret you told one person. So we’re building a chat app where every key is two keys in one. One from the maths we trust today. One made to withstand that machine. To read your messages, they’d have to break both. It’s called Nacre. Open source, and early. No outside expert has checked it yet. We’re building it in public."
  },
