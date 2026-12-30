@@ -1,5 +1,5 @@
 import { X, type LucideIcon } from 'lucide-react'
-import { type ButtonHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { type ButtonHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type TouchEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { initials } from '../format'
 import { useFace } from '../media'
@@ -195,6 +195,35 @@ export function Confirm({ title, children, action, danger, onDone }: { title: st
 }
 
 export type MenuEntry = { icon: LucideIcon; label: string; run: () => void; danger?: boolean } | null
+
+/** How long a finger stays before a menu opens, and how far it may move by then: none stays quite still. */
+const HOLD = 420
+const STILL = 10
+
+/** A finger that stays where it is. An iPhone tells of no right click, so without this it has no menus. */
+export function useHold(open: (at: { x: number; y: number; target: Element }) => void) {
+  const now = useRef({ x: 0, y: 0, timer: 0, held: false })
+  const stop = () => clearTimeout(now.current.timer)
+  useEffect(() => stop, [])
+  return {
+    onTouchStart: (event: TouchEvent) => {
+      stop()
+      if (event.touches.length > 1) return
+      const { clientX: x, clientY: y } = event.touches[0], target = event.target as Element
+      now.current = { x, y, held: false, timer: window.setTimeout(() => { now.current.held = true; open({ x, y, target }) }, HOLD) }
+    },
+    onTouchMove: (event: TouchEvent) => {
+      const { clientX, clientY } = event.touches[0]
+      if (Math.hypot(clientX - now.current.x, clientY - now.current.y) > STILL) stop()
+    },
+    onTouchEnd: (event: TouchEvent) => {
+      stop()
+      // Lifting it isn't a tap on what lies there.
+      if (now.current.held) event.preventDefault()
+    },
+    onTouchCancel: stop,
+  }
+}
 
 /** Where to put a menu: at the pointer, or below what was pressed with the keyboard. */
 export function spot(event: { clientX: number; clientY: number; currentTarget: Element }) {

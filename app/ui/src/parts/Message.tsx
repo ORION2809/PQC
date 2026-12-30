@@ -4,12 +4,12 @@ import { flushSync } from 'react-dom'
 import { run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, length, machine, membership, profileChange, size, thumbnail, shortName } from '../format'
 import { callWords, setting } from '../notes'
-import { hold, mediaUrl, plays, useMedia, useNotHere } from '../media'
+import { hold as keep, mediaUrl, plays, useMedia, useNotHere } from '../media'
 import { elsewhere, fileName, links, pieces, plainName, steady } from '../names'
 import { attempt, say } from '../store'
 import { openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote } from '../types'
-import { Avatar, Confirm, IconButton, Menu, modal, spot } from './basics'
+import { Avatar, Confirm, IconButton, Menu, modal, spot, useHold } from './basics'
 import { ForwardDialog } from './Forward'
 
 /** Others decide how many reactions, readers and bars there are. More than this helps nobody. */
@@ -77,7 +77,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
   const marked = useRef('')
   const [deleting, setDeleting] = useState(false)
   const [forwarding, setForwarding] = useState(false)
-  const hold = useRef(0)
+  const hold = useHold(({ x, y, target }) => isMessage && setMenu({ x, y, link: linkAt(target) }))
   const which = { room, event: item.event ?? undefined, transaction: item.transaction ?? undefined }
   const react = (key: string) => void attempt(run('timeline.react', { ...which, key }))
   const name = item.name ?? nameOf(item.sender)
@@ -105,13 +105,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
             }}
             // Before the press takes it away, or marks another word by itself as on a Mac.
             onMouseDown={({ clientX, clientY }) => { marked.current = onWord(clientX, clientY) ? getSelection()!.toString().trim() : '' }}
-            onTouchStart={(event) => {
-              const { clientX: x, clientY: y } = event.touches[0], link = linkAt(event.target)
-              hold.current = window.setTimeout(() => isMessage && setMenu({ x, y, link }), 420)
-            }}
-            onTouchMove={() => clearTimeout(hold.current)}
-            onTouchEnd={() => clearTimeout(hold.current)}
-            onTouchCancel={() => clearTimeout(hold.current)}
+            {...hold}
             // On a word it marks that word, to copy it.
             onDoubleClick={({ clientX, clientY }) => canAct && !onWord(clientX, clientY) && onReply(item)}
           >
@@ -397,7 +391,7 @@ function Sound({ file, voice }: { file: FileInfo; voice: boolean }) {
       const url = await attempt(mediaUrl(file.source, file.info?.mimetype ?? 'audio/webm', file.info?.size))
       loading.current = false
       if (!url || !here.current) return
-      release.current = hold(file.source)
+      release.current = keep(file.source)
       const player = (audio.current = new Audio(url))
       player.ontimeupdate = () => setAt(player.currentTime * 1000)
       player.onplay = () => {

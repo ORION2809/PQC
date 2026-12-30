@@ -4002,6 +4002,54 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !seen.line || !seen.closed, seen }
     },
   },
+  B184: {
+    words: 'A photo or a video that is sent on has no small picture: whoever gets it sees an empty box until they load all of it',
+    async run({ ann, ben, pair }, c) {
+      const to = await c.together(ann.owner, [ben.owner], 'Sent on')
+      // Asked on the other device, because the window that has the chat open would hear no more news.
+      const files = async (room) => (await ben.page.evaluate((room) => window.ear.run('timeline.open', { room }), room)).items.filter((one) => one.file)
+      const seen = {}
+      for (const kind of ['photo', 'video']) {
+        const before = (await files(pair)).length, there = (await files(to)).length
+        await ann.enter(pair)
+        await ann.page.getByTestId('files').setInputFiles(file(c, kind, `on${kind}`)); await wait(600)
+        await ann.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click()
+        const one = await until(async () => (await files(pair)).slice(before).find((one) => one.event), 30_000)
+        if (!one?.file.info?.thumbnail_file) return { there: null, seen: `${kind}: ${JSON.stringify(one?.file?.info ?? null)}` }
+        await ann.menu(one.event, 'Forward'); await wait(400)
+        await ann.page.getByRole('dialog').getByLabel('Search chats').fill('Sent on')
+        await ann.page.getByRole('dialog').locator('.person', { hasText: 'Sent on' }).first().click()
+        const info = (await until(async () => (await files(to)).slice(there).find((one) => one.event), 30_000))?.file.info
+        seen[kind] = info ? { small: Boolean(info.thumbnail_file), same: info.w === one.file.info.w && info.h === one.file.info.h } : null
+      }
+      if (!seen.photo || !seen.video) return { there: null, seen }
+      return { there: ![seen.photo, seen.video].every((one) => one.small && one.same), seen }
+    },
+  },
+  B185: {
+    words: 'On an iPhone nobody can pin, mute or archive a chat, because holding it does nothing there; and holding a message opens no menu when the finger moves a little',
+    async run({ ann, ben, pair }, c) {
+      await c.move(ann, 'say', { room: pair, text: 'hold me' })
+      // An iPhone tells of the finger only, and never of a right click.
+      const holds = (selector, far) => ben.page.evaluate(async ([selector, far]) => {
+        const target = [...document.querySelectorAll(selector)].at(-1), { left, top, width, height } = target.getBoundingClientRect()
+        const [x, y] = [left + width / 2, top + height / 2]
+        const tell = (type, dx) => { const one = new Touch({ identifier: 1, target, clientX: x + dx, clientY: y }); return target.dispatchEvent(new TouchEvent(type, { touches: type === 'touchend' ? [] : [one], changedTouches: [one], bubbles: true, cancelable: true })) }
+        tell('touchstart', 0); await new Promise((next) => setTimeout(next, 120)); tell('touchmove', far)
+        await new Promise((next) => setTimeout(next, 600))
+        const menu = [...document.querySelectorAll('[role=menuitem]')].map((one) => one.innerText.trim()).filter(Boolean)
+        // Where the app doesn't want a tap to follow, there's none.
+        return { menu, taps: tell('touchend', far) }
+      }, [selector, far])
+      await ben.home(); await wait(500)
+      const chat = await holds(`.chat-row[data-room="${pair}"]`, 4); await ben.page.keyboard.press('Escape'); await wait(300)
+      const scrolls = await holds(`.chat-row[data-room="${pair}"]`, 40); await ben.page.keyboard.press('Escape')
+      await ben.enter(pair); await until(async () => (await ben.messages()).some((one) => one.text === 'hold me'), 10_000); await wait(400)
+      const message = await holds('.message .bubble', 4); await ben.page.keyboard.press('Escape')
+      const good = chat.menu.includes('Mute') && !chat.taps && !scrolls.menu.length && scrolls.taps && message.menu.includes('Reply')
+      return { there: !good, seen: { chat, scrolls, message } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

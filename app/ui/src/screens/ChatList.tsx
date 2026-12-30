@@ -1,6 +1,6 @@
 import { Archive, ArchiveRestore, BellOff, Bell, Check, Mail, MailOpen, Phone, Pin, PinOff, Search, Settings2, SquarePen, WifiOff, X } from 'lucide-react'
 import { type KeyboardEvent, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
-import { Avatar, Button, composing, Confirm, Dots, Empty, IconButton, Mark, Menu, spot } from '../parts/basics'
+import { Avatar, Button, composing, Confirm, Dots, Empty, IconButton, Mark, Menu, spot, useHold } from '../parts/basics'
 import { run } from '../engine'
 import { gist, OVER, people, shortName, when } from '../format'
 import { folded, twins } from '../names'
@@ -188,6 +188,7 @@ function ChatRow({ room, twin, me, index, onMenu }: { room: RoomSummary; twin: b
   const { preview } = room
   const draft = useStore(leftOver)[room.id]?.trim()
   const unread = room.unread > 0 || room.marked_unread
+  const hold = useHold(({ x, y }) => !room.over && onMenu(x, y))
   const who = preview?.own ? 'You: ' : !room.direct && preview?.content.kind === 'message' ? `${preview.name ?? shortName(preview.sender ?? '')}: ` : ''
   return (
     <li>
@@ -210,6 +211,7 @@ function ChatRow({ room, twin, me, index, onMenu }: { room: RoomSummary; twin: b
           const { x, y } = spot(event)
           onMenu(x, y)
         }}
+        {...hold}
       >
         <Avatar name={room.name} seed={room.contact ?? room.id} url={room.avatar} />
         <span className="chat-main">

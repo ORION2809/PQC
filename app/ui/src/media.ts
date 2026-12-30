@@ -257,7 +257,22 @@ export async function prepare(file: File, original = false): Promise<{ ready: Re
   return { ready: { name: clean ? name : file.name, mime, data: await toBase64(new Blob([bytes])), ...still }, clean }
 }
 
-async function firstFrame(file: File): Promise<Partial<Ready>> {
+/** The small picture that goes along with a photo or a video. For one that is sent on it's drawn anew,
+ *  because the one that came with it can show something else. None for a picture that moves. */
+export async function stillOf(file: Blob): Promise<Partial<Ready>> {
+  if (file.type.startsWith('video/')) return firstFrame(file).catch(() => ({}))
+  if (!file.type.startsWith('image/') || moves(new Uint8Array(await file.arrayBuffer()))) return {}
+  const picture = await createImageBitmap(file).catch(() => null)
+  if (!picture) return {}
+  try {
+    const small = await shrink(picture, picture.width, picture.height, 640, 0.72, 320, 1e6)
+    return { thumbnail: await toBase64(small.blob), thumbnail_width: small.width, thumbnail_height: small.height }
+  } finally {
+    picture.close()
+  }
+}
+
+async function firstFrame(file: Blob): Promise<Partial<Ready>> {
   const video = document.createElement('video')
   const url = URL.createObjectURL(file)
   try {
