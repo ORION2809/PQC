@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { film, share } from './camera.mjs'
 import { adb as askPhone, device, phoneAway, phoneThere } from './device.mjs'
 import { DESKTOP, person, PHONE, SERVER } from './person.mjs'
 import { listenIn, speakAs, switchOn, takeAway, newestRoom, ticket } from './outsider.mjs'
@@ -17,6 +18,7 @@ import { ALGORITHM, proxy } from './proxy.mjs'
 const only = process.env.ONLY?.split(',')
 const out = process.argv[2] ?? mkdtempSync(join(tmpdir(), 'nacre-e2e-'))
 mkdirSync(out, { recursive: true })
+process.env.NACRE_WINDOW_CAMERA = film(join(tmpdir(), `nacre-camera-${process.pid}.y4m`))
 const id = Date.now().toString(36)
 const DOMAIN = process.env.NACRE_TEST_DOMAIN ?? 'pqc.localhost'
 /** Synapse and the ticket service behind one address, as on a real server. */
@@ -639,19 +641,18 @@ await step(['P5', 'FORGE'], 'Someone in the media room without a key receives th
   // But those in the call see it. An emulator's microphone hears nothing.
   if (!phone) await until(() => M.evaluate(() => [...document.querySelectorAll('.tile')].some((one) => one.dataset.user.includes('tomas') && one.dataset.speaking === 'true')), 'nobody sees that Tomas speaks', 15_000)
   // A phone has a camera of its own, so there it only has to be a picture and not one flat colour.
-  await until(() => M.evaluate((phone) => {
-    const video = [...document.querySelectorAll('.tile video')].find((one) => one.closest('.tile').dataset.user.includes('tomas'))
-    if (!video?.videoWidth) return false
-    const context = Object.assign(document.createElement('canvas'), { width: 64, height: 36 }).getContext('2d')
-    context.drawImage(video, 0, 0, 64, 36)
-    if (phone) {
-      const { data } = context.getImageData(0, 0, 64, 36)
-      const light = [...data].filter((_, at) => at % 4 === 1)
-      return Math.max(...light) - Math.min(...light) > 40
-    }
-    const [red, greenish] = context.getImageData(20, 4, 1, 1).data
-    return red < 110 && greenish > 100
-  }, !!phone), 'the person in the call should see what the other camera sends')
+  await until(async () => {
+    const seen = await M.evaluate(() => {
+      const video = [...document.querySelectorAll('.tile video')].find((one) => one.closest('.tile').dataset.user.includes('tomas'))
+      if (!video?.videoWidth) return null
+      const context = Object.assign(document.createElement('canvas'), { width: 64, height: 36 }).getContext('2d')
+      context.drawImage(video, 0, 0, 64, 36)
+      return [...context.getImageData(0, 0, 64, 36).data]
+    })
+    if (!seen) return false
+    const light = seen.filter((_, at) => at % 4 === 1)
+    return phone ? Math.max(...light) - Math.min(...light) > 40 : share(seen) > 0.8
+  }, 'the person in the call should see what the other camera sends')
   // Now the media server sends something of its own, first under a name that isn't in the call,
   // then under the name of the one who is. It must not be shown, and not be heard.
   const look = (page) => page.evaluate(async () => {
