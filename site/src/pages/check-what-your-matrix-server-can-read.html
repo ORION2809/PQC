@@ -27,10 +27,11 @@
 </section>
 
 <section><h2>2. Let the script look</h2>
-<p><a href="{{site}}check-matrix-server.sh">check-matrix-server.sh</a> does all the rest in one go. It’s about 70 lines of ordinary shell. It writes no file, sends nothing anywhere, and shows no message. Read it before you run it, as you should with any script that wants to be root:</p>
+<p><a href="{{site}}check-matrix-server.sh">check-matrix-server.sh</a> does all the rest in one go. It’s about 80 lines of ordinary shell. It writes no file, sends nothing anywhere, and shows no message. Read it before you run it, as you should with any script that wants to be root:</p>
 <pre tabindex="0"><code>curl -O {{site}}check-matrix-server.sh
 less check-matrix-server.sh
 sudo bash check-matrix-server.sh canary-7f3k synapse</code></pre>
+<p>The files are looked for where the Ubuntu package keeps them, <code>/var/lib/matrix-synapse/media</code>, or where a Nacre Chat server does, <code>/var/lib/synapse/media</code>. Are yours somewhere else? Put the folder at the end of the last line. It’s <code>media_store_path</code> in <code>homeserver.yaml</code>.</p>
 <p>This is what it said on our test server, with one open and one encrypted room:</p>
 <pre tabindex="0"><code>1. The word "canary-7f3k" in the database "synapse"
         1  public.event_json

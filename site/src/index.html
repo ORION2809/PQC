@@ -232,10 +232,10 @@ cd nacre
 (cd app/ui && npm ci && npm run build)
 (cd app && cargo build --locked -p nacre-bridge -p nacre-call-token)</pre>
         <p><a href="https://github.com/ORION2809/PQC#try-it-on-one-computer">The remaining steps</a></p></div>
-      <div><h3>Set up a server for a team</h3><p>One file turns a fresh Ubuntu 24.04 machine into a server: chats, calls, certificate, updates and invites. The free one from Oracle will do. It takes its updates from this project, unless you point it at a fork of yours. Wait for the outside review before real conversations go over it.</p>
+      <div><h3>Set up a server for a team</h3><p>One file turns a fresh Ubuntu 24.04 machine into a server: chats, calls, certificate, updates and invites. The free one from Oracle will do. It takes its updates from this project, unless you point it at a fork of yours, which nobody has tried yet. Wait for the outside review before real conversations go over it.</p>
         <pre tabindex="0">nano oracle-setup.sh   # terms, and names of your own: they can’t change later
 sudo bash oracle-setup.sh
-sudo nacre-invite 10 48   # ten people, two days</pre>
+sudo nacre-invite 10 48   # one code for ten people, two days</pre>
         <p><a href="{{p:self-host-encrypted-chat}}">The five steps, costs and limits</a></p></div>
     </div>
   </section>
