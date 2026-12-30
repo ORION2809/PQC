@@ -126,7 +126,21 @@ export function Dialog({ title, onClose, children, wide, footer }: { title: stri
   close.current = onClose
   useEffect(() => {
     const dialog = box.current!
-    const shut = modal(dialog)
+    let here = true
+    // Browsers let nobody hold a window open: the second Escape in a row closes it without asking.
+    // The app would go on as if it were there, and a question that needs an answer would be gone.
+    const gone = () => {
+      if (!here || dialog.open) return
+      close.current?.()
+      setTimeout(() => here && !dialog.open && dialog.showModal())
+    }
+    dialog.addEventListener('close', gone)
+    const shutIt = modal(dialog)
+    const shut = () => {
+      here = false
+      dialog.removeEventListener('close', gone)
+      shutIt()
+    }
     // The browser picks the first button, which closes it. Whoever has a keyboard wants to type.
     // On a phone that would bring up the keyboard without being asked.
     if (!matchMedia('(pointer: coarse)').matches) (dialog.querySelector<HTMLElement>(FIELDS) ?? dialog.querySelector<HTMLElement>('.dialog-body'))?.focus()
@@ -141,6 +155,7 @@ export function Dialog({ title, onClose, children, wide, footer }: { title: stri
         event.preventDefault()
         close.current?.()
       }}
+      onKeyDown={(event) => event.key === 'Escape' && !close.current && event.preventDefault()}
       onMouseDown={(event) => event.target === box.current && close.current?.()}
     >
       <div className="dialog-body" tabIndex={-1}>
@@ -191,8 +206,14 @@ export const onEnter = (act: () => unknown) => (event: ReactKeyboardEvent) => {
   void act()
 }
 
-export function Confirm({ title, children, action, danger, onDone }: { title: string; children: ReactNode; action: string; danger?: boolean; onDone: (yes: boolean) => void | Promise<unknown> }) {
+/** `sudden`: it opens by itself, perhaps right under a finger that taps twice. A press counts a moment later. */
+export function Confirm({ title, children, action, danger, sudden = false, onDone }: { title: string; children: ReactNode; action: string; danger?: boolean; sudden?: boolean; onDone: (yes: boolean) => void | Promise<unknown> }) {
   const [busy, setBusy] = useState(false)
+  const [early, setEarly] = useState(sudden)
+  useEffect(() => {
+    const timer = setTimeout(() => setEarly(false), 700)
+    return () => clearTimeout(timer)
+  }, [])
   return (
     <Dialog
       title={title}
@@ -203,7 +224,9 @@ export function Confirm({ title, children, action, danger, onDone }: { title: st
           <Button
             look={danger ? 'danger' : 'main'}
             busy={busy}
+            aria-disabled={early || undefined}
             onClick={async () => {
+              if (early) return
               setBusy(true)
               await onDone(true)
               setBusy(false)

@@ -537,6 +537,11 @@ impl BufferOfValuesForLocalEvents {
         self.buffer.last()
     }
 
+    /// Same as [`Self::last`], without its transaction.
+    pub fn last_value(&self) -> Option<&LatestEventValue> {
+        self.last().map(|(_, value)| value)
+    }
+
     /// Find the position of the [`LatestEventValue`] matching `transaction_id`.
     fn position(&self, transaction_id: &TransactionId) -> Option<usize> {
         self.buffer

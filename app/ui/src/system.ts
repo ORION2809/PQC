@@ -63,18 +63,16 @@ const KINDS: Record<string, string> = {
 
 /**
  * The web view of Linux says that something was dropped, but not which files. There the window says
- * where they are, and lets the app read those and no others.
+ * how they are called, and hands over what is in them. See dropped.rs.
  */
 export function watchDrops(take: (files: File[]) => void) {
   if (!inApp || PHONE || !/Linux/.test(navigator.userAgent)) return () => {}
-  const stop = import('@tauri-apps/api/event').then(({ listen }) => listen<{ paths: string[] }>('tauri://drag-drop', async ({ payload }) => {
-    if (!payload.paths.length || document.querySelector(OPEN_WINDOWS)) return
-    const { readFile } = await import('@tauri-apps/plugin-fs')
-    // A folder can't be read, and isn't sent.
-    const read = await Promise.all(payload.paths.map(async (path) => {
-      const name = path.slice(path.lastIndexOf('/') + 1)
-      return readFile(path).then((bytes) => [new File([bytes], name, { type: KINDS[name.slice(name.lastIndexOf('.') + 1).toLowerCase()] ?? '' })], () => [])
-    }))
+  const stop = import('@tauri-apps/api/event').then(({ listen }) => listen<string[]>('dropped', async ({ payload: names }) => {
+    if (!names.length || document.querySelector(OPEN_WINDOWS)) return
+    const { invoke } = await import('@tauri-apps/api/core')
+    const read = await Promise.all(names.map((name, index) =>
+      invoke<ArrayBuffer>('read_dropped', { index }).then((bytes) => [new File([bytes], name, { type: KINDS[name.slice(name.lastIndexOf('.') + 1).toLowerCase()] ?? '' })], () => []),
+    ))
     take(read.flat())
   }))
   return () => void stop.then((over) => over())

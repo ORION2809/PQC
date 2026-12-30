@@ -23,7 +23,7 @@ use eyeball::Subscriber;
 use matrix_sdk_common::{ROOM_VERSION_FALLBACK, ROOM_VERSION_RULES_FALLBACK};
 use ruma::{
     EventId, MxcUri, OwnedEventId, OwnedMxcUri, OwnedRoomAliasId, OwnedRoomId, OwnedUserId,
-    RoomAliasId, RoomId, RoomVersionId,
+    RoomAliasId, RoomId, RoomVersionId, UserId,
     api::client::sync::sync_events::v3::RoomSummary as RumaSummary,
     events::{
         AnyPossiblyRedactedStateEventContent, AnyStrippedStateEvent, AnySyncStateEvent,
@@ -597,6 +597,42 @@ impl Default for BaseRoomInfo {
 
 /// The underlying pure data structure for joined and left rooms.
 ///
+/// Not part of the upstream SDK: what sync says about the members of a room
+/// that aren't all known.
+///
+/// The answer to "who is in this room?" can take long. Whoever came or went
+/// meanwhile isn't in it. Taken as the whole truth, someone new wouldn't get
+/// the keys of any message until the next gap, and someone who has left would
+/// count as a member again.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MembersNews {
+    /// Goes up with everything there is to know.
+    pub(crate) count: u64,
+    /// The count when something was left out: anything can have happened.
+    pub(crate) gap: u64,
+    /// What came one by one since then.
+    pub(crate) heard: BTreeMap<OwnedUserId, u64>,
+}
+
+impl MembersNews {
+    /// More than that isn't worth remembering, asking again is easier.
+    const MANY: usize = 100;
+
+    fn gap(&mut self) {
+        self.count += 1;
+        self.gap = self.count;
+        self.heard.clear();
+    }
+
+    fn heard_of(&mut self, user_id: &UserId) {
+        self.count += 1;
+        self.heard.insert(user_id.to_owned(), self.count);
+        if self.heard.len() > Self::MANY {
+            self.gap();
+        }
+    }
+}
+
 /// Holds all the info needed to persist a room into the state store.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RoomInfo {
@@ -622,6 +658,11 @@ pub struct RoomInfo {
 
     /// Flag remembering if the room members are synced.
     pub(crate) members_synced: bool,
+
+    /// Not part of the upstream SDK: what sync says about the members while
+    /// the server is asked for all of them.
+    #[serde(skip)]
+    pub(crate) members_news: MembersNews,
 
     /// The prev batch of this room we received during the last sync.
     pub(crate) last_prev_batch: Option<String>,
@@ -691,6 +732,7 @@ impl RoomInfo {
             notification_counts: Default::default(),
             summary: Default::default(),
             members_synced: false,
+            members_news: Default::default(),
             last_prev_batch: None,
             sync_info: SyncInfo::NoState,
             encryption_state_synced: false,
@@ -742,6 +784,14 @@ impl RoomInfo {
     /// Mark this Room as still missing member information.
     pub fn mark_members_missing(&mut self) {
         self.members_synced = false;
+        self.members_news.gap();
+    }
+
+    /// Not part of the upstream SDK: sync told something about this member.
+    pub(crate) fn heard_of_member(&mut self, user_id: &UserId) {
+        if !self.members_synced {
+            self.members_news.heard_of(user_id);
+        }
     }
 
     /// Returns whether the room members are synced.
@@ -1182,7 +1232,7 @@ impl RoomInfo {
     /// user (e.g. profile-field mirroring) should use this.
     pub fn is_device_in_active_room_call(
         &self,
-        user_id: &ruma::UserId,
+        user_id: &UserId,
         device_id: &ruma::DeviceId,
     ) -> bool {
         self.active_room_call_memberships().iter().any(|(state_key, membership)| {
@@ -1591,6 +1641,7 @@ mod tests {
                 active_service_members: None,
             },
             members_synced: true,
+            members_news: Default::default(),
             last_prev_batch: Some("pb".to_owned()),
             sync_info: SyncInfo::FullySynced,
             encryption_state_synced: true,

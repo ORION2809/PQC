@@ -340,6 +340,28 @@ impl RoomEventCache {
             .await
     }
 
+    /// Not part of the upstream SDK: count what is unread once more, after our
+    /// user has ignored someone, or doesn't ignore them any more.
+    pub(in super::super) async fn count_unread_again(&self) -> Result<()> {
+        self.inner.state.write().await?.update_read_receipts(None).await
+    }
+
+    /// Not part of the upstream SDK: whether this event is in memory, and nothing
+    /// is missing between it and the newest ones.
+    pub(in super::super) async fn has_all_after(&self, event_id: &EventId) -> bool {
+        let Ok(state) = self.inner.state.read().await else { return false };
+        state
+            .room_linked_chunk()
+            .rchunks()
+            .find_map(|chunk| match chunk.content() {
+                matrix_sdk_base::linked_chunk::ChunkContent::Gap(_) => Some(false),
+                matrix_sdk_base::linked_chunk::ChunkContent::Items(events) => {
+                    events.iter().any(|event| event.event_id() == Some(event_id)).then_some(true)
+                }
+            })
+            .unwrap_or(false)
+    }
+
     /// Not part of the upstream SDK: empty our own copies of these events, as if
     /// they had been redacted by our user. Nobody else hears of it, and the
     /// server can't bring them back.
@@ -363,6 +385,9 @@ impl RoomEventCache {
             state.redact_our_copy(event_id, redaction.cast_ref_unchecked()).await?;
             redactions.push(Event::from_plaintext(redaction.cast_unchecked()));
         }
+
+        // Nobody can read them any more, so they don't count as unread ones.
+        state.update_read_receipts(None).await?;
 
         // The words go from the search index as well.
         if !redactions.is_empty() {

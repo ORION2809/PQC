@@ -24,6 +24,16 @@ for (const line of read('findings.jsonl').split('\n').filter(Boolean)) {
   // Three examples of each are enough.
   if ((seen[one.check] = (seen[one.check] ?? 0) + 1) > 3) continue
   console.log('FINDING', JSON.stringify(one).slice(0, 1800))
+  // Everything that this person did in that chat around then.
+  if (['lost', 'text-differs'].includes(one.check) && one.seen?.token) {
+    const note = log.find((other) => JSON.stringify(other.args ?? '').includes(one.seen.token))
+    for (const other of note ? log.filter((other) => Math.abs(other.t - note.t) < 40 && (other.args?.room === note.args.room || other.kind === 'trouble')).slice(0, 25) : []) console.log('  there', JSON.stringify(other).slice(0, 220))
+  }
+  // What the sender's device went through while it wrote that.
+  if (/^unreadable/.test(one.check) && one.seen?.at) {
+    const at = (one.seen.at - Date.parse(result.began)) / 1000
+    for (const other of log.filter((other) => other.t > at - 60 && other.t < at + 15 && other.gadget?.startsWith(`${one.seen.sender}-`) && ['move', 'trouble'].includes(other.kind)).slice(-12)) console.log('  sender', at.toFixed(1), JSON.stringify(other).slice(0, 200))
+  }
   if (!one.private) for (const line of before(one)) console.log('  before', line)
 }
 // What the engine of a device said that got stuck: each thing once, with its first time and how often.

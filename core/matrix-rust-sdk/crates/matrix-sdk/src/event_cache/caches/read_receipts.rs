@@ -133,7 +133,7 @@ use super::{
     },
     event_linked_chunk::EventLinkedChunk,
 };
-use crate::event_cache::caches::pagination::BackPaginationOutcome;
+use crate::{Client, event_cache::caches::pagination::BackPaginationOutcome};
 
 /// Number of paginations allowed per read-receipt request: the safety net for a
 /// receipt target that never surfaces.
@@ -157,6 +157,7 @@ fn paginate_for_read_receipt(
         // A receipt target that never surfaces mustn't reload the whole stored
         // history in memory.
         limit: BackPaginationLimit::StoreAndNetwork(READ_RECEIPT_MAX_BATCHES),
+        up_to: None,
     };
 
     match queue.enqueue(request) {
@@ -299,6 +300,11 @@ pub trait EventFilter {
     /// Decide whether an event is a candidate for a read receipt.
     fn filter(&self, event: &TimelineEvent) -> bool;
 
+    /// Decide whether an event counts as unread. Not part of the upstream SDK.
+    fn counts(&self, event: &TimelineEvent) -> bool {
+        self.filter(event)
+    }
+
     /// Check whether a given [`ReceiptThread`] is valid, i.e. matches our
     /// expectation of possible `ReceiptThread` for `Self`.
     fn receipt_thread_matches(&self, receipt_thread: &ReceiptThread) -> bool;
@@ -321,18 +327,22 @@ pub struct RoomReadReceiptEventFilter<'cache> {
 
     /// The state store to access stored receipt events.
     state_store: &'cache DynStateStore,
+
+    /// Whose messages our user doesn't see. Not part of the upstream SDK.
+    ignored: Vec<OwnedUserId>,
 }
 
 impl<'cache> RoomReadReceiptEventFilter<'cache> {
     /// Construct a new [`ReadReceiptsForRoom`].
     pub fn new(
         room_event_cache_state: &'cache super::room::RoomEventCacheState,
-        state_store: &'cache DynStateStore,
+        client: &'cache Client,
     ) -> Self {
         Self {
             room_id: &room_event_cache_state.room_id,
             with_threading_support: room_event_cache_state.enabled_thread_support,
-            state_store,
+            state_store: client.state_store(),
+            ignored: client.subscribe_to_ignore_user_list_changes().get(),
         }
     }
 }
@@ -347,6 +357,12 @@ impl<'cache> EventFilter for RoomReadReceiptEventFilter<'cache> {
         // contains all events, including in-thread events. We need to filter
         // them!
         (self.with_threading_support && extract_thread_root(event.raw()).is_some()).not()
+    }
+
+    fn counts(&self, event: &TimelineEvent) -> bool {
+        self.filter(event)
+            && (self.ignored.is_empty()
+                || event.sender().is_none_or(|sender| !self.ignored.contains(&sender)))
     }
 
     fn receipt_thread_matches(&self, receipt_thread: &ReceiptThread) -> bool {
@@ -648,7 +664,9 @@ pub(crate) async fn compute_unread_counts<T>(
             user_id,
             linked_chunk
                 .revents()
-                .filter_map(|(_pos, event)| event_filter.filter(event).then_some(event)),
+                .map(|(_pos, event)| event)
+                .filter(|event| event_filter.filter(event))
+                .filter(|event| event.event_id() == Some(&*event_id) || event_filter.counts(event)),
         );
 
         // Not part of the upstream SDK: after a long break the server sends only
@@ -689,7 +707,7 @@ pub(crate) async fn compute_unread_counts<T>(
 
     for event in linked_chunk
         .events()
-        .filter_map(|(_pos, event)| event_filter.filter(event).then_some(event))
+        .filter_map(|(_pos, event)| event_filter.counts(event).then_some(event))
     {
         read_receipts.process_event(event, user_id);
     }
@@ -799,7 +817,7 @@ fn count_from(
     events.peek()?;
 
     let mut counts = ReadReceipts::default();
-    for event in events.filter(|event| event_filter.filter(event)) {
+    for event in events.filter(|event| event_filter.counts(event)) {
         counts.process_event(event, user_id);
     }
 
@@ -1329,6 +1347,7 @@ mod tests {
             room_id: room_id.into(),
             with_threading_support: true,
             state_store: &state_store,
+            ignored: Vec::new(),
         };
 
         // Threaded messages from myself or other users shouldn't change the
@@ -1388,6 +1407,7 @@ mod tests {
             room_id: room_id.into(),
             with_threading_support: false,
             state_store: &state_store,
+            ignored: Vec::new(),
         };
 
         // When there are no pending receipts,
@@ -1438,6 +1458,7 @@ mod tests {
             room_id: room_id.into(),
             with_threading_support: false,
             state_store: &state_store,
+            ignored: Vec::new(),
         };
 
         // Then there's a new best receipt, which is the implicit one.
@@ -1482,6 +1503,7 @@ mod tests {
             room_id: room_id.into(),
             with_threading_support: false,
             state_store: &state_store,
+            ignored: Vec::new(),
         };
 
         // Then the best receipt is still $2.
@@ -1531,6 +1553,7 @@ mod tests {
             room_id: room_id.into(),
             with_threading_support: false,
             state_store: &state_store,
+            ignored: Vec::new(),
         };
 
         // Then there's a new best receipt, which is the explicit one from the
@@ -1581,6 +1604,7 @@ mod tests {
             room_id: room_id.into(),
             with_threading_support: false,
             state_store: &state_store,
+            ignored: Vec::new(),
         };
 
         // Then there's no new best receipts.
@@ -1629,6 +1653,7 @@ mod tests {
             room_id: room_id.into(),
             with_threading_support: false,
             state_store: &state_store,
+            ignored: Vec::new(),
         };
 
         // Then there's a new best receipt, which is the matched pending
@@ -1684,6 +1709,7 @@ mod tests {
             room_id: room_id.into(),
             with_threading_support: false,
             state_store: &state_store,
+            ignored: Vec::new(),
         };
 
         // Then there's a new best receipt, which is the most advanced in the

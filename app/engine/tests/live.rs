@@ -1086,7 +1086,11 @@ async fn a_quote_that_isnt_here_asks_the_server_for_nothing() {
         let answer = alice.run("timeline.edit", edit).await;
         assert_eq!(answer["newcomers"], newcomers);
     }
-    let sure = json!({ "room": room, "event": old, "text": "Fine", "also_newcomers": true });
+    // Somebody else came while the question stood there.
+    let other = json!({ "room": room, "event": old, "text": "Fine", "also_to": ["@else:where"] });
+    let answer = alice.run("timeline.edit", other).await;
+    assert_eq!(answer["newcomers"], json!([bob_id]));
+    let sure = json!({ "room": room, "event": old, "text": "Fine", "also_to": [bob_id] });
     alice.run("timeline.edit", sure).await;
     carol.sees(room, "Fine").await;
     carol.sees(room, "Changed").await;
@@ -1213,6 +1217,96 @@ async fn a_file_goes_only_with_the_message_it_came_with() {
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
     panic!("the file is still on the device");
+}
+
+/// The server passes a redaction on only from who may delete the message. It doesn't know what is said
+/// inside the encryption, so this device has to look at that by itself, also for a message that it
+/// hasn't got yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_deletes_what_someone_else_wrote_by_telling_it() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _), carol) = tokio::join!(
+        register(&server, "alice"),
+        register(&between.address, "bob"),
+        Anyone::new(&server)
+    );
+    let people = json!({ "name": "Crew", "people": [bob_id, carol.user] });
+    let room = alice.run("rooms.start_group", people).await["room"].clone();
+    let room = room.as_str().unwrap();
+    bob.until("the invite", "rooms.list", json!({}), |list| {
+        list["rooms"][0]["id"] == *room
+    })
+    .await;
+    bob.run("rooms.accept", json!({ "room": room })).await;
+    carol.join(room).await;
+    for one in [&alice, &bob] {
+        one.until("everyone", "rooms.info", json!({ "room": room }), |info| {
+            let people = info["people"].as_array().unwrap();
+            people.iter().filter(|one| one["invited"] == false).count() == 3
+        })
+        .await;
+        one.run("timeline.open", json!({ "room": room })).await;
+    }
+    // From then on Bob has Carol's key, so he can read what she tells as soon as it comes.
+    let hello = json!({ "msgtype": "m.text", "body": "Hello" });
+    carol.send(room, "m.room.message", hello).await;
+    bob.sees(room, "Hello").await;
+    bob.run("timeline.send", json!({ "room": room, "text": "Bye" }))
+        .await;
+    alice.sees(room, "Bye").await;
+
+    between.set(|_| Some((502, json!({}))));
+    // It ends the answer that is waiting for news.
+    let last = json!({ "msgtype": "m.text", "body": "The last that he gets" });
+    carol.send(room, "m.room.message", last).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    alice
+        .run(
+            "timeline.send",
+            json!({ "room": room, "text": "Noon at the pier" }),
+        )
+        .await;
+    let event = alice.sees(room, "Noon at the pier").await["event"].clone();
+    for number in 0..40 {
+        let text = json!({ "msgtype": "m.text", "body": format!("Filler {number}") });
+        carol.send(room, "m.room.message", text).await;
+    }
+    let proof = format!("io.github.orion2809.deletion.1:{}", "A".repeat(86));
+    let told = json!({ "event_id": event, "reason": proof });
+    carol
+        .send(room, "io.github.orion2809.deletion", told.clone())
+        .await;
+    carol
+        .send(
+            room,
+            "m.room.message",
+            json!({ "msgtype": "m.text", "body": "The last one" }),
+        )
+        .await;
+
+    between.set(|_| None);
+    bob.sees(room, "The last one").await;
+    for _ in 0..20 {
+        let shown = bob.run("timeline.open", json!({ "room": room })).await;
+        if find(shown["items"].as_array().unwrap(), "Bye").is_some() {
+            break;
+        }
+        bob.run("timeline.older", json!({ "room": room })).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    bob.sees(room, "Noon at the pier").await;
+    // And when it's here already.
+    carol.send(room, "io.github.orion2809.deletion", told).await;
+    carol
+        .send(
+            room,
+            "m.room.message",
+            json!({ "msgtype": "m.text", "body": "Now the last one" }),
+        )
+        .await;
+    bob.sees(room, "Now the last one").await;
+    bob.sees(room, "Noon at the pier").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2339,8 +2433,9 @@ async fn a_call_gets_a_new_key_when_someone_leaves_the_chat_or_loses_their_devic
         eprintln!("NACRE_CALL_SERVICE isn't set, so this test is skipped");
         return;
     }
+    let between = Between::new(&server).await;
     let ((alice, _, _), (mut bob, bob_id, _), (carol, carol_id, _), (dave, dave_id, _)) = tokio::join!(
-        register(&server, "alice"),
+        register(&between.address, "alice"),
         register(&server, "bob"),
         register(&server, "carol"),
         register(&server, "dave")
@@ -2371,11 +2466,17 @@ async fn a_call_gets_a_new_key_when_someone_leaves_the_chat_or_loses_their_devic
     };
     while new_key(Duration::from_secs(4)).await.is_some() {}
 
+    // The server keeps back the news of it. This device knows whom it removed.
+    between.set(|request| request.contains("/sync").then(|| (502, json!({}))));
+    let last = json!({ "room": room, "text": "This ends the answer that is waiting" });
+    dave.run("timeline.send", last).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
     alice
         .run("rooms.remove", json!({ "room": room, "user": bob_id }))
         .await;
     let first = new_key(Duration::from_secs(6)).await;
     let first = first.expect("no new key after Bob was removed");
+    between.set(|_| None);
     bob.event("calls.removed", |e| e["room"] == *room).await;
 
     // Carol's phone is taken off her account from elsewhere. It can't say goodbye.
@@ -3012,6 +3113,52 @@ async fn a_removed_person_or_device_has_no_key_for_the_next_message() {
     }
     assert_ne!(keys[0], keys[1], "Carol has the key");
     assert_ne!(keys[1], keys[2], "the laptop has the key");
+}
+
+/// Everyone who is in a call for hours says again that they are. Otherwise they'd be too old for the
+/// others, and get no key any more as soon as somebody comes or goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_call_goes_on_for_everyone_in_it() {
+    let Some(server) = server() else { return };
+    if std::env::var("NACRE_CALL_SERVICE").is_err() {
+        eprintln!("NACRE_CALL_SERVICE isn't set, so this test is skipped");
+        return;
+    }
+    let ((alice, _, _), (mut bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    // In place of four hours. SAFETY: the tests run one after the other.
+    unsafe { std::env::set_var("NACRE_CALL_STALE", "32000") };
+    let join = json!({ "room": room });
+    let started = alice.run("calls.join", join.clone()).await;
+    bob.run("calls.join", join.clone()).await;
+    let all = async |who: &Device, many: usize| {
+        who.until(
+            "everyone in the call",
+            "calls.members",
+            join.clone(),
+            |call| call["members"].as_array().unwrap().len() == many,
+        )
+        .await;
+    };
+    all(&alice, 2).await;
+    all(&bob, 2).await;
+    tokio::time::sleep(Duration::from_secs(40)).await;
+    all(&alice, 2).await;
+    all(&bob, 2).await;
+    // Alice has a new key when Carol comes, and Bob gets it too.
+    while bob.events.try_recv().is_ok() {}
+    carol.run("calls.join", join.clone()).await;
+    let alices = started["identity"].as_str().unwrap();
+    bob.event("calls.key", |e| fresh_key(e, alices).is_some())
+        .await;
+    for who in [&alice, &bob, &carol] {
+        all(who, 3).await;
+    }
+    unsafe { std::env::remove_var("NACRE_CALL_STALE") };
 }
 
 /// One key opens many messages. It goes with the last of them, and not before that.

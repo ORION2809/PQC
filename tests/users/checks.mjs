@@ -40,6 +40,8 @@ export async function check({ world, book, people, note, shots }) {
   // while later, stays wrong.
   const early = found
   let rooms = 0
+  /** What the server holds, as of the last look. */
+  let truth = new Map()
   const looks = []
   const shown = new Map()
   for (const second of [false, true]) {
@@ -85,7 +87,7 @@ export async function check({ world, book, people, note, shots }) {
   await wait(2500)
 
   // ------------------------------------------------------------- compare
-  const truth = book.server()
+  truth = book.server()
   rooms = truth.size
   const byUser = new Map(Object.values(people).map((one) => [one.user, one]))
   for (const g of gadgets) {
@@ -124,7 +126,9 @@ export async function check({ world, book, people, note, shots }) {
           const before = g.approved && sent?.at < g.approved
           // Written in the last moments of a phone that is gone, and its keys with it.
           if (before && g.approved - sent.at < 30_000) continue
-          add(before ? 'unreadable-history' : right?.since < 15_000 ? 'unreadable-new-member' : 'unreadable', `A message can’t be opened: “This device doesn’t have the key for this message”${before ? ' (sent before this device was signed in)' : right?.since < 15_000 ? ' (sent just after this person was invited)' : ''}`, { ...where, seen: { event: one.event, at: sent?.at, afterJoining: right?.since, sender: sender?.id, senderDevices: sender?.gadgets.length, mine: g.approved, fullDisk: g.diskFull ?? null, from: sent?.content.device_id ?? null, session: sent?.content.session_id?.slice(0, 8), before: events.filter((other) => other.content.session_id === sent?.content.session_id && other.at < sent.at).length, theirs: (sender?.gadgets ?? []).map((other) => [other.name, other.approved ?? null, other.aboutKeys?.(sent?.at)]), log: g.aboutKeys?.(sent?.at) } })
+          // The app leaves those out from before the chat was deleted. Another device of theirs can have been told later.
+          if (!before && sent && wentOut(room, user, sent.at + 5000)) { add('unreadable-again', 'After a new invitation, messages stand there that were deleted with the chat', { ...where, seen: { event: one.event, at: sent.at, sender: sender?.id, ways: events.filter((other) => other.type === 'm.room.member' && other.key === user).slice(-8).map((other) => [other.at, other.content.membership, other.sender === user ? 'own' : 'others']), key: g.keyStory?.(sent.content.session_id, user) } }); continue }
+          add(before ? 'unreadable-history' : right?.since < 15_000 ? 'unreadable-new-member' : 'unreadable', `A message can’t be opened: “This device doesn’t have the key for this message”${before ? ' (sent before this device was signed in)' : right?.since < 15_000 ? ' (sent just after this person was invited)' : ''}`, { ...where, seen: { event: one.event, at: sent?.at, afterJoining: right?.since, sender: sender?.id, senderDevices: sender?.gadgets.length, mine: g.approved, fullDisk: g.diskFull ?? null, from: sent?.content.device_id ?? null, session: sent?.content.session_id?.slice(0, 8), before: events.filter((other) => other.content.session_id === sent?.content.session_id && other.at < sent.at).length, key: { theirs: (sender?.gadgets ?? []).map((other) => other.keyStory?.(sent?.content.session_id, user)), mine: g.keyStory?.(sent?.content.session_id, user) }, theirs: (sender?.gadgets ?? []).map((other) => [other.name, other.approved ?? null, other.aboutKeys?.(sent?.at)]), log: g.aboutKeys?.(sent?.at) } })
         }
         if (one.warning) add('warning', `A message carries a warning: ${one.warning}`, { ...where, seen: { event: one.event, sender: sent?.sender } })
       }
@@ -141,6 +145,8 @@ export async function check({ world, book, people, note, shots }) {
         if (!text) continue
         const fate = book.fate(room, text.at)
         if (fate.kind !== 'stays') continue
+        // Whoever leaves a chat deletes it, and what was said until then stays away when they're asked back.
+        if (wentOut(room, user, one.at)) continue
         const blocked = g.owner.everBlocked.has(one.sender)
         // What shows nowhere went by a timer that its sender's phone still had.
         const others = gadgets.some((other) => other !== g && shown.get(other).get(room)?.some((shows) => shows.event === one.id))
@@ -151,7 +157,7 @@ export async function check({ world, book, people, note, shots }) {
       const line = list.get(room)
       const last = messages.filter((one) => one.event && !one.quiet).at(-1)
       if (line && last) {
-        if (line.unread > 0) add('unread-stays', 'A chat still counts unread messages after everything was read', { ...where, seen: { unread: line.unread } })
+        if (line.unread > 0) add('unread-stays', 'A chat still counts unread messages after everything was read', { ...where, seen: { unread: line.unread, last: events.slice(-5).map(({ id, type, sender, relation, redacted, at }) => [id.slice(0, 6), type, sender === user ? 'own' : sender, relation, Boolean(redacted), at, ids.includes(id), messages.find((message) => message.event === id)?.text.slice(-24)]) } })
         const preview = line.preview?.content
         const token = TOKEN.exec(preview?.text ?? preview?.file?.name ?? '')?.[1]
         const lastToken = TOKEN.exec(last.text || last.file || '')?.[1]
@@ -175,7 +181,7 @@ export async function check({ world, book, people, note, shots }) {
     const stuck = devices.filter((g) => g.owner.user === one.user).some((g) => shown.get(g).get(one.room).some((message) => !message.event && `${message.text} ${message.file ?? ''}`.includes(`#${one.token}`)))
     if (author && mine.length < one.sent && fate.kind === 'stays' && book.fate(one.room, one.last).kind === 'stays' && !stuck && !one.deleted && one.at > (author.approved ?? 0) && ![one.user, ...(one.by ?? [])].some((user) => wentOut(one.room, user, one.at))) add('lost', 'The app took a message, and it’s nowhere', { room: one.room, device: one.device, seen: { token: one.token, text: one.text.slice(0, 50), sent: one.sent, there: mine.length, at: one.at,
       // What the server got from this person around then, whether anyone shows it, and what the engine said.
-      server: (truth.get(one.room) ?? []).filter((event) => event.sender === one.user && Math.abs(event.at - one.at) < 40_000).slice(-12).map(({ id, type, at }) => ({ id, type, after: at - one.at, shown: devices.filter((g) => shown.get(g).get(one.room).some((message) => message.event === id)).map((g) => g.name) })),
+      server: (truth.get(one.room) ?? []).filter((event) => event.sender === one.user && Math.abs(event.at - one.at) < 40_000).slice(-12).map(({ id, type, at }) => ({ id, type, after: at - one.at, shown: devices.filter((g) => shown.get(g).get(one.room).some((message) => message.event === id)).map((g) => g.name), says: devices.flatMap((g) => shown.get(g).get(one.room)).find((message) => message.event === id)?.text.slice(-40) })),
       log: author.about?.(one.at) } })
     // Whoever leaves takes along what still waited for a connection.
     // So does a device that was signed out before it had sent the change.
@@ -222,7 +228,8 @@ export async function check({ world, book, people, note, shots }) {
     const now = await g.look()
     if (now.spinners.length) add('spinner', `Something goes on spinning: ${now.spinners[0]}`, { device: g.name, seen: now.spinners })
     for (const one of g.problems.splice(0)) {
-      if (/missing key at index|InvalidKey: Decryption failed|ERR_CONNECTION|ERR_EMPTY|ERR_NETWORK|leave request while trying to|development bridge|WebSocket connection to|the engine went away|licences\.txt|websocket error during connection establishment|encryption status, participant not found/.test(one.text)) continue
+      // The last one: on a new way to the media server its first offer can still speak of someone who has left.
+      if (/missing key at index|Tried to add a track for a participant, that's not present|InvalidKey: Decryption failed|ERR_CONNECTION|ERR_EMPTY|ERR_NETWORK|leave request while trying to|development bridge|WebSocket connection to|the engine went away|licences\.txt|websocket error during connection establishment|encryption status, participant not found/.test(one.text)) continue
       add(one.kind === 'crash' ? 'window-crashed' : 'error-in-page', `Error in the app’s page: ${one.text.split('\n')[0].slice(0, 160)}`, { device: g.name, seen: one })
     }
   }

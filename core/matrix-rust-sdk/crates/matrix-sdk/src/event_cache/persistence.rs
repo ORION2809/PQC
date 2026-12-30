@@ -240,7 +240,7 @@ pub(super) async fn send_updates_to_store(
     if let Err(error) = stored {
         #[cfg(feature = "experimental-search")]
         if let Some(room_id) = room_with_news {
-            linked_chunk_update_sender.has_seen(&room_id).await;
+            linked_chunk_update_sender.stored_nothing(&room_id).await;
         }
         return Err(error);
     }

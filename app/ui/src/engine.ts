@@ -1,5 +1,6 @@
 /** How the interface reaches the engine: inside the app, or over the development bridge. */
 import { tidy } from './names'
+import { queueOf } from './order'
 
 export type EngineError = { code: string; message: string }
 type Listener = (data: any) => void
@@ -94,9 +95,6 @@ const transport: Transport = inApp
     ? new DemoTransport()
     : new BridgeTransport()
 
-/** Run an engine command. Failures reject with an `EngineError`. */
-/** What someone does in a chat arrives there in the order in which they did it. */
-const IN_ORDER = new Set(['timeline.send', 'timeline.send_file', 'timeline.edit', 'timeline.react'])
 const before = new Map<string, Promise<unknown>>()
 
 function inOrder(queue: string, go: () => Promise<any>): Promise<any> {
@@ -106,11 +104,10 @@ function inOrder(queue: string, go: () => Promise<any>): Promise<any> {
   return turn
 }
 
+/** Run an engine command. Failures reject with an `EngineError`. */
 export const run = <T = any>(command: string, args: object = {}): Promise<T> => {
   const go = () => transport.run(command, args)
-  if (!('room' in args)) return go().then(tidy)
-  // Drafts have a queue of their own: they're saved while a message is still on its way.
-  const queue = IN_ORDER.has(command) ? `${args.room}` : command === 'timeline.save_draft' ? `draft ${args.room}` : null
+  const queue = queueOf(command, args)
   return (queue ? inOrder(queue, go) : go()).then(tidy)
 }
 

@@ -16,6 +16,7 @@ use matrix_sdk::{
         events::room::{message::OriginalSyncRoomMessageEvent, redaction::SyncRoomRedactionEvent},
     },
 };
+use matrix_sdk_ui::sync_service::State as SyncState;
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -90,6 +91,34 @@ impl Engine {
         });
     }
 
+    /// What came while there was no connection is fetched when it's back. If the app was closed
+    /// before that was done, it goes on here.
+    pub(crate) fn fill_what_is_missing(&self, active: &Arc<Active>) {
+        let weak = Arc::downgrade(active);
+        let mut state = active.sync.state();
+        active.spawn(async move {
+            while !matches!(state.get(), SyncState::Running) {
+                if state.next().await.is_none() {
+                    return;
+                }
+            }
+            // The news of the open chats come first.
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let Some(rooms) = weak.upgrade().map(|active| active.client.joined_rooms()) else {
+                return;
+            };
+            for room in rooms {
+                let Some(active) = weak.upgrade() else { return };
+                let Some(cache) = active.client.event_cache() else {
+                    return;
+                };
+                if let Err(error) = cache.fill_gaps(room.room_id()).await {
+                    tracing::warn!("Couldn't look for what is missing: {error}");
+                }
+            }
+        });
+    }
+
     /// Do what follows from an event. If it asks for a deletion, returns of which message.
     async fn look_at(
         &self,
@@ -106,6 +135,7 @@ impl Engine {
         if let Some(cache) = active.client.event_cache() {
             cache.look_at_told_deletion(room, event).await;
         }
+        active.look_for_key_of(room, event);
         active.look_at_stored(room, event).await;
         if event.encryption_info().is_some()
             && !is_over(raw)
@@ -188,8 +218,14 @@ impl Active {
             && let Some(first) = on_this_device(room, &first).await
             && (is_deleted(first.raw()) || is_over(first.raw()))
         {
-            let own = Some(room.own_user_id());
-            if event.sender().as_deref() == own && first.sender().as_deref() == own {
+            // Only if the message was here, or its time is over. The server can say of one that this
+            // device has never seen that it's gone, and this device would sign the end of its change.
+            let own = room.own_user_id();
+            let mine = |one: &TimelineEvent| {
+                one.sender().as_deref() == Some(own)
+                    && one.encryption_info().is_some_and(|info| info.sender == own)
+            };
+            if mine(event) && mine(&first) {
                 self.take_back_late_change(room, id).await;
             }
             if let Err(error) = self.empty_copies(room, &[id.to_owned()]).await {

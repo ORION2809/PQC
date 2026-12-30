@@ -4,7 +4,8 @@
 //     LD_PRELOAD=shim.so NACRE_SHIM=<folder> program
 //
 // The folder may hold `clock` (seconds to add to the time of day, for everyone and at once) and
-// `clock-own` (the same, for this process only), and `full` (writing fails with "no space left").
+// `clock-own` (the same, for this process only), and `full` (writing fails with "no space left";
+// with 2 in it, only for the files of the search).
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -51,9 +52,7 @@ static void look(void) {
         full = 0;
         if (own) {
             sum += number(own, "clock-own");
-            char path[512];
-            snprintf(path, sizeof path, "%s/full", own);
-            full = REAL(access)(path, F_OK) == 0;
+            full = number(own, "full");
         }
         skew = sum;
     }
@@ -83,6 +82,14 @@ static int refuse(int file) {
     look();
     struct stat what;
     if (!full || file <= 2 || fstat(file, &what) || !S_ISREG(what.st_mode)) return 0;
+    if (full == 2) {
+        char link[64], path[1024];
+        snprintf(link, sizeof link, "/proc/self/fd/%d", file);
+        ssize_t length = readlink(link, path, sizeof path - 1);
+        if (length < 0) return 0;
+        path[length] = 0;
+        if (!strstr(path, "/search/")) return 0;
+    }
     errno = ENOSPC;
     return 1;
 }

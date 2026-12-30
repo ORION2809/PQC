@@ -42,7 +42,10 @@ use matrix_sdk_base::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::{sync::Mutex, task::AbortHandle};
+use tokio::{
+    sync::{Mutex, Notify},
+    task::AbortHandle,
+};
 use url::Url;
 
 use crate::{
@@ -77,8 +80,20 @@ const RINGS_A_MINUTE: usize = 5;
 const MINUTE: Duration = Duration::from_secs(60);
 /// Calls that start within this many milliseconds become one.
 const SAME_MOMENT: u64 = 10_000;
-/// For servers without delayed events: ignore memberships older than this.
+/// Nobody goes by what a device said longer ago than this. It's gone without the server having noticed.
 const STALE_AFTER: u64 = 4 * 60 * 60 * 1000;
+
+fn stale_after() -> u64 {
+    // So that a test doesn't take four hours.
+    #[cfg(debug_assertions)]
+    if let Some(short) = std::env::var("NACRE_CALL_STALE")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+    {
+        return short;
+    }
+    STALE_AFTER
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub(crate) struct Member {
@@ -138,6 +153,8 @@ pub(crate) struct OpenCall {
     goodbye: Arc<std::sync::Mutex<Option<String>>>,
     /// The ringing that this device started, until someone else was in the call.
     rings: Mutex<Option<OwnedEventId>>,
+    /// To look at once who is still in it.
+    look: Arc<Notify>,
 }
 
 struct Keys {
@@ -401,6 +418,7 @@ impl Engine {
             looked_for: Default::default(),
             goodbye: Default::default(),
             rings: Default::default(),
+            look: Default::default(),
         });
         still()?;
         *active.call.lock().await = Some(open.clone());
@@ -533,28 +551,37 @@ impl Engine {
             .send_state_event_raw(CALL_MEMBER, &key, content)
             .await?;
 
-        let Some(mut delay_id) = goodbye else {
-            return Ok(());
-        };
+        let mut delay_id = goodbye;
         let client = active.client.clone();
         let kept = open.goodbye.clone();
         let keep = move |id: &str| *kept.lock().expect("not poisoned") = Some(id.to_owned());
         let (room, me) = (open.room.clone(), open.me.clone());
         let call = Arc::downgrade(open);
+        let mut said = Instant::now();
         let task = tokio::spawn(async move {
             loop {
                 tokio::time::sleep(GONE_AFTER / 3).await;
-                let refreshed =
-                    client.update_delayed_event(delay_id.clone(), UpdateAction::Restart, None);
-                let refreshed = refreshed.await.is_ok();
+                let refreshed = match &delay_id {
+                    Some(id) => {
+                        let id = id.clone();
+                        let restart = client.update_delayed_event(id, UpdateAction::Restart, None);
+                        restart.await.is_ok()
+                    }
+                    None => true,
+                };
                 let Some(open) = call.upgrade() else { return };
                 let key = state_key(&me);
                 if refreshed {
                     // An older goodbye, made on a bad connection, can have taken us out. Or someone
-                    // wrote over our entry, which those who come later would go by.
-                    if !stands_there(&room, &me, &open.call).await {
+                    // wrote over our entry, which those who come later would go by. And in a long call
+                    // it gets too old for the others, who then send this device no key any more.
+                    let old = said.elapsed() > Duration::from_millis(stale_after() / 2);
+                    if old || !stands_there(&room, &me, &open.call).await {
                         let content = membership(&me, &open.call);
-                        let _ = room.send_state_event_raw(CALL_MEMBER, &key, content).await;
+                        let again = room.send_state_event_raw(CALL_MEMBER, &key, content);
+                        if again.await.is_ok() {
+                            said = Instant::now();
+                        }
                     }
                     continue;
                 }
@@ -563,8 +590,8 @@ impl Engine {
                     .send_state_event_raw(CALL_MEMBER, &key, json!({}))
                     .into_delayed(GONE_AFTER);
                 if let Ok(again) = again.await {
-                    delay_id = again.delay_id;
-                    keep(&delay_id);
+                    keep(&again.delay_id);
+                    delay_id = Some(again.delay_id);
                     let content = membership(&me, &open.call);
                     let _ = room.send_state_event_raw(CALL_MEMBER, &key, content).await;
                 }
@@ -631,12 +658,22 @@ impl Engine {
             let calls = room.subscribe_to_state_events(StateEventType::from(CALL_MEMBER));
             let people = room.subscribe_to_state_events(StateEventType::RoomMember);
             let changes = futures_util::stream::select(calls.map(drop), people.map(drop));
+            // What the server tells of a removal isn't among the changes of a chat that one is in.
+            let mut now = room.subscribe_info();
+            let gone = async move {
+                while now.get().state() == RoomState::Joined && now.next().await.is_some() {}
+            };
+            let changes = futures_util::stream::select(changes, futures_util::stream::once(gone));
             let devices = match room.client().encryption().devices_stream().await {
                 Ok(devices) => devices.map(drop).boxed(),
                 Err(_) => futures_util::stream::pending().boxed(),
             };
             let changes = futures_util::stream::select(changes, devices);
             let mut changes = std::pin::pin!(changes);
+            let look = match call.upgrade() {
+                Some(open) => open.look.clone(),
+                None => return,
+            };
             loop {
                 {
                     let (Some(active), Some(open)) = (active.upgrade(), call.upgrade()) else {
@@ -645,9 +682,13 @@ impl Engine {
                     engine.follow_members(&active, &open).await;
                 }
                 // The timeout catches memberships that ran out by themselves.
-                match tokio::time::timeout(Duration::from_secs(20), changes.next()).await {
-                    Ok(None) => return,
-                    _ => continue,
+                tokio::select! {
+                    change = tokio::time::timeout(Duration::from_secs(20), changes.next()) => {
+                        if matches!(change, Ok(None)) {
+                            return;
+                        }
+                    }
+                    () = look.notified() => (),
                 }
             }
         });
@@ -726,6 +767,18 @@ impl Engine {
             .lock()
             .expect("not poisoned")
             .push(task.abort_handle());
+    }
+
+    /// This device has removed someone from a chat. If they're in the call with it, everyone who stays
+    /// gets a new key right away, and not when the server tells of the removal.
+    pub(crate) async fn call_goes_on_without(&self, active: &Active, room: &Room) {
+        let open = active.call.lock().await.clone();
+        if let Some(open) = open.filter(|open| open.room.room_id() == room.room_id()) {
+            if let Err(error) = room.sync_members().await {
+                tracing::warn!("Couldn't ask who is left in the chat: {error}");
+            }
+            open.look.notify_one();
+        }
     }
 
     fn emit_key(&self, room: &Room, call: &str, member: &Member, index: u8, key: &str) {
@@ -921,6 +974,8 @@ impl Engine {
     ) {
         let encryption = active.client.encryption();
         let mut devices: Vec<Device> = Vec::new();
+        // Somebody may have been removed a moment ago.
+        let _ = room.sync_members().await;
         for user in room.joined_user_ids().await.unwrap_or_default() {
             if self.is_changed(active, &user).await {
                 tracing::warn!("{kind} doesn't go to someone whose identity changed");
@@ -937,6 +992,7 @@ impl Engine {
             };
             devices.extend(all.devices().filter(|device| {
                 device.is_cross_signed_by_owner()
+                    && !device.is_blacklisted()
                     && Some(device.device_id()) != active.client.device_id()
             }));
         }
@@ -1268,7 +1324,7 @@ async fn everyone_in_calls(room: &Room) -> Result<Vec<InCall>> {
             }
             _ => None,
         })
-        .filter(|one| one.since.saturating_add(STALE_AFTER) >= now())
+        .filter(|one| one.since.saturating_add(stale_after()) >= now())
         .collect();
     // As in nearly every chat.
     if all.is_empty() {

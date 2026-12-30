@@ -140,17 +140,27 @@ pub struct LinkedChunkUpdateSender {
     unseen: std::sync::Arc<Unseen>,
 }
 
+/// Not part of the upstream SDK: who has yet to look at how many batches of
+/// events of a room.
+#[cfg(feature = "experimental-search")]
+#[derive(Clone, Copy, Debug, Default)]
+struct Batches {
+    app: usize,
+    index: usize,
+}
+
 /// Not part of the upstream SDK: the rooms with events that were stored, or
-/// are about to be, and that the app hasn't looked at yet.
+/// are about to be, and that the app hasn't looked at yet, or the search index
+/// doesn't have.
 ///
 /// The list is in the state store before the events are in theirs. So if the
-/// process ends in between, the app finds out at the next start.
+/// process ends in between, the next start finds out.
 #[cfg(feature = "experimental-search")]
 #[derive(Debug)]
 struct Unseen {
     client: crate::client::WeakClient,
     /// How many batches of each room are under way.
-    rooms: tokio::sync::Mutex<BTreeMap<OwnedRoomId, usize>>,
+    rooms: tokio::sync::Mutex<BTreeMap<OwnedRoomId, Batches>>,
 }
 
 #[cfg(feature = "experimental-search")]
@@ -164,7 +174,7 @@ impl Unseen {
         saved.and_then(|saved| serde_json::from_slice(&saved).ok()).unwrap_or_default()
     }
 
-    async fn save(&self, rooms: &BTreeMap<OwnedRoomId, usize>) {
+    async fn save(&self, rooms: &BTreeMap<OwnedRoomId, Batches>) {
         let Some(client) = self.client.get() else { return };
         let list = serde_json::to_vec(&rooms.keys().collect::<Vec<_>>()).expect("a list of names");
         if let Err(error) = client.state_store().set_custom_value_no_read(Self::KEY, list).await {
@@ -193,33 +203,60 @@ impl LinkedChunkUpdateSender {
     }
 
     /// To be called before events of a room are stored. Each call needs
-    /// [`Self::send_to_search_index`] or [`Self::has_seen`] afterwards.
+    /// [`Self::send_to_search_index`] or [`Self::stored_nothing`] afterwards.
     #[cfg(feature = "experimental-search")]
     pub async fn will_store(&self, room_id: &RoomId) {
         if self.stored_events_sender.receiver_count() == 0 {
             return;
         }
         let mut rooms = self.unseen.rooms.lock().await;
+        let is_new = !rooms.contains_key(room_id);
         let batches = rooms.entry(room_id.to_owned()).or_default();
-        *batches += 1;
-        if *batches == 1 {
+        batches.app += 1;
+        batches.index += 1;
+        if is_new {
             self.unseen.save(&rooms).await;
         }
+    }
+
+    /// There was nothing to store after all, or it couldn't be stored.
+    #[cfg(feature = "experimental-search")]
+    pub async fn stored_nothing(&self, room_id: &RoomId) {
+        self.are_done(room_id, Batches { app: 1, index: 1 }).await;
     }
 
     /// Whoever subscribed is done with one batch of events of this room.
     #[cfg(feature = "experimental-search")]
     pub async fn has_seen(&self, room_id: &RoomId) {
+        self.are_done(room_id, Batches { app: 1, index: 0 }).await;
+    }
+
+    /// The search index has so many batches of events of this room.
+    #[cfg(feature = "experimental-search")]
+    pub async fn has_indexed(&self, room_id: &RoomId, batches: usize) {
+        self.are_done(room_id, Batches { app: 0, index: batches }).await;
+    }
+
+    /// Whether nobody has anything left to do for this room.
+    #[cfg(all(test, feature = "experimental-search"))]
+    pub async fn is_done_with(&self, room_id: &RoomId) -> bool {
+        !self.unseen.rooms.lock().await.contains_key(room_id)
+    }
+
+    #[cfg(feature = "experimental-search")]
+    async fn are_done(&self, room_id: &RoomId, done: Batches) {
         let mut rooms = self.unseen.rooms.lock().await;
         let Some(batches) = rooms.get_mut(room_id) else { return };
-        *batches -= 1;
-        if *batches == 0 {
+        batches.app = batches.app.saturating_sub(done.app);
+        batches.index = batches.index.saturating_sub(done.index);
+        if batches.app == 0 && batches.index == 0 {
             rooms.remove(room_id);
             self.unseen.save(&rooms).await;
         }
     }
 
-    /// The rooms that weren't looked at when the process ended.
+    /// The rooms that weren't looked at when the process ended. The search
+    /// index gets all of their events once more.
     ///
     /// They stay on the list, with one more batch each.
     #[cfg(feature = "experimental-search")]
@@ -227,7 +264,11 @@ impl LinkedChunkUpdateSender {
         let mut rooms = self.unseen.rooms.lock().await;
         let before = self.unseen.load().await;
         for room in &before {
-            *rooms.entry(room.clone()).or_default() += 1;
+            let batches = rooms.entry(room.clone()).or_default();
+            batches.app += 1;
+            batches.index += 1;
+            // Nothing in particular means all.
+            let _ = self.search_index_sender.send((room.clone(), Vec::new()));
         }
         before
     }

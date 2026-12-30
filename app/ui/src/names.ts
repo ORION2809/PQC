@@ -27,11 +27,12 @@ export const fold = (name: string) =>
   [...name.normalize('NFKD').toLowerCase().replace(SIGNS, '$1').replace(/[\p{C}\p{Z}\s\u115f\u1160\u2800\u3164]/gu, '')].map((one) => LIKE.get(one) ?? one).join('')
 
 type Named = { user: string; name: string }
-/** People whose name someone else has too, or whose name looks like an address. Theirs is shown with their address. */
+/** People whose name someone else has too, or whose name looks like an address or like what the app calls the person
+ *  who reads it. Theirs is shown with their address. */
 export function twins(people: Named[]): Set<string> {
   const by = new Map<string, Set<string>>()
   for (const { user, name } of people) by.set(fold(name), (by.get(fold(name)) ?? new Set()).add(user))
-  return new Set(people.filter(({ name }) => by.get(fold(name))!.size > 1 || /^@|@.*:/.test(name)).map(({ user }) => user))
+  return new Set(people.filter(({ name }) => by.get(fold(name))!.size > 1 || fold(name) === fold('You') || /^@|@.*:/.test(name)).map(({ user }) => user))
 }
 
 /** Where a link really goes, when its text could make someone think of another place. */
@@ -137,7 +138,7 @@ export function mentionedIn(text: string, picked: Called[], people: Called[]): s
   learn(people, chosen)
   for (const [name, users] of whose) if (users.size > 1 && !chosen.has(name)) whose.delete(name)
   // “@Jonas” isn't Jo.
-  const names = [...whose.keys()].toSorted((a, b) => b.length - a.length)
+  const names = [...whose.keys()].sort((a, b) => b.length - a.length)
   const found = new Set<string>()
   const lower = text.toLowerCase()
   for (let at = lower.indexOf('@'); at >= 0; at = lower.indexOf('@', at + 1)) {

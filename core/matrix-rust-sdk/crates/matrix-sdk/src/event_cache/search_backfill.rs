@@ -268,6 +268,7 @@ fn enqueue(
         stop: Box::new(stop_when_older_than(max_age)),
         batch_size: BATCH_SIZE,
         limit: BackPaginationLimit::NetworkOnly(SEARCH_MAX_BATCHES_PER_ROOM),
+        up_to: None,
     })
 }
 

@@ -1,8 +1,8 @@
 //! Puts the engine and the interface into one app, for phones and computers.
 //!
 //! The interface can only do two things here: run an engine command, and hear
-//! the engine's events. Links open in the system's browser, and files are saved
-//! where the person says.
+//! the engine's events. Links open in the system's browser, files are saved
+//! where the person says, and it gets the files that they drop on the window.
 
 #[cfg(all(feature = "test-driver", not(debug_assertions)))]
 compile_error!("the test driver lets other programs use the app, so a release can't have it");
@@ -20,6 +20,8 @@ mod credential;
 mod desktop_keys;
 #[cfg(feature = "test-driver")]
 mod driver;
+#[cfg(target_os = "linux")]
+mod dropped;
 #[cfg(target_os = "linux")]
 mod memory;
 #[cfg(any(windows, target_os = "macos", test))]
@@ -198,14 +200,22 @@ pub fn run() {
             engine,
             came_from_elsewhere,
             copy_secret,
+            #[cfg(target_os = "linux")]
+            dropped::read_dropped,
             driver::test_answer
         ]);
     #[cfg(not(feature = "test-driver"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         engine,
         came_from_elsewhere,
-        copy_secret
+        copy_secret,
+        #[cfg(target_os = "linux")]
+        dropped::read_dropped
     ]);
+    #[cfg(target_os = "linux")]
+    let builder = builder
+        .manage(dropped::Dropped::default())
+        .on_window_event(dropped::on_window_event);
     builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())

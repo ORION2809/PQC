@@ -100,6 +100,12 @@ impl fmt::Debug for IndexableEvent {
 const MAX_MILLISECONDS: u64 = (i64::MAX / 1_000_000).cast_unsigned();
 
 impl IndexableEvent {
+    /// Not part of the upstream SDK: the original event's id for an edit, and
+    /// the event's own id otherwise.
+    pub fn original_event_id(&self) -> &EventId {
+        &self.original_event_id
+    }
+
     /// Create a new [`IndexableEvent`].
     pub fn new(
         event_id: OwnedEventId,

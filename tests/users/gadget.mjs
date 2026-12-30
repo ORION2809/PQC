@@ -85,9 +85,11 @@ function ear({ skew, sluggish = 0 }) {
     own.set(id, ({ ok, error }) => (error ? reject(new Error(error.message)) : resolve(ok)))
     Socket.prototype.send.call(socket, JSON.stringify({ id, command, args }))
   })
+  // What the engine would say only an hour later, like the question about a new device.
+  ear.say = (event, data) => socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ event, data }) }))
   const late = new WeakMap()
   const soon = (event, act) => {
-    if (!late.has(event)) late.set(event, Math.random() * ear.sluggish)
+    if (!late.has(event)) late.set(event, ear.behind ?? Math.random() * ear.sluggish)
     if (late.get(event) > 0) setTimeout(act, late.get(event))
     else act()
   }
@@ -235,6 +237,14 @@ export class Gadget {
       const near = (line) => { const then = Date.parse(line.slice(0, 27)); return then > at - 3000 && then < at + 30_000 }
       return readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => /^\d{4}-/.test(line) && near(line)).slice(0, 40).map((line) => line.replace(/access_token=[^&\s]+/g, 'access_token=…').slice(11, 260))
     } catch { return [] }
+  }
+  /** What the engine wrote down about one key: when it was given to somebody, with the message that carried it, and when it came. */
+  keyStory(session, user) {
+    try {
+      const lines = readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => line.includes(session))
+      const given = lines.filter((line) => line.includes('Created batch')).map((line) => [line.slice(11, 23), ...[...line.matchAll(/\("(\w+)", "([^"]+)", "(\w+)"\)/g)].filter((one) => one[2] === user).map((one) => `${one[3]} by ${one[1]}`)])
+      return { given: given.slice(0, 8), missed: lines.filter((line) => /Can't find the room key/.test(line)).map((line) => line.slice(11, 19)).filter((at, k, all) => !k || k === all.length - 1), came: lines.filter((line) => /handle_key|m\.room_key/.test(line) && !/Can't find the room key/.test(line)).slice(0, 5).map((line) => [line.slice(11, 23), /message_index=\d+/.exec(line)?.[0], line.split('}: ').at(-1).slice(0, 90)]) }
+    } catch { return null }
   }
   /** What the engine wrote down about keys around a time, for a message that can't be opened. */
   aboutKeys(at) {

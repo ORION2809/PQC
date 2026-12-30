@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Avatar, Button, Dots, Empty, IconButton, Mark, measured } from '../parts/basics'
 import { Boundary } from '../parts/Boundary'
 import { Composer, type Editing } from '../parts/Composer'
-import { MessageRow, Note } from '../parts/Message'
+import { type Called, MessageRow, Note } from '../parts/Message'
 import { call, joinCall } from '../call'
 import { run } from '../engine'
 import { people, day, keysOf, OVER, shortName, shownState } from '../format'
@@ -67,7 +67,9 @@ export function Conversation({ room }: { room: RoomSummary }) {
   const said = JSON.stringify(info?.people.map((person) => [person.user_id, person.name ?? shortName(person.user_id)]) ?? [])
   const names = useMemo(() => new Map<string, string>(JSON.parse(said)), [said])
   const nameOf = useCallback((user: string) => names.get(user) ?? shortName(user), [names])
-  const same = useMemo(() => twins((info?.people ?? []).map((person) => ({ user: person.user_id, name: person.name ?? shortName(person.user_id) }))), [info])
+  const same = useMemo(() => twins([...names].map(([user, name]) => ({ user, name }))), [names])
+  /** With the address, if someone could take them for another person. */
+  const called = useCallback((user: string, name?: string | null) => `${name ?? nameOf(user)}${same.has(user) ? ` (${user})` : ''}`, [nameOf, same])
   const contact = info?.direct ? info.people.find((person) => !person.me) : undefined
 
   const keys = keysOf(info?.people ?? [], room.direct, nameOf)
@@ -84,7 +86,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
   useEffect(() => void reload(), [memberEvents, room.direct, room.people, room.name, room.avatar, details, reload])
 
   const status = writing.length
-    ? writing.length === 1 ? `${room.direct ? '' : `${nameOf(writing[0])} is `}typing` : `${writing.length} people are typing`
+    ? writing.length === 1 ? `${room.direct ? '' : `${called(writing[0])} is `}typing` : `${writing.length} people are typing`
     : room.direct ? `${contact?.verified ? 'Verified · ' : ''}${contact?.user_id ?? room.contact ?? ''}` : people(info?.people.length ?? room.people)
   const tone = writing.length ? 'writing' : wary ? 'wary' : contact?.verified ? 'safe' : ''
 
@@ -109,13 +111,13 @@ export function Conversation({ room }: { room: RoomSummary }) {
           <IconButton icon={Info} label="Chat details" aria-pressed={details} onClick={() => setDetails(!details)} />
         </header>
         {online === 'offline' && <p className="offline in-chat"><WifiOff size={15} aria-hidden /> Offline. Messages are sent when you’re back.</p>}
-        {room.in_call && !inThisCall && <OngoingCall room={room} nameOf={nameOf} />}
+        {room.in_call && !inThisCall && <OngoingCall room={room} nameOf={called} />}
         {!chat || chat.loading ? (
           <div className="timeline loading"><span className="spinner" aria-label="Loading messages" /></div>
         ) : chat.problem ? (
           <div className="timeline"><Empty title="This chat didn’t open">{chat.problem}</Empty></div>
         ) : (
-          <Timeline room={room} items={chat.items} atStart={chat.atStart} me={me} nameOf={nameOf} same={same} onEdit={setEditing} />
+          <Timeline room={room} items={chat.items} atStart={chat.atStart} me={me} nameOf={nameOf} called={called} same={same} onEdit={setEditing} />
         )}
         {room.over ? (
           <p ref={measured} className="blocked">{OVER} You can read it until you delete it.</p>
@@ -186,7 +188,7 @@ function OngoingCall({ room, nameOf }: { room: RoomSummary; nameOf: (user: strin
     const again = setInterval(look, 4000)
     return () => clearInterval(again)
   }, [room.id])
-  const names = there.slice(0, 2).map(nameOf).join(there.length > 2 ? ', ' : ' and ')
+  const names = there.slice(0, 2).map((user) => nameOf(user)).join(there.length > 2 ? ', ' : ' and ')
   return (
     <div className="ongoing">
       <Phone size={16} aria-hidden /> <span>{!there.length ? 'There’s a call in this chat.' : there.length > 2 ? `${names} and ${there.length - 2} more are in a call.` : `${names} ${there.length > 1 ? 'are' : 'is'} in a call.`}</span>
@@ -257,7 +259,7 @@ function withoutSetup(items: Item[], direct: boolean) {
   })
 }
 
-function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: RoomSummary; items: Item[]; atStart: boolean; me: string; nameOf: (user: string) => string; same: Set<string>; onEdit: (editing: Editing) => void }) {
+function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { room: RoomSummary; items: Item[]; atStart: boolean; me: string; nameOf: (user: string) => string; called: Called; same: Set<string>; onEdit: (editing: Editing) => void }) {
   const box = useRef<HTMLDivElement>(null)
   const covered = useStore(call)?.small === false
   const [missed, setMissed] = useState(0)
@@ -289,7 +291,7 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
     if (begin < 0) return
     const view = box.current!
     view.scrollTop = view.scrollHeight
-    const above = view.querySelector('.new-line')!.getBoundingClientRect().top - view.getBoundingClientRect().top
+    const above = (view.querySelector('.new-line') ?? view).getBoundingClientRect().top - view.getBoundingClientRect().top
     if (above >= 0) return setAtEnd(true)
     view.scrollTop += above - 16
     setMissed(room.unread)
@@ -475,7 +477,7 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
           {drawn.map((item, place) => {
             const index = start + place
             if (item.kind === 'day') return <Day key={item.id} at={item.at} away={between(absent, shown[index - 1], shown[index + 1])} />
-            if (NOTES.includes(item.kind)) return <Note key={item.id} item={item} me={me} nameOf={nameOf} />
+            if (NOTES.includes(item.kind)) return <Note key={item.id} item={item} me={me} nameOf={nameOf} called={called} />
             const before = shown[index - 1]
             const after = shown[index + 1]
             const together = (other?: Item) => Boolean(other && other.sender === item.sender && isBubble(other) && Math.abs(other.at - item.at) < 300_000)
@@ -488,6 +490,7 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
                 over={Boolean(room.over)}
                 me={me}
                 nameOf={nameOf}
+                called={called}
                 firstOfGroup={begins || !together(before)}
                 lastOfGroup={!together(after)}
                 twin={same.has(item.sender)}

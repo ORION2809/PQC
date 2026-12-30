@@ -236,7 +236,7 @@ impl RoomEventCacheState {
     async fn all_unread(&self) -> Option<ReadReceipts> {
         let room = self.weak_room.get()?;
         let client = room.client();
-        let event_filter = RoomReadReceiptEventFilter::new(self, client.state_store());
+        let event_filter = RoomReadReceiptEventFilter::new(self, &client);
         let mut read_receipts = room.read_receipts().clone();
 
         compute_unread_counts(
@@ -262,7 +262,7 @@ impl RoomEventCacheState {
     /// Those of them that aren't in memory. Not part of the upstream SDK.
     fn unread_out_of_memory(&self, unread: &ReadReceipts) -> Option<UnreadBefore> {
         let client = self.weak_room.get()?.client();
-        let event_filter = RoomReadReceiptEventFilter::new(self, client.state_store());
+        let event_filter = RoomReadReceiptEventFilter::new(self, &client);
 
         UnreadBefore::new(&self.own_user_id, &self.room_linked_chunk, &event_filter, unread)
     }
@@ -842,8 +842,9 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         // Not part of the upstream SDK: what sync tells first and what the server
         // answered before don't have to meet, and nothing says which of them is older.
         // Sync goes on from what it tells now, so the room begins with that, and the
-        // rest is asked for again.
-        if !timeline.events.iter().all(|event| event.waiting_on_remote_echo)
+        // rest is asked for again. Without a token there would be no way back to it.
+        if timeline.prev_batch.is_some()
+            && !timeline.events.iter().all(|event| event.waiting_on_remote_echo)
             && let Some(newest) = self.state.began_with_an_answer_up_to.take()
             && !timeline.events.iter().any(|event| event.event_id() == Some(&newest))
         {
@@ -908,6 +909,16 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         }
 
         let has_new_gap = prev_batch_token.is_some();
+
+        // Not part of the upstream SDK: where the gap begins.
+        let last_before = has_new_gap
+            .then(|| self.state.room_linked_chunk.revents())
+            .into_iter()
+            .flatten()
+            .filter(|(_, event)| !event.waiting_on_remote_echo)
+            .filter_map(|(_, event)| event.event_id())
+            .find(|event_id| !events.iter().any(|event| event.event_id() == Some(event_id)))
+            .map(ToOwned::to_owned);
 
         // Not part of the upstream SDK: this answer left the server before our
         // newest events got there, and what comes before it is missing. They
@@ -1036,6 +1047,12 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             self.state.unread_before = unread
                 .and_then(|unread| self.state.unread_out_of_memory(&unread))
                 .map(UnreadBefore::with_gap);
+        }
+
+        if let Some(event_id) = last_before
+            && let Some(queue) = &self.state.back_pagination_queue
+        {
+            queue.fill_gap(&self.state.room_id, &event_id);
         }
 
         let timeline_event_diffs = self.room_linked_chunk.updates_as_vector_diffs();
@@ -1195,7 +1212,7 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         let mut read_receipts = prev_read_receipts.clone();
 
         let client = room.client();
-        let event_filter = RoomReadReceiptEventFilter::new(&self.state, client.state_store());
+        let event_filter = RoomReadReceiptEventFilter::new(&self.state, &client);
 
         compute_unread_counts(
             &self.state.own_user_id,

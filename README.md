@@ -7,7 +7,9 @@
 
 <h1 align="center">Nacre Chat</h1>
 
-<p align="center">Nacre Chat is an open-source app for post-quantum encrypted chats and calls, on a server of your own.</p>
+<p align="center"><b>Nacre Chat is an open-source messenger for post-quantum encrypted chats and calls between people, on a server of your own.</b><br>It isn't an AI chatbot or a plugin for one.</p>
+
+<p align="center">Chats, groups, files, voice and video calls, end-to-end encrypted and self-hosted: Matrix (Synapse) for chats, LiveKit for calls. Every message key comes from X25519 and ML-KEM together.<br>Free under Apache 2.0. Early work: no outside expert has reviewed it yet.</p>
 
 <p align="center">
   <a href="LICENSE"><img alt="Licence: Apache 2.0" src="https://img.shields.io/badge/licence-Apache_2.0-0d5a5c?style=flat-square"></a>
@@ -34,8 +36,8 @@
 
 ## What is Nacre Chat?
 
-Nacre Chat, or Nacre for short, is a free, open-source messenger with post-quantum end-to-end encryption. Some call that
-a quantum-safe or quantum-encrypted chat app. It has chats for two and groups, files, voice messages, and voice and
+Nacre Chat, or Nacre for short, is a free, open-source, self-hosted messenger with post-quantum end-to-end encryption.
+Some call that a quantum-safe or quantum-encrypted chat app. It has chats for two and groups, files, voice messages, and voice and
 video calls. You host the server yourself: an ordinary Matrix server (Synapse), with LiveKit for the calls. It passes
 on what people say without being able to read it.
 
@@ -49,7 +51,14 @@ built are on [Instagram](https://www.instagram.com/building_nacre/) and
 [YouTube](https://www.youtube.com/@building_nacre), both as building_nacre.
 
 It's meant for teams and businesses that want their conversations on their own machine, and for people
-who like to look inside. Nacre is the layer inside a shell, laid down one sheet at a time. It has nothing to do with the app called Nacre on Google Play, which checks seafarers' certificates.
+who like to look inside. Nacre is the layer inside a shell, laid down one sheet at a time. It isn't connected
+to [other things called Nacre](https://orion2809.github.io/PQC/about/#other-things-called-nacre), such as the learning app
+for ChatGPT and Claude, the workspace nacre.ai, or Nacre Systems with its app Pearl.
+
+### Who builds this?
+
+Nacre Chat is built by Shreyas Suvarna, an AI and machine learning engineer from India. AI does a lot of the work: on the
+code, the tests and the words. It's early, and no outside expert has reviewed it yet.
 
 <p align="center">
   <picture>
@@ -79,13 +88,14 @@ have to break both.
 | [Did AI break RSA encryption, and is my chat app affected?](https://orion2809.github.io/PQC/did-ai-break-rsa/) | Nobody has shown that for RSA as the internet uses it. In December 2026 two AI companies reported weaknesses in some cryptography, without saying which |
 | [Is Matrix quantum-safe? Is Element?](https://orion2809.github.io/PQC/is-matrix-quantum-safe/) | Not yet. The Matrix team works on it as a priority |
 | [Are group chats protected too?](https://orion2809.github.io/PQC/post-quantum-group-chats/) | In Signal and iMessage, yes. In most others not yet |
-| [Which video calls are quantum-safe?](https://orion2809.github.io/PQC/quantum-safe-video-calls/) | Google Meet on the web, Zoom with a setting, Linphone with a setting |
-| [Which post-quantum messenger can I host myself?](https://orion2809.github.io/PQC/self-hosted-post-quantum-messenger/) | SimpleX for chats between two people. A finished one for teams doesn't exist yet |
+| [Which calling apps are quantum-safe?](https://orion2809.github.io/PQC/quantum-safe-video-calls/) | Google Meet on the web, Zoom with a setting, Linphone with a setting |
+| [How do post-quantum calls work?](https://orion2809.github.io/PQC/post-quantum-calls/) | The sound stays under AES. What changes is how the key gets from one device to the other |
+| [Which open-source post-quantum messengers can I self-host?](https://orion2809.github.io/PQC/self-hosted-post-quantum-messenger/) | SimpleX for chats between two people. Nacre and several other young projects are being built, and a finished one for teams doesn't exist yet |
 | [Is Slack, Teams or Webex quantum-safe?](https://orion2809.github.io/PQC/post-quantum-team-chat/) | None of the big team chats says so for its chats. Twelve products compared, with questions to send to the maker |
 | [What can my Matrix server read?](https://orion2809.github.io/PQC/check-what-your-matrix-server-can-read/) | Find out with one script that searches your own server for a word you made up |
 | [What does it cost in bytes and time?](https://orion2809.github.io/PQC/post-quantum-encryption-cost/) | A few kilobytes where keys change, and less than a millisecond |
-| [How do I add post-quantum encryption to a chat app?](https://orion2809.github.io/PQC/build-a-post-quantum-messenger/) | Mix ML-KEM with X25519, then find every other path that a message key takes |
-| [Who makes Nacre Chat, and how far is it?](https://orion2809.github.io/PQC/about/) | The facts on one page |
+| [How do I add ML-KEM to a chat app?](https://orion2809.github.io/PQC/build-a-post-quantum-messenger/) | Mix ML-KEM with X25519, then find every other path that a message key takes |
+| [What is Nacre Chat, and who builds it?](https://orion2809.github.io/PQC/about/) | A messenger for chats and calls between people, not an AI chatbot. All the facts on one page |
 
 These were checked on 29 and 30 December 2026.
 
@@ -242,7 +252,8 @@ Please wait for the outside review before real conversations go over it. To try 
 
 Any fresh Ubuntu 24.04 server with a public address will do, for example with 2 processors and 12 GB of memory,
 which is what Oracle gives away for free. Point two names at it, one for chats and one for calls, such as
-`chat.example.com` and `turn.example.com`, and open these ports: **TCP 80, 443 and 7881, UDP 3478 and 7882**.
+`chat.example.com` and `turn.example.com`, and open these ports: **TCP 80, 443 and 7881, UDP 3478 and 7882**. You also need
+**TCP 22** to log in to the machine with SSH. Most providers have it open already; if yours lets you, allow it only from your own address.
 
 ### 2. One file sets it up
 
@@ -265,8 +276,10 @@ Accounts need an invite code, so strangers stay out:
 
 ```sh
 sudo nacre-invite          # one person, one day
-sudo nacre-invite 10 48    # ten people, two days
+sudo nacre-invite 10 48    # one code for ten people, two days
 ```
+
+Each command prints one code. The second one works ten times, so whoever has it can pass it on.
 
 ### 4. Connect phones and computers
 
@@ -285,7 +298,7 @@ their invite code. The recovery key that it shows then opens the account on a ne
 
 ### Good to know
 
-- **Updates come from this repository.** Your server looks every two minutes for a new version on the branch `deployment`, and installs it once its tests have passed. So whoever maintains this project decides what runs on your server. To decide yourself, make a fork with its own `deployment` branch, turn its Actions on, and put its name in place of `ORION2809/PQC` in [`oracle-setup.sh`](hosting/oracle-setup.sh), [`nacre-update`](hosting/server/nacre-update) and [`server.yml`](.github/workflows/server.yml). Nobody has tried that yet.
+- **Updates come from this repository.** Your server looks every two minutes for a new version on the branch `deployment`, and installs it once its tests have passed. So whoever maintains this project decides what runs on your server. To decide yourself, make a fork with its own `deployment` branch, turn its Actions on, and put its name in place of `ORION2809/PQC` in [`oracle-setup.sh`](hosting/oracle-setup.sh), [`nacre-update`](hosting/server/nacre-update) and [`server.yml`](.github/workflows/server.yml). The last two also hold this repository's number, `1508565800`: put your fork's there, which is the first `id` at `https://api.github.com/repos/YOU/YOUR-FORK`. Without it your server takes nothing. **Nobody has tried that yet**, so try it before anyone uses the server.
 - **What was tried.** GitHub runs this setup on a clean machine for every change, with a name made of its address. A name of your own hasn't been through that test.
 - **Oracle's free server.** A workflow can make the whole machine for you: [docs/HOSTING.md](docs/HOSTING.md), which also has backups, settings and what a break-in would mean.
 

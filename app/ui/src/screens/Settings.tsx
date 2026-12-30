@@ -101,17 +101,23 @@ function ProfilePage() {
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
-  const load = useCallback((named: boolean) => run<Person>('account.profile').then((now) => { setProfile(now); if (named) setName(now.name ?? '') }, () => {}), [])
+  /** How often someone wrote in the box. What they write while the server still answers stays there. */
+  const typed = useRef(0)
+  const load = useCallback((named: boolean) => {
+    const before = typed.current
+    return run<Person>('account.profile').then((now) => { setProfile(now); if (named && typed.current === before) setName(now.name ?? '') }, () => {})
+  }, [])
   const online = useStore(connection) !== 'offline'
   const known = useRef(false)
   useEffect(() => { if (!known.current) void load(true).then(() => {}) }, [load, online])
   known.current ||= profile !== null
   const save = async (args: object) => {
     setBusy(true)
+    const before = typed.current
     const saved = await attempt(run('account.set_profile', args).then(() => true))
     if (saved) say('Saved')
     // A name that isn't saved yet stays in its box: after a new picture, and when it didn't go through.
-    await load(Boolean(saved) && 'name' in args)
+    await load(Boolean(saved) && 'name' in args && typed.current === before)
     setBusy(false)
   }
   return (
@@ -131,7 +137,7 @@ function ProfilePage() {
         {profile?.avatar && <button type="button" className="link" onClick={() => save({ picture: '' })}>Remove the picture</button>}
       </div>
       <Field label="Name" hint="Your name and picture aren’t encrypted. The server and the people you write to can see them.">
-        {(id) => <input id={id} value={name} onChange={(event) => setName(event.target.value)} maxLength={60} />}
+        {(id) => <input id={id} value={name} onChange={(event) => { typed.current++; setName(event.target.value) }} maxLength={60} />}
       </Field>
       <Button look="main" busy={busy} disabled={!name.trim() || name === profile?.name} onClick={() => save({ name })}>Save</Button>
     </div>
@@ -240,7 +246,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
   return (
     <div className="stack">
       <p>Remove any device you don’t know. If one isn’t approved, it can’t read your messages, but someone has your password.</p>
-      {list.toSorted((a, b) => Number(b.this) - Number(a.this)).map((device) => (
+      {[...list].sort((a, b) => Number(b.this) - Number(a.this)).map((device) => (
         <section className="card" key={device.id}>
           <Row
             icon={device.approved ? Laptop : ShieldAlert}

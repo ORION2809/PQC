@@ -279,6 +279,7 @@ impl Engine {
                 // The news of it takes a moment. A message that is sent meanwhile would still have a
                 // key that this person has, so the server is asked who is left before the next one.
                 room.mark_members_missing();
+                self.call_goes_on_without(&active, &room).await;
                 done()
             }
             "rooms.set_role" => {

@@ -16,6 +16,9 @@
       "freezePrototype": true
     }
   },
+  "plugins": {
+    "fs": { "scopeDroppedPaths": false }
+  },
   "bundle": {
     "active": true,
     "targets": "all",

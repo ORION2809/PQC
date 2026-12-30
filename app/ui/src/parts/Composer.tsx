@@ -118,7 +118,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   const begins = (person: Person) => Number(folded(person.name ?? shortName(person.user_id)).startsWith(folded(asking!.word)))
   const suggestions = asking && !room.direct
     // Some people are called by their last name, or by the one in their address.
-    ? people.filter((person) => ` ${folded(person.name ?? '')} ${folded(shortName(person.user_id))}`.includes(` ${folded(asking.word)}`)).toSorted((a, b) => begins(b) - begins(a)).slice(0, 5)
+    ? people.filter((person) => ` ${folded(person.name ?? '')} ${folded(shortName(person.user_id))}`.includes(` ${folded(asking.word)}`)).sort((a, b) => begins(b) - begins(a)).slice(0, 5)
     : []
 
   // Without the list too: a draft doesn't remember what was picked, and some people type faster.
@@ -162,11 +162,14 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
       if (answer?.newcomers?.length) {
         const { newcomers } = answer
         if (!latest.current.here) return notSent(newcomers)
-        return setNewcomers({ people: newcomers, at: Date.now(), done: async (yes) => {
-          const went = yes && (await attempt(run('timeline.edit', { ...change, also_newcomers: true }).then(() => true)))
-          if (!went) again.current.set(nameOfItem(editing.item), words)
+        const ask = (people: string[]): void => setNewcomers({ people, at: Date.now(), done: async (yes): Promise<void> => {
+          const answer = yes ? await attempt(run<{ newcomers?: string[] } | null>('timeline.edit', { ...change, also_to: people }).then((answer) => answer ?? {})) : undefined
+          // Someone else came while the question stood there.
+          if (answer?.newcomers?.length) return latest.current.here ? ask(answer.newcomers) : notSent(answer.newcomers)
+          if (!answer) again.current.set(nameOfItem(editing.item), words)
           setNewcomers(null)
         } })
+        return ask(newcomers)
       }
       if (answer || !latest.current.here) return
       // Whoever writes something else by now keeps the box. The words wait for the next “Edit”.
@@ -189,7 +192,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     const before = (now: string) => {
       const top = back.current.map((one) => one.words).join('\n')
       const stands = top !== '' && (now === top || now.startsWith(`${top}\n`))
-      back.current = [...(stands ? back.current : []), { number, words }].toSorted((a, b) => a.number - b.number)
+      back.current = [...(stands ? back.current : []), { number, words }].sort((a, b) => a.number - b.number)
       return [...back.current.map((one) => one.words), stands ? now.slice(top.length + 1) : now].filter(Boolean).join('\n')
     }
     const { here, editing: doing, text: now } = latest.current
@@ -349,8 +352,8 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
         )}
       </div>
       {newcomers && quiet && (
-        <Confirm title={newcomers.people.length === 1 ? `Send it to ${nameOf(newcomers.people[0])} too?` : `Send it to ${newcomers.people.length} more people?`} action="Send" onDone={newcomers.done}>
-          <p>A changed message goes out with all its words. {newcomers.people.length === 1 ? `${nameOf(newcomers.people[0])} joined` : `${newcomers.people.slice(0, 3).map(nameOf).join(', ')}${newcomers.people.length > 3 ? ' and others' : ''} joined`} after you wrote it, and may not have it.</p>
+        <Confirm key={newcomers.at} sudden title={newcomers.people.length === 1 ? `Send it to ${nameOf(newcomers.people[0])} too?` : `Send it to ${newcomers.people.length} more people?`} action="Send" onDone={newcomers.done}>
+          <p>A changed message goes out with all its words. {newcomers.people.length === 1 ? 'This person' : 'These people'} joined after you wrote it, and may not have it: {newcomers.people.slice(0, 30).map((user) => `${nameOf(user)} (${user})`).join(', ')}{newcomers.people.length > 30 ? ` and ${newcomers.people.length - 30} more` : ''}.</p>
         </Confirm>
       )}
       {emoji && <EmojiPicker onClose={() => setEmoji(false)} onPick={insert} />}

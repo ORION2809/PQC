@@ -251,6 +251,49 @@ async fn test_ignoring_someone_keeps_what_is_stored() {
     }
 }
 
+/// What someone writes whom our user ignores shows nowhere, so it can't be read,
+/// and it isn't unread either.
+#[cfg(feature = "post-quantum")]
+#[async_test]
+async fn test_what_an_ignored_user_wrote_is_not_unread() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let f = EventFactory::new();
+
+    let room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(TestRoom::Default)
+                .add_state_event(f.member(User::Alice))
+                .add_timeline_bulk(vec![
+                    f.text_msg("hey there").sender(User::Alice).into_raw_sync(),
+                    f.text_msg("hoy!").sender(User::Bob).into_raw_sync(),
+                    f.text_msg("hello?").sender(User::Alice).into_raw_sync(),
+                ]),
+        )
+        .await;
+    let unread = async |expected: u64| {
+        for _ in 0..100 {
+            if room.num_unread_messages() == expected {
+                return;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        panic!("{} are unread instead of {expected}", room.num_unread_messages());
+    };
+    unread(3).await;
+
+    for (ignored, expected) in [(vec![User::Alice.into()], 1), (vec![], 3)] {
+        server
+            .mock_sync()
+            .ok_and_run(&client, |sync_builder| {
+                sync_builder.add_global_account_data(f.ignored_user_list(ignored));
+            })
+            .await;
+        unread(expected).await;
+    }
+}
+
 /// The homeserver never sends what an ignored user did. What they edited and
 /// deleted meanwhile has to be looked for once they aren't ignored any more.
 #[cfg(feature = "post-quantum")]

@@ -217,10 +217,33 @@ function shownAsOff(room: Room) {
   return calm && (off.mic || off.camera || off.screen) ? off : null
 }
 
+/** How long someone who left, or whose name comes a moment later, can be connected without a word about it. */
+const PATIENCE = 30_000
+/**
+ * Whoever is removed from a chat can keep their connection to the media server, or open it again. They have no
+ * key, so they hear and see nothing, and they aren't shown. But they learn who is in the call.
+ */
+function strangers(room: Room) {
+  const since = new Map<string, number>()
+  let told = 0
+  return () => {
+    const there = room.state === 'connected' ? [...room.remoteParticipants.values()].filter((one) => !belongs(one)).map((one) => one.identity) : []
+    for (const one of since.keys()) if (!there.includes(one)) since.delete(one)
+    for (const one of there) if (!since.has(one)) since.set(one, Date.now())
+    const stays = [...since].find(([, at]) => Date.now() - at > PATIENCE)
+    if (!stays) return
+    // Once for each of them, and with new names again and again they don't get further than this.
+    since.set(stays[0], Infinity)
+    if (told++ < 3) say('Someone who isn’t in this call is still connected to it. They hear and see nothing, only who is in it. A new call, once everyone has hung up, leaves them out.', 'error')
+  }
+}
+
 /** Listens for who speaks, for as long as this connection is the one. */
 async function hear(room: Room, voices: Voices) {
   let times = 0
+  const watchStrangers = strangers(room)
   while (live?.room === room) {
+    watchStrangers()
     const off = shownAsOff(room)
     times = off ? times + 1 : 0
     if (off && times > 3) {

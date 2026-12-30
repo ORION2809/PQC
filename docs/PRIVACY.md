@@ -32,8 +32,11 @@ A server set up with [hosting/](../hosting) deletes messages and files 30 days a
 whether everyone has them or not. The devices keep theirs. The nightly copies of the database are two
 days old at most, so after 32 days nothing that anyone sent is left, in any copy.
 
+Who was in which call and when, and the names, descriptions and pictures that a chat had before, go with
+the messages of that time.
+
 What stays until the account or the chat goes: accounts and their public keys, who is and was in which chat,
-chat names, descriptions and pictures with the former ones, who was in which call and when, how far each
+a chat's name, description and picture, when each device was last in a call there, how far each
 person has read, when the newest message of a chat was sent and
 by whom (without what it said), the sealed keys of old messages, which open nothing any more, and in
 each account one sealed note for every person whose keys a device has seen, without their name.

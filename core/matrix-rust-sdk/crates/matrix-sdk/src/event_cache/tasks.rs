@@ -456,6 +456,39 @@ const LONGEST_PAUSE: std::time::Duration = std::time::Duration::from_secs(60);
 #[cfg(feature = "experimental-search")]
 const MOST_WAITING_EVENTS: usize = 5000;
 
+/// What the search index still has to take from one room.
+///
+/// Not part of the upstream SDK.
+#[cfg(feature = "experimental-search")]
+struct ToIndex {
+    room_id: ruma::OwnedRoomId,
+    events: Vec<matrix_sdk_base::event_cache::Event>,
+    /// All events that are stored, instead of these.
+    all: bool,
+    /// So many batches of events came for it.
+    batches: usize,
+}
+
+#[cfg(feature = "experimental-search")]
+impl ToIndex {
+    fn new(
+        (room_id, events): (ruma::OwnedRoomId, Vec<matrix_sdk_base::event_cache::Event>),
+    ) -> Self {
+        Self { room_id, all: events.is_empty(), events, batches: 1 }
+    }
+
+    fn add(&mut self, other: Self) {
+        self.batches += other.batches;
+        // Too many to keep them here. They are all in the store.
+        self.all |= other.all || self.events.len() >= MOST_WAITING_EVENTS;
+        if self.all {
+            self.events.clear();
+        } else {
+            self.events.extend(other.events);
+        }
+    }
+}
+
 /// How many events are written at once, about.
 #[cfg(feature = "experimental-search")]
 const MOST_EVENTS_AT_ONCE: usize = 256;
@@ -478,8 +511,7 @@ pub(super) async fn search_indexing_task(
     // Not part of the upstream SDK: what couldn't be written, on a full disk for
     // example, is tried again. Nothing else brings it, so without that no search
     // would ever find it. All of a room goes in the order in which it came.
-    let mut waiting: Vec<(ruma::OwnedRoomId, Vec<matrix_sdk_base::event_cache::Event>)> =
-        Vec::new();
+    let mut waiting: Vec<ToIndex> = Vec::new();
     let mut next_try = tokio::time::Instant::now();
     let mut last_try = next_try;
     let mut pause = SHORTEST_PAUSE;
@@ -492,28 +524,26 @@ pub(super) async fn search_indexing_task(
                 // Not part of the upstream SDK: whatever came in meanwhile goes along. Each
                 // write takes a while, however little there is to write, and messages can come
                 // in faster than that. They'd wait here in clear text, more and more of them.
-                let mut todo: Vec<(ruma::OwnedRoomId, Vec<_>)> = Vec::new();
+                let mut todo: Vec<ToIndex> = Vec::new();
                 let mut count = 0;
                 let mut next = Some(first);
 
-                while let Some((room_id, events)) = next {
-                    count += events.len();
+                while let Some(more) = next.map(ToIndex::new) {
+                    count += more.events.len();
 
-                    let earlier = waiting.iter_mut().find(|(room, _)| *room == room_id);
+                    let earlier = waiting.iter_mut().find(|one| one.room_id == more.room_id);
 
-                    if let Some((_, earlier)) = earlier {
-                        if earlier.len() < MOST_WAITING_EVENTS {
-                            earlier.extend(events);
-                        }
+                    if let Some(earlier) = earlier {
+                        earlier.add(more);
                         // Whatever comes in says that it may be worth another try. The pauses
                         // are for the time when nothing happens.
                         next_try = next_try.min(last_try + SHORTEST_PAUSE);
-                    } else if let Some((_, same)) =
-                        todo.iter_mut().find(|(room, _)| *room == room_id)
+                    } else if let Some(same) =
+                        todo.iter_mut().find(|one| one.room_id == more.room_id)
                     {
-                        same.extend(events);
+                        same.add(more);
                     } else {
-                        todo.push((room_id, events));
+                        todo.push(more);
                     }
 
                     next = if count < MOST_EVENTS_AT_ONCE {
@@ -537,7 +567,9 @@ pub(super) async fn search_indexing_task(
         let mut failed = false;
         last_try = tokio::time::Instant::now();
 
-        for (room_id, mut events) in todo {
+        for mut one in todo {
+            let room_id = one.room_id.clone();
+
             let Some(client) = client.get() else {
                 trace!("Client is shutting down, exiting search task");
                 return;
@@ -552,6 +584,8 @@ pub(super) async fn search_indexing_task(
 
             let Some(room) = maybe_room else {
                 warn!(get_room = %room_id, "Failed to get room while indexing: {maybe_room:?}");
+                let sender = &event_cache.inner.linked_chunk_update_sender;
+                sender.has_indexed(&room_id, one.batches).await;
                 continue;
             };
 
@@ -559,16 +593,16 @@ pub(super) async fn search_indexing_task(
 
             let Ok((room_cache, _drop_handles)) = maybe_room_cache else {
                 warn!(for_room = %room_id, "Failed to get RoomEventCache, trying again: {maybe_room_cache:?}");
-                waiting.push((room_id, events));
+                waiting.push(one);
                 failed = true;
                 continue;
             };
 
             // The chat, or one of its events, can be gone by now.
             if again {
-                let mut still_there = Vec::with_capacity(events.len());
+                let mut still_there = Vec::with_capacity(one.events.len());
 
-                for event in events {
+                for event in std::mem::take(&mut one.events) {
                     let Some(event_id) = event.event_id() else { continue };
 
                     match room_cache.find_event(event_id).await {
@@ -579,25 +613,42 @@ pub(super) async fn search_indexing_task(
                     }
                 }
 
-                events = still_there;
+                one.events = still_there;
             }
 
             let redaction_rules = room.clone_info().room_version_rules_or_default().redaction;
 
-            let result = client
-                .search_index()
-                .bulk_handle_timeline_event(
-                    events.iter().cloned(),
-                    &room_cache,
-                    &room_id,
-                    &redaction_rules,
-                )
-                .await;
+            let index = client.search_index();
+            let result = if one.all {
+                match event_cache.stored_events(&room_id).await {
+                    Ok(events) => {
+                        index.index_again(events, &room_cache, &room_id, &redaction_rules).await
+                    }
+                    Err(error) => {
+                        warn!(for_room = %room_id, "Failed to read a room for indexing, trying again: {error}");
+                        waiting.push(one);
+                        failed = true;
+                        continue;
+                    }
+                }
+            } else {
+                index
+                    .bulk_handle_timeline_event(
+                        one.events.iter().cloned(),
+                        &room_cache,
+                        &room_id,
+                        &redaction_rules,
+                    )
+                    .await
+            };
 
             if let Err(err) = result {
                 error!("Failed to handle events for indexing, trying again: {err}");
-                waiting.push((room_id, events));
+                waiting.push(one);
                 failed = true;
+            } else {
+                let sender = &event_cache.inner.linked_chunk_update_sender;
+                sender.has_indexed(&room_id, one.batches).await;
             }
         }
 

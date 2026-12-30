@@ -108,7 +108,7 @@ export const MOVES = {
       await at(g, room)
       await g.menu(event, 'Edit')
       await g.field.fill(text)
-      c.book.mayChange(event, text)
+      c.book.mayChange(room, event, text)
       await g.button('Save').click()
       await g.sendItToo()
     },
@@ -142,7 +142,7 @@ export const MOVES = {
       await until(async () => (await g.look()).draft === draft, 2000, 50)
       const { draft: left } = await g.look()
       await g.field.fill('')
-      if (entry === 'Reply' && during !== draft) return { finding: 'reply-after-edit', words: 'Picking “Reply” while changing a message leaves the old message’s text in the box, ready to be sent as the answer', seen: { during, draft } }
+      if (entry === 'Reply' && during !== draft && !during?.endsWith(`\n${draft}`)) return { finding: 'reply-after-edit', words: 'Picking “Reply” while changing a message leaves the old message’s text in the box, ready to be sent as the answer', seen: { during, draft } }
       // Something that a full disk gave back stands before it.
       if (!(left === draft || left?.endsWith(`\n${draft}`))) return { finding: 'draft-lost-in-edit', words: 'A half-written message is lost when one message is being changed and another one is picked', seen: { left, draft } }
     },
@@ -594,6 +594,8 @@ export const MOVES = {
       }
       await g.tidy()
       const now = await g.look()
+      // A call that rings lies on top, and Escape doesn't decline it.
+      if (now.incoming) return { note: 'someone calls just now' }
       if (now.dialogs.length || now.menu) return { finding: 'dialog-stays', words: 'A dialog or menu doesn’t go away with Escape', seen: now.dialogs }
     },
   },
@@ -648,7 +650,8 @@ async function compare(g, room, there, match) {
 /** An invitation that was answered a moment ago can still be on the screen. */
 async function invitation(g, name) {
   await g.home()
-  await g.page.getByTestId('invite').first().getByRole('button', { name }).click({ timeout: 4000 }).catch(async (error) => { const now = await g.look(); if (!now.invites || now.waiting.some((one) => one.command === 'rooms.accept')) throw new Skip('answered already'); throw error })
+  await g.page.getByTestId('invite').first().getByRole('button', { name }).click({ timeout: 4000 }).catch(async (error) => { const now = await g.look(); // On a phone the chat that was accepted before can come up just now, and covers the list.
+    if (!now.invites || (now.open && !now.wide) || now.waiting.some((one) => one.command === 'rooms.accept')) throw new Skip('answered already'); throw error })
 }
 async function unlock(g, code = g.owner.code) {
   await g.page.getByLabel('Passcode').fill(code)

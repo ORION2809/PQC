@@ -420,6 +420,10 @@ impl IdentityManager {
                             Ok(DeviceChange::None)
                         }
                     } else {
+                        if d.is_kept_out(&*store).await? {
+                            warn!("The server shows a device again that was removed");
+                            d.set_trust_state(LocalTrust::BlackListed);
+                        }
                         trace!(
                             user_id = ?d.user_id(),
                             device_id = ?d.device_id(),
@@ -2257,6 +2261,42 @@ pub(crate) mod tests {
         let device =
             manager.store.get_user_devices(my_user_id).await.unwrap().get(&test_device_id).unwrap();
         assert_eq!(device.algorithms().len(), 2);
+    }
+
+    /// Not part of the upstream SDK.
+    #[async_test]
+    async fn test_a_device_that_is_kept_out_stays_out_when_it_is_shown_again() {
+        let manager = manager_test_helper(user_id(), device_id()).await;
+        let mut nobody = other_key_query();
+        nobody.device_keys.insert(other_user_id().to_owned(), Default::default());
+        let hear = async |response: &_| {
+            manager.receive_keys_query_response(&TransactionId::new(), response).await.unwrap();
+            let id = device_id!("SKISMLNIMH");
+            manager.store.get_device(other_user_id(), id).await.unwrap()
+        };
+
+        let device = hear(&other_key_query()).await.unwrap();
+        assert!(!device.is_blacklisted());
+        assert!(hear(&nobody).await.is_none());
+        // Nothing was said of it so far.
+        assert!(!hear(&other_key_query()).await.unwrap().is_blacklisted());
+        assert!(hear(&nobody).await.is_none());
+
+        device.keep_out().await.unwrap();
+        let hears = async |response| hear(response).await.map(|device| device.is_blacklisted());
+        assert_eq!(hears(&nobody).await, None);
+        assert_eq!(hears(&other_key_query()).await, Some(true));
+
+        // Also if it's there at that moment.
+        let manager = manager_test_helper(user_id(), device_id()).await;
+        let answer = other_key_query();
+        manager.receive_keys_query_response(&TransactionId::new(), &answer).await.unwrap();
+        let find = async || {
+            let id = device_id!("SKISMLNIMH");
+            manager.store.get_device(other_user_id(), id).await.unwrap().unwrap()
+        };
+        find().await.keep_out().await.unwrap();
+        assert!(find().await.is_blacklisted());
     }
 
     #[async_test]

@@ -121,6 +121,8 @@ const MOST_REACTIONS: usize = 20;
 pub(crate) struct Reader {
     own: OwnedUserId,
     blocked: Vec<OwnedUserId>,
+    /// They deleted what was said until then, and its keys.
+    deleted_until: Option<u64>,
 }
 
 impl Reader {
@@ -132,7 +134,11 @@ impl Reader {
     fn new(room: &Room, mut blocked: Vec<OwnedUserId>) -> Self {
         let own = room.own_user_id().to_owned();
         blocked.retain(|person| *person != own);
-        Self { own, blocked }
+        Self {
+            own,
+            blocked,
+            deleted_until: None,
+        }
     }
 
     /// Who joins, leaves or is removed is news about the chat and stays visible.
@@ -141,6 +147,14 @@ impl Reader {
             .map(Value::from)
             .contains(&content["kind"])
             && self.blocked.iter().any(|person| person == sender)
+    }
+
+    /// The server hands out what they deleted when they're asked back to a chat. Nothing can open it.
+    fn has_deleted(&self, event: &EventTimelineItem, content: &Value) -> bool {
+        content["kind"] == "undecryptable"
+            && self
+                .deleted_until
+                .is_some_and(|until| disappearing::sane(event.timestamp().get().into()) <= until)
     }
 }
 
@@ -244,9 +258,9 @@ struct MessageArg {
     #[serde(default)]
     mentions: Vec<OwnedUserId>,
     key: Option<String>,
-    /// The user knows who gets it now and didn't get it then.
+    /// Whom the user agreed to: they get it now and didn't get it then.
     #[serde(default)]
-    also_newcomers: bool,
+    also_to: Vec<OwnedUserId>,
 }
 
 impl MessageArg {
@@ -351,10 +365,10 @@ impl Engine {
                 // A change holds its text twice, for apps that don't know changes.
                 must_fit(text, LONGEST / 2)?;
                 let id = args.id()?;
-                if let TimelineEventItemId::EventId(event) = active.names.newest(id.clone())
-                    && !args.also_newcomers
-                {
-                    let newcomers = rooms::came_after(timeline.room(), &event).await?;
+                if let TimelineEventItemId::EventId(event) = active.names.newest(id.clone()) {
+                    let mut newcomers = rooms::came_after(timeline.room(), &event).await?;
+                    // One more can have come while the question stood there.
+                    newcomers.retain(|user| !args.also_to.contains(user));
                     if !newcomers.is_empty() {
                         return Ok(Some(json!({ "newcomers": newcomers })));
                     }
@@ -578,6 +592,7 @@ impl Engine {
         let engine = self.clone();
         let mut blocking = active.client.subscribe_to_ignore_user_list_changes();
         let mut reader = Reader::new(&room, blocking.next_now());
+        reader.deleted_until = crate::gone::deleted_until(&room).await;
         let (watched, id, mut shown) = (timeline.clone(), room_id.clone(), items.clone());
         let mut first: Vec<_> = items.iter().map(|item| item_json(item, &reader)).collect();
         let endings = Arc::downgrade(active);
@@ -589,7 +604,9 @@ impl Engine {
                     people = blocking.next() => {
                         let Some(people) = people else { return };
                         // Everything is still there, so hiding it and showing it again is all it takes.
+                        let deleted_until = reader.deleted_until;
                         reader = Reader::new(watched.room(), people);
+                        reader.deleted_until = deleted_until;
                         Some(vec![VectorDiff::Reset { values: shown.clone() }])
                     }
                 };
@@ -1328,7 +1345,7 @@ fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
     {
         value["reply"]["content"] = json!({ "kind": "another" });
     }
-    if reader.hides(event.sender(), &value) {
+    if reader.hides(event.sender(), &value) || reader.has_deleted(event, &value) {
         value = json!({ "kind": "hidden" });
     }
 

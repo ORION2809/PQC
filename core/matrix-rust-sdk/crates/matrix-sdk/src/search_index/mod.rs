@@ -235,6 +235,36 @@ impl SearchIndex {
         let operations = parse_timeline_events(events, room_cache, redaction_rules).await?;
         self.lock().await.bulk_execute(operations, room_id)
     }
+
+    /// Not part of the upstream SDK: bring the index in line with all events
+    /// of a room, whatever it has of them. The process can have ended after
+    /// they were stored and before they got here, and nothing else would bring
+    /// them again: no search would find a new message, and one that was
+    /// changed or deleted would be found by its old words for ever.
+    pub(crate) async fn index_again(
+        &self,
+        events: Vec<TimelineEvent>,
+        room_cache: &RoomEventCache,
+        room_id: &RoomId,
+        redaction_rules: &RedactionRules,
+    ) -> Result<(), IndexError> {
+        const AT_ONCE: usize = 256;
+
+        for events in events.chunks(AT_ONCE) {
+            let mut operations =
+                parse_timeline_events(events.iter().cloned(), room_cache, redaction_rules).await?;
+            for operation in &mut operations {
+                // An older version can be there.
+                if let RoomIndexOperation::Add(event) = operation {
+                    *operation =
+                        RoomIndexOperation::Edit(event.original_event_id().to_owned(), event.clone());
+                }
+            }
+            self.lock().await.bulk_execute(operations, room_id)?;
+        }
+
+        Ok(())
+    }
 }
 
 /// Object that represents an acquired [`SearchIndex`].

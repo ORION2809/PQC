@@ -829,4 +829,27 @@ mod every_way_to_hear_of_events {
                 .join("\n\n"),
         );
     }
+
+    /// Something can be told of a room with no way back to what was before it,
+    /// by the server or on this device. What the reader has stays there then.
+    #[async_test]
+    async fn test_what_is_told_with_no_way_back_takes_nothing_away() {
+        let client = MockClientBuilder::new(None).build().await;
+        let room_id = ruma::room_id!("!room:localhost");
+        client.base_client().get_or_create_room(room_id, RoomState::Joined);
+        let (cache, _drop_handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
+
+        let mut server = Server { room_id, seed: 1, events: Vec::new() };
+        for _ in 0..4 {
+            server.takes(user_id!("@other:localhost"));
+        }
+        // The room is opened before sync tells anything of it.
+        let (events, next) = server.tells_before(4, 3);
+        cache.inner.conclude_backwards_pagination_from_network(events, None, next).await.unwrap();
+        assert_eq!(ids(&cache).await, ["2", "3", "4"]);
+
+        let event = server.takes(user_id!("@other:localhost"));
+        hears(&cache, Timeline { limited: false, prev_batch: None, events: vec![event] }).await;
+        assert_eq!(ids(&cache).await, ["2", "3", "4", "5"]);
+    }
 }
