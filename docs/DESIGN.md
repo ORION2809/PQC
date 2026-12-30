@@ -223,6 +223,10 @@ Calls, two people included, go through LiveKit with its frame encryption on.
 - Rings and declines go straight to people's approved devices in v3 messages.
 - Tested: someone let into the media room by the server itself receives the data, and decodes no
   picture ([result](evidence/interface/outsider.json)). Their decoder may make a frame of noise.
+- Whoever is removed from a chat gets no new key: the device that removes them makes one at once, the
+  others when the server tells them. The media server doesn't throw them out, though. They can stay
+  connected, without sound or picture, and learn who is in the call. After half a minute the app says
+  that someone is there. The next call has a new name, which only the chat knows.
 
 ## 8. Identity and signatures
 

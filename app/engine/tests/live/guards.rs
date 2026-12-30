@@ -329,3 +329,110 @@ async fn a_changed_identity_calls_nobody_and_isnt_called() {
     assert!(rings(&bob, &alice).await, "accepted, and it doesn't ring");
     assert!(rings(&alice, &bob).await, "accepted, and isn't called");
 }
+
+/// Everything in an answer that is an event of this kind from this person.
+fn events<'a>(answer: &'a mut Value, kind: &str, sender: &str, found: &mut Vec<&'a mut Value>) {
+    if answer["type"] == kind && answer["sender"] == sender && answer["event_id"].is_string() {
+        return found.push(answer);
+    }
+    let inside: Vec<_> = match answer {
+        Value::Array(all) => all.iter_mut().collect(),
+        Value::Object(all) => all.values_mut().collect(),
+        _ => return,
+    };
+    for one in inside {
+        events(one, kind, sender, found);
+    }
+}
+
+/// The devices take back what comes too late for something that is gone, and each deletion is
+/// signed. So the server mustn't get one by only saying that something is gone, or by inventing a
+/// reaction with the name of a message.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_gets_no_deletion_by_making_something_up() {
+    let Some(server) = server() else { return };
+    let (to_phone, to_laptop) = (Liar::new(&server).await, Liar::new(&server).await);
+    let ((phone, user, recovery), (bob, bob_id, _)) = tokio::join!(
+        register(&to_phone.address, "alice"),
+        register(&server, "bob")
+    );
+    let room = chat(&phone, &bob, &bob_id).await;
+    let laptop = Device::new().await;
+    let login = json!({ "server": to_laptop.address, "username": user, "password": PASSWORD });
+    laptop.run("account.login", login).await;
+    let unlock = json!({ "recovery_key": recovery });
+    laptop.run("trust.unlock_recovery", unlock).await;
+    let say = async |who: &Device, text: &str| {
+        let send = json!({ "room": room, "text": text });
+        who.run("timeline.send", send).await;
+    };
+    say(&bob, "Hello").await;
+    laptop.sees(&room, "Hello").await;
+    let hello = phone.sees(&room, "Hello").await["event"].clone();
+    let deletions = |liar: &Liar| liar.take(|path| path.contains("/redact/"));
+
+    // The laptop hears of a message that it's gone already, and then of its change.
+    let first = Arc::new(Mutex::new(None));
+    let (own_id, hidden) = (user.clone(), first.clone());
+    to_laptop.tell(move |_, answer| {
+        let mut found = Vec::new();
+        events(answer, "m.room.encrypted", &own_id, &mut found);
+        for event in found {
+            let mut first = hidden.lock().unwrap();
+            let id = first.get_or_insert_with(|| event["event_id"].clone());
+            if event["event_id"] == *id {
+                event["content"] = json!({});
+                event["unsigned"]["redacted_because"] = json!({
+                    "type": "m.room.redaction", "sender": own_id, "content": {},
+                    "event_id": "$made-up", "origin_server_ts": 1, "redacts": id,
+                });
+            }
+        }
+    });
+    say(&phone, "The pier").await;
+    let pier = phone.sees(&room, "The pier").await["event"].clone();
+    let edit = json!({ "room": room, "event": pier, "text": "The dock" });
+    phone.run("timeline.edit", edit).await;
+    bob.sees(&room, "The dock").await;
+    say(&bob, "Ships ahoy").await;
+    laptop.sees(&room, "Ships ahoy").await;
+    sleep(ARRIVED).await;
+    assert_eq!(first.lock().unwrap().as_ref(), Some(&pier));
+    let sent = deletions(&to_laptop);
+    assert!(sent.is_empty(), "{sent:#?}");
+
+    // Bob's message gets a reaction, and the server invents one more with a name of its own.
+    let react = json!({ "room": room, "event": hello, "key": "👍" });
+    phone.run("timeline.react", react.clone()).await;
+    let name = "$something-that-this-device-has-never-heard-of";
+    let (own_id, to) = (user, hello.clone());
+    let told = Arc::new(Mutex::new(false));
+    let done = told.clone();
+    to_phone.tell(move |_, answer| {
+        let mut found = Vec::new();
+        events(answer, "m.room.encrypted", &bob_id, &mut found);
+        for event in found {
+            *event = json!({
+                "type": "m.reaction", "sender": own_id, "event_id": name, "origin_server_ts": 1,
+                "content": { "m.relates_to": {
+                    "rel_type": "m.annotation", "event_id": to, "key": "👍",
+                } },
+            });
+            *done.lock().unwrap() = true;
+        }
+    });
+    say(&bob, "One more").await;
+    timeout(ARRIVED * 5, async {
+        while !*told.lock().unwrap() {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    sleep(ARRIVED).await;
+    phone.run("timeline.react", react).await;
+    sleep(ARRIVED).await;
+    let sent = deletions(&to_phone);
+    assert_eq!(sent.len(), 1, "{sent:#?}");
+    assert!(!sent[0].0.contains(&name[1..]), "{sent:#?}");
+}

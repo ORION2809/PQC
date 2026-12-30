@@ -139,7 +139,7 @@ impl Liar {
             .len()
     }
 
-    fn take(&self, which: impl Fn(&str) -> bool) -> Vec<(String, Value)> {
+    pub(crate) fn take(&self, which: impl Fn(&str) -> bool) -> Vec<(String, Value)> {
         let mut sent = self.sent.lock().unwrap();
         let (taken, left) = std::mem::take(&mut *sent)
             .into_iter()

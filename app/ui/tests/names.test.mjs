@@ -171,3 +171,8 @@ test('No pattern looks at what stands before it: the page would stay empty on iO
   const here = new URL('../src/', import.meta.url)
   for (const file of readdirSync(here, { recursive: true }).filter((one) => /\.tsx?$/.test(one))) assert.doesNotMatch(readFileSync(new URL(file, here), 'utf8'), /\(\?<[=!]/, file)
 })
+
+test('Nobody can be called what the app calls the person who reads it', () => {
+  for (const name of ['You', 'you', 'Yоu', 'ＹＯＵ', 'Y\u200bou']) assert.ok(twins([{ user: '@m:x', name }, { user: '@a:x', name: 'Ann' }]).has('@m:x'), name)
+  assert.ok(!twins([{ user: '@m:x', name: 'Young' }]).size)
+})

@@ -188,8 +188,14 @@ impl Active {
             && let Some(first) = on_this_device(room, &first).await
             && (is_deleted(first.raw()) || is_over(first.raw()))
         {
-            let own = Some(room.own_user_id());
-            if event.sender().as_deref() == own && first.sender().as_deref() == own {
+            // Only if the message was here, or its time is over. The server can say of one that this
+            // device has never seen that it's gone, and this device would sign the end of its change.
+            let own = room.own_user_id();
+            let mine = |one: &TimelineEvent| {
+                one.sender().as_deref() == Some(own)
+                    && one.encryption_info().is_some_and(|info| info.sender == own)
+            };
+            if mine(event) && mine(&first) {
                 self.take_back_late_change(room, id).await;
             }
             if let Err(error) = self.empty_copies(room, &[id.to_owned()]).await {

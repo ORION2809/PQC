@@ -70,8 +70,8 @@ Changed:
 - `crates/matrix-sdk-base/src/media/store/integration_tests.rs`
 - `crates/matrix-sdk-base/src/response_processors/room/msc4186/mod.rs`
 - `crates/matrix-sdk-base/src/response_processors/state_events.rs`
-- `crates/matrix-sdk-base/src/room/mod.rs`
 - `crates/matrix-sdk-base/src/room/members.rs`
+- `crates/matrix-sdk-base/src/room/mod.rs`
 - `crates/matrix-sdk-base/src/room/room_info.rs`
 - `crates/matrix-sdk-base/src/sliding_sync.rs`
 - `crates/matrix-sdk-base/src/store/migration_helpers.rs`

@@ -11,6 +11,8 @@ what it leaves:
 - Where each device was last, and on which days each was used, has no end at all.
 - A picture stays for as long as an old entry in a list of members names it, also one that somebody
   took away or whose account is gone.
+- Who was in which call and when, and the names, words and pictures that a group had before, stay
+  after the messages around them are gone.
 - PostgreSQL leaves what was deleted in its files until it needs the space.
 """
 
@@ -58,11 +60,35 @@ with link, link.cursor() as at:
             at.execute("UPDATE event_json SET json = %s WHERE event_id = %s", (json.dumps(full, separators=(",", ":")), event))
             shells += 1
 
+# On its own, so that the rest counts whatever happens here.
+with link, link.cursor() as at:
+    at.execute("SET LOCAL statement_timeout = '10min'")
+    # What still holds stays, and so does what a list of an old moment names: Synapse lets go of those
+    # lists itself, some minutes after the messages. Nothing else in a chat rests on these four, unlike
+    # on who was in it and who could do what.
+    kinds = ("org.matrix.msc3401.call.member", "m.room.name", "m.room.topic", "m.room.avatar")
+    at.execute(
+        "CREATE TEMPORARY TABLE over ON COMMIT DROP AS SELECT event_id FROM events e"
+        " WHERE type IN %s AND state_key IS NOT NULL AND outlier AND received_ts < %s"
+        " AND NOT EXISTS (SELECT 1 FROM current_state_events c WHERE c.event_id = e.event_id)"
+        " AND NOT EXISTS (SELECT 1 FROM event_forward_extremities f WHERE f.event_id = e.event_id)"
+        " AND NOT EXISTS (SELECT 1 FROM state_groups_state s WHERE s.event_id = e.event_id AND s.type IN %s)",
+        (kinds, old, kinds),
+    )
+    at.execute("SELECT count(*) FROM over")
+    former = at.fetchone()[0]
+    for table in (
+        "current_state_delta_stream", "event_auth", "event_edges", "event_json", "event_push_actions",
+        "event_relations", "event_search", "event_to_state_groups", "redactions", "rejections", "state_events", "events",
+    ):
+        at.execute(f"DELETE FROM {table} WHERE event_id IN (SELECT event_id FROM over)")
+
 link.autocommit = True
 with link.cursor() as at:
     for table in (
         "event_json", "events", "device_inbox", "local_media_repository", "devices", "user_daily_visits",
-        "room_memberships", "open_id_tokens", "user_ips",
+        "room_memberships", "open_id_tokens", "user_ips", "current_state_delta_stream", "state_events",
+        "state_groups_state",
     ):
         at.execute(f"VACUUM (FULL) {table}")
-print(f"nacre-forget: emptied {shells} last messages, dropped {waiting} that waited too long")
+print(f"nacre-forget: emptied {shells} last messages, dropped {waiting} that waited too long and {former} old notes about calls and groups")

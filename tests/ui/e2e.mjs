@@ -674,7 +674,12 @@ await step(['P5', 'FORGE'], 'Someone in the media room without a key receives th
     const [one, other] = await Promise.all([look(M), look(T)])
     return { ...one, other }
   }
-  const stranger = await speakAs(`stranger${id}`, `${address('ines')}|STRANGER`, both)
+  const stranger = await speakAs(`stranger${id}`, `${address('ines')}|STRANGER`, async () => {
+    const seen = await both()
+    // Nobody shows them, but after a while the window says that somebody is there.
+    await M.getByText('is still connected to it').waitFor({ timeout: 60_000 })
+    return seen
+  })
   check(stranger.sent === 2 && stranger.seen.looks > (phone ? 5 : 20) && stranger.seen.other.looks > 5, `the stranger sent nothing, so this proves nothing: ${JSON.stringify(stranger)}`)
   for (const seen of [stranger.seen, stranger.seen.other]) check(seen.red === 0 && seen.played === 0 && seen.tiles === 2, `a stranger was let in: ${JSON.stringify(stranger)}`)
   if (!phone) {

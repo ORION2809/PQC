@@ -85,8 +85,9 @@ mod tests {
         let photo = folder.join("photo.jpg");
         fs::write(&photo, "12345").unwrap();
 
-        let paths = [&photo, &folder, Path::new("/dev/zero"), &folder.join("none")];
-        let files = only_files(paths.map(Path::to_owned).to_vec());
+        let device = PathBuf::from("/dev/zero");
+        let paths = vec![photo.clone(), folder.clone(), device, folder.join("none")];
+        let files = only_files(paths);
         assert_eq!(files, [photo.clone()]);
         assert_eq!(name_of(&photo), "photo.jpg");
 

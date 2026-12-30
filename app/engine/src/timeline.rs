@@ -258,9 +258,9 @@ struct MessageArg {
     #[serde(default)]
     mentions: Vec<OwnedUserId>,
     key: Option<String>,
-    /// The user knows who gets it now and didn't get it then.
+    /// Whom the user agreed to: they get it now and didn't get it then.
     #[serde(default)]
-    also_newcomers: bool,
+    also_to: Vec<OwnedUserId>,
 }
 
 impl MessageArg {
@@ -365,10 +365,10 @@ impl Engine {
                 // A change holds its text twice, for apps that don't know changes.
                 must_fit(text, LONGEST / 2)?;
                 let id = args.id()?;
-                if let TimelineEventItemId::EventId(event) = active.names.newest(id.clone())
-                    && !args.also_newcomers
-                {
-                    let newcomers = rooms::came_after(timeline.room(), &event).await?;
+                if let TimelineEventItemId::EventId(event) = active.names.newest(id.clone()) {
+                    let mut newcomers = rooms::came_after(timeline.room(), &event).await?;
+                    // One more can have come while the question stood there.
+                    newcomers.retain(|user| !args.also_to.contains(user));
                     if !newcomers.is_empty() {
                         return Ok(Some(json!({ "newcomers": newcomers })));
                     }
