@@ -170,6 +170,8 @@ let phone, friend
 try {
   secureMedia()
   adb('root'); adb('wait-for-device')
+  // Some phones have none of Google's services. A web view from before 2024 also closes with them.
+  if (process.env.WITHOUT_GOOGLE) say(shell('pm disable-user --user 0 com.google.android.gms'))
   shell('echo "_ --ignore-certificate-errors" > /data/local/tmp/webview-command-line; chmod 644 /data/local/tmp/webview-command-line')
   for (const port of [8018, 7443, 7881]) adb('reverse', `tcp:${port}`, `tcp:${port}`)
   say(`Android ${shell('getprop', 'ro.build.version.release')} (API ${shell('getprop', 'ro.build.version.sdk')}), ${shell('getprop', 'ro.product.cpu.abilist')}`)
@@ -245,10 +247,19 @@ try {
   await phone.chat('Mira').click()
   await phone.sees('Dry as a bone')
   say('Closed and opened again, everything is there')
+  const google = () => shell('pidof com.google.android.gms.persistent || true')
+  if (google()) {
+    // Google's services restart whenever they update themselves. Nothing here may depend on them.
+    const was = shell('pidof', APP)
+    shell(`kill -9 ${google()} || true`)
+    await wait(5000)
+    check(shell('pidof', APP, '|| true') === was, 'Android closed the app when Google’s services restarted')
+    say('Google’s services restarted, and the app stayed')
+  }
   // A phone that runs out of memory ends the process that draws the page. The app comes back by itself.
   await wait(15_000)
   const was = shell('pidof', APP)
-  shell('pkill -9 -f sandboxed_proces[s] || true')
+  shell('for one in $(ps -A -o PID,NAME | grep sandboxed_process | sed "s/^ *//" | cut -d" " -f1); do kill -9 $one; done; true')
   await until(() => { const now = shell('pidof', APP, '|| true'); return now && now !== was }, 'the app stays away after Android ended its page', 60_000)
   phone = await open(words, false)
   await phone.chat('Mira').click()

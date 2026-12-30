@@ -163,16 +163,16 @@ jobs:
           - { api: 29, android: 10, abi: x86_64, webview: fresh }
           - { api: 31, android: 12, abi: x86_64, webview: fresh }
           # With the web view of early 2023. The versions before 0.2.1 couldn't show the chats there.
-          - { api: 33, android: "13, a web view from 2023", abi: x86_64, alone: 1 }
+          - { api: 33, android: "13, a web view from 2023", abi: x86_64, alone: 1, without_google: 1 }
           - { api: 35, android: 15, abi: x86_64, by_hand: 1 }
           - { api: 36, android: 16, abi: x86_64 }
           # These two can run what phones get, by translating it. Slower, but it's the very file.
-          - { api: 34, android: "14, the file for phones", abi: arm64 }
+          - { api: 34, android: "14, the file for phones", abi: arm64, without_google: 1 }
           - { api: 36, android: "16, the file for phones", abi: arm64 }
     name: Android ${{ matrix.android }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env: { API: "${{ matrix.api }}", ABI: "${{ matrix.abi }}", TOO_OLD: "${{ matrix.too_old }}", BY_HAND: "${{ matrix.by_hand }}", NO_APP: 1, GPU: host, NACRE_TEST_ANY_CERTIFICATE: 1, NACRE_TEST_MEDIA_IP: 10.0.2.2, NACRE_TEST_LIVEKIT_URL: "wss://127.0.0.1:7443", NACRE_TEST_NEWEST: "9.9.9", VERSION: "${{ needs.ready.outputs.version }}" }
+    env: { API: "${{ matrix.api }}", ABI: "${{ matrix.abi }}", TOO_OLD: "${{ matrix.too_old }}", BY_HAND: "${{ matrix.by_hand }}", WITHOUT_GOOGLE: "${{ matrix.without_google }}", NO_APP: 1, GPU: host, NACRE_TEST_ANY_CERTIFICATE: 1, NACRE_TEST_MEDIA_IP: 10.0.2.2, NACRE_TEST_LIVEKIT_URL: "wss://127.0.0.1:7443", NACRE_TEST_NEWEST: "9.9.9", VERSION: "${{ needs.ready.outputs.version }}" }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { ref: "${{ needs.ready.outputs.commit }}" }
