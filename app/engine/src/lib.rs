@@ -25,6 +25,7 @@ mod gone;
 mod http;
 mod keys;
 mod memory;
+mod newest;
 mod reactions;
 mod reads;
 mod rooms;

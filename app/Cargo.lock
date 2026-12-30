@@ -4017,7 +4017,7 @@ checksum = "a8afc6df942f4c022d70c5725e18df1a705773870e5b7f96fde94ca0334ce77a"
 
 [[package]]
 name = "nacre-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -4047,7 +4047,7 @@ dependencies = [
 
 [[package]]
 name = "nacre-bridge"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -4064,7 +4064,7 @@ dependencies = [
 
 [[package]]
 name = "nacre-call-token"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -4081,7 +4081,7 @@ dependencies = [
 
 [[package]]
 name = "nacre-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "argon2",

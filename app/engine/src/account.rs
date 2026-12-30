@@ -264,6 +264,11 @@ impl Engine {
                 let days = self.server_keeps(&active).await.ok().flatten();
                 Some(json!({ "days": days }))
             }
+            // The newest version of the app that people can get, if the server says so.
+            "app.newest" => {
+                let active = self.active().await?;
+                Some(json!({ "version": self.newest_app(&active).await? }))
+            }
             "account.absences" => {
                 let active = self.active().await?;
                 Some(json!(self.absences(&active).await))
