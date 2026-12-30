@@ -10,9 +10,6 @@ Use "Report a vulnerability" under this repository's Security tab, so that only 
 Please don't open a public issue for it. Useful to know: what an attacker needs, what they get, and the
 steps or code that show it.
 
-The owner has to turn on private vulnerability reporting in the repository's settings before the first
-release. Until then the button isn't there.
-
 ## What counts
 
 - Anything that lets a server, a network or an outsider read, forge or silently change a message, file or call.
