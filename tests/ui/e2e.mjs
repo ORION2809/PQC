@@ -482,7 +482,9 @@ if (phone === 'android') {
     await tomas.sees('Good night')
   })
   await step(['U5'], 'Swept out of the list of open apps, the app opens again', async () => {
-    await tomas.app.reopen(async () => {}, tomas.app.sweep)
+    const notices = () => askPhone(['shell', 'dumpsys', 'notification', '--noredact'], { maxBuffer: 1 << 26 }).toString().includes('Nacre is closed')
+    await tomas.app.reopen(async () => { await until(async () => notices(), 'nothing says that the app is closed') }, tomas.app.sweep)
+    await until(async () => !notices(), 'it still says that the app is closed')
     await tomas.chat('Mira').click()
     await tomas.sees('Are you still there?')
     await tomas.say('Here again')
