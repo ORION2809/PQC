@@ -4498,10 +4498,16 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         seen.atOnce = Boolean(await until(() => wide(ann), 15_000))
         if (seen.atOnce) { await cleo.button('Stop sharing').click(); await until(async () => !(await wide(ann)), 10_000) }
         await until(async () => (await ann.look()).call === 'on', 10_000)
-        c.world.freezeMedia(); await ann.button('Share your screen').click(); await wait(1500)
-        await c.world.restartMedia()
+        // The connection ends with the message that says that a screen is coming.
+        await ann.page.evaluate(() => {
+          const send = WebSocket.prototype.send
+          document.querySelector('section.call button[aria-label="Share your screen"]').addEventListener('click', () => {
+            WebSocket.prototype.send = function (data) { if (!/\/rtc/.test(this.url)) return send.call(this, data); WebSocket.prototype.send = send; window.brokeIt = true; this.close() }
+          }, { capture: true, once: true })
+        })
+        await ann.button('Share your screen').click(); await wait(1500); seen.broke = await ann.page.evaluate(() => window.brokeIt === true)
         seen.afterBreak = Boolean(await until(() => wide(cleo), 60_000)); seen.toasts = (await ann.look()).toasts.map((one) => one.text)
-        return { there: !seen.atOnce || !seen.afterBreak, seen }
+        return { there: seen.broke ? !seen.atOnce || !seen.afterBreak : null, seen }
       } finally { for (const g of [ann, cleo]) if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
     },
   },

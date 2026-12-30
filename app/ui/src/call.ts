@@ -696,8 +696,12 @@ export async function setScreen(on: boolean) {
     try {
       if (live?.room === room) await whileSwitching(Promise.all(tracks.map((track) => room.localParticipant.publishTrack(track))))
     } catch (error) {
-      if (live?.room === room && !recovering) throw error
-      console.warn('The connection broke while sharing the screen', error)
+      // Most often the connection broke, and the choice needn't be made again for that.
+      console.warn('The screen isn’t shared yet', error)
+      const same = () => live?.room === room && !recovering && !live.rebuilt
+      await wait(500)
+      for (let tries = 0; same() && room.state !== 'connected' && tries < 60; tries++) await wait(500)
+      if (same()) await whileSwitching(Promise.all(shared.filter(({ source }) => !room.localParticipant.getTrackPublication(source)).map(({ source, track }) => room.localParticipant.publishTrack(track.clone(), { source }))))
     }
     if (live?.room === room) return
     // There's a new connection by now, or one that is just being made: that one shares it by itself.
