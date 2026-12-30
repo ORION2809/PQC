@@ -244,6 +244,9 @@ struct MessageArg {
     #[serde(default)]
     mentions: Vec<OwnedUserId>,
     key: Option<String>,
+    /// The user knows who gets it now and didn't get it then.
+    #[serde(default)]
+    also_newcomers: bool,
 }
 
 impl MessageArg {
@@ -348,6 +351,14 @@ impl Engine {
                 // A change holds its text twice, for apps that don't know changes.
                 must_fit(text, LONGEST / 2)?;
                 let id = args.id()?;
+                if let TimelineEventItemId::EventId(event) = active.names.newest(id.clone())
+                    && !args.also_newcomers
+                {
+                    let newcomers = rooms::came_after(timeline.room(), &event).await?;
+                    if !newcomers.is_empty() {
+                        return Ok(Some(json!({ "newcomers": newcomers })));
+                    }
+                }
                 for tries in 0.. {
                     let content = RoomMessageEventContentWithoutRelation::text_plain(text)
                         .add_mentions(Mentions::with_user_ids(args.mentions.clone()));
