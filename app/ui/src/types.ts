@@ -146,6 +146,8 @@ export type Verification = {
   emoji?: [string, string][]
   numbers?: [number, number, number]
   reason?: string
+  /** Another device of this person goes on with it. */
+  elsewhere?: boolean
   /** It was cancelled because one of the two apps doesn't know this way to compare. */
   update?: boolean
 }

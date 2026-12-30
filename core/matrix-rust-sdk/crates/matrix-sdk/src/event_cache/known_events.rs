@@ -24,7 +24,7 @@ use matrix_sdk_base::{
 };
 use matrix_sdk_common::serde_helpers::extract_redaction_target;
 use ruma::{
-    EventId, MilliSecondsSinceUnixEpoch, OwnedUserId, UserId, events::room::member::MembershipState,
+    EventId, OwnedUserId, UserId, events::room::member::MembershipState,
 };
 use serde_json::Value;
 use tracing::warn;

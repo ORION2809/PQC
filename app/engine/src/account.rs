@@ -11,7 +11,7 @@ use std::{
 
 use futures_util::StreamExt;
 use matrix_sdk::{
-    Client, SessionChange, SqliteStoreConfig,
+    Client, ClientBuildError, SessionChange, SqliteStoreConfig,
     authentication::{SessionTokens, matrix::MatrixSession},
     cross_process_lock::CrossProcessLockConfig,
     encryption::CrossSigningResetAuthType,
@@ -22,7 +22,7 @@ use matrix_sdk::{
             session::login,
             uiaa::{AuthData, Dummy, Password, RegistrationToken, UserIdentifier},
         },
-        assign,
+        OwnedDeviceId, assign,
         events::GlobalAccountDataEventType,
     },
     search_index::SearchIndexStoreKind,
@@ -41,7 +41,7 @@ use crate::{
     Active, Engine, Error, Result,
     disappearing::{millis, now},
     done, parse,
-    vault::Secret,
+    vault::{Secret, VaultError},
 };
 
 /// How long signing out waits for keys that are on their way.
@@ -675,8 +675,9 @@ impl Engine {
         let client = Box::pin(client).await.map_err(|error| {
             tracing::warn!("Couldn't reach the server: {error}");
             // The databases are opened here as well.
-            crate::error::of_a_full_disk(&error).unwrap_or_else(|| {
-                Error::new("bad_server", "No chat server answers at that address.")
+            crate::error::of_a_full_disk(&error).unwrap_or_else(|| match error {
+                ClientBuildError::SqliteStore(_) => VaultError::Damaged.into(),
+                _ => Error::new("bad_server", "No chat server answers at that address."),
             })
         })?;
         // The address that was typed may lead to another one. Nothing secret
@@ -698,21 +699,35 @@ impl Engine {
 
     async fn register(&self, args: Register) -> Result<()> {
         let _guard = self.0.switching.lock().await;
+        let left = self.half_done(&args.server, &args.username).await;
         self.must_be_signed_out().await?;
         let this = Unfinished::of(&args);
-        let before = self.0.unfinished.lock().expect("not poisoned").take();
+        // Without a connection this ends here, and what is known about the last try stays.
         let client = self.client(&args.server, None).await?;
-        let result = Box::pin(self.make_account(client, &args, before.as_ref() == Some(&this)));
+        let before = self.0.unfinished.lock().expect("not poisoned").take();
+        let result =
+            Box::pin(self.make_account(client, &args, before.as_ref() == Some(&this), left));
         let result = result.await;
         // The server can have made the account although its answer got lost. The next try would
-        // hear that the name is taken, by nobody else than the one who asks.
-        if result.as_ref().is_err_and(|error| error.code == "offline") {
+        // hear that the name is taken, by nobody else than the one who asks. The same goes for a step
+        // after that which fails. Only the right password shows that it's theirs.
+        if result
+            .as_ref()
+            .is_err_and(|error| error.code != "name_taken")
+        {
             *self.0.unfinished.lock().expect("not poisoned") = Some(this);
         }
         result
     }
 
-    async fn make_account(&self, client: Client, args: &Register, tried: bool) -> Result<()> {
+    /// `left`: the device of a try that got further, and that nobody will use again.
+    async fn make_account(
+        &self,
+        client: Client,
+        args: &Register,
+        tried: bool,
+        left: Option<OwnedDeviceId>,
+    ) -> Result<()> {
         let there = match self.ask_for_account(&client, args).await {
             Err(error) if tried && error.code == "name_taken" => {
                 let device = args.device.clone().unwrap_or_else(default_device_name);
@@ -723,11 +738,7 @@ impl Engine {
                     .request_refresh_token()
                     .send();
                 if let Err(refused) = login.await.map_err(Error::from) {
-                    return Err(if refused.code == "offline" {
-                        refused
-                    } else {
-                        error
-                    });
+                    return Err(if refused.is_for_now() { refused } else { error });
                 }
                 true
             }
@@ -737,6 +748,14 @@ impl Engine {
         self.save_session(&client, &args.server).await?;
         let user = client.user_id().expect("signed in").to_owned();
         let encryption = client.encryption();
+        if there && let Some(left) = left {
+            let (left, auth) = ([left], || {
+                Some(password_auth(&client, &args.password, None))
+            });
+            if let Err(error) = patiently!(client.delete_devices(&left, auth())) {
+                tracing::warn!("The device of the last try stays on the account: {error}");
+            }
+        }
         if !there {
             patiently!(self.approve_first_device(&client, &args.password))?;
         } else if patiently!(self.never_used(&client))? {
@@ -854,6 +873,19 @@ impl Engine {
 
     async fn login(&self, args: Login) -> Result<()> {
         let _guard = self.0.switching.lock().await;
+        if self.half_done(&args.server, &args.username).await.is_some() {
+            match Box::pin(self.sign_in_once_more(&args.password)).await {
+                // Without a connection the server can't be found, and that sounds like a wrong address.
+                Err(error)
+                    if error.is_for_now()
+                        || ["wrong_password", "bad_server"].contains(&error.code) =>
+                {
+                    return Err(error);
+                }
+                Err(error) => tracing::warn!("The last sign-in can't go on: {error}"),
+                Ok(()) => return Ok(()),
+            }
+        }
         self.must_be_signed_out().await?;
         let client = self.client(&args.server, None).await?;
         let device = args.device.unwrap_or_else(default_device_name);
@@ -875,13 +907,32 @@ impl Engine {
             .wait_for_e2ee_initialization_tasks()
             .await;
         let user = client.user_id().expect("signed in").to_owned();
-        client.encryption().request_user_identity(&user).await?;
+        patiently!(client.encryption().request_user_identity(&user))?;
         Box::pin(self.open(client)).await
+    }
+
+    /// Whether this sign-in was cut short after the server took the password. Begun anew it would
+    /// leave a device on the account that nobody knows.
+    async fn half_done(&self, server: &str, username: &str) -> Option<OwnedDeviceId> {
+        if self.0.active.read().await.is_some() {
+            return None;
+        }
+        let saved = self.saved_session().await?;
+        let meta = saved.session.meta;
+        let name = known_name(username);
+        let same = !saved.ended
+            && saved.server == server.trim()
+            && (name == meta.user_id.as_str() || name.to_lowercase() == meta.user_id.localpart());
+        same.then_some(meta.device_id)
     }
 
     /// Go on with the same device and everything it holds.
     async fn sign_in_again(&self, password: &str) -> Result<()> {
         let _guard = self.0.switching.lock().await;
+        self.sign_in_once_more(password).await
+    }
+
+    async fn sign_in_once_more(&self, password: &str) -> Result<()> {
         if self.0.active.read().await.is_some() {
             return Ok(());
         }
@@ -915,6 +966,11 @@ impl Engine {
         self.save_session(&client, &saved.server).await?;
         if let Err(error) = patiently!(encryption.continue_after_login()) {
             tracing::warn!("The server may not know this device's keys: {error}");
+        }
+        // If the first try was cut short before this, the app would say that the account has none.
+        let user = client.user_id().expect("signed in").to_owned();
+        if encryption.get_user_identity(&user).await?.is_none() {
+            patiently!(encryption.request_user_identity(&user))?;
         }
         Box::pin(self.open(client)).await
     }
@@ -1059,11 +1115,13 @@ impl Engine {
             client: client.clone(),
             sync,
             timelines: Default::default(),
+            on_screen: Default::default(),
             verifications: Default::default(),
             call: Default::default(),
             joining: Default::default(),
             rings: Default::default(),
             comparisons: Default::default(),
+            strangers: Default::default(),
             news: Default::default(),
             key_check: Default::default(),
             endings: Default::default(),

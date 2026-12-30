@@ -70,6 +70,7 @@ impl From<VaultError> for Error {
                     ),
                 )
             }
+            VaultError::Io(error) if of_a_full_disk(&error).is_some() => disk_full(),
             other => Self::new("storage", other.to_string()),
         }
     }
@@ -164,10 +165,17 @@ fn disk_full() -> Error {
     )
 }
 
+/// Windows says it in the language of the system.
+fn is_full(error: &(dyn std::error::Error + 'static)) -> bool {
+    use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+    let error = error.downcast_ref::<std::io::Error>();
+    error.is_some_and(|error| [StorageFull, QuotaExceeded].contains(&error.kind()))
+}
+
 /// If this error, or one that led to it, says that there's no space left.
 pub(crate) fn of_a_full_disk(error: &(dyn std::error::Error + 'static)) -> Option<Error> {
     std::iter::successors(Some(error), |error| error.source())
-        .any(|error| says_full(&error.to_string()))
+        .any(|error| says_full(&error.to_string()) || is_full(error))
         .then(disk_full)
 }
 
@@ -276,6 +284,10 @@ mod tests {
         let full = Outside(std::io::Error::other("database or disk is full"));
         assert_eq!(of_a_full_disk(&full).unwrap().code, "disk_full");
         assert!(of_a_full_disk(&Outside(std::io::Error::other("no answer"))).is_none());
+        // In whatever language the system says it.
+        let full = || std::io::Error::from(std::io::ErrorKind::StorageFull);
+        assert_eq!(of_a_full_disk(&full()).unwrap().code, "disk_full");
+        assert_eq!(Error::from(VaultError::Io(full())).code, "disk_full");
     }
 
     #[test]

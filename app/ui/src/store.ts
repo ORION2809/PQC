@@ -76,7 +76,7 @@ export const shieldScreen = kept<boolean | null>('shield-screen', null)
 export const readReceipts = kept<boolean>('read-receipts', true)
 export const lockAfter = kept<number>('lock-after', 5)
 /** False from the moment a recovery key is made until the person showed that they kept it. */
-export const recoveryKept = kept<boolean>('recovery-kept', true)
+export const recoveryKept = kept<boolean>('recovery-kept', true, true)
 /** The settings are showing a new recovery key right now, so the big screen for it isn't needed. */
 export const recoveryInSettings = new Store(false)
 /** Here, and not in the screen that asks for it, so that a new key outlives a closed dialog. */
@@ -162,6 +162,14 @@ export async function handOver(room: string, words: string, send: () => Promise<
   return sent
 }
 /** Voice messages that the engine didn't take. Each stays with its chat until it's sent or thrown away. */
+/** Chats that this person is just leaving, so that nobody tells them. */
+export const leaving = new Set<string>()
+/** What someone made of a message that they were changing, when they went away before it was saved. */
+export const halfChanged = new Map<string, { room: string; text: string }>()
+export function keepChange(item: string, room: string, text: string) {
+  // The text box goes a moment after everything else.
+  if (!CLOSED.includes(app.get().phase) && !gone.has(room)) halfChanged.set(item, { room, text })
+}
 export const unsentVoices = new Map<string, Ready>()
 export async function sendVoice(room: string, ready: Ready, about: { reply_to?: string | null; disappearing?: number }) {
   const now = life
@@ -432,10 +440,17 @@ function forgetWordsOf(room: string) {
     saving = null
   }
   for (const kept of [drafts, unsentVoices, onItsWay, sessions, early]) kept.delete(room)
+  halfChanged.forEach((one, item) => one.room === room && halfChanged.delete(item))
   noteLeftOver(room, '')
   if (chats.get()[room]) chats.set(({ [room]: _, ...others }) => others)
 }
 listen('rooms.list', listOf)
+// The engine keeps only some chats open. The others open like any other the next time.
+listen('timeline.closed', ({ room }: { room: string }) => {
+  if (room === openRoom.get()) return
+  sessions.delete(room)
+  chats.set(({ [room]: _, ...others }) => others)
+})
 listen('timeline.changes', (changes: Changes) => {
   const waiting = early.get(changes.room)
   if (waiting) waiting.push(changes)
@@ -447,6 +462,11 @@ listen('trust.verification', (next: Verification) => {
   const now = verification.get()
   // A second request doesn't push away the one on the screen.
   if (now && now.flow !== next.flow && !['done', 'unsigned', 'cancelled'].includes(now.step)) return
+  // Someone pressed “Start” on another device of theirs. It goes on there, so nothing has stopped.
+  if (next.step === 'cancelled' && next.elsewhere) {
+    if (now?.flow !== next.flow) return
+    if (now.step === 'asked') return verification.set(null)
+  }
   verification.set(next)
 })
 listen('trust.identities', () => identities.set((n) => n + 1))
@@ -463,6 +483,7 @@ function forget() {
   saving = null
   drafts.clear()
   unsentVoices.clear()
+  halfChanged.clear()
   onItsWay.clear()
   beingSaved.clear()
   leftOver.set({})
@@ -485,6 +506,8 @@ async function loadRooms() {
   const mine = life
   const list = await attempt(run<List>('rooms.list'))
   if (list && mine === life) listOf(list)
+  // What someone began to write shows in the list, also after a start or a lock.
+  run<Record<string, string>>('timeline.drafts').then((kept) => mine === life && leftOver.set((all) => ({ ...kept, ...all })), () => {})
   run<Absence[]>('account.absences').then((all) => mine === life && absences.set(all), () => {})
 }
 

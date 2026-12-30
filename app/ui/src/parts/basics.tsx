@@ -157,6 +157,9 @@ export function Dialog({ title, onClose, children, wide, footer }: { title: stri
       className={`dialog ${wide ? 'wide' : ''}`}
       aria-label={title}
       onCancel={(event) => {
+        // One from a window inside of this one comes along here too, and one from the window where
+        // the system lets someone pick a file.
+        if (event.target !== box.current) return
         event.preventDefault()
         close.current?.()
       }}

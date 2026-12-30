@@ -1928,6 +1928,21 @@ impl OlmMachine {
         self.inner.verification_machine.get_request(user_id, flow_id)
     }
 
+    /// Whether a request to verify waits here, because the device that sent it
+    /// isn't known yet. So it is for a device that has just signed in.
+    pub fn has_early_verification_request(&self, sender: &UserId, flow_id: &str) -> bool {
+        self.inner.verification_machine.has_early_request(sender, flow_id)
+    }
+
+    /// Take up such a request, once the keys of the sender have been queried.
+    pub async fn take_up_early_verification_request(
+        &self,
+        sender: &UserId,
+        flow_id: &str,
+    ) -> StoreResult<()> {
+        self.inner.verification_machine.take_up_early_request(sender, flow_id).await
+    }
+
     /// Get all the verification requests of a given user.
     pub fn get_verification_requests(&self, user_id: &UserId) -> Vec<VerificationRequest> {
         self.inner.verification_machine.get_requests(user_id)

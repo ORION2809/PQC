@@ -21,7 +21,7 @@ use futures_util::StreamExt;
 #[cfg(feature = "qrcode")]
 use matrix_sdk_qrcode::QrVerificationData;
 use ruma::{
-    DeviceId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId, RoomId, TransactionId,
+    DeviceId, OwnedDeviceId, OwnedUserId, RoomId, TransactionId,
     UserId,
     events::{
         AnyMessageLikeEventContent, AnyToDeviceEventContent,
@@ -248,7 +248,7 @@ impl VerificationRequest {
             self.account.device_id.clone(),
             self.flow_id().as_str().into(),
             methods,
-            MilliSecondsSinceUnixEpoch::now(),
+            super::server_now(),
         );
 
         #[cfg_attr(not(feature = "post-quantum"), allow(unused_mut))]

@@ -1036,7 +1036,12 @@ impl Engine {
             let mut states = std::pin::pin!(request.changes());
             let mut state = Some(request.state());
             let mut asking = None;
+            // Whether the question still stands there, and nobody here has said yes.
+            let mut only_asked = false;
             while let Some(now) = state {
+                if !matches!(now, VerificationRequestState::Cancelled(_)) {
+                    only_asked = matches!(now, VerificationRequestState::Requested { .. });
+                }
                 match now {
                     VerificationRequestState::Created { .. } => tell("waiting", json!({})),
                     VerificationRequestState::Requested {
@@ -1077,7 +1082,10 @@ impl Engine {
                         return tell(if signed { "done" } else { "unsigned" }, json!({}));
                     }
                     VerificationRequestState::Cancelled(info) => {
-                        return tell("cancelled", cancelled(info.reason(), info.cancel_code()));
+                        return tell(
+                            "cancelled",
+                            cancelled(info.reason(), info.cancel_code(), only_asked),
+                        );
                     }
                 }
                 state = states.next().await;
@@ -1147,7 +1155,10 @@ impl Engine {
                     return;
                 }
                 SasState::Cancelled(info) => {
-                    return tell("cancelled", cancelled(info.reason(), info.cancel_code()));
+                    return tell(
+                        "cancelled",
+                        cancelled(info.reason(), info.cancel_code(), false),
+                    );
                 }
                 _ => (),
             }
@@ -1337,13 +1348,11 @@ impl Engine {
         &self,
         client: &Client,
         active: std::sync::Weak<Active>,
-        sender: &matrix_sdk::ruma::UserId,
+        sender: &UserId,
         flow: &str,
     ) {
-        let request = client
-            .encryption()
-            .get_verification_request(sender, flow)
-            .await;
+        let encryption = client.encryption();
+        let request = encryption.get_verification_request(sender, flow).await;
         let Some(active) = active.upgrade() else {
             return;
         };
@@ -1359,7 +1368,26 @@ impl Engine {
         }
         if let Some(request) = request {
             self.follow_request(&active, request).await;
+            return;
         }
+        // Whoever has just signed in here doesn't know the devices of others yet, and theirs can be
+        // a new one. The keys of messages wait for this handler, so it doesn't ask the server.
+        let (engine, account) = (self.clone(), Arc::downgrade(&active));
+        let (sender, flow) = (sender.to_owned(), flow.to_owned());
+        active.spawn(async move {
+            let Some(active) = account.upgrade() else {
+                return;
+            };
+            let _turn = active.strangers.lock().await;
+            let taken = encryption.take_up_verification_request(&sender, &flow);
+            match crate::error::soon(taken).await {
+                Ok(Some(request)) => drop(engine.follow_request(&active, request).await),
+                Ok(None) => (),
+                Err(error) => {
+                    tracing::warn!("A request to compare pictures from a new device: {error}");
+                }
+            }
+        });
     }
 }
 
@@ -1432,8 +1460,14 @@ async fn newest_identity(
 }
 
 /// A comparison ended early. An app that doesn't know our way to compare says so with this code.
-fn cancelled(reason: &str, code: &CancelCode) -> Value {
-    json!({ "reason": reason, "update": *code == CancelCode::UnknownMethod })
+fn cancelled(reason: &str, code: &CancelCode, only_asked: bool) -> Value {
+    json!({
+        "reason": reason,
+        "update": *code == CancelCode::UnknownMethod,
+        // Another device of the same person took it, and goes on with it. Later on this could
+        // only be somebody who wants a warning to go away.
+        "elsewhere": only_asked && *code == CancelCode::Accepted,
+    })
 }
 
 /// The name of a device as whoever signed in wrote it, without what could turn the text around

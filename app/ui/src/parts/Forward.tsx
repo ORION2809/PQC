@@ -1,10 +1,10 @@
 import { Search } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { people } from '../format'
 import { run } from '../engine'
 import { mediaUrl, stillOf, toBase64 } from '../media'
 import { folded } from '../names'
-import { attempt, openRoom, rooms, say, useStore } from '../store'
+import { attempt, rooms, say, useStore } from '../store'
 import type { Item } from '../types'
 import { Avatar, Dialog, Empty } from './basics'
 
@@ -13,13 +13,14 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
   const list = useStore(rooms) ?? []
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
+  const here = useRef(true)
+  useEffect(() => { here.current = true; return () => void (here.current = false) }, [])
   const shown = list.filter((room) => !room.invited && !room.over && !room.left && room.encrypted && folded(`${room.name} ${room.contact ?? ''}`).includes(folded(query.trim())))
 
   async function send(room: string, name: string) {
     setBusy(room)
-    const here = openRoom.get()
     const sent = await attempt((async () => {
-      if (room !== here) await run('timeline.open', { room })
+      await run('timeline.need', { room })
       if (item.type === 'text' || !item.file) {
         await run('timeline.send', { room, text: item.text, forwarded: true })
       } else {
@@ -33,7 +34,8 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
     setBusy(null)
     if (sent) {
       say(`Forwarded to ${name}`)
-      onClose()
+      // Someone can have closed this one and opened the next.
+      if (here.current) onClose()
     }
   }
   return (

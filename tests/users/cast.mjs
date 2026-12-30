@@ -50,8 +50,10 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     owner.ready = true
   }
   /** Someone who has just installed the app. */
-  async function blank(id) {
-    const { devices, ...habits } = PEOPLE[id]
+  async function blank(like) {
+    const { devices, ...habits } = PEOPLE[like]
+    // Another test may have had this person.
+    let id = like; for (let n = 2; people[id]; n++) id = `${like}${n}`
     const owner = (people[id] = { id, ...habits, user: `@${id}:${DOMAIN}`, gadgets: [], blocked: new Set(), everBlocked: new Set(), ready: false })
     const one = await gadget(owner, devices[0], `${id}-${devices[0]}`)
     owner.gadgets.push(one)

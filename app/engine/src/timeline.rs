@@ -1,7 +1,7 @@
 //! Messages: reading, sending, changing them, and the files that go with them.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -165,7 +165,8 @@ static SESSION: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) struct OpenTimeline {
     pub timeline: Arc<Timeline>,
-    since: Instant,
+    /// When it was last opened, or needed for something.
+    since: std::sync::Mutex<Instant>,
     task: AbortHandle,
     typing: AbortHandle,
 }
@@ -177,8 +178,8 @@ impl Drop for OpenTimeline {
     }
 }
 
-/// So many chats stay open, whenever they were looked at: the one on the screen, one that something
-/// is just forwarded to, and those that someone goes back to.
+/// So many chats stay open besides the one on the screen, whenever they were looked at: one that
+/// something is just forwarded to, and those that someone goes back to.
 const STAY_OPEN: usize = 5;
 /// For so long every chat stays open. A big file can still be on its way into it.
 const OPEN_AT_LEAST: Duration = Duration::from_secs(15 * 60);
@@ -186,8 +187,13 @@ const OPEN_AT_LEAST: Duration = Duration::from_secs(15 * 60);
 /// Which of the open chats to close, going by how long ago each was opened. An open one keeps all of
 /// its messages in memory, and the new ones too, so that an app that runs for weeks would grow and
 /// grow. Whoever comes back opens it again, which reads what's on the device.
-fn left_long_ago(open: impl Iterator<Item = (String, Duration)>) -> Vec<String> {
-    let mut all: Vec<_> = open.collect();
+fn left_long_ago(
+    open: impl Iterator<Item = (String, Duration)>,
+    on_screen: Option<&str>,
+) -> Vec<String> {
+    let mut all: Vec<_> = open
+        .filter(|(room, _)| Some(&**room) != on_screen)
+        .collect();
     all.sort_by_key(|(_, ago)| *ago);
     all.into_iter()
         .skip(STAY_OPEN)
@@ -287,6 +293,19 @@ impl Engine {
             "timeline.open" => {
                 let Open { room, afresh } = parse(args)?;
                 Some(Box::pin(self.open_timeline(&active, &room, afresh)).await?)
+            }
+            // Something is done in a chat that nobody looks at. The one on the screen stays as it is.
+            "timeline.need" => {
+                let RoomArg { room } = parse(args)?;
+                let mut timelines = active.timelines.lock().await;
+                if let Some(open) = timelines.get(room.as_str()) {
+                    *open.since.lock().expect("not poisoned") = Instant::now();
+                } else {
+                    let known = self.room(&active, &room)?;
+                    Box::pin(self.listen(&active, &known, &mut timelines)).await?;
+                    self.close_old(&active, &mut timelines);
+                }
+                done()
             }
             "timeline.close" => {
                 let RoomArg { room } = parse(args)?;
@@ -489,7 +508,7 @@ impl Engine {
                     None => timeline.latest_event_id().await,
                 };
                 let Some(event) = newest else {
-                    room.set_unread_flag(false).await?;
+                    active.reads.flag(room, false).await?;
                     return Ok(done());
                 };
                 self.read(&active, room, event.clone(), left, quietly).await;
@@ -498,7 +517,7 @@ impl Engine {
                     None => timeline.mark_as_read(kind).await,
                 };
                 let answer = match told {
-                    Ok(_) => room.set_unread_flag(false).await.map_err(Error::from),
+                    Ok(_) => active.reads.flag(room, false).await.map_err(Error::from),
                     Err(error) => Err(error.into()),
                 };
                 let later = answer.as_ref().is_err_and(Error::is_for_now);
@@ -517,6 +536,17 @@ impl Engine {
                 let Typing { room, on } = parse(args)?;
                 self.room(&active, &room)?.typing_notice(on).await?;
                 done()
+            }
+            // What someone began to write in each chat, for the list of chats.
+            "timeline.drafts" => {
+                let mut drafts = serde_json::Map::new();
+                for room in active.client.joined_rooms() {
+                    let draft = room.load_composer_draft(None).await.ok().flatten();
+                    if let Some(draft) = draft.filter(|draft| !draft.plain_text.trim().is_empty()) {
+                        drafts.insert(room.room_id().to_string(), draft.plain_text.into());
+                    }
+                }
+                Some(Value::Object(drafts))
             }
             "timeline.save_draft" => {
                 self.save_draft(args).await?;
@@ -573,6 +603,7 @@ impl Engine {
             .set_room_subscriptions(&[room_id])
             .await;
 
+        *active.on_screen.lock().expect("not poisoned") = Some(room_id.clone());
         let mut timelines = active.timelines.lock().await;
         if afresh && let Some(open) = timelines.remove(room_id.as_str()) {
             // What is loaded goes only with the last one who holds it.
@@ -585,6 +616,25 @@ impl Engine {
                 }
             }
         }
+        let (items, session) = Box::pin(self.listen(active, &room, &mut timelines)).await?;
+        self.close_old(active, &mut timelines);
+        drop(timelines);
+
+        let draft = room
+            .load_composer_draft(None)
+            .await?
+            .map(|draft| draft.plain_text);
+        Ok(json!({ "items": items, "draft": draft, "session": session }))
+    }
+
+    /// Starts to tell the interface what changes in a chat, and gives what is in it now.
+    async fn listen(
+        &self,
+        active: &Arc<Active>,
+        room: &Room,
+        timelines: &mut HashMap<String, Arc<OpenTimeline>>,
+    ) -> Result<(Vec<Value>, u64)> {
+        let room_id = room.room_id().to_owned();
         let timeline = match timelines.get(room_id.as_str()) {
             Some(open) => open.timeline.clone(),
             None => {
@@ -602,8 +652,8 @@ impl Engine {
         let session = SESSION.fetch_add(1, Ordering::Relaxed);
         let engine = self.clone();
         let mut blocking = active.client.subscribe_to_ignore_user_list_changes();
-        let mut reader = Reader::new(&room, blocking.next_now());
-        reader.deleted_until = crate::gone::deleted_until(&room).await;
+        let mut reader = Reader::new(room, blocking.next_now());
+        reader.deleted_until = crate::gone::deleted_until(room).await;
         let (watched, id, mut shown) = (timeline.clone(), room_id.clone(), items.clone());
         let mut first: Vec<_> = items.iter().map(|item| item_json(item, &reader)).collect();
         let endings = Arc::downgrade(active);
@@ -661,29 +711,32 @@ impl Engine {
         });
         fill_quotes(&timeline, items.iter());
         // The newest first.
-        active.look_for_keys(&room, items.iter().rev());
-        remember_endings(active, &room, items.iter()).await;
-        ended::mark(&room, first.iter_mut()).await;
+        active.look_for_keys(room, items.iter().rev());
+        remember_endings(active, room, items.iter()).await;
+        ended::mark(room, first.iter_mut()).await;
         let open = OpenTimeline {
             timeline: timeline.clone(),
-            since: Instant::now(),
+            since: Instant::now().into(),
             task: task.abort_handle(),
-            typing: self.watch_typing(&room),
+            typing: self.watch_typing(room),
         };
         timelines.insert(room_id.to_string(), Arc::new(open));
-        let ages = timelines
-            .iter()
-            .map(|(room, open)| (room.clone(), open.since.elapsed()));
-        for room in left_long_ago(ages) {
-            timelines.remove(&room);
-        }
-        drop(timelines);
+        Ok((first, session))
+    }
 
-        let draft = room
-            .load_composer_draft(None)
-            .await?
-            .map(|draft| draft.plain_text);
-        Ok(json!({ "items": first, "draft": draft, "session": session }))
+    /// The interface forgets them too, so that they open like any other the next time.
+    fn close_old(&self, active: &Active, timelines: &mut HashMap<String, Arc<OpenTimeline>>) {
+        let on_screen = active.on_screen.lock().expect("not poisoned").clone();
+        let ages = timelines.iter().map(|(room, open)| {
+            (
+                room.clone(),
+                open.since.lock().expect("not poisoned").elapsed(),
+            )
+        });
+        for room in left_long_ago(ages, on_screen.as_ref().map(|room| room.as_str())) {
+            timelines.remove(&room);
+            self.emit("timeline.closed", json!({ "room": room }));
+        }
     }
 
     /// Tells who is typing, for as long as the chat is open.
@@ -1784,15 +1837,19 @@ mod tests {
 
     #[test]
     fn chats_that_were_left_long_ago_are_closed() {
-        let open = |minutes: &[u64]| {
+        let open_with = |minutes: &[u64], on_screen| {
             let ages = minutes.iter().enumerate();
             let ages = ages.map(|(n, one)| (n.to_string(), Duration::from_secs(one * 60)));
-            left_long_ago(ages.collect::<Vec<_>>().into_iter())
+            left_long_ago(ages.collect::<Vec<_>>().into_iter(), on_screen)
         };
+        let open = |minutes: &[u64]| open_with(minutes, None);
         // The newest five, and every other one of the last quarter of an hour.
         assert_eq!(open(&[0, 600, 5, 700, 20, 30, 40]), ["1", "3"]);
         assert!(open(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 14]).is_empty());
         assert!(open(&[0, 60, 70, 80, 90]).is_empty());
+        // Something was done in five others while someone looked at the first one.
+        let all = [600, 1, 1, 1, 1, 1, 30];
+        assert_eq!(open_with(&all, Some("0")), ["6"]);
     }
 
     #[test]

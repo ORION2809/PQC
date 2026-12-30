@@ -186,6 +186,8 @@ export function demo(deliver: Deliver, scene: string) {
         case 'app.unlock': if (args.passcode === '1234') { state.phase = 'ready'; return state } throw { code: 'wrong_passcode', message: 'That isn’t the passcode.' }
         case 'rooms.list': return scene === 'loading' ? new Promise(() => {}) : settle({ rooms: rooms() }, 300)
         case 'rooms.info': return settle({ ...info(args.room), people: info(args.room).people.map((one) => ([who('olaf'), who('jonas')].includes(one) ? { ...one, keys: keysOfPeople() } : one)) })
+        case 'timeline.need': return settle(null)
+        case 'timeline.drafts': return settle({})
         case 'timeline.open': return settle({ items: shown(args.room), draft: args.room === '!olaf' ? 'Thanks, I’ll look at the comments ton' : null, session: 1 }, 250)
         case 'timeline.older': return { at_start: true }
         case 'timeline.search': return settle({ results: Object.values(timelines).flat().filter((one) => one.text?.toLowerCase().includes(String(args.query).toLowerCase())).map((one) => ({ room: one.sender === who('ines').user_id ? '!club' : '!tomas', room_name: one.sender === who('ines').user_id ? 'Boat club' : 'Tomás Reyes', event: one.event, sender: one.sender, at: one.at, content: one })) })

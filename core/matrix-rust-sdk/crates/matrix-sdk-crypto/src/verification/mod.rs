@@ -28,7 +28,8 @@ use as_variant::as_variant;
 #[cfg(feature = "post-quantum")]
 use compared_keys::ComparedKeys;
 use event_enums::OutgoingContent;
-pub use machine::VerificationMachine;
+use machine::server_now;
+pub use machine::{VerificationMachine, set_server_ahead};
 #[cfg(feature = "qrcode")]
 pub use qrcode::{QrVerification, QrVerificationState, ScanError};
 pub use requests::{VerificationRequest, VerificationRequestState};

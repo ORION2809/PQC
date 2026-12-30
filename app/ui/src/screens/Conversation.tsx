@@ -359,6 +359,8 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
   topNow.current = drawn[0]?.id
   const first = drawn.find((item) => item.event)?.id
   const last = shown.at(-1)
+  // One of their own that wasn't sent stays at the end, and what comes stands before it.
+  const arrived = shown.findLast((item) => item.event)
   const anchor = useRef<Place>({ height: 0, top: 0, row: null, rowAt: 0 })
 
   useLayoutEffect(() => {
@@ -398,11 +400,12 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
   }, [])
 
   useEffect(() => {
-    if (atEnd) shorten(room.id)
+    // What someone looks for further up would go again.
+    if (atEnd && !wantedEvent.get()) shorten(room.id)
   }, [items, atEnd, room.id])
 
   // Whoever reads further up and leaves goes on from there the next time.
-  const gotTo = useRef(begin < 0 ? last?.id : shown[begin - 1]?.id)
+  const gotTo = useRef(begin < 0 ? arrived?.id : shown[begin - 1]?.id)
   const readHere = useRef(() => {})
   readHere.current = () => {
     const view = box.current
@@ -418,7 +421,8 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
   }
   const rests = useRef(0)
   useEffect(() => () => clearTimeout(rests.current), [])
-  const newestBefore = useRef(last?.id)
+  const newestBefore = useRef(arrived?.id)
+  const lastBefore = useRef(last?.id)
   const away = useRef(false)
   useEffect(() => {
     // Several can come at once, after the connection was away.
@@ -426,17 +430,19 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
     const news = shown.slice(at + 1).filter((item) => !item.own && isBubble(item))
     const came = at < 0 ? 1 : news.length
     // Someone was away with the chat open. The first one that came meanwhile gets the line.
-    if (last?.own && last.id !== newestBefore.current) setNewFrom(undefined)
+    const wrote = last?.own && last.id !== lastBefore.current
+    if (wrote) setNewFrom(undefined)
     else if (!inView() && at >= 0 && news.length && !away.current) {
       away.current = true
       setNewFrom(news[0].id)
     }
-    newestBefore.current = last?.id
+    newestBefore.current = arrived?.id
+    lastBefore.current = last?.id
     if (atEnd) return
     // Whoever writes wants to see it.
-    if (last?.own && last.state !== 'sent') setAtEnd(true)
-    else if (last && !last.own) setMissed((count) => count + came)
-  }, [last?.id])
+    if (wrote && last.state !== 'sent') setAtEnd(true)
+    else if (arrived && !arrived.own) setMissed((count) => count + came)
+  }, [last?.id, arrived?.id])
   // Whoever was at the end has seen them, also when nothing new came since.
   useEffect(() => { if (atEnd) setMissed(0) }, [atEnd])
 
@@ -447,7 +453,7 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
       if (!inView()) return
       away.current = false
       if (!atEnd) return readHere.current()
-      gotTo.current = last?.id
+      gotTo.current = arrived?.id
       void markRead(room.id)
     }
     read()
@@ -457,7 +463,7 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
       removeEventListener('focus', read)
       document.removeEventListener('visibilitychange', read)
     }
-  }, [last?.event, atEnd, room.id, covered])
+  }, [arrived?.event, atEnd, room.id, covered])
 
   // Messages that disappear go when their time comes, also without news.
   const nextEnd = Math.min(...shown.flatMap((item) => [item.expires_at, item.reply?.expires_at]).filter((at): at is number => !!at && at > now))
@@ -510,6 +516,9 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
       goTo.current = wanted
       tick((n) => n + 1)
       wantedEvent.set(null)
+    } else if (items.some((item) => item.event === wanted)) {
+      wantedEvent.set(null)
+      say('That message isn’t shown any more.')
     } else if (atStart) {
       // That this is the beginning can be known before the messages that came with it are here.
       const wait = setTimeout(() => {
