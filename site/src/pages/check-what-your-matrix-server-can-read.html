@@ -1,10 +1,10 @@
 <!--{
-"title": "Check what your Matrix (Synapse) server can read",
+"title": "Find unencrypted rooms on your Matrix (Synapse) server",
 "h1": "Check for yourself what your Matrix server can read",
 "card": "A test for Synapse admins: send a secret word, search the whole server for it, and find every room that isn’t encrypted. One script, or commands to copy.",
 "deck": "You don’t have to believe anyone that chats are end-to-end encrypted. With a made-up word and one small script, you can look for yourself on your own server.",
 "description": "Test end-to-end encryption on your own Synapse server: search the database and files for a canary word, list rooms without encryption, and close the gaps.",
-"group": "ask", "published": "2026-12-29",
+"group": "ask", "published": "2026-12-29", "changed": "2026-12-30", "checked": "2026-12-30",
 "related": ["what-a-chat-server-sees", "is-matrix-quantum-safe", "self-host-encrypted-chat", "self-hosted-post-quantum-messenger", "harvest-now-decrypt-later"],
 "hero": "server",
 "heroAlt": "A long corridor of grey server racks built from thousands of plates, with a few coloured messages passing through that stay sealed",
@@ -94,6 +94,14 @@ JOIN events USING (event_id)
 WHERE type = 'm.room.encrypted'
 ORDER BY origin_server_ts DESC LIMIT 1;</code></pre>
 <p>You’ll see who sent it, in which room and when, and a long <code>ciphertext</code>. That’s what a thief would get, too. <a href="{{p:what-a-chat-server-sees}}">The whole list of what stays readable</a> has a page of its own.</p>
+</section>
+
+<section><h2>7. The way to the server</h2>
+<p>That was about what lies on the disk. The connection from the app to your server is a second thing: names, passwords, and who writes to whom pass through it. It can be post-quantum today, with an update of the web server in front of Synapse and no change to any app. Caddy <a href="https://isitpq.com/caddy/">has it switched on since version 2.10</a>. nginx <a href="https://isitpq.com/nginx/">needs OpenSSL 3.5 or newer</a>, and Ubuntu 24.04 comes with 3.0.</p>
+<p>To ask your own server, from a computer with OpenSSL 3.5 or newer:</p>
+<pre tabindex="0"><code>openssl s_client -connect chat.example.com:443 \
+  -groups X25519MLKEM768 &lt;/dev/null</code></pre>
+<p>This offers the new method and nothing else. If a certificate comes back, your server knows it. If the handshake fails, it doesn’t. It says nothing about the encryption between people, which is up to the app.</p>
 </section>
 
 <section><h2>What the result means</h2>

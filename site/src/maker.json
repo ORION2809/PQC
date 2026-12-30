@@ -3,5 +3,6 @@
   "jobTitle": "AI and machine learning engineer",
   "sentence": "Nacre Chat is built by Shreyas Suvarna, an AI and machine learning engineer from India.",
   "about": "AI does a lot of the work: on the code, the tests, and the words on this site. It’s early, and no outside expert has reviewed it yet.",
-  "links": [["the code on GitHub, under ORION2809", "https://github.com/ORION2809"]]
+  "links": [["the code on GitHub, under ORION2809", "https://github.com/ORION2809"]],
+  "alsoAt": ["https://dev.to/orion2809"]
 }

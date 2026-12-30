@@ -1,17 +1,37 @@
 <!--{
-"title": "Post-quantum encryption for group video calls with LiveKit",
-"h1": "Group calls through a server that can’t watch",
-"card": "How sound and picture stay sealed on their way through a media server, and where the post-quantum part sits.",
-"deck": "A group call needs a server in the middle. This is how each frame is locked before it gets there, where the keys come from, and what the server learns all the same.",
-"description": "Group video calls with end-to-end encryption and post-quantum keys on an unchanged LiveKit server: AES-256-GCM for each frame, ML-KEM for the keys.",
-"group": "deep",
+"title": "Post-quantum calls: how voice and video calls are protected",
+"h1": "How do post-quantum calls work?",
+"card": "Which part of a voice or video call a quantum computer could go for, what replaces it in VoIP and WebRTC, and how a group call stays sealed.",
+"deck": "Which part of a voice or video call has to change against quantum computers, how far that is in VoIP and in the browser, and how a group call does it through a server that can’t watch.",
+"description": "What a post-quantum call is and which part of VoIP and WebRTC has to change: SRTP, DTLS, ZRTP, SIP. With a worked example for group calls on LiveKit.",
+"group": "deep", "changed": "2026-12-30", "checked": "2026-12-30",
 "related": ["quantum-safe-video-calls", "post-quantum-group-chats", "what-a-chat-server-sees", "self-host-encrypted-chat", "post-quantum-encryption-cost"],
 "hero": "call",
 "heroAlt": "Two ribbons of violet plates twist around each other in front of a pale sun: sound and picture of a call, frame by frame",
-"about": [["Selective forwarding unit", "https://en.wikipedia.org/wiki/Selective_forwarding_unit"], ["End-to-end encryption", "https://en.wikipedia.org/wiki/End-to-end_encryption"], ["LiveKit", "https://github.com/livekit/livekit"]]
+"about": [["Voice over IP", "https://en.wikipedia.org/wiki/Voice_over_IP"], ["Post-quantum cryptography", "https://en.wikipedia.org/wiki/Post-quantum_cryptography"], ["Selective forwarding unit", "https://en.wikipedia.org/wiki/Selective_forwarding_unit"], ["End-to-end encryption", "https://en.wikipedia.org/wiki/End-to-end_encryption"], ["LiveKit", "https://github.com/livekit/livekit"]]
 }-->
-<p class="answer">In a group call, a media server passes everyone’s sound and picture on. To keep it from watching, each device encrypts every frame with a key that the server never gets. The frames need nothing new against quantum computers. What does is the way that key travels.</p>
-<p>Nacre Chat, the open-source app behind this page, does this for calls that you host yourself on an unmodified LiveKit server, with call keys that travel under X25519 and ML-KEM together. It’s early work that no outside expert has reviewed. Here’s the whole path, with its gaps.</p>
+<p class="answer">A post-quantum call is a voice or video call whose keys are agreed with a method like ML-KEM, so that a recording made today should stay closed to a later quantum computer. Sound and picture are locked with AES, and that can stay. What has to change is how the key gets from one device to the other.</p>
+<p>Nacre Chat, the open-source app behind this page, does this for calls that you host yourself on an unmodified LiveKit server, with call keys that travel under X25519 and ML-KEM together. It’s early work that no outside expert has reviewed. First the parts that every call has, then this one’s whole path, with its gaps. <a href="{{p:quantum-safe-video-calls}}">Which calling apps have it today</a> is on a page of its own.</p>
+
+<section><h2>Which part of a call has to change</h2>
+<p>Internet telephony, WebRTC in the browser and the calls in a messenger are built from the same four parts:</p>
+<div class="table"><table>
+<caption>The parts of an encrypted call, and what a quantum computer means for each</caption>
+<thead><tr><th scope="col">Part</th><th scope="col">Usual method</th><th scope="col">Does it have to change?</th></tr></thead>
+<tbody>
+<tr><th scope="row">Sound and picture</th><td>AES, in SRTP or for each frame</td><td>No. A shared 256-bit key is as good as before</td></tr>
+<tr><th scope="row">Agreeing on the key</th><td>DTLS-SRTP, ZRTP, or a key sent through a chat</td><td><b>Yes, first of all.</b> Behind these is mostly an elliptic curve, and whoever undoes it later opens the recording</td></tr>
+<tr><th scope="row">Setting up the call</th><td>SIP or the app’s own messages, over TLS</td><td>Yes. It tells who calls whom. If the key itself is sent there, as with SDES, everything hangs on it</td></tr>
+<tr><th scope="row">Proving who’s there</th><td>Signatures, or a code that two people compare</td><td>Later. Someone would have to forge it during the call, so an old recording gives nothing away</td></tr>
+</tbody></table></div>
+<p>How far the second row is, at the end of 2026:</p>
+<ul>
+<li><b>ZRTP</b>, which two phones speak directly with each other: <a href="https://www.linphone.org/en/resources/secure-voice-video-ip-post-quantum-encryption/">Linphone extended it in 2023</a>, so that Kyber and an elliptic curve work together. It’s open source.</li>
+<li><b>WebRTC</b>, for calls in the browser and in many apps: it takes DTLS 1.3 and ML-KEM in it. <a href="https://webrtchacks.com/post-quantum-cryptography-webrtc/">By the count of webrtcHacks of December 2026</a>, Firefox has had it since version 145, Chrome since 149 where it’s switched on for the call, and Safari doesn’t have it. Google Meet uses it already. The media server has to know it too.</li>
+<li><b>A key that travels through the chat:</b> if the messenger’s own sessions are post-quantum, the call’s key can use them. That works with any media server. It’s the way that Nacre takes, and the rest of this page shows it.</li>
+</ul>
+<p>With a media server in the middle, the second way only protects against people on the line. The server itself is one end of that connection. That’s why group calls need one more layer.</p>
+</section>
 
 <section><h2>Why there’s a server in the middle</h2>
 <p>Two phones could talk to each other directly. With eight, each would have to send its picture seven times, and few connections can do that. So everyone sends it once, to a media server, and that one sends it on. It’s called a selective forwarding unit, or SFU.</p>
@@ -63,6 +83,15 @@
 <p>We’ve also run a call with eight people, all with cameras, and one where only port 443 was open. Not tested: more than eight, real phones on a mobile network, and calls in the Linux app, which can’t make any.</p>
 </section>
 
+<section><h2>If you build calls like this</h2>
+<ul>
+<li><b>Look at the key size.</b> LiveKit’s own frame encryption uses 128-bit keys unless the app says otherwise. We set 256.</li>
+<li><b>Don’t derive the key from a room password</b> that reached people under an elliptic curve. A recording of that moment opens the call.</li>
+<li><b>Don’t ask the media server which tracks are encrypted.</b> The app has to check that itself.</li>
+<li><b>Send sound at a constant rate.</b> Otherwise the size of the packets shows who is talking and when, since silence is small. It costs about 6 KB a second for each person.</li>
+</ul>
+</section>
+
 <section><h2>Who else does this</h2>
 <ul>
 <li><b>Zoom</b> has had <a href="https://www.zoom.com/en/blog/post-quantum-encryption-zoom-meetings/">post-quantum end-to-end encryption for meetings</a> since May 2024. It has to be switched on, and some features don’t work with it.</li>
@@ -78,4 +107,15 @@
 <li><b>Contacts with an older app.</b> Ed25519 and ML-DSA-65 together prove who owns a device. A contact from before 29 December 2026 who hasn’t updated still counts with Ed25519 alone, and the chat says so. That can’t open a recorded call. Against someone who can forge such a signature during the call, it wouldn’t help.</li>
 </ul>
 <p class="warn">No outside expert has reviewed any of this yet. <a href="{{code:docs/DESIGN.md#7-calls}}">Section 7 of the design</a> is the place to start if you’d like to.</p>
+</section>
+
+<section><h2>Questions and short answers</h2>
+<h3>What is a post-quantum call?</h3>
+<p>A voice or video call whose keys come from a method that quantum computers aren’t known to undo, usually ML-KEM next to an elliptic curve. It runs on ordinary phones and computers.</p>
+<h3>Is VoIP quantum-safe?</h3>
+<p>Mostly not yet. The encryption of the sound would hold, but the keys are usually agreed with elliptic curves. Linphone has a post-quantum setting for its calls, and WebRTC is getting there.</p>
+<h3>Does SRTP have to be replaced?</h3>
+<p>No. SRTP encrypts with AES, and that stays. The key that it’s given has to be agreed in a new way, or arrive over a connection that already is post-quantum.</p>
+<h3>Can someone open a call that was recorded today?</h3>
+<p>If its keys were agreed with elliptic curves alone, perhaps one day, with a large quantum computer. None is known to exist. <a href="{{p:harvest-now-decrypt-later}}">Whether that matters for you</a> depends on how long the content has to stay secret.</p>
 </section>

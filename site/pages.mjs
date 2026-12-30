@@ -30,7 +30,7 @@ export const mark = '<svg viewBox="12 8 46 48" width="26" height="27" aria-hidde
 export const maker = JSON.parse(readFileSync(at('src/maker.json'), 'utf8'))
 if (!maker.name && (maker.sentence || maker.about || maker.links.length)) throw new Error('src/maker.json: details without a name')
 if (maker.name && !maker.sentence.includes(maker.name)) throw new Error('src/maker.json: the sentence has to hold the name')
-export const person = maker.name ? [{ '@type': 'Person', '@id': SITE + '#maker', name: maker.name, jobTitle: maker.jobTitle, description: maker.sentence, url: url('about') + '#who-builds-nacre-chat', sameAs: maker.links.map((l) => l[1]) }] : []
+export const person = maker.name ? [{ '@type': 'Person', '@id': SITE + '#maker', name: maker.name, jobTitle: maker.jobTitle, description: maker.sentence, url: url('about') + '#who-builds-nacre-chat', sameAs: [...maker.links.map((l) => l[1]), ...(maker.alsoAt || [])] }] : []
 const makerLinks = maker.links.map(([name, to]) => `<a href="${to}">${name}</a>`).join(', ')
 const making = {
   page: maker.name ? `<section><h2>Who builds Nacre Chat?</h2>\n<p><b>${maker.sentence}</b> ${maker.about}</p>\n<p>All of it is public: ${makerLinks}.</p>\n</section>` : '',

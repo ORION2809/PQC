@@ -1,5 +1,5 @@
 <!--{
-"title": "How to add post-quantum encryption to a chat app (2026)",
+"title": "How to add ML-KEM to a chat app: post-quantum encryption",
 "h1": "How do you add post-quantum encryption to a chat app?",
 "card": "Which building blocks exist, thirty lines that run, what has to change besides the handshake, and the tests that catch a half-done job.",
 "deck": "For people who build messengers. What to take instead of inventing it, a small example that runs, and the list that we worked through in a real app.",
@@ -68,13 +68,23 @@ const his = mix(x25519.getSharedSecret(bob.s, alice.p),
 <ol>
 <li><b>The renewal.</b> A chat that lasts for years hangs on its first key if only the start is new. <a href="{{p:post-quantum-double-ratchet}}">A ratchet with ML-KEM looks like this.</a></li>
 <li><b>The backup.</b> Many keep all message keys on the server, locked to one X25519 key. That’s a complete collection for whoever waits. A symmetric key that only the devices have solves it.</li>
-<li><b>Linking a new device.</b> A QR code that opens an X25519 channel carries the account’s secrets.</li>
+<li><b>Linking a new device.</b> A QR code that opens an X25519 channel carries the account’s secrets. The same goes for keys that a server keeps for a device that’s offline. We switched both off until they have a new version.</li>
 <li><b>Groups.</b> A shared group key is fine, if each copy travels in a post-quantum session.</li>
 <li><b>Calls.</b> The media key too. <a href="{{p:post-quantum-calls}}">How sound and picture stay sealed.</a></li>
 <li><b>Files.</b> Usually fine: their key is inside a message.</li>
 <li><b>Notifications.</b> Look at what goes through Apple’s and Google’s servers.</li>
 <li><b>Signatures.</b> They can come later, since a forged one doesn’t open a recording. If you add ML-DSA, count the bytes first: <a href="{{p:post-quantum-encryption-cost}}">3,309 for each signature</a>.</li>
 </ol>
+</section>
+
+<section><h2>In which order</h2>
+<ol>
+<li>Search the code for every place that writes a message key anywhere. Do this before you touch the handshake.</li>
+<li>Decide for each one: replace it, make it symmetric, or switch it off.</li>
+<li>Write the tests that take one half away. They should fail now.</li>
+<li>Then write the handshake and the renewal.</li>
+</ol>
+<p>The backup shows why the list comes first. With the standard Matrix backup next to it, a new handshake would have protected nothing: every message key lies there in one place, behind one elliptic curve. Our copy of the library refuses that format, so that one changed line in the app can’t bring it back.</p>
 </section>
 
 <section><h2>Don’t leave a way back</h2>
@@ -91,7 +101,9 @@ const his = mix(x25519.getSharedSecret(bob.s, alice.p),
 <ul>
 <li><b>Time:</b> starting a session takes 0.30 ms on one core of our test computer. Nobody will notice.</li>
 <li><b>Bytes:</b> about 2,300 for each change of direction with ML-KEM-768. That matters if every chat message carries them. If your sessions only carry group keys, as ours do, it doesn’t.</li>
-<li><b>Key supply:</b> uploading 50 one-time keys grew from about 10 KB to 340 KB, most of it ML-DSA signatures. Check the limits of your server and your database.</li>
+<li><b>Key supply:</b> uploading 50 one-time keys grew from about 10 KB to 340 KB, most of it ML-DSA signatures. Check the limits of your server and your database. An unmodified Synapse took ours.</li>
+<li><b>Groups:</b> one group key for 300 devices is about 1.8 MB, and twice that if all the sessions are new. It then serves for up to 100 messages or a day.</li>
+<li><b>Requests:</b> the library used to send 250 of those messages at once. With a signature of 5.9 KB on each, that’s more than a megabyte, so now it’s 100. You only notice in a large group.</li>
 </ul>
 <p>Signal spreads its bytes over many messages instead. That’s kinder to thin connections, and <a href="https://signal.org/docs/specifications/mlkembraid/">much more to build</a>.</p>
 </section>
@@ -105,6 +117,7 @@ const his = mix(x25519.getSharedSecret(bob.s, alice.p),
 <li><b>Read your own server.</b> Send a made-up word and search the whole database for it. <a href="{{p:check-what-your-matrix-server-can-read}}">Here’s ours for Matrix.</a></li>
 <li><b>Play the server.</b> Hide the new version, hand out an old key, hand out none. The app has to refuse and say so.</li>
 </ol>
+<p>A hybrid that ignores its new half works perfectly: both sides agree, every message arrives, and all tests are green. When we went through our own tests again, the check with zeros existed for the start of a session and not for the renewal, and the one with flipped bytes only took samples. The code was right. We just hadn’t shown it.</p>
 <p>Do all of it on real ARM phones as well, which ours still wait for. In 2025 a mistake in a well-checked ML-KEM library <a href="https://rustsec.org/advisories/RUSTSEC-2025-0133.html">gave wrong secrets on some ARM chips</a>. It’s fixed. We build our phone apps with the slower, better checked version of that code anyway.</p>
 </section>
 
