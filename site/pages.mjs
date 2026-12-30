@@ -86,7 +86,7 @@ export const words = (p) => plain(p.body).split(' ').length
 
 function page(p, pages) {
   const root = FLAT ? '' : '../', heads = []
-  const body = tables(p.body).replace(/<section>\s*<h2>(.*?)<\/h2>/g, (_, h) => { heads.push([id(h), h]); return `<section id="${id(h)}">\n<h2>${h}</h2>` })
+  const body = tables(p.body.replace(/\{\{maker\}\}\n?/g, making.page.replace(/<section id="[^"]*">/, '<section>'))).replace(/<section>\s*<h2>(.*?)<\/h2>/g, (_, h) => { heads.push([id(h), h]); return `<section id="${id(h)}">\n<h2>${h}</h2>` })
   const asked = [...p.body.matchAll(/<h3>([^<]*\?)<\/h3>\s*<p>([\s\S]*?)<\/p>/g)].map(([, q, a]) => ({ '@type': 'Question', name: plain(q), acceptedAnswer: { '@type': 'Answer', text: plain(a) } }))
   const about = (p.about || []).map(([name, sameAs]) => ({ '@type': 'Thing', name, sameAs })), n = words(p)
   const graph = [org, site, ...person, ...(p.slug === 'about' ? [software, code] : []), { '@type': p.slug === 'about' ? 'AboutPage' : 'TechArticle', '@id': url(p.slug) + '#article', headline: p.h1, description: p.description, url: url(p.slug), mainEntityOfPage: url(p.slug), image: [`${SITE}share/${p.slug}.jpg`, `${SITE}stills/${p.hero}.webp`], datePublished: p.published || PUBLISHED, dateModified: p.changed || CHANGED, inLanguage: 'en', isAccessibleForFree: true, wordCount: n, author: { '@id': SITE + '#project' }, publisher: { '@id': SITE + '#project' }, isPartOf: { '@id': WEBSITE + '#site' }, about, ...(p.slug === 'about' ? { mainEntity: { '@id': SITE + '#project' } } : {}) },
