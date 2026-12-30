@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>How to add post-quantum encryption to a chat app (2026)</title>
+<meta name="description" content="Add X25519 and ML-KEM together to a messenger: libsignal, MLS or your own protocol, a working example, what else must change, sizes, tests and mistakes.">
+<link rel="canonical" href="https://orion2809.github.io/PQC/build-a-post-quantum-messenger/">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta property="og:type" content="article"><meta property="og:site_name" content="Nacre Chat"><meta property="og:url" content="https://orion2809.github.io/PQC/build-a-post-quantum-messenger/">
+<meta property="og:title" content="How to add post-quantum encryption to a chat app (2026)"><meta property="og:description" content="Add X25519 and ML-KEM together to a messenger: libsignal, MLS or your own protocol, a working example, what else must change, sizes, tests and mistakes.">
+<meta property="og:image" content="https://orion2809.github.io/PQC/share/build-a-post-quantum-messenger.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="Two dark figures of plates face each other across the water, with glowing discs between them: the secrets of a handshake">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="alternate" type="application/atom+xml" title="Nacre Chat: new pages" href="https://orion2809.github.io/PQC/feed.xml">
+<meta property="article:modified_time" content="2026-12-30"><meta property="article:published_time" content="2026-12-30">
+<meta name="theme-color" content="#0a1a20">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<link rel="preload" href="../grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../read.css?v=a2b1a5bf5a">
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://orion2809.github.io/PQC/#project","name":"Nacre Chat","alternateName":["Nacre","Nacre messenger","building_nacre"],"disambiguatingDescription":"The open-source project for post-quantum encrypted chat and calls on Matrix. Not the app of the same name for seafarers’ certificates.","url":"https://orion2809.github.io/PQC/","logo":"https://orion2809.github.io/PQC/icon.svg","sameAs":["https://github.com/ORION2809/PQC","https://www.instagram.com/building_nacre/","https://www.youtube.com/@building_nacre"]},{"@type":"WebSite","@id":"https://orion2809.github.io/PQC/#site","url":"https://orion2809.github.io/PQC/","name":"Nacre Chat","alternateName":["Nacre","Nacre encrypted chat","Nacre messenger"],"description":"Nacre Chat is an open-source app for post-quantum encrypted chats and calls, on a server of your own.","inLanguage":"en","publisher":{"@id":"https://orion2809.github.io/PQC/#project"}},{"@type":"TechArticle","@id":"https://orion2809.github.io/PQC/build-a-post-quantum-messenger/#article","headline":"How do you add post-quantum encryption to a chat app?","description":"Add X25519 and ML-KEM together to a messenger: libsignal, MLS or your own protocol, a working example, what else must change, sizes, tests and mistakes.","url":"https://orion2809.github.io/PQC/build-a-post-quantum-messenger/","mainEntityOfPage":"https://orion2809.github.io/PQC/build-a-post-quantum-messenger/","image":["https://orion2809.github.io/PQC/share/build-a-post-quantum-messenger.jpg","https://orion2809.github.io/PQC/stills/agree.webp"],"datePublished":"2026-12-30","dateModified":"2026-12-30","inLanguage":"en","isAccessibleForFree":true,"wordCount":1508,"author":{"@id":"https://orion2809.github.io/PQC/#project"},"publisher":{"@id":"https://orion2809.github.io/PQC/#project"},"isPartOf":{"@id":"https://orion2809.github.io/PQC/#site"},"about":[{"@type":"Thing","name":"ML-KEM","sameAs":"https://en.wikipedia.org/wiki/ML-KEM"},{"@type":"Thing","name":"Post-quantum cryptography","sameAs":"https://en.wikipedia.org/wiki/Post-quantum_cryptography"},{"@type":"Thing","name":"Double Ratchet Algorithm","sameAs":"https://en.wikipedia.org/wiki/Double_Ratchet_Algorithm"},{"@type":"Thing","name":"Messaging Layer Security","sameAs":"https://en.wikipedia.org/wiki/Messaging_Layer_Security"}]},{"@type":"FAQPage","@id":"https://orion2809.github.io/PQC/build-a-post-quantum-messenger/#questions","isPartOf":{"@id":"https://orion2809.github.io/PQC/build-a-post-quantum-messenger/#article"},"mainEntity":[{"@type":"Question","name":"Can I use ML-KEM alone?","acceptedAnswer":{"@type":"Answer","text":"You can, and the American standard allows it. Most messengers mix it with X25519, because ML-KEM is young and X25519 has been studied for longer. If one of them falls, the other still holds."}},{"@type":"Question","name":"ML-KEM-768 or ML-KEM-1024?","acceptedAnswer":{"@type":"Answer","text":"768 is the usual choice. We take 1024 for the start of a session and 768 for each renewal, the split that Apple uses too. The larger one adds 384 bytes to the key and 480 to the ciphertext."}},{"@type":"Question","name":"Do I have to replace AES?","acceptedAnswer":{"@type":"Answer","text":"No. A quantum computer helps little against a cipher with one shared key. AES-256 or ChaCha20 can stay."}},{"@type":"Question","name":"Can I use libsignal in my own app?","acceptedAnswer":{"@type":"Answer","text":"Its licence is the AGPL, and its readme says that use outside of Signal isn’t supported and that things may change without notice. If that’s fine for you and your licence, you can. If not, the document for PQXDH is in the public domain."}},{"@type":"Question","name":"Is there an open-source example to read?","acceptedAnswer":{"@type":"Answer","text":"Signal’s, in Rust. Ours is a changed vodozemac, with a design that explains each step, and this site’s home page runs a small copy of it in JavaScript. Neither copy of ours has been reviewed."}}]},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Nacre Chat","item":"https://orion2809.github.io/PQC/"},{"@type":"ListItem","position":2,"name":"How do you add post-quantum encryption to a chat app?","item":"https://orion2809.github.io/PQC/build-a-post-quantum-messenger/"}]}]}</script>
+</head>
+<body>
+<a class="skip" href="#words">Skip to the words</a>
+<main>
+<div class="hero">
+<picture><source media="(max-aspect-ratio: 1/1)" srcset="../stills/agree-tall.webp" width="780" height="1400"><img src="../stills/agree.webp" width="1600" height="1000" alt="Two dark figures of plates face each other across the water, with glowing discs between them: the secrets of a handshake" fetchpriority="high"></picture>
+<header><a class="mark" href="../"><svg viewBox="12 8 46 48" width="26" height="27" aria-hidden="true"><path d="M32 13c11.6 0 20 8.300 20 18.600C52 42 43.600 50 33 50c-8.700 0-15.500-6.200-15.500-14.200 0-6.900 5.500-12.300 12.500-12.300 5.900 0 10.300 4.200 10.300 9.600 0 4.600-3.500 8.100-7.900 8.100-3.600 0-6.300-2.400-6.300-5.600" fill="none" stroke="currentColor" stroke-width="5.500" stroke-linecap="round"/></svg>Nacre</a><a class="calm" href="../#h-deep">Questions</a><a class="calm" href="../about/">About</a><a class="go" href="https://github.com/ORION2809/PQC">Code<span class="long">&nbsp;on GitHub</span></a></header>
+<div class="title"><p class="crumb"><a href="../">See it in 3D, byte by byte</a></p><h1>How do you add post-quantum encryption to a chat app?</h1><p class="deck">For people who build messengers. What to take instead of inventing it, a small example that runs, and the list that we worked through in a real app.</p><p class="dates">Checked on <time datetime="2026-12-30">30 December 2026</time>. About 7 minutes to read.</p></div>
+</div>
+<div class="sheet" id="words">
+<div class="toc"><nav aria-labelledby="on"><h2 id="on">On this page</h2><ol><li><a href="#what-you-can-build-on">What you can build on</a></li><li><a href="#both-kinds-of-key-in-thirty-lines">Both kinds of key in thirty lines</a></li><li><a href="#everything-else-that-carries-a-key">Everything else that carries a key</a></li><li><a href="#dont-leave-a-way-back">Don’t leave a way back</a></li><li><a href="#what-it-costs">What it costs</a></li><li><a href="#tests-that-catch-a-half-done-job">Tests that catch a half-done job</a></li><li><a href="#what-you-may-say-about-it">What you may say about it</a></li><li><a href="#questions-and-short-answers">Questions and short answers</a></li></ol></nav></div>
+<article>
+<p class="answer">Keep your cipher, and change how keys are agreed. Run X25519 and ML-KEM side by side, feed both secrets and a hash of everything that was sent into one key derivation, and do the same again each time keys are renewed. Take a protocol that exists: PQXDH for chats between two people, MLS with its post-quantum suites for groups. Then look for every other place where a message key travels, above all the backup. That part takes longer than the handshake.</p>
+<p>We did this in Nacre Chat, an open-source messenger on Matrix, so the numbers and the list come from code that runs. It has had no outside review. Read it as notes from people who’ve been through it, and have a cryptographer look at yours.</p>
+
+<section id="what-you-can-build-on">
+<h2>What you can build on</h2>
+<div class="table"><table role="table">
+<caption>Ready parts for a post-quantum messenger, as of December 2026</caption>
+<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Part</th><th scope="col" role="columnheader">What you get</th><th scope="col" role="columnheader">What to know first</th></tr></thead>
+<tbody role="rowgroup">
+<tr role="row"><th scope="row" role="rowheader">libsignal</th><td role="cell" data-l="What you get">Signal’s own code for chats between two people and groups</td><td role="cell" data-l="What to know first"><a href="https://github.com/signalapp/libsignal">AGPL, and “use outside of Signal is unsupported”</a>. <a href="https://github.com/signalapp/SparsePostQuantumRatchet">The new ratchet</a> is AGPL too</td></tr>
+<tr role="row"><th scope="row" role="rowheader">PQXDH, the document</th><td role="cell" data-l="What you get">How to start a session with both kinds of key</td><td role="cell" data-l="What to know first"><a href="https://signal.org/docs/specifications/pqxdh/">In the public domain.</a> It covers the start, not the renewal, and says itself that it doesn’t prove identity against a quantum computer</td></tr>
+<tr role="row"><th scope="row" role="rowheader">MLS with post-quantum suites</th><td role="cell" data-l="What you get">Groups, with renewal built in</td><td role="cell" data-l="What to know first"><a href="https://datatracker.ietf.org/doc/draft-ietf-mls-pq-ciphersuites/">Close to a standard:</a> draft 9 of 23 December 2026 is with the steering group. <a href="https://blog.openmls.tech/tags/pq/">OpenMLS</a> has had an early hybrid suite since 2024, with a number of its own</td></tr>
+<tr role="row"><th scope="row" role="rowheader">Post-quantum HPKE</th><td role="cell" data-l="What you get">Sealing something to someone’s public key in one call</td><td role="cell" data-l="What to know first">In Apple’s CryptoKit <a href="https://developer.apple.com/videos/play/wwdc2025/314/">since iOS 26</a>. No ratchet, so one stolen key opens everything sealed to it</td></tr>
+<tr role="row"><th scope="row" role="rowheader">vodozemac, changed</th><td role="cell" data-l="What you get">Olm sessions with both kinds of key, for Matrix servers</td><td role="cell" data-l="What to know first"><a href="https://github.com/ORION2809/PQC/tree/main/core/vodozemac">That’s ours,</a> under Apache 2.0. Not reviewed, and it doesn’t talk to other Matrix apps</td></tr>
+</tbody></table></div>
+<p>For ML-KEM itself, take what your platform has. <a href="https://pq-migration.symbolic.software/static/pdf/playbook.pdf">Nadim Kobeissi’s migration guide</a> of December 2026 says so too, and advises building new groups on MLS and not on a protocol of your own. We didn’t follow that second piece of advice, because we wanted to keep Matrix servers as they are. It cost us a review that nobody has done yet.</p>
+</section>
+
+<section id="both-kinds-of-key-in-thirty-lines">
+<h2>Both kinds of key in thirty lines</h2>
+<p>This runs in Node, with the <a href="https://github.com/paulmillr/noble-post-quantum">noble libraries</a>. It’s the core of the idea and nothing more: no signatures, no renewal, no storage. The libraries are good for learning, but nobody outside has audited them, so take your platform’s own for a real app.</p>
+<pre tabindex="0"><code>import { x25519 } from '@noble/curves/ed25519.js'
+import { ml_kem768 } from '@noble/post-quantum/ml-kem.js'
+import { hkdf } from '@noble/hashes/hkdf.js'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { concatBytes, randomBytes, utf8ToBytes } from '@noble/hashes/utils.js'
+
+const label = utf8ToBytes('my-app/hybrid/1')
+const curve = () =&gt; { const s = randomBytes(32); return { s, p: x25519.getPublicKey(s) } }
+const mix = (dh, ss, ...seen) =&gt; hkdf(sha256, concatBytes(dh, ss), undefined,
+  concatBytes(label, sha256(concatBytes(...seen))), 32)
+
+// Bob publishes both halves, signed together
+const bob = curve(), kem = ml_kem768.keygen()
+
+// Alice: a new X25519 key, and one secret locked to Bob's ML-KEM key
+const alice = curve()
+const { cipherText, sharedSecret } = ml_kem768.encapsulate(kem.publicKey)
+const hers = mix(x25519.getSharedSecret(alice.s, bob.p), sharedSecret,
+  alice.p, bob.p, kem.publicKey, cipherText)
+
+// Bob gets alice.p and cipherText, and makes the same key
+const his = mix(x25519.getSharedSecret(bob.s, alice.p),
+  ml_kem768.decapsulate(cipherText, kem.secretKey),
+  alice.p, bob.p, kem.publicKey, cipherText)</code></pre>
+<p>Alice sends 1,120 bytes and Bob had published 1,216. Both end with the same 32 bytes. Three things in it are easy to get wrong:</p>
+<ul>
+<li><b>Both secrets go into one derivation,</b> one after the other. Don’t combine them with XOR, and don’t cut one short.</li>
+<li><b>Everything that was sent goes in too:</b> both public keys, the ciphertext and a label that names your protocol and its version. Otherwise someone can swap a part, and nobody notices.</li>
+<li><b>A wrong ciphertext gives no error.</b> ML-KEM quietly returns another secret. You notice only when the first message doesn’t open, so throw a one-time key away after that check, not before.</li>
+</ul>
+</section>
+
+<figure class="pic"><img src="../stills/mix.webp" width="1600" height="1000" loading="lazy" decoding="async" alt="Streams of glowing plates, the secrets from X25519 and ML-KEM, run down into one dark whirl"><figcaption>Four secrets run into one hash. Take one kind away, and the key can’t be made.</figcaption></figure>
+
+<section id="everything-else-that-carries-a-key">
+<h2>Everything else that carries a key</h2>
+<p>The handshake is the small part. This list is the project. One path left on elliptic curves undoes the rest, because a message key that leaks later opens what it protected.</p>
+<ol>
+<li><b>The renewal.</b> A chat that lasts for years hangs on its first key if only the start is new. <a href="../post-quantum-double-ratchet/">A ratchet with ML-KEM looks like this.</a></li>
+<li><b>The backup.</b> Many keep all message keys on the server, locked to one X25519 key. That’s a complete collection for whoever waits. A symmetric key that only the devices have solves it.</li>
+<li><b>Linking a new device.</b> A QR code that opens an X25519 channel carries the account’s secrets.</li>
+<li><b>Groups.</b> A shared group key is fine, if each copy travels in a post-quantum session.</li>
+<li><b>Calls.</b> The media key too. <a href="../post-quantum-calls/">How sound and picture stay sealed.</a></li>
+<li><b>Files.</b> Usually fine: their key is inside a message.</li>
+<li><b>Notifications.</b> Look at what goes through Apple’s and Google’s servers.</li>
+<li><b>Signatures.</b> They can come later, since a forged one doesn’t open a recording. If you add ML-DSA, count the bytes first: <a href="../post-quantum-encryption-cost/">3,309 for each signature</a>.</li>
+</ol>
+</section>
+
+<section id="dont-leave-a-way-back">
+<h2>Don’t leave a way back</h2>
+<p>If old and new apps have to talk, there’s a moment when a server can say “this one only knows the old way”. Decide three things before you write code:</p>
+<ul>
+<li>Is what a device can do signed by that device? An unsigned list can be shortened by anyone on the way.</li>
+<li>Does an app remember that a contact had the new version, and refuse to go back?</li>
+<li>Does the chat say so when someone in it still uses the older kind?</li>
+</ul>
+<p>We chose the strict way for keys: Nacre speaks one version only. The price is that it can’t chat with any other Matrix app.</p>
+</section>
+
+<section id="what-it-costs">
+<h2>What it costs</h2>
+<ul>
+<li><b>Time:</b> starting a session takes 0.30 ms on one core of our test computer. Nobody will notice.</li>
+<li><b>Bytes:</b> about 2,300 for each change of direction with ML-KEM-768. That matters if every chat message carries them. If your sessions only carry group keys, as ours do, it doesn’t.</li>
+<li><b>Key supply:</b> uploading 50 one-time keys grew from about 10 KB to 340 KB, most of it ML-DSA signatures. Check the limits of your server and your database.</li>
+</ul>
+<p>Signal spreads its bytes over many messages instead. That’s kinder to thin connections, and <a href="https://signal.org/docs/specifications/mlkembraid/">much more to build</a>.</p>
+</section>
+
+<section id="tests-that-catch-a-half-done-job">
+<h2>Tests that catch a half-done job</h2>
+<ol>
+<li><b>Take one half away.</b> Replace the ML-KEM secret with zeros on one side: the two must no longer agree. Then the same with X25519. If the test still passes, your new key is decoration.</li>
+<li><b>Flip every single byte</b> of a message. Each time it has to fail, and the session has to work afterwards.</li>
+<li><b>Two libraries.</b> Run NIST’s vectors through both and compare. We found it useful to have a second version in another language too.</li>
+<li><b>Lose, repeat and mix up messages.</b> Phones do that all day.</li>
+<li><b>Read your own server.</b> Send a made-up word and search the whole database for it. <a href="../check-what-your-matrix-server-can-read/">Here’s ours for Matrix.</a></li>
+<li><b>Play the server.</b> Hide the new version, hand out an old key, hand out none. The app has to refuse and say so.</li>
+</ol>
+<p>Do all of it on real ARM phones as well, which ours still wait for. In 2025 a mistake in a well-checked ML-KEM library <a href="https://rustsec.org/advisories/RUSTSEC-2025-0133.html">gave wrong secrets on some ARM chips</a>. It’s fixed. We build our phone apps with the slower, better checked version of that code anyway.</p>
+</section>
+
+<section id="what-you-may-say-about-it">
+<h2>What you may say about it</h2>
+<p>“X25519 and ML-KEM together, for chats, groups and calls, not for signatures” is a sentence that someone can check. “Quantum encryption” isn’t. Say what isn’t covered, and who has looked at it. If nobody has, say that. <a href="../quantum-encrypted-chat-app/">These six questions</a> are the ones that careful readers will ask you.</p>
+</section>
+
+<section id="questions-and-short-answers">
+<h2>Questions and short answers</h2>
+<h3>Can I use ML-KEM alone?</h3>
+<p>You can, and the American standard allows it. Most messengers mix it with X25519, because ML-KEM is young and X25519 has been studied for longer. If one of them falls, the other still holds.</p>
+<h3>ML-KEM-768 or ML-KEM-1024?</h3>
+<p>768 is the usual choice. We take 1024 for the start of a session and 768 for each renewal, <a href="https://security.apple.com/blog/imessage-pq3/">the split that Apple uses too</a>. The larger one adds <a href="https://csrc.nist.gov/pubs/fips/203/final">384 bytes to the key and 480 to the ciphertext</a>.</p>
+<h3>Do I have to replace AES?</h3>
+<p>No. A quantum computer helps little against a cipher with one shared key. AES-256 or ChaCha20 can stay.</p>
+<h3>Can I use libsignal in my own app?</h3>
+<p>Its licence is the AGPL, and its readme says that use outside of Signal isn’t supported and that things may change without notice. If that’s fine for you and your licence, you can. If not, the document for PQXDH is in the public domain.</p>
+<h3>Is there an open-source example to read?</h3>
+<p>Signal’s, in Rust. Ours is a changed vodozemac, <a href="https://github.com/ORION2809/PQC/blob/main/docs/DESIGN.md">with a design that explains each step</a>, and this site’s home page runs a small copy of it in JavaScript. Neither copy of ours has been reviewed.</p>
+</section>
+
+<section id="how-this-page-was-made"><h2>How this page was made</h2><p class="notes">Written with AI for the Nacre project, from the project’s own design, code and test results and the pages linked here, and checked against them on 30 December 2026. Links into the code point at one commit, so they stay right. Something wrong? Please <a href="https://github.com/ORION2809/PQC/issues">open an issue</a>.</p></section>
+</article>
+</div>
+</main>
+<section class="next" aria-labelledby="more"><h2 id="more">Read on</h2><ul class="cards"><li><a href="../post-quantum-double-ratchet/"><img src="../stills/ratchet.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>A double ratchet with ML-KEM, byte by byte</b><span>Why ML-KEM doesn’t simply drop into a double ratchet, what one turn looks like, and where its 2,365 bytes go.</span></a></li><li><a href="../post-quantum-matrix/"><img src="../stills/publish.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>What it takes to make Matrix encryption post-quantum</b><span>Every path that a Matrix key takes, which of them a quantum computer could open, and what replaces them.</span></a></li><li><a href="../post-quantum-encryption-cost/"><img src="../stills/scale.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>What does post-quantum encryption cost?</b><span>ML-KEM keys are 37 times larger than X25519 keys, and faster to compute. Measured numbers for messages, groups and web connections.</span></a></li><li><a href="../post-quantum-calls/"><img src="../stills/call.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>Group calls through a server that can’t watch</b><span>How sound and picture stay sealed on their way through a media server, and where the post-quantum part sits.</span></a></li><li><a href="../quantum-encrypted-chat-app/"><img src="../stills/mix.webp" width="1600" height="1000" loading="lazy" decoding="async" alt=""><b>What is a quantum-encrypted chat app?</b><span>Quantum, quantum-safe, post-quantum: what the words mean, which chat apps have the real thing, and six questions that catch an empty claim.</span></a></li></ul><h3>All the other pages</h3><ul class="plain"><li><a href="../post-quantum-messaging-apps/">The post-quantum encrypted messaging apps of 2026, compared</a></li><li><a href="../did-ai-break-rsa/">Did AI break RSA encryption, and is your chat app affected?</a></li><li><a href="../is-matrix-quantum-safe/">Is Matrix quantum-safe?</a></li><li><a href="../post-quantum-group-chats/">Are group chats post-quantum encrypted?</a></li><li><a href="../quantum-safe-video-calls/">Which video calls are quantum-safe?</a></li><li><a href="../self-hosted-post-quantum-messenger/">Which post-quantum messenger can you host yourself?</a></li><li><a href="../post-quantum-team-chat/">Which team chats have post-quantum encryption?</a></li><li><a href="../check-what-your-matrix-server-can-read/">Check for yourself what your Matrix server can read</a></li><li><a href="../harvest-now-decrypt-later/">Harvest now, decrypt later: what it means for your chats</a></li><li><a href="../what-a-chat-server-sees/">What can a Matrix chat server see?</a></li><li><a href="../self-host-encrypted-chat/">Self-host encrypted chat and calls on one Ubuntu server</a></li><li><a href="../about/">What is Nacre Chat?</a></li></ul></section>
+<footer><p>Nacre Chat is early work, and no outside expert has reviewed it yet. Don’t rely on it for anything sensitive. Free under the <a href="https://github.com/ORION2809/PQC/blob/main/LICENSE">Apache License 2.0</a>, without any warranty.</p><p>This page has no cookies, no tracking and no scripts, and loads nothing from anyone else.</p><p>Follow the build on <a href="https://www.instagram.com/building_nacre/">Instagram</a> and <a href="https://www.youtube.com/@building_nacre">YouTube</a>, and read <a href="https://github.com/ORION2809/PQC">the code on GitHub</a>.</p></footer>
+</body>
+</html>
