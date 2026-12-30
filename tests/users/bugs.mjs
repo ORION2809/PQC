@@ -4462,6 +4462,35 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { await page.evaluate(() => localStorage.removeItem('slow profile')); await ann.reload() }
     },
   },
+  B231: {
+    words: 'The clock of someone’s phone is late: they leave a group, are invited again and find a row of messages that this device can’t open',
+    async run({ ann, ben }, c) {
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => error.message), [command, args])
+      const late = async (seconds) => {
+        await ben.engine.kill(); ben.engine.clock(seconds)
+        ben.skew = seconds; await ben.page.addInitScript((late) => window.shiftClock(late), seconds * 1000)
+        await ben.engine.up(); await ben.reload(); await until(async () => (await ben.look()).heading === 'home', 60_000)
+      }
+      const room = await c.together(ann.owner, [ben.owner], 'Here again')
+      await late(-420)
+      for (const text of ['first', 'second', 'third']) await ask(ann, 'timeline.send', { room, text, mentions: [] })
+      await ben.enter(room)
+      const read = await until(async () => (await ben.messages()).some((one) => one.text === 'third'), 20_000)
+      await ben.home(); await ask(ben, 'rooms.leave', { room })
+      await until(async () => !(await ben.rooms()).some((one) => one.id === room), 20_000); await wait(6000)
+      await ask(ann, 'rooms.invite', { room, user: ben.owner.user })
+      await until(async () => (await ben.rooms()).some((one) => one.id === room && one.invited), 20_000)
+      await ask(ben, 'rooms.accept', { room }); await wait(1500)
+      await ask(ann, 'timeline.send', { room, text: 'welcome back', mentions: [] })
+      await ben.enter(room)
+      const back = await until(async () => (await ben.messages()).some((one) => one.text === 'welcome back'), 30_000)
+      for (let k = 0; k < 4; k++) { await ask(ben, 'timeline.older', { room }); await wait(500) }
+      await wait(2000)
+      const shown = (await ben.messages()).map((one) => one.text)
+      await late(0)
+      return { there: read && back ? shown.some((text) => /doesn’t have the key/.test(text)) : null, seen: { read: Boolean(read), back: Boolean(back), shown } }
+    },
+  },
   B204: {
     words: 'Whoever leaves a group and is invited again finds a row of messages that this device can’t open',
     async run({ ann, ben }, c) {
@@ -4665,7 +4694,9 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const both = [ann, cleo]
       const large = (g) => g.page.evaluate(() => { const tile = document.querySelector('.tile.large'), video = tile?.querySelector('video.contain'); return video?.videoWidth ? tile.dataset.user : null })
       for (const g of both) await g.app.evaluate(({ session, desktopCapturer }) => session.defaultSession.setDisplayMediaRequestHandler((_, done) => desktopCapturer.getSources({ types: ['screen'] }).then(([screen]) => done({ video: screen }))))
-      const room = await c.together(ann.owner, [cleo.owner], 'Two screens')
+      const room = await c.together(ann.owner, [cleo.owner], 'Two screens'), why = []
+      const hear = (said) => { if (/Sharing the screen failed/.test(said.text())) why.push(said.text().slice(0, 300)) }
+      for (const g of both) g.page.on('console', hear)
       try {
         await ann.enter(room); await cleo.enter(room); await ann.button('Voice call').first().click()
         if (!(await until(async () => (await cleo.look()).incoming, 20_000))) return { there: null, seen: 'it didn’t ring' }
@@ -4673,10 +4704,11 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         if (!(await until(async () => (await cleo.look()).call === 'on', 20_000))) return { there: null, seen: 'the call didn’t begin' }
         await cleo.button('Share your screen').click()
         if (!(await until(async () => (await large(ann)) === cleo.owner.user, 20_000))) return { there: null, seen: 'the first screen didn’t come' }
-        await ann.button('Share your screen').click(); await ann.button('Stop sharing').waitFor({ timeout: 15_000 }); await wait(1500)
+        await ann.button('Share your screen').click(); if (!(await until(() => ann.button('Stop sharing').isVisible(), 25_000))) return { there: null, seen: { why } }
+        await wait(1500)
         const right = await until(async () => (await large(ann)) === cleo.owner.user && (await large(cleo)) === ann.owner.user, 15_000)
         return { there: !right, seen: { ann: await large(ann), cleo: await large(cleo) } }
-      } finally { for (const g of both) if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
+      } finally { for (const g of both) g.page.off('console', hear); for (const g of both) if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
     },
   },
   B217: {

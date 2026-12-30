@@ -26,6 +26,7 @@ use ruma::{
         AsRefStr, AsStrAsRefStr, DebugAsRefStr, DeserializeFromCowStr, FromString, JsonObject, Raw,
         SerializeAsRefStr,
     },
+    uint,
 };
 use serde::{Deserialize, Serialize};
 use tracing::warn;
@@ -525,6 +526,23 @@ fn test_send_sync_for_sync_timeline_event() {
     assert_send_sync::<TimelineEvent>();
 }
 
+/// When the server got an event. One that says it comes from the future is
+/// taken to be from `now`.
+///
+/// Not part of the upstream SDK: the clock of this device can be behind the
+/// server's by minutes or, with the wrong time zone, by hours. Then all that is
+/// new comes from the future, and with the time of this device it would be older
+/// than events that were sent before it and are only read later.
+fn believable_timestamp(
+    raw: &Raw<AnySyncTimelineEvent>,
+    now: MilliSecondsSinceUnixEpoch,
+) -> Option<MilliSecondsSinceUnixEpoch> {
+    let farthest_time_zone = uint!(93_600_000);
+    let latest = MilliSecondsSinceUnixEpoch(now.get().saturating_add(farthest_time_zone));
+
+    extract_timestamp(raw, latest).map(|sent| if sent == latest { now } else { sent })
+}
+
 impl TimelineEvent {
     /// Create a new [`TimelineEvent`] from the given raw event.
     ///
@@ -589,7 +607,7 @@ impl TimelineEvent {
     ) -> Self {
         let raw = kind.raw();
 
-        let timestamp = extract_timestamp(raw, max_timestamp);
+        let timestamp = believable_timestamp(raw, max_timestamp);
 
         Self {
             event_id: kind.parse_event_id(),
@@ -810,7 +828,7 @@ impl TimelineEvent {
         self.timestamp.or_else(|| {
             warn!("`TimelineEvent::timestamp` is parsing the raw event to extract the `timestamp`");
 
-            extract_timestamp(self.raw(), MilliSecondsSinceUnixEpoch::now())
+            believable_timestamp(self.raw(), MilliSecondsSinceUnixEpoch::now())
         })
     }
 
@@ -2155,6 +2173,25 @@ mod tests {
         assert_let!(TimelineEventKind::UnableToDecrypt { utd_info, .. } = result.kind);
         assert!(utd_info.session_id.is_some());
         assert_eq!(utd_info.session_id.unwrap(), session_id);
+    }
+
+    #[test]
+    fn test_a_clock_that_is_behind_keeps_the_time_of_the_server() {
+        let sent = |ts: u64| {
+            let raw = Raw::new(&json!({
+                "type": "m.room.message", "event_id": "$a", "sender": "@a:b",
+                "origin_server_ts": ts, "content": { "msgtype": "m.text", "body": "a" },
+            }));
+            let now = MilliSecondsSinceUnixEpoch(uint!(1_000_000_000));
+            let raw = raw.unwrap().cast_unchecked();
+            let event = TimelineEvent::from_plaintext_with_max_timestamp(raw, now);
+            u64::from(event.timestamp().unwrap().get())
+        };
+        // Seven minutes, and a wrong time zone.
+        assert_eq!(sent(1_000_420_000), 1_000_420_000);
+        assert_eq!(sent(1_050_400_000), 1_050_400_000);
+        // No clock is that wrong.
+        assert_eq!(sent(1_100_000_000), 1_000_000_000);
     }
 
     #[test]

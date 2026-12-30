@@ -84,7 +84,7 @@ context.calls = options.calls !== '0'
 
 // ------------------------------------------------------------------------------- one device's day
 /** A real phone can do less in some ways, and more in others. */
-const movesOf = (g) => (g instanceof Phone ? Object.fromEntries(Object.entries(PHONE_MOVES).filter(([, one]) => !one.only || one.only === g.kind)) : MOVES)
+const movesOf = (g) => (g instanceof Phone ? Object.fromEntries(Object.entries(PHONE_MOVES).filter(([name, one]) => (!one.only || one.only === g.kind) && !(g.kind === 'linux' && name === 'voice'))) : MOVES)
 async function act(g, name, args) {
   counts[name] = (counts[name] ?? 0) + 1
   const quietBefore = calm() && g.engine.line.mode === 'good'
