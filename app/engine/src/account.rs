@@ -293,8 +293,12 @@ impl Engine {
                 let _ = tokio::time::timeout(Duration::from_secs(15), last).await;
                 // Signing out goes on when the server can't be reached. The
                 // keys leave this device either way.
-                let auth = active.client.matrix_auth();
-                let last = tokio::time::timeout(Duration::from_secs(8), auth.logout()).await;
+                let last = tokio::time::timeout(
+                    Duration::from_secs(8),
+                    // Not kept under a name of its own: it holds the account, which ends below.
+                    active.client.matrix_auth().logout(),
+                )
+                .await;
                 let reached = last.is_ok_and(|answer| answer.is_ok());
                 drop(active);
                 self.wipe().await?;
@@ -380,8 +384,12 @@ impl Engine {
                 let active = self.active().await?;
                 crate::rooms::hand_all_over(&active.client, &password).await?;
                 let auth = password_auth(&active.client, &password, None);
-                let account = active.client.account();
-                let deleted = account.deactivate(None, Some(auth), true).await;
+                // Not kept under a name of its own: it holds the account, which ends below.
+                let deleted = active
+                    .client
+                    .account()
+                    .deactivate(None, Some(auth), true)
+                    .await;
                 if let Err(error) = deleted.map_err(wrong_password) {
                     // The answer can get lost. With the account, its session is gone too.
                     let known = patiently!(active.client.whoami());

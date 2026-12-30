@@ -2118,9 +2118,10 @@ const BUGS = {
       await until(async () => { if ((await items(phone)).length === count) return true; await ask(phone, 'timeline.older', { room }); return false }, 40_000, 500)
       const events = (await items(phone)).map((one) => one.event)
       for (const event of events) await Promise.all([0, 1, 2].map(() => ask(phone, 'timeline.react', { room, event, key: '👍' })))
-      const wrong = async (who) => { const all = await items(who); return all.filter((one) => one.reactions.length !== 1).length + count - all.length }
+      const missing = async (who) => count - (await items(who)).length
+      const wrong = async (who) => (await items(who)).filter((one) => one.reactions.length !== 1).length + await missing(who)
       const right = await until(async () => { if (!(await wrong(ben)) && !(await wrong(phone))) return true; await ask(ben, 'timeline.older', { room }); return false }, 30_000, 1000)
-      return { there: events.length === count ? !right : null, seen: { messages: events.length, wrong: [await wrong(ben), await wrong(phone)] } }
+      return { there: events.length === count ? !right : null, seen: { messages: events.length, wrong: [await wrong(ben), await wrong(phone)], missing: [await missing(ben), await missing(phone)] } }
     },
   },
   B85: {
@@ -3435,17 +3436,16 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         await ann.button('New chat').first().click(); await ann.page.getByLabel('Find people').fill(one.owner.user)
         const person = ann.page.locator('.dialog .person', { hasText: one.owner.user }); await person.waitFor({ timeout: 20_000 })
         ann.engine.line.set('slow'); await person.click(); await wait(100); await ann.page.keyboard.press('Escape'); await wait(200)
-        await ann.field.click(); await ann.page.keyboard.type('for Cl')
+        await ann.field.fill(''); await ann.page.keyboard.type('for Cl')
         seen.made = Boolean(await until(async () => (await known()) > before, 40_000)); await until(async () => (await ann.look()).title !== 'Cleo', 12_000); await ann.page.keyboard.type('eo'); await wait(300)
         seen.after = [await box(ann), (await ann.look()).title]
         ann.engine.line.set('good'); await ann.field.fill('')
         await two.page.evaluate((user) => window.ear.run('rooms.start_chat', { user }), ann.owner.user)
-        const invite = ann.page.getByTestId('invite').last(); await invite.waitFor({ timeout: 20_000 })
-        // Another test can have left one.
-        const invites = await ann.page.getByTestId('invite').count()
+        // Another test can have left one, and another one can come meanwhile.
+        const invite = ann.page.getByTestId('invite').filter({ hasText: two.owner.user }); await invite.waitFor({ timeout: 20_000 })
         ann.engine.line.set('slow'); await invite.getByRole('button', { name: 'Accept' }).click()
         await ann.field.click(); await ann.page.keyboard.type('for Cl')
-        seen.accepted = Boolean(await until(async () => (await ann.page.getByTestId('invite').count()) < invites, 40_000)); await until(async () => (await ann.look()).title !== 'Cleo', 12_000); await ann.page.keyboard.type('eo'); await wait(300)
+        seen.accepted = Boolean(await until(async () => !(await invite.count()), 40_000)); await until(async () => (await ann.look()).title !== 'Cleo', 12_000); await ann.page.keyboard.type('eo'); await wait(300)
         seen.then = [await box(ann), (await ann.look()).title]
       } finally { ann.engine.line.set('good'); await ann.field.fill('').catch(() => {}) }
       return { there: !seen.made || !seen.accepted ? null : `${seen.after} ${seen.then}` !== 'for Cleo,Cleo for Cleo,Cleo', seen }
@@ -3472,11 +3472,13 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   },
   B157: {
     words: 'In an app that stays open over midnight, what was written yesterday still stands under “Today”, and the list shows only its time',
-    async run({ ann, ben, pair }) {
-      await ben.enter(pair); await ben.move('say', { room: pair, text: 'before midnight' })
-      await ann.enter(pair); await until(() => ann.page.locator('.bubble', { hasText: 'before midnight' }).count(), 15_000)
-      const look = () => ann.page.evaluate((room) => ({ day: [...document.querySelectorAll('.day span')].at(-1)?.textContent, list: document.querySelector(`[data-room="${room}"] time`)?.textContent }), pair)
-      const before = await look()
+    async run({ ann, ben }, c) {
+      // A chat of its own: in a long one the line with the day isn't drawn.
+      const room = await c.together(ann.owner, [ben.owner], 'Before midnight')
+      await ben.enter(room); await ben.move('say', { room, text: 'before midnight' })
+      await ann.enter(room); await until(() => ann.page.locator('.bubble', { hasText: 'before midnight' }).count(), 15_000)
+      const look = () => ann.page.evaluate((room) => ({ day: [...document.querySelectorAll('.day span')].at(-1)?.textContent, list: document.querySelector(`[data-room="${room}"] time`)?.textContent }), room)
+      const before = await until(async () => { const now = await look(); return now.day && now }, 15_000) || await look()
       // Nothing else draws the page anew by now.
       await wait(8000)
       // Five minutes after the next midnight.
@@ -3689,6 +3691,24 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         await ben.button('Switch camera').click(); await wait(2500); seen.again = await mirrored()
       } finally { await ben.button('Leave the call').click().catch(() => {}); await ann.home() }
       return { there: !seen.front || seen.back || !seen.again, seen }
+    },
+  },
+  B171: {
+    words: 'Signing out takes three seconds longer than it has to, and so does deleting an account',
+    async run(_, c) {
+      const g = c.people.sofia?.gadgets[0] ?? (await c.blank('sofia')).gadgets[0]
+      const { url } = g.engine.line, took = {}
+      for (const way of ['logout', 'delete']) {
+        await g.page.evaluate(([server, username, password]) => window.ear.run('account.register', { server, username, password, name: 'Sofia' }), [url, `sofia${Date.now().toString(36)}`, PASSWORD])
+        await wait(4000)
+        took[way] = await g.page.evaluate(async ([way, password]) => {
+          const from = Date.now()
+          await window.ear.run(`account.${way}`, { password })
+          return Date.now() - from
+        }, [way, PASSWORD])
+      }
+      // What still held the account was waited for that long before the answer came.
+      return { there: Object.values(took).some((ms) => ms > 3000), seen: took }
     },
   },
 }
