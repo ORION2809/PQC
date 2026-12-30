@@ -689,8 +689,13 @@ export async function setScreen(on: boolean) {
   const { room } = live
   if (choosing || room.localParticipant.isScreenShareEnabled) return
   choosing = true
+  // The picker can stay open longer than the call, and nobody means to show their screen in the next one.
+  const mine = call.get()?.call
+  const here = () => call.get()?.call === mine
+  let tracks: LocalTrack[] = []
   try {
-    const tracks = await room.localParticipant.createScreenTracks({ audio: true })
+    tracks = await room.localParticipant.createScreenTracks({ audio: true })
+    if (!here()) return
     forgetShared()
     for (const { source, mediaStreamTrack } of tracks) shared.push({ source, track: mediaStreamTrack.clone() })
     try {
@@ -698,23 +703,22 @@ export async function setScreen(on: boolean) {
     } catch (error) {
       // Most often the connection broke, and the choice needn't be made again for that.
       console.warn('The screen isn’t shared yet', error)
-      const same = () => live?.room === room && !recovering && !live.rebuilt
+      const same = () => here() && live?.room === room && !recovering && !live.rebuilt
       await wait(500)
       for (let tries = 0; same() && room.state !== 'connected' && tries < 60; tries++) await wait(500)
       if (same()) await whileSwitching(Promise.all(shared.filter(({ source }) => !room.localParticipant.getTrackPublication(source)).map(({ source, track }) => room.localParticipant.publishTrack(track.clone(), { source }))))
     }
-    if (live?.room === room) return
     // There's a new connection by now, or one that is just being made: that one shares it by itself.
-    tracks.forEach((track) => track.stop())
-    if (live && !recovering) await shareAgain(live.room)
+    if (here() && live && live.room !== room && !recovering) await shareAgain(live.room)
   } catch (error) {
-    forgetShared()
+    if (here()) forgetShared()
     // Closing the system's picker isn't a mistake.
     if (['NotAllowedError', 'AbortError'].includes((error as Error)?.name)) return
     console.warn('Sharing the screen failed', error)
-    if (live) say('Your screen couldn’t be shared. Try again.', 'error')
+    if (here()) say('Your screen couldn’t be shared. Try again.', 'error')
   } finally {
     choosing = false
+    if (!here() || live?.room !== room) tracks.forEach((track) => track.stop())
     look()
   }
 }

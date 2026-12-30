@@ -4511,6 +4511,34 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { for (const g of [ann, cleo]) if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
     },
   },
+  B242: {
+    words: 'Someone is still choosing what to share when the call ends, and what they choose goes to the people of their next call',
+    async run({ ann, ben, cleo, pair }, c) {
+      const wide = (g) => g.page.evaluate(() => [...document.querySelectorAll('.call video.contain')].some((video) => video.videoWidth > 0))
+      await ann.app.evaluate(({ session, desktopCapturer }) => session.defaultSession.setDisplayMediaRequestHandler((_, done) => desktopCapturer.getSources({ types: ['screen'] }).then(([screen]) => done({ video: screen }))))
+      const room = await c.together(ann.owner, [cleo.owner], 'The first call')
+      try {
+        await ann.page.evaluate(() => {
+          const was = navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices)
+          window.asItWas = () => { navigator.mediaDevices.getDisplayMedia = was }
+          navigator.mediaDevices.getDisplayMedia = async (want) => { const stream = await was(want); window.handed = stream.getTracks(); await new Promise((done) => { window.choose = done }); return stream }
+        })
+        await ann.enter(room); await ann.button('Voice call').first().click()
+        if (!(await until(async () => (await cleo.look()).incoming, 20_000))) return { there: null, seen: 'it didn’t ring' }
+        await cleo.button('Answer').click(); await until(async () => (await ann.look()).call === 'on', 20_000); await wait(1500)
+        await ann.button('Share your screen').click()
+        if (!(await until(() => ann.page.evaluate(() => Boolean(window.choose)), 5000))) return { there: null, seen: 'the picker didn’t open' }
+        await ann.button('Leave the call').first().click(); await until(async () => !(await ann.look()).call, 10_000); await cleo.button('Leave the call').first().click({ timeout: 3000 }).catch(() => {})
+        await ann.enter(pair); await ann.button('Voice call').first().click()
+        if (!(await until(async () => (await ben.look()).incoming, 20_000))) return { there: null, seen: 'the second call didn’t ring' }
+        await ben.button('Answer').first().click(); await until(async () => (await ann.look()).call === 'on', 20_000); await wait(1500)
+        await ann.page.evaluate(() => window.choose())
+        const shown = Boolean(await until(() => wide(ben), 6000)), shares = (await ann.button('Stop sharing').count()) > 0
+        const ended = await ann.page.evaluate(() => window.handed.every((track) => track.readyState === 'ended'))
+        return { there: shown || shares || !ended, seen: { shown, shares, ended } }
+      } finally { await ann.page.evaluate(() => window.asItWas?.()); for (const g of [ann, ben, cleo]) if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
+    },
+  },
   B237: {
     words: 'The headset is pulled out in the middle of a call, there’s no other microphone, and the app doesn’t say that nobody hears the person any more',
     async run({ ann, cleo }, c) {
