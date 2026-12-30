@@ -256,6 +256,19 @@ async fn test_ignoring_someone_keeps_what_is_stored() {
 #[cfg(feature = "post-quantum")]
 #[async_test]
 async fn test_changes_by_someone_who_was_ignored_are_looked_for() {
+    look_for_changes_by_someone_who_was_ignored(false).await;
+}
+
+/// Nothing else brings them, so it asks again when the homeserver couldn't be
+/// reached.
+#[cfg(feature = "post-quantum")]
+#[async_test]
+async fn test_changes_by_someone_who_was_ignored_are_looked_for_again() {
+    look_for_changes_by_someone_who_was_ignored(true).await;
+}
+
+#[cfg(feature = "post-quantum")]
+async fn look_for_changes_by_someone_who_was_ignored(fails_first: bool) {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
     let room_id = TestRoom::Default;
@@ -285,6 +298,10 @@ async fn test_changes_by_someone_who_was_ignored_are_looked_for() {
     let (room_event_cache, _drop_handles) =
         client.event_cache().unwrap().room(room_id.into()).await.unwrap();
     assert_eq!(room_event_cache.events().await.unwrap().len(), 3);
+
+    if fails_first {
+        server.mock_room_messages().error_unrecognized().up_to_n_times(1).expect(1).mount().await;
+    }
 
     // What Alice does while she's ignored, newest first, up to what is known.
     let edit = |event_id, text| {
@@ -317,7 +334,7 @@ async fn test_changes_by_someone_who_was_ignored_are_looked_for() {
             .await;
     }
 
-    for _ in 0..50 {
+    for _ in 0..if fails_first { 600 } else { 50 } {
         if room_event_cache.events().await.unwrap().len() == 5 {
             break;
         }

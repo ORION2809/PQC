@@ -3976,6 +3976,32 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !now, seen: { shows } }
     },
   },
+  B183: {
+    words: 'After someone is unblocked on a bad line, or right before the app closes, what they changed or deleted meanwhile never comes: a deleted message stays readable',
+    async run({ ann, ben, cleo }, c) {
+      const room = await c.together(ann.owner, [ben.owner, cleo.owner], 'Back again')
+      const says = async (g, command, args) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const shows = async () => ((await says(ben, 'timeline.open', { room })).items ?? []).map((one) => one.text)
+      const block = (on) => says(ben, 'people.block', { user: ann.owner.user, on })
+      for (const text of ['the old address', 'a secret', 'nothing else']) await says(ann, 'timeline.send', { room, text })
+      if (!(await until(async () => (await shows()).includes('nothing else'), 15_000))) return { there: null, seen: 'the messages didn’t arrive' }
+      const mine = (await says(ann, 'timeline.open', { room })).items, of = (text) => mine.find((one) => one.text === text)?.event
+      const seen = {}
+      for (const how of ['line', 'closed']) {
+        await block(true); await wait(1500)
+        if (how === 'line') await says(ann, 'timeline.edit', { room, event: of('the old address'), text: 'the new address' })
+        else await says(ann, 'timeline.delete', { room, event: of('a secret') })
+        // With this, the server goes on: what it left out before never comes.
+        await says(cleo, 'timeline.send', { room, text: `from someone else ${how}` })
+        if (!(await until(async () => (await shows()).includes(`from someone else ${how}`), 15_000))) return { there: null, seen: `nothing of others came: ${how}` }
+        ben.engine.line.set('nohistory'); await block(false); await wait(2500)
+        if (how === 'closed') await ben.crash()
+        ben.engine.line.set('good')
+        seen[how] = Boolean(await until(async () => { const now = await shows(); return how === 'line' ? now.includes('the new address') : now.length && !now.includes('a secret') }, 40_000))
+      }
+      return { there: !seen.line || !seen.closed, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

@@ -11,7 +11,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use matrix_sdk::{
@@ -28,8 +28,6 @@ use serde_json::{Value, json};
 use crate::{Active, Engine, Result, error::Error, rooms};
 
 const STORE_KEY: &[u8] = b"nacre.untold_reads";
-/// How long the number may wait for the server's word after the server has heard of it.
-const ECHO: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Read {
@@ -44,9 +42,10 @@ struct Read {
     marked: bool,
     /// How far this person had read until then, as the server knows it.
     before: Option<OwnedEventId>,
-    /// Since when the server knows.
+    /// The server knows. The numbers can still be the old ones, for a moment or until the next
+    /// message comes.
     #[serde(skip)]
-    told: Option<Instant>,
+    told: bool,
 }
 
 type All = BTreeMap<OwnedRoomId, Read>;
@@ -82,7 +81,7 @@ impl Reads {
 
     async fn save(&self, client: &Client) {
         let mut all = self.all().clone();
-        all.retain(|_, read| read.told.is_none());
+        all.retain(|_, read| !read.told);
         // Most is told at once, and then nothing has to be written.
         if !self.kept.swap(!all.is_empty(), Ordering::Relaxed) && all.is_empty() {
             return;
@@ -117,16 +116,14 @@ impl Reads {
         };
         let now = room.num_unread_messages();
         // From here on the numbers know it themselves.
-        if read.told.is_some_and(|told| {
-            now < read.unread || known(room) != read.before || told.elapsed() > ECHO
-        }) {
+        if read.told && (now < read.unread || known(room) != read.before) {
             all.remove(room.room_id());
             return;
         }
         for (name, seen) in [("unread", read.unread), ("mentions", read.mentions)] {
             chat[name] = json!(chat[name].as_u64().unwrap_or(0).saturating_sub(seen));
         }
-        if read.marked {
+        if read.marked && !read.told {
             chat["marked_unread"] = json!(false);
         }
     }
@@ -148,7 +145,7 @@ impl Engine {
             mentions: room.num_unread_mentions(),
             marked: room.is_marked_unread(),
             before: known(room),
-            told: None,
+            told: false,
         };
         let counted = read.unread > 0 || read.marked;
         active.reads.all().insert(room.room_id().to_owned(), read);
@@ -194,7 +191,7 @@ impl Engine {
                 && read.event == *event
             {
                 if answer.is_ok() {
-                    read.told = Some(Instant::now());
+                    read.told = true;
                 } else if !later {
                     all.remove(room.room_id());
                 }
@@ -206,7 +203,7 @@ impl Engine {
 
     pub(crate) async fn tell_what_was_read(&self, active: &Active) {
         let mut waiting = active.reads.all().clone();
-        waiting.retain(|_, read| read.told.is_none());
+        waiting.retain(|_, read| !read.told);
         for (id, Read { event, quietly, .. }) in waiting {
             let Some(room) = active.client.get_room(&id) else {
                 active.reads.all().remove(&id);

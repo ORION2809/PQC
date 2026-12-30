@@ -20,39 +20,137 @@
 //! left. So a message that was edited or deleted meanwhile would stay readable
 //! as it was.
 
-use std::collections::HashSet;
+use std::{
+    collections::{BTreeSet, HashSet},
+    time::Duration,
+};
 
+use eyeball::Subscriber;
 use matrix_sdk_base::{sync::RoomUpdates, sync::Timeline};
 use matrix_sdk_common::serde_helpers::{extract_redaction_target, extract_relation};
 use ruma::{OwnedEventId, OwnedUserId, events::relation::RelationType};
 use tracing::warn;
 
 use super::{EventCacheError, EventCacheInner, Result};
-use crate::{Room, room::MessagesOptions};
+use crate::{Client, Room, room::MessagesOptions};
 
 /// How far back it looks in a room, in requests and in events for each.
 const REQUESTS: usize = 10;
 const EVENTS: u16 = 100;
+/// Whom it still has to look for, in the store.
+const WAITING: &[u8] = b"missed_changes";
+/// How long it waits before it asks again after a failure, and at most.
+const PAUSE: Duration = Duration::from_secs(8);
+const LONGEST_PAUSE: Duration = Duration::from_secs(10 * 60);
+/// How often it asks for changes whose key isn't here.
+const TRIES_WITHOUT_KEY: usize = 6;
+
+/// What came of looking.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Outcome {
+    Done,
+    /// There are changes that can't be decrypted. The key can still be on its way.
+    WithoutKey,
+    /// The homeserver couldn't be asked.
+    Failed,
+}
 
 impl EventCacheInner {
-    /// Get the edits, reactions and redactions of users who were ignored until
-    /// now. Their messages from that time stay away.
-    pub(super) async fn look_for_missed_changes(&self, users: &[OwnedUserId]) {
-        let Ok(client) = self.client() else { return };
+    /// Whenever a user isn't ignored any more, get the edits, reactions and
+    /// redactions that they sent meanwhile. Their messages from that time stay
+    /// away.
+    ///
+    /// Nobody asks for these a second time, so whom it has to look for is kept
+    /// until the homeserver has answered, also when the application ends.
+    pub(super) async fn look_for_missed_changes(
+        &self,
+        mut ignored: Vec<OwnedUserId>,
+        lists: &mut Subscriber<Vec<OwnedUserId>>,
+    ) {
+        let mut waiting = match self.client() {
+            Ok(client) => load_waiting(&client).await,
+            Err(_) => return,
+        };
+        let (mut pause, mut tries) = (PAUSE, 0);
 
-        for room in client.joined_rooms() {
-            for user in users {
-                if !matches!(room.get_member(user).await, Ok(Some(_))) {
-                    continue;
+        loop {
+            let again = tokio::select! {
+                now_ignored = lists.next() => {
+                    let Some(now_ignored) = now_ignored else { return };
+                    let before = waiting.clone();
+                    // Whoever is ignored once more is looked for afterwards.
+                    waiting.extend(ignored);
+                    waiting.retain(|user| !now_ignored.contains(user));
+                    ignored = now_ignored;
+                    if waiting == before {
+                        continue;
+                    }
+                    (pause, tries) = (PAUSE, 0);
+                    !before.is_empty()
                 }
-                if let Err(error) = self.look_for_missed_changes_in(&room, user).await {
-                    warn!(room_id = ?room.room_id(), "Couldn't look for missed changes: {error}");
+                _ = matrix_sdk_common::sleep::sleep(pause), if !waiting.is_empty() => {
+                    pause = (pause * 2).min(LONGEST_PAUSE);
+                    true
                 }
+            };
+
+            let Ok(client) = self.client() else { return };
+            save_waiting(&client, &waiting).await;
+            if waiting.is_empty() {
+                continue;
+            }
+
+            let mut left = BTreeSet::new();
+            let mut without_key = false;
+            for user in &waiting {
+                match self.look_for_missed_changes_of(&client, user, again).await {
+                    Outcome::Done => continue,
+                    Outcome::WithoutKey => without_key = true,
+                    Outcome::Failed => (),
+                }
+                left.insert(user.clone());
+            }
+            tries += usize::from(without_key);
+            if tries >= TRIES_WITHOUT_KEY {
+                left.clear();
+            }
+            if left != waiting {
+                waiting = left;
+                save_waiting(&client, &waiting).await;
             }
         }
     }
 
-    async fn look_for_missed_changes_in(&self, room: &Room, user: &OwnedUserId) -> Result<()> {
+    async fn look_for_missed_changes_of(
+        &self,
+        client: &Client,
+        user: &OwnedUserId,
+        again: bool,
+    ) -> Outcome {
+        let mut worst = Outcome::Done;
+        for room in client.joined_rooms() {
+            if !matches!(room.get_member(user).await, Ok(Some(_))) {
+                continue;
+            }
+            let outcome = self.look_for_missed_changes_in(&room, user, again).await;
+            let outcome = outcome.unwrap_or_else(|error| {
+                warn!(room_id = ?room.room_id(), "Couldn't look for missed changes: {error}");
+                Outcome::Failed
+            });
+            worst = worst.max(outcome);
+        }
+        worst
+    }
+
+    /// With `again`, what they sent since can be here already, so finding
+    /// something that is known doesn't mean that nothing is missing before it.
+    async fn look_for_missed_changes_in(
+        &self,
+        room: &Room,
+        user: &OwnedUserId,
+        again: bool,
+    ) -> Result<Outcome> {
+        let mut outcome = Outcome::Done;
         let redaction_rules = room.clone_info().room_version_rules_or_default().redaction;
         let mut token = None::<String>;
         let mut missed = Vec::new();
@@ -79,13 +177,18 @@ impl EventCacheInner {
                     Some((RelationType::Annotation, _)) => true,
                     _ => extract_redaction_target(event.raw(), &redaction_rules).is_some(),
                 };
-                if is_change && !knows_the_oldest && !event.kind.is_utd() {
+                if !is_change || knows_the_oldest {
+                    continue;
+                }
+                if event.kind.is_utd() {
+                    outcome = Outcome::WithoutKey;
+                } else {
                     missed.push(event);
                 }
             }
 
             // From before they were ignored.
-            if knows_the_oldest {
+            if knows_the_oldest && !again {
                 break;
             }
             token = answer.end;
@@ -95,7 +198,7 @@ impl EventCacheInner {
         }
 
         if missed.is_empty() {
-            return Ok(());
+            return Ok(outcome);
         }
         missed.reverse();
 
@@ -103,11 +206,30 @@ impl EventCacheInner {
         let mut update = matrix_sdk_base::sync::JoinedRoomUpdate::default();
         update.timeline = Timeline { limited: false, prev_batch: None, events: missed };
         updates.joined.insert(room.room_id().to_owned(), update);
-        self.handle_room_updates(updates).await
+        self.handle_room_updates(updates).await?;
+        Ok(outcome)
     }
 
     async fn has_event(&self, room: &Room, event_id: &OwnedEventId) -> Result<bool> {
         let caches = self.all_caches_for_room(room.room_id()).await?;
         Ok(caches.room.find_event(event_id).await?.is_some())
+    }
+}
+
+async fn load_waiting(client: &Client) -> BTreeSet<OwnedUserId> {
+    let saved = client.state_store().get_custom_value(WAITING).await.ok().flatten();
+    saved.and_then(|saved| serde_json::from_slice(&saved).ok()).unwrap_or_default()
+}
+
+async fn save_waiting(client: &Client, waiting: &BTreeSet<OwnedUserId>) {
+    let store = client.state_store();
+    let saved = if waiting.is_empty() {
+        store.remove_custom_value(WAITING).await.map(drop)
+    } else {
+        let waiting = serde_json::to_vec(waiting).expect("a list of names");
+        store.set_custom_value(WAITING, waiting).await.map(drop)
+    };
+    if let Err(error) = saved {
+        warn!("Couldn't keep whose changes are missing: {error}");
     }
 }
