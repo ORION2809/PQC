@@ -776,6 +776,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .tile-name { position: absolute; left: 0.5rem; bottom: 0.5rem; display: flex; align-items: center; gap: 0.3125rem; padding: 0.1875rem 0.625rem; border-radius: 0.75rem; background: rgb(4 18 19 / 0.65); backdrop-filter: blur(8px); font-size: 0.8125rem; font-weight: 550; max-width: calc(100% - 1rem); }
 .tile-wait { position: absolute; top: 0.625rem; left: 50%; translate: -50%; padding: 0.1875rem 0.75rem; border-radius: 0.75rem; background: rgb(4 18 19 / 0.65); font-size: 0.8125rem; white-space: nowrap; }
 .call-strip { position: absolute; right: 1.75rem; bottom: 0.75rem; display: flex; gap: 0.625rem; max-width: calc(100% - 3.5rem); overflow-x: auto; padding: 0.25rem; }
+.tile-pick { flex: none; }
 .call-strip .tile { width: 10.5rem; aspect-ratio: 4 / 3; flex: none; box-shadow: var(--shadow); }
 .call .dialog { color: var(--ink); }
 
