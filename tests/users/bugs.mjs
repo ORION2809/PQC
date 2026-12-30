@@ -3448,6 +3448,25 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !seen.made || !seen.accepted ? null : `${seen.after} ${seen.then}` !== 'for Cleo,Cleo for Cleo,Cleo', seen }
     },
   },
+  B156: {
+    words: 'On a slow line: whoever deletes a chat and goes on to another one meanwhile finds that one closed when the answer comes',
+    async run({ ann, pair }, c) {
+      const vic = (await c.add(`vic${Date.now() % 10000}`, ['desktop'])).gadgets[0]
+      const room = await c.together(ann.owner, [vic.owner])
+      const row = ann.page.locator(`[data-room="${room}"]`)
+      let gone, closed
+      try {
+        await ann.enter(room); await ann.button('Chat details').click(); await wait(400)
+        await ann.page.locator('.details .row', { hasText: 'Delete chat' }).click(); await wait(400)
+        ann.engine.line.set('slow')
+        await ann.page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click(); await wait(60)
+        await ann.page.keyboard.press('Escape'); await ann.page.locator(`[data-room="${pair}"]`).click()
+        closed = await until(async () => (await ann.look()).title !== 'Ben', 25_000)
+        gone = !(await row.count())
+      } finally { ann.engine.line.set('good') }
+      return { there: closed ? true : gone ? false : null, seen: { gone, closed: Boolean(closed), title: (await ann.look()).title } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
