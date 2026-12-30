@@ -180,6 +180,14 @@ setting that the server can read and write, so a message gets the time that its 
 text box when they sent it. Synapse keeps the ciphertext of deleted events for a day, and
 files until their 30 days are over, both without any key. Someone can always take a picture of a screen.
 
+One key of a group session opens up to a hundred messages, so it stays on the devices and in the backup when
+one of them goes. It goes two days after the last of them did, by the server's clock, and only when the
+chat is on the device from its first message to its newest: a device that lacks a part of it can't say
+what the key still opens. Until then, whoever kept the sealed messages from the server and later gets
+hold of a device with its passcode, or of the recovery key, can open what those keys open, also messages
+that are deleted or have disappeared. When someone deletes a whole chat, its keys go at once, from all
+their devices and from the backup.
+
 ## 7. Calls
 
 Calls, two people included, go through LiveKit with its frame encryption on.

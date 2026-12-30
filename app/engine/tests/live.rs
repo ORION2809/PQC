@@ -1957,6 +1957,22 @@ async fn ask(server: &str, token: &str, path: &str) -> (u16, Value) {
     )
 }
 
+/// Sign in without the engine.
+async fn token_of(server: &str, user: &str) -> String {
+    let login = json!({
+        "type": "m.login.password", "password": PASSWORD,
+        "identifier": { "type": "m.id.user", "user": user },
+    });
+    let answer = matrix_sdk::reqwest::Client::new()
+        .post(format!("{server}/_matrix/client/v3/login"))
+        .body(login.to_string())
+        .send()
+        .await
+        .unwrap();
+    let answer: Value = serde_json::from_str(&answer.text().await.unwrap()).unwrap();
+    answer["access_token"].as_str().unwrap().to_owned()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_recovery_key_makes_a_new_backup() {
     let Some(server) = server() else { return };
@@ -1976,18 +1992,7 @@ async fn a_new_recovery_key_makes_a_new_backup() {
         .await;
     alice.sees(&room, "before").await;
 
-    let login = json!({
-        "type": "m.login.password", "password": PASSWORD,
-        "identifier": { "type": "m.id.user", "user": alice_id },
-    });
-    let answer = matrix_sdk::reqwest::Client::new()
-        .post(format!("{server}/_matrix/client/v3/login"))
-        .body(login.to_string())
-        .send()
-        .await
-        .unwrap();
-    let answer: Value = serde_json::from_str(&answer.text().await.unwrap()).unwrap();
-    let token = answer["access_token"].as_str().unwrap();
+    let token = &token_of(&server, &alice_id).await;
     let (_, old) = ask(&server, token, "/room_keys/version").await;
     let old_version = format!("/room_keys/version/{}", old["version"].as_str().unwrap());
 
@@ -2888,6 +2893,96 @@ async fn a_deleted_chat_goes_from_all_own_devices_with_its_files() {
         let list = one.run("rooms.list", json!({})).await;
         assert_eq!(list["rooms"].as_array().unwrap().len(), 1);
     }
+
+    // With its keys someone could still open what the server may have kept.
+    let token = token_of(&server, &bob_id).await;
+    let (_, backup) = ask(&server, &token, "/room_keys/version").await;
+    let version = backup["version"].as_str().unwrap();
+    let all = format!("/room_keys/keys?version={version}");
+    let mut left = 1;
+    for _ in 0..40 {
+        let (_, all) = ask(&server, &token, &all).await;
+        let keys = |room: &str| {
+            all["rooms"][room]["sessions"]
+                .as_object()
+                .map_or(0, |all| all.len())
+        };
+        assert!(keys(&stays) > 0, "the other chat lost its keys");
+        left = keys(&gone);
+        if left == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(left, 0, "its keys are still in the backup");
+}
+
+/// One key opens many messages. It goes with the last of them, and not before that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_that_opens_nothing_any_more_goes() {
+    let Some(server) = server() else { return };
+    // In place of two days. SAFETY: the tests run one after the other.
+    unsafe { std::env::set_var("NACRE_SPARE_KEYS", "3000") };
+    let ((alice, alice_id, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    unsafe { std::env::remove_var("NACRE_SPARE_KEYS") };
+    let room = chat(&alice, &bob, &bob_id).await;
+    let mut said = Vec::new();
+    for (who, text) in [(&alice, "first"), (&alice, "second"), (&bob, "stays")] {
+        who.run("timeline.send", json!({ "room": room, "text": text }))
+            .await;
+        alice.sees(&room, text).await;
+        said.push(bob.sees(&room, text).await["event"].clone());
+    }
+    // The chat has to be here from its start. Otherwise a key can belong to what is missing.
+    for who in [&alice, &bob] {
+        for _ in 0..20 {
+            let older = who.run("timeline.older", json!({ "room": room })).await;
+            if older["at_start"] == true {
+                break;
+            }
+        }
+    }
+    let tokens = (
+        token_of(&server, &alice_id).await,
+        token_of(&server, &bob_id).await,
+    );
+    let keys = async |token: &str| {
+        let (_, backup) = ask(&server, token, "/room_keys/version").await;
+        let version = backup["version"].as_str().unwrap();
+        let path = format!("/room_keys/keys?version={version}");
+        let (_, all) = ask(&server, token, &path).await;
+        let keys = all["rooms"][&room]["sessions"].as_object();
+        keys.map_or(0, |keys| keys.len())
+    };
+    let becomes = async |token: &str, wanted: usize| {
+        for _ in 0..60 {
+            if keys(token).await == wanted {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        false
+    };
+    assert!(becomes(&tokens.0, 2).await && becomes(&tokens.1, 2).await);
+
+    let delete = async |event: &Value| {
+        alice
+            .run("timeline.delete", json!({ "room": room, "event": event }))
+            .await;
+    };
+    delete(&said[0]).await;
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert_eq!(
+        keys(&tokens.1).await,
+        2,
+        "the second message still needs it"
+    );
+    delete(&said[1]).await;
+    assert!(becomes(&tokens.1, 1).await, "it opens nothing any more");
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    assert_eq!(keys(&tokens.1).await, 1, "a message that is there needs it");
+    assert_eq!(keys(&tokens.0).await, 2, "Alice can still send with it");
 }
 
 /// The server deletes messages after a while. The phone's own copy has to stay, also for someone who
@@ -3178,14 +3273,16 @@ async fn a_deletion_that_was_cut_short_is_finished_at_the_next_start() {
     between.set(|_| None);
     for _ in 0..80 {
         if bobs_hand.left_of(&room, &alice_id).await == 0 {
+            // A chat that was just opened can be empty for a moment.
             let items = alice.run("timeline.open", json!({ "room": room })).await["items"].clone();
             let mut items = items.as_array().unwrap().iter();
-            assert!(items.any(|item| item["kind"] == "deleted"));
-            return;
+            if items.any(|item| item["kind"] == "deleted") {
+                return;
+            }
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    panic!("the edit is still on the server");
+    panic!("the edit is still on the server, or the message still shows");
 }
 
 /// Everyone in a chat may write call entries, and could write over someone else's twice, so that the

@@ -22,7 +22,7 @@
 
 use std::collections::HashSet;
 
-use matrix_sdk_base::{event_cache::Event, sync::RoomUpdates, sync::Timeline};
+use matrix_sdk_base::{sync::RoomUpdates, sync::Timeline};
 use matrix_sdk_common::serde_helpers::{extract_redaction_target, extract_relation};
 use ruma::{OwnedEventId, OwnedUserId, events::relation::RelationType};
 use tracing::warn;

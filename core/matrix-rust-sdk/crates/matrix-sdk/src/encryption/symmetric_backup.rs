@@ -13,8 +13,9 @@ use ruma::{
     OwnedRoomId, RoomId,
     api::{
         client::backup::{
-            RoomKeyBackup, add_backup_keys, create_backup_version, delete_backup_version,
-            get_backup_keys, get_backup_keys_for_session, get_latest_backup_info,
+            RoomKeyBackup, add_backup_keys, create_backup_version, delete_backup_keys_for_room,
+            delete_backup_keys_for_session, delete_backup_version, get_backup_keys, get_backup_keys_for_session,
+            get_latest_backup_info,
         },
         error::ErrorKind,
     },
@@ -349,22 +350,61 @@ impl SymmetricBackup {
 
     /// Delete the backup from the server and forget its key.
     pub async fn delete(&self) -> Result<()> {
+        for version in self.versions().await? {
+            self.delete_version(version).await?;
+        }
+        self.client.state_store().remove_custom_value(STATE_KEY).await?;
+        Ok(())
+    }
+
+    /// Delete the keys of one room from the backup.
+    ///
+    /// They are what is left on the server of a chat that was deleted.
+    pub async fn forget_room(&self, room_id: &RoomId) -> Result<()> {
+        for version in self.versions().await? {
+            let request =
+                delete_backup_keys_for_room::v3::Request::new(version, room_id.to_owned());
+            match self.client.send(request).await {
+                Err(error) if !is_not_found(&error) => return Err(error.into()),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Delete one key from the backup.
+    ///
+    /// For one that opens nothing any more, because all of its messages are
+    /// deleted.
+    pub async fn forget_session(&self, room_id: &RoomId, session_id: &str) -> Result<()> {
+        for version in self.versions().await? {
+            let request = delete_backup_keys_for_session::v3::Request::new(
+                version,
+                room_id.to_owned(),
+                session_id.to_owned(),
+            );
+            match self.client.send(request).await {
+                Err(error) if !is_not_found(&error) => return Err(error.into()),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// All backups of this user that the server can still have.
+    async fn versions(&self) -> Result<Vec<String>> {
         let mut versions = Vec::new();
         if let Some(state) = self.state().await? {
             versions.push(state.version.clone());
             versions.extend(state.old.iter().cloned());
         }
-        // The one that another device made as well.
+        // Another device can have made a new one meanwhile.
         if let Some(backup) = self.server_backup().await?
             && !versions.contains(&backup.version)
         {
             versions.push(backup.version);
         }
-        for version in versions {
-            self.delete_version(version).await?;
-        }
-        self.client.state_store().remove_custom_value(STATE_KEY).await?;
-        Ok(())
+        Ok(versions)
     }
 
     async fn delete_old(&self, mut state: State) -> Result<()> {

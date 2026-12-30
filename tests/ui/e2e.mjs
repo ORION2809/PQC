@@ -275,6 +275,10 @@ if (phone === 'android') {
     await T.evaluate(() => void (window.sameApp = true))
     const front = () => /ResumedActivity.*nacre/.test(adb('dumpsys', 'activity', 'activities'))
     check(front(), 'the app isn’t in front, so this proves nothing')
+    if (+adb('getprop', 'ro.build.version.sdk') >= 31) {
+      const ours = adb('dumpsys', 'window', 'windows').split(/\n(?= *Window #)/).find((one) => one.includes('nacre/')) ?? ''
+      check(/HIDE_NON_SYSTEM_OVERLAY_WINDOWS/.test(ours), `another app can lay something over this one: ${ours.split('\n').filter((line) => /fl=|mAttrs/.test(line)).join(' ').slice(0, 400)}`)
+    }
     await tomas.back()
     await until(async () => !front(), 'back does nothing in the list of chats')
     adb('am', 'start', '-n', 'io.github.orion2809.nacre/.MainActivity')

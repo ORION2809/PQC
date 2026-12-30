@@ -174,6 +174,23 @@ impl GroupSessionManager {
         }
     }
 
+    /// Not part of the upstream SDK: see `OlmMachine::forget_room_keys`.
+    pub async fn forget(&self, room_id: &RoomId) -> StoreResult<()> {
+        self.sessions.sessions_being_shared.write().retain(|_, one| one.room_id() != room_id);
+        self.sessions.sessions.write().remove(room_id);
+        self.store.delete_room_keys(room_id).await?;
+
+        Ok(())
+    }
+
+    /// Not part of the upstream SDK: whether the next message in this room can
+    /// be encrypted with this session.
+    pub async fn is_in_use(&self, room_id: &RoomId, session_id: &str) -> bool {
+        self.sessions.get_or_load(room_id).await.is_some_and(|session| {
+            session.session_id() == session_id && !session.expired() && !session.invalidated()
+        })
+    }
+
     pub async fn mark_request_as_sent(&self, request_id: &TransactionId) -> StoreResult<()> {
         let Some(session) = self.sessions.remove_from_being_shared(request_id) else {
             return Ok(());
