@@ -25,6 +25,7 @@ mod gone;
 mod http;
 mod keys;
 mod memory;
+mod newest;
 mod reactions;
 mod reads;
 mod rooms;
@@ -206,7 +207,10 @@ impl Engine {
         let mut tries = 0;
         let answer = loop {
             let from = Instant::now();
-            let answer = self.carry_out(area, command, args.clone()).await;
+            let answer = tokio::select! {
+                answer = self.carry_out(area, command, args.clone()) => answer,
+                full = self.waits_for_space(area) => Err(full),
+            };
             let brief = |error: &Error| {
                 ["offline", "slow_down"].contains(&error.code)
                     && from.elapsed() < Duration::from_secs(2)
@@ -221,6 +225,14 @@ impl Engine {
             }
             tokio::time::sleep(tries * Duration::from_millis(600)).await;
         };
+        // Two commands can wait for the same answer of the server. If it can't be saved, only the first
+        // one hears why, and for the other one it looks as if the server had said nothing.
+        let answer = match answer {
+            Err(error) if error.code == "offline" && ["rooms", "people"].contains(&area) => {
+                Err(self.full_disk().await.unwrap_or(error))
+            }
+            answer => answer,
+        };
         // Someone locked the app or signed out meanwhile. What this found, or why it broke off, is no
         // longer for the screen. That something is done says nothing, and whoever hears that a
         // message wasn't taken sends it again.
@@ -232,6 +244,29 @@ impl Engine {
             return Err(Error::new("locked", "Unlock the app first."));
         }
         answer?.ok_or_else(|| Error::bad_request(format!("Unknown command {command}")))
+    }
+
+    /// What arrives while the disk is full is held until there's space, and with it the keys. Some
+    /// commands need those, and wait with it. Whoever gave one hears why, instead of nothing.
+    /// Making an account or keys is never broken off in the middle.
+    async fn waits_for_space(&self, area: &str) -> Error {
+        if !["rooms", "people", "timeline"].contains(&area) {
+            return std::future::pending().await;
+        }
+        loop {
+            tokio::time::sleep(Duration::from_secs(7)).await;
+            if let Some(full) = self.full_disk().await {
+                return full;
+            }
+        }
+    }
+
+    async fn full_disk(&self) -> Option<Error> {
+        let file = self.0.dir.join("space.tmp");
+        let written = tokio::fs::write(&file, vec![0; 256 * 1024]).await;
+        let _ = tokio::fs::remove_file(&file).await;
+        let error = written.err()?;
+        error::of_a_full_disk(&error)
     }
 
     async fn carry_out(&self, area: &str, command: &str, args: Value) -> Result<Option<Value>> {

@@ -4,13 +4,39 @@ import { gist } from './format'
 import { inApp } from './engine'
 import { unmarked } from './names'
 import { hasPassed } from './shown'
-import { notify, openChat, openRoom, rooms } from './store'
+import { notify, openChat, openRoom, recoveryKept, rooms, Store } from './store'
 import { closeWindows, inView, PHONE } from './system'
 import type { AppState, RoomSummary } from './types'
 
+/** Whether the system shows what this app reports. A phone only does once the person allowed it. */
+export const permitted = new Store(true)
+
+/** Looks again, because the person can allow it in the system's settings at any time. */
+export async function askSystem() {
+  if (inApp && PHONE) {
+    const { invoke } = await import('@tauri-apps/api/core')
+    // The page still believes what was true when the app started. Asked now, it learns it without a question to the person.
+    if (Notification.permission !== 'granted' && (await invoke('plugin:notification|is_permission_granted').catch(() => null))) await Notification.requestPermission()
+  }
+  permitted.set('Notification' in window && Notification.permission === 'granted')
+}
+
 export async function allowNotifications(): Promise<boolean> {
   if (!('Notification' in window)) return false
-  return (await Notification.requestPermission()) === 'granted'
+  const allowed = (await Notification.requestPermission()) === 'granted'
+  permitted.set(allowed)
+  return allowed
+}
+
+/**
+ * Android shows nothing until the person allowed it. The app asks once, when there's a chat that something
+ * can come from. An iPhone lets no app work in the background, so there it's asked in the settings.
+ */
+function askOnce() {
+  if (!/Android/.test(navigator.userAgent) || !('Notification' in window) || localStorage.getItem('notifications-asked')) return
+  if (!notify.get().on || !rooms.get()?.length || !recoveryKept.get() || !inView()) return
+  localStorage.setItem('notifications-asked', 'true')
+  void allowNotifications().catch(() => {})
 }
 
 /** Shows what's new while the app runs. Nothing about it leaves the device. */
@@ -19,6 +45,8 @@ export function useNotifications(state: AppState) {
   useEffect(() => {
     if (!me) return
     let before: Map<string, RoomSummary> | null = null
+    const asking = [rooms, recoveryKept].map((store) => store.subscribe(askOnce))
+    askOnce()
     const stop = rooms.subscribe(() => {
       const list = rooms.get()
       if (!list) return
@@ -40,6 +68,7 @@ export function useNotifications(state: AppState) {
     })
     return () => {
       stop()
+      for (const one of asking) one()
       document.title = 'Nacre'
     }
   }, [me])
@@ -62,53 +91,61 @@ function show(room: RoomSummary, me: string) {
     : show_content
       ? gist(room.preview?.content, me, room.preview?.sender, room.preview?.name)
       : 'New message'
-  const note = post(room, body, room.id)
-  if (note) shown.set(room.id, { at: room.at ?? 0, note })
+  const close = post(room, body, room.id)
+  if (close) shown.set(room.id, { at: room.at ?? 0, close })
 }
 
 /** The last notification of each chat, and when what it says was written. */
-const shown = new Map<string, { at: number; note: Notification }>()
+const shown = new Map<string, { at: number; close: () => void }>()
 
 function takeBack(room: string) {
-  const { note } = shown.get(room)!
+  shown.get(room)!.close()
   shown.delete(room)
-  if (inApp && PHONE) remove([room])
-  // On a computer the app's notifications belong to the system, and this one can't be reached.
-  else if (!inApp) note.close()
 }
 
-function remove(tags: string[]) {
+/** Windows and Macs keep theirs until the person takes them away. */
+async function remove(tags: string[]) {
   const notifications = tags.map((tag) => ({ id: number(tag) }))
-  void import('@tauri-apps/api/core').then(({ invoke }) => invoke('plugin:notification|remove_active', { notifications })).catch(() => {})
+  await import('@tauri-apps/api/core').then(({ invoke }) => invoke('plugin:notification|remove_active', { notifications })).catch(() => {})
 }
 
 /** Someone calls, or called and nobody answered. */
 export function showCall(room: RoomSummary, body: string) {
   if (room.muted || inView()) return
-  const note = post(room, body, `call ${room.id}`)
-  if (note) calls.set(room.id, note)
+  const close = post(room, body, `call ${room.id}`)
+  if (close) calls.set(room.id, close)
 }
-const calls = new Map<string, Notification>()
+const calls = new Map<string, () => void>()
 
 /** Someone answered or declined, here or on another device. Then nothing rings any more. */
 export function endCall(room: string) {
-  if (inApp && PHONE) remove([`call ${room}`])
-  else if (!inApp) calls.get(room)?.close()
+  // An app that started again doesn't know what it showed before.
+  if (inApp) void remove([`call ${room}`])
+  else calls.get(room)?.()
   calls.delete(room)
 }
 
-function post(room: RoomSummary, body: string, tag: string) {
+/** Shows it, and gives back what takes it away again. */
+function post(room: RoomSummary, body: string, tag: string): (() => void) | undefined {
   const { on, show_content } = notify.get()
   if (!on || !('Notification' in window) || Notification.permission !== 'granted') return
-  // A phone needs a number and a drawing of one color. It gives the chat back when someone taps.
-  const phone = { id: number(tag), icon: 'ic_stat_nacre', extra: { room: room.id } }
-  const note = new Notification(show_content ? room.name : 'Nacre', { body: LINUX ? unmarked(body) : body, tag, silent: false, ...(PHONE ? phone : { icon: './icon.svg' }) })
-  note.onclick = () => {
-    window.focus()
-    follow(room.id)
-    note.close()
+  const title = show_content ? room.name : 'Nacre'
+  const words = { body: LINUX ? unmarked(body) : body, tag, silent: false }
+  if (!inApp) {
+    const note = new Notification(title, { ...words, icon: './icon.svg' })
+    note.onclick = () => {
+      window.focus()
+      follow(room.id)
+      note.close()
+    }
+    return () => note.close()
   }
-  return note
+  // The system knows it by a number, and gives the chat back when someone presses it. A phone wants a drawing of one color.
+  const show = () => void new Notification(title, { ...words, id: number(tag), extra: { room: room.id }, ...(PHONE && { icon: 'ic_stat_nacre' }) } as NotificationOptions)
+  // On Linux the older one of the same chat would stay next to it.
+  if (LINUX) void remove([tag]).then(show)
+  else show()
+  return () => void remove([tag])
 }
 
 /** Many desktops on Linux read the text of a notification as a little page, with links and pictures. */
@@ -117,7 +154,7 @@ const LINUX = inApp && !PHONE && navigator.userAgent.includes('Linux')
 /** The same number for the same words, so that a newer notification takes the place of an older one. */
 const number = (text: string) => [...text].reduce((sum, letter) => (Math.imul(sum, 31) + letter.codePointAt(0)!) | 0, 7)
 
-if (inApp && PHONE) {
+if (inApp) {
   void import('@tauri-apps/api/core').then(({ addPluginListener }) => {
     void addPluginListener('notification', 'actionPerformed', ({ notification }: { notification?: { extra?: { room?: string } } }) => {
       if (notification?.extra?.room) follow(notification.extra.room)
@@ -126,9 +163,10 @@ if (inApp && PHONE) {
     const seen = () => {
       const room = openRoom.get()
       if (!room || !inView()) return
-      remove([room, `call ${room}`])
+      void remove([room, `call ${room}`])
     }
     openRoom.subscribe(seen)
     document.addEventListener('visibilitychange', seen)
+    document.addEventListener('visibilitychange', () => void (inView() && askSystem()))
   })
 }

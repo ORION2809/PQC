@@ -4,6 +4,7 @@ import { createHmac } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { BLUE, share } from './camera.mjs'
 import { person } from './person.mjs'
 
 const need = createRequire(join(dirname(fileURLToPath(import.meta.url)), '../../app/ui/package.json'))
@@ -114,7 +115,7 @@ export async function listenIn(profile, picture) {
   const spy = await visitor(profile)
   try {
     const token = ticket({ room, roomJoin: true, canSubscribe: true, canPublish: false })
-    const got = await spy.page.evaluate(async ([url, token]) => {
+    const got = await spy.page.evaluate(async ([url, token, share, color]) => {
       const { Room } = window.LivekitClient
       const room = new Room()
       await room.connect(url, token)
@@ -125,20 +126,17 @@ export async function listenIn(profile, picture) {
       const tracks = all()
       const shown = new Map(tracks.map((track) => [track, track.attach()]))
       document.body.append(...shown.values())
-      // The test camera sends a picture that is nearly all green.
-      const green = (video) => {
-        const canvas = Object.assign(document.createElement('canvas'), { width: 64, height: 36 })
-        const context = canvas.getContext('2d')
-        context.drawImage(video, 0, 0, 64, 36)
-        const { data } = context.getImageData(0, 0, 64, 36)
-        let count = 0
-        for (let at = 0; at < data.length; at += 4) if (data[at] < 110 && data[at + 1] > 100 && data[at + 2] < 60 && data[at + 3] > 0) count++
-        return +(count / (64 * 36)).toFixed(2)
+      // How much of it looks like what the test cameras send.
+      const [paper, like] = [Object.assign(document.createElement('canvas'), { width: 64, height: 36 }).getContext('2d', { willReadFrequently: true }), eval(`(${share})`)]
+      const picture = (video) => {
+        paper.clearRect(0, 0, 64, 36)
+        paper.drawImage(video, 0, 0, 64, 36)
+        return like(paper.getImageData(0, 0, 64, 36).data, color)
       }
       const received = async (track) => [...(await track.receiver.getStats()).values()].find((one) => one.type === 'inbound-rtp')?.bytesReceived ?? 0
       // The most that any moment looked like it, not only the last one.
       const most = new Map()
-      const glance = () => { for (const [track, one] of shown) if (track.kind === 'video' && one.videoWidth) most.set(track, Math.max(most.get(track) ?? 0, green(one))) }
+      const glance = () => { for (const [track, one] of shown) if (track.kind === 'video' && one.videoWidth) most.set(track, Math.max(most.get(track) ?? 0, picture(one))) }
       const glances = setInterval(glance, 40)
       // How large the packets of the sound are.
       const sizes = new Map(tracks.filter((one) => one.kind === 'audio').map((track) => [track, new Set()]))
@@ -160,7 +158,7 @@ export async function listenIn(profile, picture) {
       clearInterval(glances)
       window.room = room
       return found
-    }, [LIVEKIT, token])
+    }, [LIVEKIT, token, share.toString(), BLUE])
     await spy.page.screenshot({ path: picture, fullPage: true })
     return got
   } finally {

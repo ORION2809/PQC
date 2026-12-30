@@ -497,6 +497,7 @@ impl SupportedPathBuilder for path_builder::SinglePath {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use std::{
+        future::IntoFuture,
         num::NonZeroUsize,
         sync::{
             Arc,
@@ -584,5 +585,30 @@ mod tests {
 
         assert_eq!(counter.load(Ordering::SeqCst), 254, "Not all requests passed through");
         bg_task.abort();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[async_test]
+    async fn test_a_server_behind_its_gate_is_not_asked_for_ever() {
+        use ruma::api::client::account::whoami;
+        use wiremock::{Mock, matchers::path_regex};
+
+        let server = MatrixMockServer::new().await;
+        // As the app does it, without a limit of its own.
+        let client = server
+            .client_builder()
+            .on_builder(|builder| builder.request_config(RequestConfig::default()))
+            .build()
+            .await;
+        Mock::given(path_regex("/account/whoami$"))
+            .respond_with(ResponseTemplate::new(502).set_body_string("<h1>Bad gateway</h1>"))
+            .expect(2)
+            .mount(server.server())
+            .await;
+
+        let asked = client.send(whoami::v3::Request::new()).into_future();
+        let answer = tokio::time::timeout(Duration::from_secs(10), asked).await;
+
+        assert!(answer.expect("it gives up").unwrap_err().is_from_the_gate());
     }
 }

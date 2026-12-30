@@ -19,3 +19,9 @@ override fun onCreateInputConnection(field: android.view.inputmethod.EditorInfo)
         field.imeOptions = field.imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         return connection
     }"""
+# Android may end the process that draws the page, for its memory. Without an answer it then closes the
+# whole app, in front of the person's eyes. See MainActivity.pageGone.
+WRY_RUSTWEBVIEWCLIENT_CLASS_EXTENSION = """
+override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+        return (view.context as? MainActivity)?.pageGone() ?: false
+    }"""

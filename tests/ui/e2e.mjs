@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { film, share } from './camera.mjs'
 import { adb as askPhone, device, phoneAway, phoneThere } from './device.mjs'
 import { DESKTOP, person, PHONE, SERVER } from './person.mjs'
 import { listenIn, speakAs, switchOn, takeAway, newestRoom, ticket } from './outsider.mjs'
@@ -17,6 +18,7 @@ import { ALGORITHM, proxy } from './proxy.mjs'
 const only = process.env.ONLY?.split(',')
 const out = process.argv[2] ?? mkdtempSync(join(tmpdir(), 'nacre-e2e-'))
 mkdirSync(out, { recursive: true })
+process.env.NACRE_WINDOW_CAMERA = film(join(tmpdir(), `nacre-camera-${process.pid}.y4m`))
 const id = Date.now().toString(36)
 const DOMAIN = process.env.NACRE_TEST_DOMAIN ?? 'pqc.localhost'
 /** Synapse and the ticket service behind one address, as on a real server. */
@@ -118,6 +120,7 @@ writeFileSync(file('list.txt'), 'rope\npaint\nsandpaper\n')
 
 const mira = (people.mira = await person(`mira${id}`, DESKTOP))
 // Tomás has the phone: a window of that size, or the app on an emulator.
+process.env.NACRE_ASKS = 'yes'
 const tomas = (people.tomas = await (phone ? device(phone, FRONT) : person(`tomas${id}`, PHONE)))
 const [M, T] = [mira.page, tomas.page]
 const settings = async (one, page) => {
@@ -168,7 +171,10 @@ await step(['U3'], 'Empty states say what to do', async () => {
   await M.getByText('Start your first chat').waitFor()
   await M.getByText('Pick a chat').waitFor()
 })
+// Android's question lies on top of the app as soon as there's a chat, so someone has to answer it while the next step runs.
+let answered
 await step(['C2', 'C3', 'C5'], 'A chat starts, the invitation is accepted, and the first message is there', async () => {
+  answered = phone === 'android' ? tomas.app.allow('POST_NOTIFICATIONS') : null
   await invite(mira, 'tomas', 'Tomás')
   await mira.say('Hej Tomás! Did you find the boat?')
   await T.getByTestId('invite').waitFor()
@@ -184,6 +190,11 @@ await step(['C2', 'C3', 'C5'], 'A chat starts, the invitation is accepted, and t
   await mira.say('Saturday is good. I’ll ask Ines for the key.')
   await M.locator('.meta .read').first().waitFor()
 })
+if (phone === 'android') {
+  await step(['U4'], 'Android asks whether the app may show notifications', async () => {
+    check(await answered, 'the app never asked')
+  })
+}
 await step(['C4'], 'Reply, react, edit, delete, copy', async () => {
   await menu(mira, 'needs paint', 'Reply')
   await mira.say('What color?')
@@ -362,7 +373,9 @@ await step(['C6'], 'Photo with caption, video, file and voice message', async ()
   }
   // WebKit on Linux has no recorder.
   if (phone !== 'desktop') {
+    const allowed = phone === 'android' ? tomas.app.allow('RECORD_AUDIO') : true
     await tomas.button('Record a voice message').click()
+    check(await allowed, 'the app never asked for the microphone')
     await wait(2000)
     await tomas.button('Send voice message').click()
     await M.locator('.sound-play').click()
@@ -438,6 +451,32 @@ if (phone === 'android') {
     await tomas.sees('Are you still there?')
     await until(async () => !notices().some((one) => /New message/.test(one)), 'the notice stays after the message was read')
   })
+  await step(['U4', 'U5'], 'Messages and calls reach an Android phone that lies on the table with its screen dark', async () => {
+    const adb = (...args) => askPhone(['shell', ...args], { maxBuffer: 1 << 26 }).toString()
+    const notices = () => adb('dumpsys', 'notification', '--noredact').split('NotificationRecord(').slice(1).filter((one) => one.includes('pkg=io.github.orion2809.nacre')).map((one) => one.match(/android\.text=\w+ \((.*)\)/)?.[1] ?? '')
+    adb('dumpsys', 'battery', 'unplug')
+    adb('input', 'keyevent', 'SLEEP')
+    await wait(2000)
+    try {
+      const said = adb('dumpsys', 'deviceidle', 'force-idle', 'deep')
+      check(/idle/i.test(said), `the phone doesn’t sleep: ${said}`)
+      await wait(5000)
+      await mira.say('Good night')
+      await until(async () => notices().includes('New message'), 'no notice of the message', 60_000)
+      await mira.button('Voice call').click()
+      await until(async () => notices().includes('Voice call'), 'no notice of the call', 40_000)
+      await mira.button('Leave the call').click()
+      const state = adb('dumpsys', 'deviceidle', 'get', 'deep').trim()
+      check(/IDLE/.test(state), `the phone woke up by itself: ${state}`)
+    } finally {
+      adb('dumpsys', 'deviceidle', 'unforce')
+      adb('dumpsys', 'battery', 'reset')
+      adb('input', 'keyevent', 'WAKEUP')
+      adb('wm', 'dismiss-keyguard')
+      adb('am', 'start', '-n', 'io.github.orion2809.nacre/.MainActivity')
+    }
+    await tomas.sees('Good night')
+  })
   await step(['U5'], 'Swept out of the list of open apps, the app opens again', async () => {
     await tomas.app.reopen(async () => {}, tomas.app.sweep)
     await tomas.chat('Mira').click()
@@ -478,7 +517,9 @@ await step(['V1', 'V3', 'P5'], 'A voice call rings, is answered, becomes a video
   await wait(600)
   await picture('tomas', '10-voice-call')
   await mira.button('Turn the camera on').click()
+  const seen = phone === 'android' ? tomas.app.allow('CAMERA') : true
   await tomas.button('Turn the camera on').click()
+  check(await seen, 'the app never asked for the camera')
   const playing = (page) => page.evaluate(() => [...document.querySelectorAll('.tile video')].filter((video) => video.videoWidth > 0 && video.currentTime > 0.5).length === 2)
   await until(() => playing(M), 'no video at Mira’s')
   await until(() => playing(T), 'no video at Tomás’')
@@ -639,19 +680,18 @@ await step(['P5', 'FORGE'], 'Someone in the media room without a key receives th
   // But those in the call see it. An emulator's microphone hears nothing.
   if (!phone) await until(() => M.evaluate(() => [...document.querySelectorAll('.tile')].some((one) => one.dataset.user.includes('tomas') && one.dataset.speaking === 'true')), 'nobody sees that Tomas speaks', 15_000)
   // A phone has a camera of its own, so there it only has to be a picture and not one flat colour.
-  await until(() => M.evaluate((phone) => {
-    const video = [...document.querySelectorAll('.tile video')].find((one) => one.closest('.tile').dataset.user.includes('tomas'))
-    if (!video?.videoWidth) return false
-    const context = Object.assign(document.createElement('canvas'), { width: 64, height: 36 }).getContext('2d')
-    context.drawImage(video, 0, 0, 64, 36)
-    if (phone) {
-      const { data } = context.getImageData(0, 0, 64, 36)
-      const light = [...data].filter((_, at) => at % 4 === 1)
-      return Math.max(...light) - Math.min(...light) > 40
-    }
-    const [red, greenish] = context.getImageData(20, 4, 1, 1).data
-    return red < 110 && greenish > 100
-  }, !!phone), 'the person in the call should see what the other camera sends')
+  await until(async () => {
+    const seen = await M.evaluate(() => {
+      const video = [...document.querySelectorAll('.tile video')].find((one) => one.closest('.tile').dataset.user.includes('tomas'))
+      if (!video?.videoWidth) return null
+      const context = Object.assign(document.createElement('canvas'), { width: 64, height: 36 }).getContext('2d')
+      context.drawImage(video, 0, 0, 64, 36)
+      return [...context.getImageData(0, 0, 64, 36).data]
+    })
+    if (!seen) return false
+    const light = seen.filter((_, at) => at % 4 === 1)
+    return phone ? Math.max(...light) - Math.min(...light) > 40 : share(seen) > 0.8
+  }, 'the person in the call should see what the other camera sends')
   // Now the media server sends something of its own, first under a name that isn't in the call,
   // then under the name of the one who is. It must not be shown, and not be heard.
   const look = (page) => page.evaluate(async () => {
@@ -1115,7 +1155,9 @@ await step(['P3'], 'A server that withholds, strips or swaps keys gets no classi
       // Not the one of the server before this one.
       await olaf.page.locator('.toast').waitFor({ state: 'detached' })
       await olaf.say(`secret for ${mode}`)
-      await olaf.page.locator('.toast', { hasText: 'Not sent' }).waitFor()
+      // A server that is away for a moment gets the message later, with the right keys. From any other it's refused.
+      if (mode === 'outage') await olaf.page.getByLabel('Waiting for a connection').first().waitFor()
+      else await olaf.page.locator('.toast', { hasText: 'Not sent' }).waitFor()
       const messages = network.messages
       await olaf.shot(join(out, `25-${mode}-sender.png`))
       await other.button('Accept').click()
@@ -1139,6 +1181,7 @@ await step(['P3'], 'A server that withholds, strips or swaps keys gets no classi
       await olaf.chat(`Eve ${mode}`).click()
       await olaf.say(`honest ${mode}`)
       await other.page.locator('.bubble', { hasText: `honest ${mode}` }).waitFor({ timeout: 90_000 })
+      if (mode === 'outage') await other.page.locator('.bubble', { hasText: 'secret for outage' }).waitFor()
       await olaf.button('Back to chats').click()
     }
     await other.app.close()

@@ -185,6 +185,11 @@ async function line(ports, seed, port = 0) {
     if (me.mode === 'nohistory' && /\/messages(\?|$)/.test(request.url)) return request.destroy()
     // 'files': only what asks for a file gets no answer, as on a connection that died halfway.
     if (me.mode === 'hang' || (me.mode === 'deaf' && /\/sync(\?|$)/.test(request.url)) || (me.mode === 'files' && /\/media\/.*download/.test(request.url))) return void me.counts.lost++
+    // 'gate': the server is being started again behind its gate. 'portal': a Wi-Fi answers everything with its own page.
+    if (me.mode === 'gate' || me.mode === 'portal') {
+      request.resume()
+      return void answer.writeHead(me.mode === 'gate' ? 502 : 200, { 'content-type': 'text/html' }).end('<!doctype html><title>Welcome</title><h1>One moment, please</h1>')
+    }
     // 'fullshare': the person has filled their share of the server's disk.
     if (me.mode === 'fullshare' && request.method === 'POST' && /\/media\/.*upload/.test(request.url)) {
       request.resume()
@@ -227,9 +232,12 @@ async function line(ports, seed, port = 0) {
         if (answer.destroyed) return
         if (request.socket.stale) return void from.resume()
         // 'late': what the server says to such a question is on its way for a long time.
-        setTimeout(() => { if (answer.destroyed) return void from.resume(); answer.writeHead(from.statusCode, from.headers); from.pipe(answer) }, me.late?.path.test(request.url) ? me.late.ms : 0)
-        // For whoever wants to see what the server said.
-        if (me.heard) { const parts = []; from.on('data', (part) => parts.push(part)); from.on('end', () => me.heard(request, from, Buffer.concat(parts))) }
+        setTimeout(() => {
+          if (answer.destroyed) return void from.resume()
+          answer.writeHead(from.statusCode, from.headers); from.pipe(answer)
+          // For whoever wants to see what the server said. Not before, or the device gets only the rest.
+          if (me.heard) { const parts = []; from.on('data', (part) => parts.push(part)); from.on('end', () => me.heard?.(request, from, Buffer.concat(parts))) }
+        }, me.late?.path.test(request.url) ? me.late.ms : 0)
         from.on('error', () => answer.destroy())
       })
       forward.on('error', () => answer.destroy())
@@ -249,7 +257,7 @@ async function line(ports, seed, port = 0) {
   me.set = (mode) => {
     me.mode = mode; me.unheard = null
     // What is on its way breaks off. A new network also means new connections.
-    if (mode === 'cut' || mode === 'moved' || mode === 'deaf') sockets.forEach((socket) => socket.destroy())
+    if (['cut', 'moved', 'deaf', 'gate', 'portal'].includes(mode)) sockets.forEach((socket) => socket.destroy())
     if (mode === 'moved') me.mode = 'good'
     if (mode === 'nonews') me.listening.forEach((socket) => socket.destroy())
     // What hung goes on hanging until the device gives up, as it does in a tunnel.

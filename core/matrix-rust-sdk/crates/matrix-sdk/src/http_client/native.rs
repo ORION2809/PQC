@@ -119,7 +119,15 @@ impl HttpClient {
             err: &HttpError,
             backon_suggested_timeout: Option<Duration>,
             has_retry_limit: bool,
+            num_attempts: u64,
         ) -> Option<Duration> {
+            // Not in the upstream SDK, which asks on for a quarter of an hour: a
+            // server that is started again behind its gate is as far away as one
+            // that can't be reached, and whoever waits for the answer hears so.
+            if !has_retry_limit && num_attempts >= GATE_ATTEMPTS && err.is_from_the_gate() {
+                return None;
+            }
+
             match err.retry_kind() {
                 RetryKind::Transient { retry_after } => {
                     // This bit is somewhat tricky but it's necessary so we
@@ -171,7 +179,8 @@ impl HttpClient {
         send_request
             .retry(make_backoff(&config))
             .adjust(|err, backon_suggested_timeout| {
-                adjust_backoff(err, backon_suggested_timeout, has_retry_limit)
+                let num_attempts = retry_count.load(Ordering::SeqCst) - 1;
+                adjust_backoff(err, backon_suggested_timeout, has_retry_limit, num_attempts)
             })
             .notify(|error, duration| {
                 warn!("Error {error:?} received, will retry in {duration:?}");
@@ -193,6 +202,11 @@ impl HttpClient {
         Ok(Self::new(settings.make_client()?, request_config))
     }
 }
+
+/// How often a request is sent in all when only the gate before the server
+/// answers.
+#[cfg(not(target_family = "wasm"))]
+const GATE_ATTEMPTS: u64 = 2;
 
 /// Interval between two HTTP/2 PING frames sent on a connection, used to
 /// detect connections which became dead, for instance after a network change.

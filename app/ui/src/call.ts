@@ -18,7 +18,7 @@ import {
 } from 'livekit-client'
 import MediaWorker from './media-worker?worker'
 import { code, listen, run, words } from './engine'
-import { hush } from './media'
+import { hush, whyNot } from './media'
 import { attempt, kept, ringing, say, Store } from './store'
 import { shortName } from './format'
 import { type Key, userOf, withKey } from './keys'
@@ -345,8 +345,8 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
     const room = live!.room
     const without = await switchOn(room)
     if (over()) return
-    if (without.mic) say('Allow the microphone, so that the others can hear you.', 'error')
-    if (without.camera) say('Allow the camera for Nacre in your system’s settings.', 'error')
+    if (without.mic) say(whyNot('microphone', without.mic, 'Allow the microphone, so that the others can hear you.'), 'error')
+    if (without.camera) say(whyNot('camera', without.camera), 'error')
     starting = false
     look()
     // It can have said so while this device was still connecting.
@@ -367,13 +367,16 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
  */
 async function switchOn(room: Room) {
   const me = room.localParticipant
-  const without = { mic: false, camera: false }
-  const failed = () => true
+  const without: { mic?: Error; camera?: Error } = {}
+  const worked = () => undefined
+  const failed = (error: Error) => error ?? new Error('unknown')
   for (let tries = 0; live?.room === room && tries < 10; tries++) {
     if (me.isMicrophoneEnabled !== wanted.mic) {
-      if (await me.setMicrophoneEnabled(wanted.mic).then(() => false, failed)) wanted.mic = !(without.mic = true)
+      without.mic = await me.setMicrophoneEnabled(wanted.mic).then(worked, failed)
+      if (without.mic) wanted.mic = false
     } else if (me.isCameraEnabled !== wanted.camera) {
-      if (await me.setCameraEnabled(wanted.camera).then(() => false, failed)) wanted.camera = !(without.camera = true)
+      without.camera = await me.setCameraEnabled(wanted.camera).then(worked, failed)
+      if (without.camera) wanted.camera = false
     } else break
   }
   return without
@@ -644,8 +647,8 @@ const later = (change: Partial<Call>) => {
 export async function setMic(on: boolean) {
   wanted.mic = on
   if (later({ mic: on }) && (on || !live)) return
-  await attempt(whileSwitching(live!.room.localParticipant.setMicrophoneEnabled(on)).catch(() => {
-    throw { message: 'Allow the microphone for Nacre in your system’s settings.' }
+  await attempt(whileSwitching(live!.room.localParticipant.setMicrophoneEnabled(on)).catch((error) => {
+    throw { message: whyNot('microphone', error) }
   }))
   look()
 }
@@ -653,8 +656,8 @@ export async function setMic(on: boolean) {
 export async function setCamera(on: boolean) {
   wanted.camera = on
   if (later({ camera: on }) && (on || !live)) return
-  await attempt(whileSwitching(live!.room.localParticipant.setCameraEnabled(on)).catch(() => {
-    throw { message: 'Allow the camera for Nacre in your system’s settings.' }
+  await attempt(whileSwitching(live!.room.localParticipant.setCameraEnabled(on)).catch((error) => {
+    throw { message: whyNot('camera', error) }
   }))
   look()
 }
@@ -664,10 +667,15 @@ export async function setScreen(on: boolean) {
     forgetShared()
     call.set((now) => now && { ...now, screen: false })
   }
-  if (!live || starting || recovering) return
-  // Closing the system's picker isn't a mistake.
+  if (!live) return
+  if (starting || recovering) return void (on && say('The call is still connecting. You can share your screen in a moment.'))
   const me = live.room.localParticipant
-  await whileSwitching(me.setScreenShareEnabled(on, { audio: true })).catch(() => {})
+  await whileSwitching(me.setScreenShareEnabled(on, { audio: true })).catch((error: Error) => {
+    // Closing the system's picker isn't a mistake.
+    if (!on || ['NotAllowedError', 'AbortError'].includes(error?.name)) return
+    console.warn('Sharing the screen failed', error)
+    if (live?.room.localParticipant === me) say('Your screen couldn’t be shared. Try again.', 'error')
+  })
   forgetShared()
   if (me.isScreenShareEnabled) for (const source of [Track.Source.ScreenShare, Track.Source.ScreenShareAudio]) {
     const track = me.getTrackPublication(source)?.track?.mediaStreamTrack.clone()

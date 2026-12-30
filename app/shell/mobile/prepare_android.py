@@ -37,6 +37,15 @@ if ".CallService" not in text:
         f'<property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="{html.escape(why)}" /></service>'
     )
     text = text.replace("</application>", f"    {service}\n    </application>", 1)
+# A library of the system's would fetch a font for emoji from Google's services at every start, for texts
+# that this app doesn't have. While it does, Android closes the app when those services restart.
+if "EmojiCompatInitializer" not in text:
+    text = text.replace("<manifest ", '<manifest xmlns:tools="http://schemas.android.com/tools" ', 1)
+    without = (
+        '<provider android:name="androidx.startup.InitializationProvider" android:authorities="${applicationId}.androidx-startup"'
+        ' android:exported="false" tools:node="merge"><meta-data android:name="androidx.emoji2.text.EmojiCompatInitializer" tools:node="remove" /></provider>'
+    )
+    text = text.replace("</application>", f"    {without}\n    </application>", 1)
 # The system's web view would tell Google how it is used and when it crashes, with this app's name, and
 # look up addresses there. It only ever shows the app's own page.
 for name, value in (("MetricsOptOut", "true"), ("EnableSafeBrowsing", "false")):
@@ -62,6 +71,13 @@ if rule not in (keep.read_text() if keep.exists() else ""):
     with keep.open("a") as file:
         file.write("\n" + rule)
 shutil.copytree(here / "android/res", main / "res", dirs_exist_ok=True)
+# The engine is by far the largest part. Packed, it takes a third of the time to download.
+gradle = main.parents[1] / "build.gradle.kts"
+text = gradle.read_text()
+if "useLegacyPackaging" not in text:
+    text, changed = re.subn(r"(?m)^android \{\n", "android {\n    packaging { jniLibs { useLegacyPackaging = true } }\n", text, count=1)
+    assert changed, "The Android project looks different now"
+    gradle.write_text(text)
 icons = here.parent / "icons/android"
 if icons.exists():
     shutil.copytree(icons, main / "res", dirs_exist_ok=True)

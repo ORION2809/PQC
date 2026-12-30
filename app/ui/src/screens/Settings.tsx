@@ -1,13 +1,14 @@
-import { ArrowLeft, Bell, Camera, ChevronRight, FileText, KeyRound, Laptop, LockKeyhole, LogOut, Palette, Shield, ShieldAlert, ShieldCheck, ShieldX, Trash2, UserRound, UserX } from 'lucide-react'
+import { ArrowLeft, Bell, Camera, ChevronRight, Download, FileText, KeyRound, Laptop, LockKeyhole, LogOut, Palette, Shield, ShieldAlert, ShieldCheck, ShieldX, Trash2, UserRound, UserX } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Avatar, Button, Confirm, Dialog, Field, onEnter, IconButton, Row, Switch, useQuiet } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { exactly, shortName } from '../format'
 import { lockNow } from '../lock'
 import { portrait } from '../media'
-import { allowNotifications } from '../notifications'
+import { DOWNLOAD, newer, RELEASES, version } from '../newest'
+import { allowNotifications, askSystem, permitted } from '../notifications'
 import { app, attempt, connection, identities, lockAfter, notify, readReceipts, say, shieldScreen, stayConnected, textSize, theme, type Theme, useStore } from '../store'
-import { PHONE, shieldScreenHere } from '../system'
+import { openLink, PHONE, shieldScreenHere } from '../system'
 import type { Person } from '../types'
 import { PersonRow } from './NewChat'
 import { Prove, Recovery, StartOver } from './Start'
@@ -29,6 +30,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
   useLayoutEffect(() => void shown.current?.parentElement?.scrollTo(0, page === 'main' ? place.current : 0), [page])
   const state = useStore(app)
   const profile = useProfile(page === 'main')
+  const [mine, next] = [useStore(version), useStore(newer)]
   const [leaving, setLeaving] = useState(false)
   const [unsent, setUnsent] = useState(false)
   /** What waits for a connection goes with the account, and nobody would know. */
@@ -45,6 +47,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
           <span><b>{profile?.name ?? shortName(state.user_id!)}</b><small>{state.user_id}</small></span>
           <ChevronRight size={18} aria-hidden />
         </button>
+        {next && <Row icon={Download} title={`Version ${next} is out`} hint={`You have ${mine}. Install it over this one, and your chats stay.`} onClick={() => void attempt(openLink(DOWNLOAD))} />}
         {([
           ['protection', ShieldCheck, 'Protection', 'What is encrypted, and what isn’t'],
           ['devices', Laptop, 'Devices', 'Where you’re signed in'],
@@ -58,6 +61,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
           <Row key={target} icon={icon} title={title} hint={hint ?? undefined} onClick={() => setPage(target)} end={<ChevronRight size={16} aria-hidden />} />
         ))}
         <Row icon={LogOut} title="Sign out" danger onClick={() => void leave()} />
+        {mine && <p className="fine"><span data-testid="version">Nacre {mine}</span> · <a href={RELEASES} target="_blank" rel="noopener noreferrer">All versions</a></p>}
       </>
     ),
     profile: () => <ProfilePage />,
@@ -389,15 +393,18 @@ function NotificationsPage() {
   const now = useStore(notify)
   const receipts = useStore(readReceipts)
   const connected = useStore(stayConnected)
+  // What the system doesn't allow isn't on, whatever was chosen here.
+  const on = useStore(permitted) && now.on
+  useEffect(() => void askSystem(), [])
   return (
     <div className="stack">
       <section className="card">
-        <Switch label="Show notifications" on={now.on} onChange={async (on) => {
+        <Switch label="Show notifications" on={on} onChange={async (on) => {
           if (on && !(await allowNotifications())) return say('Allow notifications for Nacre in your system’s settings.', 'error')
           notify.set({ ...now, on })
         }} />
-        <Switch label="Show names and messages in them" hint="Otherwise they only say that there’s something new." on={now.show_content} disabled={!now.on} onChange={(show_content) => notify.set({ ...now, show_content })} />
-        {window.NacreScreen && <Switch label="Stay connected" hint="Messages and calls reach you while another app is open. Android shows a small notice for it." on={now.on && connected} disabled={!now.on} onChange={stayConnected.set} />}
+        <Switch label="Show names and messages in them" hint="Otherwise they only say that there’s something new." on={now.show_content} disabled={!on} onChange={(show_content) => notify.set({ ...now, show_content })} />
+        {window.NacreScreen && <Switch label="Stay connected" hint="Messages and calls reach you while another app is open. Android shows a small notice for it." on={on && connected} disabled={!on} onChange={stayConnected.set} />}
       </section>
       <section className="card">
         <Switch label="Read receipts" hint="Others see when you’ve read their messages. An answer shows it too." on={receipts} onChange={(on) => {

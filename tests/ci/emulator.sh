@@ -24,7 +24,8 @@ start() {
   adb shell settings put global window_animation_scale 0
   adb shell getprop ro.build.fingerprint
   adb shell dumpsys webviewupdate | grep -i "current webview" || true
-  adb install -g out/nacre-debug.apk
+  # The test of a finished file installs it by itself, as a person does.
+  [ -n "${NO_APP:-}" ] || adb install -g out/nacre-debug.apk
 }
 
 case "$1" in

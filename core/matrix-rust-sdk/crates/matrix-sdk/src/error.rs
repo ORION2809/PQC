@@ -183,6 +183,25 @@ impl HttpError {
         }
     }
 
+    /// Whether what stands before the server answered in its place, because the
+    /// server itself is away.
+    pub fn is_from_the_gate(&self) -> bool {
+        let answered = self.as_client_api_error();
+        let answered = answered.or_else(|| match self {
+            HttpError::RefreshToken(RefreshTokenError::MatrixAuth(error)) => {
+                error.as_client_api_error()
+            }
+            _ => None,
+        });
+        answered.is_some_and(|error| {
+            error.error_kind().is_none()
+                && matches!(
+                    error.status_code.as_u16(),
+                    502..=504 | STATUS_CODE_PROXY_UNKNOWN_SERVER_ERROR
+                )
+        })
+    }
+
     /// If this is a server error, returns whether it matches the expected
     /// format for an endpoint that is not implemented.
     pub fn is_endpoint_not_implemented(&self) -> bool {

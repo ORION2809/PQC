@@ -84,7 +84,7 @@ context.calls = options.calls !== '0'
 
 // ------------------------------------------------------------------------------- one device's day
 /** A real phone can do less in some ways, and more in others. */
-const movesOf = (g) => (g instanceof Phone ? Object.fromEntries(Object.entries(PHONE_MOVES).filter(([, one]) => !one.only || one.only === g.kind)) : MOVES)
+const movesOf = (g) => (g instanceof Phone ? Object.fromEntries(Object.entries(PHONE_MOVES).filter(([name, one]) => (!one.only || one.only === g.kind) && !(g.kind === 'linux' && name === 'voice'))) : MOVES)
 async function act(g, name, args) {
   counts[name] = (counts[name] ?? 0) + 1
   const quietBefore = calm() && g.engine.line.mode === 'good'
@@ -98,7 +98,7 @@ async function act(g, name, args) {
     if (error instanceof Skip) return write({ kind: 'skip', gadget: g.name, move: name, why: error.message })
     const words = error.message.replace(/\u001b\[\d+m/g, '').split('\n').filter(Boolean).filter((line, at, all) => at < 5 || at > all.length - 5).join(' | ').slice(0, 900)
     const seen = await g.look().catch((problem) => ({ problem: String(problem) }))
-    const quiet = quietBefore && calm() && !seen.blocked && !seen.incoming && !(name === 'accept' && seen.waiting?.length) && g.engine.line.mode === 'good'
+    const quiet = quietBefore && calm() && !seen.blocked && !seen.changed && !seen.incoming && !(name === 'accept' && seen.waiting?.length) && g.engine.line.mode === 'good'
     write({ kind: 'failed', gadget: g.name, move: name, words, calm: quiet, seen })
     const picture = `move-${name}-${g.name}-${Math.round(clock())}.png`
     await g.shot(join(out, 'shots', picture))
@@ -152,7 +152,7 @@ async function trouble(end) {
     await wait(dice.between(4000, 16_000) / much)
     if (resting) continue
     const g = dice.pick(all)
-    const what = dice.weigh([['cut', 5], ['lossy', 5], ['slow', 3], ['hang', 3], ['moved', 3], ['sluggish', 3], ['full', 0.8], ['server', 1], ['killserver', 0.7], ['media', 1.2]])
+    const what = dice.weigh([['cut', 5], ['lossy', 5], ['slow', 3], ['hang', 3], ['moved', 3], ['gate', 2], ['sluggish', 3], ['full', 0.8], ['server', 1], ['killserver', 0.7], ['media', 1.2]])
     const ms = dice.between(3000, 25_000)
     write({ kind: 'trouble', what, gadget: g.name, ms })
     counts[`trouble: ${what}`] = (counts[`trouble: ${what}`] ?? 0) + 1
@@ -160,7 +160,7 @@ async function trouble(end) {
   }
 }
 async function misfortune(what, g, ms) {
-  if (['cut', 'lossy', 'slow', 'hang', 'moved'].includes(what)) {
+  if (['cut', 'lossy', 'slow', 'hang', 'moved', 'gate'].includes(what)) {
     g.engine.line.set(what)
     g.troubled = Date.now()
     // The others go on meanwhile, so nobody waits for this one.

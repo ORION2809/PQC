@@ -607,7 +607,14 @@ impl Engine {
                     .await?;
                 if accepted {
                     forget_told(client, &user).await;
-                    self.send_refused(&active).await;
+                    // Whoever said it wants to go on writing, and doesn't wait for the server.
+                    let (engine, account) = (self.clone(), Arc::downgrade(&active));
+                    let user = user.clone();
+                    active.spawn(async move {
+                        if let Some(active) = account.upgrade() {
+                            engine.send_refused(&active, Some(&user)).await;
+                        }
+                    });
                 }
                 self.emit("trust.identities", json!({ "people": [user] }));
                 if !accepted {
@@ -1110,6 +1117,7 @@ impl Engine {
                     let signed = is_signed(&account, sas.other_user_id(), Some(device)).await;
                     if signed && let Some(active) = account.upgrade() {
                         forget_told(&active.client, sas.other_user_id()).await;
+                        self.send_refused(&active, Some(sas.other_user_id())).await;
                     }
                     tell(if signed { "done" } else { "unsigned" }, json!({}));
                     if let Ok(state) = self.state().await {

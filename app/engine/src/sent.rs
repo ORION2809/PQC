@@ -4,7 +4,7 @@ use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use matrix_sdk::{
     QueueWedgeError,
-    ruma::{OwnedEventId, OwnedTransactionId},
+    ruma::{OwnedEventId, OwnedTransactionId, UserId},
     send_queue::{LocalEchoContent, RoomSendQueueUpdate},
 };
 use matrix_sdk_ui::timeline::{EditError, Error as TimelineError, Timeline, TimelineEventItemId};
@@ -125,7 +125,7 @@ impl Engine {
             loop {
                 tokio::time::sleep(LOOK_AGAIN).await;
                 let Some(active) = weak.upgrade() else { return };
-                engine.send_refused(&active).await;
+                engine.send_refused(&active, None).await;
                 engine.tell_what_was_read(&active).await;
             }
         });
@@ -134,7 +134,11 @@ impl Engine {
     /// A message that may not be sent says so, with “Try again” beside it. A change or a reaction
     /// that waited for the line, and was refused then, can't say it anywhere: here it looked sent,
     /// and nobody else ever got it. So it goes by itself as soon as it may.
-    pub(crate) async fn send_refused(&self, active: &Active) {
+    ///
+    /// The person said just now that the changed identity of `accepted` is fine. The chats with them
+    /// told that nothing is sent until then, so what waited there for that word goes now, messages
+    /// too.
+    pub(crate) async fn send_refused(&self, active: &Active, accepted: Option<&UserId>) {
         let store = active.client.state_store();
         for id in store
             .load_rooms_with_unsent_requests()
@@ -171,7 +175,9 @@ impl Engine {
                     } if crate::timeline::REFUSED.contains(&msg.as_str()) => {
                         let (content, kind) = serialized_event.raw();
                         let content = content.deserialize_as_unchecked::<Value>().ok()?;
-                        belongs_to_another(kind, &content).then_some(send_handle)
+                        let small = belongs_to_another(kind, &content);
+                        let waits = accepted.is_some() && msg == "identity_changed";
+                        (small || waits).then_some((small, send_handle))
                     }
                     _ => None,
                 })
@@ -189,10 +195,12 @@ impl Engine {
             let Ok(members) = rooms::members(&room).await else {
                 continue;
             };
+            let theirs = accepted.is_some_and(|who| members.iter().any(|one| one.user_id() == who));
             if self.is_as_it_should_be(&room, members).await.is_err() {
                 continue;
             }
-            for one in refused {
+            let refused = refused.into_iter().filter(|(small, _)| *small || theirs);
+            for (_, one) in refused {
                 if let Err(error) = one.unwedge().await {
                     tracing::warn!("Couldn't send what was refused before: {error}");
                 }
