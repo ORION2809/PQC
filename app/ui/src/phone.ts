@@ -98,6 +98,12 @@ if (window.NacreScreen) {
   for (const store of [app, notify, stayConnected]) store.subscribe(expect)
   expect()
   keep()
+  // Android refuses it while another app is in front, for example when the person left before the account was open.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return
+    told = ''
+    keep()
+  })
   screen.ready()
 }
 

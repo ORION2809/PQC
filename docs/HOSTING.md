@@ -223,14 +223,15 @@ If someone was on the machine, don't clean it: set up a new one, as at the start
 database or of `/etc/nacre` got away, this makes it worthless. Synapse keeps sign-ins in the database in
 clear, so whoever has the copy can act as anyone in it until they're gone.
 
-    sudo systemctl stop caddy synapse livekit nacre-ticket
+    sudo systemctl stop nacre-update.timer caddy synapse livekit nacre-ticket
     sudo -u postgres psql synapse -c 'delete from access_tokens' -c 'delete from refresh_tokens' -c 'delete from registration_tokens'
     date +%s%3N | sudo tee /var/www/nacre/about/restored
     sudo rm /etc/nacre/macaroon-secret /etc/nacre/form-secret /etc/nacre/livekit-secret /var/backups/nacre/*
     sudo bash -c 'set -a; . /etc/nacre/answers; NACRE_VERSION=$(cat /var/lib/nacre/version) /var/lib/nacre/releases/$(cat /var/lib/nacre/version)/hosting/server/install.sh'
     sudo certbot renew --force-renewal
+    sudo systemctl start nacre-update.timer
 
-The line before the last makes new secrets and starts everything. Then everyone has to sign in again. Because
+The line before the last two makes new secrets and starts everything. Then everyone has to sign in again. Because
 of the line with `restored`, see [above](#going-back-to-a-copy), the apps ask for the password and keep what they
 hold. Ask people to choose a new password as well. The stolen copy holds their old one only as a hash, but a
 short one can be found from it.

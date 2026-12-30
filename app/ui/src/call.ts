@@ -164,6 +164,8 @@ listen('calls.declined', ({ room, event }: { room: string; event: string }) => {
   // Or the one who called says once more that they gave up an earlier ring.
   if (ring && event !== ring) return
   const now = call.get()
+  // Or it's word of a call that the other one gave up before, while this device calls back.
+  if (!ring && now?.status === 'connecting') return
   if (now?.room === room && now.direct && now.seats.length < 2) {
     // The one who called can also have given up, just when we answered.
     say(started ? `${now.name} declined.` : 'The call ended.')
@@ -179,9 +181,8 @@ listen('app.state', ({ phase }: { phase: string }) => {
   if (['locked', 'signed_out', 'needs_password'].includes(phase)) void hangUp()
 })
 /** The engine ends the call by itself, for example before it signs out. Nobody should be heard until that's done. */
-listen('calls.left', ({ room }: { room: string }) => {
-  const now = call.get()
-  if (now?.room === room && now.status !== 'connecting') void hangUp()
+listen('calls.left', ({ call: left }: { call: string }) => {
+  if (call.get()?.call === left) void hangUp()
 })
 
 function seat(participant: Participant): Seat {
@@ -390,13 +391,17 @@ async function switchOn(room: Room) {
   const worked = () => undefined
   const failed = (error: Error) => error ?? new Error('unknown')
   for (let tries = 0; live?.room === room && tries < 10; tries++) {
-    if (me.isMicrophoneEnabled !== wanted.mic) {
-      without.mic = await me.setMicrophoneEnabled(wanted.mic).then(worked, failed)
-      if (without.mic) wanted.mic = false
-    } else if (me.isCameraEnabled !== wanted.camera) {
-      without.camera = await turnCamera(room, wanted.camera).then(worked, failed)
-      if (without.camera) wanted.camera = false
-    } else break
+    const mic = me.isMicrophoneEnabled !== wanted.mic
+    if (!mic && me.isCameraEnabled === wanted.camera) break
+    const error = await (mic ? me.setMicrophoneEnabled(wanted.mic) : turnCamera(room, wanted.camera)).then(worked, failed)
+    // The connection broke, which isn't the microphone's fault. It goes on once the connection is back.
+    if (error && (live?.room !== room || room.state !== ConnectionState.Connected)) {
+      await wait(1000)
+      continue
+    }
+    if (mic) without.mic = error
+    else without.camera = error
+    if (error) wanted[mic ? 'mic' : 'camera'] = false
   }
   return without
 }
@@ -410,10 +415,19 @@ let cameraWork: { room: Room; work: Promise<unknown> } | null = null
 function turnCamera(room: Room, on: boolean) {
   const me = room.localParticipant
   const step = async () => {
+    // Pressed once more meanwhile.
+    if (on !== wanted.camera) return
     if (!on || me.getTrackPublication(Track.Source.Camera)) return void (await me.setCameraEnabled(on))
     const tracks = await me.createTracks({ video: true })
-    if (live?.room !== room || !wanted.camera) return tracks.forEach((track) => track.stop())
-    for (const track of tracks) await me.publishTrack(track)
+    const off = () => tracks.forEach((track) => track.stop())
+    if (live?.room !== room || !wanted.camera) return off()
+    try {
+      for (const track of tracks) await me.publishTrack(track)
+    } catch (error) {
+      off()
+      throw error
+    }
+    if (live?.room !== room) off()
   }
   const work = (cameraWork?.room === room ? cameraWork.work.catch(() => {}) : Promise.resolve()).then(step)
   cameraWork = { room, work }

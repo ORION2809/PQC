@@ -19,13 +19,16 @@ what it leaves:
 
 import json
 import os
+import shutil
 import time
 
 import psycopg2
+import psycopg2.errors
 
 days = float(os.environ.get("NACRE_KEEP_DAYS", "30"))
 now = int(time.time() * 1000)
 old = now - int(days * 86_400_000)
+ROOM = "/var/lib/postgresql"
 
 link = psycopg2.connect(dbname="synapse", host="/var/run/postgresql")
 with link, link.cursor() as at:
@@ -105,10 +108,14 @@ with link.cursor() as at:
         "state_groups_state", "room_tags_revisions", "ui_auth_sessions", "sliding_sync_connection_required_state",
     ):
         # Nobody can use the table meanwhile. One that takes too long is only swept, which nobody notices.
+        # So is one that has no room for a second one beside it: the disk would run full for everyone.
         try:
+            at.execute("SELECT pg_total_relation_size(%s)", (table,))
+            if at.fetchone()[0] > shutil.disk_usage(ROOM).free * 0.8:
+                raise psycopg2.errors.DiskFull
             at.execute("SET statement_timeout = '2min'")
             at.execute(f"VACUUM (FULL) {table}")
-        except psycopg2.errors.QueryCanceled:
+        except (psycopg2.errors.QueryCanceled, psycopg2.errors.DiskFull):
             at.execute("SET statement_timeout = 0")
             at.execute(f"VACUUM {table}")
 print(f"nacre-forget: emptied {shells} last messages, dropped {waiting} that waited too long and {former} old notes about calls and groups")

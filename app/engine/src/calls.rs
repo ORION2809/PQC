@@ -476,7 +476,10 @@ impl Engine {
             all.retain(|(room, _)| room != open.room.room_id());
             all.push((open.room.room_id().to_owned(), goodbye));
         }
-        self.emit("calls.left", json!({ "room": open.room.room_id() }));
+        self.emit(
+            "calls.left",
+            json!({ "room": open.room.room_id(), "call": open.call }),
+        );
         // Nobody answered yet. Their devices stop ringing.
         if let Some(event) = open.rings.lock().await.take() {
             let room = open.room.room_id().to_owned();

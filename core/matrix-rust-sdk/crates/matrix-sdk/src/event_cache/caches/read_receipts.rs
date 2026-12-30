@@ -783,6 +783,14 @@ impl UnreadBefore {
             && linked_chunk.events().any(|(_, event)| event.event_id() == Some(&*self.first))
     }
 
+    /// Whether an event that is in memory is one of those that stood before it.
+    pub fn holds(&self, linked_chunk: &EventLinkedChunk, event_id: &EventId) -> bool {
+        let place = |of: &EventId| {
+            linked_chunk.events().position(|(_, event)| event.event_id() == Some(of))
+        };
+        place(event_id).zip(place(&self.first)).is_some_and(|(event, first)| event < first)
+    }
+
     /// By how much there are fewer unread ones when an event is replaced.
     pub fn change(
         user_id: &UserId,

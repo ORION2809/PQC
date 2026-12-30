@@ -213,12 +213,15 @@ impl SearchIndex {
             match task.expect("Task join error") {
                 // Keep the index opened meanwhile by the indexer, if any.
                 (room_id, Ok(index)) => {
-                    if index.has_begun_anew() {
-                        self.anew.notify_one();
-                    }
+                    let anew = index.has_begun_anew();
                     let mut all = self.room_indexes.lock().await;
                     if let Err(err) = all.entry(room_id).or_insert(index).clean() {
                         warn!("Couldn't clean a search index: {err}");
+                    }
+                    drop(all);
+                    // Not before it's in there, or whoever hears of it finds nothing.
+                    if anew {
+                        self.anew.notify_one();
                     }
                 }
                 // The search will try again and report the error.

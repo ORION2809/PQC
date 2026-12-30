@@ -71,9 +71,26 @@ turn_back_database() {
   }
 }
 
+# A copy of the database goes into $1, or nothing. The disk isn't filled to the last bit for it: that
+# would stop everything for everyone.
+copy_database() {
+  (
+    umask 077
+    cd /
+    ulimit -f "$(($(df --output=avail -k "$state" | tail -1) * 9 / 10))"
+    runuser -u postgres -- pg_dump -Fc synapse > "$1.part"
+  ) || {
+    rm -f "$1.part"
+    say "There's no room for a copy of the database"
+    return 1
+  }
+  mv "$1.part" "$1"
+}
+
 # Back to the version before. `mend` stays until that worked, so the next runs go on with it.
 go_back() {
   local code=0
+  trap keep_running EXIT
   touch "$state/mend"
   apply "$have" put || code=$?
   # Going back to the copy of the database costs what was written since. So only when the version
@@ -84,11 +101,12 @@ go_back() {
     turn_back_database || code=$?
   fi
   [ $code = 0 ] || { say "$have doesn't come up again yet. It's tried again in two minutes"; return 1; }
-  rm -f "$state/mend"
+  rm -f "$state/mend" "$state/putting"
   say "Back at $have"
 }
 
-# Whatever happened here, what people use goes on.
+# Whatever happens to the new version, what people use goes on. Only when something was changed here:
+# someone on this machine can have stopped it for a reason, like in "After a break-in" in docs/HOSTING.md.
 keep_running() {
   local one
   for one in postgresql synapse livekit nacre-ticket caddy nginx; do
@@ -138,7 +156,6 @@ main() {
   source=${NACRE_SOURCE:-https://github.com/ORION2809/PQC}
   api=${NACRE_API:-https://api.github.com/repos/ORION2809/PQC}
   [ -d "$state/repository" ] || git init -q --bare "$state/repository"
-  [ -z "$have" ] || trap keep_running EXIT
 
   local stuck=''
   if [ -e "$state/mend" ]; then go_back || stuck=yes; fi
@@ -182,10 +199,13 @@ main() {
       later 10
       return 1
     fi
-    if [ -z "$stuck" ] || [ ! -s "$copy" ]; then
-      (umask 077; cd /; runuser -u postgres -- pg_dump -Fc synapse > "$copy.part") || { later 10; return 1; }
-      mv "$copy.part" "$copy"
+    # When the machine went off in the middle of the step below, the database can be the new version's
+    # already. Then the copy from before that is the good one.
+    if { [ -z "$stuck" ] && [ ! -e "$state/putting" ]; } || [ ! -s "$copy" ]; then
+      copy_database "$copy" || { later 10; return 1; }
     fi
+    touch "$state/putting"
+    trap keep_running EXIT
     apply "$want" put || code=$?
     if [ $code != 0 ]; then
       say "$want doesn't work here. Going back to $have"
@@ -204,7 +224,7 @@ main() {
     fi
   fi
   echo "$want" > "$state/version"
-  rm -f "$state/tries" "$state/mend"
+  rm -f "$state/tries" "$state/mend" "$state/putting"
   # This one, the one before it, and nothing else.
   for old in "$state"/releases/*; do
     [[ $old == */$want || $old == */${have:-none} ]] || rm -rf "$old"

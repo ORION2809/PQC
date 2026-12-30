@@ -1171,43 +1171,27 @@ async fn test_compute_unread_counts_after_backfill_from_disk() {
 /// What was counted before a room was shrunk stays right when one of those
 /// messages is deleted, and nothing has to be loaded for it.
 #[async_test]
-async fn test_a_deleted_message_out_of_memory_is_taken_off_the_unread_ones() {
+async fn test_a_deleted_message_is_taken_off_those_that_were_counted_before() {
     let room_id = TestRoom::Default;
     let f = EventFactory::new().room(room_id).sender(User::Bob);
 
-    let message = |id: &'static str| {
-        f.text_msg("hello").event_id(<&EventId>::try_from(id).unwrap()).into_event()
-    };
+    // Four chunks of two messages each.
+    let ids = ["$0", "$1", "$2", "$3", "$4", "$5", "$6", "$7"].map(|id| EventId::parse(id).unwrap());
+    let mut chunks = Vec::new();
+    for (nth, ids) in (0..).zip(ids.chunks(2)) {
+        chunks.push(Update::NewItemsChunk {
+            previous: (nth > 0).then(|| ChunkIdentifier::new(nth - 1)),
+            new: ChunkIdentifier::new(nth),
+            next: None,
+        });
+        chunks.push(Update::PushItems {
+            at: Position::new(ChunkIdentifier::new(nth), 0),
+            items: ids.iter().map(|id| f.text_msg("hello").event_id(id).into_event()).collect(),
+        });
+    }
     let event_cache_store = MemoryStore::new();
     event_cache_store
-        .handle_linked_chunk_updates(
-            LinkedChunkId::Room(room_id.into()),
-            vec![
-                Update::NewItemsChunk { previous: None, new: ChunkIdentifier::new(0), next: None },
-                Update::PushItems {
-                    at: Position::new(ChunkIdentifier::new(0), 0),
-                    items: vec![message("$0")],
-                },
-                Update::NewItemsChunk {
-                    previous: Some(ChunkIdentifier::new(0)),
-                    new: ChunkIdentifier::new(1),
-                    next: None,
-                },
-                Update::PushItems {
-                    at: Position::new(ChunkIdentifier::new(1), 0),
-                    items: vec![message("$1"), message("$2"), message("$3"), message("$4")],
-                },
-                Update::NewItemsChunk {
-                    previous: Some(ChunkIdentifier::new(1)),
-                    new: ChunkIdentifier::new(2),
-                    next: None,
-                },
-                Update::PushItems {
-                    at: Position::new(ChunkIdentifier::new(2), 0),
-                    items: vec![message("$5"), message("$6")],
-                },
-            ],
-        )
+        .handle_linked_chunk_updates(LinkedChunkId::Room(room_id.into()), chunks)
         .await
         .unwrap();
 
@@ -1229,44 +1213,50 @@ async fn test_a_deleted_message_out_of_memory_is_taken_off_the_unread_ones() {
     let room = server.sync_joined_room(&client, room_id).await;
     let (room_event_cache, _drop_handles) =
         client.event_cache().unwrap().room(room_id.into()).await.unwrap();
-    let is = async |unread: u64, in_memory: usize| {
+    let becomes = async |unread: u64, in_memory: usize| {
+        let mut now = (0, 0);
         for _ in 0..100 {
-            if room.num_unread_messages() == unread
-                && room_event_cache.events().await.unwrap().len() == in_memory
-            {
-                return true;
+            let events = room_event_cache.events().await.unwrap();
+            now = (room.num_unread_messages(), events.len());
+            if now == (unread, in_memory) {
+                return;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        false
+        panic!("{now:?} instead of {:?}", (unread, in_memory));
+    };
+    let delete = async |event_id: &EventId| {
+        let redaction = f.redaction(event_id).sender(User::Bob);
+        let room = JoinedRoomBuilder::new(room_id).add_timeline_event(redaction);
+        server.sync_room(&client, room).await;
     };
 
-    // It is open, was read up to $2, and nobody has it open any more.
-    let (_, room_cache_updates) = room_event_cache.subscribe().await.unwrap();
+    // It's open and was read up to $2. Then nobody has it open any more.
+    let (_, subscriber) = room_event_cache.subscribe().await.unwrap();
     room_event_cache.pagination().run_backwards_once(20).await.unwrap();
-    server
-        .sync_room(
-            &client,
-            JoinedRoomBuilder::new(room_id).add_receipt(
-                f.read_receipts()
-                    .add(event_id!("$2"), own_user_id, ReceiptType::Read, ReceiptThread::Unthreaded)
-                    .into_event(),
-            ),
-        )
-        .await;
-    assert!(is(4, 6).await);
-    drop(room_cache_updates);
-    assert!(is(4, 2).await);
+    room_event_cache.pagination().run_backwards_once(20).await.unwrap();
+    let receipt = f
+        .read_receipts()
+        .add(event_id!("$2"), own_user_id, ReceiptType::Read, ReceiptThread::Unthreaded)
+        .into_event();
+    server.sync_room(&client, JoinedRoomBuilder::new(room_id).add_receipt(receipt)).await;
+    becomes(5, 6).await;
+    drop(subscriber);
+    becomes(5, 2).await;
 
-    // Messages are deleted: one that was read long ago, one that wasn't read, and
-    // one that is in memory.
-    for (deleted, unread, in_memory) in
-        [(event_id!("$1"), 4, 3), (event_id!("$3"), 3, 4), (event_id!("$5"), 2, 5)]
-    {
-        let redaction = f.redaction(deleted).sender(User::Bob);
-        server
-            .sync_room(&client, JoinedRoomBuilder::new(room_id).add_timeline_event(redaction))
-            .await;
-        assert!(is(unread, in_memory).await, "{deleted}: {}", room.num_unread_messages());
-    }
+    // One that was read long ago, and one that wasn't. Neither is in memory.
+    delete(event_id!("$1")).await;
+    becomes(5, 3).await;
+    delete(event_id!("$3")).await;
+    becomes(4, 4).await;
+
+    // Someone opens it, and some of those that were counted before are loaded.
+    let (_, _subscriber) = room_event_cache.subscribe().await.unwrap();
+    room_event_cache.pagination().run_backwards_once(20).await.unwrap();
+    becomes(4, 6).await;
+    delete(event_id!("$4")).await;
+    becomes(3, 7).await;
+    // And one that was in memory all the time.
+    delete(event_id!("$6")).await;
+    becomes(2, 8).await;
 }

@@ -52,6 +52,13 @@ git push -qf origin "$next:deployment"
 nacre-update
 is "$(version)" "$next" "and forward again"
 
+# In the middle of the steps after a break-in, for example.
+systemctl stop synapse
+nacre-update
+is "$(systemctl is-active synapse || true)" "inactive" "what someone stopped stays stopped when there's nothing new"
+systemctl start synapse
+nacre-check
+
 good=$(change "Another small change" hosting/server/Caddyfile 's/A changed Nacre/A newly changed Nacre/')
 echo "$good" >> /srv/passed
 calls=$(main_pid livekit) chats=$(main_pid synapse)
@@ -100,6 +107,9 @@ before=$(restored)
 [ "$before" -gt 1700000000000 ] && echo "ok   and the apps can hear that the database went back"
 
 nacre-backup
+copy=$(sha256sum /var/backups/nacre/synapse-*.dump)
+(df() { echo Avail; echo 8; }; export -f df; nacre-backup) && exit 1
+is "$(ls /var/backups/nacre | grep -c part || true) $(sha256sum /var/backups/nacre/synapse-*.dump)" "0 $copy" "a copy that doesn't fit leaves nothing behind, and the last one stays"
 later=$(nacre-invite 5 1)
 nacre-restore
 nacre-check

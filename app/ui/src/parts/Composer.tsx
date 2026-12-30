@@ -274,7 +274,10 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     }
     view.addEventListener('dragover', over)
     view.addEventListener('drop', drop)
-    const stop = watchDrops(add)
+    const stop = watchDrops((files, unread) => {
+      add(files)
+      if (unread) say(`${unread === 1 ? 'One file' : `${unread} files`} can’t be read, or ${unread === 1 ? 'is' : 'are'} too large to send.`, 'error')
+    })
     return () => {
       stop()
       view.removeEventListener('dragover', over)

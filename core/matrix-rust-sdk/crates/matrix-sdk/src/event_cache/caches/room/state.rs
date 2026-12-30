@@ -1315,6 +1315,14 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
     ) -> Result<(), EventCacheError> {
         match location {
             EventLocation::Memory(position) => {
+                // Not part of the upstream SDK: it can have been counted before it was loaded
+                // once more.
+                if let Some(before) = &self.state.unread_before
+                    && let Some(event_id) = event.event_id()
+                    && before.holds(&self.state.room_linked_chunk, event_id)
+                {
+                    self.correct_unread_before(&event).await?;
+                }
                 self.state
                     .room_linked_chunk
                     .replace_event_at(position, event)

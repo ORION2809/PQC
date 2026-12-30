@@ -5342,6 +5342,55 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: asks > 0, seen: { asks } }
     },
   },
+  B309: {
+    words: 'Someone hangs up just when the camera is being shared: its light stays on, and nothing can switch it off',
+    async run({ ann, ben, pair }) {
+      const { page } = ann, media = await lines(ann)
+      await page.evaluate(() => {
+        const was = navigator.mediaDevices.getUserMedia; window.took = []; window.cameraAsItWas = () => { navigator.mediaDevices.getUserMedia = was }
+        // From the moment that it's open, the media server hears nothing any more.
+        navigator.mediaDevices.getUserMedia = async (want) => { const stream = await was.call(navigator.mediaDevices, want); if (want.video) { window.took.push(...stream.getVideoTracks()); window.media.at(-1).send = () => {} } return stream }
+      })
+      try {
+        await ann.enter(pair); await ann.button('Video call').first().click()
+        if (!(await until(() => page.evaluate(() => window.took.length), 30_000))) return { there: null, seen: 'the camera didn’t come' }
+        await wait(1000); await ann.button('Leave the call').first().click(); await wait(2500)
+        const live = await page.evaluate(() => window.took.filter((one) => one.readyState === 'live').length)
+        return { there: live > 0, seen: { live } }
+      } finally { await page.evaluate(() => { window.cameraAsItWas(); for (const one of window.took) one.stop() }); await media.back(); if ((await ann.look()).call) await ann.button('Leave the call').first().click().catch(() => {}); await until(async () => !(await ben.look()).incoming, 10_000) }
+    },
+  },
+  B310: {
+    words: 'Someone turns the camera off and on again while a video call still begins: it stays off, and the app says that it went off',
+    async run({ ann, ben, pair }) {
+      const { page } = ann
+      await page.evaluate(() => {
+        const was = navigator.mediaDevices.getUserMedia; window.asked = 0; window.cameraAsItWas = () => { navigator.mediaDevices.getUserMedia = was }
+        navigator.mediaDevices.getUserMedia = async (want) => { if (want.video) { window.asked++; await new Promise((next) => setTimeout(next, 3500)) } return was.call(navigator.mediaDevices, want) }
+      })
+      try {
+        await ann.enter(pair); await ann.button('Video call').first().click()
+        if (!(await until(() => page.evaluate(() => window.asked), 30_000, 50))) return { there: null, seen: 'the camera wasn’t opened' }
+        await ann.button('Turn the camera off').click(); await wait(300); await ann.button('Turn the camera on').click()
+        const shows = await until(() => page.evaluate(() => [...document.querySelectorAll('.call video')].some((one) => one.videoWidth > 0)), 12_000)
+        await wait(1500); const { toasts } = await ann.look(), on = await ann.button('Turn the camera off').count()
+        return { there: !shows || !on || toasts.some((one) => /went off/.test(one.text)), seen: { shows: Boolean(shows), on, toasts: toasts.map((one) => one.text) } }
+      } finally { await page.evaluate(() => window.cameraAsItWas()); if ((await ann.look()).call) await ann.button('Leave the call').first().click().catch(() => {}); await until(async () => !(await ben.look()).incoming, 10_000) }
+    },
+  },
+  B311: {
+    words: 'Someone gives up a call on a bad line, and the other one calls back at once: word of the first call comes late and ends the new one',
+    async run({ ann, ben, pair }) {
+      const page = await tamper(ann, { 'calls.join': { hold: true } })
+      try {
+        await ann.enter(pair); await ann.button('Voice call').first().click()
+        if (!(await until(() => page.held(), 10_000, 50))) return { there: null, seen: 'the call didn’t begin' }
+        await page.say('calls.declined', { room: pair, event: '$gaveitup', by: ben.owner.user }); await wait(300); await page.honest()
+        const rings = await until(async () => (await ben.look()).incoming, 15_000), going = (await ann.look()).call
+        return { there: !rings || !going, seen: { rings: Boolean(rings), going, toasts: (await ann.look()).toasts.map((one) => one.text) } }
+      } finally { await page.honest(); if ((await ann.look()).call) await ann.button('Leave the call').first().click().catch(() => {}); await until(async () => !(await ben.look()).incoming, 10_000) }
+    },
+  },
   B237: {
     words: 'The headset is pulled out in the middle of a call, there’s no other microphone, and the app doesn’t say that nobody hears the person any more',
     async run({ ann, cleo }, c) {
