@@ -9,6 +9,8 @@ import { isNewer } from './versions'
 
 /** Always the newest release. */
 export const DOWNLOAD = 'https://github.com/ORION2809/PQC/releases/latest/download/Nacre-android.apk'
+/** A server could keep quiet about a newer version. Here everyone can look for themselves. */
+export const RELEASES = 'https://github.com/ORION2809/PQC/releases'
 const HALF_A_DAY = 12 * 60 * 60 * 1000
 
 /** Null in a browser, which has no version of its own. */

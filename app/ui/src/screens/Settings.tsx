@@ -5,7 +5,7 @@ import { code, run, words } from '../engine'
 import { exactly, shortName } from '../format'
 import { lockNow } from '../lock'
 import { portrait } from '../media'
-import { DOWNLOAD, newer, version } from '../newest'
+import { DOWNLOAD, newer, RELEASES, version } from '../newest'
 import { allowNotifications } from '../notifications'
 import { app, attempt, connection, identities, lockAfter, notify, readReceipts, say, shieldScreen, stayConnected, textSize, theme, type Theme, useStore } from '../store'
 import { openLink, PHONE, shieldScreenHere } from '../system'
@@ -61,7 +61,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
           <Row key={target} icon={icon} title={title} hint={hint ?? undefined} onClick={() => setPage(target)} end={<ChevronRight size={16} aria-hidden />} />
         ))}
         <Row icon={LogOut} title="Sign out" danger onClick={() => void leave()} />
-        {mine && <p className="fine" data-testid="version">Nacre {mine}</p>}
+        {mine && <p className="fine"><span data-testid="version">Nacre {mine}</span> · <a href={RELEASES} target="_blank" rel="noopener noreferrer">All versions</a></p>}
       </>
     ),
     profile: () => <ProfilePage />,
