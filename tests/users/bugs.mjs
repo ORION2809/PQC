@@ -2771,8 +2771,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const unread = async () => (await ben.page.evaluate(() => window.ear.run('rooms.list'))).rooms.find((one) => one.id === room)?.unread
       const say = async (word, count) => {
         for (let n = 1; n <= count; n++) await ask('timeline.send', { text: `${word} ${n}`, mentions: [] })
-        // After very many at once the chat holds only the newest ones. The others load on scrolling up.
-        const mine = await until(async () => { const { items } = await ask('timeline.open'); const mine = items.filter((one) => one.text?.startsWith(word)); return mine.at(-1)?.text === `${word} ${count}` && mine.every((one) => one.event) && mine }, 60_000)
+        const mine = await until(async () => { const { items } = await ask('timeline.open'); const mine = items.filter((one) => one.text?.startsWith(word)); return mine.length === count && mine.every((one) => one.event) && mine }, 60_000)
         await ask('timeline.edit', { event: mine[1].event, text: `${word} 2 changed`, mentions: [] })
         await ask('timeline.react', { event: mine[2].event, key: '👍' })
         await ask('timeline.delete', { event: mine[0].event })

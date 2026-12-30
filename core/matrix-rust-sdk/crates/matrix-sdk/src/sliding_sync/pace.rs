@@ -5,6 +5,10 @@
 //! their app wakes up: ten times a second, for as long as they like, only by
 //! starting and stopping to type. Nobody would see it, but a phone couldn't
 //! rest.
+//!
+//! Messages come as fast as ever. If they waited, more of them would come at
+//! once than the server puts into one answer, and an open chat would lose its
+//! place.
 
 use std::time::Duration;
 
@@ -35,6 +39,11 @@ impl Pace {
         if !pause.is_zero() {
             sleep(pause).await;
         }
+    }
+
+    /// The last request brought something that is worth it.
+    pub fn give_back(&mut self) {
+        self.left = (self.left + 1.0).min(IN_A_ROW);
     }
 
     /// How long the request has to wait. If it's given up meanwhile, it counts
@@ -75,6 +84,14 @@ mod tests {
             pace.pause(now);
         }
         assert!(pace.pause(now) <= Duration::from_secs(1));
+
+        // Messages don't wait, however many there are.
+        for _ in 0..100 {
+            now += Duration::from_millis(100);
+            pace.pause(now);
+            pace.give_back();
+        }
+        assert!(pace.pause(now).is_zero());
 
         // After some rest everything is as before.
         now += Duration::from_secs(60);
