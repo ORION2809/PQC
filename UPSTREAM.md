@@ -217,4 +217,5 @@ Added:
 - `crates/matrix-sdk/src/event_cache/known_events.rs`
 - `crates/matrix-sdk/src/event_cache/missed_changes.rs`
 - `crates/matrix-sdk/src/server_clock.rs`
+- `crates/matrix-sdk/src/sliding_sync/pace.rs`
 - `crates/matrix-sdk/tests/integration/event_cache/order.rs`
