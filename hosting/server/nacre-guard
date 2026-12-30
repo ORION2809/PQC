@@ -25,7 +25,8 @@ sql() { psql -qAtX -v ON_ERROR_STOP=1 -d synapse "$@"; }
 # enough is gone, see nginx.conf. To count takes a while, so it waits until there's clearly more.
 most=${NACRE_STORED_MB:-$(df --output=size -BM /var/lib/postgresql | tail -1 | tr -dc 0-9 | awk '{ print ($1 / 50 > 1000) ? int($1 / 50) : 1000 }')}
 tables="account_data room_account_data room_tags e2e_room_keys e2e_room_keys_versions user_filters event_json
-  e2e_cross_signing_signatures e2e_one_time_keys_json e2e_fallback_keys_json e2e_device_keys_json dehydrated_devices"
+  e2e_cross_signing_signatures e2e_one_time_keys_json e2e_fallback_keys_json e2e_device_keys_json dehydrated_devices
+  push_rules pushers event_reports delayed_events"
 all=$(sql -c "select sum(pg_total_relation_size(name::regclass)) / 1000000 from unnest(string_to_array('$(echo $tables | tr ' ' ',')', ',')) name")
 all=${all%.*}
 last=/run/nacre/counted
@@ -47,6 +48,10 @@ if [ "$all" -ge "$most" ] && { [ "$all" -ge $((before + most / 10)) ] || [ "$all
       union all select user_id, pg_column_size(key_json) from e2e_fallback_keys_json
       union all select user_id, pg_column_size(key_json) from e2e_device_keys_json
       union all select user_id, pg_column_size(device_data) from dehydrated_devices
+      union all select user_name, pg_column_size(conditions) + pg_column_size(actions) from push_rules
+      union all select user_name, pg_column_size(p.*) from pushers p
+      union all select user_id, pg_column_size(content) + coalesce(pg_column_size(reason), 0) from event_reports
+      union all select '@' || user_localpart || ':' || (select split_part(name, ':', 2) from users limit 1), pg_column_size(content) from delayed_events
       union all select sender, pg_column_size(json) + pg_column_size(internal_metadata) from events join event_json using (event_id)
     )
     select rtrim(translate(encode(convert_to(split_part(substr(who, 2), ':', 1), 'utf8'), 'base64'), E'\n', ''), '=') || ' ' || who
@@ -76,4 +81,25 @@ if [ "$(sql -c "select pg_total_relation_size('device_inbox') / 1000000")" -ge "
       delete from device_inbox using waiting join too_many using (who) where device_inbox.ctid = place returning who
     )
     select 'nacre-guard: dropped ' || count(*) || ' waiting messages of ' || who from gone group by who"
+fi
+
+# What someone wants to do while Synapse still asks for the password, also a visitor it doesn't know. It
+# keeps that for two days. Nobody takes longer than some minutes.
+if [ "$(sql -c "select pg_total_relation_size('ui_auth_sessions') / 1000000")" -ge "${NACRE_ASKED_MB:-100}" ]; then
+  sql -c "
+    create temporary table old as select session_id from ui_auth_sessions where creation_time < (extract(epoch from now()) - 300) * 1000;
+    delete from ui_auth_sessions_credentials where session_id in (select session_id from old);
+    delete from ui_auth_sessions_ips where session_id in (select session_id from old);
+    delete from ui_auth_sessions where session_id in (select session_id from old)"
+fi
+
+# What each app has asked for while it waits for news. An app whose list is gone starts over.
+if [ "$(sql -c "select pg_total_relation_size('sliding_sync_connection_required_state') / 1000000")" -ge "${NACRE_NEWS_MB:-100}" ]; then
+  sql -c "
+    with kept as (
+      select user_id as who, pg_column_size(required_state) as size
+      from sliding_sync_connection_required_state join sliding_sync_connections using (connection_key)
+    ), too_many as (select who from kept group by who having sum(size) > ${NACRE_NEWS_MB:-100} * 200000::bigint),
+    gone as (delete from sliding_sync_connections where user_id in (select who from too_many) returning user_id)
+    select 'nacre-guard: ' || user_id || ' asked for too much news and starts over' from gone group by user_id"
 fi

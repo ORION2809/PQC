@@ -102,7 +102,13 @@ with link.cursor() as at:
     for table in (
         "event_json", "events", "device_inbox", "local_media_repository", "devices", "user_daily_visits",
         "room_memberships", "open_id_tokens", "user_ips", "current_state_delta_stream", "state_events",
-        "state_groups_state", "room_tags_revisions",
+        "state_groups_state", "room_tags_revisions", "ui_auth_sessions", "sliding_sync_connection_required_state",
     ):
-        at.execute(f"VACUUM (FULL) {table}")
+        # Nobody can use the table meanwhile. One that takes too long is only swept, which nobody notices.
+        try:
+            at.execute("SET statement_timeout = '2min'")
+            at.execute(f"VACUUM (FULL) {table}")
+        except psycopg2.errors.QueryCanceled:
+            at.execute("SET statement_timeout = 0")
+            at.execute(f"VACUUM {table}")
 print(f"nacre-forget: emptied {shells} last messages, dropped {waiting} that waited too long and {former} old notes about calls and groups")
