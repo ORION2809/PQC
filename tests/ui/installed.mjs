@@ -22,7 +22,7 @@ const need = createRequire(fileURLToPath(new URL('../../app/ui/package.json', im
 const { _android } = need('playwright-core')
 
 const APP = 'io.github.orion2809.nacre'
-const { APK, OLDER, ABI } = process.env
+const { APK, OLDER } = process.env
 const out = process.argv[2] ?? mkdtempSync(join(tmpdir(), 'nacre-installed-'))
 mkdirSync(out, { recursive: true })
 const id = Date.now().toString(36)
@@ -85,7 +85,7 @@ async function allowing(work) {
 }
 
 function install(file) {
-  const said = adb('install', '-r', ...(ABI ? ['--abi', ABI] : []), file).toString().trim().split('\n').at(-1)
+  const said = adb('install', '-r', file).toString().trim().split('\n').at(-1)
   check(said === 'Success', `Android doesn’t install ${basename(file)}: ${said}`)
   const version = /versionName=(\S+)/.exec(shell('dumpsys', 'package', APP))?.[1]
   const abi = /primaryCpuAbi=(\S+)/.exec(shell('dumpsys', 'package', APP))?.[1]

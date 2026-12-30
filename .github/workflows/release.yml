@@ -59,7 +59,7 @@ jobs:
         id: built
         with:
           path: out
-          key: release-files-4-${{ matrix.which == 'new' && needs.ready.outputs.commit || needs.ready.outputs.before }}-${{ matrix.which == 'new' && needs.ready.outputs.version || needs.ready.outputs.old }}
+          key: release-files-5-${{ matrix.which == 'new' && needs.ready.outputs.commit || needs.ready.outputs.before }}-${{ matrix.which == 'new' && needs.ready.outputs.version || needs.ready.outputs.old }}
       - name: Prepare the machine
         if: steps.built.outputs.cache-hit != 'true'
         run: |
@@ -80,7 +80,7 @@ jobs:
         if: steps.built.outputs.cache-hit != 'true'
         run: npm ci && python3 ../licences.py && npm run build
         working-directory: app/ui
-      # For phones (arm64), and for the few computers and emulators with an Intel processor.
+      # One file for phones (arm64), which is what people get, and one for emulators (x86_64).
       - name: Android app, unsigned
         if: steps.built.outputs.cache-hit != 'true'
         working-directory: app/shell
@@ -88,13 +88,13 @@ jobs:
           ../ui/node_modules/.bin/tauri android init --ci
           python3 mobile/prepare_android.py
           version=(); [ -z "$VERSION" ] || version=(--config "{\"version\":\"$VERSION\"}")
-          ../../tests/ci/again.sh ../ui/node_modules/.bin/tauri android build --ci --apk --target aarch64 --target x86_64 "${version[@]}"
+          # The names of the functions inside are of use only to whoever looks for a mistake, and take a lot of room.
+          export CARGO_PROFILE_RELEASE_STRIP=symbols
+          ../../tests/ci/again.sh ../ui/node_modules/.bin/tauri android build --ci --apk --split-per-abi --target aarch64 --target x86_64 "${version[@]}"
           mkdir -p ../../out
-          mapfile -t made < <(find gen/android -name '*release*.apk')
-          printf '%s\n' "${made[@]}"; [ "${#made[@]}" = 1 ]
-          cp "${made[0]}" ../../out/unsigned.apk
-          ../../tests/release_is_clean.sh ../../out/unsigned.apk
-      - run: ls -l out && (unzip -lv out/unsigned.apk | sort -k3 -n -r | head -12 || true)
+          for one in arm64 x86_64; do cp gen/android/app/build/outputs/apk/$one/release/app-$one-release-unsigned.apk ../../out/$one.apk; done
+          ../../tests/release_is_clean.sh ../../out/*.apk
+      - run: ls -l out && (unzip -lv out/arm64.apk | sort -k3 -n -r | head -8 || true)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: "built-${{ matrix.which }}", path: out, retention-days: 1 }
 
@@ -138,7 +138,7 @@ jobs:
           export KEY_PASSWORD=$(openssl rand -hex 16)
           keytool -genkeypair -storetype PKCS12 -keystore key.p12 -storepass "$KEY_PASSWORD" -alias nacre -keyalg RSA -keysize 4096 -validity 30 -dname 'CN=Nacre trial, not for use' 2> /dev/null
           mkdir out
-          for one in new before; do [ ! -d in/built-$one ] || tests/ci/sign_android.sh in/built-$one/unsigned.apk out/$one.apk; done
+          for one in new before; do for abi in arm64 x86_64; do [ ! -d in/built-$one ] || tests/ci/sign_android.sh in/built-$one/$abi.apk out/$one-$abi.apk; done; done
           rm key.p12
           for one in out/*.apk; do "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/aapt2" dump badging "$one" | grep -E "^(package|native-code|sdkVersion|targetSdkVersion|minSdkVersion)"; done
           ls -l out
@@ -152,12 +152,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { api: 28, android: 9 }
-          - { api: 31, android: 12 }
-          - { api: 33, android: 13 }
-          - { api: 34, android: "14, with the code for phones", abi: arm64-v8a }
-          - { api: 35, android: 15 }
-          - { api: 36, android: 16 }
+          - { api: 28, android: 9, abi: x86_64 }
+          - { api: 31, android: 12, abi: x86_64 }
+          - { api: 33, android: 13, abi: x86_64 }
+          - { api: 35, android: 15, abi: x86_64 }
+          - { api: 36, android: 16, abi: x86_64 }
+          # These two can run what phones get, by translating it. Slower, but it's the very file.
+          - { api: 34, android: "14, the file for phones", abi: arm64 }
+          - { api: 36, android: "16, the file for phones", abi: arm64 }
     name: Android ${{ matrix.android }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -186,11 +188,11 @@ jobs:
       - name: Installed, used, updated
         run: |
           nohup adb logcat -v time > logcat-live.txt 2>&1 &
-          if [ -f signed/before.apk ]; then
+          if [ -f "signed/before-$ABI.apk" ]; then
             cp before/person.mjs tests/ui/person-before.mjs
-            export OLDER=signed/before.apk OLD_WORDS=$PWD/tests/ui/person-before.mjs
+            export OLDER="signed/before-$ABI.apk" OLD_WORDS=$PWD/tests/ui/person-before.mjs
           fi
-          APK=signed/new.apk tests/ci/on_a_screen.sh node tests/ui/installed.mjs out
+          APK="signed/new-$ABI.apk" tests/ci/on_a_screen.sh node tests/ui/installed.mjs out
       - name: Why not
         if: failure()
         run: |
@@ -206,7 +208,7 @@ jobs:
           for one in out/*.png; do convert "$one" -resize 360x -quality 45 "${one%.png}.webp" && echo "PICTURE $(basename "$one" .png) $(base64 -w0 "${one%.png}.webp")"; done || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: "seen-on-${{ matrix.api }}", path: out, retention-days: 3 }
+        with: { name: "seen-on-${{ matrix.api }}-${{ matrix.abi }}", path: out, retention-days: 3 }
 
   # The version that people have, the new one, and days that pass.
   versions:
@@ -267,7 +269,7 @@ jobs:
           trap 'rm -f key.p12' EXIT
           base64 -d <<< "$ANDROID_KEY" > key.p12
           mkdir out
-          "$tools/zipalign" -P 16 -f 4 in/unsigned.apk aligned.apk
+          "$tools/zipalign" -P 16 -f 4 in/arm64.apk aligned.apk
           "$tools/apksigner" sign --ks key.p12 --ks-type PKCS12 --ks-key-alias nacre --ks-pass env:KEY_PASSWORD --out "out/Nacre-android.apk" aligned.apk
           rm -f out/*.idsig
           # An app signed with another key can't take the place of the one that people have.
@@ -291,7 +293,7 @@ jobs:
       - name: A draft that nobody else sees
         run: |
           mkdir files
-          if [ "$TRIAL" = true ]; then cp in/new.apk files/Nacre-android.apk; tag="trial-$GITHUB_RUN_ID"; else cp in/*.apk files/; tag="v$VERSION"; fi
+          if [ "$TRIAL" = true ]; then cp in/new-arm64.apk files/Nacre-android.apk; tag="trial-$GITHUB_RUN_ID"; else cp in/*.apk files/; tag="v$VERSION"; fi
           tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$tools/aapt2" dump badging files/*.apk | grep -E "^package: name='io.github.orion2809.nacre' .*versionName='$VERSION'"
           key=$("$tools/apksigner" verify --min-sdk-version 28 --print-certs files/*.apk | sed -n 's/^.*certificate SHA-256 digest: //p' | sort -u)

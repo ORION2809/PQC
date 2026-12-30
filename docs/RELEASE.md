@@ -24,7 +24,7 @@ People download the app from this repository's releases. This address always lea
 The workflow [Release build](../.github/workflows/release.yml) does the work:
 
 1. It takes a commit only when Checks, Server, Bugs and Android emulator passed for exactly that one.
-2. It builds the app without any test code, for phones (arm64) and for computers with an Intel processor.
+2. It builds the app without any test code: one file for phones (arm64) and one for emulators.
 3. It installs the finished file on emulators with Android 9 to 16 and uses it as a person would:
    account, recovery key, chat, video call, then the new version over the one that people have
    ([tests/ui/installed.mjs](../tests/ui/installed.mjs)).

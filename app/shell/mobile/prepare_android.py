@@ -62,6 +62,13 @@ if rule not in (keep.read_text() if keep.exists() else ""):
     with keep.open("a") as file:
         file.write("\n" + rule)
 shutil.copytree(here / "android/res", main / "res", dirs_exist_ok=True)
+# The engine is by far the largest part. Packed, it takes a third of the time to download.
+gradle = main.parents[1] / "build.gradle.kts"
+text = gradle.read_text()
+if "useLegacyPackaging" not in text:
+    text, changed = re.subn(r"(?m)^android \{\n", "android {\n    packaging { jniLibs { useLegacyPackaging = true } }\n", text, count=1)
+    assert changed, "The Android project looks different now"
+    gradle.write_text(text)
 icons = here.parent / "icons/android"
 if icons.exists():
     shutil.copytree(icons, main / "res", dirs_exist_ok=True)
