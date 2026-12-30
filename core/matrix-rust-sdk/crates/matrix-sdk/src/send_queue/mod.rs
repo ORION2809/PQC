@@ -180,6 +180,7 @@ use ruma::{
         },
     },
     serde::Raw,
+    time::Instant,
 };
 use tokio::sync::{Mutex, Notify, OwnedMutexGuard, broadcast, oneshot};
 use tracing::{debug, error, info, instrument, trace, warn};
@@ -239,6 +240,25 @@ impl SendQueue {
         // needs be.
         for room_id in room_ids {
             if let Some(room) = self.client.get_room(&room_id) {
+                let _ = self.for_room(room);
+            }
+        }
+    }
+
+    /// The same for rooms where only a change waits, whose message is sent
+    /// already: the list above doesn't have them, because the store can't tell
+    /// for which rooms something like that waits. For once at the start.
+    ///
+    /// Not part of the upstream SDK.
+    pub async fn respawn_tasks_for_rooms_with_waiting_changes(&self) {
+        if !self.is_enabled() {
+            return;
+        }
+
+        for room in self.client.joined_rooms() {
+            let waiting =
+                self.client.state_store().load_dependent_queued_requests(room.room_id()).await;
+            if waiting.is_ok_and(|waiting| !waiting.is_empty()) {
                 let _ = self.for_room(room);
             }
         }
@@ -489,7 +509,8 @@ pub(super) struct SendQueueData {
 impl SendQueueData {
     /// Create the data for a send queue, in the given enabled state.
     pub fn new(globally_enabled: bool) -> Self {
-        let (global_update_sender, _) = broadcast::channel(32);
+        // Not as in the upstream SDK, where it's 32: many messages can fail at once.
+        let (global_update_sender, _) = broadcast::channel(512);
         let (error_sender, _) = broadcast::channel(32);
 
         Self {
@@ -509,6 +530,12 @@ impl SendQueueData {
 /// A part of the file can be on its way below us, in the buffers of the
 /// system, so this is longer than it takes to notice a dead connection.
 const UPLOAD_SILENCE: Duration = Duration::from_secs(120);
+
+/// For how long the server may take to give back a message that is edited.
+const MESSAGE_WITHIN: Duration = Duration::from_secs(5);
+
+/// How long to wait before it's asked again.
+const CHANGES_WAIT: Duration = Duration::from_secs(30);
 
 /// Wait for an upload as long as it gets on. A connection can die without a
 /// word, and the file would hold up everything after it.
@@ -934,7 +961,7 @@ impl RoomSendQueue {
             if !locally_enabled.load(Ordering::SeqCst) {
                 trace!("not enabled, sleeping");
                 // Wait for an explicit wakeup.
-                notifier.notified().await;
+                queue.something_to_do(&notifier).await;
                 continue;
             }
 
@@ -944,7 +971,7 @@ impl RoomSendQueue {
                 Ok(None) => {
                     trace!("queue is empty, sleeping");
                     // Wait for an explicit wakeup.
-                    notifier.notified().await;
+                    queue.something_to_do(&notifier).await;
                     continue;
                 }
 
@@ -1112,6 +1139,8 @@ impl RoomSendQueue {
                                     use matrix_sdk_base::crypto::SIGNED_DELETIONS;
                                     event[SIGNED_DELETIONS] = true.into();
                                 }
+                                // If the answer to an earlier try got lost, the server has the
+                                // words from that one, in another place. So all are kept.
                                 #[cfg(feature = "post-quantum")]
                                 if let Some(places) = _place {
                                     use matrix_sdk_base::crypto::olm::{PLACE, PLACES};
@@ -1836,6 +1865,10 @@ struct QueueStorage {
     /// others do. Since we access the thumbnails by their index within the
     /// gallery, the vector needs to hold optional usize's.
     thumbnail_file_sizes: Arc<SyncMutex<HashMap<OwnedTransactionId, Vec<Option<usize>>>>>,
+
+    /// Not part of the upstream SDK: a change waits for its message, which the
+    /// server didn't give back. It isn't asked again before this moment.
+    changes_wait: Arc<SyncMutex<Option<Instant>>>,
 }
 
 impl QueueStorage {
@@ -1851,6 +1884,20 @@ impl QueueStorage {
             room_id: room,
             store: StoreLock { client, being_sent: Default::default() },
             thumbnail_file_sizes: Default::default(),
+            changes_wait: Default::default(),
+        }
+    }
+
+    /// Wait until there's something to do. Not part of the upstream SDK: also
+    /// until a waiting change is tried again, because nobody else wakes this up.
+    async fn something_to_do(&self, notifier: &Notify) {
+        let wait = *self.changes_wait.lock();
+        match wait {
+            Some(until) => {
+                let left = until.saturating_duration_since(Instant::now());
+                let _ = timeout(notifier.notified(), left).await;
+            }
+            None => notifier.notified().await,
         }
     }
 
@@ -2870,11 +2917,42 @@ impl QueueStorage {
                         }
                     };
 
-                    let edit_event = match room.make_edit_event(&event_id, edited_content).await {
+                    // Not part of the upstream SDK: it isn't kept here now and then, and then the
+                    // server is asked. Nothing new can be written in this room meanwhile.
+                    let is_here = match client.event_cache() {
+                        Some(event_cache) => match event_cache.room(&self.room_id).await {
+                            Ok((cache, _handles)) => {
+                                cache.find_event(&event_id).await.is_ok_and(|event| event.is_some())
+                            }
+                            Err(_) => false,
+                        },
+                        None => false,
+                    };
+                    if !is_here
+                        && self.changes_wait.lock().is_some_and(|until| until > Instant::now())
+                    {
+                        return Ok(false);
+                    }
+                    let edit_event = room.make_edit_event(&event_id, edited_content);
+                    let Ok(edit_event) = timeout(edit_event, MESSAGE_WITHIN).await else {
+                        warn!("the message to edit didn't come, trying again later");
+                        *self.changes_wait.lock() = Some(Instant::now() + CHANGES_WAIT);
+                        return Ok(false);
+                    };
+                    *self.changes_wait.lock() = None;
+                    let edit_event = match edit_event {
                         Ok(e) => e,
                         Err(err) => {
                             warn!("couldn't create edited event: {err}");
-                            return Ok(true);
+                            // Not part of the upstream SDK: without a connection the change waits.
+                            let waits = matches!(
+                                &err,
+                                crate::room::edit::EditError::Fetch(err) if is_recoverable(err)
+                            );
+                            if waits {
+                                *self.changes_wait.lock() = Some(Instant::now() + CHANGES_WAIT);
+                            }
+                            return Ok(!waits);
                         }
                     };
 

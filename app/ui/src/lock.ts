@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { run } from './engine'
-import { inCall } from './call'
+import { inCall, leaveCall } from './call'
 import { inUse } from './media'
 import { app, lockAfter, refresh, unsaved } from './store'
 import type { AppState } from './types'
@@ -18,6 +18,8 @@ export async function lockNow() {
   const draft = unsaved()
   // What is on the screen goes at once. The engine forgets its keys a moment later.
   app.set((now) => ({ ...now, phase: 'locked' }))
+  // Its goodbye can take a while on a slow line, and nobody should be heard until it's through.
+  if (inCall()) void leaveCall()
   const lock = run('app.lock', { draft })
   locking = lock.catch(() => {})
   try {
@@ -39,11 +41,15 @@ export function useAutoLock(state: AppState) {
     let last = Date.now()
     let touched = last
     let looked = last
+    let due = false
     const check = () => {
       // A computer that slept in the middle of a call counts from before that.
       const slept = Date.now() - looked > 10_000
       looked = Date.now()
-      const over = !inCall() && Date.now() - last > lockAfter.get() * 60_000
+      const late = Date.now() - last > lockAfter.get() * 60_000
+      // The call comes back or ends a moment after waking up. It locks as soon as it's over then.
+      if (slept && late) due = true
+      const over = !inCall() && (due || late)
       if (over) void lockNow().catch(() => {})
       // Whoever speaks into a voice message or listens to one touches nothing meanwhile. A computer
       // that slept in the middle of that has locked by now.

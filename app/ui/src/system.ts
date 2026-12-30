@@ -11,7 +11,8 @@ export async function saveFile(name: string, bytes: Blob): Promise<boolean> {
     const [{ save }, { writeFile }] = await Promise.all([import('@tauri-apps/plugin-dialog'), import('@tauri-apps/plugin-fs')])
     const place = await save({ defaultPath: fileName(name) })
     if (!place) return false
-    await writeFile(place, new Uint8Array(await bytes.arrayBuffer()))
+    if (/Android/.test(navigator.userAgent)) await writeInParts(place, bytes)
+    else await writeFile(place, new Uint8Array(await bytes.arrayBuffer()))
     // Windows and a Mac then ask before they start a program that somebody sent.
     if (/Windows|Mac OS/.test(navigator.userAgent)) await (await import('@tauri-apps/api/core')).invoke('came_from_elsewhere', { path: place })
     return true
@@ -22,6 +23,22 @@ export async function saveFile(name: string, bytes: Blob): Promise<boolean> {
   link.click()
   setTimeout(() => URL.revokeObjectURL(link.href), 1000)
   return true
+}
+
+/** On Android everything goes over to the app as text, about four letters for each byte. A film at once would need more memory than a phone gives. */
+async function writeInParts(place: string, bytes: Blob) {
+  const { open } = await import('@tauri-apps/plugin-fs')
+  const file = await open(place, { read: false, write: true, create: true, truncate: true })
+  try {
+    for (let at = 0; at < bytes.size; ) {
+      const part = new Uint8Array(await bytes.slice(at, at + 2 ** 20).arrayBuffer())
+      const written = await file.write(part)
+      if (!written) throw new Error('Nothing more could be written.')
+      at += written
+    }
+  } finally {
+    await file.close()
+  }
 }
 
 /** Windows can keep a picture of every window for its own search, and other programs can take one too. Linux has no way to ask for less. */
@@ -65,7 +82,7 @@ const KINDS: Record<string, string> = {
  * The web view of Linux says that something was dropped, but not which files. There the window says
  * how they are called, and hands over what is in them. See dropped.rs.
  */
-export function watchDrops(take: (files: File[]) => void) {
+export function watchDrops(take: (files: File[], unread: number) => void) {
   if (!inApp || PHONE || !/Linux/.test(navigator.userAgent)) return () => {}
   const stop = import('@tauri-apps/api/event').then(({ listen }) => listen<string[]>('dropped', async ({ payload: names }) => {
     if (!names.length || document.querySelector(OPEN_WINDOWS)) return
@@ -73,7 +90,8 @@ export function watchDrops(take: (files: File[]) => void) {
     const read = await Promise.all(names.map((name, index) =>
       invoke<ArrayBuffer>('read_dropped', { index }).then((bytes) => [new File([bytes], name, { type: KINDS[name.slice(name.lastIndexOf('.') + 1).toLowerCase()] ?? '' })], () => []),
     ))
-    take(read.flat())
+    const files = read.flat()
+    take(files, names.length - files.length)
   }))
   return () => void stop.then((over) => over())
 }

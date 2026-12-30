@@ -6,9 +6,21 @@ umask 077
 to=/var/backups/nacre
 mkdir -p "$to"
 cd /
-runuser -u postgres -- pg_dump -Fc synapse > "$to/part"
+# The copy before last makes room first, but the newest one stays until there's a new one.
+newest=$(find "$to" -name 'synapse-*.dump' | sort | tail -1)
+find "$to" -name 'synapse-*.dump' -mmin +2100 ! -path "$newest" -delete
+# A copy that doesn't fit would fill the disk to the last bit, and stop everything for everyone.
+if ! (
+  room=$(($(df --output=avail -k "$to" | tail -1) * 9 / 10))
+  # Inside, because runuser gives the limits of the system back.
+  runuser -u postgres -- bash -c 'ulimit -f "$1" && exec pg_dump -Fc synapse' - "$room" > "$to/part"
+); then
+  rm -f "$to/part"
+  echo "nacre-backup: there's no room for a copy. The last one is ${newest:-missing}"
+  exit 1
+fi
 mv "$to/part" "$to/synapse-$(date -u +%F).dump"
 find "$to" -name 'synapse-*.dump' -mmin +2100 -delete
 # What nacre-update put aside goes the same way.
-find /var/lib/nacre -maxdepth 1 -name before-update.dump -mtime +1 -delete
+find /var/lib/nacre -maxdepth 1 -name 'before-update.dump*' -mtime +1 -delete
 runuser -u postgres -- psql -qX -c 'drop database if exists synapse_failed' 2> /dev/null

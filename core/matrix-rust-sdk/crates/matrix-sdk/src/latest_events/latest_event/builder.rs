@@ -14,7 +14,6 @@
 
 use std::{
     collections::HashMap,
-    iter::once,
     ops::{ControlFlow, Deref},
 };
 
@@ -218,18 +217,8 @@ impl Builder {
                                     content: serialized_event_content.clone(),
                                 };
 
-                                // If a local previous `LatestEventValue` exists
-                                // and has been marked as “cannot be sent”, it
-                                // means the new `LatestEventValue` must also be
-                                // marked as “cannot be sent”.
-                                let value =
-                                    if let Some((_, LatestEventValue::LocalCannotBeSent(_))) =
-                                        buffer_of_values_for_local_events.last()
-                                    {
-                                        LatestEventValue::LocalCannotBeSent(local_value)
-                                    } else {
-                                        LatestEventValue::LocalIsSending(local_value)
-                                    };
+                                // Also after one that can't be sent: this one can.
+                                let value = LatestEventValue::LocalIsSending(local_value);
 
                                 buffer_of_values_for_local_events
                                     .push(transaction_id.to_owned(), value.clone());
@@ -302,7 +291,7 @@ impl Builder {
             // a new one.
             RoomSendQueueUpdate::SentEvent { transaction_id, event_id } => {
                 if let Some(position) =
-                    buffer_of_values_for_local_events.mark_is_sending_after(transaction_id)
+                    buffer_of_values_for_local_events.position(transaction_id)
                 {
                     let (_, value) = buffer_of_values_for_local_events.remove(position);
 
@@ -408,11 +397,11 @@ impl Builder {
                     // queue may retry to send it in a short while, so the event
                     // should still be considered sending. Leave it to that, at
                     // this point.
-                    buffer_of_values_for_local_events.mark_is_sending_from(transaction_id);
+                    buffer_of_values_for_local_events.mark_is_sending(transaction_id);
                 } else {
                     // If the error isn't recoverable, mark as a true "cannot be
                     // sent".
-                    buffer_of_values_for_local_events.mark_cannot_be_sent_from(transaction_id);
+                    buffer_of_values_for_local_events.mark_cannot_be_sent(transaction_id);
                 }
 
                 Self::new_local_or_remote(
@@ -430,7 +419,7 @@ impl Builder {
             // Mark the latest event value matching `transaction_id`, and all
             // its following values, as “is sending”.
             RoomSendQueueUpdate::RetryEvent { transaction_id } => {
-                buffer_of_values_for_local_events.mark_is_sending_from(transaction_id);
+                buffer_of_values_for_local_events.mark_is_sending(transaction_id);
 
                 Self::new_local_or_remote(
                     buffer_of_values_for_local_events,
@@ -507,12 +496,9 @@ impl Builder {
 /// 3. [`RoomSendQueueUpdate::SendError`]: the first local event has failed to
 ///    be sent.
 ///
-/// Because a `SendError` is received (targeting the first `NewLocalEvent`), the
-/// send queue is stopped. However, the `LatestEventValue` targets the second
-/// `NewLocalEvent`. The system must consider that when a local event is wedged,
-/// all the following local events must also be marked as “cannot be sent”. And
-/// vice versa, when the send queue is able to send an event again, all the
-/// following local events must be marked as “is sending”.
+/// Not as in the upstream SDK: only the event that failed is marked as “cannot
+/// be sent”. The send queue goes on behind it here, so the following ones are
+/// still being sent.
 ///
 /// This type isolates a couple of methods designed to manage these specific
 /// behaviours.
@@ -593,65 +579,30 @@ impl BufferOfValuesForLocalEvents {
         self.buffer.remove(position)
     }
 
-    /// Mark the `LatestEventValue` matching `transaction_id`, and all the
-    /// following values, as “cannot be sent”.
-    fn mark_cannot_be_sent_from(&mut self, transaction_id: &TransactionId) {
-        let mut values = self.buffer.iter_mut();
-
-        if let Some(first_value_to_wedge) = values
-            .by_ref()
-            .find(|(transaction_id_candidate, _)| transaction_id == transaction_id_candidate)
-        {
-            // Iterate over the found value and the following ones.
-            for (_, value_to_wedge) in once(first_value_to_wedge).chain(values) {
-                if let LatestEventValue::LocalIsSending(content) = value_to_wedge {
-                    *value_to_wedge = LatestEventValue::LocalCannotBeSent(content.clone());
-                }
-            }
-        }
-    }
-
-    /// Mark the `LatestEventValue` matching `transaction_id`, and all the
-    /// following values, as “is sending”.
-    fn mark_is_sending_from(&mut self, transaction_id: &TransactionId) {
-        let mut values = self.buffer.iter_mut();
-
-        if let Some(first_value_to_unwedge) = values
-            .by_ref()
-            .find(|(transaction_id_candidate, _)| transaction_id == transaction_id_candidate)
-        {
-            // Iterate over the found value and the following ones.
-            for (_, value_to_unwedge) in once(first_value_to_unwedge).chain(values) {
-                if let LatestEventValue::LocalCannotBeSent(content) = value_to_unwedge {
-                    *value_to_unwedge = LatestEventValue::LocalIsSending(content.clone());
-                }
-            }
-        }
-    }
-
-    /// Mark all the following values after the `LatestEventValue` matching
-    /// `transaction_id` as “is sending”.
+    /// Mark the `LatestEventValue` matching `transaction_id` as “cannot be
+    /// sent”.
     ///
-    /// Note that contrary to [`Self::mark_is_sending_from`], the
-    /// `LatestEventValue` is untouched. However, its position is returned (if
-    /// any).
-    fn mark_is_sending_after(&mut self, transaction_id: &TransactionId) -> Option<usize> {
-        let mut values = self.buffer.iter_mut();
-
-        if let Some(position) = values
-            .by_ref()
-            .position(|(transaction_id_candidate, _)| transaction_id == transaction_id_candidate)
+    /// Not as in the upstream SDK, where all the following values go along. Our
+    /// send queue goes on with the next event after one that can't be sent.
+    fn mark_cannot_be_sent(&mut self, transaction_id: &TransactionId) {
+        if let Some(position) = self.position(transaction_id)
+            && let (_, value) = &mut self.buffer[position]
+            && let LatestEventValue::LocalIsSending(content) = value
         {
-            // Iterate over all values after the found one.
-            for (_, value_to_unwedge) in values {
-                if let LatestEventValue::LocalCannotBeSent(content) = value_to_unwedge {
-                    *value_to_unwedge = LatestEventValue::LocalIsSending(content.clone());
-                }
-            }
+            *value = LatestEventValue::LocalCannotBeSent(content.clone());
+        }
+    }
 
-            Some(position)
-        } else {
-            None
+    /// Mark the `LatestEventValue` matching `transaction_id` as “is sending”.
+    ///
+    /// Only this one, too: another one that can't be sent waits until somebody
+    /// tries it again, and nothing more would ever be heard of it.
+    fn mark_is_sending(&mut self, transaction_id: &TransactionId) {
+        if let Some(position) = self.position(transaction_id)
+            && let (_, value) = &mut self.buffer[position]
+            && let LatestEventValue::LocalCannotBeSent(content) = value
+        {
+            *value = LatestEventValue::LocalIsSending(content.clone());
         }
     }
 }
@@ -1629,86 +1580,28 @@ mod buffer_of_values_for_local_event_tests {
         assert!(buffer.last().is_none());
     }
 
+    // Not as in the upstream SDK, see `mark_cannot_be_sent`.
     #[test]
-    fn test_mark_cannot_be_sent_from() {
+    fn test_only_the_one_that_fails_or_is_tried_again_is_marked() {
         let mut buffer = BufferOfValuesForLocalEvents::new();
-        let transaction_id_0 = OwnedTransactionId::from("txnid0");
-        let transaction_id_1 = OwnedTransactionId::from("txnid1");
-        let transaction_id_2 = OwnedTransactionId::from("txnid2");
+        let transaction_ids = ["txnid0", "txnid1", "txnid2"].map(OwnedTransactionId::from);
+        for transaction_id in &transaction_ids {
+            buffer.push(
+                transaction_id.clone(),
+                LatestEventValue::LocalIsSending(local_room_message("gruyère")),
+            );
+        }
 
-        buffer.push(
-            transaction_id_0,
-            LatestEventValue::LocalIsSending(local_room_message("gruyère")),
-        );
-        buffer.push(
-            transaction_id_1.clone(),
-            LatestEventValue::LocalIsSending(local_room_message("brigand")),
-        );
-        buffer.push(
-            transaction_id_2,
-            LatestEventValue::LocalIsSending(local_room_message("raclette")),
-        );
+        buffer.mark_cannot_be_sent(&transaction_ids[0]);
+        buffer.mark_cannot_be_sent(&transaction_ids[1]);
+        assert_eq!(buffer.buffer.len(), 3);
+        assert_matches!(buffer.buffer[0].1, LatestEventValue::LocalCannotBeSent(_));
+        assert_matches!(buffer.buffer[1].1, LatestEventValue::LocalCannotBeSent(_));
+        assert_matches!(buffer.buffer[2].1, LatestEventValue::LocalIsSending(_));
 
-        buffer.mark_cannot_be_sent_from(&transaction_id_1);
-
+        buffer.mark_is_sending(&transaction_ids[0]);
         assert_eq!(buffer.buffer.len(), 3);
         assert_matches!(buffer.buffer[0].1, LatestEventValue::LocalIsSending(_));
-        assert_matches!(buffer.buffer[1].1, LatestEventValue::LocalCannotBeSent(_));
-        assert_matches!(buffer.buffer[2].1, LatestEventValue::LocalCannotBeSent(_));
-    }
-
-    #[test]
-    fn test_mark_is_sending_from() {
-        let mut buffer = BufferOfValuesForLocalEvents::new();
-        let transaction_id_0 = OwnedTransactionId::from("txnid0");
-        let transaction_id_1 = OwnedTransactionId::from("txnid1");
-        let transaction_id_2 = OwnedTransactionId::from("txnid2");
-
-        buffer.push(
-            transaction_id_0,
-            LatestEventValue::LocalCannotBeSent(local_room_message("gruyère")),
-        );
-        buffer.push(
-            transaction_id_1.clone(),
-            LatestEventValue::LocalCannotBeSent(local_room_message("brigand")),
-        );
-        buffer.push(
-            transaction_id_2,
-            LatestEventValue::LocalCannotBeSent(local_room_message("raclette")),
-        );
-
-        buffer.mark_is_sending_from(&transaction_id_1);
-
-        assert_eq!(buffer.buffer.len(), 3);
-        assert_matches!(buffer.buffer[0].1, LatestEventValue::LocalCannotBeSent(_));
-        assert_matches!(buffer.buffer[1].1, LatestEventValue::LocalIsSending(_));
-        assert_matches!(buffer.buffer[2].1, LatestEventValue::LocalIsSending(_));
-    }
-
-    #[test]
-    fn test_mark_is_sending_after() {
-        let mut buffer = BufferOfValuesForLocalEvents::new();
-        let transaction_id_0 = OwnedTransactionId::from("txnid0");
-        let transaction_id_1 = OwnedTransactionId::from("txnid1");
-        let transaction_id_2 = OwnedTransactionId::from("txnid2");
-
-        buffer.push(
-            transaction_id_0,
-            LatestEventValue::LocalCannotBeSent(local_room_message("gruyère")),
-        );
-        buffer.push(
-            transaction_id_1.clone(),
-            LatestEventValue::LocalCannotBeSent(local_room_message("brigand")),
-        );
-        buffer.push(
-            transaction_id_2,
-            LatestEventValue::LocalCannotBeSent(local_room_message("raclette")),
-        );
-
-        buffer.mark_is_sending_after(&transaction_id_1);
-
-        assert_eq!(buffer.buffer.len(), 3);
-        assert_matches!(buffer.buffer[0].1, LatestEventValue::LocalCannotBeSent(_));
         assert_matches!(buffer.buffer[1].1, LatestEventValue::LocalCannotBeSent(_));
         assert_matches!(buffer.buffer[2].1, LatestEventValue::LocalIsSending(_));
     }
@@ -2879,8 +2772,8 @@ mod builder_tests {
         };
 
         // Receiving another `NewLocalEvent`, ensuring it's pushed back in the
-        // buffer, and as a `LocalCannotBeSent` because the previous value is
-        // itself `LocalCannotBeSent`.
+        // buffer. Not as in the upstream SDK: it's being sent, whatever became of
+        // the previous one.
         {
             let transaction_id = OwnedTransactionId::from("txnid1");
             let content = new_local_echo_content(&room_send_queue, &transaction_id, "B");
@@ -2890,13 +2783,13 @@ mod builder_tests {
             // The `LatestEventValue` matches the new local event.
             assert_local_value_matches_room_message_with_body!(
                 Builder::new_local(&update, &mut buffer, &room_event_cache, previous_value, user_id, None).await,
-                LatestEventValue::LocalCannotBeSent => with body = "B"
+                LatestEventValue::LocalIsSending => with body = "B"
             );
         }
 
         assert_eq!(buffer.buffer.len(), 2);
         assert_matches!(&buffer.buffer[0].1, LatestEventValue::LocalCannotBeSent(_));
-        assert_matches!(&buffer.buffer[1].1, LatestEventValue::LocalCannotBeSent(_));
+        assert_matches!(&buffer.buffer[1].1, LatestEventValue::LocalIsSending(_));
     }
 
     #[async_test]
@@ -3397,9 +3290,9 @@ mod builder_tests {
             value.unwrap()
         };
 
-        // Receiving a `SendError` targeting the first event. The
-        // `LatestEventValue` must change to indicate it “cannot be sent”,
-        // because the error is unrecoverable.
+        // Receiving a `SendError` targeting the first event. Only that one
+        // “cannot be sent”. Not as in the upstream SDK, where the following ones
+        // go along.
         let previous_value = {
             let update = RoomSendQueueUpdate::SendError {
                 transaction_id: transaction_id_0.clone(),
@@ -3407,16 +3300,15 @@ mod builder_tests {
                 is_recoverable: false,
             };
 
-            // The `LatestEventValue` has changed, it still matches the latest
-            // local event but it's marked as “cannot be sent”.
+            // The `LatestEventValue` still matches the latest local event.
             let value = assert_local_value_matches_room_message_with_body!(
                 Builder::new_local(&update, &mut buffer, &room_event_cache, previous_value, user_id, None).await,
-                LatestEventValue::LocalCannotBeSent => with body = "B"
+                LatestEventValue::LocalIsSending => with body = "B"
             );
 
             assert_eq!(buffer.buffer.len(), 2);
             assert_matches!(&buffer.buffer[0].1, LatestEventValue::LocalCannotBeSent(_));
-            assert_matches!(&buffer.buffer[1].1, LatestEventValue::LocalCannotBeSent(_));
+            assert_matches!(&buffer.buffer[1].1, LatestEventValue::LocalIsSending(_));
 
             value
         };
@@ -3554,9 +3446,9 @@ mod builder_tests {
             value.unwrap()
         };
 
-        // Receiving a `SendError` targeting the first event. The
-        // `LatestEventValue` must change to indicate it “cannot be sent”,
-        // because the error is unrecoverable.
+        // Receiving a `SendError` targeting the first event. Only that one
+        // “cannot be sent”. Not as in the upstream SDK, where the following ones
+        // go along.
         let previous_value = {
             let update = RoomSendQueueUpdate::SendError {
                 transaction_id: transaction_id_0.clone(),
@@ -3564,16 +3456,15 @@ mod builder_tests {
                 is_recoverable: false,
             };
 
-            // The `LatestEventValue` has changed, it still matches the latest
-            // local event but it's marked as “cannot be sent”.
+            // The `LatestEventValue` still matches the latest local event.
             let value = assert_local_value_matches_room_message_with_body!(
                 Builder::new_local(&update, &mut buffer, &room_event_cache, previous_value, user_id, None).await,
-                LatestEventValue::LocalCannotBeSent => with body = "B"
+                LatestEventValue::LocalIsSending => with body = "B"
             );
 
             assert_eq!(buffer.buffer.len(), 2);
             assert_matches!(&buffer.buffer[0].1, LatestEventValue::LocalCannotBeSent(_));
-            assert_matches!(&buffer.buffer[1].1, LatestEventValue::LocalCannotBeSent(_));
+            assert_matches!(&buffer.buffer[1].1, LatestEventValue::LocalIsSending(_));
 
             value
         };

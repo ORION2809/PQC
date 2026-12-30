@@ -149,7 +149,7 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     // The call would be behind them.
     closeWindows()
     void openChat(ring.room)
-    await attempt(joinCall(room, video, { rings: false }))
+    await attempt(joinCall(room, video, { rings: false, answers: ring.event }))
   }
   return (
     <dialog ref={box} tabIndex={-1} className="incoming" onCancel={(event) => event.preventDefault()} onKeyDown={(event) => event.key === 'Escape' && event.preventDefault()} role="alertdialog" aria-label={`Call from ${ring.room_name}`} data-testid="incoming">

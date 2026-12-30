@@ -50,6 +50,7 @@ export function useNotifications(state: AppState) {
     const stop = rooms.subscribe(() => {
       const list = rooms.get()
       if (!list) return
+      if (!before && PHONE && inApp) knowOlder(list)
       // Words that were deleted, or read on another device, don't stay on the screen.
       for (const [id, { at }] of shown) if (hasPassed(at, list.find((room) => room.id === id))) takeBack(id)
       const unread = list.reduce((sum, room) => sum + (room.muted ? 0 : room.unread), 0)
@@ -74,7 +75,10 @@ export function useNotifications(state: AppState) {
     }
   }, [me])
   useEffect(() => {
-    if (state.phase === 'signed_out') for (const room of [...shown.keys()]) takeBack(room)
+    if (state.phase !== 'signed_out') return
+    for (const room of [...shown.keys()]) takeBack(room)
+    // Without any names it means all of them, also those from before the app was started.
+    if (PHONE && inApp) void remove([])
   }, [state.phase])
 }
 
@@ -125,6 +129,13 @@ const shown = new Map<string, { at: number; close: () => void }>()
 function takeBack(room: string) {
   shown.get(room)!.close()
   shown.delete(room)
+}
+
+/** What the app showed before it was closed still stands there on a phone. It goes like the others, once it's read or taken back. */
+function knowOlder(list: RoomSummary[]) {
+  const passed = list.filter((room) => !shown.has(room.id) && hasPassed(0, room)).map((room) => room.id)
+  if (passed.length) void remove(passed)
+  for (const { id, at } of list) if (!shown.has(id) && !passed.includes(id)) shown.set(id, { at: at ?? 0, close: () => void remove([id]) })
 }
 
 /** Windows and Macs keep theirs until the person takes them away. */

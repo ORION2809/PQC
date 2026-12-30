@@ -52,7 +52,7 @@ use ruma::{
     room_version_rules::RedactionRules,
 };
 use tokio::{
-    sync::{Mutex, MutexGuard},
+    sync::{Mutex, MutexGuard, Notify},
     task::spawn_blocking,
 };
 use tracing::{debug, warn};
@@ -85,6 +85,10 @@ pub struct SearchIndex {
 
     /// Base directory that stores the directories for each RoomIndex
     search_index_store_kind: SearchIndexStoreKind,
+
+    /// Not part of the upstream SDK: says that [`Self::began_anew`] has news.
+    /// A search can find that out, long before the next message comes.
+    anew: Arc<Notify>,
 }
 
 impl SearchIndex {
@@ -93,7 +97,7 @@ impl SearchIndex {
         room_indexes: Arc<Mutex<HashMap<OwnedRoomId, RoomIndex>>>,
         search_index_store_kind: SearchIndexStoreKind,
     ) -> Self {
-        Self { room_indexes, search_index_store_kind }
+        Self { room_indexes, search_index_store_kind, anew: Arc::default() }
     }
 
     /// The directory the room indexes are stored in, if they are stored on
@@ -175,6 +179,7 @@ impl SearchIndex {
         SearchIndexGuard {
             index_map: self.room_indexes.lock().await,
             search_index_store_kind: &self.search_index_store_kind,
+            anew: &self.anew,
         }
     }
 
@@ -208,9 +213,15 @@ impl SearchIndex {
             match task.expect("Task join error") {
                 // Keep the index opened meanwhile by the indexer, if any.
                 (room_id, Ok(index)) => {
+                    let anew = index.has_begun_anew();
                     let mut all = self.room_indexes.lock().await;
                     if let Err(err) = all.entry(room_id).or_insert(index).clean() {
                         warn!("Couldn't clean a search index: {err}");
+                    }
+                    drop(all);
+                    // Not before it's in there, or whoever hears of it finds nothing.
+                    if anew {
+                        self.anew.notify_one();
                     }
                 }
                 // The search will try again and report the error.
@@ -234,6 +245,20 @@ impl SearchIndex {
     {
         let operations = parse_timeline_events(events, room_cache, redaction_rules).await?;
         self.lock().await.bulk_execute(operations, room_id)
+    }
+
+    /// Not part of the upstream SDK: see [`Self::anew`].
+    pub(crate) fn news_of_anew(&self) -> Arc<Notify> {
+        self.anew.clone()
+    }
+
+    /// Not part of the upstream SDK: the rooms whose index couldn't be opened
+    /// since the last time that somebody asked. What was in it has to come again.
+    pub(crate) async fn began_anew(&self) -> Vec<OwnedRoomId> {
+        let mut all = self.room_indexes.lock().await;
+        all.iter_mut()
+            .filter_map(|(room_id, index)| index.take_began_anew().then(|| room_id.clone()))
+            .collect()
     }
 
     /// Not part of the upstream SDK: bring the index in line with all events
@@ -263,6 +288,7 @@ impl SearchIndex {
             self.lock().await.bulk_execute(operations, room_id)?;
         }
 
+        self.lock().await.is_whole_again(room_id);
         Ok(())
     }
 }
@@ -275,6 +301,9 @@ pub struct SearchIndexGuard<'a> {
 
     /// Base directory that stores the directories for each RoomIndex
     search_index_store_kind: &'a SearchIndexStoreKind,
+
+    /// See [`SearchIndex::anew`].
+    anew: &'a Notify,
 }
 
 fn create_index(
@@ -314,6 +343,13 @@ impl SearchIndexGuard<'_> {
         let index = self.index_map.get_mut(room_id).expect("index should exist");
 
         index.execute(operation)
+    }
+
+    /// Not part of the upstream SDK: see [`SearchIndex::began_anew`].
+    fn is_whole_again(&mut self, room_id: &RoomId) {
+        if let Some(index) = self.index_map.get_mut(room_id) {
+            index.is_whole_again();
+        }
     }
 
     /// Whether a [`RoomIndex`] exists for this room, in memory or on disk.
@@ -370,6 +406,9 @@ impl SearchIndexGuard<'_> {
 
         if !self.index_map.contains_key(room_id) {
             let index = create_index(self.search_index_store_kind, room_id)?;
+            if index.has_begun_anew() {
+                self.anew.notify_one();
+            }
             self.index_map.insert(room_id.to_owned(), index);
         }
 

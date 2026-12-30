@@ -27,6 +27,44 @@ const many = (g, room, count, word) => g.page.evaluate(async ([room, count, word
   for (let n = 1; n <= count; n++) await window.ear.run('timeline.send', { room, text: `${word} ${n}`, mentions: [] })
 }, [room, count, word])
 
+/**
+ * Answers for a while in the engine's place, on this device's page: `error` and `ok` instead of doing it, `with` changes what
+ * the engine says, and `hold` keeps the answer back until `honest`. `say` is something that the engine would say by itself.
+ */
+const tamper = async (g, rules) => {
+  await g.page.evaluate((rules) => {
+    // `lines` can have put its own in this place.
+    const { prototype } = WebSocket.real ?? WebSocket, { send } = prototype, held = []
+    window.tampered = { held, back: () => { prototype.send = send; for (const go of held.splice(0)) go() } }
+    prototype.send = function (text) {
+      const { id, command, args } = typeof text === 'string' && text.startsWith('{"id"') ? JSON.parse(text) : {}, rule = rules[command]
+      // What the test itself asks has numbers of its own.
+      if (!rule || id >= 1e9) return send.call(this, text)
+      const answer = (said) => this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ id, ...said }) }))
+      if (rule.hold) {
+        const said = window.ear.run(command, args).then((ok) => ({ ok }), ({ message }) => ({ error: { code: 'unknown', message } }))
+        return held.push(() => said.then(answer))
+      }
+      if (rule.with) window.ear.run(command, args).then((ok) => answer({ ok: { ...ok, ...rule.with } }), ({ message }) => answer({ error: { code: 'unknown', message } }))
+      else setTimeout(() => answer(rule.error ? { error: rule.error } : { ok: rule.ok }), 50)
+    }
+  }, rules)
+  return {
+    held: () => g.page.evaluate(() => window.tampered.held.length),
+    honest: () => g.page.evaluate(() => window.tampered.back()),
+    say: (event, data) => g.page.evaluate(([event, data]) => window.ear.say(event, data), [event, data]),
+  }
+}
+/** Counts the connections to the media server that are open. `next` can make the next one fail. */
+const lines = async (g) => {
+  await g.page.evaluate(() => {
+    const Real = window.WebSocket.real ?? window.WebSocket
+    window.media = []; window.broken = 0
+    window.WebSocket = class extends Real { static real = Real; constructor(url, ...more) { const rtc = String(url).includes('/rtc'); if (rtc && window.broken > 0) { window.broken--; url = 'ws://127.0.0.1:9/rtc' } super(url, ...more); if (rtc) window.media.push(this) } }
+  })
+  return { open: () => g.page.evaluate(() => window.media.filter((one) => one.readyState <= 1).length), fail: (times) => g.page.evaluate((times) => { window.broken = times }, times), back: () => g.page.evaluate(() => { window.WebSocket = window.WebSocket.real ?? window.WebSocket }) }
+}
+
 const BUGS = {
   B1: {
     words: 'A half-written message is gone after a look into another chat',
@@ -4592,7 +4630,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         await ask(ann, 'rooms.invite', { room, user: cleo.owner.user })
         if (!(await until(async () => (await cleo.rooms())?.some((one) => one.id === room && one.invited), 20_000))) return { there: null, seen: 'no invitation came' }
         await ask(cleo, 'rooms.accept', { room }); const said = await ask(ben, 'timeline.send', { room, text: 'hello everyone', mentions: [] })
-        await cleo.enter(room)
+        await until(() => cleo.enter(room), 10_000)
         const words = () => cleo.page.evaluate(() => [...document.querySelectorAll('.bubble.quiet .body')].map((one) => one.textContent.trim()))
         const shown = await until(async () => { const all = await words(); return all.length && all }, 20_000)
         return { there: !shown ? null : !shown.some((one) => /around the time you were added/.test(one)), seen: { said, shown } }
@@ -5107,6 +5145,250 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       seen.push(await at()); await ann.page.keyboard.press('Alt+ArrowDown'); await wait(400); seen.push(await at()); await ann.page.keyboard.press('Alt+ArrowUp'); await wait(100); await ann.page.keyboard.press('Alt+ArrowUp'); await wait(400); seen.push(await at())
       await ann.tidy()
       return { there: seen[0] ? new Set(seen).size > 1 : null, seen }
+    },
+  },
+  B292: {
+    words: 'The answer to a message gets lost on the way, and its writer changes the message: nobody else sees the new words, nor any later change',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], 'Lost answers'), run = (command, args) => ann.page.evaluate(([command, args]) => window.ear.run(command, args), [command, args])
+      await ann.enter(room); await ben.enter(room); await wait(1500)
+      // The keys are there already.
+      await run('timeline.send', { room, text: 'before', mentions: [] }); await until(async () => (await ben.messages()).some((one) => one.text === 'before'), 15_000)
+      const { line } = ann.engine
+      line.set('halfway'); const lost = line.counts.unheard ?? 0
+      await ann.field.fill('see you at eight'); await ann.page.keyboard.press('Enter')
+      const arrived = await until(async () => (line.counts.unheard ?? 0) > lost && (await ben.messages()).some((one) => one.text === 'see you at eight'), 20_000)
+      // The next try gets its answer, and only then the news come again.
+      line.set('nonews')
+      const event = await until(async () => (await ann.messages()).find((one) => one.text === 'see you at eight')?.event, 60_000)
+      if (!arrived || !event) { line.set('good'); return { there: null, seen: { arrived: Boolean(arrived), event } } }
+      await run('timeline.edit', { room, event, text: 'see you at nine', mentions: [] }); await wait(1500); line.set('good')
+      const first = await until(async () => (await ben.messages()).some((one) => one.text === 'see you at nine'), 15_000)
+      await wait(3000); await run('timeline.edit', { room, event, text: 'see you at ten', mentions: [] })
+      const second = await until(async () => (await ben.messages()).some((one) => one.text === 'see you at ten'), 15_000)
+      const own = (await ann.messages()).find((one) => one.event === event)?.text
+      return { there: !first || !second || own !== 'see you at ten', seen: { first: Boolean(first), second: Boolean(second), own } }
+    },
+  },
+  B293: {
+    words: 'Two messages couldn’t be sent, and “Try again” is pressed on one: the list of chats says “sending” for the other one until the next start, and shows nothing newer',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], 'Two that failed'); await ann.enter(room)
+      ann.engine.line.set('toolarge')
+      for (const text of ['the first one', 'the second one']) { await ann.field.fill(text); await ann.button('Send').click(); await wait(500) }
+      const failed = await until(async () => (await ann.page.getByLabel('Not sent').count()) >= 2, 20_000); ann.engine.line.set('good')
+      if (!failed) return { there: null, seen: 'they didn’t fail' }
+      const items = await ann.page.evaluate((room) => window.ear.run('timeline.open', { room }).then(({ items }) => items.filter((one) => one.state === 'failed').map((one) => ({ transaction: one.transaction, text: one.text }))), room)
+      await ann.page.evaluate(([room, transaction]) => window.ear.run('timeline.retry', { room, transaction }), [room, items[0].transaction]); await wait(4000)
+      await ben.page.evaluate((room) => window.ear.run('timeline.send', { room, text: 'and mine is newer', mentions: [] }), room)
+      const row = () => ann.page.locator(`.chat-list [data-room="${room}"]`).innerText()
+      const newer = await until(async () => (await row()).includes('and mine is newer'), 10_000)
+      return { there: !newer, seen: { items, row: await row() } }
+    },
+  },
+  B299: {
+    words: 'Someone hangs up while a call is being repaired and calls someone else: the first call comes back behind it, and everyone there hears them',
+    async run({ ann, ben, cleo, pair }, c) {
+      const room = await c.together(ann.owner, [cleo.owner], 'Repaired too late'), media = await lines(ann)
+      const page = await tamper(ann, { 'calls.ticket': { hold: true } })
+      try {
+        await ann.enter(room); await ann.button('Voice call').first().click(); await cleo.button('Answer').first().click({ timeout: 30_000 })
+        await ann.page.locator('section.call[data-status=on]').waitFor({ timeout: 40_000 })
+        await c.world.restartMedia()
+        if (!(await until(() => page.held(), 90_000))) return { there: null, seen: 'the call didn’t break' }
+        await ann.button('Leave the call').first().click(); await wait(500)
+        await ann.enter(pair); await ann.button('Voice call').first().click(); await ben.button('Answer').first().click({ timeout: 30_000 })
+        await ann.page.locator('section.call[data-status=on]').waitFor({ timeout: 40_000 })
+        await page.honest(); await wait(6000)
+        const during = await media.open(); await ann.button('Leave the call').first().click(); await wait(3000)
+        return { there: during !== 1 || (await media.open()) > 0, seen: { during, after: await media.open() } }
+      } finally { await page.honest(); await media.back(); for (const g of [ann, ben, cleo]) if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
+    },
+  },
+  B300: {
+    words: 'Someone hangs up while a call still tries to connect: the device goes into the call a moment later, and nothing shows it',
+    async run({ ann, ben, pair }) {
+      const media = await lines(ann)
+      try {
+        // LiveKit tries a second address by itself.
+        await ann.enter(pair); await media.fail(1); await ann.button('Voice call').first().click()
+        const tried = await until(() => ann.page.evaluate(() => window.media.length), 15_000, 20)
+        let hung = false
+        for (let n = 0; n < 60 && !hung; n++) {
+          if (await ann.page.evaluate(() => window.media.at(-1).readyState === 3)) { await ann.button('Leave the call').first().click(); hung = true } else await wait(50)
+        }
+        const before = await ann.page.evaluate(() => window.media.length); await wait(6000)
+        return { there: tried && hung ? (await media.open()) > 0 : null, seen: { hung, before, now: await ann.page.evaluate(() => window.media.map((one) => one.readyState)) } }
+      } finally { await media.back(); if ((await ann.look()).call) await ann.button('Leave the call').first().click().catch(() => {}); await until(async () => !(await ben.look()).incoming, 10_000) }
+    },
+  },
+  B301: {
+    words: 'The server ends the sign-in in the middle of a call: the call goes on over “Sign in again”, with the microphone on, and never ends',
+    async run({ ann, ben, pair }) {
+      const media = await lines(ann), page = await tamper(ann, {})
+      try {
+        await ann.enter(pair); await ann.button('Voice call').first().click(); await ben.button('Answer').first().click({ timeout: 30_000 })
+        await ann.page.locator('section.call[data-status=on]').waitFor({ timeout: 40_000 })
+        const state = await ann.page.evaluate(() => window.ear.run('app.state')); await page.say('app.state', { ...state, phase: 'needs_password' })
+        const over = await until(async () => !(await media.open()) && !(await ann.page.locator('section.call').count()), 8000)
+        return { there: !over, seen: { open: await media.open() } }
+      } finally { await page.honest(); await media.back(); await ann.page.evaluate(() => window.ear.run('calls.leave')); await ann.reload(); await until(async () => (await ann.look()).heading === 'home', 20_000); if ((await ben.look()).call) await ben.button('Leave the call').first().click().catch(() => {}) }
+    },
+  },
+  B302: {
+    words: 'A computer goes to sleep in the middle of a call and wakes up hours later: the call ends, and the chats stay open although app lock is on',
+    async run({ ann, ben, pair }) {
+      const passcode = (args) => ann.page.evaluate((args) => window.ear.run('app.set_passcode', args), args)
+      await passcode({ passcode: '271828' })
+      try {
+        await ann.enter(pair); await ann.button('Voice call').first().click(); await ben.button('Answer').first().click({ timeout: 30_000 })
+        await ann.page.locator('section.call[data-status=on]').waitFor({ timeout: 40_000 }); await wait(2500)
+        await ann.page.evaluate(() => { const { now } = Date; Date.now = () => now() + 5 * 3600_000; window.timeAsItWas = () => { Date.now = now } })
+        await wait(4000); const during = (await ann.look()).heading
+        await ann.button('Leave the call').first().click()
+        const locks = await until(async () => (await ann.look()).heading === 'Locked.', 8000)
+        return { there: !locks, seen: { during, locks: Boolean(locks) } }
+      } finally {
+        await ann.page.evaluate(() => window.timeAsItWas?.())
+        if ((await ann.look()).heading === 'Locked.') { await ann.page.getByLabel('Passcode').fill('271828'); await ann.button('Unlock').click(); await until(async () => (await ann.look()).heading !== 'Locked.', 20_000) }
+        await passcode({ passcode: null, current: '271828' }); await ann.home(); if ((await ben.look()).call) await ben.button('Leave the call').first().click().catch(() => {})
+      }
+    },
+  },
+  B303: {
+    words: 'A call can’t ring, because the line breaks at that moment: it stands at “Ringing…” for ever, although nothing rings anywhere',
+    async run({ ann, ben, pair }) {
+      // As if someone still stood in the call whose app was closed.
+      const page = await tamper(ann, { 'calls.join': { with: { started: false, ring: null } }, 'calls.ring': { error: { code: 'offline', message: 'The server can’t be reached.' } } })
+      try {
+        await ann.enter(pair); await ann.button('Voice call').first().click()
+        await ann.page.locator('section.call[data-status=waiting]').waitFor({ timeout: 30_000 })
+        const over = await until(async () => !(await ann.look()).call, 65_000)
+        return { there: !over, seen: { over: Boolean(over), toasts: (await ann.look()).toasts.map((one) => one.text) } }
+      } finally { await page.honest(); if ((await ann.look()).call) await ann.button('Leave the call').first().click().catch(() => {}); await until(async () => !(await ben.look()).incoming, 10_000) }
+    },
+  },
+  B304: {
+    words: 'Someone calls, hangs up and calls again: word of the first hang-up comes late and ends the second call, just when it’s answered',
+    async run({ ann, ben, pair }) {
+      const page = await tamper(ben, {})
+      try {
+        await ann.enter(pair); await ann.button('Voice call').first().click(); await ben.button('Answer').first().click({ timeout: 30_000 })
+        await until(async () => (await ben.look()).call, 5000, 20)
+        // The call in Ben's hand has nobody else in it yet.
+        for (let n = 0; n < 4; n++) { await page.say('calls.declined', { room: pair, event: '$anearlierring', by: ann.owner.user }); await wait(100) }
+        const on = await until(async () => (await ben.look()).call === 'on', 20_000)
+        return { there: !on, seen: { on: Boolean(on), toasts: (await ben.look()).toasts.map((one) => one.text) } }
+      } finally { await page.honest(); for (const g of [ann, ben]) if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
+    },
+  },
+  B305: {
+    words: '“Decline” does nothing for the caller when the chat’s own note about the call isn’t there yet',
+    async run({ ann, ben, pair }) {
+      try {
+        await ann.page.evaluate(() => { const { event } = window.ear; window.declined = []; window.ear.event = (name, data) => { if (name === 'calls.declined') window.declined.push(data); event(name, data) }; window.deaf = () => { window.ear.event = event } })
+        const said = await ben.page.evaluate((room) => window.ear.run('calls.decline', { room, event: '$notherefirsttimeever0000000000000000000000' }).then(() => 'done', (error) => error.message), pair)
+        const heard = await until(() => ann.page.evaluate(() => window.declined.length), 8000)
+        return { there: !heard, seen: { said, heard } }
+      } finally { await ann.page.evaluate(() => window.deaf()) }
+    },
+  },
+  B306: {
+    words: 'Someone hangs up while the camera is still being opened: its light goes on and stays on for a quarter of a minute',
+    async run({ ann, ben, pair }) {
+      const { page } = ann
+      await page.evaluate(() => {
+        const was = navigator.mediaDevices.getUserMedia; window.took = []; window.asked = 0; window.cameraAsItWas = () => { navigator.mediaDevices.getUserMedia = was }
+        navigator.mediaDevices.getUserMedia = async (want) => { if (want.video) { window.asked++; await new Promise((next) => setTimeout(next, 3000)) } const stream = await was.call(navigator.mediaDevices, want); if (want.video) window.took.push(...stream.getVideoTracks()); return stream }
+      })
+      try {
+        await ann.enter(pair); await ann.button('Video call').first().click()
+        if (!(await until(() => page.evaluate(() => window.asked), 30_000, 50))) return { there: null, seen: 'the camera wasn’t opened' }
+        await ann.button('Leave the call').first().click()
+        if (!(await until(() => page.evaluate(() => window.took.length), 10_000))) return { there: null, seen: 'the camera didn’t come' }
+        await wait(2000); const live = await page.evaluate(() => window.took.filter((one) => one.readyState === 'live').length)
+        // And without hanging up it works.
+        await page.evaluate(() => window.cameraAsItWas()); await wait(1000); await ann.button('Video call').first().click()
+        const shows = await until(() => page.evaluate(() => [...document.querySelectorAll('.call video')].some((one) => one.videoWidth > 0)), 30_000)
+        return { there: live > 0 || !shows, seen: { live, shows: Boolean(shows) } }
+      } finally { await page.evaluate(() => window.cameraAsItWas()); if ((await ann.look()).call) await ann.button('Leave the call').first().click().catch(() => {}); await until(async () => !(await ben.look()).incoming, 10_000) }
+    },
+  },
+  B307: {
+    words: 'Someone wants a new recovery key and opens their older messages first: the app says that the new key is ready, and there is none',
+    async run({ ann }) {
+      const dialog = ann.page.getByRole('dialog').last()
+      const page = await tamper(ann, { 'trust.create_recovery': { error: { code: 'old_backup', message: 'There is an older backup.' } }, 'trust.unlock_recovery': { ok: { restored: 3, locked: false } } })
+      try {
+        await settings(ann, 'Account'); await ann.button(/Make a new recovery key/).click()
+        await dialog.getByLabel('Your password').fill(ann.owner.password ?? PASSWORD); await dialog.getByRole('button', { name: 'Go on' }).click()
+        await ann.button('Create recovery key').click(); await ann.page.getByLabel('Recovery key').fill('abcd efgh'); await ann.button('Open them').click()
+        const back = await until(async () => (await ann.look()).toasts.some((one) => /messages are back/.test(one.text)), 8000, 50); await wait(500)
+        const ready = (await ann.look()).toasts.some((one) => /recovery key is ready/.test(one.text))
+        return { there: back ? ready : null, seen: { ready, toasts: (await ann.look()).toasts.map((one) => one.text) } }
+      } finally { await page.honest(); await ann.reload(); await until(async () => (await ann.look()).heading === 'home', 20_000) }
+    },
+  },
+  B308: {
+    words: 'A server wants an invite code, and whoever corrects its address after that must still give one, although the new server asks for none',
+    async run(_, c) {
+      const g = (await c.blank('lena')).gadgets[0], page = await tamper(g, { 'account.register': { error: { code: 'needs_invite_code', message: 'This server asks for an invite code.' } } })
+      const field = (label) => g.page.getByLabel(label, { exact: true })
+      await field('Server').fill('one.example.org'); await field('Username').fill('somebody'); await field('Password').fill(PASSWORD); await field('Again').fill(PASSWORD)
+      await g.button('Create account').click()
+      if (!(await until(() => g.page.getByLabel('Invite code').count(), 8000))) return { there: null, seen: 'it didn’t ask' }
+      await field('Server').fill('two.example.org'); await wait(300)
+      const asks = await g.page.getByLabel('Invite code').count(); await page.honest()
+      return { there: asks > 0, seen: { asks } }
+    },
+  },
+  B309: {
+    words: 'Someone hangs up just when the camera is being shared: its light stays on, and nothing can switch it off',
+    async run({ ann, ben, pair }) {
+      const { page } = ann, media = await lines(ann)
+      await page.evaluate(() => {
+        const was = navigator.mediaDevices.getUserMedia; window.took = []; window.cameraAsItWas = () => { navigator.mediaDevices.getUserMedia = was }
+        // From the moment that it's open, the media server hears nothing any more.
+        navigator.mediaDevices.getUserMedia = async (want) => { const stream = await was.call(navigator.mediaDevices, want); if (want.video) { window.took.push(...stream.getVideoTracks()); window.media.at(-1).send = () => {} } return stream }
+      })
+      try {
+        await ann.enter(pair); await ann.button('Video call').first().click()
+        if (!(await until(() => page.evaluate(() => window.took.length), 30_000))) return { there: null, seen: 'the camera didn’t come' }
+        await wait(1000); await ann.button('Leave the call').first().click(); await wait(2500)
+        const live = await page.evaluate(() => window.took.filter((one) => one.readyState === 'live').length)
+        return { there: live > 0, seen: { live } }
+      } finally { await page.evaluate(() => { window.cameraAsItWas(); for (const one of window.took) one.stop() }); await media.back(); if ((await ann.look()).call) await ann.button('Leave the call').first().click().catch(() => {}); await until(async () => !(await ben.look()).incoming, 10_000) }
+    },
+  },
+  B310: {
+    words: 'Someone turns the camera off and on again while a video call still begins: it stays off, and the app says that it went off',
+    async run({ ann, ben, pair }) {
+      const { page } = ann
+      await page.evaluate(() => {
+        const was = navigator.mediaDevices.getUserMedia; window.asked = 0; window.cameraAsItWas = () => { navigator.mediaDevices.getUserMedia = was }
+        navigator.mediaDevices.getUserMedia = async (want) => { if (want.video) { window.asked++; await new Promise((next) => setTimeout(next, 3500)) } return was.call(navigator.mediaDevices, want) }
+      })
+      try {
+        await ann.enter(pair); await ann.button('Video call').first().click()
+        if (!(await until(() => page.evaluate(() => window.asked), 30_000, 50))) return { there: null, seen: 'the camera wasn’t opened' }
+        await ann.button('Turn the camera off').click(); await wait(300); await ann.button('Turn the camera on').click()
+        const shows = await until(() => page.evaluate(() => [...document.querySelectorAll('.call video')].some((one) => one.videoWidth > 0)), 12_000)
+        await wait(1500); const { toasts } = await ann.look(), on = await ann.button('Turn the camera off').count()
+        return { there: !shows || !on || toasts.some((one) => /went off/.test(one.text)), seen: { shows: Boolean(shows), on, toasts: toasts.map((one) => one.text) } }
+      } finally { await page.evaluate(() => window.cameraAsItWas()); if ((await ann.look()).call) await ann.button('Leave the call').first().click().catch(() => {}); await until(async () => !(await ben.look()).incoming, 10_000) }
+    },
+  },
+  B311: {
+    words: 'Someone gives up a call on a bad line, and the other one calls back at once: word of the first call comes late and ends the new one',
+    async run({ ann, ben, pair }) {
+      const page = await tamper(ann, { 'calls.join': { hold: true } })
+      try {
+        await ann.enter(pair); await ann.button('Voice call').first().click()
+        if (!(await until(() => page.held(), 10_000, 50))) return { there: null, seen: 'the call didn’t begin' }
+        await page.say('calls.declined', { room: pair, event: '$gaveitup', by: ben.owner.user }); await wait(300); await page.honest()
+        const rings = await until(async () => (await ben.look()).incoming, 15_000), going = (await ann.look()).call
+        return { there: !rings || !going, seen: { rings: Boolean(rings), going, toasts: (await ann.look()).toasts.map((one) => one.text) } }
+      } finally { await page.honest(); if ((await ann.look()).call) await ann.button('Leave the call').first().click().catch(() => {}); await until(async () => !(await ben.look()).incoming, 10_000) }
     },
   },
   B237: {

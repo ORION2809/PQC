@@ -1265,6 +1265,43 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         Ok(())
     }
 
+    /// Not part of the upstream SDK: forget how many were unread before the room
+    /// was shrunk. They are loaded and counted once more.
+    pub fn count_all_again(&mut self) {
+        self.state.unread_before = None;
+    }
+
+    /// Not part of the upstream SDK: an event that isn't in memory is about to be
+    /// replaced, for example because someone deleted it. If it was counted as
+    /// unread before the room was shrunk, it may not count any more.
+    async fn correct_unread_before(&mut self, new: &Event) -> Result<(), EventCacheError> {
+        let (Some(_), Some(room), Some(event_id)) =
+            (&self.state.unread_before, self.state.weak_room.get(), new.event_id())
+        else {
+            return Ok(());
+        };
+        let Some((_, old)) = self.find_event(event_id).await? else { return Ok(()) };
+
+        // Events that were read long ago aren't among the counted ones. Where it stands
+        // isn't known without loading everything in between, so go by the time.
+        if let Some(read) = room.read_receipts().latest_active
+            && let Some((_, read)) = self.find_event(&read.event_id).await?
+            && old.timestamp() <= read.timestamp()
+        {
+            return Ok(());
+        }
+
+        let client = room.client();
+        let event_filter = RoomReadReceiptEventFilter::new(&self.state, &client);
+        let user_id = self.state.own_user_id.clone();
+        let changed = UnreadBefore::change(&user_id, &event_filter, &old, new);
+        if let Some(before) = &mut self.state.unread_before {
+            before.take_off(&changed);
+        }
+
+        Ok(())
+    }
+
     /// Replaces a single event, be it saved in memory or in the store.
     ///
     /// If it was saved in memory, this will emit a notification to observers
@@ -1278,6 +1315,14 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
     ) -> Result<(), EventCacheError> {
         match location {
             EventLocation::Memory(position) => {
+                // Not part of the upstream SDK: it can have been counted before it was loaded
+                // once more.
+                if let Some(before) = &self.state.unread_before
+                    && let Some(event_id) = event.event_id()
+                    && before.holds(&self.state.room_linked_chunk, event_id)
+                {
+                    self.correct_unread_before(&event).await?;
+                }
                 self.state
                     .room_linked_chunk
                     .replace_event_at(position, event)
@@ -1287,6 +1332,7 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
                 self.propagate_changes().await?;
             }
             EventLocation::Store => {
+                self.correct_unread_before(&event).await?;
                 self.save_events([event]).await?;
             }
         }

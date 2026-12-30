@@ -11,7 +11,10 @@ test('files that are dropped on the window reach the page', () => {
   assert.equal(everywhere.dragDropEnabled, false)
   assert.deepEqual(linux, { ...everywhere, dragDropEnabled: true })
   // The window hands them over. The page can read nothing by itself, also no folder that was dropped.
-  assert.deepEqual(readdirSync(new URL('../../shell/capabilities', import.meta.url)), ['main.json'])
+  assert.deepEqual(readdirSync(new URL('../../shell/capabilities', import.meta.url)), ['android.json', 'main.json'])
+  // On Android it writes in parts what the person saves. Nothing is dropped there, and it still reads nothing.
+  assert.deepEqual(read('capabilities/android.json').platforms, ['android'])
+  assert.deepEqual(read('capabilities/android.json').permissions, ['fs:allow-open', 'fs:allow-write', 'core:resources:allow-close'])
   assert.ok(!read('capabilities/main.json').permissions.some((one) => /^fs:(?!allow-write-file$)/.test(one.identifier ?? one)))
   assert.equal(read('tauri.conf.json').plugins.fs.scopeDroppedPaths, false)
 })

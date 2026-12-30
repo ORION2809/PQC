@@ -37,7 +37,7 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     const first = await gadget(owner, devices[0], `${id}-${devices[0]}`)
     owner.gadgets.push(first)
     const { page } = first
-    await page.getByLabel('Server').fill(first.engine.line.url)
+    await page.getByLabel('Server').fill(first.engine.line.url, { timeout: 45_000 }) // the very first page of a busy machine takes its time
     await page.getByLabel('Your name').fill(owner.name)
     await page.getByLabel('Username').fill(id)
     await page.getByLabel('Password').fill(PASSWORD)

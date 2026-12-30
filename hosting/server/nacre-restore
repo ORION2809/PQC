@@ -18,6 +18,9 @@ sql -c 'drop database if exists synapse_copy' \
   -c "create database synapse_copy owner synapse encoding 'UTF8' locale 'C' template template0"
 runuser -u postgres -- pg_restore --exit-on-error -d synapse_copy <&8
 
+# An update would start Synapse again in the middle of this. One that has begun comes to its end first.
+exec 9> /run/nacre-update.lock
+flock 9
 # Whatever happens from here on, it starts again.
 trap 'systemctl start synapse' EXIT
 systemctl stop synapse
