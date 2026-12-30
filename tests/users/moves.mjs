@@ -594,6 +594,8 @@ export const MOVES = {
       }
       await g.tidy()
       const now = await g.look()
+      // A call that rings lies on top, and Escape doesn't decline it.
+      if (now.incoming) return { note: 'someone calls just now' }
       if (now.dialogs.length || now.menu) return { finding: 'dialog-stays', words: 'A dialog or menu doesn’t go away with Escape', seen: now.dialogs }
     },
   },

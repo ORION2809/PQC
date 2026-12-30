@@ -85,6 +85,8 @@ function ear({ skew, sluggish = 0 }) {
     own.set(id, ({ ok, error }) => (error ? reject(new Error(error.message)) : resolve(ok)))
     Socket.prototype.send.call(socket, JSON.stringify({ id, command, args }))
   })
+  // What the engine would say only an hour later, like the question about a new device.
+  ear.say = (event, data) => socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ event, data }) }))
   const late = new WeakMap()
   const soon = (event, act) => {
     if (!late.has(event)) late.set(event, ear.behind ?? Math.random() * ear.sluggish)

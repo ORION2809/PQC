@@ -126,7 +126,21 @@ export function Dialog({ title, onClose, children, wide, footer }: { title: stri
   close.current = onClose
   useEffect(() => {
     const dialog = box.current!
-    const shut = modal(dialog)
+    let here = true
+    // Browsers let nobody hold a window open: the second Escape in a row closes it without asking.
+    // The app would go on as if it were there, and a question that needs an answer would be gone.
+    const gone = () => {
+      if (!here || dialog.open) return
+      close.current?.()
+      setTimeout(() => here && !dialog.open && dialog.showModal())
+    }
+    dialog.addEventListener('close', gone)
+    const shutIt = modal(dialog)
+    const shut = () => {
+      here = false
+      dialog.removeEventListener('close', gone)
+      shutIt()
+    }
     // The browser picks the first button, which closes it. Whoever has a keyboard wants to type.
     // On a phone that would bring up the keyboard without being asked.
     if (!matchMedia('(pointer: coarse)').matches) (dialog.querySelector<HTMLElement>(FIELDS) ?? dialog.querySelector<HTMLElement>('.dialog-body'))?.focus()
@@ -141,6 +155,7 @@ export function Dialog({ title, onClose, children, wide, footer }: { title: stri
         event.preventDefault()
         close.current?.()
       }}
+      onKeyDown={(event) => event.key === 'Escape' && !close.current && event.preventDefault()}
       onMouseDown={(event) => event.target === box.current && close.current?.()}
     >
       <div className="dialog-body" tabIndex={-1}>

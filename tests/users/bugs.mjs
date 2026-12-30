@@ -4576,6 +4576,23 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: Object.values(seen).includes('never'), seen }
     },
   },
+  B209: {
+    words: 'The question whether a new device is someone’s own goes away when they press Escape twice, and about the next device they aren’t asked at all',
+    async run({ ann }) {
+      const { page } = ann, asks = page.locator('dialog[open]', { hasText: 'Did you add th' })
+      // The app asks an hour after it saw the device, so the engine's word comes from here.
+      const added = (names) => page.evaluate((names) => window.ear.say('app.state', { ...window.ear.state, new_devices: names.map((name) => ({ id: name, name, at: Date.now() - 4_000_000 })) }), names)
+      try {
+        await ann.home(); await added(['Phone A'])
+        if (!(await until(() => asks.isVisible(), 15_000))) return { there: null, seen: 'the question didn’t come' }
+        for (let k = 0; k < 4; k++) { await page.keyboard.press('Escape'); await wait(150) }
+        const stays = await until(() => asks.isVisible(), 2000)
+        await added(['Phone A', 'Phone B'])
+        const next = await until(() => asks.filter({ hasText: 'Phone B' }).isVisible(), 5000)
+        return { there: !stays || !next, seen: { stays: Boolean(stays), next: Boolean(next) } }
+      } finally { await added([]) }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
