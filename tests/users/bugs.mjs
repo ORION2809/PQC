@@ -3639,6 +3639,58 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: quietest.times >= 40, seen: quietest }
     },
   },
+  B168: {
+    words: 'On a slow line nothing shows that “Unblock” was pressed',
+    async run({ ann }, c) {
+      const name = `val${Date.now() % 10000}`, val = await c.add(name, ['desktop'])
+      const user = val.gadgets[0].owner.user, ask = (command, args) => ann.page.evaluate(([command, args]) => window.ear.run(command, args), [command, args])
+      await ask('people.block', { user, on: true })
+      let seen
+      try {
+        await settings(ann, 'Blocked'); const row = ann.page.getByRole('dialog').locator('.person', { hasText: user }); await row.waitFor({ timeout: 15_000 }); await wait(400)
+        ann.engine.line.set('slow'); await row.click(); await wait(60)
+        seen = { turns: Boolean(await row.locator('.spinner').count()) }
+        seen.goes = Boolean(await until(async () => !(await row.count()), 30_000))
+      } finally { ann.engine.line.set('good'); await ann.home() }
+      return { there: !seen.turns || !seen.goes, seen }
+    },
+  },
+  B169: {
+    words: 'A phone in someone’s pocket moves only once when a call comes, however long it rings',
+    async run({ ann, ben, pair }) {
+      await ben.page.evaluate(() => { window.moved = []; navigator.vibrate = (what) => { window.moved.push(what === 0 ? 'stop' : 'go'); return true } })
+      await ben.enter(pair); await ben.home(); await ann.enter(pair)
+      await ann.button('Voice call').click()
+      await ben.page.locator('.incoming').waitFor({ timeout: 20_000 }); await wait(5500)
+      await ann.button('Leave the call').click(); await ben.page.locator('.incoming').waitFor({ state: 'detached', timeout: 20_000 }); await wait(500)
+      const seen = await ben.page.evaluate(() => window.moved)
+      return { there: seen.filter((one) => one === 'go').length < 3 || seen.at(-1) !== 'stop', seen }
+    },
+  },
+  B170: {
+    words: 'Whoever shows something with the camera at the back of their phone sees it the wrong way round',
+    async run({ ann, ben, pair }) {
+      // The test's cameras don't say where they are.
+      await ben.page.evaluate(() => {
+        const media = window.matchMedia.bind(window)
+        window.matchMedia = (what) => (what.includes('coarse') ? { matches: true } : media(what))
+        let facing = 'user'
+        const [ask, about] = [navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices), MediaStreamTrack.prototype.getSettings]
+        navigator.mediaDevices.getUserMedia = (what) => { const wanted = what?.video?.facingMode; facing = wanted?.ideal ?? wanted?.exact ?? wanted ?? facing; return ask(what) }
+        MediaStreamTrack.prototype.getSettings = function () { return { ...about.call(this), ...(this.kind === 'video' ? { facingMode: facing } : {}) } }
+      })
+      const seen = {}
+      try {
+        await ben.enter(pair); await ben.button('Video call').click(); await ann.page.locator('.incoming').waitFor({ timeout: 20_000 }); await ann.button('Answer').click()
+        const own = ben.page.locator(`.tile[data-user="${ben.owner.user}"] video`); await own.waitFor({ timeout: 20_000 })
+        const mirrored = () => own.evaluate((one) => getComputedStyle(one).scale.startsWith('-1'))
+        seen.front = await mirrored()
+        await ben.button('Switch camera').click(); await wait(2500); seen.back = await mirrored()
+        await ben.button('Switch camera').click(); await wait(2500); seen.again = await mirrored()
+      } finally { await ben.button('Leave the call').click().catch(() => {}); await ann.home() }
+      return { there: !seen.front || seen.back || !seen.again, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

@@ -1,5 +1,5 @@
 import { ChevronDown, LayoutGrid, Maximize2, MessageCircle, Mic, MicOff, MonitorUp, MonitorX, PhoneOff, Phone, Settings2, ShieldCheck, SwitchCamera, UserRound, Video, VideoOff, WifiOff } from 'lucide-react'
-import type { Track } from 'livekit-client'
+import { type Track, TrackEvent } from 'livekit-client'
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Avatar, Button, Dialog, layers, letterOf } from '../parts/basics'
 import { call, type Call, canShareScreen, choose, chosen, devices, flipCamera, joinCall, leaveCall, type Seat, setCamera, setMic, setScreen } from '../call'
@@ -52,13 +52,14 @@ function useRing(kind: 'in' | 'out' | null) {
       const start = context.currentTime + 0.05
       if (kind === 'in') [659.3, 830.6, 987.8].forEach((one, index) => note(one, start + index * 0.18, 0.16))
       else note(440, start, 0.05)
+      // As long as it rings. Before the first tap on the page, a browser only answers with a warning.
+      if (kind === 'in' && navigator.userActivation?.hasBeenActive !== false) navigator.vibrate?.([400, 250, 400])
     }
     play()
     const timer = setInterval(play, kind === 'in' ? 2200 : 3000)
-    // Before the first tap on the page, a browser only answers with a warning.
-    if (kind === 'in' && navigator.userActivation?.hasBeenActive !== false) navigator.vibrate?.([400, 250, 400])
     return () => {
       clearInterval(timer)
+      if (kind === 'in' && navigator.userActivation?.hasBeenActive !== false) navigator.vibrate?.(0)
       void context.close()
     }
   }, [kind])
@@ -300,7 +301,16 @@ function Picture({ track, mirror, contain }: { track: Track; mirror?: boolean; c
     track.attach(element)
     return () => void track.detach(element)
   }, [track])
-  return <video ref={video} className={`${mirror ? 'mirror' : ''} ${contain ? 'contain' : ''}`} autoPlay playsInline muted />
+  // One's own face is shown as in a mirror. What lies before the camera at the back isn't: nobody
+  // could read it, and it would move the wrong way. The camera changes within the same track.
+  const [back, setBack] = useState(false)
+  useEffect(() => {
+    const look = () => setBack(track.mediaStreamTrack.getSettings().facingMode === 'environment')
+    look()
+    track.on(TrackEvent.Restarted, look)
+    return () => void track.off(TrackEvent.Restarted, look)
+  }, [track])
+  return <video ref={video} className={`${mirror && !back ? 'mirror' : ''} ${contain ? 'contain' : ''}`} autoPlay playsInline muted />
 }
 
 function SmallCall({ now }: { now: Call }) {

@@ -414,6 +414,7 @@ function LookPage() {
 
 function BlockedPage() {
   const [people, setPeople] = useState<string[] | null>(null)
+  const [busy, setBusy] = useState<string[]>([])
   const online = useStore(connection) !== 'offline'
   useEffect(() => void attempt(run<{ people: string[] }>('people.blocked')).then((answer) => answer && setPeople(answer.people)), [online])
   if (!people) return <span className="spinner" />
@@ -421,8 +422,11 @@ function BlockedPage() {
   return (
     <div className="people">
       {people.map((user) => (
-        <PersonRow key={user} person={{ user_id: user, name: null, avatar: null }} end={<span className="link">Unblock</span>} onClick={async () => {
+        <PersonRow key={user} person={{ user_id: user, name: null, avatar: null }} end={busy.includes(user) ? <span className="spinner" /> : <span className="link">Unblock</span>} onClick={async () => {
+          if (busy.includes(user)) return
+          setBusy((all) => [...all, user])
           if (await attempt(run('people.block', { user, on: false }).then(() => true))) setPeople((all) => all!.filter((one) => one !== user))
+          setBusy((all) => all.filter((one) => one !== user))
         }} />
       ))}
     </div>
