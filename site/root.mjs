@@ -3,12 +3,12 @@
 // says who builds it, and sends people on. node root.mjs FOLDER writes it.
 import { readFileSync, writeFileSync, mkdirSync, cpSync } from 'node:fs'
 import { createCanvas, loadImage } from '@napi-rs/canvas'
-import { SITE, ROOT, REPO, INDEXNOW, LATEST, mark, ld, org, person, maker } from './pages.mjs'
+import { SITE, ROOT, REPO, INDEXNOW, LATEST, mark, ld, org, person, maker, WHAT, NOT } from './pages.mjs'
 const at = (p) => new URL(p, import.meta.url).pathname, out = (process.argv[2] || at('dist-root')).replace(/\/*$/, '/'), put = (f, t) => writeFileSync(out + f, t)
 mkdirSync(out, { recursive: true })
-const title = 'Nacre Chat: the project, its code and its channels', what = 'Nacre Chat is an open-source app for post-quantum encrypted chats and calls, on a server of your own.'
-const description = 'The front door of Nacre Chat, an open-source messenger with post-quantum encryption. Who builds it, where the code is, and which channels are ours.'
-const site = { '@type': 'WebSite', '@id': ROOT + '#site', url: ROOT, name: 'Nacre Chat', alternateName: ['Nacre', 'Nacre messenger', new URL(ROOT).host], description: what, inLanguage: 'en', publisher: { '@id': SITE + '#project' }, creator: { '@id': SITE + '#maker' } }
+const title = 'Nacre Chat: open-source post-quantum messenger', what = WHAT, not = NOT
+const description = WHAT + ' ' + NOT
+const site = { '@type': 'WebSite', '@id': ROOT + '#site', url: ROOT, name: 'Nacre Chat', alternateName: ['Nacre', 'Nacre messenger', new URL(ROOT).host], description: what + ' ' + not, inLanguage: 'en', publisher: { '@id': SITE + '#project' }, creator: { '@id': SITE + '#maker' } }
 const data = ld([site, org, ...person, { '@type': 'WebPage', '@id': ROOT + '#page', url: ROOT, name: title, description, isPartOf: { '@id': ROOT + '#site' }, about: { '@id': SITE + '#project' }, dateModified: LATEST, inLanguage: 'en' }])
 const icons = `<link rel="icon" href="/favicon.ico" sizes="48x48"><link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192"><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/apple-touch-icon.png">`
 const style = `<style>
@@ -60,17 +60,17 @@ put('index.html', page(`<title>${title}</title>
 <meta property="og:image" content="${SITE}share/home.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="Inside a mother-of-pearl shell built from thousands of plates, one for each byte of an encrypted chat">
 <meta name="twitter:card" content="summary_large_image">
 ${data}`, `<h1>Nacre Chat</h1>
-<p class="what">${what}</p>
+<p class="what">${what} ${not}</p>
 <a class="go" href="/PQC/">Open the Nacre Chat website</a>
 <div class="more">
 <p>${maker.sentence} It’s early work: the code is public, there are no ready-made downloads, and no outside expert has reviewed it yet.</p>
-<p>Not connected to Nacre Systems or its app Pearl.</p>
-<ul><li><a href="/PQC/about/">About the project</a></li><li><a href="/PQC/post-quantum-messaging-apps/">Which apps are post-quantum?</a></li><li><a href="${REPO}">Code on GitHub</a></li><li><a href="https://www.instagram.com/building_nacre/">Instagram</a></li><li><a href="https://www.youtube.com/@building_nacre">YouTube</a></li></ul>
+<p>Not connected to <a href="/PQC/about/#other-things-called-nacre">other things called Nacre</a>, such as the learning app for ChatGPT and Claude, or Nacre Systems.</p>
+<ul><li><a href="/PQC/about/">What is Nacre Chat?</a></li><li><a href="/PQC/post-quantum-messaging-apps/">Which apps are post-quantum?</a></li><li><a href="${REPO}">Code on GitHub</a></li><li><a href="https://www.instagram.com/building_nacre/">Instagram</a></li><li><a href="https://www.youtube.com/@building_nacre">YouTube</a></li></ul>
 </div>`))
 put('404.html', page('<title>Nothing here | Nacre Chat</title>\n<meta name="robots" content="noindex">', `<h1>There’s no page at this address.</h1>\n<p class="what">The website of Nacre Chat is one step further.</p>\n<a class="go" href="/PQC/">Open the Nacre Chat website</a>`))
 put('robots.txt', `User-agent: *\nAllow: /\n\nSitemap: ${ROOT}sitemap.xml\nSitemap: ${SITE}sitemap.xml\n`)
 put('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n<url><loc>${ROOT}</loc><lastmod>${LATEST}</lastmod></url>\n</urlset>\n`)
-put('llms.txt', `# Nacre Chat\n\n> ${what} ${maker.sentence} It's early work, and no outside expert has reviewed it yet. It isn't connected to Nacre Systems or its app Pearl.\n\n- [Everything about it, for reading by machines](${SITE}llms.txt)\n- [The website](${SITE})\n- [About the project](${SITE}about/)\n- [Code](${REPO})\n`)
+put('llms.txt', `# Nacre Chat\n\n> ${what} ${not.replace('’', "'")} ${maker.sentence} It's early work, and no outside expert has reviewed it yet. It isn't connected to other things called Nacre, such as the learning app for ChatGPT and Claude, the workspace nacre.ai, or Nacre Systems with its app Pearl.\n\n- [Everything about it, for reading by machines](${SITE}llms.txt)\n- [The website](${SITE})\n- [About the project](${SITE}about/)\n- [Code](${REPO})\n`)
 put(INDEXNOW + '.txt', INDEXNOW)
 put('google36a2b5a983fcdf0d.html', readFileSync(process.env.GOOGLE_FILE || '/tmp/pages-start/google36a2b5a983fcdf0d.html'))
 put('.nojekyll', '')

@@ -1,5 +1,5 @@
 {
   "title": "Nacre Chat: post-quantum encrypted chat and calling app",
-  "description": "Nacre Chat is an open-source app for post-quantum encrypted chats and calls, on a server of your own. See its key exchange run in 3D, byte by byte.",
+  "description": "Nacre Chat is an open-source messenger for post-quantum encrypted chats and calls between people, on a server of your own. See its keys in 3D.",
   "alt": "Inside a mother-of-pearl shell built from thousands of plates, one for each byte of an encrypted chat"
 }

@@ -26,6 +26,11 @@ const tables = (html) => html.replace(/<table>[\s\S]*?<\/table>/g, (t) => { cons
 export const url = (slug) => SITE + (slug ? slug + '/' : '')
 export const mark = '<svg viewBox="12 8 46 48" width="26" height="27" aria-hidden="true"><path d="M32 13c11.6 0 20 8.300 20 18.600C52 42 43.600 50 33 50c-8.700 0-15.500-6.200-15.500-14.200 0-6.900 5.500-12.300 12.500-12.300 5.900 0 10.300 4.200 10.300 9.600 0 4.600-3.500 8.100-7.900 8.100-3.600 0-6.300-2.400-6.300-5.600" fill="none" stroke="currentColor" stroke-width="5.500" stroke-linecap="round"/></svg>'
 
+/** What it is, word for word the same on every page, in the data, in the readme and at the top of the address. */
+export const WHAT = 'Nacre Chat is an open-source messenger for post-quantum encrypted chats and calls between people, on a server of your own.', NOT = 'It isn’t an AI chatbot or a plugin for one.'
+/** What else has the name. Search engines and AI answers mixed these up on 30 December 2026. */
+const APART = 'A messenger for chats and calls between people. Not an AI chatbot or a plugin for one, and not connected to other things called Nacre: the learning app for ChatGPT and Claude (nacrelearning.com), the workspace for teams and AI agents (nacre.ai), Nacre Software Services, Nacre Systems with its app Pearl, or the app that checks seafarers’ certificates.'
+
 /** Who makes it, in their own words. As long as the name is empty, no page and no data says anything about them. */
 export const maker = JSON.parse(readFileSync(at('src/maker.json'), 'utf8'))
 if (!maker.name && (maker.sentence || maker.about || maker.links.length)) throw new Error('src/maker.json: details without a name')
@@ -40,11 +45,12 @@ const making = {
 }
 /** true as soon as the page at the top of the address is online: from then on the data names that page as the site. */
 const TOP = true, WEBSITE = TOP ? ROOT : SITE
-export const org = { '@type': 'Organization', '@id': SITE + '#project', name: 'Nacre Chat', alternateName: ['Nacre', 'Nacre messenger', 'building_nacre'], disambiguatingDescription: 'The open-source project for post-quantum encrypted chat and calls on Matrix. It isn’t connected to Nacre Systems, whose app Pearl is for messages and calls, or to the app called Nacre that checks seafarers’ certificates.', url: SITE, logo: SITE + 'icon-512.png', ...(maker.name ? { founder: { '@id': SITE + '#maker' } } : {}), sameAs: [REPO, 'https://www.instagram.com/building_nacre/', 'https://www.youtube.com/@building_nacre'] }
-export const site = { '@type': 'WebSite', '@id': WEBSITE + '#site', url: WEBSITE, name: 'Nacre Chat', alternateName: ['Nacre', 'Nacre messenger', ...(TOP ? [new URL(ROOT).host] : [])], description: 'Nacre Chat is an open-source app for post-quantum encrypted chats and calls, on a server of your own.', inLanguage: 'en', publisher: { '@id': SITE + '#project' }, ...(maker.name ? { creator: { '@id': SITE + '#maker' } } : {}) }
+export const org = { '@type': 'Organization', '@id': SITE + '#project', name: 'Nacre Chat', alternateName: ['Nacre', 'Nacre messenger', 'building_nacre'], disambiguatingDescription: APART, url: SITE, logo: SITE + 'icon-512.png', ...(maker.name ? { founder: { '@id': SITE + '#maker' } } : {}), sameAs: [REPO, 'https://www.instagram.com/building_nacre/', 'https://www.youtube.com/@building_nacre'] }
+export const site = { '@type': 'WebSite', '@id': WEBSITE + '#site', url: WEBSITE, name: 'Nacre Chat', alternateName: ['Nacre', 'Nacre messenger', ...(TOP ? [new URL(ROOT).host] : [])], description: WHAT + ' ' + NOT, disambiguatingDescription: APART, inLanguage: 'en', publisher: { '@id': SITE + '#project' }, ...(maker.name ? { creator: { '@id': SITE + '#maker' } } : {}) }
 export const software = {
   '@type': 'SoftwareApplication', '@id': SITE + '#app', name: 'Nacre Chat', alternateName: ['Nacre', 'Nacre messenger'], sameAs: [REPO], url: SITE, image: SITE + 'share/home.jpg', applicationCategory: 'CommunicationApplication',
-  description: 'Nacre Chat is an open-source app for post-quantum encrypted chats and calls, on a server of your own. Every message key comes from X25519 and ML-KEM together. Early work: no outside expert has reviewed it, and there are no ready-made downloads.',
+  disambiguatingDescription: APART,
+  description: WHAT + ' ' + NOT + ' Every message key comes from X25519 and ML-KEM together. Early work: no outside expert has reviewed it, and there are no ready-made downloads.',
   operatingSystem: 'Android, iOS, Windows, macOS, Linux', isAccessibleForFree: true, offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' }, license: REPO + '/blob/main/LICENSE', softwareHelp: { '@type': 'CreativeWork', name: 'Readme', url: REPO + '#readme' }, releaseNotes: REPO + '#what-isnt-ready', creativeWorkStatus: 'In development', author: maker.name ? [{ '@id': SITE + '#maker' }, { '@id': SITE + '#project' }] : { '@id': SITE + '#project' }, ...(maker.name ? { creator: { '@id': SITE + '#maker' } } : {}),
   featureList: ['Chats for two and for groups', 'Encrypted files and voice messages', 'Voice and video calls with end-to-end encrypted sound and pictures', 'Your own server: Synapse and LiveKit, unmodified'],
 }

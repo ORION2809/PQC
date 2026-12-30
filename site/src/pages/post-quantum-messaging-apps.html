@@ -2,7 +2,7 @@
 "title": "Best post-quantum encrypted messaging apps of 2026, compared",
 "h1": "The post-quantum encrypted messaging apps of 2026, compared",
 "card": "Signal, iMessage, WhatsApp and fifteen more: which protect chats, groups and calls, and which run on a server of your own.",
-"deck": "Eighteen apps, four questions: are chats protected, are groups, are calls, and can you run the server yourself? With a source for each answer, and what nobody has published yet.",
+"deck": "Eighteen well-known apps and seven that promise both chats and calls. Four questions: are chats protected, are groups, are calls, and can you run the server yourself? With a source for each answer, and what nobody has published yet.",
 "description": "Which messaging apps have post-quantum encryption in 2026? Signal, iMessage, WhatsApp, RCS, SimpleX, Matrix and others: chats, groups, calls, own server.",
 "group": "ask",
 "related": ["post-quantum-group-chats", "quantum-safe-video-calls", "self-hosted-post-quantum-messenger", "quantum-encrypted-chat-app", "harvest-now-decrypt-later"],
@@ -12,7 +12,7 @@
 "about": [["Post-quantum cryptography", "https://en.wikipedia.org/wiki/Post-quantum_cryptography"], ["End-to-end encryption", "https://en.wikipedia.org/wiki/End-to-end_encryption"], ["ML-KEM", "https://en.wikipedia.org/wiki/ML-KEM"], ["Instant messaging", "https://en.wikipedia.org/wiki/Instant_messaging"]]
 }-->
 <p class="answer">For most people, Signal is the best messaging app with post-quantum encryption in 2026: it’s on by default for chats and groups, works on every common phone and is studied in public. iMessage protects chats as well, but only between Apple devices. WhatsApp began on 21 December 2026 and isn’t finished. On a server of your own, SimpleX has it for chats between two people. For calls, Google Meet has it in the browser, and Zoom and Linphone offer it as a setting.</p>
-<p>We found no finished, independently reviewed app that covers chats, groups and calls and runs on a server of your own. Nacre Chat, the open-source project behind this page, has post-quantum chats, groups and calls in code, on a server that you host yourself, but it’s early work without an outside review and isn’t ready for real use.</p>
+<p><b>Both chats and calls?</b> None of the well-known apps says yet that both have post-quantum keys. Smaller ones do, and companies can buy some of them for a server of their own, such as Bittium Secure Call, Cellcrypt or KvantPhone. A finished open-source one that covers chats, groups and calls we didn’t find. Nacre Chat, the open-source project behind this page, has all three in code, on a server that you host yourself, but it’s early work without an outside review and isn’t ready for real use.</p>
 <p>That last sentence is why you should read this page with care: we compare others with something we make. So every state below links to where we read it, and where we found nothing, it says so. If you need a private messenger today, use Signal.</p>
 <p><b>Why people ask this month:</b> most chat apps lock their keys with elliptic curves, and since December there are strong signs that AI found a weakness in some of those. An app that adds a post-quantum method doesn’t depend on them alone. <a href="{{p:did-ai-break-rsa}}">What’s known about that, and what isn’t, has a page of its own.</a></p>
 
@@ -25,6 +25,23 @@
 <li><b>On a server of your own, for chats:</b> SimpleX for two people. Element is the widely used choice for teams, still without post-quantum keys.</li>
 <li><b>To test, read and break something new:</b> <a href="{{home}}">Nacre</a>. Not for anything sensitive.</li>
 </ul>
+</section>
+
+<section><h2>Which post-quantum app covers both chats and calls?</h2>
+<p>And which of them can you host yourself? For most people the answer today is two apps: Signal for chats, and Zoom, Google Meet or Linphone for calls. These say that they have both in one. We went by their own pages, tried none of them, and found no public report of an independent review of the encryption, ours included.</p>
+<div class="table"><table>
+<caption>Apps that say they protect both chats and calls with post-quantum keys, from their own pages on 30 December 2026</caption>
+<thead><tr><th scope="col">App</th><th scope="col">What it covers</th><th scope="col">Your own server</th><th scope="col">What to know</th></tr></thead>
+<tbody>
+<tr><th scope="row">Bittium Secure Call</th><td><a href="https://www.bittium.com/wp-content/uploads/2026/02/Datasheet-Bittium-Secure-Call.pdf">Messages, calls and group calls,</a> ML-KEM next to an elliptic curve</td><td>Yes</td><td>Sold to organisations. Android, iOS, Windows. Approved for NATO RESTRICTED as part of one of the maker’s phones</td></tr>
+<tr><th scope="row">Cellcrypt</th><td><a href="https://www.cellcrypt.com/">Messages, voice and video calls,</a> “hybrid post-quantum”, no method named there</td><td>Yes</td><td>Sold to companies and governments</td></tr>
+<tr><th scope="row">KvantPhone</th><td><a href="https://kvantphone.com/white-paper/">Messages and calls,</a> groups and conferences, ML-KEM-1024</td><td><a href="https://kvantphone.com/features/">Yes</a></td><td>Sold to companies. iOS and Android</td></tr>
+<tr><th scope="row">Q-Audion</th><td><a href="https://www.q-audion.com/en">Messages, files and calls,</a> ML-KEM-1024 with X25519 for calls</td><td>Yes, for companies</td><td>Free app for iPhone and iPad, says its store page. Nothing on groups where we looked</td></tr>
+<tr><th scope="row">Qlavis</th><td><a href="https://qlavis.app/">Messages, files and calls,</a> ML-KEM-1024</td><td>Not mentioned</td><td>iOS 26 or newer. It names no second method</td></tr>
+<tr><th scope="row">Vyxo</th><td><a href="https://play.google.com/store/apps/details?id=com.mazool.vyxo&amp;hl=en_NZ">Chats and calls for two,</a> ML-KEM-768 with a classic method. Not groups</td><td>Not mentioned</td><td>Android, free</td></tr>
+<tr><th scope="row">Nacre Chat, our project</th><td>Chats, groups, files and calls, ML-KEM with X25519</td><td>Yes, that’s the only way</td><td><b>Open source,</b> free, and not ready for real use: no downloads, no outside review</td></tr>
+</tbody></table></div>
+<p>On the pages we read, none of the first six says that its code is open. <a href="https://post-quantum.com/">PQChat by Post-Quantum</a> also runs chats and calls on a customer’s own infrastructure, but its page doesn’t say which method protects which part. If you want open source on your own server today, it takes two: SimpleX for chats between two people, and Linphone for calls. <a href="{{p:self-hosted-post-quantum-messenger}}">More on hosting it yourself</a>, and <a href="{{p:quantum-safe-video-calls}}">more on calls</a>.</p>
 </section>
 
 <section><h2>Eighteen apps, side by side</h2>
@@ -93,7 +110,7 @@
 <section><h2>What Nacre adds, and what it doesn’t have</h2>
 <p>Nacre runs chats, files, groups and calls through post-quantum sessions, on Synapse and LiveKit servers that you host. It takes both kinds of key at every step and has no older mode. It’s free under the Apache License 2.0, and <a href="https://github.com/ORION2809/PQC">all code is public</a>.</p>
 <p>It has no outside review, no proof for its exact protocol, no ready-made downloads, and no tests on real phones. It can’t talk to Element, Signal or anything else. <a href="{{home}}#facts">The full list of what isn’t ready is here.</a></p>
-<p>Two other things share the name. “Nacre” is the word for mother-of-pearl, and <a href="https://play.google.com/store/apps/details?id=com.electiconsulting.nacre">an app called Nacre on Google Play</a> checks the certificates of seafarers. Neither has to do with this project.</p>
+<p>Nacre Chat is a messenger between people, and has nothing to do with the learning app Nacre for ChatGPT and Claude. <a href="{{p:about}}#other-things-called-nacre">What else has the name</a> is on the page about the project.</p>
 </section>
 
 <section><h2>Questions and short answers</h2>
@@ -104,7 +121,9 @@
 <h3>Is there a quantum-safe app for video calls?</h3>
 <p>Google Meet in the browser, and Zoom and Linphone if the setting is on. <a href="{{p:post-quantum-calls}}">How such a call is sealed</a> has a page of its own.</p>
 <h3>Can I host a quantum-safe messenger myself?</h3>
-<p>SimpleX for chats between two people, and Linphone for calls. Nacre aims at chats, groups and calls together, and <a href="{{p:self-host-encrypted-chat}}">can be tried on one Ubuntu server</a>, but please wait for its outside review before you rely on it.</p>
+<p>Open source: SimpleX for chats between two people, and Linphone for calls. Companies can also buy one with both, such as Bittium Secure Call, Cellcrypt or KvantPhone. Nacre Chat aims at chats, groups and calls together, and <a href="{{p:self-host-encrypted-chat}}">can be tried on one Ubuntu server</a>, but please wait for its outside review before you rely on it.</p>
+<h3>Which post-quantum app has both chats and calls?</h3>
+<p>Of the well-known ones, none says so yet for both. Bittium Secure Call, Cellcrypt, KvantPhone, Q-Audion, Qlavis and Vyxo say so on their own pages. Nacre Chat has both in open code, and isn’t ready for real use.</p>
 <h3>What about my old messages?</h3>
 <p>An update can’t protect what was recorded before it. <a href="{{p:harvest-now-decrypt-later}}">That’s the point of “harvest now, decrypt later”.</a></p>
 </section>
