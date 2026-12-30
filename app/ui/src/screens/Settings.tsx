@@ -1,6 +1,6 @@
 import { ArrowLeft, Bell, Camera, ChevronRight, FileText, KeyRound, Laptop, LockKeyhole, LogOut, Palette, Shield, ShieldAlert, ShieldCheck, ShieldX, Trash2, UserRound, UserX } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Avatar, Button, Confirm, Dialog, Field, onEnter, IconButton, Row, Switch } from '../parts/basics'
+import { Avatar, Button, Confirm, Dialog, Field, onEnter, IconButton, Row, Switch, useQuiet } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { exactly, shortName } from '../format'
 import { lockNow } from '../lock'
@@ -203,6 +203,7 @@ export function NewDevices() {
   const [page, setPage] = useState<'devices' | 'account' | null>(null)
   /** Looked at, but not answered. The next start asks again, and another device does at once. */
   const [later, setLater] = useState('')
+  const [quiet] = useQuiet(phase === 'ready' && which ? which : null)
   if (phase !== 'ready') return null
   if (page) {
     return (
@@ -211,7 +212,7 @@ export function NewDevices() {
       </Dialog>
     )
   }
-  if (!which || later === which) return null
+  if (!which || !quiet || later === which) return null
   const one = added.length === 1
   return (
     <Dialog title={one ? 'Did you add this device?' : 'Did you add these devices?'} footer={

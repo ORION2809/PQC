@@ -4134,11 +4134,15 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       })
       await ann.crash(100); await ann.enter(room)
       await until(async () => (await ann.messages()).some((one) => one.event === event), 15_000)
-      await ann.menu(event, 'Edit'); await ann.field.fill('at nine'); await ann.button('Save').click(); await ann.enter(other)
+      await ann.menu(event, 'Edit')
+      // On a slow machine the old words get into the box only after the menu has closed.
+      await until(async () => (await ann.look()).draft === 'at eight', 10_000)
+      await ann.field.fill('at nine'); await until(async () => (await ann.look()).draft === 'at nine', 3000); const box = (await ann.look()).draft
+      await ann.button('Save').click(); await ann.enter(other)
       const gone = !(await ann.page.evaluate(() => window.lateEdit)), came = await until(() => ann.page.evaluate(() => window.lateEdit), 15_000)
       const told = await until(async () => (await ann.look()).toasts.some((one) => one.text.includes('wasn’t sent')), 3000, 50)
       const { toasts, dialogs } = await ann.look()
-      return { there: gone && came ? !told : null, seen: { gone, toasts, dialogs } }
+      return { there: gone && came ? !told : null, seen: { gone, came, box, toasts, dialogs } }
     },
   },
   B190: {
@@ -4272,6 +4276,39 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const again = Boolean(await until(async () => (await note.count()) === 1, 15_000))
       ben.engine.line.keeps = 0
       return { there: came ? !said || !placed || !again : null, seen: { came: Boolean(came), said, placed, again } }
+    },
+  },
+  B196: {
+    words: 'When someone asks to compare pictures, the window for it takes the keyboard away from whoever is writing at that moment',
+    async run({ ann, ben: joins, cleo }, c) {
+      const lena = c.people.lena ?? await c.add('lena', ['desktop']), ben = lena.gadgets[0]
+      const room = await c.together(ann.owner, [lena], null)
+      await ann.enter(room); await ann.field.fill('')
+      await ben.enter(room); await ben.button('Chat details').click()
+      const verify = ben.page.locator('.details').getByRole('button', { name: 'Verify' }); await verify.waitFor({ timeout: 10_000 })
+      const text = 'I write this without looking at the screen, because I know it by heart'
+      const asked = wait(1500).then(() => verify.click())
+      await ann.field.focus()
+      for (const letter of text) { await ann.page.keyboard.type(letter); await wait(70) }
+      await asked
+      const { draft } = await ann.look()
+      const shown = await until(async () => (await ann.look()).dialogs.length > 0, 12_000)
+      await ann.tidy(); await ben.tidy(); await ann.field.fill('')
+      // The same for the question whether a change may go to someone new: it comes when the server has answered.
+      const group = await c.together(ann.owner, [cleo.owner], 'Not in the middle of a word')
+      await c.move(ann, 'say', { room: group, text: 'at eight' })
+      const event = await until(async () => (await ann.messages()).find((one) => one.text === 'at eight')?.event, 15_000)
+      await ann.page.evaluate(([room, user]) => window.ear.run('rooms.invite', { room, user }), [group, joins.owner.user]); await wait(2500)
+      await ann.menu(event, 'Edit'); await until(async () => (await ann.look()).draft === 'at eight', 10_000)
+      await ann.field.fill('at nine'); await ann.button('Save').click(); await until(async () => !(await ann.look()).editing, 3000)
+      await ann.field.focus()
+      for (const letter of text) { await ann.page.keyboard.type(letter); await wait(50) }
+      const { draft: second } = await ann.look()
+      const send = ann.page.getByRole('dialog', { name: /^Send it to/ }).getByRole('button', { name: 'Send' })
+      const asked2 = await send.click({ timeout: 12_000 }).then(() => true, () => false)
+      const changed = await until(async () => (await ann.messages()).some((one) => one.text === 'at nine'), 10_000)
+      await ann.field.fill('')
+      return { there: shown && asked2 ? draft !== text || second !== text || !changed : null, seen: { draft, second, shown: Boolean(shown), asked: asked2, changed: Boolean(changed) } }
     },
   },
 }

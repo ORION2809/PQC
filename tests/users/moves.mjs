@@ -184,8 +184,11 @@ export const MOVES = {
       await at(g, room)
       const kept = await until(async () => (await g.look()).draft === text, 1500)
       const { draft } = await g.look()
+      // Whether the engine still has it says on which side it went.
+      const late = !kept && (await until(async () => (await g.look()).draft === text, 3000))
+      const saved = kept ? undefined : await g.page.evaluate((room) => window.ear.run('timeline.open', { room }).then(({ draft }) => draft, String), room).catch(String)
       await g.field.fill('')
-      if (!kept) return { finding: 'draft-lost', words: 'A half-written message is gone after a look into another chat', seen: { draft, text, pause } }
+      if (!kept) return { finding: 'draft-lost', words: 'A half-written message is gone after a look into another chat', seen: { draft, text, pause, saved, late: Boolean(late) } }
     },
   },
   attach: {

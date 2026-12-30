@@ -241,5 +241,15 @@ export async function check({ world, book, people, note, shots }) {
     await g.shot(`${shots}/${one.picture}`)
     await g.home().catch(() => {})
   }
+  // Whether it's in what the device has stored, or only on its screen.
+  for (const one of found.filter(({ check }) => ['missing', 'order'].includes(check)).slice(0, 3)) {
+    const g = gadgets.find((other) => other.name === one.device)
+    // A real phone can't be asked that.
+    if (g.kind) continue
+    const events = await g.stored(one.room)
+    const depths = new Map((truth.get(one.room) ?? []).map(({ id, depth }) => [id, depth]))
+    const known = events?.map((id) => depths.get(id)).filter((depth) => depth !== undefined)
+    one.seen.stored = !events ? null : one.check === 'missing' ? events.includes(one.seen.event) : known.every((depth, index) => !index || depth >= known[index - 1])
+  }
   return found
 }

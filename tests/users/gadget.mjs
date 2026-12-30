@@ -194,6 +194,18 @@ export class Gadget {
       return { sessions: Object.keys(all), told: from.some((one) => one.event === event), toldCount: from.length, around: at && [from.findLast((one) => one.at && one.at <= at), from.find((one) => one.at > at)].map((one) => one && [one.event, one.at - at]), begins: from.some((one) => one.kind === 'start'), steps: last?.[1].steps.slice(-25), tail: from.slice(-4), is: from.find((one) => one.event === event) ?? null, drawn: Boolean(document.querySelector(`[data-event="${event}"]`)) }
     }, [room, event, at])
   }
+  /** The events of a chat as they are stored, when it's opened again from there. */
+  async stored(room) {
+    const events = await this.page.evaluate(async (room) => {
+      await window.ear.run('timeline.open', { room, afresh: true })
+      for (let time = 0; time < 40; time++) if ((await window.ear.run('timeline.older', { room })).at_start) break
+      const { items } = await window.ear.run('timeline.open', { room })
+      return items.flatMap((one) => one.event ?? [])
+    }, room).catch(() => null)
+    // The interface got none of that news.
+    await this.reload().catch(() => {})
+    return events
+  }
   /** What the engine wrote down about messages that it couldn't send. */
   unsent() {
     try { return readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => /when sending request/.test(line)).slice(-4).map((line) => line.replace(/access_token=[^&\s]+/g, '…').slice(0, 500)) } catch { return [] }

@@ -8,7 +8,7 @@ import { fileName, folded, mentionedIn } from '../names'
 import { app, attempt, draftOf, handOver, keepDraft, keepVoice, say, sendVoice, unsentVoices, useStore } from '../store'
 import { watchDrops } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
-import { Avatar, Button, composing, Confirm, Dialog, IconButton, measured, onEnter } from './basics'
+import { Avatar, Button, composing, Confirm, Dialog, endOfWriting, IconButton, measured, onEnter, useQuiet } from './basics'
 import { EmojiPicker } from './Emoji'
 
 export type Editing = { kind: 'reply' | 'edit'; item: Item } | null
@@ -27,7 +27,13 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   const [asking, setAsking] = useState<{ word: string; start: number } | null>(null)
   const [choice, setChoice] = useState(0)
   /** People who came after the message that is being changed, and what happens once that's settled. */
-  const [newcomers, setNewcomers] = useState<{ people: string[]; done: (yes: boolean) => Promise<void> } | null>(null)
+  const [newcomers, setNewcomers] = useState<{ people: string[]; at: number; done: (yes: boolean) => Promise<void> } | null>(null)
+  const [quiet] = useQuiet(newcomers && String(newcomers.at))
+  // The writer left the chat before they could be asked. Without a word they would believe that it went out.
+  const notSent = (people: string[]) => say(`The change wasn’t sent: ${people.length === 1 ? `${nameOf(people[0])} joined` : `${people.length} people joined`} after that message. Edit it again to decide.`, 'error')
+  const unasked = useRef<() => void>(undefined)
+  unasked.current = newcomers && !quiet ? () => notSent(newcomers.people) : undefined
+  useEffect(() => () => unasked.current?.(), [])
   /** Whom the person picked from the list, and as whom. */
   const mentions = useRef(new Map<string, string>())
   const box = useRef<HTMLTextAreaElement>(null)
@@ -146,6 +152,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     if (!words) return
     if (typed.current) run('timeline.typing', { room: room.id, on: false }).catch(() => {})
     typed.current = 0
+    endOfWriting()
     if (editing?.kind === 'edit') {
       const { event, transaction } = editing.item
       onEditing(null)
@@ -154,9 +161,8 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
       const answer = await attempt(run<{ newcomers?: string[] } | null>('timeline.edit', change).then((answer) => answer ?? {}))
       if (answer?.newcomers?.length) {
         const { newcomers } = answer
-        // The writer has left the chat already. Without a word they would believe that it went out.
-        if (!latest.current.here) return say(`The change wasn’t sent: ${newcomers.length === 1 ? `${nameOf(newcomers[0])} joined` : `${newcomers.length} people joined`} after that message. Edit it again to decide.`, 'error')
-        return setNewcomers({ people: newcomers, done: async (yes) => {
+        if (!latest.current.here) return notSent(newcomers)
+        return setNewcomers({ people: newcomers, at: Date.now(), done: async (yes) => {
           const went = yes && (await attempt(run('timeline.edit', { ...change, also_newcomers: true }).then(() => true)))
           if (!went) again.current.set(nameOfItem(editing.item), words)
           setNewcomers(null)
@@ -342,7 +348,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
           <IconButton icon={Mic} label="Record a voice message" look="send soft" onClick={record} />
         )}
       </div>
-      {newcomers && (
+      {newcomers && quiet && (
         <Confirm title={newcomers.people.length === 1 ? `Send it to ${nameOf(newcomers.people[0])} too?` : `Send it to ${newcomers.people.length} more people?`} action="Send" onDone={newcomers.done}>
           <p>A changed message goes out with all its words. {newcomers.people.length === 1 ? `${nameOf(newcomers.people[0])} joined` : `${newcomers.people.slice(0, 3).map(nameOf).join(', ')}${newcomers.people.length > 3 ? ' and others' : ''} joined`} after you wrote it, and may not have it.</p>
         </Confirm>

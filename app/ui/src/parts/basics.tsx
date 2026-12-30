@@ -155,6 +155,31 @@ export function Dialog({ title, onClose, children, wide, footer }: { title: stri
   )
 }
 
+/** When someone last wrote something, on a keyboard or on the glass. */
+let wrote = 0
+addEventListener('input', () => (wrote = Date.now()), true)
+/** Whoever sends something has written it to the end. */
+export const endOfWriting = () => void (wrote = 0)
+const PAUSE = 1500
+const WAITS_AT_MOST = 10_000
+
+/** For a window that opens by itself: it waits until the writer pauses, or it would take the keyboard
+ *  away in the middle of a word. Says whether it may show, and what was shown last. */
+export function useQuiet(what: string | null): [boolean, string | null] {
+  const [shown, setShown] = useState<string | null>(null)
+  const writes = Boolean(what && shown !== what && Date.now() - wrote < PAUSE)
+  useEffect(() => {
+    if (!what || shown === what) return
+    if (!writes) return setShown(what)
+    const came = Date.now()
+    const timer = setInterval(() => {
+      if (Date.now() - wrote >= PAUSE || Date.now() - came >= WAITS_AT_MOST) setShown(what)
+    }, 100)
+    return () => clearInterval(timer)
+  }, [what, shown, writes])
+  return [!writes, shown]
+}
+
 /** The letter that a shortcut goes by. On a Russian or a Greek keyboard the same key gives another one. */
 export const letterOf = ({ key, code }: { key: string; code: string }) =>
   (/^[\x20-\x7e]$/.test(key) ? key : code === 'Comma' ? ',' : /^Key[A-Z]$/.test(code) ? code.slice(3) : '').toLowerCase()

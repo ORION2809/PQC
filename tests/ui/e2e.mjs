@@ -72,7 +72,7 @@ async function step(items, name, work) {
     // What the others see, since the pictures aren't always at hand.
     for (const [who, one] of Object.entries(people)) {
       if (phone && who === 'tomas') continue
-      const words = await one.page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ').slice(-400)).catch((problem) => String(problem))
+      const words = await one.page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ').slice(-400) + ' BOXES ' + [...document.querySelectorAll('textarea')].map((box) => box.value.slice(-200)).join(' | ')).catch((problem) => String(problem))
       console.log(`     ${who}: ${words}`)
     }
     // A call, a dialog, a chat or a meddling server would make every later step fail as well.
@@ -1367,6 +1367,8 @@ await step(['C2', 'C5', 'C7'], 'Decline an invitation, load a long history, a gr
   // In a narrow window the details lie over the chat.
   await mira.button('Close details').click()
   for (let day = 1; day <= 70; day++) await mira.say(`Entry ${day}`)
+  // A slow phone still takes the last ones from the page when all are typed.
+  await mira.sees('Entry 70')
   await until(async () => (await M.locator('[data-state=sending], [data-state=waiting]').count()) === 0, 'not everything was sent', 60_000)
   await M.reload()
   await mira.chat('Log book').click()
