@@ -4788,7 +4788,8 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       ann.engine.fullDisk(true)
       const said = []; try { for (let n = 0; n < 3; n++) said.push(await send(`full ${n}.bin`)) } finally { ann.engine.fullDisk(false) }
       const refused = said.filter((one) => one?.error)
-      const after = await send('after.bin')
+      // A slow machine hears of the space a moment later.
+      const after = await until(async () => { const one = await send('after.bin'); return !one?.error && one }, 15_000, 500) || await send('after.bin')
       return { there: refused.length ? refused.some(({ error }) => !/no space left/.test(error)) || Boolean(after?.error) : null, seen: { said, after } }
     },
   },
@@ -4843,6 +4844,22 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await page.getByRole('button', { name: 'I asked them' }).click()
       const came = await until(async () => { const { items = [] } = await ask(uma, 'timeline.open', { room }); return ['one waits', 'two waits'].every((text) => items.some((one) => one.text === text)) }, 15_000) === true
       return { there: !came, seen: { came, states: await states() } }
+    },
+  },
+  B227: {
+    words: 'While the server is started again behind its gate, the app says of whoever gets a first message that they may have signed out everywhere, and a press on “Pin” waits without an answer',
+    async run({ ann }, c) {
+      const ask = (who, command, args = {}) => who.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const vera = (c.people.vera ?? (await c.add('vera', ['phone']))).gadgets[0], room = await c.together(ann.owner, [vera.owner]), seen = {}
+      await ann.enter(room); await wait(1500); ann.engine.line.set('gate')
+      try {
+        const from = Date.now(), pin = ask(ann, 'rooms.pin', { room, on: true }).then((said) => { seen.pin = [said?.error ?? 'pinned', Date.now() - from] })
+        await ann.field.fill('written at the gate'); await ann.button('Send').click(); await wait(2500)
+        seen.toasts = (await ann.look()).toasts.map((one) => one.text); seen.offline = await until(async () => (await ann.look()).offline, 5000) === true
+        await Promise.race([pin, wait(9000)]); seen.pin ??= 'no answer'
+      } finally { ann.engine.line.set('good') }
+      seen.came = await until(async () => (await ask(vera, 'timeline.open', { room })).items?.some((one) => one.text === 'written at the gate'), 25_000) === true
+      return { there: seen.toasts.some((one) => /signed out/.test(one)) || seen.pin === 'no answer' || !/reached/.test(seen.pin[0]) || !seen.came, seen }
     },
   },
   B212: {

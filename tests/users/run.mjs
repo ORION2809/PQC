@@ -152,7 +152,7 @@ async function trouble(end) {
     await wait(dice.between(4000, 16_000) / much)
     if (resting) continue
     const g = dice.pick(all)
-    const what = dice.weigh([['cut', 5], ['lossy', 5], ['slow', 3], ['hang', 3], ['moved', 3], ['sluggish', 3], ['full', 0.8], ['server', 1], ['killserver', 0.7], ['media', 1.2]])
+    const what = dice.weigh([['cut', 5], ['lossy', 5], ['slow', 3], ['hang', 3], ['moved', 3], ['gate', 2], ['sluggish', 3], ['full', 0.8], ['server', 1], ['killserver', 0.7], ['media', 1.2]])
     const ms = dice.between(3000, 25_000)
     write({ kind: 'trouble', what, gadget: g.name, ms })
     counts[`trouble: ${what}`] = (counts[`trouble: ${what}`] ?? 0) + 1
@@ -160,7 +160,7 @@ async function trouble(end) {
   }
 }
 async function misfortune(what, g, ms) {
-  if (['cut', 'lossy', 'slow', 'hang', 'moved'].includes(what)) {
+  if (['cut', 'lossy', 'slow', 'hang', 'moved', 'gate'].includes(what)) {
     g.engine.line.set(what)
     g.troubled = Date.now()
     // The others go on meanwhile, so nobody waits for this one.

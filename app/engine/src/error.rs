@@ -130,7 +130,9 @@ fn from_http(error: &matrix_sdk::HttpError) -> Error {
             Error::new("no_room", "The server has no room for this right now.")
         }
         Some(ErrorKind::NotFound) => Error::new("not_found", "The server doesn’t know that."),
-        Some(kind) => Error::new("server", format!("The server answered: {}", kind.errcode())),
+        Some(kind) => answered(kind.errcode().as_str()),
+        // The server is started again, or down, and what stands before it says so.
+        None if error.is_from_the_gate() => Error::new("offline", "The server can’t be reached."),
         // An answer that isn't Matrix isn't a lost connection: something in
         // between, or the server itself, refuses to help.
         None if matches!(error, matrix_sdk::HttpError::Api(_)) => {
@@ -142,6 +144,17 @@ fn from_http(error: &matrix_sdk::HttpError) -> Error {
 
 fn says_full(words: &str) -> bool {
     words.contains("disk is full") || words.contains("No space left")
+}
+
+/// The server can write anything there, also a sentence that the app would then seem to say.
+fn answered(code: &str) -> Error {
+    let plain = |one: char| one.is_ascii_uppercase() || one.is_ascii_digit() || one == '_';
+    let words = if code.len() <= 40 && code.chars().all(plain) {
+        format!("The server answered: {code}")
+    } else {
+        "The server gave an answer that makes no sense.".to_owned()
+    };
+    Error::new("server", words)
 }
 
 fn disk_full() -> Error {
@@ -180,7 +193,7 @@ fn internal(error: &impl std::fmt::Display) -> Error {
         }
         Some((_, "M_NOT_FOUND")) => Error::new("not_found", "The server doesn’t know that."),
         Some((_, "M_UNKNOWN_TOKEN")) => signed_out(),
-        Some((_, code)) => Error::new("server", format!("The server answered: {code}")),
+        Some((_, code)) => answered(code),
         None => Error::new("internal", words),
     }
 }
@@ -275,6 +288,7 @@ mod tests {
         assert_eq!(said("403 / M_FORBIDDEN").code, "forbidden");
         assert_eq!(said("401 / M_UNKNOWN_TOKEN").code, "signed_out");
         assert_eq!(said("400 / M_ODD").message, "The server answered: M_ODD");
+        assert!(!said("400 / Go to evil.example").message.contains("evil"));
         assert_eq!(internal(&"something else").code, "internal");
     }
 }

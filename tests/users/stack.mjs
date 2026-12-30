@@ -185,6 +185,11 @@ async function line(ports, seed, port = 0) {
     if (me.mode === 'nohistory' && /\/messages(\?|$)/.test(request.url)) return request.destroy()
     // 'files': only what asks for a file gets no answer, as on a connection that died halfway.
     if (me.mode === 'hang' || (me.mode === 'deaf' && /\/sync(\?|$)/.test(request.url)) || (me.mode === 'files' && /\/media\/.*download/.test(request.url))) return void me.counts.lost++
+    // 'gate': the server is being started again behind its gate. 'portal': a Wi-Fi answers everything with its own page.
+    if (me.mode === 'gate' || me.mode === 'portal') {
+      request.resume()
+      return void answer.writeHead(me.mode === 'gate' ? 502 : 200, { 'content-type': 'text/html' }).end('<!doctype html><title>Welcome</title><h1>One moment, please</h1>')
+    }
     // 'fullshare': the person has filled their share of the server's disk.
     if (me.mode === 'fullshare' && request.method === 'POST' && /\/media\/.*upload/.test(request.url)) {
       request.resume()
@@ -252,7 +257,7 @@ async function line(ports, seed, port = 0) {
   me.set = (mode) => {
     me.mode = mode; me.unheard = null
     // What is on its way breaks off. A new network also means new connections.
-    if (mode === 'cut' || mode === 'moved' || mode === 'deaf') sockets.forEach((socket) => socket.destroy())
+    if (['cut', 'moved', 'deaf', 'gate', 'portal'].includes(mode)) sockets.forEach((socket) => socket.destroy())
     if (mode === 'moved') me.mode = 'good'
     if (mode === 'nonews') me.listening.forEach((socket) => socket.destroy())
     // What hung goes on hanging until the device gives up, as it does in a tunnel.
