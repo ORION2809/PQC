@@ -10,7 +10,7 @@ Nacre Chat is an app for chats and calls on a server that you or someone you kno
 
 ## If someone invited you
 
-1. On your Android phone (Android 9 or later), download **Nacre-android.apk** below and open it.
+1. On your Android phone (Android 10 or later), download **Nacre-android.apk** below and open it.
 2. Android asks whether your browser may install apps. Allow it, go back and press *Install*. If Play Protect says that it doesn't know the app, look at the fingerprint below first, then choose to install it anyway. Afterwards you can take the browser's permission away again.
 3. Type the server's name and your invite code. Keep the recovery key that you get: nobody can reset it for you.
 
@@ -26,7 +26,7 @@ Nacre Chat is an app for chats and calls on a server that you or someone you kno
 - Messages and files leave the server after 30 days, unless whoever runs it chose otherwise. Your phone keeps them.
 - Nothing arrives after you swipe the app away, until you open it again.
 - The app can't talk to Element, Signal or anything else.
-- This version was installed, used for chats and video calls, and updated on emulators with Android 9 to 16 before it came here, also with someone who still had the version before it.
+- This version was installed, used for chats and video calls, and updated on emulators with Android 10 to 16 before it came here, also with someone who still had the version before it.
 - The server can see who talks to whom and when. [The full list](https://orion2809.github.io/PQC/what-a-chat-server-sees/)
 
 A bug: [open an issue](https://github.com/ORION2809/PQC/issues). A weakness: please use *Security → Report a vulnerability* and not a public issue.

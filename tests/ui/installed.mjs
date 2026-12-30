@@ -93,13 +93,43 @@ function install(file) {
   return version
 }
 
+/** From the list of downloads, with everything that Android asks on the way. */
+async function installByHand(file) {
+  adb('push', file, '/sdcard/Download/Nacre-android.apk')
+  shell('am', 'start', '-a', 'android.intent.action.VIEW_DOWNLOADS')
+  let shown = 0
+  const tap = async (...names) => {
+    let pressed
+    await until(async () => (pressed = press(...names)), `Android shows none of these: ${names.join(', ')}`, 40_000)
+    await wait(1500)
+    picture(`0-by-hand-${++shown}`)
+    return pressed
+  }
+  await tap('Nacre-android.apk')
+  if (await tap('Install', 'Settings') === 'Settings') {
+    await tap('Allow from this source')
+    shell('input', 'keyevent', 'BACK')
+    await tap('Install')
+  }
+  await until(() => shell('pm', 'list', 'packages', APP).includes(APP), 'the app isn’t installed after all these presses', 90_000)
+  picture('0-by-hand-done')
+  say('Installed by hand from the list of downloads')
+  shell('input', 'keyevent', 'HOME')
+  shell('pm', 'uninstall', APP)
+}
+
 let device
 // The version before is used the way its own tests used it, since a button can get another name.
 const before = process.env.OLD_WORDS ? (await import(process.env.OLD_WORDS)).words : words
 async function open(use = words) {
   shell('monkey', '-p', APP, '-c', 'android.intent.category.LAUNCHER', '1')
   device ??= (await _android.devices())[0]
-  const view = await device.webView({ pkg: APP }, { timeout: 90_000 })
+  // After an update or a new start, the one of the process before is still known for a moment.
+  let view
+  await until(async () => {
+    const [now] = shell('pidof', APP, '|| true').split(' ')
+    return (view = now && device.webViews().find((one) => one.pid() === Number(now)))
+  }, 'the app shows no page', 90_000)
   const page = await view.page()
   page.setDefaultTimeout(45_000)
   const problems = []
@@ -142,7 +172,18 @@ try {
   say(`Android ${shell('getprop', 'ro.build.version.release')} (API ${shell('getprop', 'ro.build.version.sdk')}), ${shell('getprop', 'ro.product.cpu.abilist')}`)
   shell('pm', 'uninstall', APP, '|| true')
 
+  if (process.env.BY_HAND) await installByHand(APK)
   const first = install(OLDER ?? APK)
+  if (process.env.TOO_OLD) {
+    // Nobody has updated anything on this phone since 2018. The app can't work there, and has to say why.
+    shell('monkey', '-p', APP, '-c', 'android.intent.category.LAUNCHER', '1')
+    await wait(25_000)
+    picture('1-too-old')
+    let seen = ''
+    await until(() => { try { seen = adb('exec-out', 'uiautomator', 'dump', '/dev/tty').toString() } catch {} return /can’t start/.test(seen) && /Android System WebView/.test(seen) }, 'the app doesn’t say that the phone’s web view is too old', 40_000)
+    say('The app says that Android System WebView needs an update')
+    process.exit(0)
+  }
   phone = await open(OLDER ? before : words)
   say(/Chrome\/[\d.]+/.exec(phone.agent)?.[0] ?? phone.agent)
   picture('1-first-screen')

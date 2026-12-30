@@ -157,10 +157,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { api: 28, android: 9, abi: x86_64, webview: fresh }
+          - { api: 28, android: "9, never updated", abi: x86_64, too_old: 1 }
+          - { api: 29, android: 10, abi: x86_64, webview: fresh }
           - { api: 31, android: 12, abi: x86_64, webview: fresh }
           - { api: 33, android: 13, abi: x86_64 }
-          - { api: 35, android: 15, abi: x86_64 }
+          - { api: 35, android: 15, abi: x86_64, by_hand: 1 }
           - { api: 36, android: 16, abi: x86_64 }
           # These two can run what phones get, by translating it. Slower, but it's the very file.
           - { api: 34, android: "14, the file for phones", abi: arm64 }
@@ -168,7 +169,7 @@ jobs:
     name: Android ${{ matrix.android }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env: { API: "${{ matrix.api }}", ABI: "${{ matrix.abi }}", NO_APP: 1, GPU: host, NACRE_TEST_ANY_CERTIFICATE: 1, NACRE_TEST_MEDIA_IP: 10.0.2.2, NACRE_TEST_LIVEKIT_URL: "wss://127.0.0.1:7443", NACRE_TEST_NEWEST: "9.9.9", VERSION: "${{ needs.ready.outputs.version }}" }
+    env: { API: "${{ matrix.api }}", ABI: "${{ matrix.abi }}", TOO_OLD: "${{ matrix.too_old }}", BY_HAND: "${{ matrix.by_hand }}", NO_APP: 1, GPU: host, NACRE_TEST_ANY_CERTIFICATE: 1, NACRE_TEST_MEDIA_IP: 10.0.2.2, NACRE_TEST_LIVEKIT_URL: "wss://127.0.0.1:7443", NACRE_TEST_NEWEST: "9.9.9", VERSION: "${{ needs.ready.outputs.version }}" }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { ref: "${{ needs.ready.outputs.commit }}" }
