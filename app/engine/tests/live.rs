@@ -3558,7 +3558,9 @@ async fn a_chat_with_very_much_in_it_starts_again_with_the_newest() {
             bob.sees(&room, &text).await;
         }
     }
-    alice.run("timeline.send", json!({ "room": room, "text": "the end" })).await;
+    alice
+        .run("timeline.send", json!({ "room": room, "text": "the end" }))
+        .await;
     bob.sees(&room, "the end").await;
     let loaded = async |afresh: bool| {
         let answer = bob
@@ -3581,9 +3583,15 @@ async fn a_chat_with_very_much_in_it_starts_again_with_the_newest() {
     assert!(few.len() < 150, "{} are still loaded", few.len());
     assert_eq!(few.last().unwrap(), "the end");
     // It goes on in both directions, and the others are still there.
-    alice.run("timeline.send", json!({ "room": room, "text": "one more" })).await;
+    alice
+        .run("timeline.send", json!({ "room": room, "text": "one more" }))
+        .await;
     bob.sees(&room, "one more").await;
-    bob.run("timeline.send", json!({ "room": room, "text": "an answer" })).await;
+    bob.run(
+        "timeline.send",
+        json!({ "room": room, "text": "an answer" }),
+    )
+    .await;
     alice.sees(&room, "an answer").await;
     for _ in 0..20 {
         let older = json!({ "room": room });
@@ -3594,7 +3602,10 @@ async fn a_chat_with_very_much_in_it_starts_again_with_the_newest() {
     let all = loaded(false).await;
     for n in 0..300 {
         let start = format!("{n} a");
-        assert!(all.iter().any(|text| text.starts_with(&start)), "{n} is lost");
+        assert!(
+            all.iter().any(|text| text.starts_with(&start)),
+            "{n} is lost"
+        );
     }
 }
 

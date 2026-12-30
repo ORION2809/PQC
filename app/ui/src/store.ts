@@ -273,8 +273,11 @@ async function getOlder(room: string) {
   const before = messages()
   let opened = sessions.get(room)
   try {
-    // A page can hold nothing that is shown, so go on until something came.
-    for (let page = 0; page < 10; page++) {
+    // A page can hold nothing that is shown, so go on until something came. Someone in the chat can
+    // send very many things that nobody sees. Whoever looks at it would find it empty, with nothing
+    // to scroll, so then it goes on for much longer.
+    const empty = () => messages() < 15 && openRoom.get() === room
+    for (let page = 0; page < 10 || (page < 1000 && empty()); page++) {
       const { at_start } = await run<{ at_start: boolean }>('timeline.older', { room })
       if (!chats.get()[room]) return true
       // Opened again meanwhile: the answer is about what was loaded before, and that is gone.

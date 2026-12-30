@@ -367,12 +367,14 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
   // the marks would go away as soon as someone answers: a mark stands at one message only.
   const readTo = shown.findLastIndex((item) => item.read_by?.length || (item.own === false && !!item.event && !NOTES.includes(item.kind)))
 
+  const outOfSight = (atEnd && shown.length > 0) || start > 0
+
   return (
     <>
       <div className="timeline" ref={box} onScroll={onScroll} tabIndex={0} role="log" aria-label="Messages">
         <div className="timeline-inner">
           {/* It turns only while someone can see it: an animation costs battery, also out of sight. */}
-          {atStart && start === 0 ? <Beginning room={room} /> : <span className={`older ${atEnd || start > 0 ? 'spinner still' : 'spinner'}`} role="status" aria-label={atEnd || start > 0 ? undefined : 'Loading older messages'} />}
+          {atStart && start === 0 ? <Beginning room={room} /> : <span className={`older ${outOfSight ? 'spinner still' : 'spinner'}`} role="status" aria-label={outOfSight ? undefined : 'Loading older messages'} />}
           {drawn.map((item, place) => {
             const index = start + place
             if (item.kind === 'day') return <div key={item.id} className="day"><span>{day(item.at)}</span></div>

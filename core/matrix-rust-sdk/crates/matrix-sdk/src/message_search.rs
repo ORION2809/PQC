@@ -488,7 +488,6 @@ mod tests {
         for room_id in rooms {
             server.sync_joined_room(&client, room_id).await;
         }
-        client.event_cache().subscribe().unwrap();
         let f = EventFactory::new().sender(user_id!("@user_id:localhost"));
         let id = |i: usize| EventId::parse(format!("$event{i}:localhost")).unwrap();
 
