@@ -3806,6 +3806,18 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       }
     },
   },
+  B175: {
+    words: 'From a group there’s no way to write to one of its people alone: one has to know their address and look for them',
+    async run({ ann, group }) {
+      await ann.enter(group); await ann.button('Chat details').click(); await wait(400)
+      await ann.page.locator('.details .person', { hasText: 'Cleo' }).click()
+      const entry = ann.page.getByRole('menuitem', { name: 'Send a message' })
+      const offered = Boolean(await until(() => entry.count(), 3000))
+      if (offered) { await wait(400); await entry.click() } else await ann.page.keyboard.press('Escape')
+      const there = offered && Boolean(await until(async () => (await ann.look()).title === 'Cleo', 15_000))
+      return { there: !there, seen: { offered, there, title: (await ann.look()).title } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

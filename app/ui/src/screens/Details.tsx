@@ -1,11 +1,11 @@
-import { Ban, Camera, Crown, Hourglass, LogOut, Pencil, ShieldAlert, ShieldCheck, ShieldQuestion, UserPlus, UserMinus, X } from 'lucide-react'
+import { Ban, Camera, Crown, Hourglass, LogOut, MessageCircle, Pencil, ShieldAlert, ShieldCheck, ShieldQuestion, UserPlus, UserMinus, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Avatar, Button, Confirm, Dialog, Empty, Field, IconButton, Menu, onEnter, Row } from '../parts/basics'
 import { run } from '../engine'
 import { people, disappearChoices, keysMissing, disappearWords, shortName } from '../format'
 import { portrait } from '../media'
 import { pieces } from '../names'
-import { attempt, identities, openRoom, say, useStore } from '../store'
+import { attempt, identities, openChat, openRoom, say, stillWaits, useStore } from '../store'
 import type { Keys, Person, RoomInfo, RoomSummary } from '../types'
 import { PersonRow, usePeople } from './NewChat'
 
@@ -110,6 +110,12 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
 
       {menu && (
         <Menu at={menu} onClose={() => setMenu(null)} entries={[
+          { icon: MessageCircle, label: 'Send a message', run: async () => {
+            // On a bad line they can be in another chat by the time there is one.
+            const waits = stillWaits()
+            const made = await attempt(run<{ room: string }>('rooms.start_chat', { user: menu.person.user_id }))
+            if (made && waits()) void openChat(made.room)
+          } },
           { icon: ShieldCheck, label: 'Verify', run: () => void attempt(run('trust.verify', { user: menu.person.user_id })) },
           info.can.set_roles ? { icon: Crown, label: menu.person.admin ? 'No longer admin' : 'Make admin', run: async () => { await attempt(run('rooms.set_role', { room: room.id, user: menu.person.user_id, admin: !menu.person.admin })); await onChange() } } : null,
           info.can.remove && !menu.person.admin ? { icon: UserMinus, label: 'Remove from group', danger: true, run: () => setAsking(menu.person) } : null,
