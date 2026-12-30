@@ -66,11 +66,12 @@ R0 || C0 = HKDF-SHA-256(salt = 32 zero bytes,
 <tbody>
 <tr><td>hides the new version from a device’s list</td><td>The list is signed, so the signature no longer fits</td></tr>
 <tr><td>hands out an old kind of one-time key</td><td>Refuses it by its type</td></tr>
-<tr><td>hands out no key, or a changed one</td><td>Makes no session, sends nothing there and says so</td></tr>
+<tr><td>hands out no key, or a changed one</td><td>Makes no session, and sends nothing to that device</td></tr>
 <tr><td>switches the standard key backup on</td><td>Ignores it</td></tr>
 <tr><td>sets the chat to another algorithm</td><td>Refuses to send</td></tr>
 </tbody></table></div>
-<p>One moment is different. At the very first contact, a server could present keys and an identity of its own, as in any messenger. Comparing seven pictures with the other person, over the phone or face to face, is what rules that out. If their identity changes later, nothing is sent until you’ve accepted the change.</p>
+<p>So if a server hides, swaps or holds back keys, something may not get through, but it never goes out with a weaker lock. In a group, the message still goes to everyone else.</p>
+<p>One moment is different. At the very first contact, a server could present keys and an identity of its own, as in any messenger. Comparing seven pictures with the other person, over the phone or face to face, is what rules that out. If their identity changes later, nothing is sent to them until you’ve accepted the change.</p>
 <p>The price is real: Nacre can’t chat with Element or any other Matrix app. Allowing that would need a chat that isn’t post-quantum and says so.</p>
 </section>
 

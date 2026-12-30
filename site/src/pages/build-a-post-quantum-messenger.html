@@ -115,7 +115,7 @@ const his = mix(x25519.getSharedSecret(bob.s, alice.p),
 <li><b>Two libraries.</b> Run NIST’s vectors through both and compare. We found it useful to have a second version in another language too.</li>
 <li><b>Lose, repeat and mix up messages.</b> Phones do that all day.</li>
 <li><b>Read your own server.</b> Send a made-up word and search the whole database for it. <a href="{{p:check-what-your-matrix-server-can-read}}">Here’s ours for Matrix.</a></li>
-<li><b>Play the server.</b> Hide the new version, hand out an old key, hand out none. The app has to refuse and say so.</li>
+<li><b>Play the server.</b> Hide the new version, hand out an old key, hand out none. Nothing may go out with the old key exchange instead.</li>
 </ol>
 <p>A hybrid that ignores its new half works perfectly: both sides agree, every message arrives, and all tests are green. When we went through our own tests again, the check with zeros existed for the start of a session and not for the renewal, and the one with flipped bytes only took samples. The code was right. We just hadn’t shown it.</p>
 <p>Do all of it on real ARM phones as well, which ours still wait for. In 2025 a mistake in a well-checked ML-KEM library <a href="https://rustsec.org/advisories/RUSTSEC-2025-0133.html">gave wrong secrets on some ARM chips</a>. It’s fixed. We build our phone apps with the slower, better checked version of that code anyway.</p>
