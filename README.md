@@ -51,7 +51,14 @@ built are on [Instagram](https://www.instagram.com/building_nacre/) and
 [YouTube](https://www.youtube.com/@building_nacre), both as building_nacre.
 
 It's meant for teams and businesses that want their conversations on their own machine, and for people
-who like to look inside. Nacre is the layer inside a shell, laid down one sheet at a time. It has nothing to do with the app called Nacre on Google Play, which checks seafarers' certificates.
+who like to look inside. Nacre is the layer inside a shell, laid down one sheet at a time. It isn't connected
+to Nacre Systems, a company whose app for messages and calls is called Pearl, or to the app called Nacre on Google Play,
+which checks seafarers' certificates.
+
+### Who builds this?
+
+Nacre Chat is built by Shreyas Suvarna, an AI and machine learning engineer from India. AI does a lot of the work: on the
+code, the tests and the words. It's early, and no outside expert has reviewed it yet.
 
 <p align="center">
   <picture>
