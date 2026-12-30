@@ -242,8 +242,24 @@ export function shorten(room: string) {
   void run('timeline.close', { room }).catch(() => {})
 }
 
+/** Whoever comes back to a chat goes on where they stopped, so what is new is loaded before the chat
+ *  shows. For very much, or when it takes long, it begins at the end. */
+const NEW_AT_MOST = 300
+const NEW_WAITS = 1500
+async function loadNew(room: string) {
+  const { unread = 0 } = rooms.get()?.find((one) => one.id === room) ?? {}
+  const others = () => chats.get()[room]?.items.filter((item) => item.event && !item.own).length ?? 0
+  const until = Date.now() + NEW_WAITS
+  if (unread > NEW_AT_MOST) return
+  while (others() < unread && !chats.get()[room]?.atStart && Date.now() < until) {
+    const through = await Promise.race([loadOlder(room), new Promise<false>((next) => setTimeout(() => next(false), until - Date.now()))])
+    if (!through) return
+  }
+}
+
 async function load(room: string, afresh: boolean) {
-  if (!chats.get()[room]) patch(room, {})
+  const cold = !chats.get()[room]
+  if (cold) patch(room, {})
   opening.set(room, (opening.get(room) ?? 0) + 1)
   const mine = life
   openedNow.add(room)
@@ -256,7 +272,7 @@ async function load(room: string, afresh: boolean) {
     sessions.set(room, session)
     // Someone can be writing while a long chat starts again.
     const written = afresh ? {} : { draft: draft ?? '' }
-    patch(room, { items, loading: false, ...written, problem: null, atStart: items.some((item) => item.kind === 'start') })
+    patch(room, { items, loading: cold, ...written, problem: null, atStart: items.some((item) => item.kind === 'start') })
     if (items.filter((item) => item.event).length < 25) void loadOlder(room)
   } catch (error) {
     openedNow.delete(room)
@@ -270,6 +286,9 @@ async function load(room: string, afresh: boolean) {
     early.delete(room)
     missed.forEach(applyChanges)
   }
+  if (!cold || mine !== life || !chats.get()[room]?.loading) return
+  await loadNew(room)
+  if (mine === life && chats.get()[room]) patch(room, { loading: false })
 }
 
 type Changes = { room: string; session: number; changes: Change[] }

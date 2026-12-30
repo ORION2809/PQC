@@ -197,6 +197,8 @@ const visible = (now: number, direct: boolean) => (item: Item) =>
   item.kind !== 'hidden' &&
   // The words at the beginning stand for it, and nothing is above them.
   item.kind !== 'start' &&
+  // Another app of the same account can have left this mark. Where the new ones begin is said here.
+  item.kind !== 'unread' &&
   // Your own you know, and in a group the pictures of others aren't news.
   !(item.kind === 'profile' && (item.own || (item.change === 'picture' && !direct))) &&
   !(item.kind === 'state' && !shownState(item.type)) &&
@@ -214,7 +216,6 @@ function withoutSetup(items: Item[], direct: boolean) {
 
 function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: RoomSummary; items: Item[]; atStart: boolean; me: string; nameOf: (user: string) => string; same: Set<string>; onEdit: (editing: Editing) => void }) {
   const box = useRef<HTMLDivElement>(null)
-  const [atEnd, setAtEnd] = useState(true)
   const covered = useStore(call)?.small === false
   const [missed, setMissed] = useState(0)
   const [, tick] = useState(0)
@@ -222,10 +223,15 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
   // with two looks at the clock it could be neither, and stayed until something else happened.
   const now = Date.now()
   const shown = withoutSetup(items.filter(visible(now, room.direct)), room.direct)
+  // Whoever comes back wants to go on where they stopped. If all that is new fits on the screen, that
+  // is the end. Otherwise it's the first of the new ones, and the chat counts as read at its end.
+  const [begin] = useState(() => (wantedEvent.get() ? -1 : firstNew(shown, room.unread)))
+  const [atEnd, setAtEnd] = useState(begin < 0)
+  const [newFrom, setNewFrom] = useState<string | undefined>(shown[begin]?.id)
   // Everything that was loaded stays loaded, but only a part of a long chat is drawn: the newest
   // messages, or for someone who scrolled back, all from `top` on. Each new message would take
   // longer to show otherwise.
-  const [top, setTop] = useState<string | null>(null)
+  const [top, setTop] = useState<string | null>(shown[Math.max(0, begin - MORE)]?.id ?? null)
   const newest = Math.max(0, shown.length - DRAWN)
   const found = atEnd ? -1 : shown.findIndex((item) => item.id === top)
   const start = found < 0 ? newest : Math.min(found, newest)
@@ -235,6 +241,16 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
   const first = drawn.find((item) => item.event)?.id
   const last = shown.at(-1)
   const anchor = useRef<Place>({ height: 0, top: 0, row: null, rowAt: 0 })
+
+  useLayoutEffect(() => {
+    if (begin < 0) return
+    const view = box.current!
+    view.scrollTop = view.scrollHeight
+    const above = view.querySelector('.new-line')!.getBoundingClientRect().top - view.getBoundingClientRect().top
+    if (above >= 0) return setAtEnd(true)
+    view.scrollTop += above - 16
+    setMissed(room.unread)
+  }, [])
 
   // Keep the place: stay at the end for new messages, and don't jump when older ones are added
   // above, or the words at the beginning of the chat. Whatever comes there moves the first message.
@@ -267,10 +283,18 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
   }, [items, atEnd, room.id])
 
   const newestBefore = useRef(last?.id)
+  const away = useRef(false)
   useEffect(() => {
     // Several can come at once, after the connection was away.
     const at = shown.findLastIndex((item) => item.id === newestBefore.current)
-    const came = at < 0 ? 1 : shown.slice(at + 1).filter((item) => !item.own && isBubble(item)).length
+    const news = shown.slice(at + 1).filter((item) => !item.own && isBubble(item))
+    const came = at < 0 ? 1 : news.length
+    // Someone was away with the chat open. The first one that came meanwhile gets the line.
+    if (last?.own && last.id !== newestBefore.current) setNewFrom(undefined)
+    else if (!inView() && at >= 0 && news.length && !away.current) {
+      away.current = true
+      setNewFrom(news[0].id)
+    }
     newestBefore.current = last?.id
     if (atEnd) return
     // Whoever writes wants to see it.
@@ -284,7 +308,9 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
     const read = () => {
       // Nobody reads a chat under a call that covers it.
       if (covered) return
-      if (atEnd && inView()) void markRead(room.id)
+      if (!inView()) return
+      away.current = false
+      if (atEnd) void markRead(room.id)
     }
     read()
     addEventListener('focus', read)
@@ -384,20 +410,20 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
           {drawn.map((item, place) => {
             const index = start + place
             if (item.kind === 'day') return <Day key={item.id} at={item.at} />
-            if (item.kind === 'unread') return <div key={item.id} className="new-line"><span>New</span></div>
             if (NOTES.includes(item.kind)) return <Note key={item.id} item={item} me={me} nameOf={nameOf} />
             const before = shown[index - 1]
             const after = shown[index + 1]
             const together = (other?: Item) => Boolean(other && other.sender === item.sender && isBubble(other) && Math.abs(other.at - item.at) < 300_000)
+            const begins = item.id === newFrom
             return (
-              <Boundary key={item.id} instead={() => <div className="note">A message that can’t be shown</div>}><MessageRow
+              <Boundary key={item.id} instead={() => <div className="note">A message that can’t be shown</div>}>{begins && <div className="new-line"><span>New</span></div>}<MessageRow
                 item={item}
                 room={room.id}
                 direct={room.direct}
                 over={Boolean(room.over)}
                 me={me}
                 nameOf={nameOf}
-                firstOfGroup={!together(before)}
+                firstOfGroup={begins || !together(before)}
                 lastOfGroup={!together(after)}
                 twin={same.has(item.sender)}
                 readBy={item.read_by?.length ? item.read_by : NOBODY}
@@ -419,6 +445,12 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
       )}
     </>
   )
+}
+
+/** Where the messages begin that nobody has read here, or -1. The oldest can be missing on this device. */
+function firstNew(shown: Item[], unread: number) {
+  let left = unread
+  return left ? shown.findLastIndex((item) => !item.own && isBubble(item) && item.kind !== 'deleted' && !--left) : -1
 }
 
 type Place = { height: number; top: number; row: HTMLElement | null; rowAt: number; first?: string }

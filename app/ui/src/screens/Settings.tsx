@@ -28,7 +28,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
   }
   useLayoutEffect(() => void shown.current?.parentElement?.scrollTo(0, page === 'main' ? place.current : 0), [page])
   const state = useStore(app)
-  const profile = useProfile()
+  const profile = useProfile(page === 'main')
   const [leaving, setLeaving] = useState(false)
   const [unsent, setUnsent] = useState(false)
   /** What waits for a connection goes with the account, and nobody would know. */
@@ -88,9 +88,10 @@ export function Settings({ onClose }: { onClose: () => void }) {
   )
 }
 
-function useProfile() {
+/** Asked again when someone comes back to where it stands: they can have changed it meanwhile. */
+function useProfile(shown: boolean) {
   const [profile, setProfile] = useState<Person | null>(null)
-  useEffect(() => void run('account.profile').then(setProfile, () => {}), [])
+  useEffect(() => void (shown && run('account.profile').then(setProfile, () => {})), [shown])
   return profile
 }
 

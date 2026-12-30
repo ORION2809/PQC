@@ -3932,6 +3932,50 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { ben.engine.line.set('good'); await run('app.set_passcode', { passcode: null, current: passcode }) }
     },
   },
+  B181: {
+    words: 'Whoever comes back to a chat with many new messages isn’t shown where they begin: it opens at its end, and all of them count as read',
+    async run({ ann, cleo, second }, c) {
+      const room = await c.together(ann.owner, [cleo.owner], 'A long afternoon')
+      const unread = async () => (await cleo.rooms())?.find((one) => one.id === room)?.unread
+      const line = () => cleo.page.evaluate(() => {
+        const line = document.querySelector('.new-line'), view = document.querySelector('.timeline')
+        const from = line?.getBoundingClientRect().top - view.getBoundingClientRect().top
+        return { next: line?.nextElementSibling?.querySelector('.bubble')?.innerText.split('\n')[0] ?? null, seen: from >= 0 && from < view.clientHeight, left: Math.round(view.scrollHeight - view.scrollTop - view.clientHeight), button: document.querySelector('.to-end')?.getAttribute('aria-label') ?? null }
+      })
+      const write = async (word, count) => { for (let n = 1; n <= count; n++) await ann.page.evaluate(([room, text]) => window.ear.run('timeline.send', { room, text }), [room, `${word} ${n}`]) }
+      await write('before', 5); await until(async () => (await unread()) === 5, 15_000); await cleo.enter(room); await until(async () => (await unread()) === 0, 10_000); await cleo.enter(second)
+      await write('new', 60)
+      if (!(await until(async () => (await unread()) === 60, 30_000))) return { there: null, seen: `${await unread()} unread` }
+      await cleo.enter(room); await wait(1200)
+      const many = await line(), still = await unread()
+      const end = cleo.page.locator('.to-end'); if (await end.count()) await end.click()
+      const over = Boolean(await until(async () => (await unread()) === 0, 10_000)); await cleo.enter(second)
+      await write('two', 2); await until(async () => (await unread()) === 2, 15_000)
+      await cleo.enter(room); await wait(800); const few = await line()
+      // The chat stays open, and someone works in another window.
+      await cleo.page.evaluate(() => { document.hasFocus = () => false }); await write('away', 3)
+      await until(async () => (await line()).next === 'away 1', 6000); const away = await line()
+      await cleo.page.evaluate(() => { delete document.hasFocus })
+      const good = many.next === 'new 1' && many.seen && still === 60 && over && few.next === 'two 1' && few.left < 60 && away.next === 'away 1'
+      return { there: !good, seen: { many, still, over, few, away } }
+    },
+  },
+  B182: {
+    words: 'After a new name or picture is saved, the settings still show the old one until they’re opened again',
+    async run({ ben }) {
+      const was = await ben.page.evaluate(() => window.ear.run('account.profile').then(({ name }) => name))
+      const row = () => ben.page.locator('.settings .profile-row b').innerText()
+      await ben.home(); await ben.button('Settings').last().click(); await until(async () => (await row()) === was, 5000)
+      await ben.page.locator('.settings .profile-row').click(); await wait(400)
+      const field = ben.page.getByLabel('Name', { exact: true })
+      await until(async () => (await field.inputValue()) === was, 5000); await field.fill('Benedetto')
+      await ben.button('Save').click(); await until(async () => ben.button('Save').isDisabled(), 8000); await wait(500)
+      await ben.button('Back to settings').click()
+      const now = Boolean(await until(async () => (await row()) === 'Benedetto', 3000)), shows = await row()
+      await ben.page.evaluate((name) => window.ear.run('account.set_profile', { name }), was); await ben.home()
+      return { there: !now, seen: { shows } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
