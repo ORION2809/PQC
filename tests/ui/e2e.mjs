@@ -1004,7 +1004,8 @@ await step(['C7', 'P5'], 'Someone whom the server puts into a group gets nothing
   // What a server would do by itself. Here someone's password does it, past the app.
   const api = async (path, body, token) => (await fetch(`${FRONT}/_matrix/client/v3/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) }, body: JSON.stringify(body) })).json()
   const { access_token: token } = await api('login', { type: 'm.login.password', identifier: { type: 'm.id.user', user: `mira${id}` }, password: PASS })
-  const room = await M.evaluate(() => history.state.chat)
+  // The row of the open chat, because what the browser's history says is the one that was opened first.
+  const room = await M.locator('.chat-row[aria-current=true]').getAttribute('data-room')
   const put = await api(`rooms/${encodeURIComponent(room)}/invite`, { user_id: address('tomas') }, token)
   // Before anything else: the list of devices is looked at later.
   await api('logout', {}, token)
