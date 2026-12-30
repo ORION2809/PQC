@@ -340,6 +340,12 @@ impl RoomEventCache {
             .await
     }
 
+    /// Not part of the upstream SDK: count what is unread once more, after our
+    /// user has ignored someone, or doesn't ignore them any more.
+    pub(in super::super) async fn count_unread_again(&self) -> Result<()> {
+        self.inner.state.write().await?.update_read_receipts(None).await
+    }
+
     /// Not part of the upstream SDK: whether this event is in memory, and nothing
     /// is missing between it and the newest ones.
     pub(in super::super) async fn has_all_after(&self, event_id: &EventId) -> bool {

@@ -56,6 +56,29 @@ enum Outcome {
 }
 
 impl EventCacheInner {
+    /// What someone writes whom our user ignores shows nowhere, so it doesn't
+    /// count as unread.
+    async fn count_unread_of(&self, users: Vec<OwnedUserId>) {
+        let Ok(client) = self.client() else { return };
+
+        for room in client.joined_rooms() {
+            let mut here = false;
+            for user in &users {
+                here |= matches!(room.get_member_no_sync(user).await, Ok(Some(_)));
+            }
+            if !here {
+                continue;
+            }
+            let counted = match self.all_caches_for_room(room.room_id()).await {
+                Ok(caches) => caches.room().count_unread_again().await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = counted {
+                warn!("couldn't count what is unread: {error}");
+            }
+        }
+    }
+
     /// Whenever a user isn't ignored any more, get the edits, reactions and
     /// redactions that they sent meanwhile. Their messages from that time stay
     /// away.
@@ -77,6 +100,10 @@ impl EventCacheInner {
             let again = tokio::select! {
                 now_ignored = lists.next() => {
                     let Some(now_ignored) = now_ignored else { return };
+                    let was: BTreeSet<_> = ignored.iter().cloned().collect();
+                    let is: BTreeSet<_> = now_ignored.iter().cloned().collect();
+                    self.count_unread_of(was.symmetric_difference(&is).cloned().collect()).await;
+
                     let before = waiting.clone();
                     // Whoever is ignored once more is looked for afterwards.
                     waiting.extend(ignored);

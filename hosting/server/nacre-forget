@@ -13,6 +13,7 @@ what it leaves:
   took away or whose account is gone.
 - Who was in which call and when, and the names, words and pictures that a group had before, stay
   after the messages around them are gone.
+- When a chat that everyone has deleted got its name and its members, stays as well.
 - PostgreSQL leaves what was deleted in its files until it needs the space.
 """
 
@@ -83,12 +84,25 @@ with link, link.cursor() as at:
     ):
         at.execute(f"DELETE FROM {table} WHERE event_id IN (SELECT event_id FROM over)")
 
+# A chat that everyone has deleted goes as a whole after a day. Synapse leaves it in two lists of
+# changes: when it got its name or its members, and who had pinned it or put it away. The newest number
+# stays, because Synapse counts on from there.
+with link, link.cursor() as at:
+    for table, newest in (
+        ("current_state_delta_stream", "(SELECT max(stream_ordering) FROM events)"),
+        ("room_tags_revisions", "(SELECT max(stream_id) FROM room_tags_revisions)"),
+    ):
+        at.execute(
+            f"DELETE FROM {table} t WHERE stream_id < {newest}"
+            " AND NOT EXISTS (SELECT 1 FROM rooms r WHERE r.room_id = t.room_id)"
+        )
+
 link.autocommit = True
 with link.cursor() as at:
     for table in (
         "event_json", "events", "device_inbox", "local_media_repository", "devices", "user_daily_visits",
         "room_memberships", "open_id_tokens", "user_ips", "current_state_delta_stream", "state_events",
-        "state_groups_state",
+        "state_groups_state", "room_tags_revisions",
     ):
         at.execute(f"VACUUM (FULL) {table}")
 print(f"nacre-forget: emptied {shells} last messages, dropped {waiting} that waited too long and {former} old notes about calls and groups")

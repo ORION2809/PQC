@@ -602,6 +602,54 @@ impl Caches {
         Ok(false)
     }
 
+    /// Not part of the upstream SDK: the last saved event before the oldest gap
+    /// between saved events. What is missing before the first of them is no gap,
+    /// but history that nobody has asked for yet.
+    pub(super) async fn last_before_oldest_gap(&self) -> Result<Option<OwnedEventId>> {
+        let state = self.internals.state.read().await?;
+        let id = LinkedChunkId::Room(self.room.room_id());
+        let chunks: HashMap<_, _> = state
+            .store
+            .load_all_chunks_metadata(id)
+            .await?
+            .into_iter()
+            .map(|chunk| (chunk.previous, chunk))
+            .collect();
+        let mut next = chunks.get(&None);
+        let mut last_events: Option<OwnedEventId> = None;
+
+        // As long as the chunks aren't more than they can be, links can't go in circles.
+        for _ in 0..chunks.len() {
+            let Some(chunk) = next else { break };
+            next = chunks.get(&Some(chunk.identifier));
+            let load = || async {
+                match chunk.next {
+                    Some(next) => state.store.load_previous_chunk(id, next).await,
+                    None => state.store.load_last_chunk(id).await.map(|(last, _)| last),
+                }
+            };
+            if chunk.num_items > 0 {
+                // Only what stands before an empty chunk matters.
+                if next.is_some_and(|next| next.num_items == 0)
+                    && let Some(chunk) = load().await?
+                    && let ChunkContent::Items(events) = chunk.content
+                {
+                    last_events = events
+                        .iter()
+                        .rev()
+                        .find_map(|event| event.event_id())
+                        .map(ToOwned::to_owned);
+                }
+            } else if last_events.is_some()
+                // A chunk for events stays behind when they're all moved. That's no gap.
+                && load().await?.is_some_and(|chunk| matches!(chunk.content, ChunkContent::Gap(_)))
+            {
+                return Ok(last_events);
+            }
+        }
+        Ok(None)
+    }
+
     /// Get all encrypted events from all the event caches managed by this
     /// [`Caches`].
     ///
