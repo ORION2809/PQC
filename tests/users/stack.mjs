@@ -195,6 +195,7 @@ async function line(ports, seed, port = 0) {
     // 'nokeys': the server says that it took a key for someone, and throws it away.
     if (me.mode === 'nokeys' && request.url.includes('/sendToDevice/')) { me.counts.lost++; request.resume(); return void answer.writeHead(200, { 'content-type': 'application/json' }).end('{}') }
     // 'nohistory': everything but what was said before.
+    if (me.mode === 'busy' && /\/register(\?|$)/.test(request.url)) { request.resume(); return void answer.writeHead(429, { 'content-type': 'application/json' }).end('{"errcode":"M_LIMIT_EXCEEDED","error":"Too Many Requests","retry_after_ms":200}') }
     if (me.mode === 'nohistory' && /\/messages(\?|$)/.test(request.url)) return request.destroy()
     // 'files': only what asks for a file gets no answer, as on a connection that died halfway.
     if (me.mode === 'hang' || (me.mode === 'deaf' && /\/sync(\?|$)/.test(request.url)) || (me.mode === 'files' && /\/media\/.*download/.test(request.url))) return void me.counts.lost++

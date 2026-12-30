@@ -59,7 +59,8 @@ use ruma::{
     assign,
     events::{
         AnyMessageLikeEvent, AnyMessageLikeEventContent, AnyTimelineEvent, AnyToDeviceEvent,
-        MessageLikeEventContent, secret::request::SecretName,
+        MessageLikeEventContent, key::verification::request::ToDeviceKeyVerificationRequestEvent,
+        secret::request::SecretName,
     },
     serde::{JsonObject, Raw},
 };
@@ -1926,6 +1927,19 @@ impl OlmMachine {
         flow_id: impl AsRef<str>,
     ) -> Option<VerificationRequest> {
         self.inner.verification_machine.get_request(user_id, flow_id)
+    }
+
+    /// Look at a request to verify once more.
+    ///
+    /// It isn't taken up while the device that sends it is unknown here, as it
+    /// is for a device that has just signed in. Once the keys of the sender have
+    /// been queried, this takes it up.
+    pub async fn receive_verification_request_again(
+        &self,
+        event: ToDeviceKeyVerificationRequestEvent,
+    ) -> StoreResult<()> {
+        let event = ToDeviceEvents::KeyVerificationRequest(event);
+        self.inner.verification_machine.receive_any_event(&event).await
     }
 
     /// Get all the verification requests of a given user.

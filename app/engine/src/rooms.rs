@@ -136,6 +136,7 @@ impl Engine {
                 if Some(&*user) == client.user_id() {
                     return Err(Error::new("yourself", "That’s your own address."));
                 }
+                must_not_be_blocked(client, &user).await?;
                 let mut last = active.starting.lock().await;
                 let just_made = last.as_ref().filter(|(with, _, at)| {
                     *with == user && at.elapsed() < Duration::from_secs(20)
@@ -280,6 +281,7 @@ impl Engine {
             }
             "rooms.invite" => {
                 let RoomUser { room, user } = parse(args)?;
+                must_not_be_blocked(client, &user).await?;
                 self.must_be_reachable(&active, &user).await?;
                 self.room(&active, &room)?.invite_user_by_id(&user).await?;
                 done()
@@ -336,7 +338,7 @@ impl Engine {
             "rooms.mark_unread" => {
                 let Flag { room, on } = parse(args)?;
                 let room = self.room(&active, &room)?;
-                room.set_unread_flag(on).await?;
+                active.reads.flag(&room, on).await?;
                 active.reads.marked(&room);
                 done()
             }
@@ -981,6 +983,17 @@ pub(crate) async fn is_over(room: &Room) -> bool {
     let last = std::ops::Deref::deref(room).latest_event();
     !matches!(last, BaseLatest::None | BaseLatest::RemoteInvite { .. })
         || crate::gone::has_messages(room).await
+}
+
+/// Nobody could write to them there, nor see what they write.
+async fn must_not_be_blocked(client: &Client, user: &UserId) -> Result<()> {
+    if client.is_user_ignored(user).await {
+        return Err(Error::new(
+            "contact_blocked",
+            format!("You blocked {user}. Unblock them in Settings first."),
+        ));
+    }
+    Ok(())
 }
 
 async fn summary(room: &Room) -> Value {

@@ -698,13 +698,18 @@ impl Engine {
         let _guard = self.0.switching.lock().await;
         self.must_be_signed_out().await?;
         let this = Unfinished::of(&args);
-        let before = self.0.unfinished.lock().expect("not poisoned").take();
+        // Without a connection this ends here, and what is known about the last try stays.
         let client = self.client(&args.server, None).await?;
+        let before = self.0.unfinished.lock().expect("not poisoned").take();
         let result = Box::pin(self.make_account(client, &args, before.as_ref() == Some(&this)));
         let result = result.await;
         // The server can have made the account although its answer got lost. The next try would
-        // hear that the name is taken, by nobody else than the one who asks.
-        if result.as_ref().is_err_and(|error| error.code == "offline") {
+        // hear that the name is taken, by nobody else than the one who asks. The same goes for a step
+        // after that which fails. Only the right password shows that it's theirs.
+        if result
+            .as_ref()
+            .is_err_and(|error| error.code != "name_taken")
+        {
             *self.0.unfinished.lock().expect("not poisoned") = Some(this);
         }
         result
@@ -852,6 +857,15 @@ impl Engine {
 
     async fn login(&self, args: Login) -> Result<()> {
         let _guard = self.0.switching.lock().await;
+        if self.is_half_done(&args).await {
+            match Box::pin(self.sign_in_once_more(&args.password)).await {
+                Err(error) if error.is_for_now() || error.code == "wrong_password" => {
+                    return Err(error);
+                }
+                Err(error) => tracing::warn!("The last sign-in can't go on: {error}"),
+                Ok(()) => return Ok(()),
+            }
+        }
         self.must_be_signed_out().await?;
         let client = self.client(&args.server, None).await?;
         let device = args.device.unwrap_or_else(default_device_name);
@@ -873,13 +887,33 @@ impl Engine {
             .wait_for_e2ee_initialization_tasks()
             .await;
         let user = client.user_id().expect("signed in").to_owned();
-        client.encryption().request_user_identity(&user).await?;
+        patiently!(client.encryption().request_user_identity(&user))?;
         Box::pin(self.open(client)).await
+    }
+
+    /// Whether this sign-in was cut short after the server took the password. Begun anew it would
+    /// leave a device on the account that nobody knows.
+    async fn is_half_done(&self, args: &Login) -> bool {
+        if self.0.active.read().await.is_some() {
+            return false;
+        }
+        let Some(saved) = self.saved_session().await else {
+            return false;
+        };
+        let user = &saved.session.meta.user_id;
+        let name = known_name(&args.username);
+        !saved.ended
+            && saved.server == args.server.trim()
+            && (name == user.as_str() || name.to_lowercase() == user.localpart())
     }
 
     /// Go on with the same device and everything it holds.
     async fn sign_in_again(&self, password: &str) -> Result<()> {
         let _guard = self.0.switching.lock().await;
+        self.sign_in_once_more(password).await
+    }
+
+    async fn sign_in_once_more(&self, password: &str) -> Result<()> {
         if self.0.active.read().await.is_some() {
             return Ok(());
         }
@@ -1054,6 +1088,7 @@ impl Engine {
             client: client.clone(),
             sync,
             timelines: Default::default(),
+            on_screen: Default::default(),
             verifications: Default::default(),
             call: Default::default(),
             joining: Default::default(),

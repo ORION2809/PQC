@@ -228,7 +228,7 @@ function Delivery({ item, read }: { item: Item; read: boolean }) {
 
 function Quoted({ quote, over, me, called, onJump }: { quote: Quote; over: boolean; me: string; called: Called; onJump: (event: string) => void }) {
   return (
-    <button type="button" className="quoted" onClick={() => onJump(quote.event)}>
+    <button type="button" className="quoted" onClick={() => (over ? say('That message has disappeared.') : onJump(quote.event))}>
       <b>{quote.own ? 'You' : (quote.sender ? called(quote.sender, quote.name) : (quote.name ?? 'Earlier message'))}</b>
       <span dir={over ? undefined : direction(quote.content?.text)}>{over ? 'Message disappeared' : quote.content ? gist(quote.content, me) : 'Not loaded'}</span>
     </button>

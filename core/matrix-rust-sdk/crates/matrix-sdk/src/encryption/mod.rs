@@ -75,9 +75,12 @@ use ruma::{
         error::{ErrorBody, StandardErrorBody},
     },
     assign,
-    events::room::{
-        MediaSource, ThumbnailInfo,
-        member::{MembershipChange, OriginalSyncRoomMemberEvent},
+    events::{
+        key::verification::request::ToDeviceKeyVerificationRequestEvent,
+        room::{
+            MediaSource, ThumbnailInfo,
+            member::{MembershipChange, OriginalSyncRoomMemberEvent},
+        },
     },
 };
 #[cfg(feature = "experimental-send-custom-to-device")]
@@ -1494,6 +1497,22 @@ impl Encryption {
 
         olm.get_verification_request(user_id, flow_id)
             .map(|r| VerificationRequest { inner: r, client: self.client.clone() })
+    }
+
+    /// Take up a request to verify that came from a device which wasn't known
+    /// here yet: query the keys of the sender, and look at the request again.
+    pub async fn take_up_verification_request(
+        &self,
+        event: ToDeviceKeyVerificationRequestEvent,
+    ) -> Result<Option<VerificationRequest>> {
+        self.request_user_identity(&event.sender).await?;
+        let (sender, flow) = (event.sender.clone(), event.content.transaction_id.clone());
+        {
+            let olm = self.client.olm_machine().await;
+            let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+            olm.receive_verification_request_again(event).await?;
+        }
+        Ok(self.get_verification_request(&sender, flow).await)
     }
 
     /// Get a specific device of a user.

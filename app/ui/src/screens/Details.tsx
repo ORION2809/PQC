@@ -5,7 +5,7 @@ import { run } from '../engine'
 import { people, disappearChoices, keysMissing, disappearWords, shortName } from '../format'
 import { portrait } from '../media'
 import { pieces } from '../names'
-import { attempt, identities, openChat, openRoom, say, stillWaits, useStore } from '../store'
+import { attempt, identities, leaving, openChat, openRoom, say, stillWaits, useStore } from '../store'
 import type { Keys, Person, RoomInfo, RoomSummary } from '../types'
 import { NobodyYet, PersonRow, usePeople } from './NewChat'
 
@@ -24,12 +24,19 @@ export function useContact(user: string | undefined) {
 
 export function Details({ room, info, onChange, onClose }: { room: RoomSummary; info: RoomInfo | null; onChange: () => Promise<void>; onClose: () => void }) {
   const [asked, setAsked] = useState(false)
-  const [asking, setAsking] = useState<null | 'leave' | Person | 'block' | 'rename' | 'invite' | 'timer'>(null)
+  const [asking, show] = useState<null | 'leave' | Person | 'block' | 'rename' | 'invite' | 'timer'>(null)
+  /** Counts the windows, because the same one can be opened twice. */
+  const opened = useRef(0)
+  const setAsking = (window: typeof asking) => {
+    opened.current++
+    show(window)
+  }
   const [menu, setMenu] = useState<{ person: Person; x: number; y: number } | null>(null)
   const picture = useRef<HTMLInputElement>(null)
   /** What is on its way to the server: a new picture, or a time for messages. */
   const [sending, setSending] = useState<'picture' | number | null>(null)
-  const other = info?.direct ? info.people.find((person) => !person.me) : undefined
+  // Whoever wrote something and left can still be blocked.
+  const other = info?.direct ? (info.people.find((person) => !person.me) ?? (room.contact ? { user_id: room.contact, name: room.name } as Person : undefined)) : undefined
   const contact = useContact(other?.user_id)
   // The keyboard goes where the eyes go, and back again.
   const panel = useRef<HTMLElement>(null)
@@ -47,13 +54,16 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
     return changed
   }
   /** An answer that comes late closes its own window, and not the one that was opened after it. */
-  const over = (window: typeof asking) => setAsking((now) => (now === window ? null : now))
+  const mine = opened.current
+  const over = () => void (opened.current === mine && setAsking(null))
   const heir = info.people.find((one) => one.user_id === info.heir)
   const leave = async () => {
+    leaving.add(room.id)
     const left = await attempt(run('rooms.leave', { room: room.id }).then(() => true))
+    setTimeout(() => leaving.delete(room.id), 5000)
     // On a bad line they can be in another chat by now.
     if (left && openRoom.get() === room.id) openRoom.set(null)
-    over(asking)
+    over()
   }
 
   return (
@@ -98,8 +108,9 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
                 key={person.user_id}
                 person={person}
                 end={<span className="person-tags">{person.verified && <ShieldCheck size={15} aria-label="Verified" />}{person.invited ? <small>Invited</small> : person.admin ? <small>Admin</small> : null}</span>}
-                onClick={person.me ? undefined : () => {
-                  const box = document.activeElement!.getBoundingClientRect()
+                onClick={person.me ? undefined : (event) => {
+                  // Not the one that has the focus: a click gives it to nobody on a Mac.
+                  const box = event.currentTarget.getBoundingClientRect()
                   setMenu({ person, x: box.right - 40, y: box.bottom })
                 }}
               />
@@ -135,7 +146,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           if (!yes) return setAsking(null)
           // The chat goes only when they are blocked. Or they'd write again, and nobody expects it.
           if (await attempt(run('people.block', { user: other.user_id, on: true }).then(() => true))) await leave()
-          else over('block')
+          else over()
         }}>
           <p>You won’t see messages, invitations or calls from them. This chat goes from your devices, and it doesn’t come back when you unblock them in Settings.</p>
           <p>They aren’t told that you blocked them, but they see that you left this chat. In groups that you’re both in, they still see what you write.</p>
@@ -147,12 +158,12 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
             await attempt(run('rooms.remove', { room: room.id, user: asking.user_id }))
             await onChange()
           }
-          over(asking)
+          over()
         }}>
           <p><span className="mono">{asking.user_id}</span> gets no new messages from {info.name}, and everyone in it sees that you removed them.</p>
         </Confirm>
       )}
-      {asking === 'rename' && <Rename now={info.name} onDone={async (name) => { if (!name || (await change({ name }))) over('rename') }} />}
+      {asking === 'rename' && <Rename now={info.name} onDone={async (name) => { if (!name || (await change({ name }))) over() }} />}
       {asking === 'timer' && (
         <Dialog title="Disappearing messages" onClose={() => setAsking(null)}>
           <p>New messages go from everyone’s devices and the server after this time. Someone can still take a screenshot.</p>
@@ -162,13 +173,13 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
                 setSending(seconds)
                 await change({ disappearing: seconds })
                 setSending(null)
-                over('timer')
+                over()
               }}>{sending === seconds && <span className="spinner" aria-hidden />} {label}</button>
             ))}
           </div>
         </Dialog>
       )}
-      {asking === 'invite' && <Invite room={room.id} already={info.people} onClose={async () => { over('invite'); await onChange() }} />}
+      {asking === 'invite' && <Invite room={room.id} already={info.people} onClose={async () => { over(); await onChange() }} />}
     </aside>
   )
 }

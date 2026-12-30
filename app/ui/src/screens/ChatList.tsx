@@ -64,6 +64,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
     <section ref={pane} className="chat-list" aria-label="Chats" role={open ? 'complementary' : 'main'} onKeyDown={(event) => {
       // From a result back to the search field, and out of the search.
       if (event.key !== 'Escape' || !query || menu) return
+      goal.current = null
       setQuery('')
       event.currentTarget.querySelector<HTMLElement>('input[type=search]')?.focus()
     }}>
@@ -84,7 +85,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
           if (event.key === 'Enter' && matchMedia('(pointer: coarse)').matches) return event.currentTarget.blur()
           toFirst(event.key === 'Enter' ? 'click' : 'focus')
         }} />
-        {query && <IconButton icon={X} label="Clear search" size={16} onClick={() => setQuery('')} />}
+        {query && <IconButton icon={X} label="Clear search" size={16} onClick={() => { goal.current = null; setQuery('') }} />}
       </div>
       {!wanted && (
         <div className="chips" role="tablist" aria-label="Which chats">
@@ -282,8 +283,7 @@ function RoomMenu({ room, x, y, onClose }: { room: RoomSummary; x: number; y: nu
           ? { icon: MailOpen, label: 'Mark as read', run: async () => {
               if (!room.unread) return void attempt(run('rooms.mark_unread', { room: room.id, on: false }))
               // The list stays on the screen: nobody asked to see the chat.
-              // The one on the screen is open already, and opened anew here it would hear nothing more.
-              await attempt((room.id === openRoom.get() ? Promise.resolve() : run('timeline.open', { room: room.id })).then(() => run('timeline.read', { room: room.id, quietly: !readReceipts.get() })))
+              await attempt(run('timeline.need', { room: room.id }).then(() => run('timeline.read', { room: room.id, quietly: !readReceipts.get() })))
             } }
           : { icon: Mail, label: 'Mark as unread', run: flip('rooms.mark_unread', true) },
         room.pinned ? { icon: PinOff, label: 'Unpin', run: flip('rooms.pin', false) } : { icon: Pin, label: 'Pin', run: flip('rooms.pin', true) },

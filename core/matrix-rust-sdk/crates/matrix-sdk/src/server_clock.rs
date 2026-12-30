@@ -55,7 +55,9 @@ pub(crate) fn there() -> ruma::MilliSecondsSinceUnixEpoch {
 
 /// Start with what was known the last time, until the server answers.
 pub fn start_with(ahead: i64) {
-    let _ = AHEAD.compare_exchange(UNKNOWN, ahead, Ordering::Relaxed, Ordering::Relaxed);
+    if AHEAD.compare_exchange(UNKNOWN, ahead, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        tell_the_crypto(ahead);
+    }
 }
 
 /// Look at the time in an answer that took this long.
@@ -75,7 +77,15 @@ pub(crate) fn heard(headers: &HeaderMap, took: Duration) {
     let there = millis(there) + 500 + took.as_millis() as i64 / 2;
     let now = SystemTime::now();
     *HEARD.lock().unwrap_or_else(|broken| broken.into_inner()) = Some((now, Instant::now()));
-    AHEAD.store(there - millis(now), Ordering::Relaxed);
+    let ahead = there - millis(now);
+    AHEAD.store(ahead, Ordering::Relaxed);
+    tell_the_crypto(ahead);
+}
+
+/// It compares the time in requests of other devices too, and can't ask us.
+fn tell_the_crypto(_ahead: i64) {
+    #[cfg(feature = "e2e-encryption")]
+    matrix_sdk_base::crypto::set_server_ahead(_ahead);
 }
 
 #[cfg(test)]

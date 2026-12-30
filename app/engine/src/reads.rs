@@ -17,8 +17,9 @@ use std::{
 use matrix_sdk::{
     Client, Room,
     ruma::{
-        OwnedEventId, OwnedRoomId, api::client::receipt::create_receipt::v3::ReceiptType,
-        events::receipt::ReceiptThread,
+        OwnedEventId, OwnedRoomId,
+        api::client::{config::set_room_account_data, receipt::create_receipt::v3::ReceiptType},
+        events::{marked_unread::MarkedUnreadEventContent, receipt::ReceiptThread},
     },
 };
 use matrix_sdk_ui::sync_service::State;
@@ -56,6 +57,8 @@ type All = BTreeMap<OwnedRoomId, Read>;
 #[derive(Default)]
 pub(crate) struct Reads {
     all: Mutex<All>,
+    /// What was last said about each chat's mark. It counts here only once the server repeats it.
+    flags: Mutex<BTreeMap<OwnedRoomId, bool>>,
     /// Whether there's something in the store.
     kept: AtomicBool,
 }
@@ -65,11 +68,30 @@ fn known(room: &Room) -> Option<OwnedEventId> {
 }
 
 impl Reads {
+    /// Marks a chat as unread, or takes the mark off again, also when it was only just set.
+    pub(crate) async fn flag(&self, room: &Room, unread: bool) -> matrix_sdk::Result<()> {
+        let id = room.room_id().to_owned();
+        let last = self.flags.lock().expect("not poisoned").get(&id).copied();
+        if last == Some(!unread) && room.is_marked_unread() == unread {
+            let request = set_room_account_data::v3::Request::new(
+                room.own_user_id().to_owned(),
+                id.clone(),
+                &MarkedUnreadEventContent::new(unread),
+            )?;
+            room.client().send(request).await?;
+        } else {
+            room.set_unread_flag(unread).await?;
+        }
+        self.flags.lock().expect("not poisoned").insert(id, unread);
+        Ok(())
+    }
+
     pub(crate) async fn load(client: &Client) -> Self {
         let saved = client.state_store().get_custom_value(STORE_KEY).await;
         let saved = saved.ok().flatten();
         Self {
             kept: saved.is_some().into(),
+            flags: Mutex::default(),
             all: Mutex::new(
                 saved
                     .and_then(|saved| serde_json::from_slice(&saved).ok())
@@ -257,7 +279,7 @@ impl Engine {
             let answer = async {
                 room.send_single_receipt(kind, ReceiptThread::Unthreaded, event.clone())
                     .await?;
-                room.set_unread_flag(false).await?;
+                active.reads.flag(&room, false).await?;
                 Ok::<_, matrix_sdk::Error>(())
             };
             let answer = crate::error::soon(answer).await;

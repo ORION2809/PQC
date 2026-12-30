@@ -101,6 +101,8 @@ pub(crate) struct Active {
     pub client: Client,
     pub sync: SyncService,
     pub timelines: Mutex<HashMap<String, Arc<timeline::OpenTimeline>>>,
+    /// The chat that was opened last to be looked at. It stays open.
+    pub on_screen: std::sync::Mutex<Option<OwnedRoomId>>,
     pub verifications: Mutex<HashMap<String, trust::Flow>>,
     pub call: Mutex<Option<Arc<calls::OpenCall>>>,
     pub joining: calls::Joining,

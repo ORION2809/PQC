@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { letterOf, Mark } from '../parts/basics'
 import { Boundary, Failed } from '../parts/Boundary'
-import { openChat, openRoom, rooms, say, useStore } from '../store'
+import { leaving, openChat, openRoom, rooms, say, useStore } from '../store'
+import { OPEN_WINDOWS } from '../system'
 import { ChatList } from './ChatList'
 import { Conversation } from './Conversation'
 import { NewChat } from './NewChat'
@@ -31,7 +32,7 @@ export function Home() {
         event.preventDefault()
         document.querySelector<HTMLInputElement>('.chat-list input[type=search]')?.focus()
       }
-      if (event.altKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      if (event.altKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp') && !document.querySelector(OPEN_WINDOWS)) {
         // As they stand in the list: pinned ones first, and only those of the chosen kind.
         const all = [...document.querySelectorAll<HTMLElement>('.chat-list [data-room]')]
         const at = all.findIndex((one) => one.dataset.room === openRoom.get())
@@ -63,7 +64,7 @@ export function Home() {
     if (open) had.current = open
     else if (list && room && had.current?.id === room) {
       openRoom.set(null)
-      say(`You’re no longer in ${had.current.name}.`)
+      if (!leaving.has(room)) say(`You’re no longer in ${had.current.name}.`)
     }
   }, [open, list, room])
   return (

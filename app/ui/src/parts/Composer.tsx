@@ -5,8 +5,8 @@ import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { direction, fileName, folded, mentionedIn } from '../names'
-import { app, attempt, draftOf, handOver, keepDraft, keepVoice, say, sendVoice, unsentVoices, useStore } from '../store'
-import { watchDrops } from '../system'
+import { app, attempt, draftOf, halfChanged, handOver, keepDraft, keepVoice, say, sendVoice, unsentVoices, useStore } from '../store'
+import { closedByApp, watchDrops } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
 import { Avatar, Button, composing, Confirm, Dialog, endOfWriting, IconButton, measured, onEnter, useQuiet } from './basics'
 import { EmojiPicker } from './Emoji'
@@ -43,7 +43,6 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   const kept = useRef('')
   const before = useRef<Editing>(null)
   /** What someone made of a message, when the change didn't go through. */
-  const again = useRef(new Map<string, string>())
   /** Messages the engine didn't take, as they stand at the top of the box, and how many were sent. */
   const back = useRef<{ number: number; words: string }[]>([])
   const count = useRef(0)
@@ -95,8 +94,8 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     if (editing?.kind === 'edit') {
       if (was?.kind !== 'edit') kept.current = text
       const id = nameOfItem(editing.item)
-      setText(again.current.get(id) ?? editing.item.text ?? '')
-      again.current.delete(id)
+      setText(halfChanged.get(id)?.text ?? editing.item.text ?? '')
+      halfChanged.delete(id)
     } else if (was?.kind === 'edit') setText(kept.current)
     setAsking(null)
   }, [editing])
@@ -113,6 +112,8 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   }, [text, room.id, editing])
   useEffect(() => () => {
     latest.current.here = false
+    const { editing, text } = latest.current
+    if (editing?.kind === 'edit' && text.trim() && text !== editing.item.text) halfChanged.set(nameOfItem(editing.item), { room: room.id, text })
     keepDraft(room.id, latest.current.editing?.kind === 'edit' ? kept.current : latest.current.text, 0)
     if (typed.current) run('timeline.typing', { room: room.id, on: false }).catch(() => {})
   }, [room.id])
@@ -171,15 +172,15 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
           const answer = yes ? await attempt(run<{ newcomers?: string[] } | null>('timeline.edit', { ...change, also_to: people }).then((answer) => answer ?? {})) : undefined
           // Someone else came while the question stood there.
           if (answer?.newcomers?.length) return latest.current.here ? ask(answer.newcomers) : notSent(answer.newcomers)
-          if (!answer) again.current.set(nameOfItem(editing.item), words)
+          if (!answer) halfChanged.set(nameOfItem(editing.item), { room: room.id, text: words })
           setNewcomers(null)
         } })
         return ask(newcomers)
       }
-      if (answer || !latest.current.here) return
+      if (answer) return
       // Whoever writes something else by now keeps the box. The words wait for the next “Edit”.
-      again.current.set(nameOfItem(editing.item), words)
-      if (!latest.current.editing && !latest.current.text) onEditing({ ...editing })
+      halfChanged.set(nameOfItem(editing.item), { room: room.id, text: words })
+      if (latest.current.here && !latest.current.editing && !latest.current.text) onEditing({ ...editing })
       return
     }
     const mentioned = mentionsOf(words)
@@ -429,6 +430,13 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
   const answers = useRef(replyTo)
   const open = useRef(true)
   useEffect(() => { open.current = true; return () => void (open.current = false) }, [])
+  /** A call or a notification can take the window away while they go out. Nobody has stopped them. */
+  const goesOn = useRef(false)
+  const close = () => {
+    goesOn.current ||= closedByApp() && sending.current
+    onClose()
+  }
+  const stopped = () => !open.current && !goesOn.current
   async function send(these = files, anyway = original) {
     if (sending.current) return
     sending.current = true
@@ -438,14 +446,14 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
     let words = caption
     for (const [index, file] of these.entries()) {
       // Closing the window stops before the next file.
-      if (!open.current) return
+      if (stopped()) return
       try {
         const { ready, clean } = await prepare(file, anyway)
         if (!clean) {
           unclear.push(file)
           continue
         }
-        if (!open.current) return
+        if (stopped()) return
         await run('timeline.send_file', { room: room.id, ...ready, disappearing, caption: words || undefined, reply_to: answers.current ?? undefined })
         went.current = true
         words = ''
@@ -462,6 +470,10 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
     }
     // Those that didn't go, also from an earlier try.
     const rest = now.current.filter((file) => !these.includes(file) || left.includes(file) || unclear.includes(file))
+    if (!open.current) {
+      if (rest.length) say(`${rest.length === 1 ? `“${fileName(rest[0].name)}” wasn’t` : `${rest.length} files weren’t`} sent to ${room.name}. Pick ${rest.length === 1 ? 'it' : 'them'} again.`, 'error')
+      return
+    }
     if (!rest.length) return onClose()
     setCaption(words)
     onLeft(rest)
@@ -479,7 +491,7 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
   if (doubtful) {
     const one = doubtful.length === 1
     return (
-      <Dialog title="Send as it is?" onClose={onClose} footer={
+      <Dialog title="Send as it is?" onClose={close} footer={
         <>
           <Button look="plain" busy={busy} onClick={() => send(doubtful, true)}>Send anyway</Button>
           <Button look="main" onClick={() => without(doubtful)}>Don’t send</Button>
@@ -490,7 +502,7 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
     )
   }
   return (
-    <Dialog title={files.length === 1 ? `Send ${FILE_WORDS[files[0].type.split('/')[0]]?.toLowerCase() ?? 'file'}` : `Send ${files.length} files`} onClose={onClose} footer={
+    <Dialog title={files.length === 1 ? `Send ${FILE_WORDS[files[0].type.split('/')[0]]?.toLowerCase() ?? 'file'}` : `Send ${files.length} files`} onClose={close} footer={
       <>
         <Button look="plain" onClick={onClose}>Cancel</Button>
         <Button look="main" busy={busy} onClick={() => send()}>Send</Button>

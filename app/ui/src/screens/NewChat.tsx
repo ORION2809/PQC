@@ -60,7 +60,7 @@ export function NobodyYet({ people, lost }: { people: Person[] | null; lost: str
   return people ? null : <span className="spinner" role="status" aria-label="Looking for people" />
 }
 
-export function PersonRow({ person, end, onClick }: { person: Person; end?: React.ReactNode; onClick?: () => void }) {
+export function PersonRow({ person, end, onClick }: { person: Person; end?: React.ReactNode; onClick?: (event: React.MouseEvent<HTMLElement>) => void }) {
   const name = person.name ?? shortName(person.user_id)
   return (
     <button type="button" className="person" onClick={onClick}>

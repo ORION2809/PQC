@@ -85,5 +85,10 @@ export const inView = () => (PHONE ? document.visibilityState === 'visible' : do
 export const OPEN_WINDOWS = 'dialog[open]:not(.incoming)'
 /** Before something that the person asked for would show behind them. As if they had pressed Escape. */
 export const closeWindows = () => {
+  closing = true
   for (const one of [...document.querySelectorAll(OPEN_WINDOWS)].reverse()) one.dispatchEvent(new Event('cancel', { cancelable: true }))
+  closing = false
 }
+/** Whether a window goes because of that, and nobody has closed it. */
+export const closedByApp = () => closing
+let closing = false

@@ -12,12 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    },
+};
 
 use matrix_sdk_common::locks::RwLock as StdRwLock;
 use ruma::{
     DeviceId, EventId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId, RoomId,
-    SecondsSinceUnixEpoch, TransactionId, UInt, UserId,
+    TransactionId, UInt, UserId,
     events::{
         AnyToDeviceEvent, AnyToDeviceEventContent, ToDeviceEvent,
         key::verification::VerificationMethod,
@@ -45,6 +51,31 @@ use crate::{
         OutgoingRequest, OutgoingVerificationRequest, RoomMessageRequest, ToDeviceRequest,
     },
 };
+
+/// Milliseconds that the server's clock is ahead of this device's.
+static SERVER_AHEAD: AtomicI64 = AtomicI64::new(0);
+
+/// Tell how far the server's clock is ahead of this device's.
+///
+/// The device that asks for a verification and the one that is asked can both
+/// have a wrong clock. If they agree on the server's, a request doesn't look
+/// too old for that.
+pub fn set_server_ahead(milliseconds: i64) {
+    SERVER_AHEAD.store(milliseconds, Ordering::Relaxed);
+}
+
+/// The time at the server, as far as we know. A difference that no time zone
+/// explains isn't believed.
+pub(super) fn server_now() -> MilliSecondsSinceUnixEpoch {
+    const TOO_FAR: u64 = 26 * 60 * 60 * 1000;
+    let now = MilliSecondsSinceUnixEpoch::now();
+    let ahead = SERVER_AHEAD.load(Ordering::Relaxed);
+    if ahead.unsigned_abs() > TOO_FAR {
+        return now;
+    }
+    UInt::new(u64::from(now.get()).saturating_add_signed(ahead))
+        .map_or(now, MilliSecondsSinceUnixEpoch)
+}
 
 #[derive(Clone, Debug)]
 pub struct VerificationMachine {
@@ -264,7 +295,7 @@ impl VerificationMachine {
         let timestamp_threshold: UInt = uint!(300);
 
         let timestamp = timestamp.as_secs();
-        let now = SecondsSinceUnixEpoch::now().get();
+        let now = server_now().as_secs();
 
         !(now.saturating_sub(timestamp) > old_timestamp_threshold
             || timestamp.saturating_sub(now) > timestamp_threshold)

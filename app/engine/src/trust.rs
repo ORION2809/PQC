@@ -1157,14 +1157,7 @@ impl Engine {
             move |event: ToDeviceKeyVerificationRequestEvent, client: Client| {
                 let (engine, account) = (engine.clone(), account.clone());
                 async move {
-                    engine
-                        .incoming(
-                            &client,
-                            account,
-                            &event.sender,
-                            event.content.transaction_id.as_str(),
-                        )
-                        .await;
+                    engine.incoming(&client, account, event).await;
                 }
             },
         );
@@ -1328,13 +1321,11 @@ impl Engine {
         &self,
         client: &Client,
         active: std::sync::Weak<Active>,
-        sender: &matrix_sdk::ruma::UserId,
-        flow: &str,
+        event: ToDeviceKeyVerificationRequestEvent,
     ) {
-        let request = client
-            .encryption()
-            .get_verification_request(sender, flow)
-            .await;
+        let (sender, flow) = (&*event.sender, &event.content.transaction_id);
+        let encryption = client.encryption();
+        let mut request = encryption.get_verification_request(sender, flow).await;
         let Some(active) = active.upgrade() else {
             return;
         };
@@ -1347,6 +1338,15 @@ impl Engine {
                 tracing::info!("Ignored a request to compare pictures");
                 return;
             }
+        }
+        if request.is_none() {
+            // Whoever has just signed in here doesn't know the devices of others yet, and theirs can
+            // be a new one.
+            let known = crate::error::soon(encryption.take_up_verification_request(event)).await;
+            request = known.unwrap_or_else(|error| {
+                tracing::warn!("A request to compare pictures from a new device: {error}");
+                None
+            });
         }
         if let Some(request) = request {
             self.follow_request(&active, request).await;
@@ -1410,7 +1410,12 @@ async fn is_signed(active: &Weak<Active>, user: &UserId, device: Option<&DeviceI
 
 /// A comparison ended early. An app that doesn't know our way to compare says so with this code.
 fn cancelled(reason: &str, code: &CancelCode) -> Value {
-    json!({ "reason": reason, "update": *code == CancelCode::UnknownMethod })
+    json!({
+        "reason": reason,
+        "update": *code == CancelCode::UnknownMethod,
+        // Another device of the same person took it, and goes on with it.
+        "elsewhere": *code == CancelCode::Accepted,
+    })
 }
 
 /// The name of a device as whoever signed in wrote it, without what could turn the text around
