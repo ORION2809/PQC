@@ -430,6 +430,25 @@ if (phone) {
     await mira.sees('Back again')
   })
 }
+if (phone === 'ios') {
+  await step(['U5'], 'Larger letters in the iPhone’s settings show in the app at once', async () => {
+    const size = (name) => execFileSync('xcrun', ['simctl', 'ui', 'booted', 'content_size', name])
+    const letters = () => T.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize))
+    const box = T.getByRole('textbox', { name: 'Message', exact: true }), before = await letters()
+    await box.fill('Half a sentence')
+    size('accessibility-large')
+    try {
+      await until(async () => (await letters()) > before * 1.5, 'the letters stay as they were')
+      await box.waitFor()
+      check((await box.inputValue()) === 'Half a sentence', 'what was being written is gone')
+      check(await T.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the page is wider than the screen')
+    } finally {
+      size('large')
+    }
+    await until(async () => (await letters()) === before, 'the letters stay large')
+    await box.fill('')
+  })
+}
 if (phone === 'android') {
   await step(['U4', 'U5'], 'Messages and calls reach an Android phone while another app is open', async () => {
     const adb = (...args) => askPhone(['shell', ...args], { maxBuffer: 1 << 26 }).toString()

@@ -102,7 +102,7 @@
 /* ------------------------------------------------------------------ base */
 
 *, ::before, ::after { box-sizing: border-box; }
-html { font-size: calc(16px * var(--text-scale)); -webkit-text-size-adjust: 100%; }
+html { font-size: calc(16px * var(--text-scale) * var(--system-text, 1)); -webkit-text-size-adjust: 100%; }
 html, body, #root { height: 100%; margin: 0; }
 /* A chat slides in from the side. Without this Android makes the whole page smaller for that moment. */
 #root { overflow: clip; position: relative; }

@@ -20,6 +20,21 @@ window.nacreBars = (top, bottom) => {
   root.style.setProperty('--bar-bottom', `${bottom}px`)
 }
 
+/** How large an iPhone or iPad writes in all apps, next to its usual size. Android's web view does this by itself. */
+const USUAL = 17
+if (/iPhone|iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)) {
+  const line = document.createElement('div')
+  line.setAttribute('aria-hidden', 'true')
+  line.style.cssText = 'position: fixed; visibility: hidden; pointer-events: none; font: -apple-system-body'
+  line.textContent = 'x'
+  // It changes while the app is open, too.
+  new ResizeObserver(() => {
+    const size = parseFloat(getComputedStyle(line).fontSize) / USUAL
+    root.style.setProperty('--system-text', String(Math.min(2, Math.max(0.8, size)) || 1))
+  }).observe(line)
+  document.body.append(line)
+}
+
 const escape = (from: Element) => from.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
 /** Closes what lies on top. False when there's nothing left but the list of chats. */
 window.nacreBack = () => {
