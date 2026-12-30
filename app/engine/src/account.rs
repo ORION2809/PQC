@@ -1135,20 +1135,28 @@ impl Engine {
     /// App lock goes off with that key.
     async fn wipe(&self) -> Result<()> {
         self.close().await;
-        self.0.vault.remove("session")?;
+        let mut gone = self.0.vault.remove("session").map_err(Error::from);
         for dir in [self.store_dir(), self.0.dir.join("search")] {
-            match tokio::fs::remove_dir_all(dir).await {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(error.into());
+            // On Windows, something that looks through new files can hold one for a moment.
+            for wait in [0, 200, 500, 1000] {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                match tokio::fs::remove_dir_all(&dir).await {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        tracing::warn!("Files of the account are still here: {error}");
+                        if wait == 1000 {
+                            gone = Err(error.into());
+                        }
+                    }
+                    _ => break,
                 }
-                _ => (),
             }
         }
-        // The next account on this device starts without the app lock of this one.
+        // The next account on this device starts without the app lock of this one. Whatever couldn't
+        // be deleted is closed for good without its key, and goes at the next start.
         *self.0.key.write().await = None;
         *self.0.key.write().await = Some(self.0.vault.start_over()?);
         self.emit("app.state", self.state().await?);
-        Ok(())
+        gone
     }
 
     /// Notice when the server ends the session.
@@ -1673,6 +1681,20 @@ mod tests {
         let state = engine.dispatch("app.state", json!({})).await.unwrap();
         assert_eq!(state["phase"], "signed_out");
         assert_eq!(state["has_passcode"], false);
+    }
+
+    #[tokio::test]
+    async fn the_key_goes_also_when_a_file_cant_be_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(dir.path(), crate::vault::random_secret()).unwrap();
+        engine.dispatch("app.start", json!({})).await.unwrap();
+        let before = engine.key().await.unwrap();
+        // It isn't a folder, so it stays.
+        std::fs::write(dir.path().join("search"), "words").unwrap();
+
+        let said = engine.dispatch("account.logout", json!({})).await;
+        assert!(said.is_err());
+        assert_ne!(*engine.key().await.unwrap(), *before);
     }
 
     #[test]
