@@ -28,6 +28,8 @@ use serde_json::{Value, json};
 use crate::{Active, Engine, Result, error::Error, rooms};
 
 const STORE_KEY: &[u8] = b"nacre.untold_reads";
+/// How long it waits after a failure before it tells the server once more.
+const ONCE_MORE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Read {
@@ -116,8 +118,14 @@ impl Reads {
             return;
         };
         let now = room.num_unread_messages();
-        // From here on the numbers know it themselves.
-        if read.told && (now < read.total || known(room) != read.before) {
+        let heard = known(room);
+        let moved = heard != read.before;
+        // From here on the numbers know it themselves. The server can have heard of it although its
+        // answer got lost.
+        if read.told && (moved || now < read.total)
+            || heard.as_ref() == Some(&read.event)
+            || moved && now == 0
+        {
             all.remove(room.room_id());
             return;
         }
@@ -210,9 +218,25 @@ impl Engine {
         if later { Ok(()) } else { answer }
     }
 
+    /// On a bad line it can be that only this one answer got lost.
+    pub(crate) fn tell_once_more(&self, active: &Arc<Active>) {
+        let (engine, account) = (self.clone(), Arc::downgrade(active));
+        active.spawn(async move {
+            tokio::time::sleep(ONCE_MORE).await;
+            if let Some(active) = account.upgrade()
+                && matches!(active.sync.state().get(), State::Running)
+            {
+                engine.tell_what_was_read(&active).await;
+            }
+        });
+    }
+
     pub(crate) async fn tell_what_was_read(&self, active: &Active) {
         let mut waiting = active.reads.all().clone();
         waiting.retain(|_, read| !read.told);
+        if waiting.is_empty() {
+            return;
+        }
         for (id, Read { event, quietly, .. }) in waiting {
             let Some(room) = active.client.get_room(&id) else {
                 active.reads.all().remove(&id);
@@ -237,6 +261,9 @@ impl Engine {
             if later {
                 return;
             }
+        }
+        if let Ok(list) = rooms::room_list(active).await {
+            self.emit("rooms.list", list);
         }
     }
 }

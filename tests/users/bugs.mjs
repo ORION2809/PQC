@@ -2795,7 +2795,8 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       // What was deleted may count, as nobody knows yet what it was.
       const right = await until(async () => { const now = await unread(); return now >= 59 && now <= 63 }, 20_000)
       const asleep = await unread()
-      await ben.enter(room); const after = await until(async () => (await unread()) === 0, 20_000)
+      // It opens at the first of them.
+      await ben.enter(room); await wait(1000); await ben.toEnd(); const after = await until(async () => (await unread()) === 0, 20_000)
       return { there: read !== 0 || awake !== 3 || !right || !after, seen: { read, awake, asleep, after } }
     },
   },
@@ -4069,6 +4070,26 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const told = Boolean(await until(async () => (await ann.page.evaluate((room) => window.ear.run('timeline.open', { room }), room)).items.some((one) => one.read_by?.length && /^part /.test(one.text)), 8000))
       const good = began === 1 && some < 80 && more < some && more > 0 && outside === more && again === 80 - more + 1 && told
       return { there: !good, seen: { began, some, more, outside, again, told } }
+    },
+  },
+  B187: {
+    words: 'Without a connection the settings don’t know the person’s own name and picture, and the box for the name is empty',
+    async run({ cleo }) {
+      const run = (command, args = {}) => cleo.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const { name: was } = await run('account.profile')
+      await run('account.set_profile', { name: 'Cleo of the harbour' }); await run('account.profile')
+      const open = async () => {
+        await cleo.home(); await cleo.button('Settings').last().click(); await wait(2800)
+        const row = await cleo.page.locator('.settings .profile-row b').innerText()
+        await cleo.page.locator('.settings .profile-row').click(); await wait(2800)
+        const box = await cleo.page.getByLabel('Name', { exact: true }).inputValue(); await cleo.home()
+        return [row, box]
+      }
+      try {
+        cleo.engine.line.set('cut'); await wait(800); const cut = await open()
+        cleo.engine.line.set('hang'); const hang = await open()
+        return { there: [...cut, ...hang].some((one) => one !== 'Cleo of the harbour'), seen: { cut, hang } }
+      } finally { cleo.engine.line.set('good'); await wait(500); await run('account.set_profile', { name: was }); await run('account.profile') }
     },
   },
 }

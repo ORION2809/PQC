@@ -406,15 +406,7 @@ impl Engine {
                 self.wipe().await?;
                 done()
             }
-            "account.profile" => {
-                let client = self.active().await?.client.clone();
-                let profile = client.account().fetch_user_profile().await?;
-                Some(json!({
-                    "user_id": client.user_id(),
-                    "name": profile.get("displayname"),
-                    "avatar": profile.get("avatar_url"),
-                }))
-            }
+            "account.profile" => Some(own_profile(&self.active().await?.client).await?),
             "account.set_profile" => {
                 use base64::{Engine as _, engine::general_purpose::STANDARD};
                 let Profile {
@@ -422,7 +414,10 @@ impl Engine {
                     picture,
                     mime,
                 } = parse(args)?;
-                let account = self.active().await?.client.account();
+                let client = self.active().await?.client.clone();
+                let account = client.account();
+                // From here on it's the server that knows.
+                let _ = client.state_store().remove_custom_value(OWN_PROFILE).await;
                 if let Some(name) = name {
                     account.set_display_name(Some(name.trim())).await?;
                 }
@@ -1263,6 +1258,41 @@ impl Engine {
             }
         });
     }
+}
+
+const OWN_PROFILE: &[u8] = b"nacre.own_profile";
+/// How long someone waits for the server before they see what it said the last time.
+const PROFILE_WAIT: Duration = Duration::from_secs(2);
+
+/// This person's own name and picture. Without a connection, as they were the last time.
+async fn own_profile(client: &Client) -> Result<Value> {
+    let store = client.state_store();
+    let known = store.get_custom_value(OWN_PROFILE).await.ok().flatten();
+    let known = known.and_then(|known| serde_json::from_slice::<Value>(&known).ok());
+    let account = client.account();
+    let mut ask = std::pin::pin!(account.fetch_user_profile());
+    let answer = match tokio::time::timeout(PROFILE_WAIT, &mut ask).await {
+        Ok(answer) => answer,
+        Err(_) if known.is_some() => return Ok(known.unwrap_or_default()),
+        Err(_) => ask.await,
+    };
+    let profile = match (answer, known) {
+        (Ok(profile), _) => profile,
+        (Err(_), Some(known)) => return Ok(known),
+        (Err(error), None) => return Err(error.into()),
+    };
+    let profile = json!({
+        "user_id": client.user_id(),
+        "name": profile.get("displayname"),
+        "avatar": profile.get("avatar_url"),
+    });
+    if let Err(error) = store
+        .set_custom_value(OWN_PROFILE, profile.to_string().into_bytes())
+        .await
+    {
+        tracing::warn!("The own profile couldn't be kept: {error}");
+    }
+    Ok(profile)
 }
 
 /// Does the server say that this session is over for good, and not only until

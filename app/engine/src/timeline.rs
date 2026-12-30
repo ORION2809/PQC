@@ -472,7 +472,11 @@ impl Engine {
                     Ok(_) => room.set_unread_flag(false).await.map_err(Error::from),
                     Err(error) => Err(error.into()),
                 };
+                let later = answer.as_ref().is_err_and(Error::is_for_now);
                 self.heard(&active, room, &event, answer).await?;
+                if later {
+                    self.tell_once_more(&active);
+                }
                 done()
             }
             "timeline.typing" => {
