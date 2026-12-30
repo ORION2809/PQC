@@ -46,7 +46,7 @@ use std::{
 
 use matrix_sdk_base::{RoomState, locks::Mutex, task_monitor::TaskMonitor};
 use matrix_sdk_common::executor::{AbortOnDrop, JoinHandleExt as _, spawn};
-use ruma::OwnedRoomId;
+use ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tracing::{debug, info, instrument, trace, warn};
@@ -93,6 +93,34 @@ pub(crate) struct BackPaginationRequest {
     pub batch_size: u16,
     /// Maximum number of paginations for this request.
     pub limit: BackPaginationLimit,
+    /// Not part of the upstream SDK: only what is missing after this event is
+    /// asked for.
+    pub up_to: Option<OwnedEventId>,
+}
+
+/// Not part of the upstream SDK: number of network paginations allowed to fill
+/// a gap.
+const GAP_MAX_BATCHES: usize = 10;
+
+impl BackPaginationQueue {
+    /// Not part of the upstream SDK: ask for what is missing between this event
+    /// and the newest ones. Until it's here, nobody finds it, and a message
+    /// from before that was deleted or changed meanwhile stands there as it was.
+    pub(super) fn fill_gap(&self, room_id: &RoomId, last_before: &EventId) {
+        let request = BackPaginationRequest {
+            room_id: room_id.to_owned(),
+            priority: Priority::Low,
+            stop: Box::new(|_| ControlFlow::Continue(())),
+            batch_size: BATCH_SIZE,
+            limit: BackPaginationLimit::NetworkOnly(GAP_MAX_BATCHES),
+            up_to: Some(last_before.to_owned()),
+        };
+
+        match self.enqueue(request) {
+            Ok(handle) => handle.detach(),
+            Err(err) => warn!(%room_id, "couldn't ask for what is missing: {err}"),
+        }
+    }
 }
 
 /// A limit on the number of paginations of a [`BackPaginationRequest`].
@@ -597,7 +625,7 @@ async fn run_request(
     // this function returns triggers an auto-shrink of the room's linked chunk
     // if nobody else is subscribed, so backfilled events don't linger in
     // memory.
-    let (pagination, _subscriber) = {
+    let (room, pagination, _subscriber) = {
         let Some(inner) = event_cache.upgrade() else {
             return BackPaginationRunResult { reason: BackPaginationStopReason::Cancelled };
         };
@@ -622,7 +650,8 @@ async fn run_request(
                 return BackPaginationRunResult { reason: BackPaginationStopReason::Failed };
             }
         };
-        (room.pagination(), subscriber)
+        let pagination = room.pagination();
+        (room, pagination, subscriber)
     };
 
     let mut paginations = 0usize;
@@ -632,6 +661,12 @@ async fn run_request(
             break BackPaginationStopReason::Cancelled;
         }
 
+        if let Some(event_id) = &request.up_to
+            && room.has_all_after(event_id).await
+        {
+            break BackPaginationStopReason::StopConditionMet;
+        }
+
         let outcome = match pagination.run_backwards_once(request.batch_size).await {
             Ok(outcome) => outcome,
             Err(err) => {
@@ -639,6 +674,12 @@ async fn run_request(
                 break BackPaginationStopReason::Failed;
             }
         };
+
+        if let Some(event_id) = &request.up_to
+            && outcome.events.iter().any(|event| event.event_id() == Some(event_id))
+        {
+            break BackPaginationStopReason::StopConditionMet;
+        }
 
         // Reaching the start of the timeline can still come with a last batch
         // of events, so let the stop condition see it before ending the run.
@@ -687,8 +728,8 @@ mod tests {
         store::StoreConfig,
     };
     use matrix_sdk_common::cross_process_lock::CrossProcessLockConfig;
-    use matrix_sdk_test::{TestRoom, async_test, event_factory::EventFactory};
-    use ruma::{EventId, user_id};
+    use matrix_sdk_test::{JoinedRoomBuilder, TestRoom, async_test, event_factory::EventFactory};
+    use ruma::{EventId, RoomId, event_id, user_id};
 
     use super::{
         BackPaginationLimit, BackPaginationRequest, BackPaginationStopReason, PendingRequest,
@@ -709,6 +750,7 @@ mod tests {
                 stop: Box::new(|_| ControlFlow::Continue(())),
                 batch_size: 10,
                 limit: BackPaginationLimit::Unbounded,
+                up_to: None,
             },
             seq,
             token: tokio_util::sync::CancellationToken::new(),
@@ -919,6 +961,7 @@ mod tests {
             }),
             batch_size: 30,
             limit,
+            up_to: None,
         };
         let queue = client.event_cache().unwrap().back_pagination_queue().unwrap();
         let reason = queue.enqueue(request).unwrap().join().await.reason;
@@ -983,5 +1026,66 @@ mod tests {
             run_until_limit(&client, BackPaginationLimit::NetworkOnly(2)).await,
             (BackPaginationStopReason::LimitReached, 5)
         );
+    }
+
+    /// What someone missed comes by itself, also when they have read the newest
+    /// messages on another device. A message that was deleted meanwhile goes.
+    #[async_test]
+    async fn test_a_gap_fills_by_itself() {
+        let server = MatrixMockServer::new().await;
+        let client = server
+            .client_builder()
+            .on_builder(|builder| builder.with_enable_automatic_back_pagination(true))
+            .build()
+            .await;
+        let cache = client.event_cache().unwrap();
+        let room_id: &RoomId = TestRoom::Default.into();
+        let f = EventFactory::new().room(room_id).sender(client.user_id().unwrap());
+        let message = |id: &str| f.text_msg(id).event_id(&EventId::parse(id).unwrap());
+
+        let known = JoinedRoomBuilder::new(room_id).add_timeline_event(message("$1"));
+        server.sync_room(&client, known).await;
+
+        let deletion = f.redaction(event_id!("$1")).event_id(event_id!("$3"));
+        server
+            .mock_room_messages()
+            .match_from("missed")
+            .ok(RoomMessagesResponseTemplate::default()
+                .end_token("before")
+                .events(vec![
+                    message("$4").into_raw_timeline(),
+                    deletion.into_raw_timeline(),
+                    message("$2").into_raw_timeline(),
+                    message("$1").into_raw_timeline(),
+                ]))
+            .mock_once()
+            .mount()
+            .await;
+        let news = JoinedRoomBuilder::new(room_id)
+            .set_timeline_limited()
+            .set_timeline_prev_batch("missed")
+            .add_timeline_event(message("$5"));
+        server.sync_room(&client, news).await;
+
+        let mut stored = Vec::new();
+        for _ in 0..100 {
+            stored = cache.stored_events(room_id).await.unwrap();
+            if stored.len() == 5 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        stored.sort_by_key(|event| event.event_id().map(ToOwned::to_owned));
+        let left = stored.iter().map(|event| {
+            let event = event.raw().deserialize().unwrap();
+            (event.event_id().as_str().to_owned(), event.is_redacted())
+        });
+        assert_eq!(
+            left.collect::<Vec<_>>(),
+            [("$1", true), ("$2", false), ("$3", false), ("$4", false), ("$5", false)]
+                .map(|(id, gone)| (id.to_owned(), gone)),
+        );
+        // Nobody asks for more than what was missing.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
 }

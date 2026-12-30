@@ -340,6 +340,22 @@ impl RoomEventCache {
             .await
     }
 
+    /// Not part of the upstream SDK: whether this event is in memory, and nothing
+    /// is missing between it and the newest ones.
+    pub(in super::super) async fn has_all_after(&self, event_id: &EventId) -> bool {
+        let Ok(state) = self.inner.state.read().await else { return false };
+        state
+            .room_linked_chunk()
+            .rchunks()
+            .find_map(|chunk| match chunk.content() {
+                matrix_sdk_base::linked_chunk::ChunkContent::Gap(_) => Some(false),
+                matrix_sdk_base::linked_chunk::ChunkContent::Items(events) => {
+                    events.iter().any(|event| event.event_id() == Some(event_id)).then_some(true)
+                }
+            })
+            .unwrap_or(false)
+    }
+
     /// Not part of the upstream SDK: empty our own copies of these events, as if
     /// they had been redacted by our user. Nobody else hears of it, and the
     /// server can't bring them back.

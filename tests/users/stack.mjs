@@ -128,7 +128,8 @@ keys: {${livekit.key}: ${livekit.secret}}
       /** Another version of the app, from the next start on. */
       becomes: (bin, ui) => void Object.assign(version, { bin, ui }),
       clock: (seconds) => set('clock-own', seconds),
-      fullDisk: (on) => set('full', on ? 1 : 0),
+      /** With 'search', only for what the search writes. */
+      fullDisk: (on) => set('full', on === 'search' ? 2 : on ? 1 : 0),
       close: async () => { await stop(`engine-${name}`, 'SIGKILL'); wire.close() },
     }
   }

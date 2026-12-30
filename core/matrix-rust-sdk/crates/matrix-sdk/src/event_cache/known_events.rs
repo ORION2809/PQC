@@ -55,8 +55,10 @@ pub(super) async fn keep_known_events(
 ) -> Result<Vec<Event>> {
     let redaction_rules = room.clone_info().room_version_rules_or_default().redaction;
     let mut kept = Vec::with_capacity(events.len());
-    let events: Vec<_> =
-        events.into_iter().map(|event| waiting::redaction_in(room, &event).unwrap_or(event)).collect();
+    let events: Vec<_> = events
+        .into_iter()
+        .map(|event| waiting::redaction_in(room, &event).unwrap_or(event))
+        .collect();
 
     for event in &events {
         if matches!(&event.kind, TimelineEventKind::UnableToDecrypt { utd_info, .. }
@@ -896,6 +898,86 @@ mod tests {
         // Once for each time that it was asked above.
         cache.has_seen_stored_events(&id).await;
         cache.has_seen_stored_events(&id).await;
+        // The search index still needs a moment.
+        for _ in 0..100 {
+            if cache.inner.linked_chunk_update_sender.is_done_with(&id).await {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
         assert!(cache.rooms_with_unseen_events().await.is_empty());
+    }
+
+    /// If the app ends after something was stored and before the search index
+    /// has it, the next start brings it there.
+    #[cfg(feature = "experimental-search")]
+    #[async_test]
+    async fn test_what_the_search_index_missed_comes_there_after_the_next_start() {
+        let server = MatrixMockServer::new().await;
+        let (client, room) = room(&server).await;
+        let cache = client.event_cache().unwrap();
+        let _stored = cache.subscribe_to_stored_events();
+        let (room_cache, _guard) = cache.room(room.room_id()).await.unwrap();
+        let (first, second, third) =
+            (owned_event_id!("$first"), owned_event_id!("$second"), owned_event_id!("$third"));
+        let f = EventFactory::new().room(room.room_id()).sender(User::Alice);
+        let finds = async |word: &str| room.search(word, 5, None).await.unwrap().events.len();
+
+        // Two messages that the index has.
+        let events = vec![
+            decrypted(f.text_msg("harbour").event_id(&first), User::Alice),
+            decrypted(f.text_msg("ferry").event_id(&second), User::Alice),
+        ];
+        room_cache.state().write().await.unwrap().save_events(events.clone()).await.unwrap();
+        let sender = &cache.inner.linked_chunk_update_sender;
+        sender.will_store(room.room_id()).await;
+        sender.send_to_search_index(room.room_id().to_owned(), events);
+        for _ in 0..100 {
+            if finds("harbour").await + finds("ferry").await == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(finds("harbour").await + finds("ferry").await, 2);
+        cache.has_seen_stored_events(room.room_id()).await;
+
+        // The first one changes, the second one goes, and a third one comes. The
+        // app has seen all that when it ends, but the index has none of it.
+        sender.will_store(room.room_id()).await;
+        let edit = f.text_msg("* lighthouse").edit(
+            &first,
+            ruma::events::room::message::RoomMessageEventContentWithoutRelation::text_plain(
+                "lighthouse",
+            ),
+        );
+        let events = vec![
+            decrypted(edit.event_id(ruma::event_id!("$edit")), User::Alice),
+            decrypted(f.text_msg("island").event_id(&third), User::Alice),
+        ];
+        let gone = f
+            .redacted(User::Alice, RedactedRoomMessageEventContent::new())
+            .event_id(&second)
+            .into_event();
+        let mut state = room_cache.state().write().await.unwrap();
+        state.save_events(events).await.unwrap();
+        state.save_events([gone]).await.unwrap();
+        drop(state);
+        cache.has_seen_stored_events(room.room_id()).await;
+        assert_eq!(finds("lighthouse").await + finds("island").await, 0);
+
+        // The next start.
+        assert_eq!(cache.rooms_with_unseen_events().await, [room.room_id().to_owned()]);
+        for _ in 0..100 {
+            if finds("island").await == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let words = ["harbour", "ferry", "lighthouse", "island"];
+        let mut found = Vec::new();
+        for word in words {
+            found.push(finds(word).await);
+        }
+        assert_eq!(found, [0, 0, 1, 1], "{words:?}");
     }
 }

@@ -157,6 +157,7 @@ fn paginate_for_read_receipt(
         // A receipt target that never surfaces mustn't reload the whole stored
         // history in memory.
         limit: BackPaginationLimit::StoreAndNetwork(READ_RECEIPT_MAX_BATCHES),
+        up_to: None,
     };
 
     match queue.enqueue(request) {

@@ -1032,6 +1032,7 @@ mod tests {
                         stop: Box::new(|_| ControlFlow::Continue(())),
                         batch_size: 10,
                         limit: BackPaginationLimit::Unbounded,
+                        up_to: None,
                     };
 
                     if let Err(BackPaginationQueueError::ShutDown) =

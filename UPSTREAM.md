@@ -164,6 +164,7 @@ Changed:
 - `crates/matrix-sdk/src/event_cache/caches/mod.rs`
 - `crates/matrix-sdk/src/event_cache/caches/pagination.rs`
 - `crates/matrix-sdk/src/event_cache/caches/pinned_events/mod.rs`
+- `crates/matrix-sdk/src/event_cache/back_pagination_queue.rs`
 - `crates/matrix-sdk/src/event_cache/caches/read_receipts.rs`
 - `crates/matrix-sdk/src/event_cache/caches/room/mod.rs`
 - `crates/matrix-sdk/src/event_cache/caches/room/pagination.rs`
@@ -173,7 +174,9 @@ Changed:
 - `crates/matrix-sdk/src/event_cache/mod.rs`
 - `crates/matrix-sdk/src/event_cache/persistence.rs`
 - `crates/matrix-sdk/src/event_cache/redecryptor.rs`
+- `crates/matrix-sdk/src/event_cache/search_backfill.rs`
 - `crates/matrix-sdk/src/event_cache/tasks.rs`
+- `crates/matrix-sdk/src/latest_events/room_latest_events.rs`
 - `crates/matrix-sdk/src/http_client/mod.rs`
 - `crates/matrix-sdk/src/http_client/native.rs`
 - `crates/matrix-sdk/src/latest_events/latest_event/builder.rs`

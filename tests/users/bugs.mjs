@@ -4300,17 +4300,18 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const event = await until(async () => (await ann.messages()).find((one) => one.text === 'at eight')?.event, 15_000)
       await ann.page.evaluate(([room, user]) => window.ear.run('rooms.invite', { room, user }), [group, joins.owner.user]); await wait(2500)
       await ann.menu(event, 'Edit'); await until(async () => (await ann.look()).draft === 'at eight', 10_000)
+      // On a fast machine the question would be there before anyone can write a letter.
+      await ann.page.evaluate(() => { window.ear.behind = 1200 })
       await ann.field.fill('at nine'); await ann.button('Save').click(); await until(async () => !(await ann.look()).editing, 3000)
       await ann.field.focus()
-      // Now and then the server has answered before anyone can write a letter. Then there's nothing to wait for.
-      const early = (await ann.look()).dialogs.length > 0
-      if (!early) for (const letter of text) { await ann.page.keyboard.type(letter); await wait(50) }
+      for (const letter of text) { await ann.page.keyboard.type(letter); await wait(50) }
+      await ann.page.evaluate(() => { window.ear.behind = null })
       const { draft: second } = await ann.look()
       const send = ann.page.getByRole('dialog', { name: /^Send it to/ }).getByRole('button', { name: 'Send' })
       const asked2 = await send.click({ timeout: 12_000 }).then(() => true, () => false)
       const changed = await until(async () => (await ann.messages()).some((one) => one.text === 'at nine'), 10_000)
       await ann.field.fill('')
-      return { there: draft !== text || (shown && asked2 && !early ? second !== text || !changed : null), seen: { early, draft, second, shown: Boolean(shown), asked: asked2, changed: Boolean(changed) } }
+      return { there: draft !== text || (shown && asked2 ? second !== text || !changed : null), seen: { draft, second, shown: Boolean(shown), asked: asked2, changed: Boolean(changed) } }
     },
   },
   B197: {
@@ -4481,6 +4482,53 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await wait(2000)
       const shown = (await ben.messages()).map((one) => one.text)
       return { there: read && back ? shown.some((text) => /doesn’t have the key/.test(text)) : null, seen: { read: Boolean(read), back: Boolean(back), shown } }
+    },
+  },
+  B205: {
+    words: 'When the app ends right after a message came or changed, the search never learns of it',
+    async run({ ann, ben }, c) {
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => error.message), [command, args])
+      const finds = async (word) => { const said = await ask(ann, 'timeline.search', { query: word }); return (said.results ?? said).filter?.((one) => JSON.stringify(one).includes(word)).length ?? said }
+      const room = await c.together(ann.owner, [ben.owner], 'In the end')
+      await ask(ben, 'timeline.open', { room })
+      await ask(ben, 'timeline.send', { room, text: 'the kettle', mentions: [] })
+      const began = await until(async () => (await finds('kettle')) === 1, 15_000)
+      // What came is on the disk, but not in the search yet.
+      ann.engine.fullDisk('search'); await wait(300)
+      const item = (await ask(ben, 'timeline.open', { room })).items.find((one) => one.text === 'the kettle')
+      await ask(ben, 'timeline.edit', { room, event: item.event, transaction: item.transaction, text: 'the ladder', mentions: [] })
+      await ask(ben, 'timeline.send', { room, text: 'the barrel', mentions: [] })
+      await wait(3000)
+      await ann.engine.kill(); ann.engine.fullDisk(false); await ann.engine.up(); await ann.reload()
+      await until(async () => (await ann.look()).heading === 'home', 20_000)
+      const now = async () => ({ kettle: await finds('kettle'), ladder: await finds('ladder'), barrel: await finds('barrel') })
+      const right = (one) => one.kettle === 0 && one.ladder === 1 && one.barrel === 1
+      await until(async () => right(await now()), 15_000)
+      const found = await now()
+      return { there: began ? !right(found) : null, seen: { began, found } }
+    },
+  },
+  B206: {
+    words: 'What came while a device had no connection isn’t searched there, and a message deleted meanwhile stays, when the chat was read elsewhere',
+    async run({ ben }, c) {
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => error.message), [command, args])
+      const finds = async (word) => { const said = await ask(away, 'timeline.search', { query: word }); return (said.results ?? said).filter?.((one) => JSON.stringify(one).includes(word)).length ?? said }
+      const owner = await c.add('jude', ['desktop', 'phone']), [other, away] = owner.gadgets
+      const room = await c.together(owner, [ben.owner], 'Meanwhile')
+      await ask(ben, 'timeline.open', { room })
+      const say = (text) => ask(ben, 'timeline.send', { room, text, mentions: [] })
+      await say('the lantern'); const began = await until(async () => (await finds('lantern')) === 1, 15_000)
+      away.engine.line.set('cut')
+      const item = (await ask(ben, 'timeline.open', { room })).items.find((one) => one.text === 'the lantern')
+      await ask(ben, 'timeline.delete', { room, event: item.event, transaction: item.transaction })
+      for (const word of ['saddle', 'thimble', 'walnut']) await say(`the ${word}`)
+      await other.enter(room); await until(async () => (await other.messages()).some((one) => one.text === 'the walnut'), 20_000); await wait(2500)
+      away.engine.line.set('good')
+      const newest = await until(async () => (await finds('walnut')) === 1, 40_000)
+      const there = async () => ({ lantern: await finds('lantern'), saddle: await finds('saddle'), thimble: await finds('thimble') })
+      await until(async () => { const now = await there(); return now.lantern === 0 && now.saddle === 1 && now.thimble === 1 }, 12_000)
+      const now = await there()
+      return { there: began && newest ? now.lantern !== 0 || now.saddle !== 1 || now.thimble !== 1 : null, seen: { began, newest, now } }
     },
   },
 }
