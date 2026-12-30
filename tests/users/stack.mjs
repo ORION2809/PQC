@@ -181,6 +181,8 @@ async function line(ports, seed, port = 0) {
     if (me.keeps && request.url === '/.well-known/nacre/keep' && me.mode === 'good') return void answer.end(String(me.keeps))
     // 'unsent': everything works but messages. 'noticket': everything but joining calls. 'nonews': everything but what others do.
     if (me.mode === 'cut' || (me.mode === 'unsent' && /\/send\/m\.room\./.test(request.url)) || (me.mode === 'noticket' && request.url.startsWith('/_nacre/call/')) || (me.mode === 'nonews' && /\/sync(\?|$)/.test(request.url))) return request.destroy()
+    // 'nokeys': the server says that it took a key for someone, and throws it away.
+    if (me.mode === 'nokeys' && request.url.includes('/sendToDevice/')) { me.counts.lost++; request.resume(); return void answer.writeHead(200, { 'content-type': 'application/json' }).end('{}') }
     // 'nohistory': everything but what was said before.
     if (me.mode === 'nohistory' && /\/messages(\?|$)/.test(request.url)) return request.destroy()
     // 'files': only what asks for a file gets no answer, as on a connection that died halfway.

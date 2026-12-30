@@ -259,7 +259,7 @@ function FullCall({ now }: { now: Call }) {
             <p className="call-words" aria-hidden>{statusWords(now, clock)}</p>
             {/* Without a picture nothing else says why it's quiet. */}
             <p className="call-quiet" role="status">
-              {main?.muted ? <><MicOff size={15} aria-hidden /> {nameIn(now, main)} is muted</> : main?.weak ? <><WifiOff size={15} aria-hidden /> {nameIn(now, main)} has a weak connection</> : !main && now.since && !now.direct ? 'Nobody else is here right now' : null}
+              {main?.muted ? <><MicOff size={15} aria-hidden /> {nameIn(now, main)} is muted</> : main && !main.open && now.status === 'on' ? 'Waiting for the key…' : main?.weak ? <><WifiOff size={15} aria-hidden /> {nameIn(now, main)} has a weak connection</> : !main && now.since && !now.direct ? 'Nobody else is here right now' : null}
             </p>
           </div>
         ) : focus ? (

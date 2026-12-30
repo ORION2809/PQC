@@ -4462,6 +4462,26 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { await page.evaluate(() => localStorage.removeItem('slow profile')); await ann.reload() }
     },
   },
+  B234: {
+    words: 'In a call the app says “Encrypted end to end” of someone whose key never came, as long as they’re silent',
+    async run({ ann, cleo }, c) {
+      const room = await c.together(ann.owner, [cleo.owner], 'A quiet call')
+      const shield = () => ann.page.evaluate(() => ({ said: Boolean(document.querySelector('[data-testid=call-protected]')), waits: /Waiting for the key/.test(document.querySelector('.call')?.textContent ?? ''), on: document.querySelector('.call')?.dataset.status === 'on' }))
+      try {
+        await ann.enter(room); await cleo.enter(room); await ann.button('Voice call').first().click()
+        if (!(await until(async () => (await cleo.look()).incoming, 20_000))) return { there: null, seen: 'it didn’t ring' }
+        cleo.engine.line.set('nokeys'); const lost = cleo.engine.line.counts.lost
+        await cleo.button('Answer').click()
+        const looks = []
+        for (const from = Date.now(); Date.now() - from < 12_000; await wait(40)) { const now = await shield(); if (now.on) looks.push(now) }
+        const thrown = cleo.engine.line.counts.lost - lost
+        cleo.engine.line.set('good')
+        const after = await until(async () => (await shield()).said, 40_000)
+        const seen = { looks: looks.length, wrong: looks.filter((one) => one.said).length, waits: looks.filter((one) => one.waits).length, thrown, after: Boolean(after) }
+        return { there: thrown && looks.length > 20 ? seen.wrong > 0 || !after : null, seen }
+      } finally { cleo.engine.line.set('good'); for (const g of [ann, cleo]) if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
+    },
+  },
   B231: {
     words: 'The clock of someone’s phone is late: they leave a group, are invited again and find a row of messages that this device can’t open',
     async run({ ann, ben }, c) {

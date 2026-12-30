@@ -107,10 +107,13 @@ const belongs = (participant: RemoteParticipant) => members.has(participant.iden
 let live: { room: Room; keys: Keys; worker: Worker; voices: Voices; undecodable: Set<string>; rebuilt: boolean } | null = null
 /** The keys of this call. They can arrive before the connection stands, and a new connection needs them again. */
 let known: Key[] = []
+/** Before that, nobody can say that the call with them is protected: they may be silent, and then nothing fails to open. */
+const keyed = (identity: string) => known.some((one) => one.identity === identity && one.call === call.get()?.call)
 
 listen('calls.key', (key: Key) => {
   known = withKey(known, key)
-  if (missing.delete(key.identity)) look()
+  missing.delete(key.identity)
+  look()
   if (live && call.get()?.call === key.call) void live.keys.set(key.identity, key.index, key.key)
   setTimeout(() => retire(key), OVERLAP)
 })
@@ -189,7 +192,7 @@ function seat(participant: Participant): Seat {
     camera: track(Track.Source.Camera),
     screen: track(Track.Source.ScreenShare),
     weak: participant.connectionQuality === ConnectionQuality.Poor || participant.connectionQuality === ConnectionQuality.Lost,
-    open: participant.isLocal || ([...participant.trackPublications.values()].every((one) => one.isEncrypted) && !live?.undecodable.has(participant.identity) && !missing.has(participant.identity)),
+    open: participant.isLocal || (keyed(participant.identity) && [...participant.trackPublications.values()].every((one) => one.isEncrypted) && !live?.undecodable.has(participant.identity) && !missing.has(participant.identity)),
   }
 }
 
@@ -267,6 +270,7 @@ function look() {
   call.set((now) => {
     if (!now) return now
     const others = [...room.remoteParticipants.values()].filter(belongs)
+    for (const { identity } of others) if (!keyed(identity)) void askFor(identity)
     const seats = [room.localParticipant, ...others].map(seat)
     const status = room.state === 'reconnecting' || room.state === 'signalReconnecting' ? 'reconnecting' : room.state !== 'connected' ? now.status : seats.length > 1 ? 'on' : now.direct && now.since ? 'reconnecting' : 'waiting'
     return {
