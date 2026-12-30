@@ -20,6 +20,7 @@ for package in "$@"; do
     echo "Test code in $package: $(echo $found)"
     bad=1
   fi
+  case $package in *.apk) "$(dirname "$0")/android_inside.py" "$package" || bad=1 ;; esac
   rm -r "$inside"
 done
 [ $bad = 0 ] && echo "No test code in $# packages"
