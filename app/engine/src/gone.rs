@@ -219,6 +219,10 @@ impl Active {
         if room.state() == RoomState::Joined || room.forget().await.is_err() {
             room.forget_here().await?;
         }
+        // Last, because the text box is still there when the chat goes. Otherwise the words would
+        // stand there again if someone asks this person back.
+        let _turn = self.drafts.lock().await;
+        room.clear_composer_draft(None).await?;
         Ok(())
     }
 

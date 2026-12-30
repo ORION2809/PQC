@@ -2918,6 +2918,21 @@ async fn a_deleted_chat_goes_from_all_own_devices_with_its_files() {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     assert_eq!(left, 0, "its keys are still in the backup");
+
+    // Nor is there what was never sent, if somebody asks this person back.
+    let draft = json!({ "room": stays, "text": "Don't tell them" });
+    phone.run("timeline.save_draft", draft).await;
+    phone.run("rooms.leave", json!({ "room": stays })).await;
+    let back = json!({ "room": stays, "user": bob_id });
+    alice.run("rooms.invite", back).await;
+    phone
+        .until("the invite", "rooms.list", json!({}), |list| {
+            list["rooms"].as_array().unwrap().len() == 1
+        })
+        .await;
+    phone.run("rooms.accept", json!({ "room": stays })).await;
+    let open = phone.run("timeline.open", json!({ "room": stays })).await;
+    assert_eq!(open["draft"], Value::Null, "an old draft is back");
 }
 
 /// The news of a removal takes a moment, and the server could keep it back. What is sent meanwhile
