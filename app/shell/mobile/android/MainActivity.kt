@@ -46,6 +46,7 @@ class MainActivity : TauriActivity() {
         opened = true
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        CallService.isOpen(this)
         // Some phones read along what apps show, to suggest things later. Not here.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             getSystemService(ContentCaptureManager::class.java)?.isContentCaptureEnabled = false
@@ -81,11 +82,17 @@ class MainActivity : TauriActivity() {
         Log.w("Nacre", "The page is gone")
         if (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime() < 15_000) return false
         web = null
-        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) startAgain() else finish()
+        Ring.set(this, false)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) startAgain()
+        else {
+            CallService.sayClosed(this)
+            finish()
+        }
         return true
     }
 
     override fun onDestroy() {
+        Ring.set(this, false)
         CallService.set(this, call = false, stay = false)
         super.onDestroy()
     }
@@ -100,9 +107,10 @@ class MainActivity : TauriActivity() {
         web?.settings?.textZoom = (now.fontScale * 100).toInt()
     }
 
-    private companion object {
+    companion object {
         /** Whether this process has had a screen before. */
         var opened = false
+            private set
     }
 
     private fun tell() {
@@ -129,6 +137,13 @@ class MainActivity : TauriActivity() {
         /** What goes on while another app is in front. Called again when the camera is turned on. */
         @JavascriptInterface
         fun keep(call: Boolean, connected: Boolean) = runOnUiThread { CallService.set(this@MainActivity, call, connected) }
+
+        @JavascriptInterface
+        fun ring(on: Boolean) = Ring.set(this@MainActivity, on)
+
+        /** Whether to say so when the app isn't open any more, and nothing can reach the person. */
+        @JavascriptInterface
+        fun expects(on: Boolean) = CallService.expects(this@MainActivity, on)
 
         /** No pictures of the screen, also not in the list of open apps, and no presses through what another app lays over it. */
         @JavascriptInterface

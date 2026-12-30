@@ -84,14 +84,14 @@ jobs:
           mkdir -p out
           PYTHON=~/synapse/bin/python tests/servers.sh ~/servers "$PWD/built"
           source ~/servers/env
-          NACRE_PHONE=ios node tests/ui/e2e.mjs out/evidence
+          tests/ui/on_the_simulator.sh ${{ inputs.mac == 'macos-26' && 26 || 18 }} built/Nacre.app out/evidence
       # On the same Mac, since the wait for another one can be long.
       - name: The whole test again, on iOS 26
         if: ${{ !cancelled() && inputs.mac != 'macos-26' && hashFiles('built/Nacre.app/Nacre') != '' }}
         run: |
           tests/ui/simulator.sh 26 built/Nacre.app
           source ~/servers/env
-          NACRE_PHONE=ios node tests/ui/e2e.mjs out/evidence-26
+          tests/ui/on_the_simulator.sh 26 built/Nacre.app out/evidence-26
       - name: Is the server blind?
         if: always()
         run: python3 tests/check_server_is_blind.py ~/servers/synapse/homeserver.db ~/servers/synapse/media_store mira | tee out/server-is-blind.txt

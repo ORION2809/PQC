@@ -199,14 +199,20 @@ export const MOVES = {
     async plan(g, c) {
       const room = await here(g, c)
       const kinds = [['photo', 6], ['video', 2], ['text', 3], ['odd', 2], ['big', 0.7], ['huge', 0.25], ['empty', 0.7], ['broken', 0.7], ['nameless', 0.5], ['svg', 0.5]]
-      return room && { room, files: Array.from({ length: c.dice.weigh([[1, 6], [2, 2], [4, 1]]) }, () => [c.dice.weigh(kinds), c.book.token(c.dice)]), caption: c.dice.chance(0.5) ? message(c, g).replace(/\n/g, ' ') : '', twice: c.dice.chance(0.2) }
+      return room && { room, files: Array.from({ length: c.dice.weigh([[1, 6], [2, 2], [4, 1]]) }, () => [c.dice.weigh(kinds), c.book.token(c.dice)]), caption: c.dice.chance(0.5) ? message(c, g).replace(/\n/g, ' ') : '', twice: c.dice.chance(0.2), doubt: c.dice.chance(0.75) }
     },
-    async go(g, { room, files, caption, twice }, c) {
+    async go(g, { room, files, caption, twice, doubt = true }, c) {
       await at(g, room)
       await g.page.getByTestId('files').setInputFiles(files.map(([kind, token]) => file(c, kind, token)))
       const dialog = g.page.getByRole('dialog')
       if (caption) await dialog.getByLabel('Caption').fill(caption)
       if (twice) { await dialog.getByLabel('Caption').focus(); await g.page.keyboard.press('Enter'); await g.page.keyboard.press('Enter') } else await dialog.getByRole('button', { name: 'Send', exact: true }).click()
+      // A picture that can't be cleaned goes only after a second word.
+      const anyway = g.page.getByRole('button', { name: 'Send anyway' })
+      if (await until(async () => !(await g.look()).dialogs.length || (await anyway.count()) > 0, 40_000) && (await anyway.count())) {
+        if (!doubt) return void (await g.tidy())
+        await anyway.click()
+      }
       if (!(await until(async () => !(await g.look()).dialogs.length, 40_000))) { const { toasts } = await g.look(); await g.tidy(); return { note: `the files weren’t sent: ${toasts.map((one) => one.text)}` } }
     },
   },

@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -23,20 +24,32 @@ import android.util.Log
  * when someone writes to whom. This app stays connected to its own server instead.
  *
  * The notice that Android asks for never says who is in a call or who writes.
+ *
+ * It only works while the app is open. When that ends without the person having it in mind, a quiet
+ * notice says so: otherwise they would wait for calls that can't come.
  */
 class CallService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val call = intent?.getBooleanExtra(CALL, false) ?: false
+        if (intent == null) {
+            // Android ended the app, mostly because it needed the memory, and brought back only this.
+            if (!MainActivity.opened) sayClosed(this)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val call = intent.getBooleanExtra(CALL, false)
         val shown = show(call, kinds(call)) || show(call, waiting())
         starting = false
         if (!shown || !wanted) stopSelf()
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     /** When the app is swiped away its page is gone, and with it the call and the connection. */
-    override fun onTaskRemoved(rootIntent: Intent?) = stopSelf()
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        stopSelf()
+        sayClosed(this)
+    }
 
     override fun onDestroy() {
         running = false
@@ -87,11 +100,35 @@ class CallService : Service() {
 
     companion object {
         private const val ID = 1
+        private const val CLOSED = 2
         private const val CALL = "call"
         private var running = false
         /** Android was asked for the service and it isn't up yet. */
         private var starting = false
         private var wanted = false
+
+        private fun remembered(context: Context) = context.getSharedPreferences("closed", Context.MODE_PRIVATE)
+
+        /** Whether someone is signed in and wants to be reached while another app is open. */
+        fun expects(context: Context, on: Boolean) = remembered(context).edit().putBoolean("expects", on).apply()
+
+        fun isOpen(context: Context) = context.getSystemService(NotificationManager::class.java).cancel(CLOSED)
+
+        fun sayClosed(context: Context) {
+            if (!remembered(context).getBoolean("expects", false)) return
+            val manager = context.getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(NotificationChannel("closed", "When the app is closed", NotificationManager.IMPORTANCE_LOW))
+            val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
+            val notice = Notification.Builder(context, "closed")
+                .setSmallIcon(R.drawable.ic_stat_nacre)
+                .setContentTitle("Nacre is closed")
+                .setContentText("Open it to get messages and calls.")
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .setShowWhen(false)
+                .build()
+            manager.notify(CLOSED, notice)
+        }
 
         fun set(context: Context, call: Boolean, stay: Boolean) {
             wanted = call || stay
@@ -114,5 +151,12 @@ class CallService : Service() {
                 Log.w("Nacre", "Android refuses to keep the app in the background: ${error.javaClass.simpleName}")
             }
         }
+    }
+}
+
+/** The phone was started again, or the app was updated. Nothing may open it then but the person. */
+class AfterStart : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action in listOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)) CallService.sayClosed(context)
     }
 }

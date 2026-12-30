@@ -917,7 +917,7 @@ const BUGS = {
   B47: {
     words: 'On a line that loses answers: accepting a chat again says “wrong room state”, mute says “Unable to add push rule”, and looking up a person’s address finds nobody',
     async run({ ann: g, ben, cleo, pair }) {
-      const ask = (one, command, args) => one.page.evaluate(([command, args]) => window.ear.run(command, args).then(() => 'done', (error) => `${error.code}: ${error.message}`), [command, args])
+      const ask = (one, command, args) => one.page.evaluate(([command, args]) => window.ear.run(command, args).then(() => 'done', (error) => error.message), [command, args])
       await cleo.page.evaluate((user) => window.ear.run('rooms.start_group', { name: 'Twice', people: [user] }), ben.owner.user)
       const invited = async () => (await ben.rooms())?.find((one) => one.invited && one.name === 'Twice')?.id
       const room = await until(invited, 20_000)
@@ -4462,6 +4462,161 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { await page.evaluate(() => localStorage.removeItem('slow profile')); await ann.reload() }
     },
   },
+  B239: {
+    words: 'With Windows’ own colors for people who see badly the chat shows through a call, and a switch looks the same whether it’s on or off',
+    async run({ ann, cleo }, c) {
+      const room = await c.together(ann.owner, [cleo.owner], 'Few colors'), { page } = ann
+      const ground = (what) => page.evaluate((what) => { const one = document.querySelector(what); return one && getComputedStyle(one).backgroundColor }, what)
+      const clear = (color) => !color || color === 'transparent' || /, 0(\.\d+)?\)$/.test(color)
+      try {
+        await page.emulateMedia({ forcedColors: 'active' })
+        await ann.enter(room); await ann.button('Voice call').first().click(); await page.locator('section.call').waitFor()
+        const call = await ground('section.call'); await ann.button('Leave the call').first().click(); await wait(500)
+        await settings(ann, 'Notifications')
+        const one = page.getByRole('switch', { name: 'Show notifications' }), look = () => one.evaluate((one) => getComputedStyle(one.querySelector('.switch')).backgroundColor)
+        const colors = new Set([await look()]); await one.click(); await wait(600); colors.add(await look()); await one.click(); await wait(600)
+        const dialog = await ground('.dialog-body')
+        return { there: clear(call) || clear(dialog) || colors.size < 2, seen: { call, dialog, colors: [...colors] } }
+      } finally { await page.emulateMedia({ forcedColors: null }); await ann.tidy(); if ((await ann.look()).call) await ann.button('Leave the call').first().click().catch(() => {}) }
+    },
+  },
+  B241: {
+    words: 'Someone shares their screen right when a call begins, or while the connection breaks: nothing is shared, and they have to choose it again',
+    async run({ ann, cleo }, c) {
+      const wide = (g) => g.page.evaluate(() => [...document.querySelectorAll('.call video.contain')].some((video) => video.videoWidth > 0))
+      for (const g of [ann, cleo]) await g.app.evaluate(({ session, desktopCapturer }) => session.defaultSession.setDisplayMediaRequestHandler((_, done) => desktopCapturer.getSources({ types: ['screen'] }).then(([screen]) => done({ video: screen }))))
+      const room = await c.together(ann.owner, [cleo.owner], 'Shared at once'), seen = {}
+      try {
+        await ann.enter(room); await cleo.enter(room); await ann.button('Voice call').first().click()
+        if (!(await until(async () => (await cleo.look()).incoming, 20_000))) return { there: null, seen: 'it didn’t ring' }
+        // Pressed at the first moment at which the button is there.
+        await cleo.page.evaluate(() => {
+          const press = () => { const button = [...document.querySelectorAll('section.call button')].find((one) => one.getAttribute('aria-label') === 'Share your screen'); if (button && !button.disabled) return void button.click(); requestAnimationFrame(press) }
+          press()
+        })
+        await cleo.button('Answer').click()
+        seen.atOnce = Boolean(await until(() => wide(ann), 15_000))
+        if (seen.atOnce) { await cleo.button('Stop sharing').click(); await until(async () => !(await wide(ann)), 10_000) }
+        await until(async () => (await ann.look()).call === 'on', 10_000)
+        // The connection ends with the message that says that a screen is coming.
+        await ann.page.evaluate(() => {
+          const send = WebSocket.prototype.send
+          document.querySelector('section.call button[aria-label="Share your screen"]').addEventListener('click', () => {
+            WebSocket.prototype.send = function (data) { if (!/\/rtc/.test(this.url)) return send.call(this, data); WebSocket.prototype.send = send; window.brokeIt = true; this.close() }
+          }, { capture: true, once: true })
+        })
+        await ann.button('Share your screen').click(); await wait(1500); seen.broke = await ann.page.evaluate(() => window.brokeIt === true)
+        seen.afterBreak = Boolean(await until(() => wide(cleo), 60_000)); seen.toasts = (await ann.look()).toasts.map((one) => one.text)
+        return { there: seen.broke ? !seen.atOnce || !seen.afterBreak : null, seen }
+      } finally { for (const g of [ann, cleo]) if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
+    },
+  },
+  B242: {
+    words: 'Someone is still choosing what to share when the call ends, and what they choose goes to the people of their next call',
+    async run({ ann, ben, cleo, pair }, c) {
+      const wide = (g) => g.page.evaluate(() => [...document.querySelectorAll('.call video.contain')].some((video) => video.videoWidth > 0))
+      await ann.app.evaluate(({ session, desktopCapturer }) => session.defaultSession.setDisplayMediaRequestHandler((_, done) => desktopCapturer.getSources({ types: ['screen'] }).then(([screen]) => done({ video: screen }))))
+      const room = await c.together(ann.owner, [cleo.owner], 'The first call')
+      try {
+        await ann.page.evaluate(() => {
+          const was = navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices)
+          window.asItWas = () => { navigator.mediaDevices.getDisplayMedia = was }
+          navigator.mediaDevices.getDisplayMedia = async (want) => { const stream = await was(want); window.handed = stream.getTracks(); await new Promise((done) => { window.choose = done }); return stream }
+        })
+        await ann.enter(room); await ann.button('Voice call').first().click()
+        if (!(await until(async () => (await cleo.look()).incoming, 20_000))) return { there: null, seen: 'it didn’t ring' }
+        await cleo.button('Answer').click(); await until(async () => (await ann.look()).call === 'on', 20_000); await wait(1500)
+        await ann.button('Share your screen').click()
+        if (!(await until(() => ann.page.evaluate(() => Boolean(window.choose)), 5000))) return { there: null, seen: 'the picker didn’t open' }
+        await ann.button('Leave the call').first().click(); await until(async () => !(await ann.look()).call, 10_000); await cleo.button('Leave the call').first().click({ timeout: 3000 }).catch(() => {})
+        await ann.enter(pair); await ann.button('Voice call').first().click()
+        if (!(await until(async () => (await ben.look()).incoming, 20_000))) return { there: null, seen: 'the second call didn’t ring' }
+        await ben.button('Answer').first().click(); await until(async () => (await ann.look()).call === 'on', 20_000); await wait(1500)
+        await ann.page.evaluate(() => window.choose())
+        const shown = Boolean(await until(() => wide(ben), 6000)), shares = (await ann.button('Stop sharing').count()) > 0
+        const ended = await ann.page.evaluate(() => window.handed.every((track) => track.readyState === 'ended'))
+        return { there: shown || shares || !ended, seen: { shown, shares, ended } }
+      } finally { await ann.page.evaluate(() => window.asItWas?.()); for (const g of [ann, ben, cleo]) if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
+    },
+  },
+  B237: {
+    words: 'The headset is pulled out in the middle of a call, there’s no other microphone, and the app doesn’t say that nobody hears the person any more',
+    async run({ ann, cleo }, c) {
+      const room = await c.together(ann.owner, [cleo.owner], 'Pulled out')
+      try {
+        await ann.enter(room); await cleo.enter(room)
+        await cleo.page.evaluate(() => {
+          const was = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+          window.took = []; window.gone = false; window.asItWas = () => { navigator.mediaDevices.getUserMedia = was }
+          navigator.mediaDevices.getUserMedia = async (what) => { if (window.gone) throw new DOMException('Requested device not found', 'NotFoundError'); const stream = await was(what); window.took.push(...stream.getTracks()); return stream }
+        })
+        await ann.button('Video call').first().click()
+        if (!(await until(async () => (await cleo.look()).incoming, 20_000))) return { there: null, seen: 'it didn’t ring' }
+        await cleo.button('Answer').click()
+        if (!(await until(async () => (await cleo.look()).call === 'on', 20_000))) return { there: null, seen: 'the call didn’t begin' }
+        await wait(3000)
+        const pull = async (kind, words) => {
+          await cleo.page.evaluate((kind) => { window.gone = true; for (const track of window.took) if (track.kind === kind && track.readyState === 'live') { track.stop(); track.dispatchEvent(new Event('ended')) } }, kind)
+          const off = await until(async () => (await cleo.button(kind === 'audio' ? 'Unmute' : 'Turn the camera on').count()) > 0, 8000)
+          return { off: Boolean(off), said: Boolean(await until(async () => (await cleo.look()).toasts.some((one) => words.test(one.text)), 2000, 50)) }
+        }
+        const seen = { mic: await pull('audio', /microphone went off/), camera: await pull('video', /camera went off/) }
+        // Who mutes by hand knows it.
+        await cleo.page.evaluate(() => { window.gone = false }); await wait(6000)
+        await cleo.button('Unmute').click(); await cleo.button('Mute').waitFor(); await wait(500); await cleo.button('Mute').click(); await wait(1000)
+        seen.byHand = (await cleo.look()).toasts.map((one) => one.text)
+        return { there: seen.mic.off && seen.camera.off ? !seen.mic.said || !seen.camera.said || seen.byHand.some((one) => /went off/.test(one)) : null, seen }
+      } finally { await cleo.page.evaluate(() => window.asItWas?.()); for (const g of [ann, cleo]) if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
+    },
+  },
+  B235: {
+    words: 'The line breaks for a moment while a new account is made with an invitation code: the next try says that the code doesn’t work, and it’s used up',
+    async run(_, c) {
+      const { world } = c, more = join(world.dir, 'synapse', 'more.yaml'), before = readFileSync(more, 'utf8')
+      const g = (await c.blank('mei')).gadgets[0]
+      const ask = (command, args) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then(() => 'done', (error) => error.message), [command, args])
+      try {
+        await world.stopServer()
+        writeFileSync(more, `${before}\nregistration_requires_token: true\n`)
+        const db = new DatabaseSync(world.db)
+        for (const code of ['firstcode', 'nextcode']) db.prepare('INSERT INTO registration_tokens (token, uses_allowed, pending, completed, expiry_time) VALUES (?, 1, 0, 0, NULL)').run(code)
+        db.close()
+        await world.startServer(); await wait(1000)
+        const make = (username, invite_code, password = 'a good long one 1') => ask('account.register', { server: g.engine.line.url, username, password, invite_code })
+        const none = await make('withcode'), wrong = await make('withcode', 'nosuchcode')
+        g.engine.line.counts.codes = 0; g.engine.line.set('code')
+        const lost = await make('withcode', 'firstcode'); g.engine.line.set('good')
+        const again = lost === 'done' ? lost : await make('withcode', ' firstcode ')
+        // The same for the last answer, when the account is made already.
+        const h = (await c.blank('jonas')).gadgets[0]
+        const last = (invite_code) => h.page.evaluate((args) => window.ear.run('account.register', args).then(() => 'done', (error) => error.message), { server: h.engine.line.url, username: 'codelast', password: 'a good long one 2', invite_code })
+        h.engine.line.set('unheard'); const unheard = await last('nextcode'); h.engine.line.set('good')
+        const afterwards = unheard === 'done' ? unheard : await last('nextcode')
+        const seen = { none, wrong, lost, again, unheard, afterwards }
+        return { there: /asks for an invite code/.test(none) && /doesn’t work/.test(wrong) && /reached/.test(lost) ? again !== 'done' || afterwards !== 'done' : null, seen }
+      } finally { await world.stopServer(); writeFileSync(more, before); await world.startServer() }
+    },
+  },
+  B234: {
+    words: 'In a call the app says “Encrypted end to end” of someone whose key never came, as long as they’re silent',
+    async run({ ann, cleo }, c) {
+      const room = await c.together(ann.owner, [cleo.owner], 'A quiet call')
+      const shield = () => ann.page.evaluate(() => ({ said: Boolean(document.querySelector('[data-testid=call-protected]')), waits: /Waiting for the key/.test(document.querySelector('.call')?.textContent ?? ''), on: document.querySelector('.call')?.dataset.status === 'on' }))
+      try {
+        await ann.enter(room); await cleo.enter(room); await ann.button('Voice call').first().click()
+        if (!(await until(async () => (await cleo.look()).incoming, 20_000))) return { there: null, seen: 'it didn’t ring' }
+        cleo.engine.line.set('nokeys'); const lost = cleo.engine.line.counts.lost
+        await cleo.button('Answer').click()
+        const looks = []
+        for (const from = Date.now(); Date.now() - from < 12_000; await wait(40)) { const now = await shield(); if (now.on) looks.push(now) }
+        const thrown = cleo.engine.line.counts.lost - lost
+        cleo.engine.line.set('good')
+        const after = await until(async () => (await shield()).said, 40_000)
+        const seen = { looks: looks.length, wrong: looks.filter((one) => one.said).length, waits: looks.filter((one) => one.waits).length, thrown, after: Boolean(after) }
+        return { there: thrown && looks.length > 20 ? seen.wrong > 0 || !after : null, seen }
+      } finally { cleo.engine.line.set('good'); for (const g of [ann, cleo]) if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
+    },
+  },
   B231: {
     words: 'The clock of someone’s phone is late: they leave a group, are invited again and find a row of messages that this device can’t open',
     async run({ ann, ben }, c) {
@@ -4913,7 +5068,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     words: 'Android never asks whether the app may show notifications, so messages and calls stay silent, and the settings say that they’re on',
     async run({ ann, ben, pair: room }) {
       const { page } = ann
-      const ask = (one, command, args) => one.page.evaluate(([command, args]) => window.ear.run(command, args).then(() => 'done', (error) => `${error.code}: ${error.message}`), [command, args])
+      const ask = (one, command, args) => one.page.evaluate(([command, args]) => window.ear.run(command, args).then(() => 'done', (error) => error.message), [command, args])
       await page.evaluate(() => {
         window.asked = 0
         window.before = { agent: Object.getOwnPropertyDescriptor(navigator, 'userAgent'), Notification: window.Notification }

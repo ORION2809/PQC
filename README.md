@@ -323,7 +323,7 @@ with more than eight people. Every item with its evidence: [docs/TESTS.md](docs/
 ## What isn't ready
 
 - **No outside review.** So far only our own, made by an AI model: [first](docs/REVIEW.md), [second](docs/REVIEW-2.md). The second lists what is still open, two points of it of medium weight.
-- **No push on iPhones.** Messages and calls arrive only while the app is open. On Android they also arrive in the background, but not after it's swiped away.
+- **No push on iPhones.** Messages and calls arrive only while the app is open. On Android they also arrive in the background, but not after it's swiped away or the phone was started again. A quiet notice says so then.
 - **No downloads and no app stores.** You build the apps yourself, see above.
 - **One library to update.** The Linux app uses a version of `zbus` with [a published weakness](https://rustsec.org/advisories/RUSTSEC-2026-0724). Phones and Windows don't use it.
 

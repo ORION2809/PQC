@@ -112,7 +112,8 @@ export async function check({ world, book, people, note, shots }) {
       } })
       for (const one of messages) {
         if (['sending', 'waiting'].includes(one.state)) add('never-leaves', 'A message stays on “sending” although the connection is good', { ...where, seen: one })
-        if (one.broken) add('picture-broken', 'A picture doesn’t load', { ...where, seen: one.file })
+        // One kind of the test users' files is a picture that nothing can open.
+        if (one.broken && !/photo broken #/.test(one.file)) add('picture-broken', 'A picture doesn’t load', { ...where, seen: one.file })
         // To someone who has left a chat for two nothing goes any more, and the app says so.
         const alone = list.get(room)?.direct && events.findLast((other) => other.type === 'm.room.member' && other.key !== user)?.content.membership === 'leave'
         // Someone without a connection can write in a group that they were removed from a minute ago.

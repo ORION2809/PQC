@@ -141,7 +141,8 @@ function post(room: RoomSummary, body: string, tag: string): (() => void) | unde
     return () => note.close()
   }
   // The system knows it by a number, and gives the chat back when someone presses it. A phone wants a drawing of one color.
-  const show = () => void new Notification(title, { ...words, id: number(tag), extra: { room: room.id }, ...(PHONE && { icon: 'ic_stat_nacre' }) } as NotificationOptions)
+  const phone = PHONE && { icon: 'ic_stat_nacre', ...(sorted && { channelId: tag === room.id ? 'messages' : 'calls' }) }
+  const show = () => void new Notification(title, { ...words, id: number(tag), extra: { room: room.id }, ...phone } as NotificationOptions)
   // On Linux the older one of the same chat would stay next to it.
   if (LINUX) void remove([tag]).then(show)
   else show()
@@ -153,6 +154,19 @@ const LINUX = inApp && !PHONE && navigator.userAgent.includes('Linux')
 
 /** The same number for the same words, so that a newer notification takes the place of an older one. */
 const number = (text: string) => [...text].reduce((sum, letter) => (Math.imul(sum, 31) + letter.codePointAt(0)!) | 0, 7)
+
+/** Android knows the two kinds below. It shows nothing of a kind that it doesn't know. */
+let sorted = false
+if (inApp && /Android/.test(navigator.userAgent)) {
+  // Without a kind of its own, a notification only waits in the list up there, and someone who looks at
+  // another app never sees that it rings. The person can change each of them in Android's settings.
+  void import('@tauri-apps/api/core').then(async ({ invoke }) => {
+    for (const [id, name] of [['messages', 'Messages'], ['calls', 'Calls']]) {
+      await invoke('plugin:notification|create_channel', { id, name, importance: 4, vibration: true, lights: true })
+    }
+    sorted = true
+  }).catch(() => {})
+}
 
 if (inApp) {
   void import('@tauri-apps/api/core').then(({ addPluginListener }) => {

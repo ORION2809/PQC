@@ -132,7 +132,7 @@ async function open(use = words, launch = true) {
     return (view = now && device.webViews().find((one) => one.pid() === Number(now)))
   }, 'the app shows no page', 90_000)
   const page = await view.page()
-  page.setDefaultTimeout(45_000)
+  page.setDefaultTimeout(120_000) // the file for phones is translated here, and slow at times
   const problems = []
   page.on('pageerror', (error) => problems.push(`error: ${error.message}`))
   const me = use({ page, problems, server: FRONT, back: async () => shell('input', 'keyevent', 'BACK') })
@@ -247,13 +247,20 @@ try {
   await phone.chat('Mira').click()
   await phone.sees('Dry as a bone')
   say('Closed and opened again, everything is there')
-  // While another app is open, a message still arrives and shows.
+  // While another app is open, a message still arrives and shows. From the list of chats, because what
+  // drives this test lets the page believe that somebody still looks at it. The first press of Back may
+  // only close the keyboard.
+  const inChat = () => phone.page.locator('.conversation-title').isVisible()
+  for (let press = 0; press < 3 && await inChat(); press++) { await phone.back(); await wait(2500) }
+  check(!(await inChat()), 'Back doesn’t lead to the list of chats')
   shell('input', 'keyevent', 'HOME')
   await wait(3000)
   await friend.say('Shall we row out?')
+  // It doesn't say from whom, or what, until someone chooses that.
   const notices = () => shell('dumpsys', 'notification', '--noredact').split('NotificationRecord(').slice(1).filter((one) => one.includes(`pkg=${APP}`)).map((one) => /android\.text=\w+ \((.*)\)/.exec(one)?.[1])
-  await until(() => notices().some((one) => ['New message', 'Shall we row out?'].includes(one)), `the message doesn’t show while another app is open, only: ${notices().join(' | ')}`)
+  await until(() => notices().includes('New message'), 'a message doesn’t show while another app is open').catch((problem) => { throw new Error(`${problem.message}, only: ${notices().join(' | ')}`) })
   shell('monkey', '-p', APP, '-c', 'android.intent.category.LAUNCHER', '1')
+  await phone.chat('Mira').click()
   await phone.sees('Shall we row out?')
   say('A message shows as a notification while another app is open')
   const google = () => shell('pidof com.google.android.gms.persistent || true')

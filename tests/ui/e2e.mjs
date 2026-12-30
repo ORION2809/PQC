@@ -430,6 +430,25 @@ if (phone) {
     await mira.sees('Back again')
   })
 }
+if (phone === 'ios') {
+  await step(['U5'], 'Larger letters in the iPhone’s settings show in the app at once', async () => {
+    const size = (name) => execFileSync('xcrun', ['simctl', 'ui', 'booted', 'content_size', name])
+    const letters = () => T.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize))
+    const box = T.getByRole('textbox', { name: 'Message', exact: true }), before = await letters()
+    await box.fill('Half a sentence')
+    size('accessibility-large')
+    try {
+      await until(async () => (await letters()) > before * 1.5, 'the letters stay as they were')
+      await box.waitFor()
+      check((await box.inputValue()) === 'Half a sentence', 'what was being written is gone')
+      check(await T.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the page is wider than the screen')
+    } finally {
+      size('large')
+    }
+    await until(async () => (await letters()) === before, 'the letters stay large')
+    await box.fill('')
+  })
+}
 if (phone === 'android') {
   await step(['U4', 'U5'], 'Messages and calls reach an Android phone while another app is open', async () => {
     const adb = (...args) => askPhone(['shell', ...args], { maxBuffer: 1 << 26 }).toString()
@@ -446,7 +465,16 @@ if (phone === 'android') {
     check(!notices().some((one) => /still there|Mira/.test(one)), `a notice says too much: ${notices().join(' | ')}`)
     await mira.button('Voice call').click()
     await notice(/Voice call/)
+    // Android lays it over whatever else is open. One that isn't important enough waits in a list, and nobody sees that it rings.
+    const records = adb('dumpsys', 'notification', '--noredact').split('NotificationRecord(').slice(1).filter((one) => one.includes(`pkg=${app}`) && /android\.text=\w+ \((Voice call|New message)\)/.test(one))
+    check(records.length >= 1 && records.every((one) => /importance=4/.test(one)), `not important enough: ${records.map((one) => one.slice(0, 300)).join(' | ')}`)
+    // It rings as calls do on this phone, so a silent one stays silent. As music it would ring there too.
+    const uid = adb('pm', 'list', 'packages', '-U', app).match(/uid:(\d+)/)[1]
+    const sounds = () => adb('dumpsys', 'audio').split('\n').filter((line) => /AudioPlaybackConfiguration/.test(line) && line.includes(`u/pid:${uid}/`) && /state:started/.test(line))
+    await until(() => sounds().some((line) => /USAGE_NOTIFICATION_RINGTONE/.test(line)), 'it doesn’t ring', 10_000).catch((error) => { throw new Error(`${error.message}: ${sounds().join(' | ')}`) })
+    check(sounds().every((line) => /USAGE_NOTIFICATION_RINGTONE/.test(line)), `it rings as something else: ${sounds().join(' | ')}`)
     await mira.button('Leave the call').click()
+    await until(() => !sounds().length, 'it goes on ringing')
     adb('am', 'start', '-n', `${app}/.MainActivity`)
     await tomas.sees('Are you still there?')
     await until(async () => !notices().some((one) => /New message/.test(one)), 'the notice stays after the message was read')
@@ -478,7 +506,9 @@ if (phone === 'android') {
     await tomas.sees('Good night')
   })
   await step(['U5'], 'Swept out of the list of open apps, the app opens again', async () => {
-    await tomas.app.reopen(async () => {}, tomas.app.sweep)
+    const notices = () => askPhone(['shell', 'dumpsys', 'notification', '--noredact'], { maxBuffer: 1 << 26 }).toString().includes('Nacre is closed')
+    await tomas.app.reopen(async () => { await until(async () => notices(), 'nothing says that the app is closed') }, tomas.app.sweep)
+    await until(async () => !notices(), 'it still says that the app is closed')
     await tomas.chat('Mira').click()
     await tomas.sees('Are you still there?')
     await tomas.say('Here again')

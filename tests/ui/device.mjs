@@ -366,7 +366,7 @@ export async function device(kind, server) {
   })
   const problems = []
   /** Closes the whole app, runs `meanwhile`, and opens it again. */
-  const reopen = async (meanwhile, stop = platform.stop) => {
+  const reopen = async (meanwhile, stop = () => platform.stop()) => {
     stop()
     line?.destroy()
     line = undefined
