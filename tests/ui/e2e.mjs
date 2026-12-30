@@ -191,7 +191,7 @@ await step(['C2', 'C3', 'C5'], 'A chat starts, the invitation is accepted, and t
   await M.locator('.meta .read').first().waitFor()
 })
 if (phone === 'android') {
-  await step(['U4'], 'Android asks once whether the app may show notifications', async () => {
+  await step(['U4'], 'Android asks whether the app may show notifications', async () => {
     check(await answered, 'the app never asked')
   })
 }
@@ -446,13 +446,45 @@ if (phone === 'android') {
     check(!notices().some((one) => /still there|Mira/.test(one)), `a notice says too much: ${notices().join(' | ')}`)
     await mira.button('Voice call').click()
     await notice(/Voice call/)
+    // Android lays it over whatever else is open. One that isn't important enough waits in a list, and nobody sees that it rings.
+    const records = adb('dumpsys', 'notification', '--noredact').split('NotificationRecord(').slice(1).filter((one) => one.includes(`pkg=${app}`) && /android\.text=\w+ \((Voice call|New message)\)/.test(one))
+    check(records.length >= 1 && records.every((one) => /importance=4/.test(one)), `not important enough: ${records.map((one) => one.slice(0, 300)).join(' | ')}`)
+    console.log(`     while it rings: ${adb('dumpsys', 'audio').split('\n').filter((line) => /started/.test(line) && /AudioPlaybackConfiguration/.test(line)).map((line) => line.trim().slice(0, 200)).join(' | ')}`)
     await mira.button('Leave the call').click()
     adb('am', 'start', '-n', `${app}/.MainActivity`)
     await tomas.sees('Are you still there?')
     await until(async () => !notices().some((one) => /New message/.test(one)), 'the notice stays after the message was read')
   })
+  await step(['U4', 'U5'], 'Messages and calls reach an Android phone that lies on the table with its screen dark', async () => {
+    const adb = (...args) => askPhone(['shell', ...args], { maxBuffer: 1 << 26 }).toString()
+    const notices = () => adb('dumpsys', 'notification', '--noredact').split('NotificationRecord(').slice(1).filter((one) => one.includes('pkg=io.github.orion2809.nacre')).map((one) => one.match(/android\.text=\w+ \((.*)\)/)?.[1] ?? '')
+    adb('dumpsys', 'battery', 'unplug')
+    adb('input', 'keyevent', 'SLEEP')
+    await wait(2000)
+    try {
+      const said = adb('dumpsys', 'deviceidle', 'force-idle', 'deep')
+      check(/idle/i.test(said), `the phone doesn’t sleep: ${said}`)
+      await wait(5000)
+      await mira.say('Good night')
+      await until(async () => notices().includes('New message'), 'no notice of the message', 60_000)
+      await mira.button('Voice call').click()
+      await until(async () => notices().includes('Voice call'), 'no notice of the call', 40_000)
+      await mira.button('Leave the call').click()
+      const state = adb('dumpsys', 'deviceidle', 'get', 'deep').trim()
+      check(/IDLE/.test(state), `the phone woke up by itself: ${state}`)
+    } finally {
+      adb('dumpsys', 'deviceidle', 'unforce')
+      adb('dumpsys', 'battery', 'reset')
+      adb('input', 'keyevent', 'WAKEUP')
+      adb('wm', 'dismiss-keyguard')
+      adb('am', 'start', '-n', 'io.github.orion2809.nacre/.MainActivity')
+    }
+    await tomas.sees('Good night')
+  })
   await step(['U5'], 'Swept out of the list of open apps, the app opens again', async () => {
-    await tomas.app.reopen(async () => {}, tomas.app.sweep)
+    const notices = () => askPhone(['shell', 'dumpsys', 'notification', '--noredact'], { maxBuffer: 1 << 26 }).toString().includes('Nacre is closed')
+    await tomas.app.reopen(async () => { await until(async () => notices(), 'nothing says that the app is closed') }, tomas.app.sweep)
+    await until(async () => !notices(), 'it still says that the app is closed')
     await tomas.chat('Mira').click()
     await tomas.sees('Are you still there?')
     await tomas.say('Here again')
@@ -1129,7 +1161,9 @@ await step(['P3'], 'A server that withholds, strips or swaps keys gets no classi
       // Not the one of the server before this one.
       await olaf.page.locator('.toast').waitFor({ state: 'detached' })
       await olaf.say(`secret for ${mode}`)
-      await olaf.page.locator('.toast', { hasText: 'Not sent' }).waitFor()
+      // A server that is away for a moment gets the message later, with the right keys. From any other it's refused.
+      if (mode === 'outage') await olaf.page.getByLabel('Waiting for a connection').first().waitFor()
+      else await olaf.page.locator('.toast', { hasText: 'Not sent' }).waitFor()
       const messages = network.messages
       await olaf.shot(join(out, `25-${mode}-sender.png`))
       await other.button('Accept').click()
@@ -1153,6 +1187,7 @@ await step(['P3'], 'A server that withholds, strips or swaps keys gets no classi
       await olaf.chat(`Eve ${mode}`).click()
       await olaf.say(`honest ${mode}`)
       await other.page.locator('.bubble', { hasText: `honest ${mode}` }).waitFor({ timeout: 90_000 })
+      if (mode === 'outage') await other.page.locator('.bubble', { hasText: 'secret for outage' }).waitFor()
       await olaf.button('Back to chats').click()
     }
     await other.app.close()

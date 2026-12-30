@@ -26,6 +26,7 @@ use serde_json::Value;
 
 use crate::{
     Active, Engine, Error, Result,
+    clock::there,
     disappearing::{now, sane},
     rooms, trust,
 };
@@ -173,8 +174,8 @@ impl Active {
             return Ok(());
         }
         let word = Gone {
-            // Whoever's clock is behind means everything that was said until now all the same.
-            at: now().max(self.newest(room).await),
+            // By the server's clock, like the times of the messages. What this device has read counts in any case.
+            at: there().max(self.newest(room).await),
             tell: Some(TRIES),
             told: 0,
             next: 0,
@@ -335,7 +336,7 @@ impl Active {
             .ok_or_else(|| Error::bad_request("It’s empty."))?;
         let word = Gone {
             // A clock that is ahead doesn't reach into the future.
-            at: at.min(now()),
+            at: at.min(there()),
             tell: None,
             told: 0,
             next: 0,

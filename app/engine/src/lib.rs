@@ -223,6 +223,14 @@ impl Engine {
             }
             tokio::time::sleep(tries * Duration::from_millis(600)).await;
         };
+        // Two commands can wait for the same answer of the server. If it can't be saved, only the first
+        // one hears why, and for the other one it looks as if the server had said nothing.
+        let answer = match answer {
+            Err(error) if error.code == "offline" && ["rooms", "people"].contains(&area) => {
+                Err(self.full_disk().await.unwrap_or(error))
+            }
+            answer => answer,
+        };
         // Someone locked the app or signed out meanwhile. What this found, or why it broke off, is no
         // longer for the screen. That something is done says nothing, and whoever hears that a
         // message wasn't taken sends it again.
@@ -245,17 +253,18 @@ impl Engine {
         }
         loop {
             tokio::time::sleep(Duration::from_secs(7)).await;
-            let file = self.0.dir.join("space.tmp");
-            let written = tokio::fs::write(&file, vec![0; 256 * 1024]).await;
-            let _ = tokio::fs::remove_file(&file).await;
-            if let Some(full) = written
-                .err()
-                .as_ref()
-                .and_then(|error| error::of_a_full_disk(error))
-            {
+            if let Some(full) = self.full_disk().await {
                 return full;
             }
         }
+    }
+
+    async fn full_disk(&self) -> Option<Error> {
+        let file = self.0.dir.join("space.tmp");
+        let written = tokio::fs::write(&file, vec![0; 256 * 1024]).await;
+        let _ = tokio::fs::remove_file(&file).await;
+        let error = written.err()?;
+        error::of_a_full_disk(&error)
     }
 
     async fn carry_out(&self, area: &str, command: &str, args: Value) -> Result<Option<Value>> {
