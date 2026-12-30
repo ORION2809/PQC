@@ -231,6 +231,21 @@ export const MOVES = {
       if (!(await until(async () => !(await g.look()).dialogs.length, 15_000))) { const { problems } = await g.look(); await shut(g); return { note: `no chat: ${problems}` } }
     },
   },
+  /** From a group to one of its people alone. */
+  writealone: {
+    often: 0.5, async plan(g, c) { const room = c.dice.pick((await chats(g)).filter((one) => !one.direct)); return room && { room: room.id, nth: c.dice.between(0, 7) } },
+    async go(g, { room, nth }) {
+      await details(g, room)
+      const all = g.page.locator('.details .person'), count = await all.count()
+      if (!count) throw new Skip('nobody there')
+      const who = await all.nth(nth % count).locator('small').first().textContent()
+      if (who === g.owner.user) throw new Skip('that’s me')
+      await all.nth(nth % count).click(); await wait(400)
+      await g.page.getByRole('menuitem', { name: 'Send a message', exact: true }).click()
+      const contact = async () => { const { room: now } = await g.look(); return (await g.rooms())?.find((one) => one.id === now)?.contact }
+      if (!(await until(async () => (await contact()) === who, 20_000))) return { note: `no chat with ${who}: ${(await g.look()).problems}` }
+    },
+  },
   newgroup: {
     often: 0.5, async plan(g, c) { const all = others(c, g); const many = c.dice.between(1, Math.min(6, all.length)); return all.length ? { name: `${c.dice.pick(GROUPS)} ${c.dice.between(10, 99)}`, who: all.toSorted(() => c.dice.next() - 0.5).slice(0, many).map((one) => one.user) } : null },
     async go(g, { name, who }) {

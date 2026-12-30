@@ -547,9 +547,10 @@ const BUGS = {
       await until(async () => (await g.messages()).at(-1)?.text === 'new 5', 30_000)
       const over = new Promise((done) => cdp.once('Tracing.tracingComplete', done))
       await cdp.send('Tracing.end'); await over
-      const parts = Math.max(...events.filter((event) => event.name === 'UpdateLayoutTree').map((event) => event.args?.elementCount ?? 0))
+      const parts = events.filter((event) => event.name === 'UpdateLayoutTree').map((event) => event.args?.elementCount ?? 0).toSorted((a, b) => b - a)
       const rows = await g.page.locator('.message').count()
-      return { there: parts > 600 || rows > 150, seen: { partsStyledAtOnce: parts, messagesDrawn: rows } }
+      // Once is fine: many at a time can come with a gap, and then the chat begins anew. Five messages are five times.
+      return { there: parts[2] > 600 || rows > 150, seen: { partsStyledAtOnce: parts.slice(0, 5), messagesDrawn: rows } }
     },
   },
   B30: {
