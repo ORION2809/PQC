@@ -4639,6 +4639,26 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { for (const g of [ann, cleo]) if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
     },
   },
+  B215: {
+    words: 'With the keyboard alone an emoji takes up to 150 presses of Tab: the arrow keys do nothing there',
+    async run({ ann, pair }) {
+      const { page } = ann
+      const at = () => page.evaluate(() => document.activeElement?.textContent?.trim() || document.activeElement?.getAttribute('aria-label') || document.activeElement?.tagName)
+      await ann.enter(pair); await ann.field.fill(''); await ann.field.focus()
+      const press = async (...keys) => { for (const key of keys) { await page.keyboard.press(key); await wait(60) } }
+      await press('Tab')
+      if ((await at()) !== 'Emoji') return { there: null, seen: await at() }
+      await press('Enter'); await wait(200)
+      const first = await at(); await press('ArrowRight', 'ArrowDown')
+      const second = await at(); await press('ArrowUp')
+      const third = await at(); await press('Escape'); await wait(200)
+      const after = await at(); await press('Enter'); await wait(200); await press('ArrowRight')
+      const picked = await at(); await press('Enter'); await wait(300)
+      const text = await ann.field.inputValue(); await ann.field.fill(''); await ann.tidy()
+      const seen = { first, second, third, after, picked, text }
+      return { there: !(first !== 'Emoji' && second !== first && third !== second && after === 'Emoji' && picked && text === picked), seen }
+    },
+  },
   B212: {
     words: 'Someone blocks a person whose messages in a group they haven’t read: nobody sees those messages any more, but the group counts them as unread for ever',
     async run({ ann }, c) {
