@@ -25,12 +25,26 @@ const USUAL = 17
 if (/iPhone|iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)) {
   const line = document.createElement('div')
   line.setAttribute('aria-hidden', 'true')
-  line.style.cssText = 'position: fixed; visibility: hidden; pointer-events: none; font: -apple-system-body'
+  line.style.cssText = 'position: fixed; visibility: hidden; pointer-events: none; -webkit-text-size-adjust: none; font: -apple-system-body'
   line.textContent = 'x'
+  // On a phone only the letters grow. If the space between things grew as well, the screen would be full of it.
+  // An iPad doesn't know this and has more room, so everything grows there.
+  const tall = (adjust: string) => {
+    const word = document.createElement('div')
+    word.textContent = 'x'
+    word.style.cssText = `position: fixed; visibility: hidden; font-size: 20px; -webkit-text-size-adjust: ${adjust}`
+    document.body.append(word)
+    const { height } = word.getBoundingClientRect()
+    word.remove()
+    return height
+  }
+  const lettersOnly = tall('200%') > 1.5 * tall('100%')
   // It changes while the app is open, too.
   new ResizeObserver(() => {
-    const size = parseFloat(getComputedStyle(line).fontSize) / USUAL
-    root.style.setProperty('--system-text', String(Math.min(2, Math.max(0.8, size)) || 1))
+    const size = Math.min(2, Math.max(0.8, parseFloat(getComputedStyle(line).fontSize) / USUAL)) || 1
+    // Not on the root: every distance is counted from its letters.
+    if (lettersOnly) document.body.style.setProperty('-webkit-text-size-adjust', `${Math.round(100 * size)}%`)
+    else root.style.fontSize = `calc(16px * var(--text-scale) * ${size})`
   }).observe(line)
   document.body.append(line)
 }

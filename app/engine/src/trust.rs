@@ -1117,7 +1117,14 @@ impl Engine {
                     let signed = is_signed(&account, sas.other_user_id(), Some(device)).await;
                     if signed && let Some(active) = account.upgrade() {
                         forget_told(&active.client, sas.other_user_id()).await;
-                        self.send_refused(&active, Some(sas.other_user_id())).await;
+                        let (engine, user) = (self.clone(), sas.other_user_id().to_owned());
+                        let account = account.clone();
+                        // Asking the server who is in those chats can take a while on a bad line.
+                        active.spawn(async move {
+                            if let Some(active) = account.upgrade() {
+                                engine.send_refused(&active, Some(&user)).await;
+                            }
+                        });
                     }
                     tell(if signed { "done" } else { "unsigned" }, json!({}));
                     if let Ok(state) = self.state().await {

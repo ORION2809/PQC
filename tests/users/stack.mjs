@@ -241,7 +241,7 @@ async function line(ports, seed, port = 0) {
       const forward = http.request({ host: '127.0.0.1', port, path: request.url, method: request.method, headers: request.headers }, (from) => {
         if (mute) { me.counts.unanswered++; from.resume(); return answer.destroy() }
         if (from.statusCode === 200 && /\/device_signing\/upload/.test(request.url)) me.counts.newKeys = (me.counts.newKeys ?? 0) + 1
-        if (what && from.statusCode === 200 && (me.mode === 'deaf' || !(me.unheard ??= new Set()).has(what))) { me.unheard?.add(what); from.resume(); return answer.destroy() }
+        if (what && from.statusCode === 200 && (me.mode === 'deaf' || !(me.unheard ??= new Set()).has(what))) { me.unheard?.add(what); me.counts.unheard = (me.counts.unheard ?? 0) + 1; from.resume(); return answer.destroy() }
         // 'code': the server took the invitation code, and its answer to that gets lost once.
         if (me.mode === 'code' && /\/register(\?|$)/.test(request.url) && (me.counts.codes = (me.counts.codes ?? 0) + 1) === 2) { from.resume(); return answer.destroy() }
         if (answer.destroyed) return

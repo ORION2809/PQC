@@ -299,6 +299,8 @@ let ring: string | null = null
 /** How long the others' devices ring. */
 const RINGS = 45_000
 
+let presses = 0
+
 /** `rings`: whether it may ring for the others if nobody is there. Not for someone who answers. */
 export async function joinCall(chat: Chat, video: boolean, { mic = true, rings = true } = {}) {
   if (!isE2EESupported()) {
@@ -306,8 +308,11 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
   }
   // Pressed twice.
   if (call.get()?.room === chat.id && call.get()?.status === 'connecting') return
+  // The last goodbye can take a while on a slow line, and nothing shows until it's through. Only the last press counts.
+  const press = ++presses
   if (call.get()) await leaveCall()
   await leaving
+  if (press !== presses) return
   Object.assign(wanted, { mic, camera: video })
   const mine = ++turn
   const over = () => turn !== mine
@@ -358,6 +363,8 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
     if (now && right && right !== now.call) return follow(now)
     if (started && chat.direct) void nobodyAnswers(mine)
     if (!started && rings) void ringIfAlone(mine, chat, video)
+    // Whoever called can have given up while this device was still connecting.
+    if (!started && !rings && live) void endWhenAlone(live.room)
   } catch (error) {
     if (over()) return
     await leaveCall()
@@ -557,6 +564,9 @@ async function joinAgain(now: Call) {
       await shareAgain(live.room)
       if (call.get()?.call !== now.call || !live) return
       void checkPictures(live.room, [])
+      void onceMore(live.room, without)
+      // The other one can have left meanwhile, and this new connection never saw them.
+      void endWhenAlone(live.room)
       return
     } catch (error) {
       console.warn('Joining the call again failed', error)
@@ -566,6 +576,23 @@ async function joinAgain(now: Call) {
   say('The call was cut off.', 'error')
   await leaveCall()
 }
+
+/** After a break a headset can take a moment to come back too. If it doesn't, the person has to know that nobody hears them. */
+async function onceMore(room: Room, without: { mic?: Error; camera?: Error }) {
+  if (!without.mic && !without.camera) return
+  const before = switched
+  await wait(4000)
+  if (live?.room !== room || recovering || switched !== before) return
+  if (without.mic) wanted.mic = true
+  if (without.camera) wanted.camera = true
+  const still = await switchOn(room)
+  if (live?.room !== room) return
+  if (still.mic) say(whyNot('microphone', still.mic, 'Allow the microphone, so that the others can hear you.'), 'error')
+  if (still.camera) say(whyNot('camera', still.camera), 'error')
+  look()
+}
+/** Goes up when the person switches something themselves. */
+let switched = 0
 
 /** Who sends a picture, and how many of its frames were shown so far. */
 async function pictures(room: Room) {
@@ -606,10 +633,11 @@ async function checkPictures(room: Room, before: string[]) {
 
 /** A call between two people is over when one leaves, but not when their connection breaks for a moment. */
 async function endWhenAlone(room: Room) {
-  const now = call.get()
+  const now = call.get(), me = userOf(room.localParticipant.identity)
   while (now?.direct && live?.room === room && ![...room.remoteParticipants.values()].some(belongs)) {
-    const { members: there } = await run<{ members: unknown[] }>('calls.members', { room: now.room }).catch(() => ({ members: [null, null] }))
-    if (there.length < 2) {
+    const { members: there } = await run<{ members: { user: string }[] }>('calls.members', { room: now.room }).catch(() => ({ members: [{ user: '' }] }))
+    // Not how many: right after a break this device may not be among them again yet.
+    if (!there.some(({ user }) => user !== me)) {
       if (live?.room !== room) return
       say('The call ended.')
       return leaveCall()
@@ -655,6 +683,7 @@ const later = (change: Partial<Call>) => {
 }
 
 export async function setMic(on: boolean) {
+  switched++
   wanted.mic = on
   if (later({ mic: on }) && (on || !live)) return
   await attempt(whileSwitching(live!.room.localParticipant.setMicrophoneEnabled(on)).catch((error) => {
@@ -664,6 +693,7 @@ export async function setMic(on: boolean) {
 }
 
 export async function setCamera(on: boolean) {
+  switched++
   wanted.camera = on
   if (later({ camera: on }) && (on || !live)) return
   await attempt(whileSwitching(live!.room.localParticipant.setCameraEnabled(on)).catch((error) => {
@@ -703,6 +733,8 @@ export async function setScreen(on: boolean) {
     } catch (error) {
       // Most often the connection broke, and the choice needn't be made again for that.
       console.warn('The screen isn’t shared yet', error)
+      // From here on only copies go out, and nobody would stop these: the system said for ever that the screen is seen.
+      tracks.forEach((track) => track.stop())
       const same = () => here() && live?.room === room && !recovering && !live.rebuilt
       await wait(500)
       for (let tries = 0; same() && room.state !== 'connected' && tries < 60; tries++) await wait(500)

@@ -35,7 +35,8 @@ class CallService : Service() {
         if (intent == null) {
             // Android ended the app, mostly because it needed the memory, and brought back only this.
             if (!MainActivity.opened) sayClosed(this)
-            stopSelf()
+            // Not if the page has asked for the service again meanwhile.
+            stopSelf(startId)
             return START_NOT_STICKY
         }
         val call = intent.getBooleanExtra(CALL, false)
@@ -157,6 +158,8 @@ class CallService : Service() {
 /** The phone was started again, or the app was updated. Nothing may open it then but the person. */
 class AfterStart : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        // Android says so minutes after the start, and the person may have opened the app by then.
+        if (MainActivity.opened) return
         if (intent.action in listOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)) CallService.sayClosed(context)
     }
 }

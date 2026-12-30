@@ -3,7 +3,7 @@ import { type KeyboardEvent, useDeferredValue, useEffect, useMemo, useRef, useSt
 import { Avatar, Button, composing, Confirm, Dots, Empty, IconButton, Mark, Menu, spot, useHold } from '../parts/basics'
 import { run } from '../engine'
 import { gist, OVER, people, shortName, when } from '../format'
-import { folded, twins } from '../names'
+import { direction, folded, twins } from '../names'
 import { missedCall } from '../notes'
 import { app, attempt, connection, leftOver, ofAccount, openChat, openRoom, readReceipts, rooms, stillWaits, today, typing, useStore } from '../store'
 import type { Content, RoomSummary } from '../types'
@@ -22,7 +22,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const [menu, setMenu] = useState<{ room: RoomSummary; x: number; y: number } | null>(null)
   const open = useStore(openRoom)
   const wanted = useDeferredValue(query.trim().toLowerCase())
-  const found = useSearch(wanted)
+  const { found, more } = useSearch(wanted)
 
   const allInvites = list?.filter((room) => room.invited) ?? []
   // Nobody can fill the whole list. The next ones come up as these are answered.
@@ -77,7 +77,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
       </header>
       <div className="search">
         <Search size={17} aria-hidden />
-        <input type="search" placeholder="Search chats and messages" aria-label="Search chats and messages" value={query} onChange={(event) => { goal.current = null; setQuery(event.target.value) }} onKeyDown={(event) => {
+        <input type="search" dir="auto" placeholder="Search chats and messages" aria-label="Search chats and messages" value={query} onChange={(event) => { goal.current = null; setQuery(event.target.value) }} onKeyDown={(event) => {
           if (composing(event) || (event.key !== 'ArrowDown' && (event.key !== 'Enter' || !query.trim()))) return
           event.preventDefault()
           // On a phone, Enter only puts the keyboard away.
@@ -134,12 +134,13 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
                     <Avatar name={message.room_name} seed={message.room} />
                     <span className="chat-main">
                       <span className="chat-top"><b>{message.room_name}</b><time>{when(message.at)}</time></span>
-                      <span className="chat-bottom"><span className="preview">{message.sender === state.user_id ? 'You: ' : ''}{gist(message.content, state.user_id)}</span></span>
+                      <span className="chat-bottom"><span className="preview" dir={direction(message.content.text)}>{message.sender === state.user_id ? 'You: ' : ''}{gist(message.content, state.user_id)}</span></span>
                     </span>
                   </button>
                 </li>
               ))}
             </ul>
+            {more && <p className="note">These are the newest 20 of each chat. Add a word to find older ones.</p>}
           </>
         )}
         {list && !shown.length && !(invites.length && !wanted) && found?.length === 0 && (
@@ -152,23 +153,23 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
 }
 
 /** `null` as long as nobody knows. Then nobody can say that nothing was found. */
-function useSearch(query: string): Found[] | null {
-  const [answer, setAnswer] = useState<{ query: string; results: Found[] }>({ query: '', results: [] })
+function useSearch(query: string): { found: Found[] | null; more: boolean } {
+  const [answer, setAnswer] = useState<{ query: string; results: Found[]; more?: boolean }>({ query: '', results: [] })
   // One letter finds everything, but one Chinese character is a word, and so is an emoji.
   const short = query.length < 2 && query < '\u0900'
   useEffect(() => {
     if (short) return
     let current = true
     const wait = setTimeout(async () => {
-      const found = await attempt(run<{ results: Found[] }>('timeline.search', { query }))
-      if (current) setAnswer({ query, results: found?.results ?? [] })
+      const found = await attempt(run<{ results: Found[]; more?: boolean }>('timeline.search', { query }))
+      if (current) setAnswer({ query, results: found?.results ?? [], more: found?.more })
     }, 220)
     return () => {
       current = false
       clearTimeout(wait)
     }
   }, [query])
-  return useMemo(() => (short ? [] : answer.query === query ? answer.results : null), [query, answer])
+  return useMemo(() => ({ found: short ? [] : answer.query === query ? answer.results : null, more: Boolean(!short && answer.more) }), [query, answer])
 }
 
 function moveInList(event: KeyboardEvent<HTMLUListElement>) {
@@ -221,7 +222,7 @@ function ChatRow({ room, twin, me, index, onMenu }: { room: RoomSummary; twin: b
             {room.at && <time>{when(room.at)}</time>}
           </span>
           <span className="chat-bottom">
-            <span className="preview">
+            <span className="preview" dir={room.over || writing ? undefined : direction(draft && !open ? draft : preview?.content.text)}>
               {room.over ? OVER : writing ? <i className="writing">{room.direct ? 'typing' : 'someone is typing'}<Dots /></i> : draft && !open ? <><i className="draft">Draft:</i> {draft}</> : preview ? <>{['message', 'deleted'].includes(preview.content.kind) ? who : ''}{missedCall(room) ?? gist(preview.content, me, preview.sender, preview.name)}</> : room.at ? '' : 'No messages yet'}
             </span>
             {preview?.state === 'failed' && <span className="failed-dot" title="Not sent">!</span>}
@@ -281,7 +282,8 @@ function RoomMenu({ room, x, y, onClose }: { room: RoomSummary; x: number; y: nu
           ? { icon: MailOpen, label: 'Mark as read', run: async () => {
               if (!room.unread) return void attempt(run('rooms.mark_unread', { room: room.id, on: false }))
               // The list stays on the screen: nobody asked to see the chat.
-              await attempt(run('timeline.open', { room: room.id }).then(() => run('timeline.read', { room: room.id, quietly: !readReceipts.get() })))
+              // The one on the screen is open already, and opened anew here it would hear nothing more.
+              await attempt((room.id === openRoom.get() ? Promise.resolve() : run('timeline.open', { room: room.id })).then(() => run('timeline.read', { room: room.id, quietly: !readReceipts.get() })))
             } }
           : { icon: Mail, label: 'Mark as unread', run: flip('rooms.mark_unread', true) },
         room.pinned ? { icon: PinOff, label: 'Unpin', run: flip('rooms.pin', false) } : { icon: Pin, label: 'Pin', run: flip('rooms.pin', true) },

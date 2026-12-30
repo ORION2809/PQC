@@ -206,10 +206,14 @@ impl Engine {
             // The device slept, or is in another network. The old connection can be dead by now, and
             // nothing would come over it until it's given up.
             "app.wake" => {
+                // On a phone that comes back the app lock can close the account at this very moment.
+                // Started after that, the old account would go on for ever behind the lock.
+                let _guard = self.0.switching.lock().await;
                 let active = self.active().await?;
                 active.client.use_new_connections(crate::http::client());
                 active.sync.stop().await;
                 active.news.missed();
+                active.look_at_endings();
                 active.sync.start().await;
                 active.client.send_queue().set_enabled(true).await;
                 done()
@@ -605,7 +609,7 @@ impl Engine {
         }))
     }
 
-    fn store_dir(&self) -> std::path::PathBuf {
+    pub(crate) fn store_dir(&self) -> std::path::PathBuf {
         self.0.dir.join("store")
     }
 
@@ -1079,7 +1083,10 @@ impl Engine {
         self.watch_connection(&active);
         crate::clock::watch(&active);
         self.watch_rooms(&active);
-        active.spawn(crate::rooms::mark_begun_chats(client.clone()));
+        let state = active.sync.state();
+        active.spawn(crate::rooms::mark_begun_chats(client.clone(), move || {
+            state.get()
+        }));
         self.watch_gone(&active);
         self.watch_spent_keys(&active);
         self.watch_trust(&active);

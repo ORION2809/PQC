@@ -433,7 +433,7 @@ if (phone) {
 if (phone === 'ios') {
   await step(['U5'], 'Larger letters in the iPhone’s settings show in the app at once', async () => {
     const size = (name) => execFileSync('xcrun', ['simctl', 'ui', 'booted', 'content_size', name])
-    const letters = () => T.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize))
+    const letters = () => T.evaluate(() => { const line = document.createElement('p'); line.textContent = 'x'; document.body.append(line); const { height } = line.getBoundingClientRect(); line.remove(); return height })
     const box = T.getByRole('textbox', { name: 'Message', exact: true }), before = await letters()
     await box.fill('Half a sentence')
     size('accessibility-large')
@@ -442,6 +442,9 @@ if (phone === 'ios') {
       await box.waitFor()
       check((await box.inputValue()) === 'Half a sentence', 'what was being written is gone')
       check(await T.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the page is wider than the screen')
+      // Only the letters grow, so there is room for words in the text box and in the name above.
+      const room = await T.evaluate(() => ({ box: document.querySelector('.composer textarea').clientWidth, name: document.querySelector('.conversation-title').clientWidth, whole: innerWidth }))
+      check(room.box > room.whole * 0.4 && room.name > room.whole * 0.4, `no room is left for words: ${JSON.stringify(room)}`)
     } finally {
       size('large')
     }
@@ -1108,7 +1111,7 @@ await step(['A2', 'P6'], 'A second device is approved with the recovery key and 
   await second.say('Sent from my new phone')
   await tomas.chat('Mira').click()
   await tomas.sees('Sent from my new phone')
-  await until(async () => (await second.page.getByText('doesn’t have the key').count()) === 0, 'some history is missing')
+  await until(async () => (await second.page.getByText(/doesn’t have the key|around the time you were added/).count()) === 0, 'some history is missing')
 })
 await step(['A3'], 'The device list renames and removes a device', async () => {
   await settings(mira, 'Devices')

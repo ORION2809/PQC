@@ -14,7 +14,7 @@ use matrix_sdk::{
     ruma::{
         Int, OwnedRoomId, OwnedUserId, UserId,
         api::client::{
-            membership::joined_members,
+            membership::{joined_members, joined_rooms},
             room::create_room::v3::{Request as CreateRoom, RoomPreset},
             state::get_state_event_for_key,
         },
@@ -30,6 +30,7 @@ use matrix_sdk::{
     },
 };
 use matrix_sdk_base::{RoomInfoNotableUpdateReasons, latest_event::LatestEventValue as BaseLatest};
+use matrix_sdk_ui::sync_service::State;
 use matrix_sdk_ui::timeline::{
     LatestEventValue, LatestEventValueLocalState, RoomExt, TimelineDetails,
 };
@@ -157,6 +158,10 @@ impl Engine {
                         break;
                     }
                 }
+                // Begun when the connection broke off, and nobody heard whether it was made.
+                if existing.is_none() && begun(client).await.contains(&user) {
+                    existing = late_chat(client, &user).await?;
+                }
                 if existing.is_none() {
                     self.must_be_reachable(&active, &user).await?;
                     existing = accept_from(&active, &user).await;
@@ -166,7 +171,12 @@ impl Engine {
                     None => {
                         change_begun(client, |all| all.push(user.clone())).await;
                         let made = create(client, None, None, vec![user.clone()]).await;
-                        change_begun(client, |all| all.retain(|one| *one != user)).await;
+                        if made.as_ref().is_err_and(|error| error.code == "offline") {
+                            let state = active.sync.state();
+                            active.spawn(mark_begun_chats(client.clone(), move || state.get()));
+                        } else {
+                            change_begun(client, |all| all.retain(|one| *one != user)).await;
+                        }
                         let made = made?;
                         is_with(&made, &user).await?;
                         *last = Some((user, made.room_id().to_owned(), Instant::now()));
@@ -618,47 +628,82 @@ async fn change_begun(client: &Client, change: impl FnOnce(&mut Vec<OwnedUserId>
 }
 
 /// Finish what was cut short.
-pub(crate) async fn mark_begun_chats(client: Client) {
-    let people = begun(&client).await;
+pub(crate) async fn mark_begun_chats(client: Client, state: impl Fn() -> State) {
+    let mut people = begun(&client).await;
     // The new room comes with the first news.
     for wait in [2, 5, 20, 60] {
         if people.is_empty() {
             return;
         }
+        // Without a connection no news come, and nobody can say that the room was never made.
+        while !matches!(state(), State::Running) {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
         tokio::time::sleep(Duration::from_secs(wait)).await;
-        for room in client.joined_rooms() {
-            let is_ours = room
-                .creators()
-                .is_some_and(|all| all.iter().any(|one| one == room.own_user_id()));
-            if !is_ours
-                || contact(&room).is_some()
-                || room.name().is_some_and(|name| !name.is_empty())
-            {
-                continue;
-            }
-            for person in &people {
-                let there = room.get_member_no_sync(person).await;
-                if !there.is_ok_and(|there| there.is_some()) {
-                    continue;
-                }
-                let account = client.account();
-                match account
-                    .mark_as_dm(room.room_id(), std::slice::from_ref(person))
-                    .await
-                {
-                    Ok(()) => {
-                        if let Err(error) = is_with(&room, person).await {
-                            tracing::warn!("A chat for two isn't remembered yet: {error}");
-                        }
-                        return change_begun(&client, |all| all.retain(|one| one != person)).await;
-                    }
-                    Err(error) => tracing::warn!("A chat for two isn't marked yet: {error}"),
-                }
+        let mut left = Vec::new();
+        for person in people {
+            match begun_with(&client, &person).await {
+                Some(room) if mark_begun(&client, &room, &person).await.is_ok() => (),
+                _ => left.push(person),
             }
         }
+        people = left;
     }
-    // The room was never made.
-    change_begun(&client, |all| all.retain(|one| !people.contains(one))).await;
+    if matches!(state(), State::Running) {
+        // The room was never made.
+        change_begun(&client, |all| all.retain(|one| !people.contains(one))).await;
+    }
+}
+
+/// The chat for two that this device began, but never marked as one.
+async fn begun_with(client: &Client, person: &UserId) -> Option<Room> {
+    for room in client.joined_rooms() {
+        let is_ours = room
+            .creators()
+            .is_some_and(|all| all.iter().any(|one| one == room.own_user_id()));
+        if is_ours
+            && contact(&room).is_none()
+            && room.name().is_none_or(|name| name.is_empty())
+            && room.active_members_count() <= 2
+            // The server names the members of a new room only when it's asked.
+            && let Ok(Some(_)) = crate::error::soon(room.get_member(person)).await
+        {
+            return Some(room);
+        }
+    }
+    None
+}
+
+async fn mark_begun(client: &Client, room: &Room, person: &OwnedUserId) -> Result<()> {
+    let account = client.account();
+    let marked = account.mark_as_dm(room.room_id(), std::slice::from_ref(person));
+    if let Err(error) = marked.await {
+        tracing::warn!("A chat for two isn't marked yet: {error}");
+        return Err(error.into());
+    }
+    if let Err(error) = is_with(room, person).await {
+        tracing::warn!("A chat for two isn't remembered yet: {error}");
+    }
+    change_begun(client, |all| all.retain(|one| one != person)).await;
+    Ok(())
+}
+
+/// Someone taps the person again after a break. The chat may have been made after all, and be on
+/// its way here. A second one would send them a second invitation.
+async fn late_chat(client: &Client, person: &OwnedUserId) -> Result<Option<Room>> {
+    let there = client.send(joined_rooms::v3::Request::new()).await?;
+    let known = |id: &OwnedRoomId| client.get_room(id).is_some();
+    for _ in 0..40 {
+        if let Some(room) = begun_with(client, person).await {
+            mark_begun(client, &room, person).await?;
+            return Ok(Some(room));
+        }
+        if there.joined_rooms.iter().all(known) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    Ok(None)
 }
 
 /// With whom the chat is, if it's one for two.

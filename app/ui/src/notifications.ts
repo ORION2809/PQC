@@ -4,7 +4,7 @@ import { gist } from './format'
 import { inApp } from './engine'
 import { unmarked } from './names'
 import { hasPassed } from './shown'
-import { notify, openChat, openRoom, recoveryKept, rooms, Store } from './store'
+import { app, notify, openChat, openRoom, recoveryKept, rooms, Store } from './store'
 import { closeWindows, inView, PHONE } from './system'
 import type { AppState, RoomSummary } from './types'
 
@@ -61,8 +61,9 @@ export function useNotifications(state: AppState) {
         // The number alone isn't enough: reading one message and getting the next can arrive as one change.
         const newer = room.unread > 0 && (room.at ?? 0) > (old?.at ?? 0) && room.preview?.content.kind === 'message' && !room.preview.content.edited
         const isNew = room.invited ? !old && !waiting(room.inviter?.user_id) : room.unread > (old?.unread ?? 0) || newer
-        const looking = inView() && openRoom.get() === room.id
-        if (isNew && !room.muted && !looking && !room.preview?.own && room.preview?.content.kind !== 'blocked') show(room, me)
+        const { at } = shown.get(room.id) ?? {}
+        // What was missed comes in parts after a break, and each makes the number higher. The newest message is the same.
+        if (isNew && (room.invited || at !== (room.at ?? 0)) && isForNow(room)) announce(room, me)
       }
       before = new Map(list.map((room) => [room.id, room]))
     })
@@ -82,6 +83,29 @@ function follow(room: string) {
   closeWindows()
   call.set((now) => now && { ...now, small: true })
   void openChat(room)
+}
+
+const isForNow = (room: RoomSummary) => !room.muted && !room.preview?.own && room.preview?.content.kind !== 'blocked' && !(inView() && openRoom.get() === room.id)
+
+/** How long a chat that was just heard keeps still. After that the newest message speaks for all that came meanwhile. */
+const PAUSE = 4000
+const heard = new Map<string, number>()
+const later = new Set<string>()
+
+/** Whoever writes five short messages, or a device that is back after a day, makes one or two sounds and not fifty. */
+function announce(room: RoomSummary, me: string) {
+  const wait = (heard.get(room.id) ?? 0) + PAUSE - Date.now()
+  if (wait <= 0 || wait > PAUSE) {
+    heard.set(room.id, Date.now())
+    return show(room, me)
+  }
+  if (later.has(room.id)) return
+  later.add(room.id)
+  setTimeout(() => {
+    later.delete(room.id)
+    const now = rooms.get()?.find((one) => one.id === room.id)
+    if (now && (now.unread > 0 || now.invited) && app.get().user_id === me && isForNow(now) && shown.get(now.id)?.at !== (now.at ?? 0)) announce(now, me)
+  }, wait + 10)
 }
 
 function show(room: RoomSummary, me: string) {
@@ -168,9 +192,11 @@ if (inApp && /Android/.test(navigator.userAgent)) {
   }).catch(() => {})
 }
 
+const MAC = /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints < 2
 if (inApp) {
   void import('@tauri-apps/api/core').then(({ addPluginListener }) => {
-    void addPluginListener('notification', 'actionPerformed', ({ notification }: { notification?: { extra?: { room?: string } } }) => {
+    // See the shell's lib.rs for why not on a Mac.
+    if (!MAC) void addPluginListener('notification', 'actionPerformed', ({ notification }: { notification?: { extra?: { room?: string } } }) => {
       if (notification?.extra?.room) follow(notification.extra.room)
     })
     // What was read needs no notification any more.

@@ -30,7 +30,10 @@ use matrix_sdk::{
 use matrix_sdk_ui::timeline::EventTimelineItem;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::{
+    io::AsyncWriteExt,
+    sync::{Mutex, Semaphore},
+};
 
 use crate::{Active, Engine, Error, Result, disappearing::now};
 
@@ -142,6 +145,9 @@ struct Waiting {
     /// Only when someone asks for it, or on another day.
     later: bool,
     tries: u8,
+    /// The disk was full the last time. That's nothing against the file.
+    #[serde(default)]
+    no_space: bool,
     #[serde(default)]
     small: bool,
     /// Who sent it, unless it was this user.
@@ -150,12 +156,34 @@ struct Waiting {
 }
 
 impl Waiting {
+    /// Only what the file itself is to blame for counts as a try.
+    fn failed(&mut self, error: &Error) {
+        self.no_space = error.code == "disk_full";
+        self.tries += u8::from(!self.no_space && !error.is_for_now());
+    }
+
     /// Whether it doesn't come by itself now.
     fn is_too_much(&self, today: &Fetched) -> bool {
         self.tries >= TRIES
             || self.size.is_some_and(|size| size > LIMITS.file)
             || today.is_full(self.from.as_deref(), self.size.unwrap_or(0))
     }
+}
+
+/// Whether so much fits on the disk. No system says it in the same way, so it's tried.
+async fn has_space(dir: &std::path::Path, size: u64) -> bool {
+    let test = dir.join("space.tmp");
+    let write = async {
+        let mut file = tokio::fs::File::create(&test).await?;
+        let some = vec![1; 1 << 20];
+        for _ in 0..=size >> 20 {
+            file.write_all(&some).await?;
+        }
+        file.sync_all().await
+    };
+    let fits = write.await.is_ok();
+    let _ = tokio::fs::remove_file(&test).await;
+    fits
 }
 
 /// Everyone in a chat knows where its files are and can name them again in a message of their own.
@@ -411,6 +439,11 @@ impl Engine {
         };
         let most = at_most(&one.source, one.size, one.small).min(LIMITS.file);
         let enough = one.is_too_much(&active.fetched_today().await);
+        // Fetched for nothing every hour it would only cost the person's data.
+        if one.no_space && !enough && !has_space(&self.store_dir(), one.size.unwrap_or(most)).await
+        {
+            return;
+        }
         if enough && is_cached(&active.client, &one.source).await {
             // Sent from this device, for example.
             return self.is_here(active, file).await;
@@ -429,16 +462,16 @@ impl Engine {
                     if error.code == "not_found" {
                         return self.is_here(active, file).await;
                     }
-                    one.tries += u8::from(error.code != "offline");
+                    one.failed(&error);
                 }
             }
         }
-        let later = enough || one.tries >= TRIES;
+        let later = enough || one.tries >= TRIES || one.no_space;
         let changed = later != one.later;
         active
             .change_waiting(|all| {
                 if let Some(now) = all.iter_mut().find(|now| is(&now.source, file)) {
-                    (now.later, now.tries) = (later, one.tries);
+                    (now.later, now.tries, now.no_space) = (later, one.tries, one.no_space);
                 }
             })
             .await;
@@ -565,6 +598,7 @@ impl Active {
                         size: *size,
                         later: false,
                         tries: 0,
+                        no_space: false,
                         small: *small,
                         from: from.clone(),
                     });
@@ -732,7 +766,15 @@ mod tests {
         let mut file: Waiting = serde_json::from_value(saved).unwrap();
         let mut today: Fetched = serde_json::from_value(json!({ "day": 1, "bytes": 0 })).unwrap();
         assert!(!file.is_too_much(&today));
-        file.tries = TRIES;
+        // A full disk, or a server that's away, is nothing against the file.
+        for code in ["disk_full", "offline", "server", "slow_down"] {
+            for _ in 0..TRIES {
+                file.failed(&Error::new(code, ""));
+            }
+            assert!(!file.is_too_much(&today));
+            assert_eq!(file.no_space, code == "disk_full");
+        }
+        file.failed(&Error::new("unknown", ""));
         assert!(file.is_too_much(&today));
         file.tries = 0;
 

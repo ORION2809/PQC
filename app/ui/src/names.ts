@@ -115,6 +115,11 @@ export function tidy<T>(value: T): T {
   return value
 }
 
+const LETTER = /\p{L}/u
+const FROM_RIGHT = /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Adlam}]/u
+/** Whether a text is written from right to left, as in Arabic and Hebrew. Its first letter says it. */
+export const direction = (text: string | null | undefined) => (FROM_RIGHT.test(LETTER.exec(text ?? '')?.[0] ?? '') ? ('rtl' as const) : undefined)
+
 /** For a search by name: “Jose” finds José, and “istanbul” finds İstanbul. Signs that make another word, as in Hindi, stay. */
 export const folded = (text: string) =>
   text.normalize('NFKD').replace(/[\u0300-\u036f\u064b-\u065f\u0670]/g, '').toLowerCase().replace(/[\u0300-\u036f]/g, '').replaceAll('ı', 'i').normalize('NFC')

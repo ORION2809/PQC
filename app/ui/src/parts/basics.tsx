@@ -111,10 +111,15 @@ export const composing = (event: ReactKeyboardEvent) => event.nativeEvent.isComp
 /** Goes up when a window opens or closes that lies over all others, whatever their z-index. */
 export const layers = new Store(0)
 export function modal(dialog: HTMLDialogElement) {
+  const before = document.activeElement as HTMLElement | null
   dialog.showModal()
   layers.set((n) => n + 1)
   return () => {
     dialog.close()
+    // It's out of the page by now, and then the browser doesn't bring the focus back: what is typed next would be lost.
+    // On a phone that could bring up a keyboard that was put away.
+    const isBack = document.activeElement && document.activeElement !== document.body
+    if (!isBack && before?.isConnected && !(matchMedia('(pointer: coarse)').matches && before.matches('input, textarea'))) before.focus({ preventScroll: true })
     layers.set((n) => n + 1)
   }
 }

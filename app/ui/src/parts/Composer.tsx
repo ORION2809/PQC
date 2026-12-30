@@ -4,7 +4,7 @@ import { flushSync } from 'react-dom'
 import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
-import { fileName, folded, mentionedIn } from '../names'
+import { direction, fileName, folded, mentionedIn } from '../names'
 import { app, attempt, draftOf, handOver, keepDraft, keepVoice, say, sendVoice, unsentVoices, useStore } from '../store'
 import { watchDrops } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
@@ -58,9 +58,14 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
       if (recording.current) void keepVoice(room.id, recording.current)
     }
   }, [])
+  const starting = useRef(false)
   async function record() {
+    // A headset can take a moment. Whoever presses again meanwhile would get a second one that never ends.
+    if (starting.current) return
+    starting.current = true
     hush()
     const voice = await attempt(VoiceRecorder.start(() => {}))
+    starting.current = false
     if (gone.current) return void voice?.cancel()
     recording.current = voice ?? null
     setVoice(voice ?? null)
@@ -277,8 +282,9 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   }, [])
 
   async function sendSound(ready: Ready) {
-    const answered = editing
-    onEditing(null)
+    // Someone can pick a message to change while they speak. That waits until the voice message is gone.
+    const answered = editing?.kind === 'reply' ? editing : null
+    if (answered) onEditing(null)
     setUnsent(null)
     const sent = await sendVoice(room.id, ready, { reply_to: answered?.item.event, disappearing })
     if (sent || !latest.current.here) return
@@ -289,7 +295,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     return <Recording voice={voice} onStop={() => (recording.current = null)} onEnd={(ready) => {
       setVoice(null)
       if (ready) void sendSound(ready)
-      else onEditing(null)
+      else if (editing?.kind === 'reply') onEditing(null)
     }} />
   }
   // Whoever spoke for three minutes doesn't want to say it all again.
@@ -322,7 +328,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
         <div className="editing">
           <span>
             <b>{editing.kind === 'edit' ? 'Edit message' : `Reply to ${editing.item.own ? 'yourself' : (editing.item.name ?? nameOf(editing.item.sender))}`}</b>
-            <small>{gist(editing.item, me)}</small>
+            <small dir={direction(editing.item.text)}>{gist(editing.item, me)}</small>
           </span>
           <IconButton icon={X} label="Stop" size={17} onClick={() => onEditing(null)} />
         </div>
@@ -333,6 +339,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
         <input ref={picker} type="file" multiple hidden data-testid="files" onChange={(event) => { add(event.target.files); event.target.value = '' }} />
         <div className="composer-field">
           <textarea
+            dir="auto"
             ref={box}
             rows={1}
             value={text}
@@ -497,7 +504,7 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
           </figure>
         ))}
       </div>
-      <input value={caption} onChange={(event) => setCaption(event.target.value)} placeholder="Add a caption" aria-label="Caption" onKeyDown={onEnter(send)} autoFocus />
+      <input dir="auto" value={caption} onChange={(event) => setCaption(event.target.value)} placeholder="Add a caption" aria-label="Caption" onKeyDown={onEnter(send)} autoFocus />
       {pictures && (
         <label className="check"><input type="checkbox" checked={original} onChange={(event) => setOriginal(event.target.checked)} />
           <span>Send the original<small>It keeps what the camera wrote into it, like the place and the device.</small></span></label>

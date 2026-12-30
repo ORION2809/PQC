@@ -5,9 +5,9 @@
 //! shows.
 
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use matrix_sdk::{
@@ -18,7 +18,7 @@ use matrix_sdk::{
 use matrix_sdk_ui::timeline::{EncryptedMessage, MsgLikeKind, TimelineItem, TimelineItemContent};
 use tokio::sync::Semaphore;
 
-use crate::{Active, disappearing::now};
+use crate::{Active, Error, disappearing::now};
 
 /// Most keys come by themselves a moment later. Another device tries its uploads again after a
 /// minute.
@@ -28,11 +28,13 @@ const WAITS: [Duration; 4] = [
     Duration::from_secs(5 * 60),
     Duration::from_secs(30 * 60),
 ];
+/// Whoever opens a chat a day later wants the app to look again.
+const FORGOTTEN: Duration = Duration::from_secs(24 * 60 * 60);
 /// Someone who started over has thousands of messages that nothing opens any more.
 const AT_MOST: usize = 300;
 
 pub(crate) struct Missing {
-    asked: Mutex<HashSet<(OwnedRoomId, String)>>,
+    asked: Mutex<HashMap<(OwnedRoomId, String), Instant>>,
     /// Not all at once.
     turns: Arc<Semaphore>,
 }
@@ -88,9 +90,11 @@ impl Active {
         let key = (room.room_id().to_owned(), session.to_owned());
         {
             let mut asked = self.missing.asked.lock().expect("not poisoned");
-            if asked.len() >= AT_MOST || !asked.insert(key.clone()) {
+            asked.retain(|_, since| since.elapsed() < FORGOTTEN);
+            if asked.len() >= AT_MOST || asked.contains_key(&key) {
                 return;
             }
+            asked.insert(key.clone(), Instant::now());
         }
         let backup = self.client.encryption().symmetric_backup();
         let turns = self.missing.turns.clone();
@@ -98,13 +102,24 @@ impl Active {
             let (room, session) = key;
             for wait in WAITS {
                 tokio::time::sleep(wait).await;
-                let Ok(_turn) = turns.acquire().await else {
-                    return;
-                };
-                match backup.restore_one(&room, &session).await {
-                    Ok(true) => return,
-                    Ok(false) => (),
-                    Err(error) => tracing::info!("The backup didn't give a key: {error}"),
+                // Without a connection nobody knows whether the backup has it.
+                for later in std::iter::repeat_n(60, 60).chain(std::iter::repeat_n(900, 90)) {
+                    let Ok(turn) = turns.acquire().await else {
+                        return;
+                    };
+                    let found = backup.restore_one(&room, &session).await;
+                    drop(turn);
+                    match found.map_err(Error::from) {
+                        Ok(true) => return,
+                        Ok(false) => break,
+                        Err(error) => {
+                            tracing::info!("The backup didn't give a key: {error}");
+                            if !error.is_for_now() {
+                                break;
+                            }
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_secs(later)).await;
                 }
             }
         });

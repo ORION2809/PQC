@@ -5,7 +5,7 @@ import { run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, length, machine, membership, profileChange, size, thumbnail, shortName } from '../format'
 import { callWords, setting } from '../notes'
 import { hold as keep, mediaUrl, plays, useMedia, useNotHere } from '../media'
-import { elsewhere, fileName, links, pieces, plainName, steady } from '../names'
+import { direction, elsewhere, fileName, links, pieces, plainName, steady } from '../names'
 import { attempt, say } from '../store'
 import { openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote } from '../types'
@@ -65,6 +65,8 @@ type Props = {
   lastOfGroup: boolean
   /** Someone else here has the same name. */
   twin: boolean
+  /** Nothing could open this message, and it was written just as this person came into the chat. */
+  early: boolean
   readBy: string[]
   read: boolean
   /** The message that this one answers has disappeared. */
@@ -78,7 +80,7 @@ type Props = {
 
 /** In a long chat only the rows that changed are drawn again, so every prop has to stay the same
  *  thing for as long as it says the same. */
-export const MessageRow = memo(function MessageRow({ item, room, direct, over, me, nameOf, called, firstOfGroup, lastOfGroup, twin, readBy, read, quoteOver, ended, onReply, onEdit, onJump }: Props) {
+export const MessageRow = memo(function MessageRow({ item, room, direct, over, me, nameOf, called, firstOfGroup, lastOfGroup, twin, early, readBy, read, quoteOver, ended, onReply, onEdit, onJump }: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number; marked?: string; link?: string } | null>(null)
   const marked = useRef('')
   /** A phone shows no words beside the finger, so who reacted and who has read it stand in a menu too. */
@@ -119,7 +121,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
           >
             {item.forwarded && isMessage && <span className="forwarded"><Forward size={13} aria-hidden /> Forwarded</span>}
             {item.reply && <Quoted quote={item.reply} over={quoteOver} me={me} called={called} onJump={onJump} />}
-            <Body item={item} nameOf={nameOf} />
+            <Body item={item} nameOf={nameOf} early={early} />
             <span className="meta" title={exactly(item.at)}>
               {item.expires_at && <Hourglass size={11} aria-label="Disappears" />}
               {item.edited && isMessage && <span>edited</span>}
@@ -228,17 +230,17 @@ function Quoted({ quote, over, me, called, onJump }: { quote: Quote; over: boole
   return (
     <button type="button" className="quoted" onClick={() => onJump(quote.event)}>
       <b>{quote.own ? 'You' : (quote.sender ? called(quote.sender, quote.name) : (quote.name ?? 'Earlier message'))}</b>
-      <span>{over ? 'Message disappeared' : quote.content ? gist(quote.content, me) : 'Not loaded'}</span>
+      <span dir={over ? undefined : direction(quote.content?.text)}>{over ? 'Message disappeared' : quote.content ? gist(quote.content, me) : 'Not loaded'}</span>
     </button>
   )
 }
 
-function Body({ item, nameOf }: { item: Item; nameOf: (user: string) => string }) {
+function Body({ item, nameOf, early }: { item: Item; nameOf: (user: string) => string; early: boolean }) {
   switch (item.kind) {
     case 'deleted':
       return <span className="body"><Ban size={14} aria-hidden /> Message deleted</span>
     case 'undecryptable':
-      return <span className="body"><Clock3 size={14} aria-hidden /> This device doesn’t have the key for this message.</span>
+      return <span className="body"><Clock3 size={14} aria-hidden /> {early ? 'Written around the time you were added, so this device may not have got its key. Ask for it again if you need it.' : 'This device doesn’t have the key for this message.'}</span>
     case 'unprotected':
       return <span className="body"><LockKeyholeOpen size={14} aria-hidden /> Something arrived here without encryption. Nacre doesn’t show it, because anyone on the way could have written it.</span>
     case 'message':
@@ -246,7 +248,7 @@ function Body({ item, nameOf }: { item: Item; nameOf: (user: string) => string }
     default:
       return <span className="body">This version of Nacre can’t show this.</span>
   }
-  const text = item.text ? <span className="body">{linked(item.text, item.mentions, nameOf)}</span> : null
+  const text = item.text ? <span className="body" dir={direction(item.text)}>{linked(item.text, item.mentions, nameOf)}</span> : null
   if (item.type === 'text' || !item.file) return text
   return (
     <>
