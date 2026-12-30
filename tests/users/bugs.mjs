@@ -3882,6 +3882,21 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { ann.engine.line.set('good'); await ann.page.keyboard.press('Escape'); await ann.home() }
     },
   },
+  B179: {
+    words: 'Whoever writes “@” and the last name of someone in the group, or the name in their address, isn’t offered them',
+    async run({ ann, cleo, group }) {
+      const was = await cleo.page.evaluate(() => window.ear.run('account.profile').then(({ name }) => name))
+      await cleo.page.evaluate(() => window.ear.run('account.set_profile', { name: 'Philippa Marchetti' }))
+      try {
+        await ann.enter(group)
+        const field = ann.field, offered = () => ann.page.locator('.suggestions [role=option]').allInnerTexts()
+        const ask = async (word) => { await field.fill(''); await field.click(); await ann.page.keyboard.type(`and @${word}`, { delay: 30 }); return Boolean(await until(async () => (await offered()).some((one) => one.includes('Philippa')), 12_000)) }
+        const first = await ask('phil'), last = await ask('march'), address = await ask('cle')
+        await field.fill('')
+        return { there: !first ? null : !last || !address, seen: { first, last, address } }
+      } finally { await cleo.page.evaluate((name) => window.ear.run('account.set_profile', { name }), was); await ann.field.fill('').catch(() => {}); await wait(2500) }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

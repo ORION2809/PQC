@@ -7,7 +7,7 @@ import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { fileName, folded, mentionedIn } from '../names'
 import { app, attempt, draftOf, handOver, keepDraft, keepVoice, say, sendVoice, unsentVoices, useStore } from '../store'
 import { watchDrops } from '../system'
-import type { Item, RoomInfo, RoomSummary } from '../types'
+import type { Item, Person, RoomInfo, RoomSummary } from '../types'
 import { Avatar, Button, composing, Dialog, IconButton, measured, onEnter } from './basics'
 import { EmojiPicker } from './Emoji'
 
@@ -107,8 +107,10 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   // What the line above the text box says, also when the chat's setting changes at this moment.
   const disappearing = info ? (info.disappearing ?? 0) : undefined
   const people = info?.people.filter((person) => !person.me && !person.invited) ?? []
+  const begins = (person: Person) => Number(folded(person.name ?? shortName(person.user_id)).startsWith(folded(asking!.word)))
   const suggestions = asking && !room.direct
-    ? people.filter((person) => folded(person.name ?? shortName(person.user_id)).startsWith(folded(asking.word))).slice(0, 5)
+    // Some people are called by their last name, or by the one in their address.
+    ? people.filter((person) => ` ${folded(person.name ?? '')} ${folded(shortName(person.user_id))}`.includes(` ${folded(asking.word)}`)).toSorted((a, b) => begins(b) - begins(a)).slice(0, 5)
     : []
 
   // Without the list too: a draft doesn't remember what was picked, and some people type faster.
