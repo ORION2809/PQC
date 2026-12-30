@@ -6,11 +6,8 @@
 //! devices stop showing it on time by themselves.
 
 use std::{
-    collections::{BTreeMap, HashSet},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    collections::HashSet,
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -24,20 +21,19 @@ use matrix_sdk::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::{Active, Engine, Error, Result};
+use crate::{Active, Engine, Error, Result, endings::Kept};
 
 /// Inside the encrypted message: seconds until it disappears.
 pub(crate) const EXPIRES_IN: &str = "io.github.orion2809.expires_in";
 /// Nobody waits longer than a year, and sums with it can't overflow.
 pub(crate) const LONGEST: u64 = 366 * 24 * 60 * 60;
-const STORE_KEY: &[u8] = b"nacre.disappearing";
 /// How long the sender's own device has before others step in.
 const GRACE: u64 = 60 * 60 * 1000;
 const DAY: u64 = 24 * 60 * 60 * 1000;
 const TRY_AGAIN: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Ending {
+pub(crate) struct Ending {
     room: OwnedRoomId,
     /// Milliseconds since 1970.
     at: u64,
@@ -85,11 +81,8 @@ impl Ending {
 /// What is going to disappear, kept in the encrypted store.
 #[derive(Default)]
 pub(crate) struct Endings {
-    list: tokio::sync::Mutex<Option<BTreeMap<OwnedEventId, Ending>>>,
+    list: tokio::sync::Mutex<Option<Kept>>,
     changed: tokio::sync::Notify,
-    /// Something in the list isn't saved yet. A long history brings many at once, and the list is
-    /// written as a whole.
-    unsaved: AtomicBool,
     /// What someone is taking back right now.
     at_work: std::sync::Mutex<HashSet<OwnedEventId>>,
 }
@@ -282,14 +275,27 @@ impl Engine {
     async fn end_what_is_over(&self, active: &Active) -> Duration {
         let mut wait = Duration::from_secs(60 * 60);
         let mut gone = Vec::new();
-        for (id, mut ending) in active.endings().await {
-            if ending.at > now() {
-                wait = wait.min(Duration::from_millis(ending.at - now()));
-                if ending.doubt.take().is_some() {
-                    active.put_ending(&id, Some(ending)).await;
+        let mut due = Vec::new();
+        active
+            .change_endings(|all| {
+                let mut later = Vec::new();
+                for (id, ending) in all.iter() {
+                    if ending.at <= now() {
+                        due.push((id.clone(), ending.clone()));
+                        continue;
+                    }
+                    wait = wait.min(Duration::from_millis(ending.at - now()));
+                    if ending.doubt.is_some() {
+                        later.push((id.clone(), ending.clone()));
+                    }
                 }
-                continue;
-            }
+                for (id, mut ending) in later {
+                    ending.doubt = None;
+                    all.insert(id, ending);
+                }
+            })
+            .await;
+        for (id, mut ending) in due {
             if active.endings.is_at_work(&id) {
                 continue;
             }
@@ -331,7 +337,7 @@ impl Engine {
                     Ok(()) => {
                         let ending = ending.clone();
                         active
-                            .change_endings(|all| drop(all.insert(id.clone(), ending)))
+                            .change_endings(|all| all.insert(id.clone(), ending))
                             .await;
                     }
                     Err(error) => {
@@ -364,7 +370,7 @@ impl Engine {
         }
         if !gone.is_empty() {
             active
-                .change_endings(|all| gone.iter().for_each(|id| drop(all.remove(id))))
+                .change_endings(|all| gone.iter().for_each(|id| all.remove(id)))
                 .await;
         }
         wait
@@ -419,7 +425,7 @@ impl Active {
     /// Call `save_endings` after the last one.
     pub(crate) async fn remember_ending<T>(&self, room: &Room, id: &EventId, event: &Raw<T>) {
         let Some(at) = expires_at(event) else { return };
-        if self.endings().await.contains_key(id) {
+        if self.ending_of(id).await.is_some() {
             return;
         }
         let json: Value = event.deserialize_as_unchecked().unwrap_or_default();
@@ -441,11 +447,8 @@ impl Active {
             doubt: None,
         };
         crate::ended::remember(&self.client, id, ending.at).await;
-        // `endings` has read them.
-        if let Some(all) = self.endings.list.lock().await.as_mut() {
-            all.insert(id.to_owned(), ending);
-            self.endings.unsaved.store(true, Ordering::Relaxed);
-        }
+        self.with_endings(async |all| all.insert(id.to_owned(), ending))
+            .await;
         self.endings.changed.notify_one();
     }
 
@@ -466,7 +469,7 @@ impl Active {
         let at_work = AtWork::on(&self.endings, id);
         rest.edits = edits_of(room, id).await?;
         // If it can't be written down, it's still worth a try.
-        let before = self.endings().await.get(id).cloned();
+        let before = self.ending_of(id).await;
         self.put_ending(id, Some(rest.clone())).await;
         let is_gone = is_deleted_here(room, id).await;
         let result = delete_on_the_server(room, id, is_gone, &rest.edits).await;
@@ -491,72 +494,41 @@ impl Active {
     }
 
     async fn put_ending(&self, id: &EventId, ending: Option<Ending>) {
-        self.change_endings(|all| {
-            match ending {
-                Some(ending) => drop(all.insert(id.to_owned(), ending)),
-                None => drop(all.remove(id)),
-            };
+        self.change_endings(|all| match ending {
+            Some(ending) => all.insert(id.to_owned(), ending),
+            None => all.remove(id),
         })
         .await;
     }
 
     /// In a chat that is deleted nothing has to disappear any more.
     pub(crate) async fn forget_endings_in(&self, room: &RoomId) {
-        if self
-            .endings()
-            .await
-            .values()
-            .any(|ending| ending.room == room)
-        {
-            self.change_endings(|all| all.retain(|_, ending| ending.room != room))
-                .await;
-        }
+        self.change_endings(|all| all.retain(|ending| ending.room != room))
+            .await;
     }
 
-    async fn endings(&self) -> BTreeMap<OwnedEventId, Ending> {
-        let mut list = self.endings.list.lock().await;
-        if list.is_none() {
-            let saved = self
-                .client
-                .state_store()
-                .get_custom_value(STORE_KEY)
-                .await
-                .ok()
-                .flatten();
-            *list = Some(
-                saved
-                    .and_then(|saved| serde_json::from_slice(&saved).ok())
-                    .unwrap_or_default(),
-            );
-        }
-        list.clone().unwrap_or_default()
+    async fn ending_of(&self, id: &EventId) -> Option<Ending> {
+        self.with_endings(async |all| all.get(id).cloned()).await
     }
 
-    async fn change_endings(&self, change: impl FnOnce(&mut BTreeMap<OwnedEventId, Ending>)) {
-        self.endings().await;
-        let mut list = self.endings.list.lock().await;
-        let Some(all) = list.as_mut() else { return };
-        change(all);
-        self.write_endings(all).await;
+    async fn change_endings(&self, change: impl FnOnce(&mut Kept)) {
+        self.with_endings(async |all| {
+            change(all);
+            all.save(&self.client).await;
+        })
+        .await;
     }
 
     pub(crate) async fn save_endings(&self) {
-        if self.endings.unsaved.load(Ordering::Relaxed) {
-            self.change_endings(|_| ()).await;
-        }
+        self.change_endings(|_| ()).await;
     }
 
-    async fn write_endings(&self, all: &BTreeMap<OwnedEventId, Ending>) {
-        self.endings.unsaved.store(false, Ordering::Relaxed);
-        let saved = serde_json::to_vec(all).unwrap_or_default();
-        if let Err(error) = self
-            .client
-            .state_store()
-            .set_custom_value(STORE_KEY, saved)
-            .await
-        {
-            tracing::error!("What disappears couldn't be saved: {error}");
+    async fn with_endings<T>(&self, with: impl AsyncFnOnce(&mut Kept) -> T) -> T {
+        let mut list = self.endings.list.lock().await;
+        if list.is_none() {
+            *list = Some(Kept::load(&self.client).await);
         }
+        with(list.get_or_insert_default()).await
     }
 }
 

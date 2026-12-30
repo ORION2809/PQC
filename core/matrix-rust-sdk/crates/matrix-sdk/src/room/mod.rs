@@ -4023,6 +4023,8 @@ impl Room {
             event_cache.forget_room(room_id).await?;
         }
 
+        self.client.encryption().forget_room_keys(room_id).await?;
+
         // The room itself is last: if something before it fails, or the app is
         // closed, the rest can still be found and forgotten later.
         self.client.base_client().forget_room(room_id).await?;

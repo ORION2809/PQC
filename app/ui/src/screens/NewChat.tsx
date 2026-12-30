@@ -1,32 +1,38 @@
 import { ArrowRight, Check, Search, Users, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Avatar, Button, Dialog, Empty, Field, onEnter, Row } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { shortName } from '../format'
-import { app, attempt, openChat, rooms, useStore } from '../store'
+import { folded } from '../names'
+import { app, attempt, openChat, rooms, say, useStore } from '../store'
 import type { Person } from '../types'
 
 export function usePeople(query: string) {
   const [people, setPeople] = useState<Person[] | null>(null)
   const known = useStore(rooms)
   const wanted = query.trim()
+  /** People there's a chat with already. Whoever has two chats with someone still knows one person. */
+  const friends = () => {
+    const people = new Map<string, Person>()
+    for (const { contact, invited, name, avatar } of known ?? []) if (contact && !invited && !people.has(contact)) people.set(contact, { user_id: contact, name, avatar })
+    return [...people.values()]
+  }
   useEffect(() => {
-    if (!wanted) {
-      // Without a search: people there's a chat with already.
-      // Whoever has two chats with someone still knows one person.
-      const people = new Map<string, Person>()
-      for (const { contact, invited, name, avatar } of known ?? []) if (contact && !invited && !people.has(contact)) people.set(contact, { user_id: contact, name, avatar })
-      setPeople([...people.values()].slice(0, 12))
-    }
+    if (!wanted) setPeople(friends().slice(0, 12))
   }, [wanted, known])
   // The chats change with every message that arrives, and nobody is looked for again because of that.
   useEffect(() => {
     if (!wanted) return
     let current = true
+    // The answer can take long, or never come. Until then nobody stands here who wasn't looked for,
+    // or they'd be written to by mistake.
+    const sought = friends().filter(({ user_id, name }) => folded(name ?? '').includes(folded(wanted)) || user_id.includes(wanted.toLowerCase()))
+    const meanwhile = sought.length ? sought : null
+    setPeople(meanwhile)
     const wait = setTimeout(async () => {
       const answer = await attempt(run<{ people: Person[] }>('people.search', { query: wanted }))
       // Without an answer nobody can say that nobody was found.
-      if (current) setPeople(answer ? answer.people : null)
+      if (current) setPeople(answer ? answer.people : meanwhile)
     }, 250)
     return () => {
       current = false
@@ -57,16 +63,25 @@ export function NewChat({ onClose }: { onClose: () => void }) {
   const people = usePeople(query)
   const server = useStore(app).user_id?.split(':').slice(1).join(':')
 
+  const closed = useRef(false)
+  useEffect(() => {
+    closed.current = false
+    return () => void (closed.current = true)
+  }, [])
   async function go(id: string, command: string, args: object) {
     if (busy) return
     setBusy(id)
     setProblem(null)
     try {
       const { room } = await run<{ room: string }>(command, args)
+      // The chat is in the list then.
+      if (closed.current) return
       onClose()
       void openChat(room)
     } catch (error) {
-      setProblem(code(error) === 'not_found' ? 'Nobody has that address.' : words(error))
+      const said = code(error) === 'not_found' ? 'Nobody has that address.' : words(error)
+      if (closed.current) return say(said, 'error')
+      setProblem(said)
       setBusy(null)
     }
   }

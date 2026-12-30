@@ -10,7 +10,7 @@ import { people, day, keysOf, OVER, shortName, shownState } from '../format'
 import { twins } from '../names'
 import { howCallsEnded } from '../notes'
 import { inView } from '../system'
-import { app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, markRead, openChat, openRoom, say, typing, useStore, wantedEvent } from '../store'
+import { app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, markRead, openChat, openRoom, say, shorten, stillWaits, today, typing, useStore, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -134,9 +134,10 @@ function Left({ room, contact }: { room: RoomSummary; contact: string }) {
       <span>{room.name} left this chat.</span>
       <Button busy={busy} onClick={async () => {
         setBusy(true)
+        const waits = stillWaits()
         const made = await attempt(run<{ room: string }>('rooms.start_chat', { user: contact }))
         setBusy(false)
-        if (!made) return
+        if (!made || !waits()) return
         const words = draftOf(room.id)
         if (words && !draftOf(made.room)) {
           keepDraft(made.room, words, 0)
@@ -146,6 +147,11 @@ function Left({ room, contact }: { room: RoomSummary; contact: string }) {
       }}>Start a new one</Button>
     </div>
   )
+}
+
+function Day({ at }: { at: number }) {
+  useStore(today)
+  return <div className="day"><span>{day(at)}</span></div>
 }
 
 function OngoingCall({ room, nameOf }: { room: RoomSummary; nameOf: (user: string) => string }) {
@@ -256,6 +262,10 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
     return () => observer.disconnect()
   }, [])
 
+  useEffect(() => {
+    if (atEnd) shorten(room.id)
+  }, [items, atEnd, room.id])
+
   const newestBefore = useRef(last?.id)
   useEffect(() => {
     // Several can come at once, after the connection was away.
@@ -363,15 +373,17 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
   // the marks would go away as soon as someone answers: a mark stands at one message only.
   const readTo = shown.findLastIndex((item) => item.read_by?.length || (item.own === false && !!item.event && !NOTES.includes(item.kind)))
 
+  const outOfSight = (atEnd && shown.length > 0) || start > 0
+
   return (
     <>
       <div className="timeline" ref={box} onScroll={onScroll} tabIndex={0} role="log" aria-label="Messages">
         <div className="timeline-inner">
           {/* It turns only while someone can see it: an animation costs battery, also out of sight. */}
-          {atStart && start === 0 ? <Beginning room={room} /> : <span className={`older ${atEnd || start > 0 ? 'spinner still' : 'spinner'}`} role="status" aria-label={atEnd || start > 0 ? undefined : 'Loading older messages'} />}
+          {atStart && start === 0 ? <Beginning room={room} /> : <span className={`older ${outOfSight ? 'spinner still' : 'spinner'}`} role="status" aria-label={outOfSight ? undefined : 'Loading older messages'} />}
           {drawn.map((item, place) => {
             const index = start + place
-            if (item.kind === 'day') return <div key={item.id} className="day"><span>{day(item.at)}</span></div>
+            if (item.kind === 'day') return <Day key={item.id} at={item.at} />
             if (item.kind === 'unread') return <div key={item.id} className="new-line"><span>New</span></div>
             if (NOTES.includes(item.kind)) return <Note key={item.id} item={item} me={me} nameOf={nameOf} />
             const before = shown[index - 1]

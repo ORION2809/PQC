@@ -349,6 +349,12 @@ impl<Item, Gap> UpdatesInner<Item, Gap> {
         self.updates.len()
     }
 
+    /// Not part of the upstream SDK. A reader that is gone never reads again, and
+    /// everything that came after what it read last would stay in memory.
+    pub(super) fn forget_reader(&mut self, token: ReaderToken) {
+        let _ = self.last_index_per_reader.remove(&token);
+    }
+
     /// Garbage collect unused updates. An update is considered unused when it's
     /// been read by all readers.
     ///
@@ -973,5 +979,28 @@ mod tests {
         let updates: Update<u32, u32> =
             Update::ReplaceItem { at: Position::new(ChunkIdentifier(0), 0), item: 42 };
         assert_eq!(updates.into_items(), vec![42]);
+    }
+
+    #[test]
+    fn test_readers_that_are_gone_keep_nothing_in_memory() {
+        let mut linked_chunk = LinkedChunk::<3, char, ()>::new_with_update_history();
+        let mut as_vector = linked_chunk.as_vector().unwrap();
+        let mut order_tracker = linked_chunk.order_tracker(None).unwrap();
+
+        for _ in 0..100 {
+            // As a chat is loaded again and again.
+            as_vector = linked_chunk.as_vector().unwrap();
+            order_tracker = linked_chunk.order_tracker(None).unwrap();
+            linked_chunk.push_items_back(['a', 'b']);
+            let _ = as_vector.take();
+            order_tracker.flush_updates(false);
+            let _ = linked_chunk.updates().unwrap().take();
+        }
+
+        let updates = linked_chunk.updates().unwrap();
+        let inner = updates.inner.read().unwrap();
+        assert_eq!(inner.last_index_per_reader.len(), 3);
+        assert!(inner.len() < 10, "{} updates in memory", inner.len());
+        drop((as_vector, order_tracker));
     }
 }

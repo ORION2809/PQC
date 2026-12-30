@@ -118,7 +118,7 @@ function ProfilePage() {
       <div className="details-head">
         <span className="with-camera">
           <Avatar name={name || user} seed={user} url={profile?.avatar} size={96} />
-          <IconButton icon={Camera} label="Change your picture" look="camera" size={16} onClick={() => picker.current?.click()} />
+          <IconButton icon={Camera} label="Change your picture" look="camera" size={16} busy={busy} onClick={() => picker.current?.click()} />
           <input ref={picker} type="file" accept="image/*" hidden onChange={async (event) => {
             const file = event.target.files?.[0]
             event.target.value = ''
@@ -308,6 +308,8 @@ function ShieldSwitch() {
   )
 }
 
+const UNHEARD = 'While it’s locked, no messages or calls reach this device. They’re there when you unlock it.'
+
 function LockPage() {
   const { has_passcode: on, short_passcode: short } = useStore(app)
   const after = useStore(lockAfter)
@@ -315,7 +317,7 @@ function LockPage() {
   if (!on) {
     return (
       <div className="stack">
-        <p>Nacre then asks for a passcode after a while without use, and encrypts what’s on this device with it.</p>
+        <p>Nacre then asks for a passcode after a while without use, and encrypts what’s on this device with it. {UNHEARD}</p>
         <PasscodeForm onDone={() => say('App lock is on')} />
         <ShieldSwitch />
       </div>
@@ -325,7 +327,7 @@ function LockPage() {
     <div className="stack">
       <p>Everything on this device is encrypted with your passcode. If you forget it, nobody can open these chats. You can sign in again with your recovery key then, but only the messages that the server still has come back.</p>
       {short && <p className="notice"><ShieldAlert size={18} aria-hidden /> Your passcode is short, so it’s quickly guessed. Change it to one with at least 6 characters.</p>}
-      <Field label="Lock after">{(id) => (
+      <Field label="Lock after" hint={UNHEARD}>{(id) => (
         <select id={id} value={after} onChange={(event) => lockAfter.set(Number(event.target.value))}>
           {[[1, '1 minute'], [5, '5 minutes'], [15, '15 minutes'], [60, '1 hour']].map(([minutes, label]) => <option key={minutes} value={minutes}>{label}</option>)}
         </select>
@@ -414,6 +416,7 @@ function LookPage() {
 
 function BlockedPage() {
   const [people, setPeople] = useState<string[] | null>(null)
+  const [busy, setBusy] = useState<string[]>([])
   const online = useStore(connection) !== 'offline'
   useEffect(() => void attempt(run<{ people: string[] }>('people.blocked')).then((answer) => answer && setPeople(answer.people)), [online])
   if (!people) return <span className="spinner" />
@@ -421,8 +424,11 @@ function BlockedPage() {
   return (
     <div className="people">
       {people.map((user) => (
-        <PersonRow key={user} person={{ user_id: user, name: null, avatar: null }} end={<span className="link">Unblock</span>} onClick={async () => {
+        <PersonRow key={user} person={{ user_id: user, name: null, avatar: null }} end={busy.includes(user) ? <span className="spinner" /> : <span className="link">Unblock</span>} onClick={async () => {
+          if (busy.includes(user)) return
+          setBusy((all) => [...all, user])
           if (await attempt(run('people.block', { user, on: false }).then(() => true))) setPeople((all) => all!.filter((one) => one !== user))
+          setBusy((all) => all.filter((one) => one !== user))
         }} />
       ))}
     </div>

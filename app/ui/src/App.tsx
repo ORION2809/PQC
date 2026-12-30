@@ -10,13 +10,17 @@ import { Mark, Toasts } from './parts/basics'
 import { Boundary, Failed } from './parts/Boundary'
 import { useAutoLock } from './lock'
 import { useNotifications } from './notifications'
-import { app, recoveryInSettings, recoveryKept, refresh, say, textSize, theme, useStore } from './store'
+import { app, recoveryInSettings, recoveryKept, refresh, say, textSize, theme, today, useStore } from './store'
 
 /** Goes up when the device comes to another time zone. All times on the page are written anew then. */
 function useTrips() {
   const [trips, setTrips] = useState(0)
   useEffect(() => {
-    const look = () => void (travelled() && setTrips((now) => now + 1))
+    const look = () => {
+      if (travelled()) setTrips((now) => now + 1)
+      const day = new Date().toDateString()
+      if (day !== today.get()) today.set(day)
+    }
     const timer = setInterval(look, 5000)
     document.addEventListener('visibilitychange', look)
     return () => {

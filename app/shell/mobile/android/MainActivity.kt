@@ -49,6 +49,9 @@ class MainActivity : TauriActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             getSystemService(ContentCaptureManager::class.java)?.isContentCaptureEnabled = false
         }
+        // What another app lays over this one could show other words around a button than are there.
+        // Before Android 12 nothing keeps it away, and only presses through it are refused.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) window.setHideOverlayWindows(true)
         // The page draws behind the bars and keeps its content clear of them. The keyboard makes it smaller.
         val content = findViewById<View>(android.R.id.content)
         ViewCompat.setOnApplyWindowInsetsListener(content) { view, all ->

@@ -1344,6 +1344,55 @@ macro_rules! cryptostore_integration_tests {
                 assert_eq!(withheld1.content.withheld_code(), WithheldCode::Unverified)
             }
 
+            // Not part of the upstream SDK.
+            #[async_test]
+            async fn test_keys_of_a_deleted_room_are_gone() {
+                let dir = "keys_of_a_deleted_room";
+                let (account, store) = get_loaded_store(dir).await;
+                let (gone, stays) = (room_id!("!gone:localhost"), room_id!("!stays:localhost"));
+
+                let mut changes = Changes::default();
+                for room_id in [gone, stays] {
+                    let (ours, theirs) = account.create_group_session_pair_with_defaults(room_id).await;
+                    changes.outbound_group_sessions.push(ours);
+                    changes.inbound_group_sessions.push(theirs);
+                }
+                store.save_changes(changes).await.unwrap();
+                store.delete_room_keys(gone).await.unwrap();
+
+                drop(store);
+                let store = get_store(dir, None, false).await;
+                store.load_account().await.unwrap();
+                let left = store.get_inbound_group_sessions().await.unwrap();
+                assert_eq!(left.len(), 1);
+                assert_eq!(left[0].room_id(), stays);
+                assert!(store.get_outbound_group_session(gone).await.unwrap().is_none());
+                assert!(store.get_outbound_group_session(stays).await.unwrap().is_some());
+            }
+
+            #[async_test]
+            async fn test_one_deleted_key_leaves_the_others() {
+                let dir = "one_deleted_key";
+                let (account, store) = get_loaded_store(dir).await;
+                let room_id = room_id!("!room:localhost");
+
+                let mut changes = Changes::default();
+                for _ in 0..2 {
+                    let (_, key) = account.create_group_session_pair_with_defaults(room_id).await;
+                    changes.inbound_group_sessions.push(key);
+                }
+                let keys = changes.inbound_group_sessions.clone();
+                store.save_changes(changes).await.unwrap();
+                store.delete_room_key(room_id, keys[0].session_id()).await.unwrap();
+
+                drop(store);
+                let store = get_store(dir, None, false).await;
+                store.load_account().await.unwrap();
+                let left = store.get_inbound_group_sessions_by_room_id(room_id).await.unwrap();
+                assert_eq!(left.len(), 1);
+                assert_eq!(left[0].session_id(), keys[1].session_id());
+            }
+
             #[async_test]
             async fn test_room_settings_saving() {
                 let (_, store) = get_loaded_store("room_settings_saving").await;

@@ -133,6 +133,8 @@ export async function check({ world, book, people, note, shots }) {
         if (one.type !== 'm.room.encrypted' || one.relation === 'm.replace' || one.relation === 'm.annotation' || one.redacted || there.has(one.id)) continue
         const right = may.get(one.id)
         if (!right?.may || right.sameTime) continue
+        // Taken out, and invited again by someone they blocked: the app says nothing of that.
+        if (right.invited && list.get(room)?.over) continue
         const key = book.events.get(one.id)
         const text = book.notes.get(key)
         if (!text) continue
@@ -141,7 +143,8 @@ export async function check({ world, book, people, note, shots }) {
         const blocked = g.owner.everBlocked.has(one.sender)
         // What shows nowhere went by a timer that its sender's phone still had.
         const others = gadgets.some((other) => other !== g && shown.get(other).get(room)?.some((shows) => shows.event === one.id))
-        if (!blocked && others) add('missing', 'A message that others see isn’t there', { ...where, seen: { event: one.id, token: text.token, at: one.at, afterJoining: right.since, invited: right.invited, engine: await g.diagnose(room, one.id, one.at) } })
+        // Written while the invitation was still on its way through the server: for the server it came before.
+        if (!blocked && others) add(right.since < 5000 ? 'missing-new-member' : 'missing', 'A message that others see isn’t there', { ...where, seen: { event: one.id, token: text.token, at: one.at, afterJoining: right.since, invited: right.invited, engine: await g.diagnose(room, one.id, one.at) } })
       }
       // The list says the same as the chat.
       const line = list.get(room)
@@ -173,7 +176,11 @@ export async function check({ world, book, people, note, shots }) {
       server: (truth.get(one.room) ?? []).filter((event) => event.sender === one.user && Math.abs(event.at - one.at) < 40_000).slice(-12).map(({ id, type, at }) => ({ id, type, after: at - one.at, shown: devices.filter((g) => shown.get(g).get(one.room).some((message) => message.event === id)).map((g) => g.name) })),
       log: author.about?.(one.at) } })
     // Whoever leaves takes along what still waited for a connection.
-    const wentAway = one.edited && wentOut(one.room, one.user, one.edited)
+    // So does a device that was signed out before it had sent the change.
+    // And in a chat for two that the other one leaves just then, it's held back.
+    const people = new Set((truth.get(one.room) ?? []).filter((event) => event.type === 'm.room.member').map((event) => event.key))
+    const wentAway = one.edited && (wentOut(one.room, one.user, one.edited) || (people.size === 2 && [...people].some((user) => wentOut(one.room, user, one.edited)))
+      || author?.owner.gadgets.some((g) => g.name === one.changedOn && g.approved > one.edited))
     for (const g of devices) {
       for (const message of shown.get(g).get(one.room)) {
         if (!mine.includes(message.event) || message.quiet) continue
@@ -186,7 +193,7 @@ export async function check({ world, book, people, note, shots }) {
         const outside = left(one.room, g.owner.user, one.edited) || (one.edited && wentOut(one.room, g.owner.user, one.edited))
         // Words that a full disk gave back stand in the box, and go out with what is written next.
         const together = (message.text.match(/#[0-9a-z]{6}\b/g) ?? []).length > 1
-        if (!outside && !wentAway && !together && alive.includes(message.event) && !one.file && one.sent === 1 && !right.some((text) => plain(text) === plain(message.text))) add('text-differs', 'A message doesn’t say what its writer wrote last', { room: one.room, device: g.name, seen: { shows: message.text.slice(0, 90), wrote: one.text.slice(0, 90), edited: one.edited ?? null } })
+        if (!outside && !wentAway && !together && alive.includes(message.event) && !one.file && one.sent === 1 && !right.some((text) => plain(text) === plain(message.text))) add('text-differs', 'A message doesn’t say what its writer wrote last', { room: one.room, device: g.name, whose: one.changedOn, seen: { shows: message.text.slice(0, 90), wrote: one.text.slice(0, 90), edited: one.edited ?? null } })
       }
       // Nor in a quote.
       if (one.gone?.size && alive.length === 0) for (const message of shown.get(g).get(one.room)) if (message.quote?.includes(`#${one.token}`) && !left(one.room, g.owner.user, one.deleted?.at)) add('deleted-in-quote', 'A deleted message can still be read in the answer to it', { room: one.room, device: g.name, seen: { token: one.token, quote: message.quote.slice(0, 60), reply: message.event, went: truth.get(one.room)?.filter((event) => event.type === 'm.room.member' && event.key === g.owner.user).map((event) => [event.at, event.content.membership]), deleted: one.deleted } })

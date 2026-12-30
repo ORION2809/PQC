@@ -88,10 +88,13 @@ mod platform {
             };
         }
         let name = &app.config().identifier;
-        if let Some(bytes) = get(name)? {
-            return into_secret(&bytes);
+        if get(name)?.is_none() {
+            set(name, &random_secret()[..])?;
         }
-        set(name, &random_secret()[..])?;
+        #[cfg(windows)]
+        if let Err(error) = crate::credential::keep_here(name, USER) {
+            tracing::warn!("Windows may take the app's key along to other computers: {error}");
+        }
         // Storage that forgets would lose every chat at the next start.
         into_secret(&get(name)?.ok_or("the key storage forgets what it's given")?)
     }

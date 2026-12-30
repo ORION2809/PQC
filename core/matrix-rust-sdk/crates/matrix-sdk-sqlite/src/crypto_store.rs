@@ -1850,6 +1850,31 @@ impl CryptoStore for SqliteCryptoStore {
         Ok(())
     }
 
+    async fn delete_room_keys(&self, room_id: &RoomId) -> Result<()> {
+        let tables = ["inbound_group_session", "outbound_group_session", "direct_withheld_info"]
+            .map(|table| (table, self.encode_key(table, room_id.as_bytes())));
+
+        self.write()
+            .await?
+            .with_transaction(move |txn| {
+                for (table, room_id) in &tables {
+                    txn.execute(&format!("DELETE FROM {table} WHERE room_id = ?1"), (room_id,))?;
+                }
+                Ok::<_, Error>(())
+            })
+            .await
+    }
+
+    async fn delete_room_key(&self, _room_id: &RoomId, session_id: &str) -> Result<()> {
+        let session_id = self.encode_key("inbound_group_session", session_id);
+
+        self.write()
+            .await?
+            .execute("DELETE FROM inbound_group_session WHERE session_id = ?1", (session_id,))
+            .await?;
+        Ok(())
+    }
+
     async fn remove_custom_value(&self, key: &str) -> Result<()> {
         let key = key.to_owned();
         self.write()

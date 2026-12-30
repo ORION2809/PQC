@@ -3421,3 +3421,46 @@ async fn test_order_tracker_is_reset_when_cross_process_is_dirty() {
 
     assert!(events.iter().any(|ev| ev.event_id() == Some(event_id_4)));
 }
+
+/// Not part of the upstream SDK: a room key goes only when nothing can be
+/// missing that it still opens.
+#[async_test]
+async fn test_has_gaps_until_everything_is_here() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = TestRoom::Default;
+    let f = EventFactory::new().room(room_id).sender(User::Alice);
+    let cache = client.event_cache().unwrap();
+
+    server.sync_joined_room(&client, room_id).await;
+    let (room_event_cache, _drop_handles) = cache.room(room_id.into()).await.unwrap();
+    assert!(cache.has_gaps(room_id.into()).await.unwrap(), "nothing is here");
+
+    let limited = |id: &str, token: &str| {
+        let message = f.text_msg(id).event_id(&EventId::parse(id).unwrap()).into_raw_sync();
+        JoinedRoomBuilder::new(room_id)
+            .add_timeline_event(message)
+            .set_timeline_limited()
+            .set_timeline_prev_batch(token.to_owned())
+    };
+    server.sync_room(&client, limited("$2", "first")).await;
+    sleep(Duration::from_millis(200)).await;
+    assert!(cache.has_gaps(room_id.into()).await.unwrap(), "the start is missing");
+
+    // The rest comes, and then there's nothing before it.
+    server
+        .mock_room_messages()
+        .match_from("first")
+        .ok(RoomMessagesResponseTemplate::default()
+            .events(vec![f.text_msg("one").event_id(event_id!("$1"))]))
+        .mock_once()
+        .mount()
+        .await;
+    let pagination = room_event_cache.pagination();
+    assert!(pagination.run_backwards_once(20).await.unwrap().reached_start);
+    assert!(!cache.has_gaps(room_id.into()).await.unwrap());
+
+    server.sync_room(&client, limited("$5", "second")).await;
+    sleep(Duration::from_millis(200)).await;
+    assert!(cache.has_gaps(room_id.into()).await.unwrap(), "something between is missing");
+}

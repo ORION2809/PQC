@@ -52,7 +52,8 @@ if (window.NacreScreen) {
   let told = ''
   const keep = () => {
     const now = call.get()
-    const connected = stayConnected.get() && notify.get().on && ['ready', 'locked'].includes(app.get().phase)
+    // A locked app has forgotten its keys and hears nothing. Android's notice mustn't promise more.
+    const connected = stayConnected.get() && notify.get().on && app.get().phase === 'ready'
     // Android asks for each permission when it's needed, so tell it again when something new is used.
     const news = `${connected} ${now ? `${now.status === 'connecting'} ${now.mic} ${now.camera}` : ''}`
     if (news === told) return

@@ -53,7 +53,7 @@ use tokio::{sync::broadcast::error::RecvError, task::AbortHandle};
 use crate::{
     Active, Engine, Error, Result,
     disappearing::{self, EXPIRES_IN},
-    done, ended, parse, rooms,
+    done, ended, parse, rooms, sent,
     trust::Keys,
 };
 
@@ -188,6 +188,15 @@ struct RoomArg {
 }
 
 #[derive(Deserialize)]
+struct Open {
+    room: OwnedRoomId,
+    /// Only with the newest messages, also if more of them are loaded. A chat that is open all the
+    /// time keeps everything that comes, and others decide how much that is.
+    #[serde(default)]
+    afresh: bool,
+}
+
+#[derive(Deserialize)]
 struct Send {
     room: OwnedRoomId,
     text: String,
@@ -256,8 +265,8 @@ impl Engine {
         let active = self.active().await?;
         Ok(match command {
             "timeline.open" => {
-                let RoomArg { room } = parse(args)?;
-                Some(Box::pin(self.open_timeline(&active, &room)).await?)
+                let Open { room, afresh } = parse(args)?;
+                Some(Box::pin(self.open_timeline(&active, &room, afresh)).await?)
             }
             "timeline.close" => {
                 let RoomArg { room } = parse(args)?;
@@ -338,10 +347,22 @@ impl Engine {
                 }
                 // A change holds its text twice, for apps that don't know changes.
                 must_fit(text, LONGEST / 2)?;
-                let content = RoomMessageEventContentWithoutRelation::text_plain(text)
-                    .add_mentions(Mentions::with_user_ids(args.mentions.clone()));
-                let content = matrix_sdk::room::edit::EditedContent::RoomMessage(content);
-                timeline.edit(&args.id()?, content).await?;
+                let id = args.id()?;
+                for tries in 0.. {
+                    let content = RoomMessageEventContentWithoutRelation::text_plain(text)
+                        .add_mentions(Mentions::with_user_ids(args.mentions.clone()));
+                    let content = matrix_sdk::room::edit::EditedContent::RoomMessage(content);
+                    let id = active.names.newest(id.clone());
+                    match timeline.edit(&id, content).await {
+                        Err(error) if sent::just_sent(&error) && tries < sent::TRIES => {
+                            sent::moment().await;
+                        }
+                        answer => {
+                            answer?;
+                            break;
+                        }
+                    }
+                }
                 done()
             }
             "timeline.react" => {
@@ -352,13 +373,14 @@ impl Engine {
                 if key.is_empty() || key.chars().count() > 12 {
                     return Err(Error::bad_request("Pick an emoji."));
                 }
-                active.react(&timeline, &args.id()?, key).await?;
+                let id = sent::name_now(&active, &timeline, args.id()?).await;
+                active.react(&timeline, &id, key).await?;
                 done()
             }
             "timeline.delete" => {
                 let args: MessageArg = parse(args)?;
                 let timeline = self.timeline(&active, &args.room).await?;
-                match args.id()? {
+                match sent::name_now(&active, &timeline, args.id()?).await {
                     TimelineEventItemId::EventId(event) => {
                         active.take_back(timeline.room(), &event).await?;
                     }
@@ -381,6 +403,11 @@ impl Engine {
             "timeline.cancel" => {
                 let args: MessageArg = parse(args)?;
                 let timeline = self.timeline(&active, &args.room).await?;
+                // It went just then, and “Don’t send” still means that nobody should read it.
+                if let TimelineEventItemId::EventId(event) = active.names.newest(args.id()?) {
+                    active.take_back(timeline.room(), &event).await?;
+                    return Ok(Some(json!({ "cancelled": true })));
+                }
                 let handle = self.send_handle(&timeline, &args).await?;
                 let cancelled = handle
                     .abort()
@@ -471,7 +498,12 @@ impl Engine {
             .ok_or_else(|| Error::not_found("chat"))
     }
 
-    async fn open_timeline(&self, active: &Arc<Active>, room_id: &OwnedRoomId) -> Result<Value> {
+    async fn open_timeline(
+        &self,
+        active: &Arc<Active>,
+        room_id: &OwnedRoomId,
+        afresh: bool,
+    ) -> Result<Value> {
         let room = self.room(active, room_id)?;
         active
             .sync
@@ -480,6 +512,17 @@ impl Engine {
             .await;
 
         let mut timelines = active.timelines.lock().await;
+        if afresh && let Some(open) = timelines.remove(room_id.as_str()) {
+            // What is loaded goes only with the last one who holds it.
+            let old = Arc::downgrade(&open.timeline);
+            drop(open);
+            for _ in 0..40 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                if old.strong_count() == 0 {
+                    break;
+                }
+            }
+        }
         let timeline = match timelines.get(room_id.as_str()) {
             Some(open) => open.timeline.clone(),
             None => {
@@ -659,7 +702,11 @@ impl Engine {
 
     /// Nothing is sent without encryption, to people whose identity changed
     /// and wasn't looked at, or to someone else than the chat is with.
-    async fn is_as_it_should_be(&self, room: &Room, members: Vec<RoomMember>) -> Result<()> {
+    pub(crate) async fn is_as_it_should_be(
+        &self,
+        room: &Room,
+        members: Vec<RoomMember>,
+    ) -> Result<()> {
         if matches!(room.state(), RoomState::Left | RoomState::Banned) {
             return Err(Error::new("removed", "You’re no longer in this chat."));
         }
@@ -1382,6 +1429,18 @@ fn expires_at(event: &EventTimelineItem) -> Option<u64> {
     disappearing::expires_at(event.original_json()?)
 }
 
+/// Why the guard doesn't let something go.
+pub(crate) const REFUSED: [&str; 8] = [
+    "not_protected",
+    "identity_changed",
+    "someone_else",
+    "contact_left",
+    "contact_blocked",
+    "needs_update",
+    "keys_incomplete",
+    matrix_sdk::send_queue::NO_KEYS,
+];
+
 fn problem(error: &matrix_sdk::Error) -> &'static str {
     use matrix_sdk::QueueWedgeError as Wedge;
     match error {
@@ -1390,19 +1449,10 @@ fn problem(error: &matrix_sdk::Error) -> &'static str {
             Wedge::CrossVerificationRequired => "device_not_approved",
             Wedge::MissingMediaContent | Wedge::InvalidMimeType { .. } => "file_missing",
             // What the guard above said.
-            Wedge::GenericApiError { msg } => [
-                "not_protected",
-                "identity_changed",
-                "someone_else",
-                "contact_left",
-                "contact_blocked",
-                "needs_update",
-                "keys_incomplete",
-                matrix_sdk::send_queue::NO_KEYS,
-            ]
-            .into_iter()
-            .find(|code| code == msg)
-            .unwrap_or("other"),
+            Wedge::GenericApiError { msg } => REFUSED
+                .into_iter()
+                .find(|code| code == msg)
+                .unwrap_or("other"),
             _ => "other",
         },
         _ => "other",

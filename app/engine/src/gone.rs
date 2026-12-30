@@ -60,6 +60,9 @@ struct Gone {
     /// When it went from this device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     done: Option<u64>,
+    /// The keys of its messages are in the backup on the server until this says so.
+    #[serde(default)]
+    unlocked: bool,
 }
 
 /// Kept in the encrypted store.
@@ -84,7 +87,7 @@ async fn all(client: &Client) -> All {
     let now = now();
     gone.retain(|_, one| {
         let done = one.done.is_some_and(|done| now > done + LATE);
-        now < one.at + LONGEST && (one.tell.is_some() || !done)
+        now < one.at + LONGEST && (one.tell.is_some() || !done || !one.unlocked)
     });
     gone
 }
@@ -152,6 +155,7 @@ impl Active {
             told: 0,
             next: 0,
             done: None,
+            unlocked: false,
         };
         // Before and after, because the app can be closed in between, and until it's left the server
         // still lists it.
@@ -282,6 +286,7 @@ impl Active {
             told: 0,
             next: 0,
             done: None,
+            unlocked: false,
         };
         self.change_gone(|gone| {
             gone.entry(room).or_insert(word);
@@ -344,7 +349,31 @@ impl Active {
                 _ => (),
             }
         }
+        for (id, one) in all(client).await {
+            let back = client.get_room(&id).is_some() || there.joined_rooms.contains(&id);
+            if !back && let Err(error) = self.forget_keys(&id, one.unlocked).await {
+                tracing::warn!("Keys of a deleted chat stay for now: {error}");
+            }
+        }
         Ok(changed)
+    }
+
+    /// The server had the messages of a chat, sealed, and may have kept them. What opens them goes
+    /// with the chat, from here and from the backup. A key can still come after that, from someone
+    /// who wrote just before, so this looks again as long as the chat is remembered as gone.
+    async fn forget_keys(&self, room: &OwnedRoomId, unlocked: bool) -> Result<()> {
+        let encryption = self.client.encryption();
+        encryption.forget_room_keys(room).await?;
+        if !unlocked {
+            encryption.symmetric_backup().forget_room(room).await?;
+            self.change_gone(|gone| {
+                if let Some(one) = gone.get_mut(room) {
+                    one.unlocked = true;
+                }
+            })
+            .await?;
+        }
+        Ok(())
     }
 }
 

@@ -55,6 +55,31 @@ if (inApp) {
   })
 }
 
+/** What a browser says a file is, by its name. Only for those that are shown as more than a file. */
+const KINDS: Record<string, string> = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', heic: 'image/heic', bmp: 'image/bmp', svg: 'image/svg+xml',
+  mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', wav: 'audio/wav', pdf: 'application/pdf',
+}
+
+/**
+ * The web view of Linux says that something was dropped, but not which files. There the window says
+ * where they are, and lets the app read those and no others.
+ */
+export function watchDrops(take: (files: File[]) => void) {
+  if (!inApp || PHONE || !/Linux/.test(navigator.userAgent)) return () => {}
+  const stop = import('@tauri-apps/api/event').then(({ listen }) => listen<{ paths: string[] }>('tauri://drag-drop', async ({ payload }) => {
+    if (!payload.paths.length || document.querySelector(OPEN_WINDOWS)) return
+    const { readFile } = await import('@tauri-apps/plugin-fs')
+    // A folder can't be read, and isn't sent.
+    const read = await Promise.all(payload.paths.map(async (path) => {
+      const name = path.slice(path.lastIndexOf('/') + 1)
+      return readFile(path).then((bytes) => [new File([bytes], name, { type: KINDS[name.slice(name.lastIndexOf('.') + 1).toLowerCase()] ?? '' })], () => [])
+    }))
+    take(read.flat())
+  }))
+  return () => void stop.then((over) => over())
+}
+
 /** Whether someone looks at the app. A web view on a phone can be in front without having the focus. */
 export const inView = () => (PHONE ? document.visibilityState === 'visible' : document.hasFocus())
 

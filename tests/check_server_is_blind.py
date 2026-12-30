@@ -75,7 +75,8 @@ if postgres:
             return at.fetchall()
 else:
     ask = sqlite3.connect(f"file:{database}?mode=ro", uri=True).execute
-ALLOWED = {"m.room.encrypted", "m.room.redaction"}
+# The last one is what tests/ui/e2e.mjs sends by hand, past the app, to see whether that empties a chat.
+ALLOWED = {"m.room.encrypted", "m.room.redaction", "example.unseen"}
 for kind, state_key, count in ask(
     "SELECT type, state_key IS NOT NULL, count(*) FROM events GROUP BY 1, 2"
 ):

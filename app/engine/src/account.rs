@@ -12,6 +12,7 @@ use futures_util::StreamExt;
 use matrix_sdk::{
     Client, SessionChange, SqliteStoreConfig,
     authentication::{SessionTokens, matrix::MatrixSession},
+    cross_process_lock::CrossProcessLockConfig,
     encryption::CrossSigningResetAuthType,
     encryption::EncryptionSettings,
     ruma::{
@@ -292,8 +293,12 @@ impl Engine {
                 let _ = tokio::time::timeout(Duration::from_secs(15), last).await;
                 // Signing out goes on when the server can't be reached. The
                 // keys leave this device either way.
-                let auth = active.client.matrix_auth();
-                let last = tokio::time::timeout(Duration::from_secs(8), auth.logout()).await;
+                let last = tokio::time::timeout(
+                    Duration::from_secs(8),
+                    // Not kept under a name of its own: it holds the account, which ends below.
+                    active.client.matrix_auth().logout(),
+                )
+                .await;
                 let reached = last.is_ok_and(|answer| answer.is_ok());
                 drop(active);
                 self.wipe().await?;
@@ -379,8 +384,12 @@ impl Engine {
                 let active = self.active().await?;
                 crate::rooms::hand_all_over(&active.client, &password).await?;
                 let auth = password_auth(&active.client, &password, None);
-                let account = active.client.account();
-                let deleted = account.deactivate(None, Some(auth), true).await;
+                // Not kept under a name of its own: it holds the account, which ends below.
+                let deleted = active
+                    .client
+                    .account()
+                    .deactivate(None, Some(auth), true)
+                    .await;
                 if let Err(error) = deleted.map_err(wrong_password) {
                     // The answer can get lost. With the account, its session is gone too.
                     let known = patiently!(active.client.whoami());
@@ -603,6 +612,9 @@ impl Engine {
         };
         let client = builder
             .http_client(crate::http::client())
+            // No other program opens these databases. Otherwise each small thing would write a lock
+            // into them first, and again and again for as long as it takes.
+            .cross_process_store_config(CrossProcessLockConfig::SingleProcess)
             .sqlite_store_with_config_and_cache_path(store, None::<&std::path::Path>)
             .search_index_store(SearchIndexStoreKind::EncryptedDirectory(
                 self.0.dir.join("search"),
@@ -1001,6 +1013,7 @@ impl Engine {
             reacting: Default::default(),
             drafts: Default::default(),
             starting: Default::default(),
+            names: Default::default(),
             tasks: Default::default(),
         });
 
@@ -1010,12 +1023,14 @@ impl Engine {
         self.watch_rooms(&active);
         active.spawn(crate::rooms::mark_begun_chats(client.clone()));
         self.watch_gone(&active);
+        self.watch_spent_keys(&active);
         self.watch_trust(&active);
         self.watch_own_devices(&active);
         self.watch_calls(&active);
         self.watch_disappearing(&active);
         self.watch_files(&active).await;
         self.watch_what_is_stored(&active);
+        self.watch_sent(&active);
         self.empty_logs_now_and_then(&active);
         client
             .send_queue()

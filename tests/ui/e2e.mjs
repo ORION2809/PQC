@@ -5,7 +5,7 @@
 // Three people and a second device go through every item of docs/FEATURES.md
 // that has something to see. Each step says which items it proves.
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { adb as askPhone, device, phoneAway, phoneThere } from './device.mjs'
@@ -275,6 +275,10 @@ if (phone === 'android') {
     await T.evaluate(() => void (window.sameApp = true))
     const front = () => /ResumedActivity.*nacre/.test(adb('dumpsys', 'activity', 'activities'))
     check(front(), 'the app isn’t in front, so this proves nothing')
+    if (+adb('getprop', 'ro.build.version.sdk') >= 31) {
+      const ours = adb('dumpsys', 'window', 'windows').split(/\n(?= *Window #)/).find((one) => one.includes('nacre/')) ?? ''
+      check(/HIDE_NON_SYSTEM_OVERLAY_WINDOWS/.test(ours), `another app can lay something over this one: ${ours.split('\n').filter((line) => /fl=|mAttrs/.test(line)).join(' ').slice(0, 400)}`)
+    }
     await tomas.back()
     await until(async () => !front(), 'back does nothing in the list of chats')
     adb('am', 'start', '-n', 'io.github.orion2809.nacre/.MainActivity')
@@ -337,7 +341,7 @@ await step(['C6'], 'Photo with caption, video, file and voice message', async ()
   check((await M.locator('.bubble', { hasText: 'IMG_2041' }).count()) === 0, 'the photo was sent as it was')
   // Several at once: what's fine goes, the question is about the photo alone, and the window keeps what's too big.
   if (!outside) {
-    const folder = mkdtempSync(join(tmpdir(), 'nacre-files-'))
+    const folder = scratch
     writeFileSync(join(folder, 'IMG_2042.HEIC'), '\0\0\0\x18ftypheic\0\0\0\0mif1heic')
     // Each server has its own limit.
     writeFileSync(join(folder, 'large.bin'), Buffer.alloc((process.env.NACRE_TEST_REAL_SERVER ? 101 : 51) * 1024 * 1024))
@@ -537,8 +541,14 @@ await step(['V3', 'P5'], 'In a call, only the person can switch on their microph
     await mira.button('Unmute').waitFor()
     await mira.button('Turn the camera on').waitFor()
     await wait(3000)
+    // It can be back sooner than anyone looks twice.
+    await M.evaluate(() => {
+      const look = () => { if (!document.querySelector('[data-testid=call][data-status=on]')) window.broke = true }
+      window.broke = false
+      new MutationObserver(look).observe(document.body, { subtree: true, childList: true, attributeFilter: ['data-status'] })
+    })
     await cut()
-    await until(async () => (await M.locator('[data-testid=call][data-status=on]').count()) === 0, 'the line didn’t break, so this proves nothing')
+    await until(() => M.evaluate(() => window.broke), 'the line didn’t break, so this proves nothing')
     await M.locator('[data-testid=call][data-status=on]').waitFor()
     await off('after a new connection')
   }
@@ -1230,7 +1240,20 @@ await step(['P5', 'C2'], 'Someone whom the server slips into a chat for two is s
   await tomas.chat('Mira').click()
   await tomas.sees('Only for Tomás, again')
   await tomas.button('Back to chats').click()
+  // Very many things that no app shows, sent by anybody in the chat, don't make it look empty.
+  // A server with its limits on lets nobody send that many, and then it's about fewer.
+  let left = 500
+  await Promise.all(Array.from({ length: 10 }, async () => {
+    while (left-- > 0) {
+      const sent = await fetch(`${FRONT}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/send/example.unseen/${id}-${left}`, { method: 'PUT', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: '{}' })
+      if (sent.status === 429) left = 0
+      else check(sent.ok, `the server refused it: ${sent.status}`)
+    }
+  }))
   await api('logout', {}, token)
+  await M.reload()
+  await mira.chat('Tomás Reyes').click()
+  await mira.sees('Only for Tomás, again')
 })
 await step(['A5', 'A2'], 'Someone starts over without a recovery key: nothing goes to them until they’re accepted', async () => {
   const noor = (people.noor = await person(`noor${id}`, PHONE))
@@ -1422,4 +1445,5 @@ network.close()
 const failed = results.filter((one) => !one.passed)
 writeFileSync(join(out, 'result.json'), JSON.stringify({ at: new Date().toISOString(), where: { android: 'One person used the app on an Android emulator, the others Chromium (Electron) on Linux.', ios: 'One person used the app on an iPhone simulator, the others Chromium (Electron) on a Mac.', desktop: 'One person used the desktop app on Linux, which has no calls there.' }[phone], passed: results.length - failed.length, failed: failed.length, steps: results }, null, 2) + '\n')
 console.log(`\n${results.length - failed.length} passed, ${failed.length} failed. Evidence: ${out}`)
+rmSync(scratch, { recursive: true, force: true })
 process.exit(failed.length ? 1 : 0)

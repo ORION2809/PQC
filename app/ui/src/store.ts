@@ -26,7 +26,7 @@ export function useStore<T>(store: Store<T>): T {
   return useSyncExternalStore(store.subscribe, store.get)
 }
 
-const ofAccount: (() => void)[] = []
+export const ofAccount: (() => void)[] = []
 /** A setting that stays on this device. Never anything from a chat. With `account`, it goes when that signs out. */
 export function kept<T>(name: string, initial: T, account = false): Store<T> {
   let value = initial
@@ -61,6 +61,8 @@ export const identities = new Store(0)
 
 export type Theme = 'system' | 'light' | 'dark'
 export const theme = kept<Theme>('theme', 'system')
+/** The day it is. Whoever says “Today” somewhere looks at it, because the app can stay open for weeks. */
+export const today = new Store(new Date().toDateString())
 export const textSize = kept<number>('text-size', 1)
 export const notify = kept<{ on: boolean; show_content: boolean }>('notifications', { on: true, show_content: false })
 /** Android: keep a connection to the server while another app is in front. */
@@ -193,9 +195,54 @@ export function keepDraft(room: string, text: string, wait = 600) {
   else save()
 }
 
+let typed = 0
+if (typeof addEventListener === 'function') addEventListener('input', () => void typed++, { capture: true, passive: true })
+/** Ask before something that can take long on a bad line. The answer says whether the person still
+ * waits for it: whoever has gone to another chat or types something isn't taken away from there. */
+export function stillWaits() {
+  const [at, then] = [openRoom.get(), typed]
+  return () => openRoom.get() === at && typed === then
+}
+
+/** Someone taps a notification, and the app is locked or still starting. The chat opens when it can. */
+let tapped: string | null = null
+const canOpen = () => ['ready', 'needs_recovery'].includes(app.get().phase)
+app.subscribe(() => {
+  if (app.get().phase === 'signed_out') tapped = null
+  const room = tapped
+  if (!room || !canOpen()) return
+  tapped = null
+  void openChat(room)
+})
+
 export async function openChat(room: string, event: string | null = null) {
+  if (!canOpen()) return void (tapped = room)
   openRoom.set(room)
   wantedEvent.set(event)
+  return load(room, false)
+}
+
+/** An open chat keeps all that comes, here and in the engine. Someone who never stops writing long
+ *  messages would fill the memory of everyone who has the chat open, or had it open last. */
+function tooLong(items: Item[]) {
+  if (items.length < 200) return false
+  let letters = 0
+  return items.length > 1500 || items.some((item) => (letters += item.text?.length ?? 0) > 5_000_000)
+}
+const shortened = new Map<string, number>()
+/** Goes on with the newest messages only. The others are on the device and load as someone scrolls up.
+ *  A chat that isn't on the screen is closed, and opens like any other the next time. */
+export function shorten(room: string) {
+  const items = chats.get()[room]?.items ?? []
+  if (!tooLong(items) || items.some((item) => item.state && item.state !== 'sent') || Date.now() - (shortened.get(room) ?? 0) < 30_000) return
+  shortened.set(room, Date.now())
+  if (room === openRoom.get()) return void load(room, true)
+  sessions.delete(room)
+  chats.set(({ [room]: _, ...others }) => others)
+  void run('timeline.close', { room }).catch(() => {})
+}
+
+async function load(room: string, afresh: boolean) {
   if (!chats.get()[room]) patch(room, {})
   opening.set(room, (opening.get(room) ?? 0) + 1)
   const mine = life
@@ -203,11 +250,13 @@ export async function openChat(room: string, event: string | null = null) {
   try {
     // Changes to the new snapshot can arrive before the snapshot itself.
     if (!early.has(room)) early.set(room, [])
-    const { items, draft, session } = await run<{ items: Item[]; draft: string | null; session: number }>('timeline.open', { room })
+    const { items, draft, session } = await run<{ items: Item[]; draft: string | null; session: number }>('timeline.open', { room, afresh })
     // Opened twice in a row: the engine goes on with the newer one, whichever answer comes first.
     if (mine !== life || session < (sessions.get(room) ?? 0)) return
     sessions.set(room, session)
-    patch(room, { items, loading: false, draft: draft ?? '', problem: null, atStart: items.some((item) => item.kind === 'start') })
+    // Someone can be writing while a long chat starts again.
+    const written = afresh ? {} : { draft: draft ?? '' }
+    patch(room, { items, loading: false, ...written, problem: null, atStart: items.some((item) => item.kind === 'start') })
     if (items.filter((item) => item.event).length < 25) void loadOlder(room)
   } catch (error) {
     openedNow.delete(room)
@@ -247,8 +296,11 @@ async function getOlder(room: string) {
   const before = messages()
   let opened = sessions.get(room)
   try {
-    // A page can hold nothing that is shown, so go on until something came.
-    for (let page = 0; page < 10; page++) {
+    // A page can hold nothing that is shown, so go on until something came. Someone in the chat can
+    // send very many things that nobody sees. Whoever looks at it would find it empty, with nothing
+    // to scroll, so then it goes on for much longer.
+    const empty = () => messages() < 15 && openRoom.get() === room
+    for (let page = 0; page < 10 || (page < 1000 && empty()); page++) {
       const { at_start } = await run<{ at_start: boolean }>('timeline.older', { room })
       if (!chats.get()[room]) return true
       // Opened again meanwhile: the answer is about what was loaded before, and that is gone.
@@ -281,6 +333,8 @@ function applyChanges({ room, session, changes }: Changes) {
   const again = changes.some(({ op }) => op === 'reset' || op === 'truncate' || op === 'remove')
   const atStart = items.some((item) => item.kind === 'start') || (chat.atStart && !again)
   patch(room, { items, atStart })
+  // The one on the screen decides itself, because someone can be reading further up.
+  if (room !== openRoom.get()) shorten(room)
   if (again && !atStart && items.filter((item) => item.event).length < 25) void loadOlder(room)
 }
 

@@ -1,11 +1,13 @@
 import { ArrowUp, Check, Hourglass, Mic, Paperclip, Smile, Trash2, X } from 'lucide-react'
 import { type ClipboardEvent, type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { fileName, folded, mentionedIn } from '../names'
 import { app, attempt, draftOf, handOver, keepDraft, keepVoice, say, sendVoice, unsentVoices, useStore } from '../store'
-import type { Item, RoomInfo, RoomSummary } from '../types'
+import { watchDrops } from '../system'
+import type { Item, Person, RoomInfo, RoomSummary } from '../types'
 import { Avatar, Button, composing, Dialog, IconButton, measured, onEnter } from './basics'
 import { EmojiPicker } from './Emoji'
 
@@ -105,8 +107,10 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   // What the line above the text box says, also when the chat's setting changes at this moment.
   const disappearing = info ? (info.disappearing ?? 0) : undefined
   const people = info?.people.filter((person) => !person.me && !person.invited) ?? []
+  const begins = (person: Person) => Number(folded(person.name ?? shortName(person.user_id)).startsWith(folded(asking!.word)))
   const suggestions = asking && !room.direct
-    ? people.filter((person) => folded(person.name ?? shortName(person.user_id)).startsWith(folded(asking.word))).slice(0, 5)
+    // Some people are called by their last name, or by the one in their address.
+    ? people.filter((person) => ` ${folded(person.name ?? '')} ${folded(shortName(person.user_id))}`.includes(` ${folded(asking.word)}`)).toSorted((a, b) => begins(b) - begins(a)).slice(0, 5)
     : []
 
   // Without the list too: a draft doesn't remember what was picked, and some people type faster.
@@ -131,9 +135,8 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     const person = suggestions[index]
     const name = person.name ?? shortName(person.user_id)
     mentions.current.set(person.user_id, name)
-    setText(`${text.slice(0, asking!.start)}@${name} ${text.slice(asking!.start + asking!.word.length + 1)}`)
+    put(`${text.slice(0, asking!.start)}@${name} `, text.slice(asking!.start + asking!.word.length + 1))
     setAsking(null)
-    box.current?.focus()
   }
 
   async function send() {
@@ -180,14 +183,18 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     } else keepDraft(room.id, before(draftOf(room.id)), 0)
   }
 
+  /** Someone goes on writing between the two, and can be quicker than the next picture on the screen. */
+  function put(before: string, after: string) {
+    flushSync(() => setText(before + after))
+    box.current?.focus()
+    box.current?.setSelectionRange(before.length, before.length)
+  }
+
   /** Puts something where the cursor is. */
   function insert(piece: string) {
     const field = box.current
     if (!field) return setText((now) => now + piece)
-    const { selectionStart: from, selectionEnd: to } = field
-    setText(text.slice(0, from) + piece + text.slice(to))
-    field.focus()
-    requestAnimationFrame(() => field.setSelectionRange(from + piece.length, from + piece.length))
+    put(text.slice(0, field.selectionStart) + piece, text.slice(field.selectionEnd))
   }
 
   function onKeyDown(event: KeyboardEvent) {
@@ -229,14 +236,19 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   }
   useEffect(() => {
     const view = document.querySelector('.conversation')!
-    const over = (event: Event) => event.preventDefault()
+    // Words that someone drags into the box go there by themselves.
+    const words = (event: Event) => event.target === box.current && !(event as DragEvent).dataTransfer?.types.includes('Files')
+    const over = (event: Event) => { if (!words(event)) event.preventDefault() }
     const drop = (event: Event) => {
+      if (words(event)) return
       event.preventDefault()
       add((event as DragEvent).dataTransfer?.files)
     }
     view.addEventListener('dragover', over)
     view.addEventListener('drop', drop)
+    const stop = watchDrops(add)
     return () => {
+      stop()
       view.removeEventListener('dragover', over)
       view.removeEventListener('drop', drop)
     }

@@ -20,6 +20,7 @@ async function at(g, room) {
   if (!(await g.enter(room))) throw new Skip('the chat isn’t in the list any more')
   if (!(await until(async () => { const now = await g.look(); return now.draft !== null || now.changed || now.blocked }, 12_000, 80))) throw new Error('the chat has no place to write')
   const now = await g.look()
+  if (now.blocked) throw new Skip(`nothing can be written there: ${(await g.page.locator('.blocked').allTextContents()).join(' ').slice(0, 150)}`)
   if (now.changed) {
     if (g.owner.cautious) throw new Skip('waits for a changed identity')
     await g.page.getByRole('button', { name: 'I asked them' }).click()
@@ -230,6 +231,21 @@ export const MOVES = {
       if (!(await until(async () => !(await g.look()).dialogs.length, 15_000))) { const { problems } = await g.look(); await shut(g); return { note: `no chat: ${problems}` } }
     },
   },
+  /** From a group to one of its people alone. */
+  writealone: {
+    often: 0.5, async plan(g, c) { const room = c.dice.pick((await chats(g)).filter((one) => !one.direct)); return room && { room: room.id, nth: c.dice.between(0, 7) } },
+    async go(g, { room, nth }) {
+      await details(g, room)
+      const all = g.page.locator('.details .person'), count = await all.count()
+      if (!count) throw new Skip('nobody there')
+      const who = await all.nth(nth % count).locator('small').first().textContent()
+      if (who === g.owner.user) throw new Skip('that’s me')
+      await all.nth(nth % count).click(); await wait(400)
+      await g.page.getByRole('menuitem', { name: 'Send a message', exact: true }).click()
+      const contact = async () => { const { room: now } = await g.look(); return (await g.rooms())?.find((one) => one.id === now)?.contact }
+      if (!(await until(async () => (await contact()) === who, 20_000))) return { note: `no chat with ${who}: ${(await g.look()).problems}` }
+    },
+  },
   newgroup: {
     often: 0.5, async plan(g, c) { const all = others(c, g); const many = c.dice.between(1, Math.min(6, all.length)); return all.length ? { name: `${c.dice.pick(GROUPS)} ${c.dice.between(10, 99)}`, who: all.toSorted(() => c.dice.next() - 0.5).slice(0, many).map((one) => one.user) } : null },
     async go(g, { name, who }) {
@@ -294,6 +310,47 @@ export const MOVES = {
       await row.click()
       await g.page.getByRole('radio', { name: to }).click()
       await until(async () => !(await g.look()).dialogs.length, 12_000)
+    },
+  },
+  /** On a slow line: begins something, doesn't wait for it, and writes in another chat. Nothing may take them away from there. */
+  impatient: {
+    often: 0.7,
+    async plan(g, c) {
+      const all = await chats(g), room = c.dice.pick(all), other = c.dice.pick(all.filter((one) => one.id !== room?.id)), who = c.dice.pick(others(c, g))
+      const now = await g.look()
+      if (!other || now.call) return null
+      const what = c.dice.pick(['newchat', 'newchat', 'picture', 'rename', 'timer', 'call', ...(now.invites ? ['accept', 'accept', 'accept'] : []), ...(c.dice.chance(0.3) ? ['leave'] : [])])
+      return { what, other: other.id, room: room.id, who: who?.user, text: `half a thought ${c.dice.between(100, 999)}` }
+    },
+    async go(g, { what, room, other, who, text }) {
+      const { page } = g, dialog = page.getByRole('dialog')
+      if (what === 'newchat') {
+        if (!who) throw new Skip('nobody else')
+        await g.home(); await g.button('New chat').first().click(); await page.getByLabel('Find people').fill(who)
+        await page.locator('.dialog .person', { hasText: who }).waitFor({ timeout: 8000 })
+      } else if (what === 'accept') await g.home()
+      else await details(g, room)
+      if (what === 'rename' && !(await g.button('Rename').count())) throw new Skip('may not rename')
+      if (what === 'timer' && !(await page.locator('.details button.row', { hasText: 'Disappearing messages' }).count())) throw new Skip('may not set the time')
+      const was = g.engine.line.mode
+      if (was === 'good') g.engine.line.set('slow')
+      try {
+        if (what === 'newchat') await page.locator('.dialog .person', { hasText: who }).click()
+        if (what === 'accept') await page.getByTestId('invite').first().getByRole('button', { name: 'Accept' }).click({ timeout: 3000 })
+        if (what === 'rename') { await g.button('Rename').click(); await page.getByLabel('Group name').fill(`Later ${text.slice(-3)}`); await g.button('Save').click() }
+        if (what === 'timer') { await page.locator('.details button.row', { hasText: 'Disappearing messages' }).click(); await page.getByRole('radio', { name: 'Off' }).click() }
+        if (what === 'picture') { await g.button('Close details').click(); if (!(await page.getByTestId('files').count())) throw new Skip('nothing can be written there'); await page.getByTestId('files').setInputFiles(join(FILES, 'pier.jpg')); await dialog.getByRole('button', { name: /^Send/ }).last().click() }
+        if (what === 'call') { await g.button('Close details').click(); await g.button('Voice call').first().click(); await wait(300); await page.getByRole('button', { name: 'Leave the call' }).first().click() }
+        if (what === 'leave') { await page.locator('.details .row', { hasText: /Leave group|Delete chat/ }).click(); await dialog.getByRole('button', { name: /^(Leave|Delete)$/ }).click() }
+        await wait(60)
+        if (!(await g.enter(other))) throw new Skip('the other chat is gone')
+        if ((await g.look()).draft === null) throw new Skip('nothing can be written there')
+        await g.field.fill(''); await g.field.click()
+        for (const letter of text) { await page.keyboard.type(letter); await wait(350); if ((await g.look()).incoming) throw new Skip('someone calls') }
+        const now = await g.look()
+        if (now.room !== other || now.draft !== text) return { finding: 'taken-away', words: 'Someone who writes while something else is on its way is taken away from there, or loses letters', seen: { what, other, room: now.room, draft: now.draft, text, dialogs: now.dialogs, call: now.call } }
+        await g.field.fill('')
+      } finally { if (was === 'good' && g.engine.line.mode === 'slow') g.engine.line.set('good') }
     },
   },
   leave: { often: 0.25, async plan(g, c) { const room = await some(g, c); return room && { room } }, async go(g, { room }) { await details(g, room); await g.page.locator('.details .row', { hasText: /Leave group|Delete chat/ }).click(); await g.page.getByRole('dialog').getByRole('button', { name: /^(Leave|Delete)$/ }).click(); await until(async () => !(await g.look()).dialogs.length, 12_000) } },
