@@ -234,7 +234,7 @@ impl Active {
                 at: one.at,
             };
             let content: Raw<AnyToDeviceEventContent> = Raw::new(&word)?.cast_unchecked();
-            let devices = trust::own_other_devices(&self.client).await?;
+            let devices = trust::devices_to_tell(&self.client).await?;
             let mut left = None;
             let mut pause = None;
             if !devices.is_empty() {
@@ -272,7 +272,7 @@ impl Active {
 
     /// Another device of this person says that a chat was deleted there.
     async fn hear_what_is_gone(&self, message: ToDeviceMessage) -> Result<()> {
-        if !trust::is_from_own_device(&self.client, &message) {
+        if !trust::is_from_own_device(&self.client, &message).await {
             return Err(Error::bad_request("It isn’t from an approved device."));
         }
         let Word { room, at } = message

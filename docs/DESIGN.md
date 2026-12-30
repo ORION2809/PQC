@@ -135,6 +135,7 @@ It rotates every 100 messages or every day, and when someone leaves or a device 
 The room's own setting comes from the server and can only make that shorter.
 Within one Megolm session there is no healing; rotation is what limits a leaked key.
 The Ed25519 key that signs group messages is classical and needed only at receipt.
+The device from which somebody removes a member asks the server who is left before it sends anything more.
 
 People see messages from their invitation on, so whoever is invited gets keys before accepting.
 Membership is the server's word, as everywhere in Matrix: the app shows who joined, and only
@@ -236,6 +237,11 @@ break Ed25519.
 
 Only devices signed by their owner's identity receive keys (the SDK's identity-based
 strategy). A changed identity stops sending until the user accepts it.
+
+A device that someone removes from their account keeps that signature. The device that removed it gives it
+nothing any more, neither keys nor secrets, whatever the server says about it later. Everyone else,
+one's own other devices included, goes by the server's list of devices. A server that goes on showing a
+lost device keeps it in the conversation with them until its owner starts over with a new identity.
 
 ## 8a. Certificates
 

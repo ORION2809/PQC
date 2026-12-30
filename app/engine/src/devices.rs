@@ -2,16 +2,26 @@
 //! key, or an open phone for a minute, can approve a device of their own, and then reads everything
 //! without a sign of it.
 
-use std::{collections::BTreeMap, pin::pin, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    pin::pin,
+    sync::Arc,
+    time::Duration,
+};
 
 use futures_util::StreamExt;
-use matrix_sdk::{Client, encryption::identities::Device, ruma::DeviceKeyAlgorithm};
+use matrix_sdk::{
+    Client,
+    encryption::{LocalTrust, identities::Device},
+    ruma::{DeviceId, DeviceKeyAlgorithm},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{Active, Engine, Result, disappearing::now, trust::own_other_devices};
 
 const KNOWN: &[u8] = b"nacre.own_devices";
+const REMOVED: &[u8] = b"nacre.own_devices.removed";
 /// Whoever holds this device right now may be the one who approved the other. So the question comes
 /// when they are likely to have given it back.
 const LATER: u64 = 60 * 60 * 1000;
@@ -104,6 +114,48 @@ pub(crate) async fn are_gone(active: &Active, devices: &[Device]) -> Result<()> 
     save(&active.client, &known).await
 }
 
+async fn removed(client: &Client) -> Result<BTreeSet<String>> {
+    let saved = client.state_store().get_custom_value(REMOVED).await?;
+    Ok(saved
+        .and_then(|saved| serde_json::from_slice(&saved).ok())
+        .unwrap_or_default())
+}
+
+/// The user removed this one. From now on it gets nothing from here, whatever the server says about
+/// it: the news of the removal takes a moment, and the server could keep it back.
+pub(crate) async fn is_removed(active: &Active, id: &DeviceId) -> Result<()> {
+    let _turn = active.own_devices.lock().await;
+    let client = &active.client;
+    let own = client.user_id().expect("signed in");
+    let Some(device) = client.encryption().get_device(own, id).await? else {
+        return Ok(());
+    };
+    let mut removed = removed(client).await?;
+    removed.insert(mark(&device));
+    let value = serde_json::to_vec(&removed).expect("valid JSON");
+    client
+        .state_store()
+        .set_custom_value(REMOVED, value)
+        .await?;
+    device.set_local_trust(LocalTrust::BlackListed).await?;
+    Ok(())
+}
+
+/// The library forgets that when the server takes a device from the list, and puts it there again.
+async fn shut_out(client: &Client) -> Result<()> {
+    let removed = removed(client).await?;
+    if removed.is_empty() {
+        return Ok(());
+    }
+    for device in own_other_devices(client).await? {
+        if !device.is_blacklisted() && removed.contains(&mark(&device)) {
+            tracing::warn!("The server shows a device that was removed");
+            device.set_local_trust(LocalTrust::BlackListed).await?;
+        }
+    }
+    Ok(())
+}
+
 async fn save(client: &Client, known: &Known) -> Result<()> {
     let value = serde_json::to_vec(known).expect("valid JSON");
     client.state_store().set_custom_value(KNOWN, value).await?;
@@ -114,6 +166,7 @@ async fn save(client: &Client, known: &Known) -> Result<()> {
 async fn look(active: &Active) -> Result<Option<Duration>> {
     let _turn = active.own_devices.lock().await;
     let client = &active.client;
+    shut_out(client).await?;
     let own = client.encryption().get_own_device().await?;
     // Until this device is approved, it can't tell which of the others are.
     if !own.is_some_and(|device| device.is_cross_signed_by_owner()) {

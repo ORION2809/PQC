@@ -1033,7 +1033,11 @@ fn withheld_code_for_device_with_owner_for_identity_based_strategy(
     device_data: &DeviceData,
     device_owner_identity: &UserIdentityData,
 ) -> Option<WithheldCode> {
-    if device_data.is_cross_signed_by_owner(device_owner_identity) {
+    // Not part of the upstream SDK, which gives the key to a device that the user
+    // blacklisted here, as long as its owner signed it.
+    if device_data.is_blacklisted() {
+        Some(WithheldCode::Blacklisted)
+    } else if device_data.is_cross_signed_by_owner(device_owner_identity) {
         None
     } else {
         Some(WithheldCode::Unverified)
@@ -1825,6 +1829,35 @@ mod tests {
             .unwrap(),
             None,
         );
+    }
+
+    /// Not part of the upstream SDK: a device that the user blacklisted gets
+    /// nothing, also when its owner signed it, and counts as unverified.
+    #[async_test]
+    async fn test_identity_based_strategy_leaves_out_a_blacklisted_device() {
+        use VerificationViolationTestData as DataSet;
+
+        let machine = unsigned_of_verified_setup().await;
+        let settings = identity_based_strategy_settings();
+        let session = create_test_outbound_group_session(&machine, &settings);
+        let recipients = async || {
+            let bob = iter::once(DataSet::bob_id());
+            collect_session_recipients(machine.store(), bob, &settings, &session).await.unwrap()
+        };
+        let signed = async || {
+            let id = DataSet::bob_device_1_id();
+            machine.get_device(DataSet::bob_id(), id, None).await.unwrap().unwrap()
+        };
+        assert_eq!(recipients().await.devices[DataSet::bob_id()].len(), 1);
+        assert!(signed().await.is_verified());
+
+        signed().await.set_local_trust(LocalTrust::BlackListed).await.unwrap();
+        let after = recipients().await;
+        assert!(after.devices[DataSet::bob_id()].is_empty());
+        assert!(after.withheld_devices.iter().any(|(device, code)| {
+            device.device_id() == DataSet::bob_device_1_id() && *code == WithheldCode::Blacklisted
+        }));
+        assert!(!signed().await.is_verified());
     }
 
     /// Test that we can resolve errors from `error_on_verified_user_problem` by

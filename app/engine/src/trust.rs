@@ -203,12 +203,28 @@ pub(crate) async fn own_other_devices(client: &Client) -> Result<Vec<Device>> {
     Ok(devices.collect())
 }
 
+/// Without those that were removed here. The others' apps still write to such a device for as long
+/// as the server shows it, so the list of devices has it all the same.
+pub(crate) async fn devices_to_tell(client: &Client) -> Result<Vec<Device>> {
+    let mut devices = own_other_devices(client).await?;
+    devices.retain(|device| !device.is_blacklisted());
+    Ok(devices)
+}
+
 /// Whether an approved device of this person sent it, encrypted. The server can't say so.
-pub(crate) fn is_from_own_device(client: &Client, message: &ToDeviceMessage) -> bool {
-    let own = |info: &EncryptionInfo| {
+pub(crate) async fn is_from_own_device(client: &Client, message: &ToDeviceMessage) -> bool {
+    let own = |info: &&EncryptionInfo| {
         Some(&*info.sender) == client.user_id() && info.verification_state == MessageState::Verified
     };
-    message.encryption_info.as_ref().is_some_and(own)
+    let Some(info) = message.encryption_info.as_ref().filter(own) else {
+        return false;
+    };
+    let Some(device) = &info.sender_device else {
+        return false;
+    };
+    let device = client.encryption().get_device(&info.sender, device).await;
+    // One that was removed here has nothing to say any more.
+    matches!(device, Ok(Some(device)) if !device.is_blacklisted())
 }
 
 /// There as long as a new recovery key was made and nobody said that they have it.
@@ -513,7 +529,8 @@ impl Engine {
                 let DeviceArg {
                     device, password, ..
                 } = parse(args)?;
-                self.remove_device(client, device, password).await?;
+                self.remove_device(client, device.clone(), password).await?;
+                crate::devices::is_removed(&active, &device).await?;
                 done()
             }
             "trust.contact" => {
@@ -694,7 +711,7 @@ impl Engine {
         let encryption = client.encryption();
         let (Ok(Some(key)), Ok(devices)) = (
             encryption.symmetric_backup().key().await,
-            own_other_devices(client).await,
+            devices_to_tell(client).await,
         ) else {
             return;
         };
@@ -722,7 +739,7 @@ impl Engine {
 
     /// Another device of ours made a new backup and sends its key.
     async fn receive_backup_key(&self, active: &Active, message: ToDeviceMessage) -> Result<()> {
-        if !is_from_own_device(&active.client, &message) {
+        if !is_from_own_device(&active.client, &message).await {
             return Err(Error::bad_request("It isn’t from an approved device."));
         }
         let BackupKey { key } = message

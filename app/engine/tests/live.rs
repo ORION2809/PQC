@@ -2917,18 +2917,72 @@ async fn a_deleted_chat_goes_from_all_own_devices_with_its_files() {
     assert_eq!(left, 0, "its keys are still in the backup");
 }
 
+/// The news of a removal takes a moment, and the server could keep it back. What is sent meanwhile
+/// already has a key that whoever was removed doesn't have.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_person_or_device_has_no_key_for_the_next_message() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, recovery), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let laptop = Device::new().await;
+    let sign_in = json!({ "server": server, "username": alice_id, "password": PASSWORD });
+    laptop.run("account.login", sign_in).await;
+    let unlock = json!({ "recovery_key": recovery });
+    laptop.run("trust.unlock_recovery", unlock).await;
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    let token = token_of(&server, &bob_id).await;
+    let mut keys = Vec::new();
+    for text in ["for all", "without Carol", "without the laptop"] {
+        match text {
+            "without Carol" => {
+                let out = json!({ "room": room, "user": carol_id });
+                alice.run("rooms.remove", out).await;
+            }
+            "without the laptop" => {
+                let laptop = laptop.run("app.state", json!({})).await["device_id"].clone();
+                let out = json!({ "device": laptop, "password": PASSWORD });
+                alice.run("trust.remove_device", out).await;
+            }
+            _ => (),
+        }
+        let send = json!({ "room": room, "text": text });
+        alice.run("timeline.send", send).await;
+        let event = bob.sees(&room, text).await["event"].clone();
+        if text != "without the laptop" {
+            laptop.sees(&room, text).await;
+        }
+        let event = event.as_str().unwrap();
+        let (_, sent) = ask(&server, &token, &format!("/rooms/{room}/event/{event}")).await;
+        keys.push(sent["content"]["session_id"].as_str().unwrap().to_owned());
+    }
+    assert_ne!(keys[0], keys[1], "Carol has the key");
+    assert_ne!(keys[1], keys[2], "the laptop has the key");
+}
+
 /// One key opens many messages. It goes with the last of them, and not before that.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_that_opens_nothing_any_more_goes() {
     let Some(server) = server() else { return };
     // In place of two days. SAFETY: the tests run one after the other.
     unsafe { std::env::set_var("NACRE_SPARE_KEYS", "3000") };
-    let ((alice, alice_id, _), (bob, bob_id, _)) =
-        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let ((alice, alice_id, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
     unsafe { std::env::remove_var("NACRE_SPARE_KEYS") };
-    let room = chat(&alice, &bob, &bob_id).await;
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
     let mut said = Vec::new();
-    for (who, text) in [(&alice, "first"), (&alice, "second"), (&bob, "stays")] {
+    let texts = ["first", "second", "from Bob", "with a new key"];
+    for (who, text) in [&alice, &alice, &bob, &alice].into_iter().zip(texts) {
+        if text == "with a new key" {
+            // Then nobody writes with the first one any more, also not Alice.
+            let out = json!({ "room": room, "user": carol_id });
+            alice.run("rooms.remove", out).await;
+        }
         who.run("timeline.send", json!({ "room": room, "text": text }))
             .await;
         alice.sees(&room, text).await;
@@ -2947,7 +3001,7 @@ async fn a_key_that_opens_nothing_any_more_goes() {
         token_of(&server, &alice_id).await,
         token_of(&server, &bob_id).await,
     );
-    let keys = async |token: &str| {
+    let keys_of = async |token: &str| {
         let (_, backup) = ask(&server, token, "/room_keys/version").await;
         let version = backup["version"].as_str().unwrap();
         let path = format!("/room_keys/keys?version={version}");
@@ -2955,16 +3009,17 @@ async fn a_key_that_opens_nothing_any_more_goes() {
         let keys = all["rooms"][&room]["sessions"].as_object();
         keys.map_or(0, |keys| keys.len())
     };
-    let becomes = async |token: &str, wanted: usize| {
+    let keys = async || (keys_of(&tokens.0).await, keys_of(&tokens.1).await);
+    let reach = async |wanted: usize| {
         for _ in 0..60 {
-            if keys(token).await == wanted {
+            if keys().await == (wanted, wanted) {
                 return true;
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
         false
     };
-    assert!(becomes(&tokens.0, 2).await && becomes(&tokens.1, 2).await);
+    assert!(reach(3).await, "two of Alice's and one of Bob's");
 
     let delete = async |event: &Value| {
         alice
@@ -2973,16 +3028,11 @@ async fn a_key_that_opens_nothing_any_more_goes() {
     };
     delete(&said[0]).await;
     tokio::time::sleep(Duration::from_secs(12)).await;
-    assert_eq!(
-        keys(&tokens.1).await,
-        2,
-        "the second message still needs it"
-    );
+    assert_eq!(keys().await, (3, 3), "the second message still needs it");
     delete(&said[1]).await;
-    assert!(becomes(&tokens.1, 1).await, "it opens nothing any more");
+    assert!(reach(2).await, "it opens nothing any more");
     tokio::time::sleep(Duration::from_secs(8)).await;
-    assert_eq!(keys(&tokens.1).await, 1, "a message that is there needs it");
-    assert_eq!(keys(&tokens.0).await, 2, "Alice can still send with it");
+    assert_eq!(keys().await, (2, 2), "messages that are there need these");
 }
 
 /// The server deletes messages after a while. The phone's own copy has to stay, also for someone who

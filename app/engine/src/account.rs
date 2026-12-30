@@ -1,6 +1,7 @@
 //! Creating accounts, signing in and out, and app lock.
 
 use std::{
+    collections::BTreeSet,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -11,8 +12,8 @@ use std::{
 use futures_util::StreamExt;
 use matrix_sdk::{
     Client, SessionChange, SqliteStoreConfig,
-    cross_process_lock::CrossProcessLockConfig,
     authentication::{SessionTokens, matrix::MatrixSession},
+    cross_process_lock::CrossProcessLockConfig,
     encryption::CrossSigningResetAuthType,
     encryption::EncryptionSettings,
     ruma::{
@@ -333,7 +334,7 @@ impl Engine {
                 // First, because the app can be closed between the two, and then nobody would hear
                 // that whoever knew the old password is still in.
                 if sign_out_others {
-                    let gone = sign_out_others_of(&client, &old).await;
+                    let gone = self.sign_out_others_of(&client, &old).await;
                     gone.map_err(wrong_password)?;
                 }
                 let mut result = change(&old).await;
@@ -354,7 +355,8 @@ impl Engine {
                 }
                 result?;
                 // Whoever has signed in meanwhile, with the old one.
-                if sign_out_others && let Err(error) = sign_out_others_of(&client, &new).await {
+                if sign_out_others && let Err(error) = self.sign_out_others_of(&client, &new).await
+                {
                     tracing::warn!("The other devices are still signed in: {error}");
                     return Err(Error::new(
                         "others_stay",
@@ -1331,19 +1333,27 @@ pub(crate) async fn check_password(client: &Client, password: &str) -> Result<()
     Ok(())
 }
 
-/// Sign out every device of this person but this one.
-async fn sign_out_others_of(client: &Client, password: &str) -> Result<()> {
-    let all = patiently!(client.devices())?.devices.into_iter();
-    let own = client.device_id();
-    let others: Vec<_> = all
-        .map(|device| device.device_id)
-        .filter(|device| Some(&**device) != own)
-        .collect();
-    if others.is_empty() {
-        return Ok(());
+impl Engine {
+    /// Sign out every device of this person but this one.
+    async fn sign_out_others_of(&self, client: &Client, password: &str) -> Result<()> {
+        let all = patiently!(client.devices())?.devices.into_iter();
+        let own = client.device_id();
+        let mut others: BTreeSet<_> = all.map(|device| device.device_id).collect();
+        // The server could leave one out.
+        let known = crate::trust::own_other_devices(client).await?;
+        others.extend(known.iter().map(|device| device.device_id().to_owned()));
+        others.retain(|device| Some(&**device) != own);
+        if others.is_empty() {
+            return Ok(());
+        }
+        let others: Vec<_> = others.into_iter().collect();
+        patiently!(client.delete_devices(&others, Some(password_auth(client, password, None))))?;
+        let active = self.active().await?;
+        for device in &others {
+            crate::devices::is_removed(&active, device).await?;
+        }
+        Ok(())
     }
-    patiently!(client.delete_devices(&others, Some(password_auth(client, password, None))))?;
-    Ok(())
 }
 
 /// Fetches the keys that wait for this device on the server, before it goes. What came while it had
