@@ -182,7 +182,24 @@ impl<'a> SenderDataFinder<'a> {
             // getting hold of a DeviceData so that we can follow the rest of
             // this logic).
             let sender_device_data = DeviceData::try_from(sender_device_keys)?;
-            Ok(self.have_device_data(sender_device_data).await?)
+            let sender_data = self.have_device_data(sender_device_data).await?;
+
+            // The keys in the message come without the signature of their owner, because
+            // it's large. The same device in the store has it. This can't wait for the
+            // first message that needs the session: the device may be gone by then, and
+            // nobody could tell any more whose session it was.
+            if sender_data.should_recalculate() {
+                match self.search_for_device(sender_curve_key, &room_key_event.sender).await {
+                    Ok(known) if known.compare_trust_level(&sender_data).is_gt() => {
+                        return Ok(known);
+                    }
+                    Err(SessionDeviceCheckError::CryptoStoreError(error)) => {
+                        return Err(error.into());
+                    }
+                    _ => {}
+                }
+            }
+            Ok(sender_data)
         } else {
             // No: look for the device in the store
             Ok(self.search_for_device(sender_curve_key, &room_key_event.sender).await?)
@@ -444,6 +461,37 @@ mod tests {
         assert_let!(SenderData::DeviceInfo { device_keys, legacy_session } = sender_data);
         assert_eq!(&device_keys, setup.sender_device.as_device_keys());
         assert!(!legacy_session);
+    }
+
+    /// The device can be gone before the first message that needs the session
+    /// is here, for example when its owner signs out while we are offline.
+    #[async_test]
+    async fn test_signature_of_the_owner_is_taken_from_the_store_at_once() {
+        for known in [true, false] {
+            // Given a room key whose sender's device keys come without the
+            // signature of their owner
+            let options = TestOptions::new()
+                .store_contains_sender_identity()
+                .device_is_signed()
+                .event_contains_device_keys();
+            let options = if known { options.store_contains_device() } else { options };
+            let mut setup = TestSetup::new(options).await;
+            setup.room_key_event.sender_device_keys = Some(setup.sender.account.device_keys());
+
+            // When we try to find sender data
+            let finder = SenderDataFinder::new(&setup.store, &setup.session);
+            let sender_data = finder
+                .have_event(setup.sender_device_curve_key(), &setup.room_key_event)
+                .await
+                .unwrap();
+
+            // Then we know whose it is if the store has the device, and only then
+            if known {
+                assert_let!(SenderData::SenderUnverified(_) = sender_data);
+            } else {
+                assert_let!(SenderData::DeviceInfo { .. } = sender_data);
+            }
+        }
     }
 
     #[async_test]

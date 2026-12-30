@@ -95,7 +95,7 @@ async fn is_up_to_date(room: &Room) -> Result<bool> {
     Ok(disappearing::on_this_device(room, &id).await.is_some())
 }
 
-/// What a blocked person writes isn't saved here, and comes back when they're unblocked.
+/// What a blocked person changes isn't here, and is looked for when they're unblocked.
 async fn has_blocked(room: &Room) -> Result<bool> {
     let list = room
         .client()
