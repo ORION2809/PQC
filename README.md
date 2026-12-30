@@ -74,7 +74,7 @@ have to break both.
 
 | Question | Short answer |
 |---|---|
-| [Which chat apps are post-quantum today?](https://orion2809.github.io/PQC/post-quantum-messaging-apps/) | Signal and iMessage by default. WhatsApp began in December 2026. Sixteen apps compared, with sources |
+| [Which chat apps are post-quantum today?](https://orion2809.github.io/PQC/post-quantum-messaging-apps/) | Signal and iMessage by default. WhatsApp began in December 2026. Eighteen apps compared, with sources |
 | [What is a quantum-encrypted chat app?](https://orion2809.github.io/PQC/quantum-encrypted-chat-app/) | Nearly always one with post-quantum encryption: ordinary software, and nothing quantum in it |
 | [Is Matrix quantum-safe? Is Element?](https://orion2809.github.io/PQC/is-matrix-quantum-safe/) | Not yet. The Matrix team works on it as a priority |
 | [Are group chats protected too?](https://orion2809.github.io/PQC/post-quantum-group-chats/) | In Signal and iMessage, yes. In most others not yet |
