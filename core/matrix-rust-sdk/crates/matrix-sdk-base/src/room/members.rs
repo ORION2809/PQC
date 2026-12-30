@@ -14,7 +14,7 @@
 
 use std::{
     collections::{BTreeSet, HashMap},
-    mem, slice,
+    slice,
     sync::Arc,
 };
 
@@ -69,8 +69,19 @@ impl Room {
         self.info.update_if(|info| {
             // notify observable subscribers only if the previous value was
             // false
-            mem::replace(&mut info.members_synced, false)
+            let known = info.members_synced;
+            info.mark_members_missing();
+            known
         })
+    }
+
+    /// Not part of the upstream SDK: how much sync has said about the members.
+    /// To be read before the server is asked for them, and handed to
+    /// [`BaseClient::receive_members_asked_at`] with its answer.
+    ///
+    /// [`BaseClient::receive_members_asked_at`]: crate::BaseClient::receive_members_asked_at
+    pub fn members_news(&self) -> u64 {
+        self.info.read().members_news.count
     }
 
     /// Get the `RoomMember`s of this room that are known to the store, with the

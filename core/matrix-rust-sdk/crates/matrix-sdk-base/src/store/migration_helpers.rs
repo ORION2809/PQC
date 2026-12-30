@@ -106,6 +106,7 @@ impl RoomInfoV1 {
             notification_counts,
             summary,
             members_synced,
+            members_news: Default::default(),
             last_prev_batch,
             sync_info,
             encryption_state_synced,

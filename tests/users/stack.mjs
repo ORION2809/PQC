@@ -169,9 +169,10 @@ keys: {${livekit.key}: ${livekit.secret}}
 async function line(ports, seed, port = 0) {
   const dice = new Dice(`line ${seed}`)
   const sockets = new Set()
-  const me = { mode: 'good', counts: { asked: 0, lost: 0, unanswered: 0, refused: 0 } }
+  const me = { mode: 'good', listening: new Set(), counts: { asked: 0, lost: 0, unanswered: 0, refused: 0 } }
   const server = http.createServer((request, answer) => {
     me.counts.asked++
+    if (/\/sync(\?|$)/.test(request.url)) { me.listening.add(request.socket); answer.on('close', () => me.listening.delete(request.socket)) }
     // Over https the app itself gives a dead connection up after 15 seconds. Here it can't, so the line does.
     if ((request.socket.stale || me.mode === 'hang') && process.env.LINE_GIVES_UP) setTimeout(() => request.socket.destroy(), Number(process.env.LINE_GIVES_UP))
     if (request.socket.stale) return void me.counts.lost++
@@ -224,8 +225,8 @@ async function line(ports, seed, port = 0) {
         if (what && from.statusCode === 200 && (me.mode === 'deaf' || !(me.unheard ??= new Set()).has(what))) { me.unheard?.add(what); from.resume(); return answer.destroy() }
         if (answer.destroyed) return
         if (request.socket.stale) return void from.resume()
-        answer.writeHead(from.statusCode, from.headers)
-        from.pipe(answer)
+        // 'late': what the server says to such a question is on its way for a long time.
+        setTimeout(() => { if (answer.destroyed) return void from.resume(); answer.writeHead(from.statusCode, from.headers); from.pipe(answer) }, me.late?.path.test(request.url) ? me.late.ms : 0)
         // For whoever wants to see what the server said.
         if (me.heard) { const parts = []; from.on('data', (part) => parts.push(part)); from.on('end', () => me.heard(request, from, Buffer.concat(parts))) }
         from.on('error', () => answer.destroy())
@@ -249,6 +250,7 @@ async function line(ports, seed, port = 0) {
     // What is on its way breaks off. A new network also means new connections.
     if (mode === 'cut' || mode === 'moved' || mode === 'deaf') sockets.forEach((socket) => socket.destroy())
     if (mode === 'moved') me.mode = 'good'
+    if (mode === 'nonews') me.listening.forEach((socket) => socket.destroy())
     // What hung goes on hanging until the device gives up, as it does in a tunnel.
     // 'stale': the same for the connections of now, as after a walk out of the Wi-Fi. New ones work.
     if (mode === 'stale') { sockets.forEach((socket) => { socket.stale = true }); me.mode = 'good' }

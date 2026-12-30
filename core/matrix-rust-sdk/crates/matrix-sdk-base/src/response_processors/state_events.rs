@@ -107,6 +107,9 @@ pub mod sync {
             match (&raw_event.event_type, raw_event.state_key.as_str()) {
                 (StateEventType::RoomMember, _) => {
                     room_info.handle_state_event(&mut raw_event);
+                    if let Ok(member) = <&UserId>::try_from(raw_event.state_key.as_str()) {
+                        room_info.heard_of_member(member);
+                    }
 
                     dispatch_room_member(
                         context,

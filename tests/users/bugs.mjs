@@ -4379,6 +4379,40 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { ann.engine.line.set('good'); await ann.tidy() }
     },
   },
+  B201: {
+    words: 'Whoever joins a group while a device waits for a slow answer to “who is in it?” can’t open what that device writes from then on',
+    async run({ ann, ben, cleo }, c) {
+      const line = ben.engine.line
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => error.message), [command, args])
+      const say = (who, room, text) => ask(who, 'timeline.send', { room, text, mentions: [] })
+      const many = async (room, letter) => {
+        for (let k = 1; k <= 30; k++) await say(ann, room, letter + k)
+        await until(async () => (await ask(ann, 'timeline.open', { room })).items?.some((one) => one.text === `${letter}30` && one.event), 30_000)
+      }
+      try {
+        const room = await c.together(ann.owner, [ben.owner], 'Who is in it')
+        await say(ben, room, 'hello'); await wait(3000)
+        // Ben's device misses something, so it doesn't know who is in the group.
+        line.set('nonews'); await many(room, 'a')
+        line.late = { path: /\/members(\?|$)/, ms: 25_000 }; line.set('good')
+        await until(async () => (await ben.rooms()).find((one) => one.id === room)?.preview?.content?.text === 'a30', 30_000)
+        // It asks, and the answer takes long. Meanwhile Cleo joins, and that's in the next thing it misses.
+        const first = say(ben, room, 'the first one'); await wait(1500)
+        line.set('nonews')
+        const joined = [await ask(ann, 'rooms.invite', { room, user: cleo.owner.user })]
+        await until(async () => (await cleo.rooms()).some((one) => one.id === room && one.invited), 20_000)
+        joined.push(await ask(cleo, 'rooms.accept', { room }))
+        await many(room, 'b')
+        line.set('good')
+        await wait(27_000); line.late = null; await first
+        await say(ben, room, 'the second one'); await wait(1000)
+        await cleo.enter(room)
+        const opened = await until(async () => (await cleo.messages()).some((one) => one.text === 'the second one'), 25_000)
+        const shown = (await cleo.messages()).map((one) => one.text).slice(-6)
+        return { there: opened ? false : /doesn’t have the key/.test(shown.at(-1)) || null, seen: { joined: joined.map((one) => one?.room ? 'done' : one), shown } }
+      } finally { line.late = null; line.set('good') }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

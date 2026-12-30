@@ -71,8 +71,10 @@ Changed:
 - `crates/matrix-sdk-base/src/response_processors/room/msc4186/mod.rs`
 - `crates/matrix-sdk-base/src/response_processors/state_events.rs`
 - `crates/matrix-sdk-base/src/room/mod.rs`
+- `crates/matrix-sdk-base/src/room/members.rs`
 - `crates/matrix-sdk-base/src/room/room_info.rs`
 - `crates/matrix-sdk-base/src/sliding_sync.rs`
+- `crates/matrix-sdk-base/src/store/migration_helpers.rs`
 - `crates/matrix-sdk-base/src/store/send_queue.rs`
 - `crates/matrix-sdk-common/src/deserialized_responses.rs`
 - `crates/matrix-sdk-common/src/linked_chunk/as_vector.rs`

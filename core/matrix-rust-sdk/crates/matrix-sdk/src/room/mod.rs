@@ -1120,24 +1120,44 @@ impl Room {
             .members_request_deduplicated_handler
             .run(self.room_id().to_owned(), async move {
                 let request = get_member_events::v3::Request::new(self.inner.room_id().to_owned());
-                let response = self
-                    .client
-                    .send(request.clone())
-                    .with_request_config(
-                        // In some cases it can take longer than 30s to load:
-                        // https://github.com/element-hq/synapse/issues/16872
-                        RequestConfig::new().timeout(Duration::from_secs(60)).retry_limit(3),
-                    )
-                    .await?;
 
-                // That's a large `Future`. Let's `Box::pin` to reduce its size
-                // on the stack.
-                Box::pin(self.client.base_client().receive_all_members(
-                    self.room_id(),
-                    &request,
-                    &response,
-                ))
-                .await?;
+                // Not part of the upstream SDK: whoever came while the server
+                // was answering isn't in the answer. When sync has left
+                // something out meanwhile, only a new one tells.
+                const TRIES: usize = 4;
+
+                for left in (0..TRIES).rev() {
+                    let asked_at = self.inner.members_news();
+                    let response = self
+                        .client
+                        .send(request.clone())
+                        .with_request_config(
+                            // In some cases it can take longer than 30s to load:
+                            // https://github.com/element-hq/synapse/issues/16872
+                            RequestConfig::new().timeout(Duration::from_secs(60)).retry_limit(3),
+                        )
+                        .await?;
+
+                    // Better than nothing, but the next one who needs the
+                    // members asks again.
+                    let last = left == 0;
+
+                    // That's a large `Future`. Let's `Box::pin` to reduce its size
+                    // on the stack.
+                    if Box::pin(self.client.base_client().receive_members_asked_at(
+                        self.room_id(),
+                        &request,
+                        &response,
+                        if last { u64::MAX } else { asked_at },
+                    ))
+                    .await?
+                    {
+                        if last {
+                            self.inner.mark_members_missing();
+                        }
+                        break;
+                    }
+                }
 
                 Ok(())
             })

@@ -67,7 +67,7 @@ use tracing::{Level, debug, info, instrument, warn};
 use crate::RoomMemberships;
 use crate::{
     RoomStateFilter, SessionMeta, StateStore,
-    deserialized_responses::DisplayName,
+    deserialized_responses::{DisplayName, RawAnySyncOrStrippedState},
     error::{Error, Result},
     event_cache::store::EventCacheStoreLock,
     media::store::MediaStoreLock,
@@ -915,6 +915,23 @@ impl BaseClient {
         request: &api::membership::get_member_events::v3::Request,
         response: &api::membership::get_member_events::v3::Response,
     ) -> Result<()> {
+        self.receive_members_asked_at(room_id, request, response, u64::MAX).await?;
+        Ok(())
+    }
+
+    /// Not part of the upstream SDK: the same for an answer that took a while.
+    ///
+    /// `asked_at` is what [`Room::members_news`] gave before the server was
+    /// asked. What sync said about someone since then counts more than the
+    /// answer. If sync left something out since then, the answer can lack
+    /// anybody: nothing is taken from it, and this returns `false`.
+    pub async fn receive_members_asked_at(
+        &self,
+        room_id: &RoomId,
+        request: &api::membership::get_member_events::v3::Request,
+        response: &api::membership::get_member_events::v3::Response,
+        asked_at: u64,
+    ) -> Result<bool> {
         if request.membership.is_some() || request.not_membership.is_some() || request.at.is_some()
         {
             // This function assumes all members are loaded at once to optimise
@@ -926,8 +943,35 @@ impl BaseClient {
 
         let Some(room) = self.state_store.room(room_id) else {
             // The room is unknown to us: leave early.
-            return Ok(());
+            return Ok(true);
         };
+
+        // Nothing may come from sync between a look at its news and the end.
+        let state_store_guard = self.state_store_lock().lock().await;
+
+        let news = room.clone_info().members_news;
+        if news.gap > asked_at {
+            return Ok(false);
+        }
+        let heard: BTreeSet<_> =
+            news.heard.iter().filter(|(_, at)| **at > asked_at).map(|(user, _)| user).collect();
+        let mut newer: Vec<ruma::serde::Raw<ruma::events::room::member::RoomMemberEvent>> =
+            Vec::new();
+        for user_id in &heard {
+            let known = self
+                .state_store
+                .get_state_event(room_id, StateEventType::RoomMember, user_id.as_str())
+                .await?;
+            if let Some(RawAnySyncOrStrippedState::Sync(event)) = known
+                && let Ok(mut event) = event.deserialize_as_unchecked::<ruma::CanonicalJsonObject>()
+            {
+                // Events from sync don't say which room they're from.
+                event.insert("room_id".to_owned(), room_id.as_str().into());
+                if let Ok(event) = ruma::serde::Raw::new(&event) {
+                    newer.push(event.cast_unchecked());
+                }
+            }
+        }
 
         let mut context = Context::default();
 
@@ -936,7 +980,7 @@ impl BaseClient {
 
         let mut ambiguity_map: HashMap<DisplayName, BTreeSet<OwnedUserId>> = Default::default();
 
-        for raw_event in &response.chunk {
+        for raw_event in newer.iter().chain(&response.chunk) {
             let member = match raw_event.deserialize() {
                 Ok(ev) => ev,
                 Err(e) => {
@@ -945,6 +989,19 @@ impl BaseClient {
                     continue;
                 }
             };
+
+            // The newer ones come first. An answer that began before them
+            // doesn't undo them.
+            if heard.contains(member.state_key())
+                && context
+                    .state_changes
+                    .state
+                    .get(room_id)
+                    .and_then(|state| state.get(&StateEventType::RoomMember))
+                    .is_some_and(|members| members.contains_key(member.state_key().as_str()))
+            {
+                continue;
+            }
 
             // TODO: All the actions in this loop used to be done only when the
             // membership event was not in the store before. This was changed
@@ -999,10 +1056,9 @@ impl BaseClient {
         context.state_changes.ambiguity_maps.insert(room_id.to_owned(), ambiguity_map);
 
         {
-            let state_store_guard = self.state_store_lock().lock().await;
-
             let mut room_info = room.clone_info();
             room_info.mark_members_synced();
+            room_info.members_news.heard.clear();
             context.state_changes.add_room(room_info);
 
             processors::changes::save_and_apply(
@@ -1014,6 +1070,7 @@ impl BaseClient {
             )
             .await?;
         }
+        drop(state_store_guard);
 
         let _ = room.room_member_updates_sender.send(RoomMembersUpdate::FullReload);
 
@@ -1030,7 +1087,7 @@ impl BaseClient {
             }
         }
 
-        Ok(())
+        Ok(true)
     }
 
     /// Receive a successful filter upload response, the filter id will be
@@ -1998,6 +2055,69 @@ mod tests {
 
         assert_eq!(member.display_name().unwrap(), "Amandine");
         assert!(!member.name_ambiguous());
+    }
+
+    /// Sync says something while the server's answer about the members is on
+    /// its way.
+    async fn members_after_a_late_answer(
+        limited: bool,
+    ) -> (bool, crate::Room, Vec<ruma::OwnedUserId>) {
+        let room_id = room_id!("!ithpyNKDtmhneaTQja:example.org");
+        let (bob, carol, dave) = (
+            user_id!("@bob:example.org"),
+            user_id!("@carol:example.org"),
+            user_id!("@dave:example.org"),
+        );
+        let client = base_client_with_joined_room(room_id).await;
+        let room = client.get_room(room_id).unwrap();
+        room.mark_members_missing();
+
+        // The server is asked, and begins its answer: Bob and Dave are in.
+        let asked_at = room.members_news();
+        let f = EventFactory::new().room(room_id);
+        let request = api::membership::get_member_events::v3::Request::new(room_id.to_owned());
+        let response = api::membership::get_member_events::v3::Response::new(vec![
+            f.member(bob).display_name("Bob").into_raw(),
+            f.member(dave).display_name("Dave").into_raw(),
+        ]);
+
+        // Carol comes, and Dave leaves.
+        let mut changes = matrix_sdk_test::JoinedRoomBuilder::new(room_id);
+        changes = if limited {
+            changes.set_timeline_limited()
+        } else {
+            changes
+                .add_timeline_event(f.member(carol).display_name("Carol"))
+                .add_timeline_event(f.member(dave).membership(MembershipState::Leave))
+        };
+        let mut sync_builder = SyncResponseBuilder::new();
+        // The first one has the token that is known already.
+        sync_builder.build_sync_response();
+        let sync = sync_builder.add_joined_room(changes).build_sync_response();
+        client.receive_sync_response(sync).await.unwrap();
+
+        // Then the answer arrives.
+        let taken =
+            client.receive_members_asked_at(room_id, &request, &response, asked_at).await.unwrap();
+        let members = room.members(crate::RoomMemberships::ACTIVE).await.unwrap();
+        let members = members.iter().map(|member| member.user_id().to_owned()).collect();
+        (taken, room, members)
+    }
+
+    #[async_test]
+    async fn test_late_answer_about_members_does_not_undo_what_sync_said() {
+        let (taken, room, mut members) = members_after_a_late_answer(false).await;
+        members.sort();
+        assert!(taken);
+        assert!(room.are_members_synced());
+        assert_eq!(members, [user_id!("@bob:example.org"), user_id!("@carol:example.org")]);
+    }
+
+    #[async_test]
+    async fn test_answer_about_members_from_before_a_gap_is_not_the_whole_truth() {
+        let (taken, room, _) = members_after_a_late_answer(true).await;
+        assert!(!taken);
+        assert!(!room.are_members_synced());
     }
 
     #[async_test]

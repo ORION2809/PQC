@@ -648,7 +648,8 @@ async function compare(g, room, there, match) {
 /** An invitation that was answered a moment ago can still be on the screen. */
 async function invitation(g, name) {
   await g.home()
-  await g.page.getByTestId('invite').first().getByRole('button', { name }).click({ timeout: 4000 }).catch(async (error) => { const now = await g.look(); if (!now.invites || now.waiting.some((one) => one.command === 'rooms.accept')) throw new Skip('answered already'); throw error })
+  await g.page.getByTestId('invite').first().getByRole('button', { name }).click({ timeout: 4000 }).catch(async (error) => { const now = await g.look(); // On a phone the chat that was accepted before can come up just now, and covers the list.
+    if (!now.invites || (now.open && !now.wide) || now.waiting.some((one) => one.command === 'rooms.accept')) throw new Skip('answered already'); throw error })
 }
 async function unlock(g, code = g.owner.code) {
   await g.page.getByLabel('Passcode').fill(code)
