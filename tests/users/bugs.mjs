@@ -4697,6 +4697,29 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { for (const g of [other, second]) g.engine.line.heard = undefined }
     },
   },
+  B218: {
+    words: 'An admin with a bad connection makes two people admins, one after the other: only the second one stays an admin, and a role that someone gave up comes back',
+    async run({ ann, ben, cleo }, c) {
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const room = await c.together(ann.owner, [ben.owner, cleo.owner], 'Three admins')
+      const admins = async (g) => (await ask(g, 'rooms.info', { room })).people?.filter((one) => one.admin).map((one) => one.user_id.slice(1).split(':')[0]).sort().join(' ')
+      const both = await until(async () => (await ask(ann, 'rooms.info', { room })).people?.length === 3, 20_000)
+      if (!both) return { there: null, seen: 'someone is missing' }
+      try {
+        // Everything works but what others do, so this device doesn't hear of its own changes either.
+        ann.engine.line.set('nonews'); await wait(300)
+        const said = [await ask(ann, 'rooms.set_role', { room, user: ben.owner.user, admin: true }), await ask(ann, 'rooms.set_role', { room, user: cleo.owner.user, admin: true })]
+        const all = await until(async () => (await admins(cleo)) === 'ann ben cleo', 8000), first = await admins(cleo)
+        ann.engine.line.set('good'); await until(async () => (await admins(ann)) === (await admins(cleo)), 15_000)
+        // Cleo steps down. Ann doesn't hear of that and does something else to the list.
+        ann.engine.line.set('nonews'); await wait(300); said.push(await ask(cleo, 'rooms.set_role', { room, user: cleo.owner.user, admin: false }))
+        await until(async () => !(await admins(cleo)).includes('cleo'), 8000)
+        said.push(await ask(ann, 'rooms.set_role', { room, user: ben.owner.user, admin: false }))
+        const right = await until(async () => (await admins(cleo)) === 'ann', 8000)
+        return { there: !all || !right, seen: { said, first, last: await admins(cleo) } }
+      } finally { ann.engine.line.set('good') }
+    },
+  },
   B212: {
     words: 'Someone blocks a person whose messages in a group they haven’t read: nobody sees those messages any more, but the group counts them as unread for ever',
     async run({ ann }, c) {

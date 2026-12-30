@@ -284,10 +284,8 @@ impl Engine {
             }
             "rooms.set_role" => {
                 let Role { room, user, admin } = parse(args)?;
-                let level: Int = if admin { 100 } else { 0 }.into();
-                self.room(&active, &room)?
-                    .update_power_levels(vec![(&user, level)])
-                    .await?;
+                let room = self.room(&active, &room)?;
+                set_level(&room, &user, if admin { 100 } else { 0 }).await?;
                 done()
             }
             "rooms.pin" => {
@@ -1273,6 +1271,37 @@ async fn heir(room: &Room, members: &[RoomMember]) -> Option<OwnedUserId> {
     Some(first.user_id().to_owned())
 }
 
+/// Who may do what is one list, and it only goes out as a whole. So the server is asked for the newest
+/// one. What this device knows can be older than what it did itself a moment ago, or than what another
+/// admin did while it had no connection, and that would be undone.
+async fn set_level(room: &Room, user: &UserId, level: i64) -> Result<()> {
+    // Two presses in a row, too.
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = TURN.lock().await;
+    let kind = StateEventType::RoomPowerLevels;
+    let ask =
+        get_state_event_for_key::v3::Request::new(room.room_id().to_owned(), kind, String::new());
+    let answer = room.client().send(ask).await?;
+    let now: Value = serde_json::from_str(answer.event_or_content.get())?;
+    let new = with_level(now, user, level)
+        .ok_or_else(|| Error::new("internal", "The server’s list of roles can’t be read"))?;
+    room.send_state_event_raw("m.room.power_levels", "", new)
+        .await?;
+    Ok(())
+}
+
+fn with_level(mut list: Value, user: &UserId, level: i64) -> Option<Value> {
+    let usual = list.get("users_default").and_then(Value::as_i64);
+    let users = list.as_object_mut()?.entry("users").or_insert(json!({}));
+    let users = users.as_object_mut()?;
+    if level == usual.unwrap_or(0) {
+        users.remove(user.as_str());
+    } else {
+        users.insert(user.to_string(), level.into());
+    }
+    Some(list)
+}
+
 /// Leaves a group with an admin, before the only one goes. It's no reason to stay if that fails.
 async fn hand_over(room: &Room) {
     // The server doesn't tell who is in a group to someone who was only invited.
@@ -1283,9 +1312,7 @@ async fn hand_over(room: &Room) {
         return;
     };
     if let Some(user) = heir(room, &members).await
-        && let Err(error) = room
-            .update_power_levels(vec![(&user, Int::from(100))])
-            .await
+        && let Err(error) = set_level(room, &user, 100).await
     {
         tracing::warn!("The group is left without an admin: {error}");
     }
@@ -1381,7 +1408,25 @@ pub(crate) async fn disappearing(room: &Room) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::address;
+    use matrix_sdk::ruma::user_id;
+    use serde_json::json;
+
+    use super::{address, with_level};
+
+    #[test]
+    fn a_role_changes_and_the_rest_of_the_list_stays() {
+        let list =
+            json!({ "users": { "@ann:x": 100, "@ben:x": 100 }, "users_default": 0, "new": [1] });
+        let more = with_level(list.clone(), user_id!("@zoe:x"), 100).unwrap();
+        assert_eq!(
+            more["users"],
+            json!({ "@ann:x": 100, "@ben:x": 100, "@zoe:x": 100 })
+        );
+        assert_eq!(more["new"], json!([1]));
+        let less = with_level(list, user_id!("@ben:x"), 0).unwrap();
+        assert_eq!(less["users"], json!({ "@ann:x": 100 }));
+        assert!(with_level(json!("?"), user_id!("@ben:x"), 0).is_none());
+    }
 
     #[test]
     fn an_address_is_understood_however_someone_writes_it() {
