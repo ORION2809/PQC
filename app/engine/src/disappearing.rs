@@ -17,6 +17,7 @@ use matrix_sdk::{
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, RoomId, events::relation::RelationType, serde::Raw,
     },
+    send_queue::LocalEchoContent,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -397,6 +398,7 @@ impl Active {
             crate::ended::remember(&self.client, id, ending.at).await;
         }
         self.forget_files_of(id).await;
+        self.drop_what_waits_for(room, id).await;
         for edit in edits_of(room, id).await? {
             if !ending.edits.contains(&edit) {
                 ending.edits.push(edit);
@@ -473,6 +475,9 @@ impl Active {
         self.put_ending(id, Some(rest.clone())).await;
         let is_gone = is_deleted_here(room, id).await;
         let result = delete_on_the_server(room, id, is_gone, &rest.edits).await;
+        if result.is_ok() {
+            self.drop_what_waits_for(room, id).await;
+        }
         match &result {
             Ok(true) => {
                 self.forget_files_of(id).await;
@@ -491,6 +496,50 @@ impl Active {
         drop(at_work);
         self.endings.changed.notify_one();
         result.map(|_| ())
+    }
+
+    /// A change that got out although its message is gone, for example from a device that didn't
+    /// know. Its words are still on the server and with everyone else, so it goes there too.
+    pub(crate) async fn take_back_late_change(&self, room: &Room, id: &EventId) {
+        let late = Ending {
+            room: room.room_id().to_owned(),
+            at: now(),
+            own: true,
+            taken_back: true,
+            if_begun: false,
+            emptied: false,
+            edits: vec![],
+            there: None,
+            doubt: None,
+        };
+        self.put_ending(id, Some(late)).await;
+        self.endings.changed.notify_one();
+    }
+
+    /// Changes of a message, and reactions to it, that weren't sent yet. When the message is gone,
+    /// nobody should get them any more.
+    pub(crate) async fn drop_what_waits_for(&self, room: &Room, id: &EventId) {
+        let waiting = match room.send_queue().subscribe().await {
+            Ok((waiting, _)) => waiting,
+            Err(error) => {
+                return tracing::warn!("Couldn't look at what waits to be sent: {error}");
+            }
+        };
+        for one in waiting {
+            if let LocalEchoContent::Event {
+                serialized_event,
+                send_handle,
+                ..
+            } = one.content
+                && let (content, kind) = serialized_event.raw()
+                && let Ok(content) = content.deserialize_as_unchecked::<Value>()
+                && crate::sent::belongs_to_another(kind, &content)
+                && content["m.relates_to"]["event_id"] == *id.as_str()
+                && let Err(error) = send_handle.abort().await
+            {
+                tracing::warn!("A change of a message that is gone still waits: {error}");
+            }
+        }
     }
 
     async fn put_ending(&self, id: &EventId, ending: Option<Ending>) {

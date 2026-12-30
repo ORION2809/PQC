@@ -4,7 +4,10 @@
 #![recursion_limit = "512"]
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -3496,6 +3499,112 @@ async fn a_deleted_message_leaves_neither_edits_nor_files_that_were_on_their_way
     });
     let got = bob.engine.dispatch("media.get", json!({ "source": file }));
     got.await.expect_err("the file is still here");
+}
+
+/// Nobody has read this change yet, and nobody will.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_that_waits_goes_with_its_message() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _)) = tokio::join!(
+        register(&between.address, "alice"),
+        register(&server, "bob")
+    );
+    let room = chat(&alice, &bob, &bob_id).await;
+    let mut events = Vec::new();
+    for (text, time) in [("The pier", None), ("The tide", Some(12))] {
+        let send = json!({ "room": room, "text": text, "disappearing": time });
+        alice.run("timeline.send", send).await;
+        bob.sees(&room, text).await;
+        let seen = alice.sees(&room, text).await;
+        events.push(seen["event"].clone());
+    }
+    // Messages wait now, and everything else goes.
+    let gone = json!({ "errcode": "M_UNKNOWN", "error": "gone" });
+    between.set(move |request| {
+        let waits = request.contains("/send/m.room.encrypted");
+        waits.then(|| (502, gone.clone()))
+    });
+    for (event, text) in events.iter().zip(["The lighthouse", "The harbour"]) {
+        let edit = json!({ "room": room, "event": event, "text": text });
+        alice.run("timeline.edit", edit).await;
+    }
+    let react = json!({ "room": room, "event": events[0], "key": "🎉" });
+    alice.run("timeline.react", react).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let delete = json!({ "room": room, "event": events[0] });
+    alice.run("timeline.delete", delete).await;
+    bob.messages(&room, "both ends", |items| {
+        let gone = items.iter().filter(|item| item["kind"] == "deleted");
+        gone.count() == 2
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let sent = Arc::new(AtomicUsize::new(0));
+    let count = sent.clone();
+    between.set(move |request| {
+        if request.contains("/send/m.room.encrypted") {
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+        None
+    });
+    let send = json!({ "room": room, "text": "Hello again" });
+    alice.run("timeline.send", send).await;
+    bob.sees(&room, "Hello again").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(sent.load(Ordering::Relaxed), 1, "only the last message");
+}
+
+/// One device changes a message and doesn't know yet that another one has deleted it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_that_comes_too_late_is_deleted_too() {
+    let Some(server) = server() else { return };
+    let (to_phone, to_laptop) = (Between::new(&server).await, Between::new(&server).await);
+    let ((phone, user, recovery), (bob, bob_id, _)) = tokio::join!(
+        register(&to_phone.address, "alice"),
+        register(&server, "bob")
+    );
+    let room = chat(&phone, &bob, &bob_id).await;
+    let laptop = Device::new().await;
+    let login = json!({ "server": to_laptop.address, "username": user, "password": PASSWORD });
+    laptop.run("account.login", login).await;
+    let unlock = json!({ "recovery_key": recovery });
+    laptop.run("trust.unlock_recovery", unlock).await;
+    let send = json!({ "room": room, "text": "The pier" });
+    phone.run("timeline.send", send).await;
+    let event = laptop.sees(&room, "The pier").await["event"].clone();
+    phone.sees(&room, "The pier").await;
+
+    let gone = json!({ "errcode": "M_UNKNOWN", "error": "gone" });
+    to_phone.set(move |request| request.contains("/sync").then(|| (502, gone.clone())));
+    // What it had asked for already is the last that it hears.
+    let last = json!({ "room": room, "text": "Ships ahoy" });
+    bob.run("timeline.send", last).await;
+    phone.sees(&room, "Ships ahoy").await;
+    let deleted = Arc::new(AtomicUsize::new(0));
+    let count = deleted.clone();
+    to_laptop.set(move |request| {
+        if request.contains("/redact/") {
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+        None
+    });
+    let delete = json!({ "room": room, "event": event });
+    laptop.run("timeline.delete", delete).await;
+    bob.messages(&room, "the deletion", |items| {
+        items.iter().any(|item| item["kind"] == "deleted")
+    })
+    .await;
+    assert_eq!(deleted.load(Ordering::Relaxed), 1);
+    let edit = json!({ "room": room, "event": event, "text": "The lighthouse" });
+    phone.run("timeline.edit", edit).await;
+    for _ in 0..160 {
+        if deleted.load(Ordering::Relaxed) > 1 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    panic!("the change stays on the server");
 }
 
 /// The app ends when the server has made the room and doesn't know yet that it's one for two.
