@@ -320,6 +320,7 @@ impl SlidingSync {
         requested_required_states: RequestedRequiredStates,
     ) -> Result<UpdateSummary, crate::Error> {
         let pos = Some(sliding_sync_response.pos.clone());
+        let is_about_rooms = !sliding_sync_response.rooms.is_empty();
 
         let must_process_rooms_response = self.must_process_rooms_response().await;
 
@@ -454,7 +455,7 @@ impl SlidingSync {
                 updated_lists
             };
 
-            UpdateSummary { lists: updated_lists, rooms: updated_rooms }
+            UpdateSummary { lists: updated_lists, rooms: updated_rooms, is_about_rooms }
         };
 
         // Everything went well, we can update the position markers.
@@ -837,6 +838,9 @@ impl SlidingSync {
                     } => {
                         match update_summary {
                             Ok(updates) => {
+                                if updates.is_about_rooms {
+                                    pace.give_back();
+                                }
                                 yield Ok(updates);
                             }
 
@@ -1062,6 +1066,9 @@ pub struct UpdateSummary {
     pub lists: Vec<String>,
     /// The rooms that have seen updates
     pub rooms: Vec<OwnedRoomId>,
+    /// Not part of the upstream SDK: whether the server said something about a
+    /// room itself, like a new message, and not only who is typing there.
+    pub(super) is_about_rooms: bool,
 }
 
 /// Define what kind of poll timeout [`SlidingSync`] must use.
