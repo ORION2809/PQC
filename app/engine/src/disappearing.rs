@@ -19,6 +19,7 @@ use matrix_sdk::{
     },
     send_queue::LocalEchoContent,
 };
+use matrix_sdk_ui::sync_service::State as SyncState;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -200,16 +201,32 @@ pub(crate) async fn edits_of(room: &Room, event: &EventId) -> Result<Vec<OwnedEv
         .collect())
 }
 
+/// No server forgets a message sooner than this.
+const SURELY_KEPT: u64 = 30_000;
+
+/// Whether the server may have forgotten this event.
+pub(crate) async fn is_old(room: &Room, event: &EventId) -> bool {
+    let sent = on_this_device(room, event)
+        .await
+        .and_then(|known| known.timestamp());
+    sent.is_none_or(|sent| now().saturating_sub(sent.get().into()) > SURELY_KEPT)
+}
+
 /// Delete a message for everyone, with every earlier version of it. The server
 /// can't tell which events are edits, so this device has to.
 ///
 /// An error is about the message itself. `false` means that an earlier version
 /// of it is still there and that trying again can help.
+///
+/// The server forgets messages after some weeks, and what it says about one
+/// that it has forgotten changes nothing on the other devices. So they're
+/// told `by_hand`, when it wasn't just the time of the message that is over.
 async fn delete_on_the_server(
     room: &Room,
     event: &EventId,
     is_gone: bool,
     edits: &[OwnedEventId],
+    by_hand: bool,
 ) -> Result<bool> {
     // Without it the others wouldn't believe that the message was deleted.
     let keys = room.client().encryption().cross_signing_status().await;
@@ -221,7 +238,18 @@ async fn delete_on_the_server(
     }
     // On a second try the message itself may be gone already.
     if !is_gone {
-        room.redact(event, None, None).await?;
+        let answer = room.redact(event, None, None).await.map_err(Error::from);
+        let told = match &answer {
+            Err(error) if error.code != "not_found" => false,
+            _ => {
+                by_hand
+                    && is_old(room, event).await
+                    && room.tell_deletion_if_forgotten(event).await?
+            }
+        };
+        if !told {
+            answer?;
+        }
     }
     let mut all = true;
     for edit in edits {
@@ -262,6 +290,9 @@ impl Engine {
             loop {
                 let Some(active) = weak.upgrade() else { return };
                 let wait = engine.end_what_is_over(&active).await;
+                if matches!(active.sync.state().get(), SyncState::Running) {
+                    engine.note_online(&active).await;
+                }
                 let endings = active.endings.clone();
                 drop(active);
                 tokio::select! {
@@ -359,7 +390,7 @@ impl Engine {
                     continue;
                 }
             }
-            match delete_on_the_server(&room, &id, false, &ending.edits).await {
+            match delete_on_the_server(&room, &id, false, &ending.edits, ending.taken_back).await {
                 Ok(true) => gone.push(id),
                 Ok(false) => wait = wait.min(TRY_AGAIN),
                 Err(error) if is_final(&error) => gone.push(id),
@@ -474,7 +505,7 @@ impl Active {
         let before = self.ending_of(id).await;
         self.put_ending(id, Some(rest.clone())).await;
         let is_gone = is_deleted_here(room, id).await;
-        let result = delete_on_the_server(room, id, is_gone, &rest.edits).await;
+        let result = delete_on_the_server(room, id, is_gone, &rest.edits, true).await;
         if result.is_ok() {
             self.drop_what_waits_for(room, id).await;
         }

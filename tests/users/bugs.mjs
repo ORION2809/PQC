@@ -4190,6 +4190,90 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { ann.page.off('pageerror', note); await ann.page.unroute(files); await ann.page.evaluate(() => sessionStorage.removeItem('oldSystem')); await ann.reload(); await drawn() }
     },
   },
+  B194: {
+    words: 'A file that the server refuses because someone has filled their share of its disk says “Not sent.” and no more',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], 'So many photos')
+      await ann.enter(room)
+      ann.engine.line.set('fullshare')
+      try {
+        await ann.page.getByTestId('files').setInputFiles(file(c, 'photo', 'fullshare1'))
+        await ann.button('Send').last().click()
+        const failed = ann.page.locator('.message .failed')
+        if (!(await until(async () => (await failed.count()) === 1, 30_000))) return { there: null, seen: 'it didn’t fail' }
+        const words = await failed.innerText()
+        ann.engine.line.set('good')
+        await failed.getByRole('button', { name: 'Try again' }).click()
+        const went = Boolean(await until(async () => (await ann.messages()).some((one) => one.file && one.state === 'sent'), 30_000))
+        return { there: !/Try again tomorrow/.test(words) || !went, seen: { words, went } }
+      } finally { ann.engine.line.set('good') }
+    },
+  },
+  B192: {
+    words: '“Delete for everyone” does nothing for a message that the server has forgotten, as it does after 30 days, and says nothing',
+    async run({ ann, ben, cleo }, c) {
+      const run = (g, command, args = {}) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const room = await c.together(ann.owner, [ben.owner, cleo.owner], 'Long ago')
+      // Cleo is no admin, so the server wants to see the message before it lets her delete it.
+      const words = ['a word too much', 'and one more']
+      await c.move(ann, 'say', { room, text: words[0] }); await c.move(cleo, 'say', { room, text: words[1] })
+      const items = async (g) => (await run(g, 'timeline.open', { room })).items ?? [], has = async (g) => (await items(g)).filter((one) => words.includes(one.text)).map((one) => one.text)
+      if (!(await until(async () => (await Promise.all([ann, ben, cleo].map(has))).every((all) => all.length === 2), 20_000))) return { there: null, seen: 'the messages didn’t come' }
+      const events = Object.fromEntries((await items(ben)).filter((one) => one.text).map((one) => [one.text, one.event]))
+      await run(cleo, 'timeline.send', { room, text: 'who is in?' })
+      const asks = async (g) => (await items(g)).find((one) => one.text === 'who is in?')
+      const asked = await until(async () => (await asks(ben))?.event, 10_000)
+      await run(cleo, 'timeline.react', { room, event: asked, key: '👍' })
+      if (!(await until(async () => (await asks(ann))?.reactions?.length, 10_000))) return { there: null, seen: 'the reaction didn’t come' }
+      // So old that the app thinks of it.
+      await wait(31_000)
+      await c.move(ben, 'say', { room, text: 'time goes by' })
+      if (!(await c.world.forget(room))) return { there: null, seen: 'the server didn’t forget' }
+      const said = [await run(ann, 'timeline.delete', { room, event: events[words[0]] }), await run(cleo, 'timeline.delete', { room, event: events[words[1]] })]
+      const gone = await until(async () => (await Promise.all([ann, ben, cleo].map(has))).every((all) => !all.length), 20_000)
+      const left = await Promise.all([ann, ben, cleo].map(has))
+      said.push(await run(cleo, 'timeline.react', { room, event: asked, key: '👍' }))
+      const still = async () => (await Promise.all([ann, ben, cleo].map(asks))).map((one) => one?.reactions?.length ?? 0)
+      const taken = await until(async () => (await still()).every((one) => !one), 15_000)
+      await ben.home(); await wait(500)
+      const row = (await ben.rooms()).find((one) => one.id === room)
+      const odd = (await items(ben)).filter((one) => !['message', 'member', 'state', 'profile', 'deleted'].includes(one.kind)).map((one) => one.kind)
+      return { there: !gone || !taken, seen: { said, left, reactions: await still(), unread: row?.unread, preview: row?.preview?.content, odd } }
+    },
+  },
+  B193: {
+    words: 'A device that was away for longer than the server keeps messages doesn’t say that some may be missing',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], 'Back from the desert')
+      const texts = async () => (await ben.messages()).map((one) => one.text)
+      await c.move(ann, 'say', { room, text: 'have a good time' }); await ben.enter(room)
+      if (!(await until(async () => (await texts()).includes('have a good time'), 15_000))) return { there: null, seen: 'it didn’t come' }
+      ben.engine.line.keeps = 30
+      // The app writes down that it was here.
+      await ben.reload(); await ben.enter(room); await wait(1500)
+      await ben.home(); ben.engine.line.set('cut'); await wait(500)
+      const days = 40
+      c.world.clock(days * 86_400); c.book.ahead += days * 86_400_000
+      for (const g of Object.values(c.people).flatMap((one) => one.gadgets)) { g.skew += days * 86_400; await g.page.evaluate((skew) => window.shiftClock(skew), g.skew * 1000).catch(() => {}) }
+      await wait(1500)
+      await c.move(ann, 'say', { room, text: 'are you back?' })
+      ben.engine.line.set('good')
+      await ben.enter(room)
+      const came = await until(async () => (await texts()).includes('are you back?'), 40_000)
+      const note = ben.page.getByText('Messages may be missing here')
+      const said = came && (await until(async () => (await note.count()) === 1, 8000)) ? await note.innerText() : ''
+      // Between the two messages, and still there after a new start.
+      const placed = said && await ben.page.evaluate(() => {
+        const [note] = [...document.querySelectorAll('.timeline .note')].filter((one) => one.textContent.startsWith('Messages may')), rows = [...document.querySelectorAll('.message')]
+        const behind = (row) => Boolean(note.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING)
+        return rows.filter((row) => /good time|back\?/.test(row.textContent)).map(behind).join() === 'false,true'
+      })
+      await ben.crash(100); await ben.enter(room)
+      const again = Boolean(await until(async () => (await note.count()) === 1, 15_000))
+      ben.engine.line.keeps = 0
+      return { there: came ? !said || !placed || !again : null, seen: { came: Boolean(came), said, placed, again } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

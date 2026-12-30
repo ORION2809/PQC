@@ -103,6 +103,9 @@ impl Engine {
             let rules = room.clone_info().room_version_rules_or_default().redaction;
             return redaction.ok()?.redacts(&rules).map(ToOwned::to_owned);
         }
+        if let Some(cache) = active.client.event_cache() {
+            cache.look_at_told_deletion(room, event).await;
+        }
         active.look_at_stored(room, event).await;
         if event.encryption_info().is_some()
             && !is_over(raw)

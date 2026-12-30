@@ -411,6 +411,11 @@ while another approved device of the sender shows no certificate: that one has a
 delete the message for the others. Events without the mark are treated as before: a deletion counts if it
 comes in the name of the sender, or of a member who may delete messages.
 
+A server that forgets messages after a while keeps a deletion of a forgotten one to itself, and all devices
+still have the message. So the app asks whether the server has the message, and if not, it sends the deletion
+as an encrypted event of the type `io.github.orion2809.deletion`, with the message's `event_id` and the same
+`reason`. It counts only from the message's own sender.
+
 What the server can still do: hold a deletion back, and drop a message that a device hasn't seen yet. It
 also numbers the events. If it shows someone two messages under each other's number, and their sender
 then deletes one of them, the other goes. A device that was removed keeps the key until its owner starts

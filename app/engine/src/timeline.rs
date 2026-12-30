@@ -1503,6 +1503,14 @@ pub(crate) const REFUSED: [&str; 8] = [
 
 fn problem(error: &matrix_sdk::Error) -> &'static str {
     use matrix_sdk::QueueWedgeError as Wedge;
+    // The code that the server gave stands in it, also after a new start.
+    let words = error.to_string();
+    if words.contains("M_USER_LIMIT_EXCEEDED") {
+        return "no_room";
+    }
+    if words.contains("M_TOO_LARGE") || words.contains("too large to upload") {
+        return "too_large";
+    }
     match error {
         matrix_sdk::Error::SendQueueWedgeError(error) => match &**error {
             Wedge::IdentityViolations { .. } | Wedge::InsecureDevices { .. } => "identity_changed",

@@ -10,7 +10,7 @@ import { people, day, keysOf, OVER, shortName, shownState } from '../format'
 import { twins } from '../names'
 import { howCallsEnded } from '../notes'
 import { inView } from '../system'
-import { app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, markRead, openChat, openRoom, say, shorten, stillWaits, today, typing, useStore, wantedEvent } from '../store'
+import { type Absence, absences, app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, markRead, openChat, openRoom, say, shorten, stillWaits, today, typing, useStore, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -150,10 +150,19 @@ function Left({ room, contact }: { room: RoomSummary; contact: string }) {
   )
 }
 
-function Day({ at }: { at: number }) {
+function Day({ at, away }: { at: number; away?: Absence }) {
   useStore(today)
-  return <div className="day"><span>{day(at)}</span></div>
+  return (
+    <>
+      {away && <div className="note">Messages may be missing here. This device was away since {day(away.from)}, and the server deletes messages after {away.days} days.</div>}
+      <div className="day"><span>{day(at)}</span></div>
+    </>
+  )
 }
+
+/** The time that this device was away and the server didn't keep messages for it, if it lies between these two. */
+const between = (all: Absence[], before?: Item, after?: Item) =>
+  before && after && before.kind !== 'start' ? all.find(({ to }) => before.at < to && after.at >= to) : undefined
 
 function OngoingCall({ room, nameOf }: { room: RoomSummary; nameOf: (user: string) => string }) {
   const [there, setThere] = useState<string[]>([])
@@ -440,6 +449,7 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
   // the marks would go away as soon as someone answers: a mark stands at one message only.
   const readTo = shown.findLastIndex((item) => item.read_by?.length || (item.own === false && !!item.event && !NOTES.includes(item.kind)))
 
+  const absent = useStore(absences)
   const outOfSight = (atEnd && shown.length > 0) || start > 0
 
   return (
@@ -450,7 +460,7 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
           {atStart && start === 0 ? <Beginning room={room} /> : <span className={`older ${outOfSight ? 'spinner still' : 'spinner'}`} role="status" aria-label={outOfSight ? undefined : 'Loading older messages'} />}
           {drawn.map((item, place) => {
             const index = start + place
-            if (item.kind === 'day') return <Day key={item.id} at={item.at} />
+            if (item.kind === 'day') return <Day key={item.id} at={item.at} away={between(absent, shown[index - 1], shown[index + 1])} />
             if (NOTES.includes(item.kind)) return <Note key={item.id} item={item} me={me} nameOf={nameOf} />
             const before = shown[index - 1]
             const after = shown[index + 1]

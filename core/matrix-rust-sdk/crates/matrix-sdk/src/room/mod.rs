@@ -3611,6 +3611,37 @@ impl Room {
         self.client.send(request).await
     }
 
+    /// Tell the others about a deletion inside the encryption, if the server
+    /// doesn't have the event any more.
+    ///
+    /// A server that forgets messages after a while keeps the redaction of one
+    /// that it has forgotten to itself, and then nothing would happen, though
+    /// all devices still have the message.
+    ///
+    /// Returns whether that was needed. What the others do with it is in
+    /// `EventCache::look_at_told_deletion`.
+    #[cfg(feature = "post-quantum")]
+    #[instrument(skip_all)]
+    pub async fn tell_deletion_if_forgotten(&self, event_id: &EventId) -> Result<bool> {
+        let request =
+            get_room_event::v3::Request::new(self.room_id().to_owned(), event_id.to_owned());
+        if let Err(error) = self.client.send(request).await {
+            if error.client_api_error_kind() != Some(&ErrorKind::NotFound) {
+                return Err(error.into());
+            }
+        } else {
+            return Ok(false);
+        }
+        let proof = match self.client.olm_machine().await.as_ref() {
+            Some(machine) => machine.sign_deletion(self.room_id(), event_id).await,
+            None => None,
+        };
+        let Some(reason) = proof else { return Ok(false) };
+        let content = serde_json::json!({ "event_id": event_id, "reason": reason });
+        self.send_raw(crate::event_cache::TOLD_DELETION, content).await?;
+        Ok(true)
+    }
+
     /// Get a list of servers that should know this room.
     ///
     /// Uses the synced members of the room and the suggested

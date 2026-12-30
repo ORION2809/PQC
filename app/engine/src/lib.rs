@@ -11,6 +11,7 @@ const _: () = assert!(
     "Run cargo inside app/, so that it finds .cargo/config.toml"
 );
 
+mod absence;
 mod account;
 mod calls;
 mod clock;

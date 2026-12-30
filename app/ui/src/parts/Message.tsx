@@ -36,6 +36,8 @@ const PROBLEMS: Record<string, string> = {
   needs_update: 'Not sent yet: they have to update Nacre first.',
   keys_incomplete: 'Not sent yet: their security keys are incomplete.',
   no_keys: 'Not sent yet: they have no device right now that could open it. It goes by itself once they do.',
+  no_room: 'Not sent: you’ve sent as many files as the server takes from one person for now. Try again tomorrow.',
+  too_large: 'Not sent: the server doesn’t take a file this large.',
   other: 'Not sent.',
 }
 

@@ -260,18 +260,13 @@ impl Engine {
             }
             // For how many days the server keeps messages, if it says so.
             "account.server_keeps" => {
-                let address = self.active().await?.client.homeserver();
-                let days = match address.join("/.well-known/nacre/keep") {
-                    Ok(address) => match crate::http::client().get(address).send().await {
-                        Ok(answer) if answer.status().is_success() => {
-                            let text = answer.text().await.unwrap_or_default();
-                            text.trim().parse::<u32>().ok().filter(|days| *days > 0)
-                        }
-                        _ => None,
-                    },
-                    Err(_) => None,
-                };
+                let active = self.active().await?;
+                let days = self.server_keeps(&active).await.ok().flatten();
                 Some(json!({ "days": days }))
+            }
+            "account.absences" => {
+                let active = self.active().await?;
+                Some(json!(self.absences(&active).await))
             }
             "account.logout" => {
                 let _guard = self.0.switching.lock().await;
@@ -1241,6 +1236,7 @@ impl Engine {
                         active.spawn(async move {
                             if let Some(active) = account.upgrade() {
                                 engine.tell_what_was_read(&active).await;
+                                engine.note_online(&active).await;
                             }
                         });
                     }

@@ -58,6 +58,9 @@ export const stopRinging = (ring: Ringing) => ringing.set((all) => all.filter((o
 export const toasts = new Store<{ id: number; text: string; tone: 'info' | 'error' }[]>([])
 /** Goes up when someone's identity changed or was accepted, so that views look again. */
 export const identities = new Store(0)
+/** When this device was away for longer than the server keeps messages, `days` long: those between the two never came. */
+export type Absence = { from: number; to: number; days: number }
+export const absences = new Store<Absence[]>([])
 
 export type Theme = 'system' | 'light' | 'dark'
 export const theme = kept<Theme>('theme', 'system')
@@ -366,9 +369,11 @@ listen('app.state', (state: AppState) => {
   app.set(state)
   if (CLOSED.includes(state.phase)) forget()
   else if (state.phase === 'ready' && !rooms.get()) void loadRooms()
+  if (state.phase === 'signed_out') absences.set([])
   if (state.phase === 'signed_out') ofAccount.forEach((clear) => clear())
 })
 listen('app.connection', connection.set)
+listen('account.absences', absences.set)
 
 /** Without a connection the engine keeps it, and the server hears of it as soon as there's one again. */
 /** `upTo`: someone hasn't scrolled any further, and so many are still `left`. */
@@ -472,6 +477,7 @@ async function loadRooms() {
   const mine = life
   const list = await attempt(run<{ rooms: RoomSummary[] }>('rooms.list'))
   if (list && mine === life) listOf(list.rooms)
+  run<Absence[]>('account.absences').then((all) => mine === life && absences.set(all), () => {})
 }
 
 export async function refresh() {
