@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://orion2809.github.io/sitemap.xml
+Sitemap: https://orion2809.github.io/PQC/sitemap.xml
