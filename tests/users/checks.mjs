@@ -151,7 +151,7 @@ export async function check({ world, book, people, note, shots }) {
       const line = list.get(room)
       const last = messages.filter((one) => one.event && !one.quiet).at(-1)
       if (line && last) {
-        if (line.unread > 0) add('unread-stays', 'A chat still counts unread messages after everything was read', { ...where, seen: { unread: line.unread } })
+        if (line.unread > 0) add('unread-stays', 'A chat still counts unread messages after everything was read', { ...where, seen: { unread: line.unread, last: events.slice(-5).map(({ id, type, sender, relation, redacted, at }) => [id.slice(0, 6), type, sender === user ? 'own' : sender, relation, Boolean(redacted), at, ids.includes(id), messages.find((message) => message.event === id)?.text.slice(-24)]) } })
         const preview = line.preview?.content
         const token = TOKEN.exec(preview?.text ?? preview?.file?.name ?? '')?.[1]
         const lastToken = TOKEN.exec(last.text || last.file || '')?.[1]
@@ -175,7 +175,7 @@ export async function check({ world, book, people, note, shots }) {
     const stuck = devices.filter((g) => g.owner.user === one.user).some((g) => shown.get(g).get(one.room).some((message) => !message.event && `${message.text} ${message.file ?? ''}`.includes(`#${one.token}`)))
     if (author && mine.length < one.sent && fate.kind === 'stays' && book.fate(one.room, one.last).kind === 'stays' && !stuck && !one.deleted && one.at > (author.approved ?? 0) && ![one.user, ...(one.by ?? [])].some((user) => wentOut(one.room, user, one.at))) add('lost', 'The app took a message, and it’s nowhere', { room: one.room, device: one.device, seen: { token: one.token, text: one.text.slice(0, 50), sent: one.sent, there: mine.length, at: one.at,
       // What the server got from this person around then, whether anyone shows it, and what the engine said.
-      server: (truth.get(one.room) ?? []).filter((event) => event.sender === one.user && Math.abs(event.at - one.at) < 40_000).slice(-12).map(({ id, type, at }) => ({ id, type, after: at - one.at, shown: devices.filter((g) => shown.get(g).get(one.room).some((message) => message.event === id)).map((g) => g.name) })),
+      server: (truth.get(one.room) ?? []).filter((event) => event.sender === one.user && Math.abs(event.at - one.at) < 40_000).slice(-12).map(({ id, type, at }) => ({ id, type, after: at - one.at, shown: devices.filter((g) => shown.get(g).get(one.room).some((message) => message.event === id)).map((g) => g.name), says: devices.flatMap((g) => shown.get(g).get(one.room)).find((message) => message.event === id)?.text.slice(-40) })),
       log: author.about?.(one.at) } })
     // Whoever leaves takes along what still waited for a connection.
     // So does a device that was signed out before it had sent the change.
