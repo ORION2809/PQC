@@ -80,6 +80,17 @@ const ROTATION_PERIOD: Duration = ONE_WEEK;
 const ROTATION_PERIOD: Duration = Duration::from_secs(24 * 60 * 60);
 const ROTATION_MESSAGES: u64 = 100;
 
+/// What a device says about a message, inside the encryption and next to its
+/// content.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Marks<'a> {
+    /// Whether a deletion of it is going to be signed.
+    pub signed_deletions: bool,
+    /// The message that this device sent before it.
+    pub after: Option<&'a str>,
+    pub written: Option<ruma::MilliSecondsSinceUnixEpoch>,
+}
+
 /// How long a room key is used. The room's setting comes from the server, so
 /// in the post-quantum mode it can only make the time shorter.
 fn rotation_period(wanted: Option<u64>) -> Duration {
@@ -623,7 +634,7 @@ impl OutboundGroupSession {
         &self,
         event_type: &str,
         content: &Raw<AnyMessageLikeEventContent>,
-        marks: crate::olm::Marks<'_>,
+        marks: Marks<'_>,
     ) -> OutboundGroupSessionEncryptionResult {
         #[derive(Serialize)]
         struct Payload<'a> {

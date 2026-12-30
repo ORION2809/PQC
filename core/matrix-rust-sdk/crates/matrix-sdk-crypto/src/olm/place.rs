@@ -43,17 +43,6 @@ pub const AFTER: &str = "io.github.orion2809.after";
 /// hours later, as the answer to something else.
 pub const WRITTEN: &str = "io.github.orion2809.written";
 
-/// What a device says about a message, inside the encryption and next to its
-/// content.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Marks<'a> {
-    /// Whether a deletion of it is going to be signed.
-    pub signed_deletions: bool,
-    /// The message that this device sent before it.
-    pub after: Option<&'a str>,
-    pub written: Option<ruma::MilliSecondsSinceUnixEpoch>,
-}
-
 /// The name of a message that was encrypted just now.
 pub fn place_of<T>(content: &Raw<T>) -> Option<String> {
     #[derive(Deserialize)]

@@ -38,11 +38,10 @@ pub use group_sessions::{
     SessionCreationError, SessionExportError, SessionKey, ShareInfo,
 };
 pub(crate) use group_sessions::{
-    ShareState,
+    Marks, ShareState,
     sender_data_finder::{self, SenderDataFinder},
 };
 #[cfg(feature = "post-quantum")]
-pub(crate) use place::Marks;
 pub use place::{AFTER, BELONGS_TO, PLACE, PLACES, WRITTEN, place_of};
 #[cfg(feature = "post-quantum")]
 pub(crate) use session::ONLY_FOR_READING;
