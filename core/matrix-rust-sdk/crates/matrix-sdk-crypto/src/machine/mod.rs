@@ -1436,7 +1436,20 @@ impl OlmMachine {
         event_type: &str,
         content: &Raw<AnyMessageLikeEventContent>,
     ) -> MegolmResult<RawEncryptionResult> {
-        self.inner.group_session_manager.encrypt(room_id, event_type, content).await.map(|result| {
+        self.encrypt_room_event_written_at(room_id, event_type, content, None).await
+    }
+
+    /// The same, and say inside the encryption when it was written, by the
+    /// server's clock.
+    pub async fn encrypt_room_event_written_at(
+        &self,
+        room_id: &RoomId,
+        event_type: &str,
+        content: &Raw<AnyMessageLikeEventContent>,
+        written: Option<MilliSecondsSinceUnixEpoch>,
+    ) -> MegolmResult<RawEncryptionResult> {
+        let manager = &self.inner.group_session_manager;
+        manager.encrypt(room_id, event_type, content, written).await.map(|result| {
             RawEncryptionResult {
                 content: result.content,
                 encryption_info: self

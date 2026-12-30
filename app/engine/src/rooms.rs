@@ -38,7 +38,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    Active, Engine, Error, Result, done, ended, let_in, parse,
+    Active, Engine, Error, Result, done, ended, let_in, names, parse,
     timeline::{self, Reader},
     trust::Keys,
 };
@@ -202,8 +202,9 @@ impl Engine {
                     self.must_be_reachable(&active, person).await?;
                 }
                 let_in::begin(client, &people).await?;
-                let room = create(client, Some(name), topic, people.clone()).await?;
+                let room = create(client, Some(name.clone()), topic, people.clone()).await?;
                 let_in::let_in(&room, &people).await?;
+                let_in::call_it(&room, &name).await?;
                 // The others wait for it before they write. If it fails, it's told again later.
                 if let Err(error) = let_in::tell(&room).await {
                     tracing::warn!("Nobody knows yet who is in a new group: {error}");
@@ -263,6 +264,12 @@ impl Engine {
                 let room = self.room(&active, &room)?;
                 if let Some(name) = name {
                     room.set_name(name.trim().to_owned()).await?;
+                    if other_person(&room).await.is_none() {
+                        let_in::call_it(&room, &name).await?;
+                        if let Err(error) = let_in::tell(&room).await {
+                            tracing::warn!("The others hear of the new name later: {error}");
+                        }
+                    }
                 }
                 if let Some(topic) = topic {
                     room.set_room_topic(topic.trim()).await?;
@@ -1066,10 +1073,14 @@ async fn summary(room: &Room) -> Value {
         room.invite_details().await.ok().map(|details| {
             json!({
                 "user_id": &details.inviter_id,
-                "name": match &details.inviter {
-                    Some(inviter) => inviter.name(),
-                    None => details.inviter_id.as_str(),
-                },
+                "name": names::of(
+                    room,
+                    &details.inviter_id,
+                    Some(match &details.inviter {
+                        Some(inviter) => inviter.name(),
+                        None => details.inviter_id.as_str(),
+                    }),
+                ),
             })
         })
     } else {
@@ -1108,6 +1119,19 @@ async fn summary(room: &Room) -> Value {
 }
 
 pub(crate) async fn name(room: &Room) -> String {
+    // A chat for two has the name of the other person, unless somebody gave it one.
+    if room.name().is_none_or(|name| name.is_empty())
+        && let Some(contact) = other_person(room).await
+        && let Some(name) = names::of(room, &contact, None)
+        && is_for_two(room).await
+    {
+        return name;
+    }
+    if let Some(name) = let_in::name(room).await
+        && other_person(room).await.is_none()
+    {
+        return name;
+    }
     match room.display_name().await {
         // Everyone else has left. It keeps their name: that nobody is there is said in the chat.
         Ok(RoomDisplayName::EmptyWas(name)) => name,
@@ -1382,9 +1406,10 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
                 content
             };
             let name = match &profile {
-                TimelineDetails::Ready(profile) => profile.display_name.clone(),
+                TimelineDetails::Ready(profile) => profile.display_name.as_deref(),
                 _ => None,
             };
+            let name = names::of(room, &sender, name);
             let value =
                 json!({ "own": is_own, "sender": sender, "name": name, "content": content });
             (value, Some(timestamp.get().into()))
@@ -1588,7 +1613,7 @@ async fn info(room: &Room) -> Result<Value> {
                 .flatten();
             json!({
                 "user_id": member.user_id(),
-                "name": member.name(),
+                "name": names::of(room, member.user_id(), Some(member.name())),
                 "avatar": member.avatar_url(),
                 "admin": is_admin(member),
                 "role_stays": !may_change_role_of(me, member),

@@ -89,6 +89,14 @@ struct Words {
 /// Fingerprints of people's identities.
 type Who = BTreeMap<OwnedUserId, String>;
 
+/// What a group is called, and since when. The server could swap two of them, and what was meant for
+/// one would go to the other.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Named {
+    name: String,
+    at: u64,
+}
+
 /// All that is signed.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Said {
@@ -96,6 +104,8 @@ struct Said {
     words: Words,
     #[serde(default)]
     who: Who,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    named: Option<Named>,
 }
 
 /// What this device knows about who belongs in a chat.
@@ -115,6 +125,11 @@ struct Book {
     /// As whom each of those knows the people here.
     #[serde(default)]
     who: BTreeMap<String, Who>,
+    #[serde(default)]
+    named: Option<Named>,
+    /// This user gave it that name.
+    #[serde(default)]
+    named_here: bool,
     /// The chat was here before there were books: whoever is in it then belongs in it.
     #[serde(default)]
     from_before: bool,
@@ -328,6 +343,32 @@ pub(crate) async fn let_in(room: &Room, people: &[OwnedUserId]) -> Result<()> {
     Ok(())
 }
 
+/// This user gave the group its name.
+pub(crate) async fn call_it(room: &Room, name: &str) -> Result<()> {
+    change(room, |book| {
+        let last = book.named.as_ref().map_or(0, |named| named.at);
+        book.named = Some(Named {
+            name: name.trim().to_owned(),
+            at: there().max(last + 1),
+        });
+        book.named_here = true;
+    })
+    .await?;
+    Ok(())
+}
+
+/// What the group is called, if somebody in it signed that.
+pub(crate) async fn name(room: &Room) -> Option<String> {
+    let book: Book = load(&room.client(), &key(room)).await.ok()?;
+    Some(book.named?.name).filter(|name| !name.is_empty())
+}
+
+/// Whether this member may give the group a name, as far as that's known.
+async fn may_name_it(room: &Room, user: &UserId) -> bool {
+    let levels = room.power_levels().await.ok();
+    levels.is_none_or(|levels| levels.user_can_send_state(user, StateEventType::RoomName))
+}
+
 /// This user took them out.
 pub(crate) async fn put_out(room: &Room, user: &UserId) -> Result<()> {
     change(room, |book| book.words.put_out(user)).await?;
@@ -426,7 +467,19 @@ async fn learn(room: &Room) -> Result<Book> {
             tracing::warn!("Nobody knows whether {user} said who is in a chat");
             continue;
         };
+        let named = match said.named {
+            Some(named) if named.at <= there() + CLOCKS_DIFFER => {
+                may_name_it(room, &user).await.then_some(named)
+            }
+            _ => None,
+        };
         book = change(room, |book| {
+            if let Some(named) = named
+                && book.named.as_ref().is_none_or(|known| known.at < named.at)
+            {
+                book.named = Some(named);
+                book.named_here = false;
+            }
             let also_who_is_out = user == own || book.hosts.contains(&user);
             book.words.take_in(&said.words, also_who_is_out);
             book.who.insert(place.clone(), said.who);
@@ -649,13 +702,16 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
             let nameless = who.contains_key(user) && !said.who.contains_key(user);
             let unheard = said.words.most(user) < book.words.most(user);
             book.words.has(user) && (unheard || nameless)
-        });
+        })
+        || book.named_here && said.named != book.named;
     let mut known = said.words;
     known.take_in(&noted.words, true);
-    let to_note = !to_say && (is_old(&noted.who) || !known.covers(&book.words));
+    let known_name = [&said.named, &noted.named].contains(&&book.named);
+    let to_note = !to_say && (is_old(&noted.who) || !known.covers(&book.words) || !known_name);
     let now = Said {
         words: book.words,
         who,
+        named: book.named,
     };
 
     for (due, to_all) in [(to_say, true), (to_note, false)] {
@@ -762,8 +818,13 @@ impl Engine {
         if room.state() != RoomState::Joined || rooms::other_person(room).await.is_some() {
             return;
         }
+        let called = name(room).await;
         let now = async {
             learn(room).await?;
+            if name(room).await != called {
+                self.emit("rooms.list", rooms::room_list(active).await?);
+                self.emit("trust.identities", json!({ "people": [] }));
+            }
             tell(room).await?;
             let mut now = strangers(room).await?;
             let there = room.members_no_sync(RoomMemberships::ACTIVE).await?;

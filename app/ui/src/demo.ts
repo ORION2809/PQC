@@ -192,7 +192,8 @@ export function demo(deliver: Deliver, scene: string) {
         case 'timeline.older': return { at_start: true }
         case 'timeline.search': return settle({ results: Object.values(timelines).flat().filter((one) => one.text?.toLowerCase().includes(String(args.query).toLowerCase())).map((one) => ({ room: one.sender === who('ines').user_id ? '!club' : '!tomas', room_name: one.sender === who('ines').user_id ? 'Boat club' : 'Tomás Reyes', event: one.event, sender: one.sender, at: one.at, content: one })) })
         case 'rooms.strangers': return { people: scene === 'strangers' && args.room === '!club' ? [who('jonas').user_id] : [] }
-        case 'timeline.missing': return { missing: scene === 'missing' && args.room === '!club' ? [{ from: who('jonas').user_id, at: Date.now() }] : [] }
+        case 'account.absences': return []
+        case 'timeline.missing': return { missing: scene === 'missing' && args.room === '!club' ? [{ from: who('olaf').user_id, at: Date.now() }] : [], late: scene === 'missing' && args.room === '!club' ? [{ event: timelines['!club'].findLast((one) => one.kind === 'message')!.event!, written: Date.now() - 7_000_000 }] : [] }
         case 'trust.changed': return { people: scene === 'changed' && args.room === '!tomas' ? [{ user: who('tomas').user_id, identity: '', again: false }] : [] }
         case 'trust.contact': return { known: true, verified: args.user !== who('olaf').user_id && args.user !== who('jonas').user_id, changed: false, keys: [who('olaf').user_id, who('jonas').user_id].includes(args.user) ? keysOfPeople() : null, compared_before: args.user === who('ines').user_id }
         case 'trust.devices': return settle({ devices: [

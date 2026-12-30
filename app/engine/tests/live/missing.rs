@@ -75,6 +75,64 @@ async fn a_message_that_the_server_keeps_to_itself_is_missed() {
     assert_eq!(missing(&alice, &room).await, [""; 0]);
 }
 
+/// The server keeps “Yes” for an hour, and gives it to Bob after he asked something else. In another
+/// chat it says that something new was written long ago.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_the_server_held_back_says_when_it_was_written() {
+    let Some(server) = server() else { return };
+    let to_bob = Liar::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&to_bob.address, "bob"));
+    let room = chat(&alice, &bob, &bob_id).await;
+    says(&alice, &room, "One").await;
+    bob.sees(&room, "One").await;
+    let hour = 60 * 60 * 1000;
+    let told = Arc::new(Mutex::new(0));
+    let by = told.clone();
+    let now = || {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        i64::try_from(now.unwrap().as_millis()).unwrap()
+    };
+    let from = now();
+    to_bob.tell(move |_, answer| {
+        fn change(answer: &mut Value, from: i64, by: i64) {
+            match answer {
+                Value::Array(all) => all.iter_mut().for_each(|one| change(one, from, by)),
+                Value::Object(all) => {
+                    let is_message = all
+                        .get("type")
+                        .is_some_and(|kind| kind == "m.room.encrypted");
+                    if let Some(at) = all.get_mut("origin_server_ts")
+                        && is_message
+                        && at.as_i64().is_some_and(|at| at > from)
+                    {
+                        *at = (at.as_i64().unwrap() + by).into();
+                    }
+                    all.values_mut().for_each(|one| change(one, from, by));
+                }
+                _ => (),
+            }
+        }
+        change(answer, from, *by.lock().unwrap());
+    });
+    for (text, by) in [("Yes", hour), ("No", -hour), ("Maybe", 0)] {
+        *told.lock().unwrap() = by;
+        let before = now();
+        let event = says(&alice, &room, text).await;
+        let seen = bob.sees_whatever_is_missing(&room, text).await;
+        assert_eq!(seen["event"], event);
+        let said = bob.run("timeline.missing", json!({ "room": room })).await;
+        let late = said["late"].as_array().unwrap();
+        let late = late.iter().find(|one| one["event"] == event);
+        assert_eq!(late.is_some(), by != 0, "{text}: {said}");
+        if let Some(late) = late {
+            let written = late["written"].as_i64().unwrap();
+            assert!((before - 3000..now() + 3000).contains(&written), "{said}");
+        }
+    }
+    assert_eq!(missing(&bob, &room).await, [""; 0]);
+}
+
 /// The answer of the server gets lost, and the message goes out once more, encrypted anew. The others
 /// have the first one, whose name its sender can't know.
 #[tokio::test(flavor = "multi_thread")]

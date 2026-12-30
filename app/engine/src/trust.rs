@@ -22,12 +22,12 @@ use matrix_sdk::{
     ruma::{
         DeviceId, OwnedDeviceId, OwnedUserId, UserId,
         api::client::uiaa::AuthData,
-        events::AnyToDeviceEventContent,
         events::key::verification::{
             VerificationMethod, cancel::CancelCode, request::ToDeviceKeyVerificationRequestEvent,
         },
         events::secret::request::SecretName,
         events::secret_storage::default_key::SecretStorageDefaultKeyEventContent,
+        events::{AnySyncTimelineEvent, AnyToDeviceEventContent},
         serde::Raw,
     },
 };
@@ -1185,6 +1185,26 @@ impl Engine {
                             event.content.transaction_id.as_str(),
                         )
                         .await;
+                }
+            },
+        );
+        // What people call themselves stands in what they write.
+        let (engine, account) = (self.clone(), weak.clone());
+        client.add_event_handler(
+            move |event: Raw<AnySyncTimelineEvent>,
+                  info: Option<EncryptionInfo>,
+                  client: Client| {
+                let (engine, account) = (engine.clone(), account.clone());
+                async move {
+                    match crate::names::read(&client, &event, info.as_ref()).await {
+                        Ok(false) => (),
+                        Ok(true) => {
+                            if let Some(active) = account.upgrade() {
+                                engine.somebody_has_a_name(&active).await;
+                            }
+                        }
+                        Err(error) => tracing::warn!("A name couldn't be kept: {error}"),
+                    }
                 }
             },
         );

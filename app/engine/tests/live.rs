@@ -253,7 +253,7 @@ impl Device {
     async fn sees(&self, room: &str, text: &str) -> Value {
         let found = self.sees_whatever_is_missing(room, text).await;
         let said = self.run("timeline.missing", json!({ "room": room })).await;
-        assert_eq!(said["missing"], json!([]), "after {text}");
+        assert_eq!(said, json!({ "missing": [], "late": [] }), "after {text}");
         found
     }
 
@@ -3357,7 +3357,8 @@ async fn history_stays_on_the_phone_when_the_server_forgets_it() {
         .await;
     for (who, name) in [(&bob, "Bob"), (&alice, "Alice")] {
         who.run("timeline.open", json!({ "room": room })).await;
-        who.sees(&room, "Message 103").await;
+        // This server forgets weeks at once, and doesn't say so.
+        who.sees_whatever_is_missing(&room, "Message 103").await;
         for _ in 0..12 {
             let answer = who.run("timeline.older", json!({ "room": room })).await;
             if answer["at_start"] == true {
@@ -4043,6 +4044,8 @@ mod forger;
 mod guards;
 #[path = "live/missing.rs"]
 mod missing;
+#[path = "live/names.rs"]
+mod names;
 #[path = "live/people.rs"]
 mod people;
 #[path = "live/place.rs"]

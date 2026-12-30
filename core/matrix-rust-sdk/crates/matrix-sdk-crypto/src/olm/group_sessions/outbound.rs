@@ -615,17 +615,15 @@ impl OutboundGroupSession {
         event_type: &str,
         content: &Raw<AnyMessageLikeEventContent>,
     ) -> OutboundGroupSessionEncryptionResult {
-        self.encrypt_with_marks(event_type, content, false, None).await
+        self.encrypt_with_marks(event_type, content, Default::default()).await
     }
 
-    /// The same, and say whether a deletion of the event is going to be signed,
-    /// and which message this device sent before it.
+    /// The same, and say more about it that the server can't change.
     pub(crate) async fn encrypt_with_marks(
         &self,
         event_type: &str,
         content: &Raw<AnyMessageLikeEventContent>,
-        signed_deletions: bool,
-        after: Option<&str>,
+        marks: crate::olm::Marks<'_>,
     ) -> OutboundGroupSessionEncryptionResult {
         #[derive(Serialize)]
         struct Payload<'a> {
@@ -642,6 +640,12 @@ impl OutboundGroupSession {
             // The name is `AFTER`.
             #[serde(rename = "io.github.orion2809.after", skip_serializing_if = "Option::is_none")]
             after: Option<&'a str>,
+            // The name is `WRITTEN`.
+            #[serde(
+                rename = "io.github.orion2809.written",
+                skip_serializing_if = "Option::is_none"
+            )]
+            written: Option<ruma::MilliSecondsSinceUnixEpoch>,
             #[serde(rename = "io.github.orion2809.pad", skip_serializing_if = "str::is_empty")]
             pad: &'a str,
         }
@@ -651,8 +655,9 @@ impl OutboundGroupSession {
             event_type,
             content,
             room_id: &self.room_id,
-            signed_deletions,
-            after,
+            signed_deletions: marks.signed_deletions,
+            after: marks.after,
+            written: marks.written,
             pad: "",
         };
 

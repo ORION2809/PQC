@@ -30,8 +30,8 @@ use matrix_sdk_common::{
 #[cfg(feature = "experimental-encrypted-state-events")]
 use ruma::events::AnyStateEventContent;
 use ruma::{
-    DeviceId, OwnedDeviceId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId, TransactionId,
-    UserId,
+    DeviceId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedRoomId, OwnedTransactionId, OwnedUserId,
+    RoomId, TransactionId, UserId,
     events::{AnyMessageLikeEventContent, AnyToDeviceEventContent, ToDeviceEventType},
     serde::Raw,
     to_device::DeviceIdOrAllDevices,
@@ -52,7 +52,7 @@ use crate::{
     error::{EventError, MegolmError, MegolmResult, OlmResult},
     identities::device::MaybeEncryptedRoomKey,
     olm::{
-        InboundGroupSession, OutboundGroupSession, OutboundGroupSessionEncryptionResult,
+        InboundGroupSession, Marks, OutboundGroupSession, OutboundGroupSessionEncryptionResult,
         SenderData, SenderDataFinder, Session, ShareInfo, ShareState,
     },
     store::{CryptoStoreWrapper, Result as StoreResult, Store, types::Changes},
@@ -242,6 +242,7 @@ impl GroupSessionManager {
         room_id: &RoomId,
         event_type: &str,
         content: &Raw<AnyMessageLikeEventContent>,
+        written: Option<MilliSecondsSinceUnixEpoch>,
     ) -> MegolmResult<OutboundGroupSessionEncryptionResult> {
         let session = self.session_to_encrypt(room_id).await?;
 
@@ -252,9 +253,8 @@ impl GroupSessionManager {
         #[cfg(not(feature = "post-quantum"))]
         let (signed_deletions, after) = (false, None::<String>);
 
-        let result = session
-            .encrypt_with_marks(event_type, content, signed_deletions, after.as_deref())
-            .await;
+        let marks = Marks { signed_deletions, after: after.as_deref(), written };
+        let result = session.encrypt_with_marks(event_type, content, marks).await;
 
         let mut changes = Changes::default();
         changes.outbound_group_sessions.push(session);

@@ -6,19 +6,26 @@
 //!
 //! There are honest reasons for a message not to be here. In each of those nothing is said: rather a
 //! message that is missing without a word than a word about one that isn't missing.
+//!
+//! It could also pass one on hours later. “Yes” would then answer another question. So each message
+//! says when it was written, too, and the chat shows that if the server gives another time.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use matrix_sdk::{
     Client, Room,
     deserialized_responses::TimelineEvent,
-    ruma::{OwnedDeviceId, OwnedUserId, events::ignored_user_list::IgnoredUserListEventContent},
+    ruma::{
+        OwnedDeviceId, OwnedEventId, OwnedUserId,
+        events::ignored_user_list::IgnoredUserListEventContent,
+    },
 };
-use matrix_sdk_base::crypto::olm::{AFTER, PLACE};
-use serde::Serialize;
+use matrix_sdk_base::crypto::olm::{AFTER, PLACE, WRITTEN};
+use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
     Result,
+    absence::Absence,
     clock::there,
     disappearing::{internal, is_deleted},
 };
@@ -27,6 +34,9 @@ use crate::{
 const NEWEST: usize = 500;
 /// The server deletes messages after some time, and this device could have been away until then.
 const LONGEST: u64 = 25 * 24 * 60 * 60 * 1000;
+
+/// A message takes seconds, and clocks differ a little.
+const LATE: u64 = 10 * 60 * 1000;
 
 /// Until when somebody was blocked, in milliseconds since 1970. What they wrote until then isn't here.
 type Blocked = BTreeMap<OwnedUserId, u64>;
@@ -73,11 +83,17 @@ struct One {
     /// Nobody can say which message it was: it was deleted, or it can't be opened.
     is_blank: bool,
     at: u64,
+    event: Option<OwnedEventId>,
+    /// When its device sent it, by the server's clock.
+    written: Option<u64>,
 }
 
 impl One {
     fn new(event: &TimelineEvent) -> Self {
-        let field = |name| event.raw().get_field::<String>(name).ok().flatten();
+        fn read<T: DeserializeOwned>(event: &TimelineEvent, name: &str) -> Option<T> {
+            event.raw().get_field(name).ok().flatten()
+        }
+        let field = |name| read::<String>(event, name);
         let info = event.encryption_info();
         // Inside the encryption, or the server could write it.
         let after = info.and_then(|_| field(AFTER));
@@ -89,13 +105,23 @@ impl One {
             place,
             after,
             at: event.timestamp().map_or(0, |at| at.get().into()),
+            event: event.event_id().map(ToOwned::to_owned),
+            written: info.and_then(|_| read(event, WRITTEN)),
         }
+    }
+
+    fn is_late(&self) -> Option<Late> {
+        let written = self.written?;
+        (written.abs_diff(self.at) > LATE).then_some(Late {
+            event: self.event.clone()?,
+            written,
+        })
     }
 }
 
 /// Which of these messages, given by their position, come after one that isn't among them. Whether it
 /// was here earlier is still to be asked.
-fn suspicious(all: &[One], blocked: &Blocked, now: u64) -> Vec<usize> {
+fn suspicious(all: &[One], blocked: &Blocked, away: &[Absence], now: u64) -> Vec<usize> {
     let here: BTreeSet<&str> = all.iter().filter_map(|one| one.place.as_deref()).collect();
     let mut found = Vec::new();
     for (at, one) in all.iter().enumerate() {
@@ -117,7 +143,11 @@ fn suspicious(all: &[One], blocked: &Blocked, now: u64) -> Vec<usize> {
         let was_blocked = blocked
             .get(&from.0)
             .is_some_and(|until| *until > all[earlier].at);
-        if !blank && !was_blocked && now.saturating_sub(all[earlier].at) < LONGEST {
+        // The chat says already that this device was away for so long that the server kept nothing.
+        let was_away = away
+            .iter()
+            .any(|away| away.from < one.at && away.to > all[earlier].at);
+        if !blank && !was_blocked && !was_away && now.saturating_sub(all[earlier].at) < LONGEST {
             found.push(at);
         }
     }
@@ -145,16 +175,38 @@ pub(crate) struct Missing {
     at: u64,
 }
 
-pub(crate) async fn in_chat(room: &Room) -> Result<Vec<Missing>> {
+/// A message that was written at another time than the server says.
+#[derive(Debug, PartialEq, Serialize)]
+pub(crate) struct Late {
+    event: OwnedEventId,
+    written: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct Withheld {
+    missing: Vec<Missing>,
+    late: Vec<Late>,
+}
+
+/// The newest events that this device has of a chat.
+pub(crate) async fn newest(room: &Room) -> Result<Vec<TimelineEvent>> {
     let client = room.client();
     let Some(cache) = client.event_cache() else {
         return Ok(Vec::new());
     };
     let events = cache.newest_events(room.room_id(), NEWEST).await;
-    let events = events.map_err(internal)?;
+    events.map_err(internal)
+}
+
+pub(crate) async fn in_chat(
+    room: &Room,
+    events: &[TimelineEvent],
+    away: &[Absence],
+) -> Result<Withheld> {
+    let client = room.client();
     let all: Vec<One> = events.iter().map(One::new).collect();
     let mut missing = Vec::new();
-    for at in suspicious(&all, &blocked(&client).await?, there()) {
+    for at in suspicious(&all, &blocked(&client).await?, away, there()) {
         let (Some(sender), Some(after)) = (&all[at].sender, &all[at].after) else {
             continue;
         };
@@ -168,14 +220,15 @@ pub(crate) async fn in_chat(room: &Room) -> Result<Vec<Missing>> {
             });
         }
     }
-    Ok(missing)
+    let late = all.iter().filter_map(One::is_late).collect();
+    Ok(Withheld { missing, late })
 }
 
 #[cfg(test)]
 mod tests {
-    use matrix_sdk::ruma::{device_id, user_id};
+    use matrix_sdk::ruma::{device_id, event_id, user_id};
 
-    use super::{Blocked, LONGEST, One};
+    use super::{Absence, Blocked, LONGEST, One};
 
     fn one(place: &str, after: &str) -> One {
         let some = |text: &str| (!text.is_empty()).then(|| text.to_owned());
@@ -187,11 +240,13 @@ mod tests {
             after: some(after),
             is_blank: false,
             at: 1000,
+            event: Some(event_id!("$one").to_owned()),
+            written: None,
         }
     }
 
     fn suspicious(all: &[One], now: u64) -> Vec<usize> {
-        super::suspicious(all, &Blocked::new(), now)
+        super::suspicious(all, &Blocked::new(), &[], now)
     }
 
     fn blank() -> One {
@@ -238,11 +293,41 @@ mod tests {
         // They were blocked meanwhile.
         for (until, found) in [(2000, vec![]), (500, vec![2])] {
             let blocked = Blocked::from([(user_id!("@ann:x").to_owned(), until)]);
-            assert_eq!(super::suspicious(&all(), &blocked, now), found);
+            assert_eq!(super::suspicious(&all(), &blocked, &[], now), found);
+        }
+        // This device was away for longer than the server keeps messages.
+        for (to, found) in [(2000, vec![]), (500, vec![2])] {
+            let away = [Absence {
+                from: 100,
+                to,
+                days: 7,
+            }];
+            let blocked = Blocked::new();
+            assert_eq!(super::suspicious(&all(), &blocked, &away, now), found);
         }
         // From another device.
         let mut other = all();
         other[2].from.as_mut().unwrap().1 = Some(device_id!("LAPTOP").to_owned());
         assert_eq!(suspicious(&other, now), none);
+    }
+
+    #[test]
+    fn a_message_that_was_held_back_for_long_is_late() {
+        let at = 100_000_000;
+        let one = |written: Option<u64>| One {
+            at,
+            written,
+            ..one("a:0", "")
+        };
+        for (written, late) in [
+            (None, false),
+            (Some(at - 60_000), false),
+            (Some(at + 60_000), false),
+            (Some(at - 3_600_000), true),
+            // The server says that it's older than it is.
+            (Some(at + 3_600_000), true),
+        ] {
+            assert_eq!(one(written).is_late().is_some(), late, "{written:?}");
+        }
     }
 }

@@ -56,7 +56,7 @@ use tokio::{sync::broadcast::error::RecvError, task::AbortHandle};
 use crate::{
     Active, Engine, Error, Result,
     disappearing::{self, EXPIRES_IN},
-    done, ended, parse, rooms, sent,
+    done, ended, names, parse, rooms, sent,
     trust::Keys,
 };
 
@@ -317,7 +317,19 @@ impl Engine {
             "timeline.missing" => {
                 let RoomArg { room } = parse(args)?;
                 let room = self.room(&active, &room)?;
-                Some(json!({ "missing": crate::missing::in_chat(&room).await? }))
+                let events = crate::missing::newest(&room).await?;
+                // A message can have been opened later than it came, when its key was there.
+                let mut has_names = false;
+                for event in &events {
+                    let info = event.encryption_info().map(|info| &**info);
+                    has_names |= names::read(&active.client, event.raw(), info).await?;
+                }
+                if has_names {
+                    self.somebody_has_a_name(&active).await;
+                }
+                Some(serde_json::to_value(
+                    crate::missing::in_chat(&room, &events, &self.absences(&active).await).await?,
+                )?)
             }
             "timeline.older" => {
                 let RoomArg { room } = parse(args)?;
@@ -1466,6 +1478,7 @@ fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
         }
         _ => (None, None),
     };
+    let name = names::heard_by(&reader.own, event.sender()).or(name);
     let (state, problem) = match event.send_state() {
         Some(EventSendState::NotSentYet { .. }) => ("sending", None),
         Some(EventSendState::SendingFailed {
@@ -1701,10 +1714,12 @@ pub(crate) fn content(content: &TimelineItemContent, reader: &Reader) -> Value {
                     TimelineDetails::Ready(event) => json!({
                         "event": reply.event_id,
                         "sender": event.sender,
-                        "name": match &event.sender_profile {
-                            TimelineDetails::Ready(profile) => profile.display_name.clone(),
-                            _ => None,
-                        },
+                        "name": names::heard_by(&reader.own, &event.sender).or_else(|| {
+                            match &event.sender_profile {
+                                TimelineDetails::Ready(profile) => profile.display_name.clone(),
+                                _ => None,
+                            }
+                        }),
                         "own": event.sender == reader.own,
                         "content": quoted(event, reader),
                         "expires_at": event.original_json.as_ref().and_then(disappearing::expires_at),
@@ -1718,7 +1733,7 @@ pub(crate) fn content(content: &TimelineItemContent, reader: &Reader) -> Value {
             "kind": "membership",
             "change": change.change().map(|change| format!("{change:?}")),
             "person": change.user_id(),
-            "person_name": change.display_name(),
+            "person_name": names::heard_by(&reader.own, change.user_id()).or(change.display_name()),
         }),
         TimelineItemContent::OtherState(state) => {
             json!({ "kind": "state", "type": state.content().event_type().to_string() })

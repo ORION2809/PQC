@@ -51,7 +51,7 @@ const SHOTS = [
   ['older-phone-dark', PHONE, 'demo=chats&open=olaf&keys=older', 'dark'],
   ['needs-update-desktop', DESKTOP, 'demo=chats&open=olaf&keys=needs_update', 'light', click('Chat details')],
   ['keys-incomplete-phone', PHONE, 'demo=chats&open=olaf&keys=incomplete', 'light'],
-  ['left-out-by-the-server-desktop', DESKTOP, 'demo=missing&open=club', 'light', async (page) => { await page.getByTestId('missing').waitFor() }],
+  ['left-out-by-the-server-desktop', DESKTOP, 'demo=missing&open=club', 'light', async (page) => { await page.getByTestId('missing').waitFor(); await page.getByTestId('late').waitFor() }],
   ['keys-in-a-group-desktop-dark', DESKTOP, 'demo=chats&open=club&keys=needs_update', 'dark'],
   ['compared-before-desktop-dark', DESKTOP, 'demo=chats&open=ines', 'dark', click('Chat details')],
   ['offline-phone', PHONE, 'demo=offline', 'light'],

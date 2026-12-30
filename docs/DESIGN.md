@@ -232,6 +232,17 @@ sign it anew once their users have accepted that.
 Whoever starts over with a new identity on a new device has no book that they can believe. The app asks once in
 each group whether the people there belong in it.
 
+### What people are called
+
+The server keeps everyone's name and could give two people in a group each other's. Everything that one of them
+writes would then seem to come from the other. So each message says next to its content, inside the encryption, what its
+sender is called and since when: `"io.github.orion2809.name": {"name", "at"}`. The newest of these counts wherever
+the app shows a name, whatever the server says. Whoever gives themselves a new name also sends an encrypted event with
+nothing else in it, so that the others know it before the next message. Until somebody has written something, their name is the server's word.
+A group's name could be swapped with another one's as well, and what was meant for one would go to the other. So whoever
+gives a group its name signs that too, as `named` in the words above, if they may name it.
+The pictures of people and groups are its word always, and the address stands on the page about each person.
+
 What stays: the server can keep the news from someone that a person was taken out. A member who works together with it
 can let in whomever they like, as they could pass everything on themselves.
 
@@ -492,6 +503,12 @@ missing. It says so only if nothing else explains it. So it says nothing if
 
 What stays: nobody notices as long as the server holds back everything that comes after it, too. And the last message
 before someone stops writing has no next one that names it.
+
+The server also says when a message was sent, and it can pass one on hours later. "Yes" would then answer another
+question. So `"io.github.orion2809.written"` stands next to the content as well: when the device encrypted the message,
+in milliseconds, by the server's clock as the device knows it. If the server's own time is more than ten minutes away
+from that, the chat shows above the message when it was written. A device that isn't sure of its clock, because it was
+set or hasn't heard from the server since the start, leaves the time out, and then nothing is said.
 
 ## 9. No silent downgrade
 

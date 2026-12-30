@@ -514,6 +514,11 @@ pub(crate) struct ClientInner {
     #[cfg(feature = "post-quantum")]
     pub(crate) send_guard: std::sync::OnceLock<SendGuard>,
 
+    /// See [`Client::say_with_every_message`].
+    #[cfg(feature = "post-quantum")]
+    pub(crate) said_with_every_message:
+        std::sync::RwLock<serde_json::Map<String, serde_json::Value>>,
+
     /// When `Some`, `m.call` auto-sync is enabled and the held
     /// [`AutomaticCallStatus`] owns the event handler registration. Dropping
     /// the `Option` (via [`Client::enable_automatic_call_status`]) drops the
@@ -608,6 +613,8 @@ impl ClientInner {
             media_fetcher: RwLock::new(media_fetcher),
             #[cfg(feature = "post-quantum")]
             send_guard: Default::default(),
+            #[cfg(feature = "post-quantum")]
+            said_with_every_message: Default::default(),
             #[cfg(feature = "unstable-msc4426")]
             automatic_call_status: StdMutex::new(None),
         };
@@ -4769,6 +4776,15 @@ impl Client {
     #[cfg(feature = "post-quantum")]
     pub fn set_send_guard(&self, guard: SendGuard) {
         let _ = self.inner.send_guard.set(guard);
+    }
+
+    /// Put this into the content of every message from now on, inside the
+    /// encryption. The server never sees it, and nobody else can say it.
+    #[cfg(feature = "post-quantum")]
+    pub fn say_with_every_message(&self, name: &str, value: serde_json::Value) {
+        let mut said =
+            self.inner.said_with_every_message.write().unwrap_or_else(|broken| broken.into_inner());
+        said.insert(name.to_owned(), value);
     }
 
     /// Get a reference to the client's task monitor, for spawning background

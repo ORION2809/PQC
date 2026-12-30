@@ -628,8 +628,15 @@ impl InboundGroupSession {
         // and that its sender may not make.
         #[cfg(feature = "post-quantum")]
         decrypted_object.retain(|name, _| {
-            ["type", "content", "room_id", crate::SIGNED_DELETIONS, crate::olm::AFTER]
-                .contains(&name.as_str())
+            [
+                "type",
+                "content",
+                "room_id",
+                crate::SIGNED_DELETIONS,
+                crate::olm::AFTER,
+                crate::olm::WRITTEN,
+            ]
+            .contains(&name.as_str())
         });
         #[cfg(feature = "post-quantum")]
         decrypted_object.insert(
@@ -988,7 +995,7 @@ mod tests {
     #[cfg(feature = "post-quantum")]
     #[async_test]
     async fn test_nothing_else_comes_out_of_an_encrypted_event() {
-        use crate::olm::{AFTER, PLACE, place_of};
+        use crate::olm::{AFTER, PLACE, WRITTEN, place_of};
 
         let account = Account::new(alice_id());
         let room_id = room_id!("!test:localhost");
@@ -1006,6 +1013,7 @@ mod tests {
                 "sticky": { "duration_ms": 1000 },
                 PLACE: "another:0",
                 AFTER: "before:7",
+                WRITTEN: 12,
                 crate::SIGNED_DELETIONS: true,
             });
             let ciphertext = outbound.encrypt_helper(plaintext.to_string()).await;
@@ -1036,6 +1044,7 @@ mod tests {
                     "unsigned": {},
                     PLACE: place,
                     AFTER: "before:7",
+                    WRITTEN: 12,
                     crate::SIGNED_DELETIONS: true,
                 })
             );

@@ -6,7 +6,7 @@ import { Composer, type Editing } from '../parts/Composer'
 import { type Called, MessageRow, Note } from '../parts/Message'
 import { call, joinCall, setCamera } from '../call'
 import { run } from '../engine'
-import { people, day, keysOf, OVER, shortName, shownState } from '../format'
+import { people, day, keysOf, OVER, shortName, shownState, exactly } from '../format'
 import { twins } from '../names'
 import { howCallsEnded } from '../notes'
 import { inView } from '../system'
@@ -89,7 +89,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
   const nameOf = useCallback((user: string) => names.get(user) ?? shortName(user), [names])
   const same = useMemo(() => twins([...names].map(([user, name]) => ({ user, name }))), [names])
   /** With the address, if someone could take them for another person. */
-  const called = useCallback((user: string, name?: string | null) => `${name ?? nameOf(user)}${same.has(user) ? ` (${user})` : ''}`, [nameOf, same])
+  const called = useCallback((user: string, name?: string | null) => `${names.get(user) ?? name ?? shortName(user)}${same.has(user) ? ` (${user})` : ''}`, [names, same])
   const contact = info?.direct ? info.people.find((person) => !person.me) : undefined
 
   const keys = keysOf(info?.people ?? [], room.direct, nameOf)
@@ -200,21 +200,23 @@ function Day({ at, away }: { at: number; away?: Absence }) {
 }
 
 type Missing = { from: string; at: number }
+/** What the server left out, and what was written at another time than it says. */
+type Withheld = { missing: Missing[]; late: { event: string; written: number }[] }
 
-/** Where the server left something out. Asked a little after the last news, when what belongs together is here. */
-function useMissing(room: string, items: Item[]) {
-  const [missing, setMissing] = useState<Missing[]>([])
+/** Where the server kept something to itself, or for a while. Asked a little after the last news, when what belongs together is here. */
+function useWithheld(room: string, items: Item[]) {
+  const [withheld, setWithheld] = useState<Withheld>({ missing: [], late: [] })
   const inOrder = useInOrder()
   const newest = items.at(-1)?.id
   const many = items.length
   useEffect(() => {
     const isNews = inOrder()
     const wait = window.setTimeout(() => {
-      run<{ missing: Missing[] }>('timeline.missing', { room }).then((said) => isNews() && setMissing(said.missing), () => {})
+      run<Withheld>('timeline.missing', { room }).then((said) => isNews() && setWithheld(said), () => {})
     }, 4000)
     return () => clearTimeout(wait)
   }, [room, newest, many, inOrder])
-  return missing
+  return withheld
 }
 
 /** The message above which it stands, or the number of messages for the end. Nothing if that part isn't on the screen. */
@@ -549,7 +551,7 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
   const readTo = shown.findLastIndex((item) => item.read_by?.length || (item.own === false && !!item.event && !NOTES.includes(item.kind)))
 
   const absent = useStore(absences)
-  const missing = useMissing(room.id, items)
+  const { missing, late } = useWithheld(room.id, items)
   const outOfSight = (atEnd && shown.length > 0) || start > 0
 
   /** When this person was invited and came in. */
@@ -568,9 +570,10 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
             const after = shown[index + 1]
             const together = (other?: Item) => Boolean(other && other.sender === item.sender && isBubble(other) && Math.abs(other.at - item.at) < 300_000)
             const begins = item.id === newFrom
+            const written = item.event && late.find(({ event }) => event === item.event)?.written
             const leftOut = missing.filter((one) => leftOutBefore(shown, atStart, one) === index)
             return (
-              <Boundary key={item.id} instead={() => <div className="note">A message that can’t be shown</div>}>{leftOut.length > 0 && <LeftOut all={leftOut} me={me} called={called} />}{begins && <div className="new-line"><span>New</span></div>}<MessageRow
+              <Boundary key={item.id} instead={() => <div className="note">A message that can’t be shown</div>}>{leftOut.length > 0 && <LeftOut all={leftOut} me={me} called={called} />}{written && isBubble(item) && <div className="note" data-testid="late">The next message was written on {exactly(written)}. The server gives another time.</div>}{begins && <div className="new-line"><span>New</span></div>}<MessageRow
                 item={item}
                 room={room.id}
                 direct={room.direct}

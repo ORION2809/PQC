@@ -489,6 +489,18 @@ async fn prepare_message_like_event<'a>(
                 content = Raw::new(&with_more)?.cast_unchecked();
             }
 
+            #[cfg(feature = "post-quantum")]
+            {
+                let said = &room.client.inner.said_with_every_message;
+                let said = said.read().unwrap_or_else(|broken| broken.into_inner()).clone();
+                if !said.is_empty() {
+                    let mut with_more: serde_json::Map<String, serde_json::Value> =
+                        content.deserialize_as_unchecked()?;
+                    with_more.extend(said);
+                    content = Raw::new(&with_more)?.cast_unchecked();
+                }
+            }
+
             // One after the other: a message in between could use up the room key.
             let turn = room.client.locks().encrypting.of(room.room_id());
             let _turn = turn.lock().await;
@@ -500,7 +512,14 @@ async fn prepare_message_like_event<'a>(
                 let olm = room.client.olm_machine().await;
                 let olm = olm.as_ref().expect("Olm machine wasn't started");
 
-                match olm.encrypt_room_event_raw(room.room_id(), event_type, &content).await {
+                // A clock that nobody is sure of would blame the server for its own mistake.
+                #[cfg(feature = "post-quantum")]
+                let written = crate::server_clock::there_for_sure();
+                #[cfg(not(feature = "post-quantum"))]
+                let written = None;
+                let encrypted =
+                    olm.encrypt_room_event_written_at(room.room_id(), event_type, &content, written);
+                match encrypted.await {
                     // Its time was over just now.
                     Err(MegolmError::NoRoomKeyToEncrypt) if tries < 3 => tries += 1,
                     result => break result?,
