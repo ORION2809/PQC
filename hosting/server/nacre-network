@@ -18,6 +18,8 @@ fi
 for program in iptables $([ ! -e /proc/net/if_inet6 ] || echo ip6tables); do
   rule "$program" -I -p tcp -m multiport --dports 80,443,7881 -j ACCEPT
   rule "$program" -I -p udp -m multiport --dports 3478,7882 -j ACCEPT
+  # LiveKit hears calls over port 443 here once nginx has taken the TLS off, on every address.
+  rule "$program" -I -p tcp ! -i lo --dport 5349 -j REJECT
 done
 if [ "$outside" != "$inside" ]; then
   # A call that comes in over port 443 goes on to the machine's own public address, which many
