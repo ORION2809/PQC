@@ -3695,10 +3695,11 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B171: {
     words: 'Signing out takes three seconds longer than it has to, and so does deleting an account',
     async run(_, c) {
-      const g = c.people.sofia?.gadgets[0] ?? (await c.blank('sofia')).gadgets[0]
+      // Nobody whom another test signs in.
+      const g = c.people.priya?.gadgets[0] ?? (await c.blank('priya')).gadgets[0]
       const { url } = g.engine.line, took = {}
       for (const way of ['logout', 'delete']) {
-        await g.page.evaluate(([server, username, password]) => window.ear.run('account.register', { server, username, password, name: 'Sofia' }), [url, `sofia${Date.now().toString(36)}`, PASSWORD])
+        await g.page.evaluate(([server, username, password]) => window.ear.run('account.register', { server, username, password, name: 'Priya' }), [url, `priya${Date.now().toString(36)}`, PASSWORD])
         await wait(4000)
         took[way] = await g.page.evaluate(async ([way, password]) => {
           const from = Date.now()
