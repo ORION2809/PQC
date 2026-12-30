@@ -242,6 +242,12 @@ impl Engine {
                 let RoomArg { room } = parse(args)?;
                 let room = self.room(&active, &room)?;
                 hand_over(&room).await;
+                if room.state() == RoomState::Joined {
+                    // Nobody waits long for that.
+                    let told =
+                        let_in::tell_who_is_out(&room, room.own_user_id(), let_in::right_now());
+                    let _ = tokio::time::timeout(Duration::from_secs(3), told).await;
+                }
                 active.delete_chat(&room).await?;
                 self.emit("rooms.list", room_list(&active).await?);
                 let (engine, account) = (self.clone(), Arc::downgrade(&active));
@@ -335,11 +341,13 @@ impl Engine {
                 let RoomUser { room, user } = parse(args)?;
                 let room = self.room(&active, &room)?;
                 room.kick_user(&user, None).await?;
+                let gone = let_in::right_now();
                 let_in::put_out(&room, &user).await?;
                 // The news of it takes a moment. A message that is sent meanwhile would still have a
                 // key that this person has, so the server is asked who is left before the next one.
                 room.mark_members_missing();
                 self.call_goes_on_without(&active, &room).await;
+                active.spawn(async move { let_in::tell_who_is_out(&room, &user, gone).await });
                 done()
             }
             "rooms.set_role" => {

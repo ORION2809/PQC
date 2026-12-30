@@ -7,7 +7,7 @@ use matrix_sdk::{SqliteStateStore, StateStore};
 use nacre_engine::vault::Vault;
 use serde_json::{Value, json};
 
-use super::{ByHand, Device, PASSWORD, find, group, register, server};
+use super::{ByHand, Device, PASSWORD, find, forger::Liar, group, register, server};
 
 async fn code(device: &Device, command: &str, args: Value) -> &'static str {
     match device.engine.dispatch(command, args).await {
@@ -195,6 +195,56 @@ async fn whoever_declined_is_out() {
     }
 }
 
+/// Alice takes Carol out, and the server doesn't tell Bob. He would go on writing to her.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_cant_hide_that_somebody_is_out() {
+    let Some(server) = server() else { return };
+    let to_bob = Liar::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _), (dan, dan_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&to_bob.address, "bob"),
+        register(&server, "carol"),
+        register(&server, "dan")
+    );
+    let people = [(&bob, &*bob_id), (&carol, &*carol_id), (&dan, &*dan_id)];
+    let room = group(&alice, &people).await;
+    assert_eq!(says(&bob, &room, "Hello").await, "fine");
+    carol.sees(&room, "Hello").await;
+
+    let hidden = [carol_id.clone(), dan_id.clone()];
+    to_bob.tell(move |_, answer| {
+        fn hide(answer: &mut Value, who: &[String]) {
+            let is_news = |one: &Value| {
+                one["type"] == "m.room.member"
+                    && who.iter().any(|user| one["state_key"] == **user)
+                    && one["content"]["membership"] != "join"
+            };
+            match answer {
+                Value::Array(all) => {
+                    all.retain(|one| !is_news(one));
+                    all.iter_mut().for_each(|one| hide(one, who));
+                }
+                Value::Object(all) => all.values_mut().for_each(|one| hide(one, who)),
+                _ => (),
+            }
+        }
+        hide(answer, &hidden);
+    });
+    // One is taken out, and the other one goes.
+    alice
+        .run("rooms.remove", json!({ "room": room, "user": carol_id }))
+        .await;
+    dan.run("rooms.leave", json!({ "room": room })).await;
+    let there = json!({ "room": room });
+    bob.until("that both are out", "rooms.strangers", there, |said| {
+        let mut out: Vec<_> = said["people"].as_array().unwrap().iter().collect();
+        out.sort_by_key(|one| one.to_string());
+        out == [&json!(carol_id), &json!(dan_id)]
+    })
+    .await;
+    assert_eq!(says(&bob, &room, "Not for them").await, "not_let_in");
+}
+
 /// The other devices of someone who accepted an invitation didn't see it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_device_knows_who_belongs_in_a_group() {
@@ -362,6 +412,10 @@ async fn whoever_joins_hears_from_the_others_who_somebody_is() {
     assert_eq!(shown["people"][0]["again"], false, "{shown:#}");
     assert_eq!(shown["people"].as_array().unwrap().len(), 1);
     assert_eq!(strangers(&bob, &room).await, json!([]));
+    // What Bob's own app notes about her doesn't settle it.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let later = bob.run("trust.changed", json!({ "room": room })).await;
+    assert_eq!(later["people"], shown["people"]);
     assert_eq!(says(&bob, &room, "Who are you?").await, "identity_changed");
     never_reads(&carol, &room, "Who are you?").await;
 

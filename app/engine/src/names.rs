@@ -127,20 +127,22 @@ pub(crate) fn tell(client: &Client) {
     });
 }
 
+/// Without encryption the server could have written it, or let a device say it that isn't theirs.
+pub(crate) fn is_from_them(info: &EncryptionInfo) -> bool {
+    matches!(
+        info.verification_state,
+        VerificationState::Verified
+            | VerificationState::Unverified(VerificationLevel::UnverifiedIdentity)
+    )
+}
+
 /// Look at what a message says about its sender.
 pub(crate) async fn read(
     client: &Client,
     event: &Raw<AnySyncTimelineEvent>,
     info: Option<&EncryptionInfo>,
 ) -> Result<bool> {
-    // Without encryption the server could have written it, or let a device say it that isn't theirs.
-    let Some(info) = info.filter(|info| {
-        matches!(
-            info.verification_state,
-            VerificationState::Verified
-                | VerificationState::Unverified(VerificationLevel::UnverifiedIdentity)
-        )
-    }) else {
+    let Some(info) = info.filter(|info| is_from_them(info)) else {
         return Ok(false);
     };
     let Ok(Some(content)) = event.get_field::<Value>("content") else {

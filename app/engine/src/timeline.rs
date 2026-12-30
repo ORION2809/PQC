@@ -323,6 +323,7 @@ impl Engine {
                 for event in &events {
                     let info = event.encryption_info().map(|info| &**info);
                     has_names |= names::read(&active.client, event.raw(), info).await?;
+                    crate::let_in::read_who_is_out(&room, event.raw(), info).await?;
                 }
                 if has_names {
                     self.somebody_has_a_name(&active).await;

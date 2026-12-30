@@ -226,7 +226,8 @@ come a moment after it, so the app waits for them for up to five seconds.
 `who` says as whom the signer knows these people. Someone who joins sees most of the others for the first
 time and has only the server to ask who they are, so it could show them a false Carol. If somebody in the group
 knows a Carol and nobody knows this one, that counts like a changed identity: nothing is sent, and no
-call key goes to her, until the user has compared pictures with her or says that it's fine. When someone starts over, the others
+call key goes to her, until the user has compared pictures with her or says that it's fine. Whoever knows a member only from
+this group doesn't say so: that's what the server showed them, too. When someone starts over, the others
 sign it anew once their users have accepted that.
 
 Whoever starts over with a new identity on a new device has no book that they can believe. The app asks once in
@@ -243,8 +244,13 @@ A group's name could be swapped with another one's as well, and what was meant f
 gives a group its name signs that too, as `named` in the words above, if they may name it.
 The pictures of people and groups are its word always, and the address stands on the page about each person.
 
-What stays: the server can keep the news from someone that a person was taken out. A member who works together with it
-can let in whomever they like, as they could pass everything on themselves.
+Whoever takes somebody out says so in the chat as well, encrypted, and so does whoever leaves
+(`io.github.orion2809.out`). It counts from the person whose invitation was accepted, from one's own devices, and from
+the one who is out. If the server hides that they are gone, nothing is sent any more until the user decides, as with
+someone whom nobody let in. If it hides this message, too, the next one says that something is missing (8c).
+
+What stays: when an admin takes somebody out who didn't invite this user, the server can hide it from them. A member who
+works together with it can let in whomever they like, as they could pass everything on themselves.
 
 ## 7. Calls
 
@@ -527,6 +533,7 @@ The app speaks v3 only. There is no negotiation to attack.
 | Server deletes a message that the device has, or sends it with other content | It stays as it is. A deletion needs the signature of its sender (8b) |
 | Server puts someone into a group | Nobody in the group let them in, so they get no key and nothing is sent there until the user decides (6c) |
 | Server shows someone who joins a group a false identity of a member | The person who let them in signed as whom they know the member. The app asks before it sends anything (6c) |
+| Server hides that somebody left a group or was taken out | It's said in the chat, encrypted, too. Nothing goes there until the user decides (6c) |
 | Server gives two people, or two groups, each other's names | Each message says what its sender is called, and whoever names a group signs that (6c) |
 | Server keeps a message to itself, or passes it on hours later | The next message names it, and each says when it was written. The chat shows both (8c) |
 | Server says that someone isn't in a chat any more | The chat stays on the device, read only. It goes only when its owner deletes it there, or another approved device of theirs says, encrypted, that it was deleted |

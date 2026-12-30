@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { evenly, sendEvenly, Voices } from '../src/quiet.ts'
+import { askNobodyElse, evenly, sendEvenly, Voices, withoutOthers } from '../src/quiet.ts'
 
 const sdp = (...lines) => ['v=0', ...lines, ''].join('\r\n')
 
@@ -57,4 +57,24 @@ test('Who speaks is what this device hears', async () => {
   assert.equal(voices.speaks('me', 1700), true)
   assert.equal(await voices.listen([], 2000), true)
   assert.equal(voices.speaks('me', 2000), false)
+})
+
+test('No other company is asked during a call, whatever the media server names', () => {
+  const turn = { urls: ['turn:chat.example:3478?transport=udp', 'turns:chat.example:443?transport=tcp'], username: 'ann', credential: 'secret' }
+  const said = { iceTransportPolicy: 'all', iceServers: [{ urls: ['stun:global.stun.twilio.com:3478', 'stun:stun.l.google.com:19302'] }, { ...turn, urls: [...turn.urls, 'stuns:other.example'] }, { urls: 'STUN:one.example' }] }
+  assert.deepEqual(withoutOthers(said), { iceTransportPolicy: 'all', iceServers: [turn] })
+  assert.deepEqual([withoutOthers(), withoutOthers({ bundlePolicy: 'balanced' })], [undefined, { bundlePolicy: 'balanced' }])
+
+  class Connection {
+    constructor(settings) { this.settings = settings }
+    setConfiguration(settings) { this.settings = settings }
+  }
+  const place = { RTCPeerConnection: Connection }
+  askNobodyElse(place)
+  const connection = new place.RTCPeerConnection(said)
+  assert(connection instanceof Connection)
+  assert.deepEqual(connection.settings.iceServers, [turn])
+  connection.setConfiguration({ iceServers: [{ urls: 'stun:one.example' }] })
+  assert.deepEqual(connection.settings.iceServers, [])
+  askNobodyElse({})
 })

@@ -31,6 +31,31 @@ export function sendEvenly(connection: typeof RTCPeerConnection | undefined = gl
   }
 }
 
+/**
+ * A STUN server tells a device which address it has from outside. The media server sees that by itself,
+ * so nobody has to ask. But if its settings name none, LiveKit's server hands out those of Twilio and
+ * Google, and then two companies would hear of each call. Only what passes a call on is used.
+ */
+export function withoutOthers(settings?: RTCConfiguration): RTCConfiguration | undefined {
+  if (!settings?.iceServers) return settings
+  const servers = settings.iceServers.map((one) => ({ ...one, urls: [one.urls].flat().filter((url) => /^turns?:/i.test(url)) }))
+  return { ...settings, iceServers: servers.filter((one) => one.urls.length > 0) }
+}
+
+export function askNobodyElse(place: { RTCPeerConnection?: typeof RTCPeerConnection } = globalThis) {
+  const known = place.RTCPeerConnection
+  if (!known) return
+  const set = known.prototype.setConfiguration
+  known.prototype.setConfiguration = function (this: RTCPeerConnection, settings?: RTCConfiguration) {
+    return set.call(this, withoutOthers(settings))
+  }
+  place.RTCPeerConnection = class extends known {
+    constructor(settings?: RTCConfiguration) {
+      super(withoutOthers(settings))
+    }
+  }
+}
+
 /** From here on it's a voice and not the noise of a room. */
 const VOICE = 0.02
 /** Between two words it's quiet for a moment. */

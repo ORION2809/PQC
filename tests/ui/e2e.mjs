@@ -554,6 +554,9 @@ await step(['V1', 'V3', 'P5'], 'A voice call rings, is answered, becomes a video
   await T.getByTestId('call-protected').waitFor()
   await wait(600)
   await picture('tomas', '10-voice-call')
+  // Left to itself, the media server sends each call to Twilio and Google for a look at its own address.
+  const asked = await M.evaluate(() => new RTCPeerConnection({ iceServers: [{ urls: ['stun:one.example', 'turn:two.example'], username: 'a', credential: 'b' }] }).getConfiguration().iceServers.flatMap((one) => one.urls))
+  check(asked.join() === 'turn:two.example', `a call also asks ${asked}`)
   await mira.button('Turn the camera on').click()
   const seen = phone === 'android' ? tomas.app.allow('CAMERA') : true
   await tomas.button('Turn the camera on').click()

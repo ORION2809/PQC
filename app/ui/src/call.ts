@@ -23,7 +23,7 @@ import { attempt, kept, ringing, say, Store } from './store'
 import { shortName } from './format'
 import { type Key, userOf, withKey } from './keys'
 import { twins } from './names'
-import { sendEvenly, Voices } from './quiet'
+import { askNobodyElse, sendEvenly, Voices } from './quiet'
 import type { RoomInfo, RoomSummary } from './types'
 
 export type Seat = {
@@ -57,6 +57,7 @@ export type Call = {
 }
 
 sendEvenly()
+askNobodyElse()
 
 export const call = new Store<Call | null>(null)
 export const inCall = () => call.get() !== null
