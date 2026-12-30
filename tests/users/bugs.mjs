@@ -3861,6 +3861,27 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { ann.engine.line.set('good') }
     },
   },
+  B178: {
+    words: 'On a slow line: whoever looks for one person under “New chat” still sees the others under the name that they typed, and taps the wrong one',
+    async run({ ann, pair }) {
+      try {
+        await ann.enter(pair)
+        await ann.button('New chat').first().click()
+        const people = () => ann.page.locator('.dialog .person').allInnerTexts()
+        if (!(await until(async () => (await people()).length > 1, 8000))) return { there: null, seen: 'nobody stands there' }
+        const before = await people()
+        ann.engine.line.set('hang')
+        await ann.page.getByLabel('Find people').fill('cleo'); await wait(1500)
+        const friend = await people()
+        await ann.page.getByLabel('Find people').fill('nobody-of-that-name'); await wait(1500)
+        const nobody = await people(), says = await ann.page.locator('.dialog').innerText()
+        ann.engine.line.set('good')
+        await ann.page.getByLabel('Find people').fill('cleo')
+        const found = await until(async () => (await people()).some((one) => /cleo/i.test(one)), 40_000)
+        return { there: friend.length !== 1 || !/cleo/i.test(friend[0]) || nobody.length > 0 || /Nobody found/.test(says) || !found, seen: { before, friend, nobody, found: Boolean(found) } }
+      } finally { ann.engine.line.set('good'); await ann.page.keyboard.press('Escape'); await ann.home() }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
