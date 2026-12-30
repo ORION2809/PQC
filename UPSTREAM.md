@@ -104,7 +104,10 @@ Changed:
 - `crates/matrix-sdk-crypto/src/session_manager/group_sessions/share_strategy.rs`
 - `crates/matrix-sdk-crypto/src/session_manager/sessions.rs`
 - `crates/matrix-sdk-crypto/src/store/crypto_store_wrapper.rs`
+- `crates/matrix-sdk-crypto/src/store/integration_tests.rs`
+- `crates/matrix-sdk-crypto/src/store/memorystore.rs`
 - `crates/matrix-sdk-crypto/src/store/mod.rs`
+- `crates/matrix-sdk-crypto/src/store/traits.rs`
 - `crates/matrix-sdk-crypto/src/store/types.rs`
 - `crates/matrix-sdk-crypto/src/types/device_keys.rs`
 - `crates/matrix-sdk-crypto/src/types/events/room/encrypted.rs`
@@ -121,6 +124,7 @@ Changed:
 - `crates/matrix-sdk-search/src/index/builder.rs`
 - `crates/matrix-sdk-search/src/index/mod.rs`
 - `crates/matrix-sdk-search/src/schema.rs`
+- `crates/matrix-sdk-sqlite/src/crypto_store.rs`
 - `crates/matrix-sdk-sqlite/src/event_cache_store.rs`
 - `crates/matrix-sdk-sqlite/src/lib.rs`
 - `crates/matrix-sdk-sqlite/src/media_store.rs`

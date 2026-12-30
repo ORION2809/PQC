@@ -13,8 +13,9 @@ use ruma::{
     OwnedRoomId, RoomId,
     api::{
         client::backup::{
-            RoomKeyBackup, add_backup_keys, create_backup_version, delete_backup_version,
-            get_backup_keys, get_backup_keys_for_session, get_latest_backup_info,
+            RoomKeyBackup, add_backup_keys, create_backup_version, delete_backup_keys_for_room,
+            delete_backup_version, get_backup_keys, get_backup_keys_for_session,
+            get_latest_backup_info,
         },
         error::ErrorKind,
     },
@@ -364,6 +365,32 @@ impl SymmetricBackup {
             self.delete_version(version).await?;
         }
         self.client.state_store().remove_custom_value(STATE_KEY).await?;
+        Ok(())
+    }
+
+    /// Delete the keys of one room from the backup.
+    ///
+    /// They are what is left on the server of a chat that was deleted.
+    pub async fn forget_room(&self, room_id: &RoomId) -> Result<()> {
+        let mut versions = Vec::new();
+        if let Some(state) = self.state().await? {
+            versions.push(state.version.clone());
+            versions.extend(state.old.iter().cloned());
+        }
+        // Another device can have made a new one meanwhile.
+        if let Some(backup) = self.server_backup().await?
+            && !versions.contains(&backup.version)
+        {
+            versions.push(backup.version);
+        }
+        for version in versions {
+            let request =
+                delete_backup_keys_for_room::v3::Request::new(version, room_id.to_owned());
+            match self.client.send(request).await {
+                Err(error) if !is_not_found(&error) => return Err(error.into()),
+                _ => {}
+            }
+        }
         Ok(())
     }
 

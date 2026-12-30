@@ -1288,6 +1288,15 @@ impl Encryption {
         Self { client }
     }
 
+    /// Not part of the upstream SDK: forget all keys of the messages of a room on
+    /// this device. The backup has them too, see `SymmetricBackup::forget_room`.
+    pub async fn forget_room_keys(&self, room_id: &ruma::RoomId) -> Result<()> {
+        if let Some(olm) = self.client.olm_machine().await.as_ref() {
+            olm.forget_room_keys(room_id).await?;
+        }
+        Ok(())
+    }
+
     /// Returns the current encryption settings for this client.
     pub(crate) fn settings(&self) -> EncryptionSettings {
         self.client.inner.e2ee.encryption_settings

@@ -1957,6 +1957,22 @@ async fn ask(server: &str, token: &str, path: &str) -> (u16, Value) {
     )
 }
 
+/// Sign in without the engine.
+async fn token_of(server: &str, user: &str) -> String {
+    let login = json!({
+        "type": "m.login.password", "password": PASSWORD,
+        "identifier": { "type": "m.id.user", "user": user },
+    });
+    let answer = matrix_sdk::reqwest::Client::new()
+        .post(format!("{server}/_matrix/client/v3/login"))
+        .body(login.to_string())
+        .send()
+        .await
+        .unwrap();
+    let answer: Value = serde_json::from_str(&answer.text().await.unwrap()).unwrap();
+    answer["access_token"].as_str().unwrap().to_owned()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_recovery_key_makes_a_new_backup() {
     let Some(server) = server() else { return };
@@ -1976,18 +1992,7 @@ async fn a_new_recovery_key_makes_a_new_backup() {
         .await;
     alice.sees(&room, "before").await;
 
-    let login = json!({
-        "type": "m.login.password", "password": PASSWORD,
-        "identifier": { "type": "m.id.user", "user": alice_id },
-    });
-    let answer = matrix_sdk::reqwest::Client::new()
-        .post(format!("{server}/_matrix/client/v3/login"))
-        .body(login.to_string())
-        .send()
-        .await
-        .unwrap();
-    let answer: Value = serde_json::from_str(&answer.text().await.unwrap()).unwrap();
-    let token = answer["access_token"].as_str().unwrap();
+    let token = &token_of(&server, &alice_id).await;
     let (_, old) = ask(&server, token, "/room_keys/version").await;
     let old_version = format!("/room_keys/version/{}", old["version"].as_str().unwrap());
 
@@ -2888,6 +2893,28 @@ async fn a_deleted_chat_goes_from_all_own_devices_with_its_files() {
         let list = one.run("rooms.list", json!({})).await;
         assert_eq!(list["rooms"].as_array().unwrap().len(), 1);
     }
+
+    // With its keys someone could still open what the server may have kept.
+    let token = token_of(&server, &bob_id).await;
+    let (_, backup) = ask(&server, &token, "/room_keys/version").await;
+    let version = backup["version"].as_str().unwrap();
+    let all = format!("/room_keys/keys?version={version}");
+    let mut left = 1;
+    for _ in 0..40 {
+        let (_, all) = ask(&server, &token, &all).await;
+        let keys = |room: &str| {
+            all["rooms"][room]["sessions"]
+                .as_object()
+                .map_or(0, |all| all.len())
+        };
+        assert!(keys(&stays) > 0, "the other chat lost its keys");
+        left = keys(&gone);
+        if left == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(left, 0, "its keys are still in the backup");
 }
 
 /// The server deletes messages after a while. The phone's own copy has to stay, also for someone who

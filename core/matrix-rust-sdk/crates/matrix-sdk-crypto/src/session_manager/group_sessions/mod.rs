@@ -174,6 +174,15 @@ impl GroupSessionManager {
         }
     }
 
+    /// Not part of the upstream SDK: see `OlmMachine::forget_room_keys`.
+    pub async fn forget(&self, room_id: &RoomId) -> StoreResult<()> {
+        self.sessions.sessions_being_shared.write().retain(|_, one| one.room_id() != room_id);
+        self.sessions.sessions.write().remove(room_id);
+        self.store.delete_room_keys(room_id).await?;
+
+        Ok(())
+    }
+
     pub async fn mark_request_as_sent(&self, request_id: &TransactionId) -> StoreResult<()> {
         let Some(session) = self.sessions.remove_from_being_shared(request_id) else {
             return Ok(());
