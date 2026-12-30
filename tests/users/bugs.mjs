@@ -4462,6 +4462,36 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { await page.evaluate(() => localStorage.removeItem('slow profile')); await ann.reload() }
     },
   },
+  B237: {
+    words: 'The headset is pulled out in the middle of a call, there’s no other microphone, and the app doesn’t say that nobody hears the person any more',
+    async run({ ann, cleo }, c) {
+      const room = await c.together(ann.owner, [cleo.owner], 'Pulled out')
+      try {
+        await ann.enter(room); await cleo.enter(room)
+        await cleo.page.evaluate(() => {
+          const was = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+          window.took = []; window.gone = false; window.asItWas = () => { navigator.mediaDevices.getUserMedia = was }
+          navigator.mediaDevices.getUserMedia = async (what) => { if (window.gone) throw new DOMException('Requested device not found', 'NotFoundError'); const stream = await was(what); window.took.push(...stream.getTracks()); return stream }
+        })
+        await ann.button('Video call').first().click()
+        if (!(await until(async () => (await cleo.look()).incoming, 20_000))) return { there: null, seen: 'it didn’t ring' }
+        await cleo.button('Answer').click()
+        if (!(await until(async () => (await cleo.look()).call === 'on', 20_000))) return { there: null, seen: 'the call didn’t begin' }
+        await wait(3000)
+        const pull = async (kind, words) => {
+          await cleo.page.evaluate((kind) => { window.gone = true; for (const track of window.took) if (track.kind === kind && track.readyState === 'live') { track.stop(); track.dispatchEvent(new Event('ended')) } }, kind)
+          const off = await until(async () => (await cleo.button(kind === 'audio' ? 'Unmute' : 'Turn the camera on').count()) > 0, 8000)
+          return { off: Boolean(off), said: Boolean(await until(async () => (await cleo.look()).toasts.some((one) => words.test(one.text)), 2000, 50)) }
+        }
+        const seen = { mic: await pull('audio', /microphone went off/), camera: await pull('video', /camera went off/) }
+        // Who mutes by hand knows it.
+        await cleo.page.evaluate(() => { window.gone = false }); await wait(6000)
+        await cleo.button('Unmute').click(); await cleo.button('Mute').waitFor(); await wait(500); await cleo.button('Mute').click(); await wait(1000)
+        seen.byHand = (await cleo.look()).toasts.map((one) => one.text)
+        return { there: seen.mic.off && seen.camera.off ? !seen.mic.said || !seen.camera.said || seen.byHand.some((one) => /went off/.test(one)) : null, seen }
+      } finally { await cleo.page.evaluate(() => window.asItWas?.()); for (const g of [ann, cleo]) if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
+    },
+  },
   B235: {
     words: 'The line breaks for a moment while a new account is made with an invitation code: the next try says that the code doesn’t work, and it’s used up',
     async run(_, c) {

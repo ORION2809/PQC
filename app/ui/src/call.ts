@@ -455,8 +455,14 @@ async function connect(ticket: Ticket) {
   changes.forEach((event) => room.on(event, look))
   // The media server can mute us, and LiveKit lets it take that back. Here only the person can.
   room.on(RoomEvent.TrackMuted, (track, person) => {
-    if (person.isLocal && track.source === Track.Source.Microphone) wanted.mic = false
-    if (person.isLocal && track.source === Track.Source.Camera) wanted.camera = false
+    if (!person.isLocal) return
+    const { mic, camera } = wanted
+    if (track.source === Track.Source.Microphone) wanted.mic = false
+    if (track.source === Track.Source.Camera) wanted.camera = false
+    if (live?.room !== room) return
+    // A headset that is pulled out, or whose battery is empty, and there's nothing else to speak into.
+    if (mic && !wanted.mic) say('Your microphone went off, so the others don’t hear you.', 'error')
+    if (camera && !wanted.camera) say('Your camera went off.', 'error')
   })
   room.on(RoomEvent.LocalTrackPublished, (track) => {
     const unmute = track.unmute.bind(track)
