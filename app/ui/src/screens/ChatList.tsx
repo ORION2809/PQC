@@ -252,9 +252,10 @@ function Invite({ room, onDecline }: { room: RoomSummary; onDecline: () => void 
         <div className="pair">
           <Button busy={busy === 'no'} disabled={busy !== null} onClick={async () => {
             setBusy('no')
-            const gone = await attempt(run('rooms.leave', { room: room.id }).then(() => true))
+            // At once: on a slow line the answer comes when they're doing something else already.
+            onDecline()
+            await attempt(run('rooms.leave', { room: room.id }))
             setBusy(null)
-            if (gone) onDecline()
           }}>Decline</Button>
           <Button look="main" busy={busy === 'yes'} disabled={busy !== null} onClick={async () => {
             setBusy('yes')

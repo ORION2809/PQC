@@ -4337,6 +4337,33 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { await ann.page.evaluate(() => localStorage.removeItem('slow list')); await ann.reload() }
     },
   },
+  B199: {
+    words: 'Whether to block someone who invited them a second time is asked only when the server has answered: on a slow line half a minute later, over whatever they do then',
+    async run({ ann, cleo }, c) {
+      await ann.page.addInitScript(() => {
+        if (!localStorage.getItem('slow leave')) return
+        const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(WebSocket.prototype), 'onmessage'), send = WebSocket.prototype.send
+        const slow = new Set()
+        WebSocket.prototype.send = function (text) { const { id, command } = JSON.parse(text); if (command === 'rooms.leave') slow.add(id); send.call(this, text) }
+        Object.defineProperty(WebSocket.prototype, 'onmessage', { set(heard) { set.call(this, (event) => (slow.has(JSON.parse(event.data).id) ? setTimeout(() => heard(event), 8000) : heard(event))) } })
+      })
+      const invite = async (name) => {
+        const said = await cleo.page.evaluate(([name, user]) => window.ear.run('rooms.start_group', { name, people: [user] }).then(() => 'done', (error) => error.message), [name, ann.owner.user])
+        const card = ann.page.getByTestId('invite').filter({ hasText: name }); await card.waitFor({ timeout: 20_000 }); return [said, card]
+      }
+      try {
+        await ann.page.evaluate(() => localStorage.setItem('slow leave', '1')); await ann.reload(); await ann.home()
+        const [first, one] = await invite('Come here'); await one.getByRole('button', { name: 'Decline' }).click()
+        await one.waitFor({ state: 'detached', timeout: 20_000 }); await wait(9000)
+        const early = (await ann.look()).dialogs
+        const [second, two] = await invite('Come here now'); await two.getByRole('button', { name: 'Decline' }).click()
+        const from = Date.now(), asked = await until(async () => (await ann.look()).dialogs.some((one) => /^Block/.test(one)), 14_000, 50), took = Date.now() - from
+        await ann.button('Cancel').click({ timeout: 2000 }).catch(() => {})
+        const over = await until(async () => !(await ann.page.getByTestId('invite').filter({ hasText: 'Come here now' }).count()), 15_000)
+        return { there: asked && !early.length && over ? took > 3000 : null, seen: { first, second, early, took, over: Boolean(over) } }
+      } finally { await ann.page.evaluate(() => localStorage.removeItem('slow leave')); await ann.reload() }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

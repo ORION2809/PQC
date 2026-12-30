@@ -1274,6 +1274,10 @@ async fn heir(room: &Room, members: &[RoomMember]) -> Option<OwnedUserId> {
 
 /// Leaves a group with an admin, before the only one goes. It's no reason to stay if that fails.
 async fn hand_over(room: &Room) {
+    // The server doesn't tell who is in a group to someone who was only invited.
+    if room.state() != RoomState::Joined {
+        return;
+    }
     let Ok(members) = members(room).await else {
         return;
     };
