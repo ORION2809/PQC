@@ -26,7 +26,7 @@ sql() { psql -qAtX -v ON_ERROR_STOP=1 -d synapse "$@"; }
 most=${NACRE_STORED_MB:-$(df --output=size -BM /var/lib/postgresql | tail -1 | tr -dc 0-9 | awk '{ print ($1 / 50 > 1000) ? int($1 / 50) : 1000 }')}
 tables="account_data room_account_data room_tags e2e_room_keys e2e_room_keys_versions user_filters event_json
   e2e_cross_signing_signatures e2e_one_time_keys_json e2e_fallback_keys_json e2e_device_keys_json dehydrated_devices
-  push_rules pushers event_reports delayed_events"
+  push_rules pushers push_rules_stream event_reports delayed_events device_lists_changes_in_room state_groups_state"
 all=$(sql -c "select sum(pg_total_relation_size(name::regclass)) / 1000000 from unnest(string_to_array('$(echo $tables | tr ' ' ',')', ',')) name")
 all=${all%.*}
 last=/run/nacre/counted
@@ -52,6 +52,17 @@ if [ "$all" -ge "$most" ] && { [ "$all" -ge $((before + most / 10)) ] || [ "$all
       union all select user_name, pg_column_size(p.*) from pushers p
       union all select user_id, pg_column_size(content) + coalesce(pg_column_size(reason), 0) from event_reports
       union all select '@' || user_localpart || ':' || (select split_part(name, ':', 2) from users limit 1), pg_column_size(content) from delayed_events
+      union all select user_id, 100 from push_rules_stream
+      -- One for each chat, each time a device gets another name or other keys.
+      union all select user_id, pg_column_size(c.*) from device_lists_changes_in_room c
+      -- Synapse writes a chat's whole list of settings down again after every hundred changes. It's
+      -- due to whoever changed the most.
+      union all select sender, size from (
+        select room_id, sum(pg_column_size(s.*) + 100) as size from state_groups_state s group by room_id
+      ) lists cross join lateral (
+        select sender from events where events.room_id = lists.room_id and state_key is not null
+        group by sender order by count(*) desc limit 1
+      ) most
       union all select sender, pg_column_size(json) + pg_column_size(internal_metadata) from events join event_json using (event_id)
     )
     select rtrim(translate(encode(convert_to(split_part(substr(who, 2), ':', 1), 'utf8'), 'base64'), E'\n', ''), '=') || ' ' || who
@@ -93,13 +104,19 @@ if [ "$(sql -c "select pg_total_relation_size('ui_auth_sessions') / 1000000")" -
     delete from ui_auth_sessions where session_id in (select session_id from old)"
 fi
 
-# What each app has asked for while it waits for news. An app whose list is gone starts over.
-if [ "$(sql -c "select pg_total_relation_size('sliding_sync_connection_required_state') / 1000000")" -ge "${NACRE_NEWS_MB:-100}" ]; then
+# What each app has asked for while it waits for news, and what it was told. An app whose list is gone
+# starts over. A person has a handful of them.
+news="sliding_sync_connections sliding_sync_connection_positions sliding_sync_connection_required_state
+  sliding_sync_connection_room_configs sliding_sync_connection_streams sliding_sync_connection_lazy_members"
+if [ "$(sql -c "select sum(pg_total_relation_size(name::regclass)) / 1000000 from unnest(string_to_array('$(echo $news | tr ' ' ',')', ',')) name" | cut -d. -f1)" -ge "${NACRE_NEWS_MB:-300}" ]; then
   sql -c "
-    with kept as (
-      select user_id as who, pg_column_size(required_state) as size
-      from sliding_sync_connection_required_state join sliding_sync_connections using (connection_key)
-    ), too_many as (select who from kept group by who having sum(size) > ${NACRE_NEWS_MB:-100} * 200000::bigint),
-    gone as (delete from sliding_sync_connections where user_id in (select who from too_many) returning user_id)
-    select 'nacre-guard: ' || user_id || ' asked for too much news and starts over' from gone group by user_id"
+    with each as (
+      select connection_key, user_id, rank() over (partition by user_id order by connection_key desc) as place,
+        (select coalesce(sum(pg_column_size(required_state)), 0) from sliding_sync_connection_required_state r where r.connection_key = c.connection_key) as size
+      from sliding_sync_connections c
+    ), gone as (
+      delete from sliding_sync_connections where connection_key in
+        (select connection_key from each where place > 20 or size > 1000000) returning user_id
+    )
+    select 'nacre-guard: ' || count(*) || ' apps of ' || user_id || ' start over, they asked for too much news' from gone group by user_id"
 fi

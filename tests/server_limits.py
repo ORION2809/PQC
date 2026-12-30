@@ -156,11 +156,33 @@ subprocess.run(["runuser", "-u", "synapse", "--", "psql", "-qAtX", "-d", "synaps
 fits(asking(100) == 401 and rows("ui_auth_sessions") > 1, "it keeps some of them")
 guard(NACRE_STORED_MB="8", NACRE_ASKED_MB="0")
 fits(rows("ui_auth_sessions") == 1, "but not for long when they are many")
-listen = lambda who, size: ask("POST", "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync", {"lists": {"all": {"ranges": [[0, 9]], "timeline_limit": 1, "required_state": [["m.room.name", "x" * size]]}}}, who["access_token"])[0]
+listen = lambda who, size, one="one": ask("POST", "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync", {"conn_id": one, "lists": {"all": {"ranges": [[0, 9]], "timeline_limit": 1, "required_state": [["m.room.name", "x" * size]]}}}, who["access_token"])[0]
 fits(listen(ann, 300_000) == 413 and listen(ann, 100_000) == 200 and listen(ben, 100) == 200, "nor does an app ask for any amount of news")
-before = rows("sliding_sync_connections")
+asks = f"sliding_sync_connections where user_id = '{ann['user_id']}'"
+for i in range(25):
+    listen(ann, 100, f"c{i}")
+before = rows(asks)
 guard(NACRE_STORED_MB="8", NACRE_NEWS_MB="0")
-fits(before >= 2 and rows("sliding_sync_connections") == 0 and news(ann), "and starts over when the server drops what it asked for", before)
+fits(before > 25 and rows(asks) == 20 and news(ann), "and the oldest start over when there are many", before)
+place = ""
+for i in range(16):
+    lists = {"all": {"ranges": [[0, 9]], "timeline_limit": 1, "required_state": [["m.room.name", secrets.token_urlsafe(90_000)]]}}
+    place = "?pos=" + ask("POST", f"/_matrix/client/unstable/org.matrix.simplified_msc3575/sync{place}", {"conn_id": "c24", "lists": lists}, ann["access_token"])[1]["pos"]
+guard(NACRE_STORED_MB="8", NACRE_NEWS_MB="0")
+fits(rows(asks + " and conn_id = 'c24'") == 0 and news(ann), "and one that asked for a lot")
+guard(NACRE_STORED_MB="900")
+sql = lambda words: subprocess.run(["runuser", "-u", "synapse", "--", "psql", "-qAtX", "-d", "synapse", "-c", words], check=True, cwd="/")
+_, own = ask("POST", f"{CLIENT}/createRoom", {}, ben["access_token"])
+for table, columns, row in (
+    ("state_groups_state", "state_group, room_id, type, state_key, event_id", f"-1, '{own['room_id']}', 'x', n, 'made up'"),
+    ("device_lists_changes_in_room", "user_id, device_id, room_id, stream_id, converted_to_destinations, instance_name", f"'{ben['user_id']}', 'D', n, -n, true, 'x'"),
+):
+    fits(setting(1, ben)[0] == 200, "someone else is below it")
+    sql(f"insert into {table} ({columns}) select {row} from generate_series(1, 100000) n")
+    guard(NACRE_STORED_MB="8")
+    fits(setting(1, ben)[0] == 403, "what the server writes down because of someone counts for them, too")
+    sql(f"delete from {table} where {'state_group = -1' if 'group' in table else 'stream_id < 0'}")
+    guard(NACRE_STORED_MB="8")
 guard(NACRE_STORED_MB="900")
 fits(setting(9, ann)[0] == 200, "below it everything goes on")
 
