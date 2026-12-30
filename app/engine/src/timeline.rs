@@ -421,8 +421,18 @@ impl Engine {
                     room: OwnedRoomId,
                     #[serde(default)]
                     quietly: bool,
+                    /// Only up to this one, because someone hasn't scrolled any further.
+                    event: Option<OwnedEventId>,
+                    /// How many after it are still unread.
+                    #[serde(default)]
+                    left: u64,
                 }
-                let Read { room, quietly } = parse(args)?;
+                let Read {
+                    room,
+                    quietly,
+                    event: up_to,
+                    left,
+                } = parse(args)?;
                 let timeline = self.timeline(&active, &room).await?;
                 // Without read receipts nobody else hears of it. The person's own devices have to,
                 // or what was read would count as unread for ever.
@@ -434,12 +444,20 @@ impl Engine {
                 let room = timeline.room();
                 // Up to here and no further. What was read without a connection is told later, and
                 // more can have arrived by then.
-                let Some(event) = timeline.latest_event_id().await else {
+                let newest = match &up_to {
+                    Some(event) => Some(event.clone()),
+                    None => timeline.latest_event_id().await,
+                };
+                let Some(event) = newest else {
                     room.set_unread_flag(false).await?;
                     return Ok(done());
                 };
-                self.read(&active, room, event.clone(), quietly).await;
-                let answer = match timeline.mark_as_read(kind).await {
+                self.read(&active, room, event.clone(), left, quietly).await;
+                let told = match up_to {
+                    Some(event) => timeline.send_single_receipt(kind, event).await,
+                    None => timeline.mark_as_read(kind).await,
+                };
+                let answer = match told {
                     Ok(_) => room.set_unread_flag(false).await.map_err(Error::from),
                     Err(error) => Err(error.into()),
                 };

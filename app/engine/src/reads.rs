@@ -35,9 +35,10 @@ struct Read {
     event: OwnedEventId,
     /// Only the person's own devices hear of it.
     quietly: bool,
-    /// How many were unread until then, how many of them name this person, and whether the person
-    /// had marked the chat.
+    /// How many were unread, and how many of those were read now.
+    total: u64,
     unread: u64,
+    /// How many of them name this person, and whether the person had marked the chat.
     mentions: u64,
     marked: bool,
     /// How far this person had read until then, as the server knows it.
@@ -116,7 +117,7 @@ impl Reads {
         };
         let now = room.num_unread_messages();
         // From here on the numbers know it themselves.
-        if read.told && (now < read.unread || known(room) != read.before) {
+        if read.told && (now < read.total || known(room) != read.before) {
             all.remove(room.room_id());
             return;
         }
@@ -130,19 +131,27 @@ impl Reads {
 }
 
 impl Engine {
-    /// Someone has read a chat up to its newest message.
+    /// Someone has read a chat up to this message, and so many after it are still unread.
     pub(crate) async fn read(
         &self,
         active: &Arc<Active>,
         room: &Room,
         event: OwnedEventId,
+        left: u64,
         quietly: bool,
     ) {
+        let total = room.num_unread_messages();
         let read = Read {
             event,
             quietly,
-            unread: room.num_unread_messages(),
-            mentions: room.num_unread_mentions(),
+            total,
+            unread: total.saturating_sub(left),
+            // Nobody knows here in which of them they were named.
+            mentions: if left == 0 {
+                room.num_unread_mentions()
+            } else {
+                0
+            },
             marked: room.is_marked_unread(),
             before: known(room),
             told: false,

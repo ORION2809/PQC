@@ -3956,7 +3956,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await cleo.page.evaluate(() => { document.hasFocus = () => false }); await write('away', 3)
       await until(async () => (await line()).next === 'away 1', 6000); const away = await line()
       await cleo.page.evaluate(() => { delete document.hasFocus })
-      const good = many.next === 'new 1' && many.seen && still === 60 && over && few.next === 'two 1' && few.left < 60 && away.next === 'away 1'
+      const good = many.next === 'new 1' && many.seen && still > 30 && over && few.next === 'two 1' && few.left < 60 && away.next === 'away 1'
       return { there: !good, seen: { many, still, over, few, away } }
     },
   },
@@ -4048,6 +4048,27 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const message = await holds('.message .bubble', 4); await ben.page.keyboard.press('Escape')
       const good = chat.menu.includes('Mute') && !chat.taps && !scrolls.menu.length && scrolls.taps && message.menu.includes('Reply')
       return { there: !good, seen: { chat, scrolls, message } }
+    },
+  },
+  B186: {
+    words: 'Whoever reads some of many new messages and leaves the chat starts at the first of them again the next time, and the list still counts all of them',
+    async run({ ann, cleo, second }, c) {
+      const room = await c.together(ann.owner, [cleo.owner], 'Half of it')
+      const unread = async () => (await cleo.rooms())?.find((one) => one.id === room)?.unread
+      const write = async (word, count) => { for (let n = 1; n <= count; n++) await ann.page.evaluate(([room, text]) => window.ear.run('timeline.send', { room, text }), [room, `${word} ${n}`]) }
+      const first = () => cleo.page.evaluate(() => Number(document.querySelector('.new-line')?.nextElementSibling?.querySelector('.bubble')?.innerText.match(/^part (\d+)/)?.[1] ?? 0))
+      await write('before', 2); await until(async () => (await unread()) === 2, 15_000)
+      await cleo.enter(room); await until(async () => (await unread()) === 0, 10_000); await cleo.enter(second)
+      await write('part', 80); if (!(await until(async () => (await unread()) === 80, 30_000))) return { there: null, seen: `${await unread()} unread` }
+      await cleo.enter(room); await wait(1500); const began = await first(), some = await unread()
+      await cleo.page.evaluate(() => { const view = document.querySelector('.timeline'); view.scrollTop += view.clientHeight }); await wait(2000)
+      const more = await unread()
+      await cleo.enter(second); await wait(1500); const outside = await unread()
+      await cleo.enter(room); await wait(1500); const again = await first()
+      // What was read counts at the server too, and not only here.
+      const told = Boolean(await until(async () => (await ann.page.evaluate((room) => window.ear.run('timeline.open', { room }), room)).items.some((one) => one.read_by?.length && /^part /.test(one.text)), 8000))
+      const good = began === 1 && some < 80 && more < some && more > 0 && outside === more && again === 80 - more + 1 && told
+      return { there: !good, seen: { began, some, more, outside, again, told } }
     },
   },
 }

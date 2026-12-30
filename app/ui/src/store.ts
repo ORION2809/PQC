@@ -371,8 +371,9 @@ listen('app.state', (state: AppState) => {
 listen('app.connection', connection.set)
 
 /** Without a connection the engine keeps it, and the server hears of it as soon as there's one again. */
-export const markRead = (room: string) =>
-  run('timeline.read', { room, quietly: !readReceipts.get() }).catch((error) => console.warn('Not marked as read', words(error)))
+/** `upTo`: someone hasn't scrolled any further, and so many are still `left`. */
+export const markRead = (room: string, upTo: { event?: string; left?: number } = {}) =>
+  run('timeline.read', { room, ...upTo, quietly: !readReceipts.get() }).catch((error) => console.warn('Not marked as read', words(error)))
 
 /** After a sleep or in another network the old connection can be dead, and nobody would notice for a while. */
 const LONG = 20_000

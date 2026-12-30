@@ -302,6 +302,23 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
     if (atEnd) shorten(room.id)
   }, [items, atEnd, room.id])
 
+  // Whoever reads further up and leaves goes on from there the next time.
+  const gotTo = useRef(begin < 0 ? last?.id : shown[begin - 1]?.id)
+  const readHere = useRef(() => {})
+  readHere.current = () => {
+    const view = box.current
+    if (!view || covered || !inView()) return
+    const end = view.getBoundingClientRect().bottom
+    const row = [...view.querySelectorAll<HTMLElement>('.message[data-event]')].findLast((one) => one.getBoundingClientRect().bottom <= end + 4)
+    const at = shown.findIndex((item) => item.event === row?.dataset.event)
+    if (at < 0 || at <= shown.findIndex((item) => item.id === gotTo.current)) return
+    gotTo.current = shown[at].id
+    const left = shown.slice(at + 1).filter((item) => !item.own && isBubble(item) && item.kind !== 'deleted').length
+    setMissed(left)
+    void markRead(room.id, { event: shown[at].event!, left })
+  }
+  const rests = useRef(0)
+  useEffect(() => () => clearTimeout(rests.current), [])
   const newestBefore = useRef(last?.id)
   const away = useRef(false)
   useEffect(() => {
@@ -330,7 +347,9 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
       if (covered) return
       if (!inView()) return
       away.current = false
-      if (atEnd) void markRead(room.id)
+      if (!atEnd) return readHere.current()
+      gotTo.current = last?.id
+      void markRead(room.id)
     }
     read()
     addEventListener('focus', read)
@@ -356,6 +375,8 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
     setAtEnd(end)
     stays.current = end
     Object.assign(anchor.current, placeIn(view))
+    clearTimeout(rests.current)
+    if (!end) rests.current = window.setTimeout(() => readHere.current(), 400)
     if (view.scrollTop < 700 && !end && start > 0) setTop(shown[Math.max(0, start - MORE)].id)
     else if (view.scrollTop < 700) void loadOlder(room.id)
   }
