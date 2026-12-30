@@ -8,7 +8,7 @@ Facts, as of 29 December 2026:
 - An empty first message of a session has 2,951 bytes, an empty later one 2,365. Of those, 2,304 are public keys and ciphertext.
 - Chat text is encrypted with Megolm (AES-256), which stays as it is in Matrix. Only the sessions that carry its keys were changed.
 - Calls: every frame is encrypted with AES-GCM and a 256-bit key. Those keys travel through the same post-quantum sessions.
-- There is no older mode to fall back to. The price is that Nacre can't chat with Element or other Matrix apps.
+- There is no older mode to fall back to. If a server hides, swaps or holds back keys, something may not get through, but it never goes out with a weaker lock. The price is that Nacre can't chat with Element or other Matrix apps.
 - People, devices and the keys that start a chat are signed with Ed25519 and ML-DSA-65 together since 29 December 2026, and both must be right. Contacts with an older version of the app count with Ed25519 alone for now. Single messages in groups are signed with Ed25519 alone.
 - The server can't read messages, files or calls. It does see accounts, who is in which chat, chat names, when and how much someone sends, who calls whom, and IP addresses. It can also hold messages back, delete them, or put someone into a group. At the very first contact, comparing seven pictures is what shows that a contact's keys are really theirs.
 - Messages and files are deleted from the server after 30 days.
