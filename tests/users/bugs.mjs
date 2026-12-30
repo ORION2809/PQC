@@ -4458,6 +4458,28 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { await page.evaluate(() => localStorage.removeItem('slow profile')); await ann.reload() }
     },
   },
+  B204: {
+    words: 'Whoever leaves a group and is invited again finds a row of messages that this device can’t open',
+    async run({ ann, ben }, c) {
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => error.message), [command, args])
+      const room = await c.together(ann.owner, [ben.owner], 'Here again')
+      for (const text of ['first', 'second', 'third']) await ask(ann, 'timeline.send', { room, text, mentions: [] })
+      await ben.enter(room)
+      const read = await until(async () => (await ben.messages()).some((one) => one.text === 'third'), 20_000)
+      await ben.home(); await ask(ben, 'rooms.leave', { room })
+      await until(async () => !(await ben.rooms()).some((one) => one.id === room), 20_000); await wait(6000)
+      await ask(ann, 'rooms.invite', { room, user: ben.owner.user })
+      await until(async () => (await ben.rooms()).some((one) => one.id === room && one.invited), 20_000)
+      await ask(ben, 'rooms.accept', { room }); await wait(1500)
+      await ask(ann, 'timeline.send', { room, text: 'welcome back', mentions: [] })
+      await ben.enter(room)
+      const back = await until(async () => (await ben.messages()).some((one) => one.text === 'welcome back'), 30_000)
+      for (let k = 0; k < 4; k++) { await ask(ben, 'timeline.older', { room }); await wait(500) }
+      await wait(2000)
+      const shown = (await ben.messages()).map((one) => one.text)
+      return { there: read && back ? shown.some((text) => /doesn’t have the key/.test(text)) : null, seen: { read: Boolean(read), back: Boolean(back), shown } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

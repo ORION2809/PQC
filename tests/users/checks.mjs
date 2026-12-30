@@ -124,6 +124,8 @@ export async function check({ world, book, people, note, shots }) {
           const before = g.approved && sent?.at < g.approved
           // Written in the last moments of a phone that is gone, and its keys with it.
           if (before && g.approved - sent.at < 30_000) continue
+          // The app leaves those out from before the chat was deleted. Another device of theirs can have been told later.
+          if (!before && sent && wentOut(room, user, sent.at + 5000)) { add('unreadable-again', 'After a new invitation, messages stand there that were deleted with the chat', { ...where, seen: { event: one.event, at: sent.at } }); continue }
           add(before ? 'unreadable-history' : right?.since < 15_000 ? 'unreadable-new-member' : 'unreadable', `A message can’t be opened: “This device doesn’t have the key for this message”${before ? ' (sent before this device was signed in)' : right?.since < 15_000 ? ' (sent just after this person was invited)' : ''}`, { ...where, seen: { event: one.event, at: sent?.at, afterJoining: right?.since, sender: sender?.id, senderDevices: sender?.gadgets.length, mine: g.approved, fullDisk: g.diskFull ?? null, from: sent?.content.device_id ?? null, session: sent?.content.session_id?.slice(0, 8), before: events.filter((other) => other.content.session_id === sent?.content.session_id && other.at < sent.at).length, key: { theirs: (sender?.gadgets ?? []).map((other) => other.keyStory?.(sent?.content.session_id, user)), mine: g.keyStory?.(sent?.content.session_id, user) }, theirs: (sender?.gadgets ?? []).map((other) => [other.name, other.approved ?? null, other.aboutKeys?.(sent?.at)]), log: g.aboutKeys?.(sent?.at) } })
         }
         if (one.warning) add('warning', `A message carries a warning: ${one.warning}`, { ...where, seen: { event: one.event, sender: sent?.sender } })
@@ -141,6 +143,8 @@ export async function check({ world, book, people, note, shots }) {
         if (!text) continue
         const fate = book.fate(room, text.at)
         if (fate.kind !== 'stays') continue
+        // Whoever leaves a chat deletes it, and what was said until then stays away when they're asked back.
+        if (wentOut(room, user, one.at)) continue
         const blocked = g.owner.everBlocked.has(one.sender)
         // What shows nowhere went by a timer that its sender's phone still had.
         const others = gadgets.some((other) => other !== g && shown.get(other).get(room)?.some((shows) => shows.event === one.id))

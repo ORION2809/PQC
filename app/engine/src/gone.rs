@@ -32,6 +32,7 @@ use crate::{
 
 const EVENT: &str = "io.github.orion2809.chat_deleted";
 const STORE_KEY: &[u8] = b"nacre.gone";
+const BEFORE_KEY: &[u8] = b"nacre.gone_before";
 /// An answer that left the server before the chat was deleted can bring it back for a moment.
 const LATE: u64 = 60 * 60 * 1000;
 /// No word waits longer than this, whether it could be passed on or not.
@@ -90,6 +91,28 @@ async fn all(client: &Client) -> All {
         now < one.at + LONGEST && (one.tell.is_some() || !done || !one.unlocked)
     });
     gone
+}
+
+/// Until when what was said in a chat was deleted here, for those that this person was asked back to.
+async fn all_before(client: &Client) -> BTreeMap<OwnedRoomId, u64> {
+    let saved = client.state_store().get_custom_value(BEFORE_KEY).await;
+    let mut before: BTreeMap<_, _> = saved
+        .ok()
+        .flatten()
+        .and_then(|saved| serde_json::from_slice(&saved).ok())
+        .unwrap_or_default();
+    let now = now();
+    before.retain(|_, at: &mut u64| now < at.saturating_add(LONGEST));
+    before
+}
+
+/// The keys of what was said until then are gone. The server hands those messages out again when
+/// the person is asked back, and nobody has to look at a row of messages that they threw away.
+pub(crate) async fn deleted_until(room: &Room) -> Option<u64> {
+    all_before(&room.client())
+        .await
+        .get(room.room_id())
+        .copied()
 }
 
 /// Whether something was said in a chat. An invitation has nothing.
@@ -200,12 +223,26 @@ impl Active {
 
     async fn gone_now(&self, room: &Room) -> Result<()> {
         let id = room.room_id();
+        let mut until = None;
         self.change_gone(|gone| {
             if let Some(one) = gone.get_mut(id) {
                 one.done = Some(now());
+                until = Some(one.at);
             }
         })
-        .await
+        .await?;
+        let Some(until) = until else { return Ok(()) };
+        let _turn = self.gone.0.lock().await;
+        let mut before = all_before(&self.client).await;
+        let at = before.entry(id.to_owned()).or_default();
+        *at = until.max(*at);
+        // Without it the chat is gone all the same.
+        let saved = serde_json::to_vec(&before)?;
+        let store = self.client.state_store();
+        if let Err(error) = store.set_custom_value(BEFORE_KEY, saved).await {
+            tracing::warn!("When a chat was deleted couldn't be saved: {error}");
+        }
+        Ok(())
     }
 
     /// Files, words that can be searched, and everything else that this device has of a chat.
