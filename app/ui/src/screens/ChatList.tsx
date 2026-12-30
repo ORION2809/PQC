@@ -26,6 +26,8 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
 
   const invites = list?.filter((room) => room.invited) ?? []
   const hidden = list?.filter((room) => room.archived && !room.muted && room.unread > 0).length ?? 0
+  /** What “Unread” showed last. */
+  const stood = useRef(new Set<string>())
   const shown = useMemo(() => {
     const all = (list ?? []).filter((room) => !room.invited)
     const matching = wanted
@@ -33,11 +35,13 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
       : all.filter((room) => {
           if (filter === 'archived') return room.archived
           if (room.archived) return false
-          if (filter === 'unread') return room.unread > 0 || room.marked_unread
+          // Whoever opens one reads it. It stays until they go on, so that nothing moves under their finger.
+          if (filter === 'unread') return room.unread > 0 || room.marked_unread || (room.id === open && stood.current.has(room.id))
           return filter === 'groups' ? !room.direct : true
         })
     return matching.toSorted((a, b) => Number(b.pinned) - Number(a.pinned))
-  }, [list, filter, wanted])
+  }, [list, filter, wanted, open])
+  useEffect(() => { stood.current = new Set(filter === 'unread' && !wanted ? shown.map((room) => room.id) : []) }, [shown])
 
   // On a busy device the list follows a moment after the typing. A chat that is about to leave it
   // would take the focus along, or the wrong one would open. Messages take longer than chats.
@@ -213,7 +217,7 @@ function ChatRow({ room, twin, me, index, onMenu }: { room: RoomSummary; twin: b
 }
 
 function Invite({ room }: { room: RoomSummary }) {
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState<'no' | 'yes' | null>(null)
   const from = room.inviter?.name ?? shortName(room.inviter?.user_id ?? '')
   return (
     <div className="invite" data-testid="invite">
@@ -222,12 +226,16 @@ function Invite({ room }: { room: RoomSummary }) {
         <b>{room.direct ? from : room.name}</b>
         <small>{room.direct ? `${room.inviter?.user_id} wants to chat` : `${from} (${room.inviter?.user_id}) invited you`}</small>
         <div className="pair">
-          <Button onClick={() => attempt(run('rooms.leave', { room: room.id }))}>Decline</Button>
-          <Button look="main" busy={busy} onClick={async () => {
-            setBusy(true)
+          <Button busy={busy === 'no'} disabled={busy !== null} onClick={async () => {
+            setBusy('no')
+            await attempt(run('rooms.leave', { room: room.id }))
+            setBusy(null)
+          }}>Decline</Button>
+          <Button look="main" busy={busy === 'yes'} disabled={busy !== null} onClick={async () => {
+            setBusy('yes')
             const waits = stillWaits()
             if ((await attempt(run('rooms.accept', { room: room.id }))) && waits()) void openChat(room.id)
-            setBusy(false)
+            setBusy(null)
           }}><Check size={16} aria-hidden /> Accept</Button>
         </div>
       </div>

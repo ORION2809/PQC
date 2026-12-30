@@ -23,6 +23,8 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
   const [asking, setAsking] = useState<null | 'leave' | Person | 'block' | 'rename' | 'invite' | 'timer'>(null)
   const [menu, setMenu] = useState<{ person: Person; x: number; y: number } | null>(null)
   const picture = useRef<HTMLInputElement>(null)
+  /** What is on its way to the server: a new picture, or a time for messages. */
+  const [sending, setSending] = useState<'picture' | number | null>(null)
   const other = info?.direct ? info.people.find((person) => !person.me) : undefined
   const contact = useContact(other?.user_id)
   // The keyboard goes where the eyes go, and back again.
@@ -57,14 +59,16 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
         <div className="details-head">
           <span className="with-camera" data-verified={Boolean(other && contact?.verified)}>
             <Avatar name={info.name} seed={room.contact ?? room.id} url={room.avatar} size={96} />
-            {!info.direct && info.can.rename && <IconButton icon={Camera} label="Change the picture" look="camera" size={16} onClick={() => picture.current?.click()} />}
+            {!info.direct && info.can.rename && <IconButton icon={Camera} label="Change the picture" look="camera" size={16} busy={sending === 'picture'} onClick={() => picture.current?.click()} />}
             <input ref={picture} type="file" accept="image/*" hidden onChange={async (event) => {
               const file = event.target.files?.[0]
               // Or choosing the same one again, after it didn't work out, would say nothing.
               event.target.value = ''
               if (!file) return
+              setSending('picture')
               const ready = await attempt(portrait(file))
               if (ready) await change(ready)
+              setSending(null)
             }} />
           </span>
           <h3>{info.name}{!info.direct && info.can.rename && <IconButton icon={Pencil} label="Rename" size={15} onClick={() => setAsking('rename')} />}</h3>
@@ -144,7 +148,12 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           <p>New messages go from everyone’s devices and the server after this time. Someone can still take a screenshot.</p>
           <div className="choices" role="radiogroup" aria-label="Keep messages for">
             {disappearChoices.map(([seconds, label]) => (
-              <button key={seconds} type="button" role="radio" aria-checked={(info.disappearing ?? 0) === seconds} onClick={async () => { await change({ disappearing: seconds }); over('timer') }}>{label}</button>
+              <button key={seconds} type="button" role="radio" aria-checked={(info.disappearing ?? 0) === seconds} disabled={sending !== null} aria-busy={sending === seconds} onClick={async () => {
+                setSending(seconds)
+                await change({ disappearing: seconds })
+                setSending(null)
+                over('timer')
+              }}>{sending === seconds && <span className="spinner" aria-hidden />} {label}</button>
             ))}
           </div>
         </Dialog>

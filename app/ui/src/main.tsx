@@ -15,6 +15,15 @@ addEventListener('focus', looked)
 addEventListener('blur', looked)
 looked()
 
+// A file that's dropped anywhere but on a chat would be opened in place of the app.
+for (const kind of ['dragover', 'drop'] as const) {
+  addEventListener(kind, (event) => {
+    if (event.defaultPrevented || !event.dataTransfer?.types.includes('Files')) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'none'
+  })
+}
+
 listenForTaps()
 
 createRoot(document.getElementById('root')!).render(

@@ -118,7 +118,7 @@ function ProfilePage() {
       <div className="details-head">
         <span className="with-camera">
           <Avatar name={name || user} seed={user} url={profile?.avatar} size={96} />
-          <IconButton icon={Camera} label="Change your picture" look="camera" size={16} onClick={() => picker.current?.click()} />
+          <IconButton icon={Camera} label="Change your picture" look="camera" size={16} busy={busy} onClick={() => picker.current?.click()} />
           <input ref={picker} type="file" accept="image/*" hidden onChange={async (event) => {
             const file = event.target.files?.[0]
             event.target.value = ''

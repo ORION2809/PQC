@@ -5,6 +5,7 @@ import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../fo
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { fileName, folded, mentionedIn } from '../names'
 import { app, attempt, draftOf, handOver, keepDraft, keepVoice, say, sendVoice, unsentVoices, useStore } from '../store'
+import { watchDrops } from '../system'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Avatar, Button, composing, Dialog, IconButton, measured, onEnter } from './basics'
 import { EmojiPicker } from './Emoji'
@@ -131,9 +132,12 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     const person = suggestions[index]
     const name = person.name ?? shortName(person.user_id)
     mentions.current.set(person.user_id, name)
+    const caret = asking!.start + name.length + 2
     setText(`${text.slice(0, asking!.start)}@${name} ${text.slice(asking!.start + asking!.word.length + 1)}`)
     setAsking(null)
     box.current?.focus()
+    // In the middle of a sentence it goes on right after the name.
+    requestAnimationFrame(() => box.current?.setSelectionRange(caret, caret))
   }
 
   async function send() {
@@ -229,14 +233,19 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   }
   useEffect(() => {
     const view = document.querySelector('.conversation')!
-    const over = (event: Event) => event.preventDefault()
+    // Words that someone drags into the box go there by themselves.
+    const words = (event: Event) => event.target === box.current && !(event as DragEvent).dataTransfer?.types.includes('Files')
+    const over = (event: Event) => { if (!words(event)) event.preventDefault() }
     const drop = (event: Event) => {
+      if (words(event)) return
       event.preventDefault()
       add((event as DragEvent).dataTransfer?.files)
     }
     view.addEventListener('dragover', over)
     view.addEventListener('drop', drop)
+    const stop = watchDrops(add)
     return () => {
+      stop()
       view.removeEventListener('dragover', over)
       view.removeEventListener('drop', drop)
     }

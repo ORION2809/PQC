@@ -176,7 +176,10 @@ export async function check({ world, book, people, note, shots }) {
       log: author.about?.(one.at) } })
     // Whoever leaves takes along what still waited for a connection.
     // So does a device that was signed out before it had sent the change.
-    const wentAway = one.edited && (wentOut(one.room, one.user, one.edited) || author?.owner.gadgets.some((g) => g.name === one.changedOn && g.approved > one.edited))
+    // And in a chat for two that the other one leaves just then, it's held back.
+    const people = new Set((truth.get(one.room) ?? []).filter((event) => event.type === 'm.room.member').map((event) => event.key))
+    const wentAway = one.edited && (wentOut(one.room, one.user, one.edited) || (people.size === 2 && [...people].some((user) => wentOut(one.room, user, one.edited)))
+      || author?.owner.gadgets.some((g) => g.name === one.changedOn && g.approved > one.edited))
     for (const g of devices) {
       for (const message of shown.get(g).get(one.room)) {
         if (!mine.includes(message.event) || message.quiet) continue

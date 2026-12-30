@@ -3440,9 +3440,11 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         ann.engine.line.set('good'); await ann.field.fill('')
         await two.page.evaluate((user) => window.ear.run('rooms.start_chat', { user }), ann.owner.user)
         const invite = ann.page.getByTestId('invite').last(); await invite.waitFor({ timeout: 20_000 })
+        // Another test can have left one.
+        const invites = await ann.page.getByTestId('invite').count()
         ann.engine.line.set('slow'); await invite.getByRole('button', { name: 'Accept' }).click()
         await ann.field.click(); await ann.page.keyboard.type('for Cl')
-        seen.accepted = Boolean(await until(async () => !(await ann.page.getByTestId('invite').count()), 40_000)); await until(async () => (await ann.look()).title !== 'Cleo', 12_000); await ann.page.keyboard.type('eo'); await wait(300)
+        seen.accepted = Boolean(await until(async () => (await ann.page.getByTestId('invite').count()) < invites, 40_000)); await until(async () => (await ann.look()).title !== 'Cleo', 12_000); await ann.page.keyboard.type('eo'); await wait(300)
         seen.then = [await box(ann), (await ann.look()).title]
       } finally { ann.engine.line.set('good'); await ann.field.fill('').catch(() => {}) }
       return { there: !seen.made || !seen.accepted ? null : `${seen.after} ${seen.then}` !== 'for Cleo,Cleo for Cleo,Cleo', seen }
@@ -3529,6 +3531,100 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await wait(500); await ann.page.mouse.click(link.x, link.y, { button: 'right' }); seen.link = await pick('Copy link')
       await wait(500); await ann.page.mouse.click(code.x, code.y, { button: 'right' }); seen.all = await pick('Copy text')
       return { there: seen.part !== '8823' || seen.link !== 'https://example.org/way/in?to=8823' || !seen.all?.startsWith('the code is'), seen }
+    },
+  },
+  B160: {
+    words: 'Whoever names someone in the middle of a sentence goes on writing at its end',
+    async run({ ann, group }) {
+      await ann.enter(group); await ann.field.click()
+      await ann.page.keyboard.type('Can you ask  about the tent?')
+      for (let n = 0; n < 16; n++) await ann.page.keyboard.press('ArrowLeft')
+      await ann.page.keyboard.type('@cl'); await ann.page.getByRole('option').or(ann.page.locator('.suggestions button')).first().waitFor({ timeout: 5000 })
+      await ann.page.keyboard.press('Enter'); await wait(200); await ann.page.keyboard.type('today')
+      const seen = await box(ann); await ann.field.fill('')
+      return { there: seen !== 'Can you ask @Cleo today about the tent?', seen }
+    },
+  },
+  B161: {
+    words: 'Words that someone drags from a message into the text box don’t arrive there',
+    async run({ ann, ben, pair }) {
+      await ben.enter(pair); await ben.move('say', { room: pair, text: 'take gate Seventeen tomorrow' }); await ann.enter(pair)
+      const bubble = ann.page.locator('.bubble', { hasText: 'gate Seventeen' }).last(); await bubble.waitFor({ timeout: 15_000 }); await wait(500)
+      const word = await bubble.evaluate((one) => {
+        const walk = document.createTreeWalker(one, NodeFilter.SHOW_TEXT); let node
+        while ((node = walk.nextNode()) && !node.data.includes('Seventeen'));
+        const range = document.createRange(), at = node.data.indexOf('Seventeen'); range.setStart(node, at); range.setEnd(node, at + 9)
+        const { x, y, width, height } = range.getBoundingClientRect(); return { x: x + width / 2, y: y + height / 2 }
+      })
+      const to = await ann.field.boundingBox(), { mouse } = ann.page
+      await mouse.dblclick(word.x, word.y); await wait(600)
+      await mouse.move(word.x, word.y); await mouse.down(); await wait(100)
+      await mouse.move(word.x + 20, word.y + 20, { steps: 4 }); await mouse.move(to.x + 60, to.y + to.height / 2, { steps: 8 }); await wait(200); await mouse.up(); await wait(500)
+      const seen = { box: await box(ann) }
+      // Files still go the other way, and a link beside the box doesn't take the window along.
+      seen.beside = await ann.page.evaluate(() => {
+        const data = new DataTransfer(); data.setData('text/uri-list', 'https://example.org')
+        const event = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }); document.querySelector('.timeline').dispatchEvent(event); return event.defaultPrevented
+      })
+      await ann.field.fill('')
+      return { there: seen.box?.trim() !== 'Seventeen' || !seen.beside, seen }
+    },
+  },
+  B163: {
+    words: 'A chat that someone opens under “Unread” goes from the list at once, and the next one moves under their finger',
+    async run({ ann, group, pair, second }) {
+      const rows = () => ann.page.locator('[data-room]').evaluateAll((all) => all.map((one) => one.dataset.room))
+      await ann.enter(group)
+      for (const room of [pair, second]) await ann.page.evaluate((room) => window.ear.run('rooms.mark_unread', { room, on: true }), room)
+      await ann.page.getByRole('tab', { name: 'Unread' }).click()
+      const seen = {}
+      try {
+        seen.before = await until(async () => { const all = await rows(); return all.includes(pair) && all.includes(second) && all }, 10_000)
+        await ann.page.locator(`[data-room="${pair}"]`).click()
+        seen.read = Boolean(await until(() => ann.page.locator(`[data-room="${pair}"][data-unread="true"]`).count().then((many) => !many), 10_000)); await wait(1000)
+        seen.opened = await rows()
+        await ann.page.locator(`[data-room="${second}"]`).click(); await wait(500)
+        seen.goes = Boolean(await until(async () => !(await rows()).includes(pair), 5000))
+        // The one that is open now was read, but it wasn't unread when someone came here.
+        await ann.page.getByRole('tab', { name: 'All' }).click(); await wait(500); await ann.page.getByRole('tab', { name: 'Unread' }).click(); await wait(500)
+        seen.again = await rows()
+      } finally { await ann.page.getByRole('tab', { name: 'All' }).click() }
+      return { there: !seen.before || !seen.read ? null : `${seen.opened}` !== `${seen.before}` || !seen.goes || seen.again.includes(second), seen }
+    },
+  },
+  B164: {
+    words: 'On a slow line nothing shows that “Decline” was pressed, and “Accept” can still be pressed beside it',
+    async run({ ann, group }, c) {
+      const zoe = (await c.add(`zoe${Date.now() % 10000}`, ['desktop'])).gadgets[0]
+      await ann.enter(group)
+      await zoe.page.evaluate((user) => window.ear.run('rooms.start_chat', { user }), ann.owner.user)
+      const invite = ann.page.getByTestId('invite').last(); await invite.waitFor({ timeout: 20_000 }); await wait(400)
+      let seen
+      try {
+        ann.engine.line.set('slow'); await invite.getByRole('button', { name: 'Decline' }).click(); await wait(60)
+        seen = await invite.evaluate((one) => [...one.querySelectorAll('button')].map((button) => [button.textContent.trim(), button.disabled, Boolean(button.querySelector('.spinner'))])).catch(() => null)
+        await invite.waitFor({ state: 'detached', timeout: 30_000 })
+      } finally { ann.engine.line.set('good') }
+      return { there: seen ? `${seen}` !== 'Decline,true,true,Accept,true,false' : null, seen }
+    },
+  },
+  B165: {
+    words: 'On a slow line nothing shows that a new time for disappearing messages, or a new picture of a group, is on its way',
+    async run({ ann, group }, c) {
+      await ann.enter(group); await ann.button('Chat details').click(); await wait(400)
+      const details = ann.page.locator('.details'), seen = {}
+      try {
+        await details.locator('.row', { hasText: 'Disappearing messages' }).click(); await wait(400)
+        ann.engine.line.set('slow')
+        const choices = ann.page.getByRole('dialog').getByRole('radio'); await choices.nth(2).click(); await wait(60)
+        seen.time = await choices.evaluateAll((all) => all.map((one) => `${one.disabled} ${Boolean(one.querySelector('.spinner'))}`).join())
+        await ann.page.getByRole('dialog').waitFor({ state: 'detached', timeout: 30_000 })
+        await details.locator('input[type=file]').setInputFiles(file(c, 'photo', 'group165')); await wait(300)
+        const camera = details.getByRole('button', { name: 'Change the picture' })
+        seen.picture = await camera.evaluate((one) => Boolean(one.querySelector('.spinner')))
+        seen.over = Boolean(await until(async () => !(await camera.locator('.spinner').count()), 30_000))
+      } finally { ann.engine.line.set('good'); await ann.page.evaluate((room) => window.ear.run('rooms.change', { room, disappearing: 0 }), group); await ann.page.keyboard.press('Escape'); await ann.button('Close details').click().catch(() => {}) }
+      return { there: !/^true false,true false,true true(,true false)+$/.test(seen.time) || !seen.picture || !seen.over, seen }
     },
   },
 }

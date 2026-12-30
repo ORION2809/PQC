@@ -1,0 +1,7 @@
+{
+  "app": {
+    "windows": [
+      { "title": "Nacre", "width": 1180, "height": 780, "minWidth": 360, "minHeight": 520, "useHttpsScheme": true, "generalAutofillEnabled": false, "dragDropEnabled": true }
+    ]
+  }
+}
