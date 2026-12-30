@@ -17,6 +17,7 @@ mod clock;
 mod devices;
 mod disappearing;
 mod ended;
+mod endings;
 mod error;
 mod files;
 mod gone;

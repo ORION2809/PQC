@@ -3273,14 +3273,16 @@ async fn a_deletion_that_was_cut_short_is_finished_at_the_next_start() {
     between.set(|_| None);
     for _ in 0..80 {
         if bobs_hand.left_of(&room, &alice_id).await == 0 {
+            // A chat that was just opened can be empty for a moment.
             let items = alice.run("timeline.open", json!({ "room": room })).await["items"].clone();
             let mut items = items.as_array().unwrap().iter();
-            assert!(items.any(|item| item["kind"] == "deleted"));
-            return;
+            if items.any(|item| item["kind"] == "deleted") {
+                return;
+            }
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    panic!("the edit is still on the server");
+    panic!("the edit is still on the server, or the message still shows");
 }
 
 /// Everyone in a chat may write call entries, and could write over someone else's twice, so that the
