@@ -11,10 +11,11 @@ on:
       trial: { description: "Only try it: a throwaway key, and no release", type: boolean, default: true }
       commit: { description: "What to build. Empty means the newest commit of this branch", default: "" }
       before: { description: "The version that people update from: a tag or a commit. Empty means the newest release", default: "" }
+      built_by: { description: "Only for a trial: the number of a run whose files are used again instead of building", default: "" }
       desktop: { description: "Also Windows and Linux, unsigned, without a release", type: boolean, default: false }
 permissions: { contents: read, actions: read }
 concurrency: { group: "release-${{ github.ref }}", cancel-in-progress: true }
-env: { CARGO_INCREMENTAL: 0, PYTHONUTF8: 1, GH_REPO: "${{ github.repository }}" }
+env: { CARGO_INCREMENTAL: 0, PYTHONUTF8: 1, GH_REPO: "${{ github.repository }}", BUILT_BY: "${{ inputs.trial && inputs.built_by || github.run_id }}" }
 
 jobs:
   # Everything that can be known before an hour of building.
@@ -48,6 +49,7 @@ jobs:
 
   build:
     needs: ready
+    if: inputs.built_by == '' || !inputs.trial
     strategy: { matrix: { which: "${{ fromJSON(needs.ready.outputs.versions) }}" } }
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -101,6 +103,7 @@ jobs:
   # The same two versions for the other people in the tests, who sit at computers.
   people:
     needs: ready
+    if: inputs.built_by == '' || !inputs.trial
     strategy: { matrix: { which: "${{ fromJSON(needs.ready.outputs.versions) }}" } }
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -127,18 +130,19 @@ jobs:
   # Both versions with one throwaway key, because Android takes an update only from the same hand.
   throwaway:
     needs: [ready, build]
+    if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { ref: "${{ needs.ready.outputs.commit }}" }
       - env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh run download "$GITHUB_RUN_ID" --pattern "built-*" --dir in
+        run: gh run download "$BUILT_BY" --pattern "built-*" --dir in
       - run: |
           export KEY_PASSWORD=$(openssl rand -hex 16)
-          keytool -genkeypair -storetype PKCS12 -keystore key.p12 -storepass "$KEY_PASSWORD" -alias nacre -keyalg RSA -keysize 4096 -validity 30 -dname 'CN=Nacre trial, not for use' 2> /dev/null
+          keytool -genkeypair -storetype PKCS12 -keystore key.p12 -storepass "$KEY_PASSWORD" -alias nacre -keyalg RSA -keysize 4096 -validity 30 -dname 'CN=Nacre trial key'
           mkdir out
-          for one in new before; do for abi in arm64 x86_64; do [ ! -d in/built-$one ] || tests/ci/sign_android.sh in/built-$one/$abi.apk out/$one-$abi.apk; done; done
+          for one in new before; do for abi in arm64 x86_64; do [ ! -d in/built-$one ] || [ -f in/built-$one/$abi.apk ] || cp in/built-$one/unsigned.apk in/built-$one/$abi.apk; [ ! -d in/built-$one ] || tests/ci/sign_android.sh in/built-$one/$abi.apk out/$one-$abi.apk; done; done
           rm key.p12
           for one in out/*.apk; do "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/aapt2" dump badging "$one" | grep -E "^(package|native-code|sdkVersion|targetSdkVersion|minSdkVersion)"; done
           ls -l out
@@ -148,6 +152,7 @@ jobs:
   # The finished file, not a test build, on the Android versions that people have.
   phones:
     needs: [ready, people, throwaway]
+    if: ${{ !cancelled() && !failure() }}
     strategy:
       fail-fast: false
       matrix:
@@ -168,7 +173,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { ref: "${{ needs.ready.outputs.commit }}" }
       - env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh run download "$GITHUB_RUN_ID" --name people-new --dir new && gh run download "$GITHUB_RUN_ID" --name throwaway --dir signed && { gh run download "$GITHUB_RUN_ID" --name people-before --dir before || true; }
+        run: gh run download "$BUILT_BY" --name people-new --dir new && gh run download "$GITHUB_RUN_ID" --name throwaway --dir signed && { gh run download "$BUILT_BY" --name people-before --dir before || true; }
       - name: Servers and the other person
         run: |
           sudo mkdir -p /mnt/avd && sudo chown "$USER" /mnt/avd
@@ -213,7 +218,7 @@ jobs:
   # The version that people have, the new one, and days that pass.
   versions:
     needs: [ready, people]
-    if: needs.ready.outputs.before != ''
+    if: ${{ !cancelled() && !failure() && needs.ready.outputs.before != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -222,7 +227,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: 22 }
       - env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh run download "$GITHUB_RUN_ID" --pattern "people-*" --dir in
+        run: gh run download "$BUILT_BY" --pattern "people-*" --dir in
       - run: |
           python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
           curl -fsSL --retry 5 --retry-all-errors https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz | sudo tar xz -C /usr/local/bin livekit-server

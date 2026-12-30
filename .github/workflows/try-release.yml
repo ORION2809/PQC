@@ -11,5 +11,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: gh workflow run release.yml --repo ${{ github.repository }} --ref "$GITHUB_REF_NAME" -f trial=true -f before=785251c
-        env: { GH_TOKEN: "${{ github.token }}" }
+      # "[built-by 123]" in the message uses the files of that run again, for a change of the tests only.
+      - run: gh workflow run release.yml --repo ${{ github.repository }} --ref "$GITHUB_REF_NAME" -f trial=true -f before=785251c -f built_by="$(sed -nE 's/.*\[built-by ([0-9]+)\].*/\1/p' <<< "$WORDS" | head -1)"
+        env: { GH_TOKEN: "${{ github.token }}", WORDS: "${{ github.event.head_commit.message }}" }
