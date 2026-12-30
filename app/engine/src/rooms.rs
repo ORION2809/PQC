@@ -663,8 +663,17 @@ pub(crate) async fn mark_begun_chats(client: Client) {
 
 /// With whom the chat is, if it's one for two.
 async fn accept(client: &Client, room: &Room) -> Result<Option<OwnedUserId>> {
-    let details = match room.invite_details().await {
-        // It would be taken for a group.
+    let mut details = room.invite_details().await;
+    // A chat shows a moment before the device has stored what the invitation says. On a busy one that
+    // takes longer, and without it a chat for two would be taken for a group.
+    for _ in 0..40 {
+        if details.is_ok() || room.state() != RoomState::Invited {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        details = room.invite_details().await;
+    }
+    let details = match details {
         Err(error) if room.state() == RoomState::Invited => return Err(error.into()),
         details => details.ok(),
     };
@@ -943,8 +952,11 @@ async fn summary(room: &Room) -> Value {
     let inviter = if invited {
         room.invite_details().await.ok().map(|details| {
             json!({
-                "user_id": details.inviter.as_ref().map(|inviter| inviter.user_id()),
-                "name": details.inviter.as_ref().map(|inviter| inviter.name()),
+                "user_id": &details.inviter_id,
+                "name": match &details.inviter {
+                    Some(inviter) => inviter.name(),
+                    None => details.inviter_id.as_str(),
+                },
             })
         })
     } else {
