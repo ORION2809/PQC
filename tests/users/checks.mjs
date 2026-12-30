@@ -133,6 +133,8 @@ export async function check({ world, book, people, note, shots }) {
         if (one.type !== 'm.room.encrypted' || one.relation === 'm.replace' || one.relation === 'm.annotation' || one.redacted || there.has(one.id)) continue
         const right = may.get(one.id)
         if (!right?.may || right.sameTime) continue
+        // Taken out, and invited again by someone they blocked: the app says nothing of that.
+        if (right.invited && list.get(room)?.over) continue
         const key = book.events.get(one.id)
         const text = book.notes.get(key)
         if (!text) continue
