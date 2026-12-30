@@ -107,10 +107,18 @@ impl LatestEvent {
         own_user_id: &UserId,
         power_levels: Option<&RoomPowerLevels>,
     ) -> NeedMoreEvents {
-        if self.buffer_of_values_for_local_events.is_empty().not() {
-            // At least one `LatestEventValue` exists for local events (i.e.
-            // coming from the send queue). In this case, we don't overwrite the
-            // current value with a newly computed one from the event cache.
+        // At least one `LatestEventValue` exists for local events (i.e. coming
+        // from the send queue)?
+        let last_local = self.buffer_of_values_for_local_events.last_value().cloned();
+
+        if matches!(
+            last_local,
+            Some(LatestEventValue::LocalIsSending(_) | LatestEventValue::LocalHasBeenSent { .. })
+        ) {
+            // In this case, we don't overwrite the current value with a newly
+            // computed one from the event cache.
+            self.bring_back_local(last_local).await;
+
             return NeedMoreEvents::No;
         }
 
@@ -126,11 +134,40 @@ impl LatestEvent {
 
         trace!(value = ?new_value, ?need_more_events, "Computed a remote `LatestEventValue`");
 
+        // Not part of the upstream SDK: one that can't be sent stays until
+        // somebody does something about it. What others say after it is newer,
+        // and would never show otherwise.
+        if let Some(local) = &last_local
+            && new_value.as_ref().and_then(|new| new.timestamp()) <= local.timestamp()
+        {
+            if new_value.is_some() {
+                self.update(local.clone()).await;
+            } else {
+                self.bring_back_local(last_local).await;
+            }
+
+            return need_more_events;
+        }
+
         if let Some(new_value) = new_value {
             self.update(new_value).await;
         }
 
         need_more_events
+    }
+
+    /// Not part of the upstream SDK: an invitation to a room that the user has
+    /// been in before replaces everything. Once they are there again, what they
+    /// have tried to send counts again.
+    async fn bring_back_local(&mut self, last_local: Option<LatestEventValue>) {
+        let is_gone = matches!(
+            self.current_value.read().await.deref(),
+            LatestEventValue::None | LatestEventValue::RemoteInvite { .. }
+        );
+
+        if is_gone && let Some(last_local) = last_local {
+            self.update(last_local).await;
+        }
     }
 
     /// Update the inner latest event value, based on the send queue
@@ -752,6 +789,77 @@ mod tests_latest_event {
 
             assert_matches!(latest_event.current_value.get().await, LatestEventValue::Remote(_));
         }
+    }
+
+    /// A message that can't be sent doesn't hide what others say after it, and
+    /// an invitation doesn't hide either of them for good.
+    #[async_test]
+    async fn test_what_comes_after_a_failed_message_or_an_invitation_shows() {
+        let room_id = room_id!("!r0");
+        let me = user_id!("@me:localhost");
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let f = EventFactory::new().room(room_id).sender(user_id!("@mnt_io:matrix.org"));
+        let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
+        let message = |id: &'static str, at: u64| {
+            f.text_msg(id).event_id(&ruma::EventId::parse(id).unwrap()).server_ts(at)
+        };
+        let room = server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(room_id)
+                    .add_timeline_event(message("$before", now - 60_000)),
+            )
+            .await;
+        let (cache, _drop_handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
+        let mut latest_event = With::inner(LatestEvent::new(
+            &WeakRoom::new(client.downgrade(), room_id.to_owned()),
+            None,
+        ));
+
+        // One that can't be sent.
+        let queue = client.send_queue().for_room(room);
+        let transaction_id = OwnedTransactionId::from("txnid0");
+        let content = new_local_echo_content(&queue, &transaction_id, "waits");
+        let sends = [
+            RoomSendQueueUpdate::NewLocalEvent(LocalEcho {
+                transaction_id: transaction_id.clone(),
+                content,
+            }),
+            RoomSendQueueUpdate::SendError {
+                transaction_id,
+                error: std::sync::Arc::new(crate::Error::UnknownError("no".to_owned().into())),
+                is_recoverable: false,
+            },
+        ];
+        for update in &sends {
+            latest_event.update_with_send_queue(update, &cache, me, None).await;
+        }
+        latest_event.update_with_event_cache(&cache, me, None).await;
+        assert_matches!(
+            latest_event.current_value.get().await,
+            LatestEventValue::LocalCannotBeSent(_)
+        );
+
+        // The user was away, and is invited again.
+        latest_event.update(LatestEventValue::RemoteInvite { event_id: None, inviter: None }).await;
+        latest_event.update_with_event_cache(&cache, me, None).await;
+        assert_matches!(
+            latest_event.current_value.get().await,
+            LatestEventValue::LocalCannotBeSent(_)
+        );
+
+        // Somebody says something after that.
+        server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(room_id).add_timeline_event(message("$after", now + 60_000)),
+            )
+            .await;
+        latest_event.update_with_event_cache(&cache, me, None).await;
+        assert_matches!(latest_event.current_value.get().await, LatestEventValue::Remote(value) => {
+            assert_eq!(value.event_id(), Some(event_id!("$after")));
+        });
     }
 
     #[async_test]

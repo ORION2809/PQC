@@ -4531,6 +4531,30 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: began && newest ? now.lantern !== 0 || now.saddle !== 1 || now.thimble !== 1 : null, seen: { began, newest, now } }
     },
   },
+  B207: {
+    words: 'Someone has a message that can’t be sent and is invited to the group again: the list of chats shows nothing of what is said there from then on',
+    async run({ ann, ben }, c) {
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const room = await c.together(ann.owner, [ben.owner], 'Out and in')
+      const row = async () => (await ben.rooms())?.find((one) => one.id === room)
+      await ask(ann, 'timeline.open', { room }); await ask(ann, 'timeline.send', { room, text: 'before', mentions: [] })
+      const began = await until(async () => (await row())?.preview?.content.text === 'before', 20_000)
+      await ben.enter(room)
+      ben.engine.line.set('cut')
+      await ben.field.fill('too late'); await ben.field.press('Enter'); await wait(1000)
+      await ask(ann, 'rooms.remove', { room, user: ben.owner.user })
+      ben.engine.line.set('good')
+      const failed = await until(async () => (await row())?.preview?.state === 'failed', 40_000)
+      await ben.home()
+      await ask(ann, 'rooms.invite', { room, user: ben.owner.user })
+      const invited = await until(async () => (await row())?.invited, 20_000)
+      await ask(ben, 'rooms.accept', { room }); await until(async () => !(await row())?.invited, 20_000); await wait(1500)
+      const back = (await row())?.preview ?? null
+      await ask(ann, 'timeline.open', { room }); await ask(ann, 'timeline.send', { room, text: 'after', mentions: [] })
+      const after = await until(async () => (await row())?.preview?.content.text === 'after', 12_000)
+      return { there: began && failed && invited ? !after : null, seen: { began, failed, invited, back: back?.content?.text ?? back?.content?.kind ?? back, after } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

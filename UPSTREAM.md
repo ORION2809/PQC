@@ -176,6 +176,8 @@ Changed:
 - `crates/matrix-sdk/src/event_cache/redecryptor.rs`
 - `crates/matrix-sdk/src/event_cache/search_backfill.rs`
 - `crates/matrix-sdk/src/event_cache/tasks.rs`
+- `crates/matrix-sdk/src/latest_events/latest_event/builder.rs`
+- `crates/matrix-sdk/src/latest_events/latest_event/mod.rs`
 - `crates/matrix-sdk/src/latest_events/room_latest_events.rs`
 - `crates/matrix-sdk/src/http_client/mod.rs`
 - `crates/matrix-sdk/src/http_client/native.rs`
