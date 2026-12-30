@@ -260,7 +260,13 @@ export class Gadget {
   }
   async home() {
     const now = await this.tidy()
-    if (now.open && this.size !== 'desktop') await this.button('Back to chats').click({ timeout: 4000 }).catch(() => {})
+    if (now.open && this.size !== 'desktop') {
+      // A press at the same place right after another one doesn't count, and the button that makes a call small was there.
+      for (let tries = 0; tries < 3; tries++) {
+        await this.button('Back to chats').click({ timeout: 4000 }).catch(() => {})
+        if (await until(async () => !(await this.look()).open, 600, 60)) break
+      }
+    }
     if (now.query) await this.button('Clear search').click({ timeout: 4000 }).catch(() => {})
     return this.look()
   }

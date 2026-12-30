@@ -49,13 +49,7 @@ jobs:
       - run: tests/audit_copies.sh
       - working-directory: app/ui
         run: npm audit
-      # The one that's left out is in a part of Pillow that Synapse doesn't use, and has no newer version yet.
-      - run: |
-          python3 -m venv /tmp/v && /tmp/v/bin/pip install -q pip-audit==2.10.1
-          for file in hosting/server/requirements.txt hosting/oracle-requirements.txt; do
-            /tmp/v/bin/pip-audit --disable-pip --require-hashes -r $file --ignore-vuln CVE-2026-137940 || failed=1
-          done
-          exit ${failed:-0}
+      - run: tests/ci/audit_server.sh
   oracle:
     name: The machine at Oracle, against a stand-in
     runs-on: ubuntu-24.04
