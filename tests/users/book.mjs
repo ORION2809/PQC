@@ -13,7 +13,7 @@ export class Book {
     /** Event to the note it belongs to, learned from the screens. */
     this.events = new Map()
     /** The same, also before the answer to the sending is here. On a slow device that can come after the message was deleted. */
-    this.early = { keys: new Map(), deleted: new Map() }
+    this.early = { keys: new Map(), deleted: new Map(), loose: [] }
     this.timers = new Map()
     this.next = 0
     /** How far a day that passed for everyone has moved the clocks, the server's too. */
@@ -56,6 +56,8 @@ export class Book {
     if (command === 'timeline.delete') {
       const note = this.of(args) ?? this.notes.get(this.early.keys.get(args.event))
       if (!note && !error && this.early.keys.has(args.event)) this.early.deleted.set(this.early.keys.get(args.event), { at, event: args.event })
+      // Deleted before anything said which message that is.
+      if (!note && !error && !this.early.keys.has(args.event)) this.early.loose.push({ room: args.room, user: gadget.owner.user, at })
       if (note) note.deleted = error ? (note.deleted ?? 'unsure') : { at, event: args.event }
       if (note && !error) (note.gone ??= new Set()).add(args.event)
     }

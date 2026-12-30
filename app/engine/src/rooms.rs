@@ -14,6 +14,7 @@ use matrix_sdk::{
     ruma::{
         Int, OwnedRoomId, OwnedUserId, UserId,
         api::client::{
+            membership::joined_members,
             room::create_room::v3::{Request as CreateRoom, RoomPreset},
             state::get_state_event_for_key,
         },
@@ -284,10 +285,8 @@ impl Engine {
             }
             "rooms.set_role" => {
                 let Role { room, user, admin } = parse(args)?;
-                let level: Int = if admin { 100 } else { 0 }.into();
-                self.room(&active, &room)?
-                    .update_power_levels(vec![(&user, level)])
-                    .await?;
+                let room = self.room(&active, &room)?;
+                set_level(&room, &user, if admin { 100 } else { 0 }).await?;
                 done()
             }
             "rooms.pin" => {
@@ -1232,6 +1231,19 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
     }
 }
 
+/// The server lets nobody change the role of whoever made the group, nor of someone who stands as high
+/// as they do themselves. Only their own they can always give up.
+fn may_change_role_of(me: Option<&RoomMember>, member: &RoomMember) -> bool {
+    let Some(me) = me.filter(|me| me.can_send_state(StateEventType::RoomPowerLevels)) else {
+        return false;
+    };
+    match (me.power_level(), member.power_level()) {
+        (_, UserPowerLevel::Infinite) => false,
+        (UserPowerLevel::Infinite, _) => true,
+        (mine, theirs) => theirs < mine || me.user_id() == member.user_id(),
+    }
+}
+
 fn is_admin(member: &RoomMember) -> bool {
     match member.normalized_power_level() {
         UserPowerLevel::Infinite => true,
@@ -1260,32 +1272,104 @@ async fn heir(room: &Room, members: &[RoomMember]) -> Option<OwnedUserId> {
     {
         return None;
     }
-    let since = |member: &&RoomMember| {
-        let at = member.event().origin_server_ts();
-        (
-            member.is_ignored(),
-            at.is_none(),
-            at,
-            member.user_id().to_owned(),
-        )
-    };
-    let first = members.iter().filter(there).min_by_key(since)?;
+    let first = members
+        .iter()
+        .filter(there)
+        .min_by_key(|member| since(member))?;
     Some(first.user_id().to_owned())
+}
+
+/// Whoever stands first in line to become admin has the smallest.
+fn since(member: &RoomMember) -> impl Ord + use<> {
+    let at = member.event().origin_server_ts();
+    (
+        member.is_ignored(),
+        at.is_none(),
+        at,
+        member.user_id().to_owned(),
+    )
+}
+
+/// The same, going by what the server says now. This device may not know yet that the other admin
+/// left, or gave the role up.
+async fn heir_now(room: &Room) -> Option<OwnedUserId> {
+    if room.state() != RoomState::Joined || is_direct(room).await {
+        return None;
+    }
+    let members = members(room).await.ok()?;
+    let there = joined_members::v3::Request::new(room.room_id().to_owned());
+    let (list, there) = tokio::join!(newest_roles(room), room.client().send(there));
+    let (Ok(list), Ok(there)) = (list, there) else {
+        return heir(room, &members).await;
+    };
+    let own = room.own_user_id();
+    let known = |user: &UserId| members.iter().find(|member| member.user_id() == user);
+    let may = |user: &UserId| {
+        let made_it = |member: &RoomMember| member.power_level() == UserPowerLevel::Infinite;
+        may_change_roles(&list, user) || known(user).is_some_and(made_it)
+    };
+    let others: Vec<_> = there.joined.keys().filter(|user| *user != own).collect();
+    if !may(own) || others.iter().any(|user| may(user)) {
+        return None;
+    }
+    let first = others
+        .iter()
+        .filter_map(|user| known(user))
+        .min_by_key(|member| since(member));
+    first
+        .map(|member| member.user_id().to_owned())
+        .or_else(|| others.first().map(|user| (*user).clone()))
+}
+
+/// Who may do what is one list, and it only goes out as a whole. So the server is asked for the newest
+/// one. What this device knows can be older than what it did itself a moment ago, or than what another
+/// admin did while it had no connection, and that would be undone.
+async fn set_level(room: &Room, user: &UserId, level: i64) -> Result<()> {
+    // Two presses in a row, too.
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = TURN.lock().await;
+    let now = newest_roles(room).await?;
+    let new = with_level(now, user, level)
+        .ok_or_else(|| Error::new("internal", "The server’s list of roles can’t be read"))?;
+    room.send_state_event_raw("m.room.power_levels", "", new)
+        .await?;
+    Ok(())
+}
+
+async fn newest_roles(room: &Room) -> Result<Value> {
+    let ask = get_state_event_for_key::v3::Request::new(
+        room.room_id().to_owned(),
+        StateEventType::RoomPowerLevels,
+        String::new(),
+    );
+    let answer = room.client().send(ask).await?;
+    Ok(serde_json::from_str(answer.event_or_content.get())?)
+}
+
+/// Whether that list lets someone change it.
+fn may_change_roles(list: &Value, user: &UserId) -> bool {
+    let number = |value: &Value| value.as_i64();
+    let has = number(&list["users"][user.as_str()]).or(number(&list["users_default"]));
+    let needs = number(&list["events"]["m.room.power_levels"]).or(number(&list["state_default"]));
+    has.unwrap_or(0) >= needs.unwrap_or(50)
+}
+
+fn with_level(mut list: Value, user: &UserId, level: i64) -> Option<Value> {
+    let usual = list.get("users_default").and_then(Value::as_i64);
+    let users = list.as_object_mut()?.entry("users").or_insert(json!({}));
+    let users = users.as_object_mut()?;
+    if level == usual.unwrap_or(0) {
+        users.remove(user.as_str());
+    } else {
+        users.insert(user.to_string(), level.into());
+    }
+    Some(list)
 }
 
 /// Leaves a group with an admin, before the only one goes. It's no reason to stay if that fails.
 async fn hand_over(room: &Room) {
-    // The server doesn't tell who is in a group to someone who was only invited.
-    if room.state() != RoomState::Joined {
-        return;
-    }
-    let Ok(members) = members(room).await else {
-        return;
-    };
-    if let Some(user) = heir(room, &members).await
-        && let Err(error) = room
-            .update_power_levels(vec![(&user, Int::from(100))])
-            .await
+    if let Some(user) = heir_now(room).await
+        && let Err(error) = set_level(room, &user, 100).await
     {
         tracing::warn!("The group is left without an admin: {error}");
     }
@@ -1293,17 +1377,15 @@ async fn hand_over(room: &Room) {
 
 /// The same for every group, before an account goes. The password has to be right already.
 pub(crate) async fn hand_all_over(client: &Client, password: &str) -> Result<()> {
-    let mut left_alone = Vec::new();
-    for room in client.joined_rooms() {
-        if let Ok(members) = members(&room).await
-            && heir(&room, &members).await.is_some()
-        {
-            left_alone.push(room);
-        }
-    }
+    let rooms = client.joined_rooms();
+    let heirs = join_all(rooms.iter().map(heir_now)).await;
+    let left_alone = rooms.iter().zip(heirs);
+    let left_alone: Vec<_> = left_alone
+        .filter_map(|(room, heir)| heir.map(|_| room))
+        .collect();
     if !left_alone.is_empty() {
         crate::account::check_password(client, password).await?;
-        join_all(left_alone.iter().map(hand_over)).await;
+        join_all(left_alone.into_iter().map(hand_over)).await;
     }
     Ok(())
 }
@@ -1330,6 +1412,7 @@ async fn info(room: &Room) -> Result<Value> {
                 "name": member.name(),
                 "avatar": member.avatar_url(),
                 "admin": is_admin(member),
+                "role_stays": !may_change_role_of(me, member),
                 "invited": *member.membership() == MembershipState::Invite,
                 "me": member.user_id() == own,
                 "keys": keys.filter(|_| member.user_id() != own),
@@ -1381,7 +1464,29 @@ pub(crate) async fn disappearing(room: &Room) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::address;
+    use matrix_sdk::ruma::user_id;
+    use serde_json::json;
+
+    use super::{address, may_change_roles, with_level};
+
+    #[test]
+    fn a_role_changes_and_the_rest_of_the_list_stays() {
+        let list =
+            json!({ "users": { "@ann:x": 100, "@ben:x": 100 }, "users_default": 0, "new": [1] });
+        let more = with_level(list.clone(), user_id!("@zoe:x"), 100).unwrap();
+        assert_eq!(
+            more["users"],
+            json!({ "@ann:x": 100, "@ben:x": 100, "@zoe:x": 100 })
+        );
+        assert_eq!(more["new"], json!([1]));
+        let less = with_level(list, user_id!("@ben:x"), 0).unwrap();
+        assert_eq!(less["users"], json!({ "@ann:x": 100 }));
+        assert!(with_level(json!("?"), user_id!("@ben:x"), 0).is_none());
+        assert!(may_change_roles(&more, user_id!("@zoe:x")));
+        assert!(!may_change_roles(&less, user_id!("@ben:x")));
+        let strict = json!({ "users": { "@ben:x": 60 }, "events": { "m.room.power_levels": 100 } });
+        assert!(!may_change_roles(&strict, user_id!("@ben:x")));
+    }
 
     #[test]
     fn an_address_is_understood_however_someone_writes_it() {

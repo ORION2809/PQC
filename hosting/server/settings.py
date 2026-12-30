@@ -91,7 +91,9 @@ write(
                 "address": {"per_second": 0.05, "burst_count": 20},
                 "account": {"per_second": 0.05, "burst_count": 10},
             },
-            "rc_message": {"per_second": 2, "burst_count": 40},
+            # Two hundred in a row, and then one every two seconds. Everyone in the chat has to fetch and
+            # keep what somebody writes, on a phone too.
+            "rc_message": {"per_second": 0.5, "burst_count": 200},
             "rc_joins": {"local": {"per_second": 0.5, "burst_count": 20}},
             # Whoever is new starts a chat with each of their colleagues. After ten, Synapse makes them wait a minute for each.
             "rc_room_creation": {"per_second": 0.05, "burst_count": 30},

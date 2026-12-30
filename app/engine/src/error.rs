@@ -84,7 +84,7 @@ impl From<matrix_sdk::Error> for Error {
         if let matrix_sdk::Error::ConcurrentRequestFailed = &error {
             return Self::new("offline", "The server can’t be reached.");
         }
-        internal(&error)
+        of_a_full_disk(&error).unwrap_or_else(|| internal(&error))
     }
 }
 
@@ -168,7 +168,21 @@ fn internal(error: &impl std::fmt::Display) -> Error {
     if words.contains("error sending request") || words.starts_with("Unable to ") {
         return Error::new("offline", "The server can’t be reached.");
     }
-    Error::new("internal", words)
+    // Neither with an answer of the server that came the same way: “… [403 / M_FORBIDDEN] User …”.
+    let code = words
+        .split_once("the server returned an error: [")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .and_then(|(code, _)| code.split_once(" / "));
+    match code {
+        Some((_, "M_FORBIDDEN")) => Error::new("forbidden", "The server didn’t allow that."),
+        Some((_, "M_LIMIT_EXCEEDED")) => {
+            Error::new("slow_down", "Too many tries. Wait a little and try again.")
+        }
+        Some((_, "M_NOT_FOUND")) => Error::new("not_found", "The server doesn’t know that."),
+        Some((_, "M_UNKNOWN_TOKEN")) => signed_out(),
+        Some((_, code)) => Error::new("server", format!("The server answered: {code}")),
+        None => Error::new("internal", words),
+    }
 }
 
 impl From<BackupError> for Error {
@@ -195,7 +209,6 @@ macro_rules! internal {
     )*};
 }
 internal!(
-    matrix_sdk_ui::timeline::Error,
     matrix_sdk_base::StoreError,
     matrix_sdk_base::crypto::CryptoStoreError,
     matrix_sdk_ui::sync_service::Error,
@@ -203,6 +216,24 @@ internal!(
     matrix_sdk::NotificationSettingsError,
     std::io::Error,
 );
+
+impl From<matrix_sdk_ui::timeline::Error> for Error {
+    fn from(error: matrix_sdk_ui::timeline::Error) -> Self {
+        use matrix_sdk::send_queue::RoomSendQueueError as Queue;
+        use matrix_sdk_ui::timeline::Error as Chat;
+        match error {
+            // It was deleted, or it isn't loaded any more.
+            Chat::EventNotInTimeline(_) | Chat::FailedToToggleReaction => {
+                Self::not_found("message")
+            }
+            Chat::SendQueueError(Queue::RoomNotJoined | Queue::RoomDisappeared) => {
+                Self::new("forbidden", "You aren’t in this chat any more.")
+            }
+            Chat::Sdk(error) => error.into(),
+            other => of_a_full_disk(&other).unwrap_or_else(|| internal(&other)),
+        }
+    }
+}
 
 impl From<serde_json::Error> for Error {
     fn from(error: serde_json::Error) -> Self {
@@ -232,5 +263,18 @@ mod tests {
         let full = Outside(std::io::Error::other("database or disk is full"));
         assert_eq!(of_a_full_disk(&full).unwrap().code, "disk_full");
         assert!(of_a_full_disk(&Outside(std::io::Error::other("no answer"))).is_none());
+    }
+
+    #[test]
+    fn an_answer_of_the_server_is_understood_from_its_words() {
+        let said = |code| {
+            internal(&format!(
+                "the server returned an error: [{code}] User @a:x not in room !b"
+            ))
+        };
+        assert_eq!(said("403 / M_FORBIDDEN").code, "forbidden");
+        assert_eq!(said("401 / M_UNKNOWN_TOKEN").code, "signed_out");
+        assert_eq!(said("400 / M_ODD").message, "The server answered: M_ODD");
+        assert_eq!(internal(&"something else").code, "internal");
     }
 }

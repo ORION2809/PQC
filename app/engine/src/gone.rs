@@ -149,7 +149,8 @@ impl Active {
             .await
             .map_err(|error| {
                 tracing::error!("What was deleted couldn't be saved: {error}");
-                Error::new("internal", "That couldn’t be saved.")
+                crate::error::of_a_full_disk(&error)
+                    .unwrap_or_else(|| Error::new("internal", "That couldn’t be saved."))
             })?;
         Ok(())
     }

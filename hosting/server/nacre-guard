@@ -18,10 +18,52 @@ mark() {
 mark no-files "${NACRE_NO_FILES_AT:-90}" "Until there's room, nobody can send files"
 mark no-writing "${NACRE_NO_WRITING_AT:-96}" "Until there's room, nobody can write"
 
+sql() { psql -qAtX -v ON_ERROR_STOP=1 -d synapse "$@"; }
+
+# Files have an end for each person, see settings.py. Everything else that someone leaves here has
+# one too: messages, settings, keys. Whoever is over it can only read and take things away, until
+# enough is gone, see nginx.conf. To count takes a while, so it waits until there's clearly more.
+most=${NACRE_STORED_MB:-$(df --output=size -BM /var/lib/postgresql | tail -1 | tr -dc 0-9 | awk '{ print ($1 / 50 > 1000) ? int($1 / 50) : 1000 }')}
+tables="account_data room_account_data room_tags e2e_room_keys e2e_room_keys_versions user_filters event_json
+  e2e_cross_signing_signatures e2e_one_time_keys_json e2e_fallback_keys_json e2e_device_keys_json dehydrated_devices"
+all=$(sql -c "select sum(pg_total_relation_size(name::regclass)) / 1000000 from unnest(string_to_array('$(echo $tables | tr ' ' ',')', ',')) name")
+all=${all%.*}
+last=/run/nacre/counted
+read -r before when < <(cat $last 2>/dev/null || echo "0 0")
+if [ "$all" -ge "$most" ] && { [ "$all" -ge $((before + most / 10)) ] || [ "$all" -lt "$before" ] || [ $(($(date +%s) - when)) -ge 3600 ]; }; then
+  echo "$all $(date +%s)" > $last
+  mkdir -p /run/nacre/stored
+  # The mark is the name as it stands in the person's sign-in.
+  over=$(sql -c "
+    with stored as (
+      select user_id as who, pg_column_size(content) as size from account_data
+      union all select user_id, pg_column_size(content) from room_account_data
+      union all select user_id, pg_column_size(content) from room_tags
+      union all select user_id, pg_column_size(session_data) from e2e_room_keys
+      union all select user_id, pg_column_size(auth_data) from e2e_room_keys_versions
+      union all select full_user_id, pg_column_size(filter_json) from user_filters
+      union all select user_id, pg_column_size(signature) from e2e_cross_signing_signatures
+      union all select user_id, pg_column_size(key_json) from e2e_one_time_keys_json
+      union all select user_id, pg_column_size(key_json) from e2e_fallback_keys_json
+      union all select user_id, pg_column_size(key_json) from e2e_device_keys_json
+      union all select user_id, pg_column_size(device_data) from dehydrated_devices
+      union all select sender, pg_column_size(json) + pg_column_size(internal_metadata) from events join event_json using (event_id)
+    )
+    select rtrim(translate(encode(convert_to(split_part(substr(who, 2), ':', 1), 'utf8'), 'base64'), E'\n', ''), '=') || ' ' || who
+    from stored group by who having sum(size + 100) > $most * 1000000::bigint")
+  while read -r name who; do
+    [ -z "$name" ] || [ -e "/run/nacre/stored/$name" ] || { touch "/run/nacre/stored/$name"; say "$who keeps more than $most MB here and can only read until there's less"; }
+  done <<< "$over"
+  for file in /run/nacre/stored/*; do
+    [ ! -e "$file" ] || grep -q "^${file##*/} " <<< "$over" || rm "$file"
+  done
+elif [ "$all" -lt "$most" ]; then
+  rm -rf /run/nacre/stored $last
+fi
+
 # Messages from device to device wait until the other device fetches them, up to a month. Nobody who
 # only chats and calls gets near this much from one person.
 limit=${NACRE_WAITING_MB:-200}
-sql() { psql -qAtX -v ON_ERROR_STOP=1 -d synapse "$@"; }
 if [ "$(sql -c "select pg_total_relation_size('device_inbox') / 1000000")" -ge "$limit" ]; then
   # Who sent it stands at the end of each.
   sql -c "
