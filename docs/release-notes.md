@@ -10,7 +10,7 @@ Nacre Chat is an app for chats and calls on a server that you or someone you kno
 
 ## If someone invited you
 
-1. On your Android phone (Android 10 or later), download **Nacre-android.apk** below and open it.
+1. On your Android phone (Android 10 or later), download **Nacre-android.apk** (about 40 MB) below and open it.
 2. Android asks whether your browser may install apps. Allow it, and press *Install* when it asks again. If Play Protect says that it doesn't know the app, look at the fingerprint below first, then choose to install it anyway. Afterwards you can take the browser's permission away again.
 3. Type the server's name and your invite code. Keep the recovery key that you get: nobody can reset it for you.
 
