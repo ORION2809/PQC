@@ -252,7 +252,8 @@ Please wait for the outside review before real conversations go over it. To try 
 
 Any fresh Ubuntu 24.04 server with a public address will do, for example with 2 processors and 12 GB of memory,
 which is what Oracle gives away for free. Point two names at it, one for chats and one for calls, such as
-`chat.example.com` and `turn.example.com`, and open these ports: **TCP 80, 443 and 7881, UDP 3478 and 7882**.
+`chat.example.com` and `turn.example.com`, and open these ports: **TCP 80, 443 and 7881, UDP 3478 and 7882**. You also need
+**TCP 22** to log in to the machine with SSH. Most providers have it open already; if yours lets you, allow it only from your own address.
 
 ### 2. One file sets it up
 
@@ -275,8 +276,10 @@ Accounts need an invite code, so strangers stay out:
 
 ```sh
 sudo nacre-invite          # one person, one day
-sudo nacre-invite 10 48    # ten people, two days
+sudo nacre-invite 10 48    # one code for ten people, two days
 ```
+
+Each command prints one code. The second one works ten times, so whoever has it can pass it on.
 
 ### 4. Connect phones and computers
 
@@ -295,7 +298,7 @@ their invite code. The recovery key that it shows then opens the account on a ne
 
 ### Good to know
 
-- **Updates come from this repository.** Your server looks every two minutes for a new version on the branch `deployment`, and installs it once its tests have passed. So whoever maintains this project decides what runs on your server. To decide yourself, make a fork with its own `deployment` branch, turn its Actions on, and put its name in place of `ORION2809/PQC` in [`oracle-setup.sh`](hosting/oracle-setup.sh), [`nacre-update`](hosting/server/nacre-update) and [`server.yml`](.github/workflows/server.yml). Nobody has tried that yet.
+- **Updates come from this repository.** Your server looks every two minutes for a new version on the branch `deployment`, and installs it once its tests have passed. So whoever maintains this project decides what runs on your server. To decide yourself, make a fork with its own `deployment` branch, turn its Actions on, and put its name in place of `ORION2809/PQC` in [`oracle-setup.sh`](hosting/oracle-setup.sh), [`nacre-update`](hosting/server/nacre-update) and [`server.yml`](.github/workflows/server.yml). The last two also hold this repository's number, `1508565800`: put your fork's there, which is the first `id` at `https://api.github.com/repos/YOU/YOUR-FORK`. Without it your server takes nothing. **Nobody has tried that yet**, so try it before anyone uses the server.
 - **What was tried.** GitHub runs this setup on a clean machine for every change, with a name made of its address. A name of your own hasn't been through that test.
 - **Oracle's free server.** A workflow can make the whole machine for you: [docs/HOSTING.md](docs/HOSTING.md), which also has backups, settings and what a break-in would mean.
 
