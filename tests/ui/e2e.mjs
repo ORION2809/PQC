@@ -912,7 +912,11 @@ await step(['C9'], 'Disappearing messages go for everyone', async () => {
   await mira.say('The code is 4711')
   await ines.sees('4711')
   await picture('ines', '18-disappearing-dark')
+  await menu(ines, '4711', 'Reply')
+  await I.locator('.editing', { hasText: '4711' }).waitFor()
   await I.locator('.bubble', { hasText: '4711' }).waitFor({ state: 'detached', timeout: 45_000 })
+  // Whoever was answering it doesn't keep its words above the text box either.
+  await I.locator('.editing').waitFor({ state: 'detached', timeout: 5000 })
   await until(async () => (await M.getByText('4711').count()) === 0, 'the sender still sees it', 10_000)
   // That the server deletes it too is B33 in tests/users/bugs.mjs.
   await wait(4000)

@@ -48,6 +48,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
   const changed = useChanged(room.id)
   const [details, setDetails] = useState(false)
   const [editing, setEditing] = useState<Editing>(null)
+  useWhenGone(editing?.item, chat?.items, () => setEditing(null))
   // The same map for as long as the names are the same, or every message would be drawn again.
   const said = JSON.stringify(info?.people.map((person) => [person.user_id, person.name ?? shortName(person.user_id)]) ?? [])
   const names = useMemo(() => new Map<string, string>(JSON.parse(said)), [said])
@@ -191,6 +192,25 @@ function Changed({ people, nameOf }: { people: ChangedPerson[]; nameOf: (user: s
       </div>
     </section>
   )
+}
+
+/** A message that is being answered or changed stands above the text box too. When it goes from the
+ *  chat, it goes from there. */
+function useWhenGone(item: Item | undefined, items: Item[] | undefined, then: () => void) {
+  const its = item && items?.find(({ event, transaction }) => (item.event ? event === item.event : transaction === item.transaction))
+  const deleted = its?.kind === 'deleted'
+  const end = its?.expires_at ?? item?.expires_at
+  useEffect(() => {
+    if (!item || (!deleted && !end)) return
+    let wait = 0
+    const look = () => {
+      const left = deleted ? 0 : end! - Date.now()
+      if (left <= 0) then()
+      else wait = window.setTimeout(look, Math.min(left, 60_000))
+    }
+    look()
+    return () => clearTimeout(wait)
+  }, [item, deleted, end])
 }
 
 const visible = (now: number, direct: boolean) => (item: Item) =>
