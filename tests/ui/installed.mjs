@@ -177,6 +177,18 @@ try {
     say('Messages go both ways after the update')
     await call(phone, friend, '5-call-after-the-update')
   }
+  const wanted = process.env.VERSION
+  check(!wanted || (await phone.page.evaluate(() => window.__TAURI_INTERNALS__.invoke('plugin:app|version'))) === wanted, `the app isn’t version ${wanted}`)
+  // Its server says that 9.9.9 is out.
+  if (process.env.NACRE_TEST_NEWEST) {
+    await phone.back()
+    await phone.button('Settings').last().click()
+    await phone.page.locator('.settings .row', { hasText: `Version ${process.env.NACRE_TEST_NEWEST} is out` }).waitFor()
+    await phone.page.getByTestId('version').scrollIntoViewIfNeeded()
+    check((await phone.page.getByTestId('version').textContent()) === `Nacre ${wanted}`, 'the settings don’t say which version this is')
+    picture('6-settings')
+    say('The settings say which version this is, and that a newer one is out')
+  }
   // Closed for good and opened again.
   shell('am', 'force-stop', APP)
   phone = await open()

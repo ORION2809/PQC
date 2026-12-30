@@ -1,1 +1,34 @@
-PLACEHOLDER @VERSION@ @KEY@ @SUM@
+**This is an early version, for trying out and not for secrets.** Nobody outside the project has reviewed its encryption. Please don't use it for anything that could hurt someone if it were read.
+
+Nacre Chat is an app for chats and calls on a server that you or someone you know runs. There is no public server behind it.
+
+## If you run the server
+
+1. [Set up your own server](https://orion2809.github.io/PQC/self-host-encrypted-chat/) on one Ubuntu 24.04 machine.
+2. Make an invite code for each person with `sudo nacre-invite`.
+3. Send your people three things: your server's name, their code, and this address, which always has the newest app: <https://github.com/ORION2809/PQC/releases/latest/download/Nacre-android.apk>
+
+## If someone invited you
+
+1. On your Android phone (Android 9 or later), download **Nacre-android.apk** below and open it.
+2. Android asks whether your browser may install apps. Allow it, go back and press *Install*. If Play Protect says that it doesn't know the app, look at the fingerprint below first, then choose to install it anyway. Afterwards you can take the browser's permission away again.
+3. Type the server's name and your invite code. Keep the recovery key that you get: nobody can reset it for you.
+
+**You have an older version already?** Install this one over it. Your chats stay. Don't remove the old app first, because it holds your only copy of older messages.
+
+## Is it the right file?
+
+- SHA-256 of the file: `@SUM@`
+- SHA-256 of the key that signed it: `@KEY@`
+
+## What to expect
+
+- Messages and files leave the server after 30 days, unless whoever runs it chose otherwise. Your phone keeps them.
+- Nothing arrives after you swipe the app away, until you open it again.
+- The app can't talk to Element, Signal or anything else.
+- This version was installed, used for chats and video calls, and updated on emulators with Android 9 to 16 before it came here, also with someone who still had the version before it.
+- The server can see who talks to whom and when. [The full list](https://orion2809.github.io/PQC/what-a-chat-server-sees/)
+
+A bug: [open an issue](https://github.com/ORION2809/PQC/issues). A weakness: please use *Security → Report a vulnerability* and not a public issue.
+
+Version @VERSION@. Built and tested by GitHub from the commit below. Most of the code was written with AI. Apache License 2.0; the licences of all parts are in the app under Settings, Licences.
