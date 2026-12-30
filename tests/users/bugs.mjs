@@ -4803,6 +4803,28 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: refused.length ? refused.some(({ error }) => !/no space left/.test(error)) : null, seen: said }
     },
   },
+  B224: {
+    words: 'Someone writes while this person’s disk is full, and from then on starting a chat gives no answer; leaving a group only says that it couldn’t be saved',
+    async run({ ann, ben }, c) {
+      const ask = (who, command, args = {}) => Promise.race([wait(16_000).then(() => ({ error: 'no answer' })), who.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => ({ error: error.message })), [command, args])])
+      const tim = (c.people.tim ?? (await c.add('tim', ['desktop']))).gadgets[0]
+      const room = await c.together(ann.owner, [tim.owner, ben.owner], 'Full disk'), seen = {}
+      const invited = (await ask(tim, 'rooms.start_group', { name: 'Come in', people: [ann.owner.user] })).room
+      await until(async () => (await ann.rooms())?.find((one) => one.id === invited)?.invited, 15_000)
+      await ask(tim, 'timeline.open', { room }); ann.engine.fullDisk(true)
+      try {
+        // Its key reaches the device, and can't be saved.
+        await ask(tim, 'timeline.send', { room, text: 'the first', mentions: [] }); await wait(3000)
+        seen.accept = await ask(ann, 'rooms.accept', { room: invited })
+        seen.group = await ask(ann, 'rooms.start_group', { name: 'Not now', people: [tim.owner.user] })
+        seen.start = await ask(ann, 'rooms.start_chat', { user: tim.owner.user }); seen.leave = await ask(ann, 'rooms.leave', { room })
+      } finally { ann.engine.fullDisk(false) }
+      // With space again, everything goes on.
+      seen.opens = await until(async () => { const said = await ask(ann, 'timeline.open', { room }); return said.items?.some((one) => one.text === 'the first') }, 20_000) === true
+      seen.after = (await ask(ann, 'rooms.start_chat', { user: tim.owner.user })).room ? 'started' : 'no'
+      return { there: !['group', 'start', 'leave'].every((one) => /no space left/.test(seen[one]?.error)) || !seen.opens || seen.after !== 'started', seen }
+    },
+  },
   B212: {
     words: 'Someone blocks a person whose messages in a group they haven’t read: nobody sees those messages any more, but the group counts them as unread for ever',
     async run({ ann }, c) {

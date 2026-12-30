@@ -205,7 +205,10 @@ impl Engine {
         let mut tries = 0;
         let answer = loop {
             let from = Instant::now();
-            let answer = self.carry_out(area, command, args.clone()).await;
+            let answer = tokio::select! {
+                answer = self.carry_out(area, command, args.clone()) => answer,
+                full = self.waits_for_space(area) => Err(full),
+            };
             let brief = |error: &Error| {
                 ["offline", "slow_down"].contains(&error.code)
                     && from.elapsed() < Duration::from_secs(2)
@@ -231,6 +234,28 @@ impl Engine {
             return Err(Error::new("locked", "Unlock the app first."));
         }
         answer?.ok_or_else(|| Error::bad_request(format!("Unknown command {command}")))
+    }
+
+    /// What arrives while the disk is full is held until there's space, and with it the keys. Some
+    /// commands need those, and wait with it. Whoever gave one hears why, instead of nothing.
+    /// Making an account or keys is never broken off in the middle.
+    async fn waits_for_space(&self, area: &str) -> Error {
+        if !["rooms", "people", "timeline"].contains(&area) {
+            return std::future::pending().await;
+        }
+        loop {
+            tokio::time::sleep(Duration::from_secs(7)).await;
+            let file = self.0.dir.join("space.tmp");
+            let written = tokio::fs::write(&file, vec![0; 256 * 1024]).await;
+            let _ = tokio::fs::remove_file(&file).await;
+            if let Some(full) = written
+                .err()
+                .as_ref()
+                .and_then(|error| error::of_a_full_disk(error))
+            {
+                return full;
+            }
+        }
     }
 
     async fn carry_out(&self, area: &str, command: &str, args: Value) -> Result<Option<Value>> {
