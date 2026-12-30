@@ -426,6 +426,10 @@ impl Engine {
                     .map_err(|error| Error::new("internal", error.to_string()))?;
                 Some(json!({ "cancelled": cancelled }))
             }
+            "timeline.hush_reads" => {
+                active.reads.hush(&active.client).await;
+                done()
+            }
             "timeline.read" => {
                 #[derive(Deserialize)]
                 struct Read {

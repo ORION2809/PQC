@@ -152,8 +152,10 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
       if (words === editing.item.text) return
       const change = { room: room.id, event, transaction, text: words, mentions: mentionsOf(words) }
       const answer = await attempt(run<{ newcomers?: string[] } | null>('timeline.edit', change).then((answer) => answer ?? {}))
-      if (answer?.newcomers?.length && latest.current.here) {
+      if (answer?.newcomers?.length) {
         const { newcomers } = answer
+        // The writer has left the chat already. Without a word they would believe that it went out.
+        if (!latest.current.here) return say(`The change wasn’t sent: ${newcomers.length === 1 ? `${nameOf(newcomers[0])} joined` : `${newcomers.length} people joined`} after that message. Edit it again to decide.`, 'error')
         return setNewcomers({ people: newcomers, done: async (yes) => {
           const went = yes && (await attempt(run('timeline.edit', { ...change, also_newcomers: true }).then(() => true)))
           if (!went) again.current.set(nameOfItem(editing.item), words)

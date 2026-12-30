@@ -82,6 +82,12 @@ impl Reads {
         self.all.lock().expect("not poisoned")
     }
 
+    /// Someone switched read receipts off. What waits to be told isn't for others any more either.
+    pub(crate) async fn hush(&self, client: &Client) {
+        self.all().values_mut().for_each(|read| read.quietly = true);
+        self.save(client).await;
+    }
+
     async fn save(&self, client: &Client) {
         let mut all = self.all().clone();
         all.retain(|_, read| !read.told);
@@ -240,6 +246,7 @@ impl Engine {
         for (id, Read { event, quietly, .. }) in waiting {
             let Some(room) = active.client.get_room(&id) else {
                 active.reads.all().remove(&id);
+                active.reads.save(&active.client).await;
                 continue;
             };
             let kind = if quietly {

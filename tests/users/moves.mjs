@@ -110,6 +110,7 @@ export const MOVES = {
       await g.field.fill(text)
       c.book.mayChange(event, text)
       await g.button('Save').click()
+      await g.sendItToo()
     },
   },
   /** Starts to change one message, then picks another, then stops. The half-written new message must still be there. */

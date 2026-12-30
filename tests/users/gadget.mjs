@@ -61,7 +61,7 @@ function ear({ skew }) {
     if (one.command === 'timeline.open' && ok) ear.follow(one.args.room, ok.session, [], ok.items)
     if (ok?.phase) ear.state = ok
     if (['timeline.typing', 'timeline.save_draft', 'media.get', 'rooms.info', 'trust.changed', 'trust.contact', 'timeline.older', 'calls.members'].includes(one.command) && !error) return
-    tell({ command: one.command, args: one.args, error: error ?? null, room: ok?.room, ms: Math.round(performance.now() - one.at) })
+    tell({ command: one.command, args: one.args, error: error ?? null, asks: Boolean(ok?.newcomers?.length), room: ok?.room, ms: Math.round(performance.now() - one.at) })
   }
   ear.event = (event, data) => {
     if (event === 'rooms.list') ear.rooms = data.rooms
@@ -240,6 +240,19 @@ export class Gadget {
   async close() {
     await this.app?.close().catch(() => {})
     if (this.data) rmSync(this.data, { recursive: true, force: true, maxRetries: 3 })
+  }
+
+  /** A changed message is asked about first when somebody joined after it went out. These people always want it to go. */
+  async sendItToo() {
+    // On a real phone nobody sees whether the engine still thinks about it.
+    let quiet = 0
+    const asked = await until(async () => {
+      const now = await this.look()
+      if (now.dialogs.some((one) => one.startsWith('Send it to '))) return 'asked'
+      quiet = now.waiting?.some((one) => one.command === 'timeline.edit') ? 0 : quiet + 1
+      return quiet > 5
+    }, 5000, 100)
+    if (asked === 'asked') await this.button('Send').last().click()
   }
 
   /** Everything that lies on top goes away, the way a person does it. */

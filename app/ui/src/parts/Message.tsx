@@ -1,4 +1,4 @@
-import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, FileText, Forward, Hourglass, LockKeyholeOpen, Pause, Pencil, Phone, PhoneMissed, Play, RotateCcw, ShieldAlert, SmilePlus, Trash2, TriangleAlert, Video } from 'lucide-react'
+import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, FileText, Forward, Hourglass, LockKeyholeOpen, Pause, Pencil, Phone, PhoneMissed, Play, RotateCcw, ShieldAlert, SmilePlus, Trash2, TriangleAlert, UserRound, Video } from 'lucide-react'
 import { type MouseEvent, type ReactNode, memo, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { run } from '../engine'
@@ -75,6 +75,8 @@ type Props = {
 export const MessageRow = memo(function MessageRow({ item, room, direct, over, me, nameOf, firstOfGroup, lastOfGroup, twin, readBy, read, quoteOver, ended, onReply, onEdit, onJump }: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number; marked?: string; link?: string } | null>(null)
   const marked = useRef('')
+  /** A phone shows no words beside the finger, so who reacted and who has read it stand in a menu too. */
+  const [who, setWho] = useState<{ x: number; y: number; people: string[] } | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [forwarding, setForwarding] = useState(false)
   const hold = useHold(({ x, y, target }) => isMessage && setMenu({ x, y, link: linkAt(target) }))
@@ -129,9 +131,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
         {item.reactions?.length > 0 && (
           <div className="reactions">
             {item.reactions.slice(0, MOST).map(({ key, mine, people }) => (
-              <button key={key} type="button" aria-pressed={mine} onClick={() => react(key)} disabled={over} title={people.slice(0, MOST).map((one) => (one === me ? 'You' : nameOf(one))).join(', ')} aria-label={`${[...key].slice(0, 16).join('')}, ${people.slice(0, MOST).map((one) => (one === me ? 'you' : nameOf(one))).join(', ')}`}>
-                {[...key].slice(0, 16).join('')}{people.length > 1 && <small>{people.length}</small>}
-              </button>
+              <Reaction key={key} sign={[...key].slice(0, 16).join('')} mine={mine} names={people.slice(0, MOST).map((one) => (one === me ? 'You' : nameOf(one)))} count={people.length} over={over} onPress={() => react(key)} onWho={(at) => setWho({ ...at, people })} />
             ))}
             {item.reactions.length > MOST && <small>+{item.reactions.length - MOST}</small>}
           </div>
@@ -145,7 +145,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
           </p>
         )}
         {readBy.length > 0 && !direct && (
-          <span className="readers" title={`Read by ${readBy.slice(0, MOST).map(nameOf).join(', ')}${readBy.length > MOST ? ` and ${readBy.length - MOST} more` : ''}`}>
+          <span className="readers" role="button" tabIndex={0} aria-label="Read by" onClick={(event) => setWho({ ...spot(event), people: readBy })} onKeyDown={(event) => event.key === 'Enter' && setWho({ ...spot({ clientX: 0, clientY: 0, currentTarget: event.currentTarget }), people: readBy })} title={`Read by ${readBy.slice(0, MOST).map(nameOf).join(', ')}${readBy.length > MOST ? ` and ${readBy.length - MOST} more` : ''}`}>
             {readBy.slice(0, 5).map((user) => <Avatar key={user} name={nameOf(user)} seed={user} size={16} />)}
           </span>
         )}
@@ -171,6 +171,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
           ]}
         />
       )}
+      {who && <Who {...who} me={me} nameOf={nameOf} onClose={() => setWho(null)} />}
       {deleting && (
         <Confirm title="Delete for everyone?" action="Delete" danger onDone={async (yes) => {
           if (yes) await attempt(run('timeline.delete', which))
@@ -183,6 +184,22 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
     </div>
   )
 })
+
+function Reaction({ sign, mine, names, count, over, onPress, onWho }: { sign: string; mine: boolean; names: string[]; count: number; over: boolean; onPress: () => void; onWho: (at: { x: number; y: number }) => void }) {
+  const hold = useHold(onWho)
+  return (
+    <button type="button" aria-pressed={mine} onClick={onPress} disabled={over} title={names.join(', ')} aria-label={`${sign}, ${names.map((one) => (one === 'You' ? 'you' : one)).join(', ')}`} {...hold} onContextMenu={(event) => { event.preventDefault(); onWho(spot(event)) }}>
+      {sign}{count > 1 && <small>{count}</small>}
+    </button>
+  )
+}
+
+function Who({ x, y, people, me, nameOf, onClose }: { x: number; y: number; people: string[]; me: string; nameOf: (user: string) => string; onClose: () => void }) {
+  const all = people.slice(0, MOST).map((user) => ({ user, name: user === me ? 'You' : nameOf(user) }))
+  const label = ({ user, name }: (typeof all)[number]) => (all.filter((one) => one.name === name).length > 1 ? `${name} (${user})` : name)
+  const more = people.length - all.length
+  return <Menu at={{ x, y }} onClose={onClose} entries={[...all.map(label), ...(more ? [`${more} more`] : [])].map((label) => ({ icon: UserRound, label, run: () => {} }))} />
+}
 
 const copy = (text: string) => navigator.clipboard.writeText(text).then(() => say('Copied'), () => say('That couldn’t be copied.', 'error'))
 const linkAt = (target: EventTarget) => (target as Element).closest<HTMLAnchorElement>('a[href]')?.href

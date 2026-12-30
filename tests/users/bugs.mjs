@@ -4092,6 +4092,79 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { cleo.engine.line.set('good'); await wait(500); await run('account.set_profile', { name: was }); await run('account.profile') }
     },
   },
+  B188: {
+    words: 'On a phone there’s no way to see who gave a reaction in a group, or who has read a message',
+    async run({ ann, ben, cleo }, c) {
+      const run = (g, command, args = {}) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const room = await c.together(ben.owner, [ann.owner, cleo.owner], 'Who was it')
+      await c.move(ben, 'say', { room, text: 'who comes along?' }); await ben.enter(room)
+      const event = await until(async () => (await ben.messages()).find((one) => one.text === 'who comes along?')?.event, 10_000)
+      for (const g of [ann, cleo]) { await until(async () => (await run(g, 'timeline.open', { room })).items?.some((one) => one.event === event), 15_000); await run(g, 'timeline.react', { room, event, key: '👍' }) }
+      const chip = ben.page.locator(`.message[data-event="${event}"] .reactions button`).first()
+      if (!(await until(async () => (await chip.count()) && (await chip.innerText()).includes('2'), 15_000))) return { there: null, seen: 'the reactions didn’t come' }
+      const menu = () => ben.page.locator('.menu [role=menuitem]').allInnerTexts()
+      const lifted = await chip.evaluate(async (target) => {
+        const { left, top, width, height } = target.getBoundingClientRect(), one = new Touch({ identifier: 1, target, clientX: left + width / 2, clientY: top + height / 2 })
+        const tell = (type) => target.dispatchEvent(new TouchEvent(type, { touches: type === 'touchend' ? [] : [one], changedTouches: [one], bubbles: true, cancelable: true }))
+        tell('touchstart'); await new Promise((next) => setTimeout(next, 650)); return tell('touchend')
+      })
+      const reacted = await menu(); await ben.page.keyboard.press('Escape'); await wait(300)
+      for (const g of [ann, cleo]) await run(g, 'timeline.read', { room })
+      const readers = ben.page.locator('.readers').last(), read = []
+      if (await until(() => readers.count(), 10_000)) { await wait(800); await readers.click({ timeout: 3000 }).catch(() => {}); await wait(300); read.push(...await menu()); await ben.page.keyboard.press('Escape') }
+      const both = (all) => all.length === 2 && ['Ann', 'Cleo'].every((name) => all.some((one) => one.includes(name)))
+      return { there: !both(reacted) || lifted || !both(read), seen: { reacted, lifted, read } }
+    },
+  },
+  B189: {
+    words: 'Whoever changes a message and leaves the chat at once isn’t told that the change didn’t go out, because the app wanted to ask something first',
+    async run({ ann, ben, cleo }, c) {
+      const room = await c.together(ann.owner, [cleo.owner], 'Changed in a hurry'), other = await c.together(ann.owner, [cleo.owner], 'Another one')
+      await c.move(ann, 'say', { room, text: 'at eight' })
+      const event = await until(async () => (await ann.messages()).find((one) => one.text === 'at eight')?.event, 15_000)
+      const said = await ann.page.evaluate(([room, user]) => window.ear.run('rooms.invite', { room, user }).then(() => 'done', (error) => error.message), [room, ben.owner.user])
+      if (!event || said !== 'done') return { there: null, seen: { event, said } }
+      await wait(2500)
+      // The engine takes a moment to answer, as it does when it has to ask the server who is in the group.
+      await ann.page.addInitScript(() => {
+        const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(WebSocket.prototype), 'onmessage'), send = WebSocket.prototype.send
+        const slow = new Set()
+        WebSocket.prototype.send = function (text) { const { id, command } = JSON.parse(text); if (command === 'timeline.edit') slow.add(id); send.call(this, text) }
+        Object.defineProperty(WebSocket.prototype, 'onmessage', { set(heard) { set.call(this, (event) => (slow.has(JSON.parse(event.data).id) ? setTimeout(() => { window.lateEdit = 'came'; heard(event) }, 3000) : heard(event))) } })
+      })
+      await ann.crash(100); await ann.enter(room)
+      await until(async () => (await ann.messages()).some((one) => one.event === event), 15_000)
+      await ann.menu(event, 'Edit'); await ann.field.fill('at nine'); await ann.button('Save').click(); await ann.enter(other)
+      const gone = !(await ann.page.evaluate(() => window.lateEdit)), came = await until(() => ann.page.evaluate(() => window.lateEdit), 15_000)
+      const told = await until(async () => (await ann.look()).toasts.some((one) => one.text.includes('wasn’t sent')), 3000, 50)
+      const { toasts, dialogs } = await ann.look()
+      return { there: gone && came ? !told : null, seen: { gone, toasts, dialogs } }
+    },
+  },
+  B190: {
+    words: 'What someone read without a connection is told to the others afterwards, though they switched read receipts off meanwhile',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], 'Not your business')
+      try {
+        await ben.home()
+        await ann.move('say', { room, text: 'did you see this?' })
+        const unread = async () => (await ben.rooms())?.find((one) => one.id === room)?.unread
+        if (!(await until(async () => (await unread()) === 1, 15_000))) return { there: null, seen: 'it didn’t arrive' }
+        ben.engine.line.set('cut'); await wait(1500)
+        await ben.enter(room); await wait(1500); await ben.home()
+        await settings(ben, 'Notifications')
+        const receipts = ben.page.getByRole('switch', { name: /Read receipts/ }); await wait(500)
+        await receipts.click(); await wait(500)
+        const off = (await receipts.getAttribute('aria-checked')) === 'false'
+        ben.engine.line.set('good'); await ben.home()
+        // The own devices hear of it. When the server has it, the others would have it too.
+        const known = await until(() => ben.page.evaluate(async (room) => { const { items } = await window.ear.run('timeline.open', { room }); return items.length > 0 }, room), 45_000)
+        await wait(12_000)
+        const seen = await ann.page.evaluate((room) => window.ear.run('timeline.open', { room }).then(({ items }) => items.find((one) => one.text === 'did you see this?')?.read_by), room)
+        return { there: off && known ? Boolean(seen?.length) : null, seen: { off, known, seen, unread: await unread() } }
+      } finally { ben.engine.line.set('good'); await ben.page.evaluate(() => localStorage.removeItem('read-receipts')); await ben.reload() }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
