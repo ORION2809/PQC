@@ -4639,6 +4639,27 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { for (const g of [ann, cleo]) if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
     },
   },
+  B212: {
+    words: 'Someone blocks a person whose messages in a group they haven’t read: nobody sees those messages any more, but the group counts them as unread for ever',
+    async run({ ann }, c) {
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => ({ error: error.message })), [command, args])
+      // People whom no other test needs unblocked.
+      const pest = (c.people.pia ?? (await c.add('pia', ['desktop']))).gadgets[0], friend = (c.people.finn ?? (await c.add('finn', ['desktop']))).gadgets[0], seen = {}
+      const room = await c.together(ann.owner, [pest.owner, friend.owner], 'With a pest'), other = await c.together(ann.owner, [friend.owner], 'Without')
+      const row = async () => { const one = (await ann.rooms())?.find((one) => one.id === room); return one && { unread: one.unread, words: one.preview?.content?.text ?? one.preview?.content?.kind ?? null } }
+      const say = async (who, text) => { await ask(who, 'timeline.open', { room }); await ask(who, 'timeline.send', { room, text, mentions: [] }) }
+      try {
+        await ann.enter(other)
+        await say(friend, 'hello there'); await say(pest, 'one'); await say(pest, 'two'); await say(pest, 'three')
+        if (!(await until(async () => (await row())?.unread === 4, 20_000))) return { there: null, seen: { before: await row() } }
+        await ask(ann, 'people.block', { user: pest.owner.user, on: true })
+        await until(async () => { const now = await row(); return now.unread === 1 }, 10_000); seen.blocked = await row()
+        await say(friend, 'are you there?'); await until(async () => (await row()).unread === 2, 10_000); seen.more = await row()
+        await ann.enter(room); await wait(1500); await ann.enter(other); await until(async () => (await row()).unread === 0, 10_000); seen.read = await row()
+        return { there: seen.blocked.unread !== 1 || seen.more.unread !== 2 || seen.read.unread !== 0, seen }
+      } finally { await ask(ann, 'people.block', { user: pest.owner.user, on: false }) }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

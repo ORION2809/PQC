@@ -236,7 +236,7 @@ impl RoomEventCacheState {
     async fn all_unread(&self) -> Option<ReadReceipts> {
         let room = self.weak_room.get()?;
         let client = room.client();
-        let event_filter = RoomReadReceiptEventFilter::new(self, client.state_store());
+        let event_filter = RoomReadReceiptEventFilter::new(self, &client);
         let mut read_receipts = room.read_receipts().clone();
 
         compute_unread_counts(
@@ -262,7 +262,7 @@ impl RoomEventCacheState {
     /// Those of them that aren't in memory. Not part of the upstream SDK.
     fn unread_out_of_memory(&self, unread: &ReadReceipts) -> Option<UnreadBefore> {
         let client = self.weak_room.get()?.client();
-        let event_filter = RoomReadReceiptEventFilter::new(self, client.state_store());
+        let event_filter = RoomReadReceiptEventFilter::new(self, &client);
 
         UnreadBefore::new(&self.own_user_id, &self.room_linked_chunk, &event_filter, unread)
     }
@@ -1212,7 +1212,7 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         let mut read_receipts = prev_read_receipts.clone();
 
         let client = room.client();
-        let event_filter = RoomReadReceiptEventFilter::new(&self.state, client.state_store());
+        let event_filter = RoomReadReceiptEventFilter::new(&self.state, &client);
 
         compute_unread_counts(
             &self.state.own_user_id,

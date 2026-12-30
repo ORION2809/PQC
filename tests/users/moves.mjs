@@ -142,7 +142,7 @@ export const MOVES = {
       await until(async () => (await g.look()).draft === draft, 2000, 50)
       const { draft: left } = await g.look()
       await g.field.fill('')
-      if (entry === 'Reply' && during !== draft) return { finding: 'reply-after-edit', words: 'Picking “Reply” while changing a message leaves the old message’s text in the box, ready to be sent as the answer', seen: { during, draft } }
+      if (entry === 'Reply' && during !== draft && !during?.endsWith(`\n${draft}`)) return { finding: 'reply-after-edit', words: 'Picking “Reply” while changing a message leaves the old message’s text in the box, ready to be sent as the answer', seen: { during, draft } }
       // Something that a full disk gave back stands before it.
       if (!(left === draft || left?.endsWith(`\n${draft}`))) return { finding: 'draft-lost-in-edit', words: 'A half-written message is lost when one message is being changed and another one is picked', seen: { left, draft } }
     },

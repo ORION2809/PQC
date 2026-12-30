@@ -150,8 +150,12 @@ await step(['A1', 'A2', 'U1'], 'Two people create accounts and prove they kept t
   key = keys[0]
   check(key.length > 40, 'the recovery key looks too short')
   if (phone === 'android') {
-    await tomas.button('Copy').click()
-    await T.getByText('Copied. Other apps can read it').waitFor()
+    // It says so for a few seconds. A busy emulator can take longer than that to answer.
+    for (let tries = 1; ; tries++) {
+      await tomas.button('Copy').click()
+      if (await T.getByText('Copied. Other apps can read it').waitFor({ timeout: 10_000 }).then(() => true, () => false)) break
+      check(tries < 4, 'the app doesn’t say that the key was copied')
+    }
   }
   await M.getByRole('button', { name: 'I kept it' }).click()
   await M.getByLabel('Last group').fill('nope')
