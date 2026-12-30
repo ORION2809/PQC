@@ -36,7 +36,7 @@ function askOnce() {
   if (!/Android/.test(navigator.userAgent) || !('Notification' in window) || localStorage.getItem('notifications-asked')) return
   if (!notify.get().on || !rooms.get()?.length || !recoveryKept.get() || !inView()) return
   localStorage.setItem('notifications-asked', 'true')
-  if (Notification.permission !== 'granted') void allowNotifications().catch(() => {})
+  void allowNotifications().catch(() => {})
 }
 
 /** Shows what's new while the app runs. Nothing about it leaves the device. */
@@ -91,53 +91,62 @@ function show(room: RoomSummary, me: string) {
     : show_content
       ? gist(room.preview?.content, me, room.preview?.sender, room.preview?.name)
       : 'New message'
-  const note = post(room, body, room.id)
-  if (note) shown.set(room.id, { at: room.at ?? 0, note })
+  const close = post(room, body, room.id)
+  if (close) shown.set(room.id, { at: room.at ?? 0, close })
 }
 
 /** The last notification of each chat, and when what it says was written. */
-const shown = new Map<string, { at: number; note: Notification }>()
+const shown = new Map<string, { at: number; close: () => void }>()
 
 function takeBack(room: string) {
-  const { note } = shown.get(room)!
+  shown.get(room)!.close()
   shown.delete(room)
-  if (inApp && PHONE) remove([room])
-  // On a computer the app's notifications belong to the system, and this one can't be reached.
-  else if (!inApp) note.close()
 }
 
-function remove(tags: string[]) {
+/** Windows and Macs keep theirs until the person takes them away. */
+async function remove(tags: string[]) {
   const notifications = tags.map((tag) => ({ id: number(tag) }))
-  void import('@tauri-apps/api/core').then(({ invoke }) => invoke('plugin:notification|remove_active', { notifications })).catch(() => {})
+  await import('@tauri-apps/api/core').then(({ invoke }) => invoke('plugin:notification|remove_active', { notifications })).catch(() => {})
 }
 
 /** Someone calls, or called and nobody answered. */
 export function showCall(room: RoomSummary, body: string) {
   if (room.muted || inView()) return
-  const note = post(room, body, `call ${room.id}`)
-  if (note) calls.set(room.id, note)
+  const close = post(room, body, `call ${room.id}`)
+  if (close) calls.set(room.id, close)
 }
-const calls = new Map<string, Notification>()
+const calls = new Map<string, () => void>()
 
 /** Someone answered or declined, here or on another device. Then nothing rings any more. */
 export function endCall(room: string) {
-  if (inApp && PHONE) remove([`call ${room}`])
-  else if (!inApp) calls.get(room)?.close()
+  // An app that started again doesn't know what it showed before.
+  if (inApp) void remove([`call ${room}`])
+  else calls.get(room)?.()
   calls.delete(room)
 }
 
-function post(room: RoomSummary, body: string, tag: string) {
+/** Shows it, and gives back what takes it away again. */
+function post(room: RoomSummary, body: string, tag: string): (() => void) | undefined {
   const { on, show_content } = notify.get()
   if (!on || !('Notification' in window) || Notification.permission !== 'granted') return
-  // A phone needs a number and a drawing of one color. It gives the chat back when someone taps.
-  const phone = { id: number(tag), icon: 'ic_stat_nacre', extra: { room: room.id } }
-  const note = new Notification(show_content ? room.name : 'Nacre', { body: LINUX ? unmarked(body) : body, tag, silent: false, ...(PHONE ? phone : { icon: './icon.svg' }) })
-  note.onclick = () => {
-    window.focus()
-    follow(room.id)
-    note.close()
+  const title = show_content ? room.name : 'Nacre'
+  const words = { body: LINUX ? unmarked(body) : body, tag, silent: false }
+  if (!inApp) {
+    const note = new Notification(title, { ...words, icon: './icon.svg' })
+    note.onclick = () => {
+      window.focus()
+      follow(room.id)
+      note.close()
+    }
+    return () => note.close()
   }
-  return note
+  // The system knows it by a number, and gives the chat back when someone presses it. A phone wants a drawing of one color.
+  const phone = PHONE && { icon: 'ic_stat_nacre', ...(sorted && { channelId: tag === room.id ? 'messages' : 'calls' }) }
+  const show = () => void new Notification(title, { ...words, id: number(tag), extra: { room: room.id }, ...phone } as NotificationOptions)
+  // On Linux the older one of the same chat would stay next to it.
+  if (LINUX) void remove([tag]).then(show)
+  else show()
+  return () => void remove([tag])
 }
 
 /** Many desktops on Linux read the text of a notification as a little page, with links and pictures. */
@@ -146,7 +155,20 @@ const LINUX = inApp && !PHONE && navigator.userAgent.includes('Linux')
 /** The same number for the same words, so that a newer notification takes the place of an older one. */
 const number = (text: string) => [...text].reduce((sum, letter) => (Math.imul(sum, 31) + letter.codePointAt(0)!) | 0, 7)
 
-if (inApp && PHONE) {
+/** Android knows the two kinds below. It shows nothing of a kind that it doesn't know. */
+let sorted = false
+if (inApp && /Android/.test(navigator.userAgent)) {
+  // Without a kind of its own, a notification only waits in the list up there, and someone who looks at
+  // another app never sees that it rings. The person can change each of them in Android's settings.
+  void import('@tauri-apps/api/core').then(async ({ invoke }) => {
+    for (const [id, name] of [['messages', 'Messages'], ['calls', 'Calls']]) {
+      await invoke('plugin:notification|create_channel', { id, name, importance: 4, vibration: true, lights: true })
+    }
+    sorted = true
+  }).catch(() => {})
+}
+
+if (inApp) {
   void import('@tauri-apps/api/core').then(({ addPluginListener }) => {
     void addPluginListener('notification', 'actionPerformed', ({ notification }: { notification?: { extra?: { room?: string } } }) => {
       if (notification?.extra?.room) follow(notification.extra.room)
@@ -155,7 +177,7 @@ if (inApp && PHONE) {
     const seen = () => {
       const room = openRoom.get()
       if (!room || !inView()) return
-      remove([room, `call ${room}`])
+      void remove([room, `call ${room}`])
     }
     openRoom.subscribe(seen)
     document.addEventListener('visibilitychange', seen)

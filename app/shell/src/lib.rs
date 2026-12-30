@@ -165,6 +165,14 @@ fn allow_test_servers<R: tauri::Runtime>(mut context: tauri::Context<R>) -> taur
     context
 }
 
+#[cfg(desktop)]
+fn to_front(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "linux")]
@@ -186,10 +194,7 @@ pub fn run() {
     // Two of them on the same files would each miss what the other one got.
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-        }
+        to_front(app)
     }));
     #[cfg(feature = "test-driver")]
     let builder = builder
@@ -227,6 +232,13 @@ pub fn run() {
         .build(context)
         .expect("the window can be opened")
         .run(|_app, _event| {
+            // Whoever clicks a notification wants to see the chat, and the page opens it.
+            #[cfg(desktop)]
+            if matches!(_event, tauri::RunEvent::Ready) {
+                use tauri_plugin_notification::NotificationExt;
+                let app = _app.clone();
+                let _ = _app.notification().on_action(move |_| to_front(&app));
+            }
             #[cfg(target_os = "ios")]
             if matches!(_event, tauri::RunEvent::Ready) {
                 cover::install();

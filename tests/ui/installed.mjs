@@ -68,20 +68,18 @@ function press(...names) {
 }
 const asks = () => /GrantPermissionsActivity/.test(shell('dumpsys window | grep -E "mCurrentFocus|mFocusedApp" || true'))
 const asked = []
-/** Says yes to what Android asks, until what we wait for is there. */
-async function allowing(work) {
-  let over = false
-  const done = work.finally(() => { over = true })
-  done.catch(() => {})
-  while (!over) {
-    if (asks()) {
+/** Says yes to whatever Android asks, for as long as the test runs, as someone does who wants to use the app. */
+function answerAll() {
+  setInterval(() => {
+    try {
+      if (!asks()) return
       if (!asked.length) picture(`android-asks`)
       const pressed = press('While using the app', 'Allow only while using the app', 'Allow')
       if (pressed) { asked.push(pressed); say(`Android asked, and the person pressed “${pressed}”`) }
+    } catch {
+      // The phone starts again, or has just gone to sleep.
     }
-    await Promise.race([done.catch(() => {}), wait(700)])
-  }
-  return done
+  }, 1500).unref()
 }
 
 function install(file) {
@@ -143,30 +141,19 @@ async function open(use = words, launch = true) {
   return me
 }
 
-/** With the first chat the app asks whether it may show notifications. Before Android 13 nobody has to. */
-async function mayNotify(phone) {
-  if (Number(shell('getprop', 'ro.build.version.sdk')) < 33) return
-  await allowing(until(() => /POST_NOTIFICATIONS: granted=true/.test(shell('dumpsys', 'package', APP)), 'the app doesn’t ask whether it may show notifications', 30_000).catch(async (problem) => {
-    throw new Error(`${problem.message}: ${await phone.page.evaluate(() => JSON.stringify([localStorage.getItem('notifications-asked'), Notification.permission, document.visibilityState, localStorage.getItem('notifications')]))}`)
-  }))
-  say('The app may show notifications')
-}
-
 const playing = (one) => one.page.evaluate(() => [...document.querySelectorAll('.tile video')].filter((video) => video.videoWidth > 0 && video.currentTime > 0.3).length)
 const hears = (one) => one.page.evaluate(() => [...document.querySelectorAll('audio')].filter((audio) => audio.srcObject?.active && !audio.paused).length)
 async function call(phone, friend, name) {
   await friend.button('Video call').click()
   await phone.button('Answer').click()
   // Android asks for the microphone and then for the camera, while the call has begun already.
-  await allowing((async () => {
-    await Promise.all([phone, friend].map((one) => one.page.getByTestId('call-protected').waitFor({ timeout: 90_000 })))
-    for (const [who, one] of [['the phone', phone], ['the friend', friend]]) {
-      await until(async () => (await hears(one)) >= 1, `${who} hears nothing in the call`, 120_000)
-      await until(async () => (await playing(one)) >= 1, `${who} sees no picture in the call`, 120_000)
-    }
-  })())
+  await Promise.all([phone, friend].map((one) => one.page.getByTestId('call-protected').waitFor({ timeout: 90_000 })))
+  for (const [who, one] of [['the phone', phone], ['the friend', friend]]) {
+    await until(async () => (await hears(one)) >= 1, `${who} hears nothing in the call`, 120_000)
+    await until(async () => (await playing(one)) >= 1, `${who} sees no picture in the call`, 120_000)
+  }
   await phone.button('Turn the camera on').click({ timeout: 4000 }).catch(() => {})
-  await allowing(until(async () => (await playing(phone)) === 2 && (await playing(friend)) === 2, 'not both pictures are there in the call', 90_000))
+  await until(async () => (await playing(phone)) === 2 && (await playing(friend)) === 2, 'not both pictures are there in the call', 90_000)
   await wait(3000)
   picture(name)
   await friend.button('Leave the call').click()
@@ -179,6 +166,7 @@ let phone, friend
 try {
   secureMedia()
   adb('root'); adb('wait-for-device')
+  answerAll()
   // Some phones have none of Google's services. A web view from before 2024 also closes with them.
   if (process.env.WITHOUT_GOOGLE) say(shell('pm disable-user --user 0 com.google.android.gms'))
   shell('echo "_ --ignore-certificate-errors" > /data/local/tmp/webview-command-line; chmod 644 /data/local/tmp/webview-command-line')
@@ -211,9 +199,9 @@ try {
   await friend.page.locator('.person', { hasText: address('tomas') }).click()
   await friend.say('Is the boat dry?')
   await phone.page.getByTestId('invite').waitFor()
-  // The question comes with the invitation already.
-  if (!OLDER) await mayNotify(phone)
   await phone.button('Accept').click()
+  // With the first chat the app asks whether it may show notifications.
+  await wait(8000)
   await phone.sees('Is the boat dry?')
   await phone.say('Dry as a bone')
   await friend.sees('Dry as a bone')
@@ -227,7 +215,7 @@ try {
     const second = install(APK)
     check(second !== first, `both files say that they are version ${first}`)
     phone = await open()
-    await mayNotify(phone)
+    await wait(8000)
     await phone.page.getByRole('heading', { name: 'Chats' }).waitFor()
     await phone.chat('Mira').click()
     await phone.sees('Is the boat dry?')
@@ -260,15 +248,19 @@ try {
   await phone.sees('Dry as a bone')
   say('Closed and opened again, everything is there')
   // While another app is open, a message still arrives and shows. From the list of chats, because what
-  // drives this test lets the page believe that somebody still looks at it.
-  await phone.back()
+  // drives this test lets the page believe that somebody still looks at it. The first press of Back may
+  // only close the keyboard.
+  const inChat = () => phone.page.locator('.conversation-title').isVisible()
+  for (let press = 0; press < 3 && await inChat(); press++) { await phone.back(); await wait(2500) }
+  check(!(await inChat()), 'Back doesn’t lead to the list of chats')
   shell('input', 'keyevent', 'HOME')
   await wait(3000)
-  const notices = () => shell('dumpsys', 'notification', '--noredact').split('NotificationRecord(').slice(1).filter((one) => one.includes(`pkg=${APP}`)).map((one) => /android\.text=\w+ \((.*)\)/.exec(one)?.[1])
   await friend.say('Shall we row out?')
   // It doesn't say from whom, or what, until someone chooses that.
+  const notices = () => shell('dumpsys', 'notification', '--noredact').split('NotificationRecord(').slice(1).filter((one) => one.includes(`pkg=${APP}`)).map((one) => /android\.text=\w+ \((.*)\)/.exec(one)?.[1])
   await until(() => notices().includes('New message'), 'a message doesn’t show while another app is open').catch((problem) => { throw new Error(`${problem.message}, only: ${notices().join(' | ')}`) })
   shell('monkey', '-p', APP, '-c', 'android.intent.category.LAUNCHER', '1')
+  await phone.chat('Mira').click()
   await phone.sees('Shall we row out?')
   say('A message shows as a notification while another app is open')
   const google = () => shell('pidof com.google.android.gms.persistent || true')

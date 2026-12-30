@@ -20,7 +20,7 @@ export class Phone extends Gadget {
     this.kind = kind
   }
   async open() {
-    const it = await device(this.kind, this.engine.line.url)
+    const it = await device(this.kind === 'linux' ? 'desktop' : this.kind, this.engine.line.url)
     Object.assign(this, { app: it.app, page: it.page, back: it.back, it })
     // Clicks on a phone wait three quarters of a minute, and then something is really wrong.
     this.page.keyboard = { press: async (key) => { if (key === 'Escape') await this.page.evaluate(() => window.nacreBack()) } }

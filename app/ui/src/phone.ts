@@ -6,7 +6,7 @@ import { shieldScreenHere, OPEN_WINDOWS } from './system'
 declare global {
   interface Window {
     /** Made by MainActivity.kt. */
-    NacreScreen?: { ready(): void; dark(on: boolean): void; keep(call: boolean, connected: boolean): void; shield(on: boolean): void; copySecret(text: string): void }
+    NacreScreen?: { ready(): void; dark(on: boolean): void; keep(call: boolean, connected: boolean): void; expects(on: boolean): void; shield(on: boolean): void; copySecret(text: string): void }
     nacreBars?: (top: number, bottom: number) => void
     nacreBack?: () => boolean
   }
@@ -61,6 +61,13 @@ if (window.NacreScreen) {
     screen.keep(now !== null, connected)
   }
   for (const store of [call, app, notify, stayConnected]) store.subscribe(keep)
+  // Locked or not: whoever is signed in expects to hear of messages, and has to know when the app is closed.
+  const expect = () => {
+    const { phase } = app.get()
+    if (phase !== 'starting') screen.expects(stayConnected.get() && notify.get().on && ['ready', 'locked'].includes(phase))
+  }
+  for (const store of [app, notify, stayConnected]) store.subscribe(expect)
+  expect()
   keep()
   screen.ready()
 }

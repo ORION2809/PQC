@@ -209,7 +209,7 @@ pub(crate) async fn is_old(room: &Room, event: &EventId) -> bool {
     let sent = on_this_device(room, event)
         .await
         .and_then(|known| known.timestamp());
-    sent.is_none_or(|sent| now().saturating_sub(sent.get().into()) > SURELY_KEPT)
+    sent.is_none_or(|sent| crate::clock::there().saturating_sub(sent.get().into()) > SURELY_KEPT)
 }
 
 /// Delete a message for everyone, with every earlier version of it. The server

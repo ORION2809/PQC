@@ -19,7 +19,7 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
   const context = { world, book, people, lose, signIn, quiet, keep, proves, password: (owner) => owner.password ?? PASSWORD }
   const hear = (g, one) => { book.heard(g, one); heard(g, one) }
   async function gadget(owner, size, name) {
-    const one = ['android', 'ios'].includes(size)
+    const one = ['android', 'ios', 'linux'].includes(size)
       ? new Phone(owner, size, await world.line(`${seed} ${name}`, 8018), hear)
       : new Gadget(owner, await world.device(name, `${seed} ${name}`), size, hear)
     const { engine } = one
