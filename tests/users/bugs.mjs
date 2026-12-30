@@ -4755,6 +4755,28 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: seen.another > 0 || seen.maker > 0 || seen.lower !== 1, seen }
     },
   },
+  B221: {
+    words: 'Someone leaves a group on one device and scrolls up in it on the other one, which hasn’t heard of it: the app doesn’t understand what the server says, and the group goes on as if they were in it',
+    async run({ ann }, c) {
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const { gadgets: [phone, desk] } = c.people.ravi ?? (await c.add('ravi', ['phone', 'desktop']))
+      const room = await c.together(ann.owner, [phone.owner], 'Scrolled up'), row = async () => (await desk.rooms())?.find((one) => one.id === room)
+      try {
+        // This device gets the newest ones only, and what came before them stays at the server.
+        await until(row, 20_000); desk.engine.line.set('nonews')
+        await ask(ann, 'timeline.open', { room }); for (let n = 1; n <= 60; n++) await ask(ann, 'timeline.send', { room, text: `line ${n}`, mentions: [] })
+        desk.engine.line.set('nohistory')
+        if (!(await until(async () => (await row())?.preview?.content.text === 'line 60', 40_000))) return { there: null, seen: 'not all came' }
+        await ask(desk, 'timeline.open', { room }); desk.engine.line.set('nonews')
+        await ask(phone, 'rooms.leave', { room }); await wait(300)
+        const said = await ask(desk, 'timeline.older', { room })
+        if (!said?.error) return { there: null, seen: said }
+        // It stays to be read, because only the server says so.
+        const gone = await until(async () => { const one = await row(); return !one || one.over }, 6000)
+        return { there: !gone || said.error.includes('['), seen: { said, gone: Boolean(gone) } }
+      } finally { desk.engine.line.set('good') }
+    },
+  },
   B212: {
     words: 'Someone blocks a person whose messages in a group they haven’t read: nobody sees those messages any more, but the group counts them as unread for ever',
     async run({ ann }, c) {
