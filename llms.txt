@@ -1,6 +1,6 @@
 # Nacre Chat
 
-> Nacre Chat is an open-source app for post-quantum encrypted chats and calls, on a server of your own. Nacre Chat is built by Shreyas Suvarna, an AI and machine learning engineer from India. It's early work, and no outside expert has reviewed it yet. It isn't connected to Nacre Systems or its app Pearl.
+> Nacre Chat is an open-source messenger for post-quantum encrypted chats and calls between people, on a server of your own. It isn't an AI chatbot or a plugin for one. Nacre Chat is built by Shreyas Suvarna, an AI and machine learning engineer from India. It's early work, and no outside expert has reviewed it yet. It isn't connected to other things called Nacre, such as the learning app for ChatGPT and Claude, the workspace nacre.ai, or Nacre Systems with its app Pearl.
 
 - [Everything about it, for reading by machines](https://orion2809.github.io/PQC/llms.txt)
 - [The website](https://orion2809.github.io/PQC/)
