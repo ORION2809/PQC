@@ -94,6 +94,21 @@ function install(file) {
 }
 
 /** From the list of downloads, with everything that Android asks on the way. */
+function fonts(when) {
+  const all = shell('dumpsys activity providers || true')
+  const found = []
+  let provider = ''
+  for (const line of all.split('\n')) {
+    if (/ContentProviderRecord\{/.test(line)) provider = line.trim().split(' ').at(-1)
+    if (/->\s*\d+:io\.github\.orion2809\.nacre/.test(line)) found.push(`${provider} ${line.trim().slice(0, 90)}`)
+  }
+  say(`FONTS ${when}: ${[...new Set(found)].join(' | ') || 'nothing'}`)
+}
+async function killed(when) {
+  const gms = shell('pidof com.google.android.gms.persistent || true'), me = shell('pidof', APP)
+  shell(`kill -9 ${gms} || true`); await wait(4000)
+  say(`KILLED ${gms} ${when}: the app was ${me}, is ${shell('pidof io.github.orion2809.nacre || true')}`)
+}
 async function installByHand(file) {
   adb('push', file, '/sdcard/Download/Nacre-android.apk')
   // A browser tells Android of a file when it's there. A list that was opened before stays empty.
@@ -190,6 +205,24 @@ try {
   phone = await open(OLDER ? before : words)
   say(/Chrome\/[\d.]+/.exec(phone.agent)?.[0] ?? phone.agent)
   picture('1-first-screen')
+  fonts('first screen'); await wait(6000); fonts('six seconds later')
+  say('LOCAL ' + await phone.page.evaluate(async () => {
+    const said = []
+    for (const name of ['Noto Color Emoji', 'NotoColorEmoji', 'Noto Color Emoji Regular']) try { const face = new FontFace('Mine', `local("${name}")`); await face.load(); document.fonts.add(face); said.push(name + ': there') } catch (problem) { said.push(name + ': ' + problem.message) }
+    const p = document.createElement('p'); p.id = 'mine'; p.style.setProperty('font-family', 'Mine, sans-serif'); p.textContent = '\u{1F980}\u{1F600}\u{1F44D}'; document.body.append(p)
+    await new Promise((done) => setTimeout(done, 1500))
+    said.push(`${p.offsetWidth} x ${p.offsetHeight}`)
+    return said.join(' | ')
+  }))
+  await wait(3000); picture('1-mine'); fonts('after an emoji in the font of this phone')
+  await killed('with the font of this phone')
+  if (!shell('pidof io.github.orion2809.nacre || true')) phone = await open(OLDER ? before : words)
+  await phone.page.evaluate(() => { const p = document.createElement('p'); p.id = 'mine'; document.body.append(p) })
+  await phone.page.evaluate(() => { document.querySelector('#mine').remove(); const p = document.createElement('p'); p.id = 'probe'; p.textContent = '\u{1F980}\u{1FAE8}\u{1F600}'; document.body.append(p) })
+  await wait(4000); fonts('after an emoji on the page')
+  await phone.page.evaluate(() => document.querySelector('#probe').remove())
+  await killed('with the font of Google')
+  process.exit(1)
   friend = await person(`mira${id}`, DESKTOP)
   const key = await phone.register(`tomas${id}`, 'Tomás', PASS)
   await phone.keepRecovery(key)

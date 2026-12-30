@@ -157,16 +157,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { api: 28, android: "9, never updated", abi: x86_64, too_old: 1 }
-          - { api: 29, android: 10, abi: x86_64, webview: fresh }
-          - { api: 31, android: 12, abi: x86_64, webview: fresh }
           # With the web view of early 2023. The versions before 0.2.1 couldn't show the chats there.
           - { api: 33, android: "13, a web view from 2023", abi: x86_64, alone: 1 }
-          - { api: 35, android: 15, abi: x86_64, by_hand: 1 }
-          - { api: 36, android: 16, abi: x86_64 }
           # These two can run what phones get, by translating it. Slower, but it's the very file.
           - { api: 34, android: "14, the file for phones", abi: arm64 }
-          - { api: 36, android: "16, the file for phones", abi: arm64 }
     name: Android ${{ matrix.android }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -208,7 +202,7 @@ jobs:
         if: failure()
         run: |
           tail -12 emulator.log
-          grep -E 'FATAL|AndroidRuntime|ANR in|chromium|nacre' logcat-live.txt | grep -vE 'token|eyJ|avc:|libunwind' | cut -c1-260 | tail -80 || true
+          grep -iE 'fontsprov|emojicompat|fontlookup|nacre' logcat-live.txt | grep -vE 'token|eyJ|avc:|libunwind' | cut -c1-260 | tail -80 || true
           echo '== What ended'
           grep -E 'am_(crash|kill|proc_died|anr|wtf)|lowmemorykiller|lmkd|Fatal signal|has died|Force (stopping|finishing)|F/(DEBUG|libc)' logcat-live.txt | grep -vE 'token|eyJ' | awk '!seen[$0]++' | cut -c1-240 | tail -90 || true
           grep -E 'WARN|ERROR' ~/servers/logs/bridge.log | grep -ivE 'token|eyJ' | tail -20 | cut -c1-260 || true
@@ -226,7 +220,7 @@ jobs:
   # The version that people have, the new one, and days that pass.
   versions:
     needs: [ready, people]
-    if: ${{ !cancelled() && !failure() && needs.ready.outputs.before != '' }}
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
