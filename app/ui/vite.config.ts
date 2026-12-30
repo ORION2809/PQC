@@ -1,8 +1,16 @@
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
+/** Before iOS 16.4 a pattern that looks at what stands before it stops the whole page. A library could bring one. */
+const forOldPhones = {
+  name: 'for-old-phones',
+  generateBundle(_: unknown, files: Record<string, { type: string; code?: string }>) {
+    for (const [name, file] of Object.entries(files)) if (file.type === 'chunk' && /\(\?<[=!]/.test(file.code!)) throw new Error(`${name} has a pattern that iOS 16.0 can’t read: (?<= or (?<!`)
+  },
+}
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), forOldPhones],
   base: './',
   clearScreen: false,
   server: {

@@ -4165,6 +4165,31 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { ben.engine.line.set('good'); await ben.page.evaluate(() => localStorage.removeItem('read-receipts')); await ben.reload() }
     },
   },
+  B191: {
+    words: 'On an iPhone with iOS 16.0 to 16.3 the window stays empty, and where the system is too old for the app nothing says so',
+    async run({ ann }) {
+      const errors = [], note = (error) => errors.push(error.message.slice(0, 120)), files = /\/assets\/index-[^/]*\.js/
+      const drawn = () => until(() => ann.page.locator('.home, .start').count(), 10_000).then(Boolean)
+      ann.page.on('pageerror', note)
+      try {
+        // Safari before 16.4 refuses such a pattern, when it's made and not before.
+        await ann.page.addInitScript(() => {
+          if (!sessionStorage.oldSystem) return
+          const refuse = (pattern) => { if (/\(\?<[=!]/.test(String(pattern))) throw new SyntaxError('Invalid regular expression: invalid group specifier name') }
+          window.RegExp = new Proxy(RegExp, { apply: (made, self, args) => (refuse(args[0]), Reflect.apply(made, self, args)), construct: (made, args) => (refuse(args[0]), Reflect.construct(made, args)) })
+        })
+        await ann.page.evaluate(() => (sessionStorage.oldSystem = 'yes')); await ann.reload()
+        const began = await drawn()
+        await ann.page.evaluate(() => sessionStorage.removeItem('oldSystem'))
+        // And a system that can't read the app's code at all.
+        await ann.page.route(files, (route) => route.fulfill({ contentType: 'text/javascript', body: 'const = 1' }))
+        await ann.reload()
+        const words = ann.page.getByText('Nacre can’t start'), early = await words.isVisible().catch(() => false)
+        const said = Boolean(await until(() => words.isVisible(), 18_000, 500))
+        return { there: !began || early || !said, seen: { began, early, said, errors } }
+      } finally { ann.page.off('pageerror', note); await ann.page.unroute(files); await ann.page.evaluate(() => sessionStorage.removeItem('oldSystem')); await ann.reload(); await drawn() }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

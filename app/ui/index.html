@@ -8,9 +8,20 @@
     <meta name="theme-color" content="#0d3b3e" />
     <title>Nacre</title>
     <link rel="icon" href="./icon.svg" />
+    <!-- The app takes this away as soon as it starts. Where the system is too old for it, nothing would say so. -->
+    <style>
+      @keyframes no-start { to { visibility: visible } }
+      .no-start { visibility: hidden; animation: no-start 0s 15s forwards; max-width: 24rem; margin: 30vh auto 0; padding: 0 1.5rem; font: 1rem/1.5 system-ui, sans-serif }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="no-start">
+        <h1>Nacre can’t start</h1>
+        <p>This device’s system may be too old for it. On Android, update “Android System WebView” and Chrome in the Play Store. On an iPhone, iPad or Mac, install the newest system update. Then open Nacre again.</p>
+        <p>Your messages stay on this device.</p>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
