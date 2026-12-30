@@ -89,8 +89,7 @@ impl<'a> IntoFuture for SendAttachment<'a> {
                     .room()
                     .send_queue()
                     .send_attachment(filename, mime_type, data, sdk_config)
-                    .await
-                    .map_err(|_| Error::FailedSendingAttachment)?;
+                    .await?;
             } else {
                 timeline
                     .room()

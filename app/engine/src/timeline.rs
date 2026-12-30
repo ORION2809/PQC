@@ -872,6 +872,8 @@ impl Engine {
             Ok(users) => users,
             // The queue holds the message until there's a connection.
             Err(error) if error.code == "offline" => return Ok(()),
+            // They came, and couldn't be saved.
+            Err(error) if error.code == "disk_full" => return Err(error),
             Err(error) => {
                 tracing::warn!("The server gave no keys: {error}");
                 others.clone()
