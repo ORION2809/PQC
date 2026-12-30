@@ -1,2 +1,1 @@
-Films about post-quantum chat, kept here for a short while so that they can be put on our YouTube channel.
-This branch holds no part of the app and will be deleted.
+The films that were here for a short while are on our YouTube channel or scheduled there. This branch holds no part of the app and can be deleted.
