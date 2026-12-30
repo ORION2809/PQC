@@ -4,11 +4,15 @@ import { Avatar, Button, Dialog, Empty, Field, onEnter, Row } from '../parts/bas
 import { code, run, words } from '../engine'
 import { shortName } from '../format'
 import { folded } from '../names'
-import { app, attempt, openChat, rooms, say, useStore } from '../store'
+import { app, connection, openChat, rooms, say, useStore } from '../store'
 import type { Person } from '../types'
 
+/** Who fits, or nobody known yet, and why the server didn't say. */
 export function usePeople(query: string) {
   const [people, setPeople] = useState<Person[] | null>(null)
+  const [lost, setLost] = useState<string | null>(null)
+  const [again, setAgain] = useState(0)
+  const online = useStore(connection)
   const known = useStore(rooms)
   const wanted = query.trim()
   /** People there's a chat with already. Whoever has two chats with someone still knows one person. */
@@ -22,6 +26,10 @@ export function usePeople(query: string) {
   }, [wanted, known])
   // The chats change with every message that arrives, and nobody is looked for again because of that.
   useEffect(() => {
+    if (lost && online === 'online') setAgain((times) => times + 1)
+  }, [online])
+  useEffect(() => {
+    setLost(null)
     if (!wanted) return
     let current = true
     // The answer can take long, or never come. Until then nobody stands here who wasn't looked for,
@@ -30,16 +38,26 @@ export function usePeople(query: string) {
     const meanwhile = sought.length ? sought : null
     setPeople(meanwhile)
     const wait = setTimeout(async () => {
-      const answer = await attempt(run<{ people: Person[] }>('people.search', { query: wanted }))
-      // Without an answer nobody can say that nobody was found.
-      if (current) setPeople(answer ? answer.people : meanwhile)
+      try {
+        const { people } = await run<{ people: Person[] }>('people.search', { query: wanted })
+        if (current) setPeople(people)
+      } catch (error) {
+        // Without an answer nobody can say that nobody was found.
+        if (current) setLost(code(error) === 'offline' ? `${words(error)} The search starts again by itself once there’s a connection.` : words(error))
+      }
     }, 250)
     return () => {
       current = false
       clearTimeout(wait)
     }
-  }, [wanted])
-  return people
+  }, [wanted, again])
+  return { people, lost }
+}
+
+/** In the place of the people, while none are there. */
+export function NobodyYet({ people, lost }: { people: Person[] | null; lost: string | null }) {
+  if (lost && !people?.length) return <Empty title="The search didn’t work">{lost}</Empty>
+  return people ? null : <span className="spinner" role="status" aria-label="Looking for people" />
 }
 
 export function PersonRow({ person, end, onClick }: { person: Person; end?: React.ReactNode; onClick?: () => void }) {
@@ -60,7 +78,7 @@ export function NewChat({ onClose }: { onClose: () => void }) {
   const [name, setName] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
-  const people = usePeople(query)
+  const { people, lost } = usePeople(query)
   const server = useStore(app).user_id?.split(':').slice(1).join(':')
 
   const closed = useRef(false)
@@ -134,7 +152,8 @@ export function NewChat({ onClose }: { onClose: () => void }) {
             end={busy === person.user_id ? <span className="spinner" /> : group?.some((one) => one.user_id === person.user_id) ? <Check size={18} className="accent-text" /> : null}
           />
         ))}
-        {people?.length === 0 && (query.trim() ? <Empty title="Nobody found">Check the spelling, or paste the full address.</Empty> : <Empty title="Who do you want to write to?">Search for a name, or paste an address like @name:{server}.</Empty>)}
+        <NobodyYet people={people} lost={lost} />
+        {people?.length === 0 && !lost && (query.trim() ? <Empty title="Nobody found">Check the spelling, or paste the full address.</Empty> : <Empty title="Who do you want to write to?">Search for a name, or paste an address like @name:{server}.</Empty>)}
       </div>
     </Dialog>
   )

@@ -7,7 +7,7 @@ import { portrait } from '../media'
 import { pieces } from '../names'
 import { attempt, identities, openChat, openRoom, say, stillWaits, useStore } from '../store'
 import type { Keys, Person, RoomInfo, RoomSummary } from '../types'
-import { PersonRow, usePeople } from './NewChat'
+import { NobodyYet, PersonRow, usePeople } from './NewChat'
 
 export function useContact(user: string | undefined) {
   const [contact, setContact] = useState<{ known: boolean; verified: boolean; changed: boolean; keys: Keys | null; compared_before: boolean } | null>(null)
@@ -209,12 +209,14 @@ function Rename({ now, onDone }: { now: string; onDone: (name: string | null) =>
 function Invite({ room, already, onClose }: { room: string; already: Person[]; onClose: () => void }) {
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
-  const people = usePeople(query)?.filter((person) => !already.some((one) => one.user_id === person.user_id))
+  const { people: found, lost } = usePeople(query)
+  const people = found?.filter((person) => !already.some((one) => one.user_id === person.user_id))
   return (
     <Dialog title="Add people" onClose={onClose}>
       <p>They see what is written from now on, not what was said before.</p>
       <div className="search"><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Name or @name:server" aria-label="Find people" autoFocus autoCapitalize="none" /></div>
       <div className="people">
+        <NobodyYet people={found} lost={lost} />
         {people?.map((person) => (
           <PersonRow key={person.user_id} person={person} end={busy === person.user_id && <span className="spinner" />} onClick={async () => {
             if (busy) return
@@ -226,7 +228,7 @@ function Invite({ room, already, onClose }: { room: string; already: Person[]; o
             setBusy(null)
           }} />
         ))}
-        {people?.length === 0 && query.trim() && <Empty title="Nobody found">Check the spelling, or paste the full address. Whoever is in the group already doesn’t show here.</Empty>}
+        {people?.length === 0 && !lost && query.trim() && <Empty title="Nobody found">Check the spelling, or paste the full address. Whoever is in the group already doesn’t show here.</Empty>}
       </div>
     </Dialog>
   )

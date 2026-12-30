@@ -662,6 +662,9 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 
 .details { display: flex; flex-direction: column; min-height: 0; background: var(--glass); backdrop-filter: blur(28px) saturate(1.25); border-left: 1px solid var(--line); }
 .details > .spinner { margin: 3rem auto; }
+/* Most searches are over before anyone would see it. */
+.people > .spinner { display: block; margin: 1.5rem auto; opacity: 0; animation: turn 0.8s linear infinite, come 0.2s 0.6s forwards; }
+@keyframes come { to { opacity: 0.75; } }
 .details > header { display: flex; align-items: center; justify-content: space-between; padding: calc(0.75rem + var(--top)) 0.75rem 0.5rem 1.25rem; }
 .details > header h2 { font-size: 0.75rem; font-weight: 650; color: var(--faint); letter-spacing: 0.06em; text-transform: uppercase; }
 .details-scroll { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 1rem; padding: 0.5rem 1rem calc(1.5rem + var(--bottom)); }

@@ -4364,6 +4364,21 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { await ann.page.evaluate(() => localStorage.removeItem('slow leave')); await ann.reload() }
     },
   },
+  B200: {
+    words: 'Whoever looks for someone without a connection sees nothing at all, and has to type the name again once there is one',
+    async run({ ann }, c) {
+      if (!c.people.lena) await c.add('lena', ['desktop'])
+      const page = ann.page, list = page.locator('.dialog .people')
+      try {
+        await ann.home(); ann.engine.line.set('cut'); await wait(1500)
+        await ann.button('New chat').first().click(); await page.getByLabel('Find people').fill('Lena V')
+        const said = await until(async () => (await list.innerText()).trim(), 25_000)
+        ann.engine.line.set('good')
+        const found = await until(async () => (await list.locator('.person', { hasText: '@lena' }).count()) > 0, 40_000)
+        return { there: !/didn’t work/.test(said ?? '') || !found, seen: { said, found: Boolean(found) } }
+      } finally { ann.engine.line.set('good'); await ann.tidy() }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
