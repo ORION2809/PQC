@@ -529,8 +529,9 @@ impl Engine {
                 let DeviceArg {
                     device, password, ..
                 } = parse(args)?;
-                self.remove_device(client, device.clone(), password).await?;
-                crate::devices::is_removed(&active, &device).await?;
+                let ids = [device.clone()];
+                let remove = self.remove_device(client, device, password);
+                crate::devices::remove(&active, &ids, remove).await?;
                 done()
             }
             "trust.contact" => {

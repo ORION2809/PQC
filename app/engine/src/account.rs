@@ -1347,12 +1347,12 @@ impl Engine {
             return Ok(());
         }
         let others: Vec<_> = others.into_iter().collect();
-        patiently!(client.delete_devices(&others, Some(password_auth(client, password, None))))?;
-        let active = self.active().await?;
-        for device in &others {
-            crate::devices::is_removed(&active, device).await?;
-        }
-        Ok(())
+        let remove = async {
+            let auth = || Some(password_auth(client, password, None));
+            patiently!(client.delete_devices(&others, auth()))?;
+            Ok(())
+        };
+        crate::devices::remove(&*self.active().await?, &others, remove).await
     }
 }
 

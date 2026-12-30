@@ -13,7 +13,7 @@ use futures_util::StreamExt;
 use matrix_sdk::{
     Client,
     encryption::{LocalTrust, identities::Device},
-    ruma::{DeviceId, DeviceKeyAlgorithm},
+    ruma::{DeviceKeyAlgorithm, OwnedDeviceId},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -91,10 +91,7 @@ pub(crate) async fn to_ask_about(client: &Client) -> Result<Vec<Value>> {
 }
 
 /// The user said that these are theirs.
-pub(crate) async fn are_known(
-    active: &Active,
-    ids: &[matrix_sdk::ruma::OwnedDeviceId],
-) -> Result<()> {
+pub(crate) async fn are_known(active: &Active, ids: &[OwnedDeviceId]) -> Result<()> {
     let _turn = active.own_devices.lock().await;
     let client = &active.client;
     let mut known = saved(client).await?.unwrap_or_default();
@@ -121,24 +118,31 @@ async fn removed(client: &Client) -> Result<BTreeSet<String>> {
         .unwrap_or_default())
 }
 
-/// The user removed this one. From now on it gets nothing from here, whatever the server says about
-/// it: the news of the removal takes a moment, and the server could keep it back.
-pub(crate) async fn is_removed(active: &Active, id: &DeviceId) -> Result<()> {
-    let _turn = active.own_devices.lock().await;
+/// Removes devices from the account with `remove`. From then on they get nothing from here, whatever
+/// the server says about them: the news of it takes a moment, and the server could keep it back.
+pub(crate) async fn remove(
+    active: &Active,
+    ids: &[OwnedDeviceId],
+    remove: impl Future<Output = Result<()>>,
+) -> Result<()> {
     let client = &active.client;
-    let own = client.user_id().expect("signed in");
-    let Some(device) = client.encryption().get_device(own, id).await? else {
-        return Ok(());
-    };
-    let mut removed = removed(client).await?;
-    removed.insert(mark(&device));
-    let value = serde_json::to_vec(&removed).expect("valid JSON");
+    // Asked first, because the news can be here before the answer, and then nobody knows their keys.
+    let theirs: Vec<_> = own_other_devices(client)
+        .await?
+        .iter()
+        .filter(|device| ids.iter().any(|id| id == device.device_id()))
+        .map(mark)
+        .collect();
+    remove.await?;
+    let _turn = active.own_devices.lock().await;
+    let mut all = removed(client).await?;
+    all.extend(theirs);
+    let value = serde_json::to_vec(&all).expect("valid JSON");
     client
         .state_store()
         .set_custom_value(REMOVED, value)
         .await?;
-    device.set_local_trust(LocalTrust::BlackListed).await?;
-    Ok(())
+    shut_out(client).await
 }
 
 /// The library forgets that when the server takes a device from the list, and puts it there again.
