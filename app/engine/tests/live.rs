@@ -2174,6 +2174,14 @@ async fn a_new_recovery_key_makes_a_new_backup() {
     assert_eq!(status, 200);
     let last_version = last["version"].clone();
     assert_ne!(last_version, new["version"]);
+    // The keys follow a moment later, on a busy computer a longer one.
+    for _ in 0..60 {
+        let (_, last) = ask(&server, token, "/room_keys/version").await;
+        if last["count"].as_u64().unwrap_or(0) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
     tokio::time::sleep(Duration::from_secs(4)).await;
     assert_eq!(
         laptop.run("trust.protection", json!({})).await["backup"],
