@@ -6,14 +6,14 @@ const at = (p) => new URL(p, import.meta.url).pathname
 export const SITE = (process.env.SITE_URL || 'https://orion2809.github.io/PQC/').replace(/\/*$/, '/')
 export const FLAT = !!process.env.FLAT // one folder without subfolders, for a preview that can't open folders
 export const INDEXNOW = '0155590a3994142e7c3910c79fe4c154'
-export const COMMIT = '235b98e', REPO = 'https://github.com/ORION2809/PQC', PUBLISHED = '2026-12-29', CHANGED = '2026-12-29'
+export const COMMIT = '235b98e', REPO = 'https://github.com/ORION2809/PQC', PUBLISHED = '2026-12-29', CHANGED = '2026-12-29', LATEST = '2026-12-30' // the day of the newest page
 const day = (d) => new Date(d + 'T12:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
 const esc = (s) => s.replace(/&(?!\w+;)/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
 const plain = (s) => s.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim()
 const id = (s) => plain(s).toLowerCase().replace(/[’']/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
 
 export function load() {
-  const order = ['post-quantum-messaging-apps', 'quantum-encrypted-chat-app', 'is-matrix-quantum-safe', 'post-quantum-group-chats', 'quantum-safe-video-calls', 'self-hosted-post-quantum-messenger', 'check-what-your-matrix-server-can-read', 'harvest-now-decrypt-later', 'post-quantum-encryption-cost',
+  const order = ['post-quantum-messaging-apps', 'did-ai-break-rsa', 'quantum-encrypted-chat-app', 'is-matrix-quantum-safe', 'post-quantum-group-chats', 'quantum-safe-video-calls', 'self-hosted-post-quantum-messenger', 'check-what-your-matrix-server-can-read', 'harvest-now-decrypt-later', 'post-quantum-encryption-cost',
     'post-quantum-matrix', 'post-quantum-double-ratchet', 'what-a-chat-server-sees', 'self-host-encrypted-chat', 'post-quantum-calls', 'about']
   const found = readdirSync(at('src/pages')).map((f) => f.replace('.html', ''))
   if (found.sort().join() !== [...order].sort().join()) throw new Error('src/pages and the list in pages.mjs differ')
@@ -126,12 +126,12 @@ export function writePages(out) {
   // for search engines. A robots.txt only counts at the top of a domain, so it starts working with a name of its own.
   const pic = (n, c) => `<image:image><image:loc>${SITE}stills/${n}.webp</image:loc></image:image>`
   const inside = (p) => [...new Set([p.hero, ...[...p.body.matchAll(/\{\{still:([^|]+)\|/g)].map((m) => m[1])])].map(pic).join('') + filmsIn(p).map((n) => `<video:video><video:thumbnail_loc>${SITE}films/${n}.jpg</video:thumbnail_loc><video:title>${esc(films[n].title)}</video:title><video:description>${esc(films[n].about)}</video:description><video:content_loc>${SITE}films/${n}.mp4</video:content_loc><video:duration>${films[n].seconds}</video:duration><video:publication_date>${films[n].date}</video:publication_date></video:video>`).join('')
-  put('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1" xmlns:video="http://www.google.com/schemas/sitemap-video/1.1">\n<url><loc>${SITE}</loc><lastmod>${CHANGED}</lastmod>${pic('open')}</url>\n${pages.map((p) => `<url><loc>${url(p.slug)}</loc><lastmod>${p.changed || CHANGED}</lastmod>${inside(p)}</url>`).join('\n')}\n</urlset>\n`)
+  put('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1" xmlns:video="http://www.google.com/schemas/sitemap-video/1.1">\n<url><loc>${SITE}</loc><lastmod>${LATEST}</lastmod>${pic('open')}</url>\n${pages.map((p) => `<url><loc>${url(p.slug)}</loc><lastmod>${p.changed || CHANGED}</lastmod>${inside(p)}</url>`).join('\n')}\n</urlset>\n`)
   // IndexNow (Bing, Yandex, Seznam, Naver and others): this public file shows that whoever reports a changed page runs the site.
   put(INDEXNOW + '.txt', INDEXNOW)
   // for feed readers, and for the services that watch feeds
   const x = (s) => esc(s).replace(/&(?!(amp|quot|lt);)/g, '&amp;'), when = (d) => d + 'T12:00:00Z'
-  put('feed.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en">\n<title>Nacre Chat: new pages</title><subtitle>${x(site.description)}</subtitle><id>${SITE}</id><link href="${SITE}"/><link rel="self" type="application/atom+xml" href="${SITE}feed.xml"/><updated>${when(CHANGED)}</updated><author><name>Nacre Chat</name><uri>${SITE}</uri></author><icon>${SITE}icon.svg</icon>\n${pages.map((p) => `<entry><title>${x(p.h1)}</title><id>${url(p.slug)}</id><link href="${url(p.slug)}"/><published>${when(p.published || PUBLISHED)}</published><updated>${when(p.changed || CHANGED)}</updated><summary>${x(p.description)}</summary></entry>`).join('\n')}\n</feed>\n`)
+  put('feed.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en">\n<title>Nacre Chat: new pages</title><subtitle>${x(site.description)}</subtitle><id>${SITE}</id><link href="${SITE}"/><link rel="self" type="application/atom+xml" href="${SITE}feed.xml"/><updated>${when(LATEST)}</updated><author><name>Nacre Chat</name><uri>${SITE}</uri></author><icon>${SITE}icon.svg</icon>\n${pages.map((p) => `<entry><title>${x(p.h1)}</title><id>${url(p.slug)}</id><link href="${url(p.slug)}"/><published>${when(p.published || PUBLISHED)}</published><updated>${when(p.changed || CHANGED)}</updated><summary>${x(p.description)}</summary></entry>`).join('\n')}\n</feed>\n`)
   put('sitemap.txt', ['', ...pages.map((p) => p.slug)].map(url).join('\n') + '\n') // the same list, plain, for an engine that has trouble with the other
   put('robots.txt', `User-agent: *\nAllow: /\n\nSitemap: ${SITE}sitemap.xml\n`)
   put('llms.txt', readFileSync(at('src/llms.md'), 'utf8').replace('{{pages}}', pages.map((p) => `- [${p.h1}](${url(p.slug)}): ${plain(p.body.match(/<p class="answer">([\s\S]*?)<\/p>/)[1])}`).join('\n')).replace(/\{\{site\}\}/g, SITE).replace(/\{\{repo\}\}/g, REPO))

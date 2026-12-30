@@ -1,0 +1,99 @@
+<!--{
+"title": "Did AI break RSA? What’s true, and is your chat app hit?",
+"h1": "Did AI break RSA, and is your chat app affected?",
+"card": "What happened between September and December 2026, what’s only a rumour, and which chat apps would hold if one kind of encryption fell.",
+"deck": "One rumour, one record and one secret got mixed up in the news. Here they are apart, each with its source, and what they mean for the messages on your phone.",
+"description": "No, AI hasn’t broken RSA as it’s used online. What the RSA-896 record and the Anthropic and OpenAI findings really mean, and which chat apps are affected.",
+"group": "ask", "published": "2026-12-30", "changed": "2026-12-30", "checked": "2026-12-30",
+"related": ["post-quantum-messaging-apps", "harvest-now-decrypt-later", "quantum-encrypted-chat-app", "post-quantum-matrix", "about"],
+"hero": "storm",
+"heroAlt": "A pearl disc stands calm in a storm of thousands of loose plates",
+"about": [["RSA cryptosystem", "https://en.wikipedia.org/wiki/RSA_cryptosystem"], ["Elliptic-curve cryptography", "https://en.wikipedia.org/wiki/Elliptic-curve_cryptography"], ["Post-quantum cryptography", "https://en.wikipedia.org/wiki/Post-quantum_cryptography"], ["ML-KEM", "https://en.wikipedia.org/wiki/ML-KEM"]]
+}-->
+<p class="answer">No. Nobody has shown a way to break RSA as it’s used on the internet, with keys of 2,048 bits or more. Two other things are true. In September 2026, an AI helped to take apart a much smaller RSA number in ten days. And on 5 December, Anthropic and OpenAI said that each had found weaknesses in some of the cryptography that protects the internet. They haven’t said which.</p>
+<p>Chat apps mostly don’t lock messages with RSA anyway. They use elliptic curves, and those are what the newspapers suspect. Apps that add a post-quantum method, such as Signal and iMessage, don’t depend on elliptic curves alone. This was checked on 30 December 2026, and the story is still moving.</p>
+
+<section><h2>What’s true, what’s reported, what’s a rumour</h2>
+<div class="table"><table>
+<caption>Six sentences from the news, checked on 30 December 2026</caption>
+<thead><tr><th scope="col">What people say</th><th scope="col">Is it so?</th><th scope="col">What’s behind it</th></tr></thead>
+<tbody>
+<tr><th scope="row">“AI cracked RSA-2048”</th><td><b>A rumour</b></td><td>It spread on X <a href="https://hackernoon.com/did-ai-break-rsa-2048-heres-what-the-evidence-actually-says">at the end of November</a>. No number, no program and no paper was ever shown</td></tr>
+<tr><th scope="row">“An AI helped to break an RSA number”</th><td><b>True, a small one</b></td><td>RSA-896, on 19 September. <a href="https://saweis.net/posts/rsa-896.html">The engineer who did it</a> says that keys of 2,048 bits aren’t affected</td></tr>
+<tr><th scope="row">“AI found weaknesses in the internet’s encryption”</th><td><b>True, details withheld</b></td><td><a href="https://www.anthropic.com/news/joint-statement-cryptography">Anthropic and OpenAI</a> said so together on 5 December, and named no method</td></tr>
+<tr><th scope="row">“It’s elliptic curves”</th><td><b>Reported, not confirmed</b></td><td>The New York Times wrote it on 7 December, from people it doesn’t name. One of them said that it <a href="https://decrypt.co/384794/anthropic-openai-found-flaw-in-weaker-version-of-elliptic-curve-cryptography-report">seems to concern only a weaker kind</a></td></tr>
+<tr><th scope="row">“AI broke the post-quantum methods too”</th><td><b>No</b></td><td>Anthropic published papers on 30 November about the mathematics behind ML-KEM. A group of cryptographers found that the attack <a href="https://cirg.org/statements/1/">falls far short of the standards in use</a></td></tr>
+<tr><th scope="row">“The NSA says: hurry”</th><td><b>True</b></td><td><a href="https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/">On 2 December</a>, to whoever runs sensitive US systems. The same day, three US offices said there’s <a href="https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662453/joint-statement-from-oncd-nsa-and-cisa-on-recent-advances-in-cryptographic-and/">no “immediate and widespread threat”</a></td></tr>
+</tbody></table></div>
+</section>
+
+<section><h2>What happened to RSA in September</h2>
+<p>RSA rests on one fact: multiplying two large primes is easy, and getting them back from the result is hard. To see how hard, there’s an old list of numbers for anyone to try. On 19 September 2026 the one with 896 bits fell. It took <a href="https://saweis.net/posts/rsa-896.html">ten days on up to 2,048 graphics chips</a>.</p>
+<p>The AI didn’t find new mathematics. It rewrote known software so that it runs on graphics chips, and kept that fleet working. The method behind it is decades old, and it didn’t become noticeably faster.</p>
+<p>What follows from that, in the same report: RSA keys of 1,024 bits, which should have gone long ago, are now in reach of whoever has a large data centre. Keys of 2,048 bits, the usual size on websites, aren’t affected.</p>
+</section>
+
+<section><h2>What Anthropic and OpenAI said in December</h2>
+<p>Their <a href="https://openai.com/index/joint-statement-recent-advances-cryptography/">joint statement</a> is short. Researchers at both companies found weaknesses while testing models that aren’t released. The weaknesses lie in the mathematics itself, not in one program. The US government was told. How the attacks work stays secret for now.</p>
+<p>Two sentences matter for everyone else. The findings “aren’t an immediate threat to the public”, and they “do not affect NIST’s post-quantum standards”. ML-KEM, the method that chat apps are adding, is one of those standards.</p>
+<p>So there’s a gap in what anyone outside can check. Whoever tells you for certain what was broken, or that nothing was, knows more than has been published.</p>
+</section>
+
+{{still:mix|Streams of glowing plates, the secrets from X25519 and ML-KEM, run down into one dark whirl|Two kinds of secret go into one key. If one kind fell, the other would still have to be broken.}}
+
+<section><h2>Is my chat app affected by the AI findings?</h2>
+<p>Suppose the newspapers are right, and one day elliptic curves fall. Then it matters whether your app’s keys rest on them alone.</p>
+<ul>
+<li><b>Two methods together:</b> <a href="https://signal.org/blog/spqr/">Signal</a> and <a href="https://security.apple.com/blog/imessage-pq3/">iMessage</a> for chats and groups, and <a href="https://simplex.chat/blog/20240426-simplex-legally-binding-transparency-v5-7-better-user-experience.html">SimpleX</a> for chats between two people. An attacker would have to break the post-quantum method as well.</li>
+<li><b>On the way:</b> WhatsApp has been <a href="https://engineering.fb.com/2026/12/21/security/accelerating-metas-migration-to-post-quantum-cryptography/">adding it since 21 December</a>, for chats between two people first. Until your chat has it, its keys rest on elliptic curves.</li>
+<li><b>Elliptic curves alone, so far:</b> Threema, Wire, Element and other Matrix apps. All of them are working on it.</li>
+<li><b>Another question:</b> ordinary Telegram chats aren’t end-to-end encrypted, so whoever runs the servers can read them without breaking anything.</li>
+</ul>
+<p>Each of these has its source in <a href="{{p:post-quantum-messaging-apps}}">the comparison of sixteen apps</a>. There’s one for <a href="{{p:post-quantum-group-chats}}">groups</a> and one for <a href="{{p:quantum-safe-video-calls}}">video calls</a> too, since many apps protect chats before calls.</p>
+<p>Two limits hold for all of them. Messages that somebody recorded before an app added the new method <a href="{{p:harvest-now-decrypt-later}}">stay as weak as they were</a>. And nearly every app still proves who’s who with elliptic curves alone. A forged proof can’t open old messages, but it could help someone to pass for a friend of yours at the moment of the attack.</p>
+</section>
+
+<section><h2>What it means for Nacre, part by part</h2>
+<p>Nacre Chat is our own project: an open-source app for chats and calls on a server of your own. Every message key in it comes from ML-KEM and X25519 together, so a weakness in elliptic curves alone wouldn’t open its messages. It’s early work, and no outside expert has reviewed it yet. This is what the code does today:</p>
+<div class="table"><table>
+<caption>What each part of Nacre rests on, from the code of 30 December 2026</caption>
+<thead><tr><th scope="col">Part</th><th scope="col">Rests on</th><th scope="col">If elliptic curves fell</th></tr></thead>
+<tbody>
+<tr><th scope="row">Keys for chats, groups, files and calls</th><td>X25519 and ML-KEM together: ML-KEM-1024 at the start, ML-KEM-768 at each renewal</td><td>ML-KEM would still have to be broken</td></tr>
+<tr><th scope="row">Texts, files, sound, pictures and the backup</th><td>Ciphers with one shared key of 256 bits</td><td>Not touched</td></tr>
+<tr><th scope="row">Proof of who a person or device is</th><td>Ed25519 and ML-DSA-65 together, since 29 December 2026</td><td>ML-DSA would still have to be broken</td></tr>
+<tr><th scope="row">The signature on a single message in a group</th><td><b>Ed25519 alone</b></td><td>Someone who also has the group’s key and controls the server could write in a member’s name</td></tr>
+<tr><th scope="row">The signature on a deletion</th><td><b>Ed25519 alone</b></td><td>Someone who controls the server could delete in a member’s name</td></tr>
+<tr><th scope="row">Contacts and devices from before 29 December</th><td><b>Ed25519 alone</b>, until they update</td><td>Someone could pass for them. Their chat says that they haven’t updated</td></tr>
+<tr><th scope="row">The connection to your server</th><td>Its keys: X25519 and ML-KEM together, if you use our setup. Its certificate: <b>the older kind alone</b>, as on nearly every website</td><td>Someone on the line could pose as the server at that moment and see names, times and a password typed there. Messages are encrypted once more inside</td></tr>
+<tr><th scope="row">The outer layer of a call</th><td><b>The older kind alone</b></td><td>It would show who calls whom. Sound and picture are encrypted once more inside</td></tr>
+</tbody></table></div>
+<p>RSA has no part in locking messages in Nacre. The reasons and the open points are in <a href="{{code:docs/DESIGN.md#1-goal-and-limits}}">the design</a>, and <a href="{{p:post-quantum-matrix}}">this page</a> explains them in plainer words. If ML-KEM turned out to be the weak one, X25519 would have to be broken too. If both fell, messages would open. There’s no third lock behind them.</p>
+<p class="warn"><b>Please don’t move real secrets to Nacre because of this news.</b> There are no downloads yet, and nobody outside the project has checked it. For private messages today, use Signal.</p>
+</section>
+
+<section><h2>What you can do now</h2>
+<ol>
+<li><b>Update your apps, your phone and your browser.</b> Repairs for this kind of thing arrive as updates, without a button to press. <a href="https://www.eff.org/deeplinks/2026/12/what-weeks-cryptography-news-means-you">The EFF gives the same advice first.</a></li>
+<li><b>Use a messenger that has added a post-quantum method</b> for what should stay private for years.</li>
+<li><b>Don’t pay for a rescue.</b> Nobody needs to buy “quantum” security for a phone. <a href="{{p:quantum-encrypted-chat-app}}">Six questions</a> show whether an app’s claim holds.</li>
+<li><b>If you run a server,</b> switch on post-quantum key exchange for its connections, and <a href="{{p:self-hosted-post-quantum-messenger}}">look at what your chat software does between people</a>.</li>
+</ol>
+</section>
+
+<section><h2>Questions and short answers</h2>
+<h3>Has RSA-2048 been cracked?</h3>
+<p>Nobody has shown it. The largest number from the old RSA list that’s publicly known to have been taken apart <a href="https://saweis.net/posts/rsa-896.html">has 896 bits</a>.</p>
+<h3>Is WhatsApp affected?</h3>
+<p>Nobody has published an attack on it. Its chats rested on elliptic curves alone until 21 December 2026, and since then a post-quantum method has been coming to chats between two people, step by step.</p>
+<h3>Is Signal affected?</h3>
+<p>Its message keys come from an elliptic curve and ML-KEM together. A weakness in elliptic curves alone wouldn’t open them.</p>
+<h3>Is ML-KEM still safe?</h3>
+<p>As far as anyone has published, yes. The attack from the papers of November needs a large quantum computer and far more steps than is practical. <a href="https://cirg.org/statements/1/">The cryptographers who looked at it</a> advise everyone to go on with the change, and to use two different methods together.</p>
+<h3>Can someone read my old messages now?</h3>
+<p>Nothing published lets anyone do that. If you’re unsure what an old chat could cost you, delete it on both phones. A recording that somebody made on the way can’t be deleted.</p>
+</section>
+
+<section><h2>Who’s writing here</h2>
+<p>We make one of the apps on this page, so check what we say about it. And Anthropic, one of the two companies in this story, also makes the AI that helped to write this page and Nacre’s code. That’s why each sentence about the findings links to a statement or a report that you can read yourself.</p>
+</section>
