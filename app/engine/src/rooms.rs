@@ -274,7 +274,11 @@ impl Engine {
             }
             "rooms.remove" => {
                 let RoomUser { room, user } = parse(args)?;
-                self.room(&active, &room)?.kick_user(&user, None).await?;
+                let room = self.room(&active, &room)?;
+                room.kick_user(&user, None).await?;
+                // The news of it takes a moment. A message that is sent meanwhile would still have a
+                // key that this person has, so the server is asked who is left before the next one.
+                room.mark_members_missing();
                 done()
             }
             "rooms.set_role" => {
@@ -320,7 +324,9 @@ impl Engine {
             }
             "rooms.mark_unread" => {
                 let Flag { room, on } = parse(args)?;
-                self.room(&active, &room)?.set_unread_flag(on).await?;
+                let room = self.room(&active, &room)?;
+                room.set_unread_flag(on).await?;
+                active.reads.marked(&room);
                 done()
             }
             "people.search" => {
@@ -843,7 +849,10 @@ fn new_room(
     })
 }
 
+/// Each list says when it was begun. Some take seconds, on a slow line, and one that was begun
+/// later can be ready before them.
 pub(crate) async fn room_list(active: &Active) -> Result<Value> {
+    let order = crate::order();
     let mut rooms = active.client.rooms();
     rooms.retain(|room| !room.is_space());
     // An answer that was on its way when a chat was deleted brings it back until it's cleared again.
@@ -854,10 +863,15 @@ pub(crate) async fn room_list(active: &Active) -> Result<Value> {
     }));
     let mut shown = shown.await.into_iter();
     rooms.retain(|_| shown.next().unwrap_or(false));
-    let mut rooms = join_all(rooms.iter().map(summary)).await;
+    let mut rooms = join_all(rooms.iter().map(async |room| {
+        let mut chat = summary(room).await;
+        active.reads.take_off(room, &mut chat);
+        chat
+    }))
+    .await;
     rooms.retain(|room| !room.is_null());
     rooms.sort_by_key(|room| std::cmp::Reverse(room["at"].as_u64().unwrap_or(0)));
-    Ok(json!({ "rooms": rooms }))
+    Ok(json!({ "rooms": rooms, "order": order }))
 }
 
 /// Whether the server has nothing more to say about a chat that this user was in. To whoever was
@@ -1082,6 +1096,54 @@ async fn is_for_two(room: &Room) -> bool {
     intruders(room).await.is_empty()
 }
 
+/// Who is in this group, or invited to it, and wasn't yet when this message was sent. They don't have
+/// its words, and a change of it would bring them.
+pub(crate) async fn came_after(
+    room: &Room,
+    message: &matrix_sdk::ruma::EventId,
+) -> Result<Vec<OwnedUserId>> {
+    if is_direct(room).await {
+        return Ok(vec![]);
+    }
+    let Some(message) = crate::disappearing::on_this_device(room, message).await else {
+        return Ok(vec![]);
+    };
+    let sent = message.timestamp();
+    let people = members(room).await?.into_iter();
+    let mut newer: BTreeSet<_> = people
+        .filter(|member| member.event().origin_server_ts() > sent)
+        .map(|member| member.user_id().to_owned())
+        .filter(|user| user != room.own_user_id())
+        .collect();
+    let client = room.client();
+    let Some(cache) = client.event_cache().filter(|_| !newer.is_empty()) else {
+        return Ok(vec![]);
+    };
+    // They could just as well have changed their name since. The first thing that happened after the
+    // message says what they were before.
+    let mut first: BTreeMap<String, (_, bool)> = BTreeMap::new();
+    let events = cache.stored_events(room.room_id()).await;
+    for event in events.map_err(crate::disappearing::internal)? {
+        let (at, json) = (event.timestamp(), event.raw());
+        let json: Value = json.deserialize_as_unchecked().unwrap_or_default();
+        let Some(user) = json["state_key"].as_str() else {
+            continue;
+        };
+        let is_earlier = |(known, _): &(_, _)| at < *known;
+        if json["type"] == "m.room.member" && at > sent && first.get(user).is_none_or(is_earlier) {
+            let was = json["unsigned"]["prev_content"]["membership"].as_str();
+            let was_there = matches!(was, Some("join" | "invite"));
+            first.insert(user.to_owned(), (at, was_there));
+        }
+    }
+    newer.retain(|user| {
+        !first
+            .get(user.as_str())
+            .is_some_and(|(_, was_there)| *was_there)
+    });
+    Ok(newer.into_iter().collect())
+}
+
 /// Whether this is a chat for two, and only two are in it. The server's word on it counts until
 /// something was sent there, see `remember_contact`.
 async fn is_direct(room: &Room) -> bool {
@@ -1212,6 +1274,10 @@ async fn heir(room: &Room, members: &[RoomMember]) -> Option<OwnedUserId> {
 
 /// Leaves a group with an admin, before the only one goes. It's no reason to stay if that fails.
 async fn hand_over(room: &Room) {
+    // The server doesn't tell who is in a group to someone who was only invited.
+    if room.state() != RoomState::Joined {
+        return;
+    }
     let Ok(members) = members(room).await else {
         return;
     };

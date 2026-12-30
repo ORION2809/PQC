@@ -244,6 +244,9 @@ struct MessageArg {
     #[serde(default)]
     mentions: Vec<OwnedUserId>,
     key: Option<String>,
+    /// The user knows who gets it now and didn't get it then.
+    #[serde(default)]
+    also_newcomers: bool,
 }
 
 impl MessageArg {
@@ -348,6 +351,14 @@ impl Engine {
                 // A change holds its text twice, for apps that don't know changes.
                 must_fit(text, LONGEST / 2)?;
                 let id = args.id()?;
+                if let TimelineEventItemId::EventId(event) = active.names.newest(id.clone())
+                    && !args.also_newcomers
+                {
+                    let newcomers = rooms::came_after(timeline.room(), &event).await?;
+                    if !newcomers.is_empty() {
+                        return Ok(Some(json!({ "newcomers": newcomers })));
+                    }
+                }
                 for tries in 0.. {
                     let content = RoomMessageEventContentWithoutRelation::text_plain(text)
                         .add_mentions(Mentions::with_user_ids(args.mentions.clone()));
@@ -415,20 +426,27 @@ impl Engine {
                     .map_err(|error| Error::new("internal", error.to_string()))?;
                 Some(json!({ "cancelled": cancelled }))
             }
+            "timeline.hush_reads" => {
+                active.reads.hush(&active.client).await;
+                done()
+            }
             "timeline.read" => {
                 #[derive(Deserialize)]
                 struct Read {
                     room: OwnedRoomId,
                     #[serde(default)]
                     quietly: bool,
-                    /// Up to here and no further. What was read without a connection is told later,
-                    /// and more can have arrived by then.
+                    /// Only up to this one, because someone hasn't scrolled any further.
                     event: Option<OwnedEventId>,
+                    /// How many after it are still unread.
+                    #[serde(default)]
+                    left: u64,
                 }
                 let Read {
                     room,
                     quietly,
-                    event,
+                    event: up_to,
+                    left,
                 } = parse(args)?;
                 let timeline = self.timeline(&active, &room).await?;
                 // Without read receipts nobody else hears of it. The person's own devices have to,
@@ -438,11 +456,30 @@ impl Engine {
                 } else {
                     ReceiptType::Read
                 };
-                if let Some(event) = event {
-                    timeline.send_single_receipt(kind, event).await?;
-                } else {
-                    timeline.mark_as_read(kind).await?;
-                    timeline.room().set_unread_flag(false).await?;
+                let room = timeline.room();
+                // Up to here and no further. What was read without a connection is told later, and
+                // more can have arrived by then.
+                let newest = match &up_to {
+                    Some(event) => Some(event.clone()),
+                    None => timeline.latest_event_id().await,
+                };
+                let Some(event) = newest else {
+                    room.set_unread_flag(false).await?;
+                    return Ok(done());
+                };
+                self.read(&active, room, event.clone(), left, quietly).await;
+                let told = match up_to {
+                    Some(event) => timeline.send_single_receipt(kind, event).await,
+                    None => timeline.mark_as_read(kind).await,
+                };
+                let answer = match told {
+                    Ok(_) => room.set_unread_flag(false).await.map_err(Error::from),
+                    Err(error) => Err(error.into()),
+                };
+                let later = answer.as_ref().is_err_and(Error::is_for_now);
+                self.heard(&active, room, &event, answer).await?;
+                if later {
+                    self.tell_once_more(&active);
                 }
                 done()
             }
@@ -1052,25 +1089,48 @@ async fn extra_content(
     }
     if let Some(event) = reply_to
         && let Some(event) = disappearing::on_this_device(room, event).await
-        && let Some(fingerprint) = fingerprint(event.raw())
+        && let Some((name, fingerprint)) = fingerprint(event.raw())
     {
-        extra.insert(ANSWERS.to_owned(), fingerprint.into());
+        extra.insert(name.to_owned(), fingerprint.into());
     }
-    (!extra.is_empty()).then_some(extra)
+    let salt = STANDARD.encode(&crate::vault::random_secret()[..16]);
+    extra.insert(SALT.to_owned(), salt.into());
+    Some(extra)
 }
 
 /// Inside the encrypted reply: a fingerprint of the message that it answers.
 ///
 /// Whoever doesn't have that message gets it from the server, and the server could pick another one.
 const ANSWERS: &str = "io.github.orion2809.answers";
+/// The same with the salt of that message. The answer can be there for longer than the message, and
+/// people can have it who came after the message. A code of four digits, or a "Yes", they'd find by
+/// trying all of them.
+const ANSWERS_SALTED: &str = "io.github.orion2809.answers.salted";
+/// Inside every encrypted message: something random, which goes with it.
+const SALT: &str = "io.github.orion2809.salt";
 
-/// Who wrote a message and what it says, before any edit.
-fn fingerprint<T>(event: &Raw<T>) -> Option<String> {
+/// Who wrote a message and what it says, before any edit, and under which name an answer has it.
+fn fingerprint<T>(event: &Raw<T>) -> Option<(&'static str, String)> {
+    let salted = fingerprint_as(ANSWERS_SALTED, event).map(|print| (ANSWERS_SALTED, print));
+    // From an earlier version.
+    salted.or_else(|| Some((ANSWERS, fingerprint_as(ANSWERS, event)?)))
+}
+
+fn fingerprint_as<T>(name: &str, event: &Raw<T>) -> Option<String> {
     let event: Value = event.deserialize_as_unchecked().ok()?;
     let content = &event["content"];
     let kind = content["msgtype"].as_str()?;
     let file = &content["file"]["hashes"]["sha256"];
-    let message = json!([event["sender"], kind, content["body"], file]).to_string();
+    let mut message = vec![
+        event["sender"].clone(),
+        kind.into(),
+        content["body"].clone(),
+    ];
+    message.push(file.clone());
+    if name == ANSWERS_SALTED {
+        message.push(content[SALT].as_str()?.into());
+    }
+    let message = Value::from(message).to_string();
     Some(STANDARD.encode(Sha256::digest(message)))
 }
 
@@ -1078,10 +1138,10 @@ fn fingerprint<T>(event: &Raw<T>) -> Option<String> {
 /// this was sent along don't say.
 fn is_answered_by<T, U>(quoted: &Raw<T>, reply: &Raw<U>) -> bool {
     let reply: Value = reply.deserialize_as_unchecked().unwrap_or_default();
-    match reply["content"][ANSWERS].as_str() {
-        Some(expected) => fingerprint(quoted).as_deref() == Some(expected),
-        None => true,
-    }
+    let mut said = [ANSWERS_SALTED, ANSWERS]
+        .into_iter()
+        .filter_map(|name| Some((name, reply["content"][name].as_str()?)));
+    said.all(|(name, expected)| fingerprint_as(name, quoted).as_deref() == Some(expected))
 }
 
 async fn remember_endings(
@@ -1443,6 +1503,14 @@ pub(crate) const REFUSED: [&str; 8] = [
 
 fn problem(error: &matrix_sdk::Error) -> &'static str {
     use matrix_sdk::QueueWedgeError as Wedge;
+    // The code that the server gave stands in it, also after a new start.
+    let words = error.to_string();
+    if words.contains("M_USER_LIMIT_EXCEEDED") {
+        return "no_room";
+    }
+    if words.contains("M_TOO_LARGE") || words.contains("too large to upload") {
+        return "too_large";
+    }
     match error {
         matrix_sdk::Error::SendQueueWedgeError(error) => match &**error {
             Wedge::IdentityViolations { .. } | Wedge::InsecureDevices { .. } => "identity_changed",
@@ -1665,7 +1733,10 @@ mod tests {
         let text =
             json!({ "sender": "@ann:x", "content": { "msgtype": "m.text", "body": "At noon?" } });
         let reply = |content: Value| raw(&json!({ "content": content }));
-        let good = reply(json!({ "body": "Yes", ANSWERS: fingerprint(&raw(&text)) }));
+        let (name, print) = fingerprint(&raw(&text)).unwrap();
+        // As in earlier versions, which read it too.
+        assert_eq!(name, ANSWERS);
+        let good = reply(json!({ "body": "Yes", name: print }));
 
         assert!(is_answered_by(&raw(&text), &good));
         // Where and when it arrived, and to whom, can differ.
@@ -1686,6 +1757,19 @@ mod tests {
         let mut other = text.clone();
         other["content"]["file"] = json!({ "hashes": { "sha256": "abc" } });
         assert!(!is_answered_by(&raw(&other), &good));
+
+        // With a salt nobody finds the words by trying them.
+        let mut salted = text.clone();
+        salted["content"][SALT] = json!("one");
+        let (name, print) = fingerprint(&raw(&salted)).unwrap();
+        assert_eq!(name, ANSWERS_SALTED);
+        let answer = reply(json!({ "body": "Yes", name: print }));
+        assert!(is_answered_by(&raw(&salted), &answer));
+        assert!(!is_answered_by(&raw(&text), &answer));
+        salted["content"][SALT] = json!("two");
+        assert!(!is_answered_by(&raw(&salted), &answer));
+        // An app of an earlier version leaves the salt out.
+        assert!(is_answered_by(&raw(&salted), &good));
 
         // An older reply doesn't say what it answers.
         assert!(is_answered_by(

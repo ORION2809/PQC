@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { elsewhere, fileName, fold, folded, links, mentionedIn, pieces, plainName, steady, tidy, twins, unmarked } from '../src/names.ts'
 
@@ -164,4 +165,9 @@ test('A text mentions whoever it names, also without the list', () => {
     ['@', []],
     ['@@Jo', ['@jo:a']],
   ]) assert.deepEqual(mentionedIn(text, picked, people).toSorted(), wanted, text)
+})
+
+test('No pattern looks at what stands before it: the page would stay empty on iOS 16.0 to 16.3', () => {
+  const here = new URL('../src/', import.meta.url)
+  for (const file of readdirSync(here, { recursive: true }).filter((one) => /\.tsx?$/.test(one))) assert.doesNotMatch(readFileSync(new URL(file, here), 'utf8'), /\(\?<[=!]/, file)
 })

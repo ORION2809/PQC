@@ -1,6 +1,6 @@
 import { ArrowLeft, Bell, Camera, ChevronRight, FileText, KeyRound, Laptop, LockKeyhole, LogOut, Palette, Shield, ShieldAlert, ShieldCheck, ShieldX, Trash2, UserRound, UserX } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Avatar, Button, Confirm, Dialog, Field, onEnter, IconButton, Row, Switch } from '../parts/basics'
+import { Avatar, Button, Confirm, Dialog, Field, onEnter, IconButton, Row, Switch, useQuiet } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { exactly, shortName } from '../format'
 import { lockNow } from '../lock'
@@ -28,7 +28,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
   }
   useLayoutEffect(() => void shown.current?.parentElement?.scrollTo(0, page === 'main' ? place.current : 0), [page])
   const state = useStore(app)
-  const profile = useProfile()
+  const profile = useProfile(page === 'main')
   const [leaving, setLeaving] = useState(false)
   const [unsent, setUnsent] = useState(false)
   /** What waits for a connection goes with the account, and nobody would know. */
@@ -88,9 +88,10 @@ export function Settings({ onClose }: { onClose: () => void }) {
   )
 }
 
-function useProfile() {
+/** Asked again when someone comes back to where it stands: they can have changed it meanwhile. */
+function useProfile(shown: boolean) {
   const [profile, setProfile] = useState<Person | null>(null)
-  useEffect(() => void run('account.profile').then(setProfile, () => {}), [])
+  useEffect(() => void (shown && run('account.profile').then(setProfile, () => {})), [shown])
   return profile
 }
 
@@ -202,6 +203,7 @@ export function NewDevices() {
   const [page, setPage] = useState<'devices' | 'account' | null>(null)
   /** Looked at, but not answered. The next start asks again, and another device does at once. */
   const [later, setLater] = useState('')
+  const [quiet] = useQuiet(phase === 'ready' && which ? which : null)
   if (phase !== 'ready') return null
   if (page) {
     return (
@@ -210,7 +212,7 @@ export function NewDevices() {
       </Dialog>
     )
   }
-  if (!which || later === which) return null
+  if (!which || !quiet || later === which) return null
   const one = added.length === 1
   return (
     <Dialog title={one ? 'Did you add this device?' : 'Did you add these devices?'} footer={
@@ -392,7 +394,11 @@ function NotificationsPage() {
         {window.NacreScreen && <Switch label="Stay connected" hint="Messages and calls reach you while another app is open. Android shows a small notice for it." on={now.on && connected} disabled={!now.on} onChange={stayConnected.set} />}
       </section>
       <section className="card">
-        <Switch label="Read receipts" hint="Others see when you’ve read their messages. An answer shows it too." on={receipts} onChange={readReceipts.set} />
+        <Switch label="Read receipts" hint="Others see when you’ve read their messages. An answer shows it too." on={receipts} onChange={(on) => {
+          readReceipts.set(on)
+          // What was read without a connection hasn't been told yet, and now it isn't for others.
+          if (!on) run('timeline.hush_reads').catch(() => {})
+        }} />
       </section>
     </div>
   )

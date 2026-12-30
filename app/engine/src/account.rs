@@ -1,6 +1,7 @@
 //! Creating accounts, signing in and out, and app lock.
 
 use std::{
+    collections::BTreeSet,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -259,18 +260,13 @@ impl Engine {
             }
             // For how many days the server keeps messages, if it says so.
             "account.server_keeps" => {
-                let address = self.active().await?.client.homeserver();
-                let days = match address.join("/.well-known/nacre/keep") {
-                    Ok(address) => match crate::http::client().get(address).send().await {
-                        Ok(answer) if answer.status().is_success() => {
-                            let text = answer.text().await.unwrap_or_default();
-                            text.trim().parse::<u32>().ok().filter(|days| *days > 0)
-                        }
-                        _ => None,
-                    },
-                    Err(_) => None,
-                };
+                let active = self.active().await?;
+                let days = self.server_keeps(&active).await.ok().flatten();
                 Some(json!({ "days": days }))
+            }
+            "account.absences" => {
+                let active = self.active().await?;
+                Some(json!(self.absences(&active).await))
             }
             "account.logout" => {
                 let _guard = self.0.switching.lock().await;
@@ -333,7 +329,7 @@ impl Engine {
                 // First, because the app can be closed between the two, and then nobody would hear
                 // that whoever knew the old password is still in.
                 if sign_out_others {
-                    let gone = sign_out_others_of(&client, &old).await;
+                    let gone = self.sign_out_others_of(&client, &old).await;
                     gone.map_err(wrong_password)?;
                 }
                 let mut result = change(&old).await;
@@ -354,7 +350,8 @@ impl Engine {
                 }
                 result?;
                 // Whoever has signed in meanwhile, with the old one.
-                if sign_out_others && let Err(error) = sign_out_others_of(&client, &new).await {
+                if sign_out_others && let Err(error) = self.sign_out_others_of(&client, &new).await
+                {
                     tracing::warn!("The other devices are still signed in: {error}");
                     return Err(Error::new(
                         "others_stay",
@@ -404,15 +401,7 @@ impl Engine {
                 self.wipe().await?;
                 done()
             }
-            "account.profile" => {
-                let client = self.active().await?.client.clone();
-                let profile = client.account().fetch_user_profile().await?;
-                Some(json!({
-                    "user_id": client.user_id(),
-                    "name": profile.get("displayname"),
-                    "avatar": profile.get("avatar_url"),
-                }))
-            }
+            "account.profile" => Some(own_profile(&self.active().await?.client).await?),
             "account.set_profile" => {
                 use base64::{Engine as _, engine::general_purpose::STANDARD};
                 let Profile {
@@ -420,7 +409,10 @@ impl Engine {
                     picture,
                     mime,
                 } = parse(args)?;
-                let account = self.active().await?.client.account();
+                let client = self.active().await?.client.clone();
+                let account = client.account();
+                // From here on it's the server that knows.
+                let _ = client.state_store().remove_custom_value(OWN_PROFILE).await;
                 if let Some(name) = name {
                     account.set_display_name(Some(name.trim())).await?;
                 }
@@ -541,7 +533,16 @@ impl Engine {
     }
 
     /// What the interface should show.
+    /// It says when it was begun, like the list of chats: what waited for the disk in between can
+    /// come after what is newer.
     pub(crate) async fn state(&self) -> Result<Value> {
+        let order = crate::order();
+        let mut state = self.state_now().await?;
+        state["order"] = json!(order);
+        Ok(state)
+    }
+
+    async fn state_now(&self) -> Result<Value> {
         let has_passcode = self.0.vault.has_passcode()?;
         if self.0.key.read().await.is_none() {
             return Ok(json!({ "phase": "locked", "has_passcode": has_passcode }));
@@ -1014,6 +1015,7 @@ impl Engine {
             drafts: Default::default(),
             starting: Default::default(),
             names: Default::default(),
+            reads: crate::reads::Reads::load(&client).await,
             tasks: Default::default(),
         });
 
@@ -1238,6 +1240,15 @@ impl Engine {
                 }
                 if matches!(now, SyncState::Running) {
                     client.send_queue().set_enabled(true).await;
+                    if let Some(active) = weak.upgrade() {
+                        let (engine, account) = (engine.clone(), weak.clone());
+                        active.spawn(async move {
+                            if let Some(active) = account.upgrade() {
+                                engine.tell_what_was_read(&active).await;
+                                engine.note_online(&active).await;
+                            }
+                        });
+                    }
                 }
                 engine.emit("app.connection", connection_name(&now));
                 if matches!(now, SyncState::Error(_) | SyncState::Terminated) {
@@ -1252,6 +1263,41 @@ impl Engine {
             }
         });
     }
+}
+
+const OWN_PROFILE: &[u8] = b"nacre.own_profile";
+/// How long someone waits for the server before they see what it said the last time.
+const PROFILE_WAIT: Duration = Duration::from_secs(2);
+
+/// This person's own name and picture. Without a connection, as they were the last time.
+async fn own_profile(client: &Client) -> Result<Value> {
+    let store = client.state_store();
+    let known = store.get_custom_value(OWN_PROFILE).await.ok().flatten();
+    let known = known.and_then(|known| serde_json::from_slice::<Value>(&known).ok());
+    let account = client.account();
+    let mut ask = std::pin::pin!(account.fetch_user_profile());
+    let answer = match tokio::time::timeout(PROFILE_WAIT, &mut ask).await {
+        Ok(answer) => answer,
+        Err(_) if known.is_some() => return Ok(known.unwrap_or_default()),
+        Err(_) => ask.await,
+    };
+    let profile = match (answer, known) {
+        (Ok(profile), _) => profile,
+        (Err(_), Some(known)) => return Ok(known),
+        (Err(error), None) => return Err(error.into()),
+    };
+    let profile = json!({
+        "user_id": client.user_id(),
+        "name": profile.get("displayname"),
+        "avatar": profile.get("avatar_url"),
+    });
+    if let Err(error) = store
+        .set_custom_value(OWN_PROFILE, profile.to_string().into_bytes())
+        .await
+    {
+        tracing::warn!("The own profile couldn't be kept: {error}");
+    }
+    Ok(profile)
 }
 
 /// Does the server say that this session is over for good, and not only until
@@ -1333,19 +1379,27 @@ pub(crate) async fn check_password(client: &Client, password: &str) -> Result<()
     Ok(())
 }
 
-/// Sign out every device of this person but this one.
-async fn sign_out_others_of(client: &Client, password: &str) -> Result<()> {
-    let all = patiently!(client.devices())?.devices.into_iter();
-    let own = client.device_id();
-    let others: Vec<_> = all
-        .map(|device| device.device_id)
-        .filter(|device| Some(&**device) != own)
-        .collect();
-    if others.is_empty() {
-        return Ok(());
+impl Engine {
+    /// Sign out every device of this person but this one.
+    async fn sign_out_others_of(&self, client: &Client, password: &str) -> Result<()> {
+        let all = patiently!(client.devices())?.devices.into_iter();
+        let own = client.device_id();
+        let mut others: BTreeSet<_> = all.map(|device| device.device_id).collect();
+        // The server could leave one out.
+        let known = crate::trust::own_other_devices(client).await?;
+        others.extend(known.iter().map(|device| device.device_id().to_owned()));
+        others.retain(|device| Some(&**device) != own);
+        if others.is_empty() {
+            return Ok(());
+        }
+        let others: Vec<_> = others.into_iter().collect();
+        let remove = async {
+            let auth = || Some(password_auth(client, password, None));
+            patiently!(client.delete_devices(&others, auth()))?;
+            Ok(())
+        };
+        crate::devices::remove(&*self.active().await?, &others, remove).await
     }
-    patiently!(client.delete_devices(&others, Some(password_auth(client, password, None))))?;
-    Ok(())
 }
 
 /// Fetches the keys that wait for this device on the server, before it goes. What came while it had

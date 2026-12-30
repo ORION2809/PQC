@@ -17,7 +17,9 @@ use matrix_sdk::{
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, RoomId, events::relation::RelationType, serde::Raw,
     },
+    send_queue::LocalEchoContent,
 };
+use matrix_sdk_ui::sync_service::State as SyncState;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -199,16 +201,32 @@ pub(crate) async fn edits_of(room: &Room, event: &EventId) -> Result<Vec<OwnedEv
         .collect())
 }
 
+/// No server forgets a message sooner than this.
+const SURELY_KEPT: u64 = 30_000;
+
+/// Whether the server may have forgotten this event.
+pub(crate) async fn is_old(room: &Room, event: &EventId) -> bool {
+    let sent = on_this_device(room, event)
+        .await
+        .and_then(|known| known.timestamp());
+    sent.is_none_or(|sent| now().saturating_sub(sent.get().into()) > SURELY_KEPT)
+}
+
 /// Delete a message for everyone, with every earlier version of it. The server
 /// can't tell which events are edits, so this device has to.
 ///
 /// An error is about the message itself. `false` means that an earlier version
 /// of it is still there and that trying again can help.
+///
+/// The server forgets messages after some weeks, and what it says about one
+/// that it has forgotten changes nothing on the other devices. So they're
+/// told `by_hand`, when it wasn't just the time of the message that is over.
 async fn delete_on_the_server(
     room: &Room,
     event: &EventId,
     is_gone: bool,
     edits: &[OwnedEventId],
+    by_hand: bool,
 ) -> Result<bool> {
     // Without it the others wouldn't believe that the message was deleted.
     let keys = room.client().encryption().cross_signing_status().await;
@@ -220,7 +238,18 @@ async fn delete_on_the_server(
     }
     // On a second try the message itself may be gone already.
     if !is_gone {
-        room.redact(event, None, None).await?;
+        let answer = room.redact(event, None, None).await.map_err(Error::from);
+        let told = match &answer {
+            Err(error) if error.code != "not_found" => false,
+            _ => {
+                by_hand
+                    && is_old(room, event).await
+                    && room.tell_deletion_if_forgotten(event).await?
+            }
+        };
+        if !told {
+            answer?;
+        }
     }
     let mut all = true;
     for edit in edits {
@@ -261,6 +290,9 @@ impl Engine {
             loop {
                 let Some(active) = weak.upgrade() else { return };
                 let wait = engine.end_what_is_over(&active).await;
+                if matches!(active.sync.state().get(), SyncState::Running) {
+                    engine.note_online(&active).await;
+                }
                 let endings = active.endings.clone();
                 drop(active);
                 tokio::select! {
@@ -358,7 +390,7 @@ impl Engine {
                     continue;
                 }
             }
-            match delete_on_the_server(&room, &id, false, &ending.edits).await {
+            match delete_on_the_server(&room, &id, false, &ending.edits, ending.taken_back).await {
                 Ok(true) => gone.push(id),
                 Ok(false) => wait = wait.min(TRY_AGAIN),
                 Err(error) if is_final(&error) => gone.push(id),
@@ -397,6 +429,7 @@ impl Active {
             crate::ended::remember(&self.client, id, ending.at).await;
         }
         self.forget_files_of(id).await;
+        self.drop_what_waits_for(room, id).await;
         for edit in edits_of(room, id).await? {
             if !ending.edits.contains(&edit) {
                 ending.edits.push(edit);
@@ -472,7 +505,10 @@ impl Active {
         let before = self.ending_of(id).await;
         self.put_ending(id, Some(rest.clone())).await;
         let is_gone = is_deleted_here(room, id).await;
-        let result = delete_on_the_server(room, id, is_gone, &rest.edits).await;
+        let result = delete_on_the_server(room, id, is_gone, &rest.edits, true).await;
+        if result.is_ok() {
+            self.drop_what_waits_for(room, id).await;
+        }
         match &result {
             Ok(true) => {
                 self.forget_files_of(id).await;
@@ -491,6 +527,50 @@ impl Active {
         drop(at_work);
         self.endings.changed.notify_one();
         result.map(|_| ())
+    }
+
+    /// A change that got out although its message is gone, for example from a device that didn't
+    /// know. Its words are still on the server and with everyone else, so it goes there too.
+    pub(crate) async fn take_back_late_change(&self, room: &Room, id: &EventId) {
+        let late = Ending {
+            room: room.room_id().to_owned(),
+            at: now(),
+            own: true,
+            taken_back: true,
+            if_begun: false,
+            emptied: false,
+            edits: vec![],
+            there: None,
+            doubt: None,
+        };
+        self.put_ending(id, Some(late)).await;
+        self.endings.changed.notify_one();
+    }
+
+    /// Changes of a message, and reactions to it, that weren't sent yet. When the message is gone,
+    /// nobody should get them any more.
+    pub(crate) async fn drop_what_waits_for(&self, room: &Room, id: &EventId) {
+        let waiting = match room.send_queue().subscribe().await {
+            Ok((waiting, _)) => waiting,
+            Err(error) => {
+                return tracing::warn!("Couldn't look at what waits to be sent: {error}");
+            }
+        };
+        for one in waiting {
+            if let LocalEchoContent::Event {
+                serialized_event,
+                send_handle,
+                ..
+            } = one.content
+                && let (content, kind) = serialized_event.raw()
+                && let Ok(content) = content.deserialize_as_unchecked::<Value>()
+                && crate::sent::belongs_to_another(kind, &content)
+                && content["m.relates_to"]["event_id"] == *id.as_str()
+                && let Err(error) = send_handle.abort().await
+            {
+                tracing::warn!("A change of a message that is gone still waits: {error}");
+            }
+        }
     }
 
     async fn put_ending(&self, id: &EventId, ending: Option<Ending>) {

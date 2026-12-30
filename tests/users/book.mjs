@@ -22,7 +22,7 @@ export class Book {
   key = (room, token) => `${room} ${token}`
 
   /** A device's engine answered. */
-  heard(gadget, { command, args, error }) {
+  heard(gadget, { command, args, error, asks }) {
     const at = this.now()
     if (command === 'timeline.send' || command === 'timeline.send_file') {
       const token = TOKEN.exec(args.text ?? `${args.caption ?? ''} ${args.name ?? ''}`)?.[1]
@@ -37,7 +37,8 @@ export class Book {
       else note.refused++
       this.notes.set(key, note)
     }
-    if (command === 'timeline.edit') {
+    // It hasn't gone out yet when the app first asks whether somebody who came later may read it.
+    if (command === 'timeline.edit' && !asks) {
       const note = this.notes.get(this.events.get(args.event))
       if (!note) return
       // While it isn't clear whether the change went out, both are fine.

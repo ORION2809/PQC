@@ -1868,8 +1868,7 @@ impl Encryption {
     #[cfg(feature = "post-quantum")]
     async fn claim_own_one_time_keys(&self) -> Result<()> {
         let Some(device) = self.get_own_device().await? else { return Ok(()) };
-        let left =
-            self.client.send(upload_keys::v3::Request::new()).await?.one_time_key_counts;
+        let left = self.client.send(upload_keys::v3::Request::new()).await?.one_time_key_counts;
 
         for (algorithm, count) in left {
             // A server has 50 of them, or it says something odd.
@@ -3359,11 +3358,7 @@ mod tests {
             let client = logged_in_client(Some(server.uri())).await;
             let (user, device) = (client.user_id().unwrap(), client.device_id().unwrap());
             let ours = client.encryption().get_own_device().await.unwrap().unwrap();
-            let devices = if known {
-                json!({ device: ours.as_device_keys() })
-            } else {
-                json!({})
-            };
+            let devices = if known { json!({ device: ours.as_device_keys() }) } else { json!({}) };
 
             Mock::given(method("POST"))
                 .and(path_regex(r"^/_matrix/client/.*/keys/query"))
@@ -3377,8 +3372,7 @@ mod tests {
                 .and(path_regex(r"^/_matrix/client/.*/keys/upload"))
                 .and(body_partial_json(json!({ "device_keys": ours.as_device_keys() })))
                 .respond_with(
-                    ResponseTemplate::new(200)
-                        .set_body_json(json!({ "one_time_key_counts": {} })),
+                    ResponseTemplate::new(200).set_body_json(json!({ "one_time_key_counts": {} })),
                 )
                 .expect(uploads)
                 .mount(&server)

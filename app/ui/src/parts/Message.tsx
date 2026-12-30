@@ -1,15 +1,15 @@
-import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, FileText, Forward, Hourglass, LockKeyholeOpen, Pause, Pencil, Phone, PhoneMissed, Play, RotateCcw, ShieldAlert, SmilePlus, Trash2, TriangleAlert, Video } from 'lucide-react'
+import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, FileText, Forward, Hourglass, LockKeyholeOpen, Pause, Pencil, Phone, PhoneMissed, Play, RotateCcw, ShieldAlert, SmilePlus, Trash2, TriangleAlert, UserRound, Video } from 'lucide-react'
 import { type MouseEvent, type ReactNode, memo, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, length, machine, membership, profileChange, size, thumbnail, shortName } from '../format'
 import { callWords, setting } from '../notes'
-import { hold, mediaUrl, plays, useMedia, useNotHere } from '../media'
+import { hold as keep, mediaUrl, plays, useMedia, useNotHere } from '../media'
 import { elsewhere, fileName, links, pieces, plainName, steady } from '../names'
 import { attempt, say } from '../store'
 import { openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote } from '../types'
-import { Avatar, Confirm, IconButton, Menu, modal, spot } from './basics'
+import { Avatar, Confirm, IconButton, Menu, modal, spot, useHold } from './basics'
 import { ForwardDialog } from './Forward'
 
 /** Others decide how many reactions, readers and bars there are. More than this helps nobody. */
@@ -36,6 +36,8 @@ const PROBLEMS: Record<string, string> = {
   needs_update: 'Not sent yet: they have to update Nacre first.',
   keys_incomplete: 'Not sent yet: their security keys are incomplete.',
   no_keys: 'Not sent yet: they have no device right now that could open it. It goes by itself once they do.',
+  no_room: 'Not sent: you’ve sent as many files as the server takes from one person for now. Try again tomorrow.',
+  too_large: 'Not sent: the server doesn’t take a file this large.',
   other: 'Not sent.',
 }
 
@@ -75,9 +77,11 @@ type Props = {
 export const MessageRow = memo(function MessageRow({ item, room, direct, over, me, nameOf, firstOfGroup, lastOfGroup, twin, readBy, read, quoteOver, ended, onReply, onEdit, onJump }: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number; marked?: string; link?: string } | null>(null)
   const marked = useRef('')
+  /** A phone shows no words beside the finger, so who reacted and who has read it stand in a menu too. */
+  const [who, setWho] = useState<{ x: number; y: number; people: string[] } | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [forwarding, setForwarding] = useState(false)
-  const hold = useRef(0)
+  const hold = useHold(({ x, y, target }) => isMessage && setMenu({ x, y, link: linkAt(target) }))
   const which = { room, event: item.event ?? undefined, transaction: item.transaction ?? undefined }
   const react = (key: string) => void attempt(run('timeline.react', { ...which, key }))
   const name = item.name ?? nameOf(item.sender)
@@ -105,13 +109,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
             }}
             // Before the press takes it away, or marks another word by itself as on a Mac.
             onMouseDown={({ clientX, clientY }) => { marked.current = onWord(clientX, clientY) ? getSelection()!.toString().trim() : '' }}
-            onTouchStart={(event) => {
-              const { clientX: x, clientY: y } = event.touches[0], link = linkAt(event.target)
-              hold.current = window.setTimeout(() => isMessage && setMenu({ x, y, link }), 420)
-            }}
-            onTouchMove={() => clearTimeout(hold.current)}
-            onTouchEnd={() => clearTimeout(hold.current)}
-            onTouchCancel={() => clearTimeout(hold.current)}
+            {...hold}
             // On a word it marks that word, to copy it.
             onDoubleClick={({ clientX, clientY }) => canAct && !onWord(clientX, clientY) && onReply(item)}
           >
@@ -135,9 +133,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
         {item.reactions?.length > 0 && (
           <div className="reactions">
             {item.reactions.slice(0, MOST).map(({ key, mine, people }) => (
-              <button key={key} type="button" aria-pressed={mine} onClick={() => react(key)} disabled={over} title={people.slice(0, MOST).map((one) => (one === me ? 'You' : nameOf(one))).join(', ')} aria-label={`${[...key].slice(0, 16).join('')}, ${people.slice(0, MOST).map((one) => (one === me ? 'you' : nameOf(one))).join(', ')}`}>
-                {[...key].slice(0, 16).join('')}{people.length > 1 && <small>{people.length}</small>}
-              </button>
+              <Reaction key={key} sign={[...key].slice(0, 16).join('')} mine={mine} names={people.slice(0, MOST).map((one) => (one === me ? 'You' : nameOf(one)))} count={people.length} over={over} onPress={() => react(key)} onWho={(at) => setWho({ ...at, people })} />
             ))}
             {item.reactions.length > MOST && <small>+{item.reactions.length - MOST}</small>}
           </div>
@@ -151,7 +147,8 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
           </p>
         )}
         {readBy.length > 0 && !direct && (
-          <span className="readers" title={`Read by ${readBy.slice(0, MOST).map(nameOf).join(', ')}${readBy.length > MOST ? ` and ${readBy.length - MOST} more` : ''}`}>
+          <span className="readers" role="button" tabIndex={0} onClick={(event) => setWho({ ...spot(event), people: readBy })} onKeyDown={(event) => event.key === 'Enter' && setWho({ ...spot({ clientX: 0, clientY: 0, currentTarget: event.currentTarget }), people: readBy })} title={`Read by ${readBy.slice(0, MOST).map(nameOf).join(', ')}${readBy.length > MOST ? ` and ${readBy.length - MOST} more` : ''}`}>
+            <span className="unseen">Read by {readBy.slice(0, 5).map(nameOf).join(', ')}</span>
             {readBy.slice(0, 5).map((user) => <Avatar key={user} name={nameOf(user)} seed={user} size={16} />)}
           </span>
         )}
@@ -177,6 +174,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
           ]}
         />
       )}
+      {who && <Who {...who} me={me} nameOf={nameOf} onClose={() => setWho(null)} />}
       {deleting && (
         <Confirm title="Delete for everyone?" action="Delete" danger onDone={async (yes) => {
           if (yes) await attempt(run('timeline.delete', which))
@@ -189,6 +187,22 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
     </div>
   )
 })
+
+function Reaction({ sign, mine, names, count, over, onPress, onWho }: { sign: string; mine: boolean; names: string[]; count: number; over: boolean; onPress: () => void; onWho: (at: { x: number; y: number }) => void }) {
+  const hold = useHold(onWho)
+  return (
+    <button type="button" aria-pressed={mine} onClick={onPress} disabled={over} title={names.join(', ')} aria-label={`${sign}, ${names.map((one) => (one === 'You' ? 'you' : one)).join(', ')}`} {...hold} onContextMenu={(event) => { event.preventDefault(); onWho(spot(event)) }}>
+      {sign}{count > 1 && <small>{count}</small>}
+    </button>
+  )
+}
+
+function Who({ x, y, people, me, nameOf, onClose }: { x: number; y: number; people: string[]; me: string; nameOf: (user: string) => string; onClose: () => void }) {
+  const all = people.slice(0, MOST).map((user) => ({ user, name: user === me ? 'You' : nameOf(user) }))
+  const label = ({ user, name }: (typeof all)[number]) => (all.filter((one) => one.name === name).length > 1 ? `${name} (${user})` : name)
+  const more = people.length - all.length
+  return <Menu at={{ x, y }} onClose={onClose} entries={[...all.map(label), ...(more ? [`${more} more`] : [])].map((label) => ({ icon: UserRound, label, run: () => {} }))} />
+}
 
 const copy = (text: string) => navigator.clipboard.writeText(text).then(() => say('Copied'), () => say('That couldn’t be copied.', 'error'))
 const linkAt = (target: EventTarget) => (target as Element).closest<HTMLAnchorElement>('a[href]')?.href
@@ -397,7 +411,7 @@ function Sound({ file, voice }: { file: FileInfo; voice: boolean }) {
       const url = await attempt(mediaUrl(file.source, file.info?.mimetype ?? 'audio/webm', file.info?.size))
       loading.current = false
       if (!url || !here.current) return
-      release.current = hold(file.source)
+      release.current = keep(file.source)
       const player = (audio.current = new Audio(url))
       player.ontimeupdate = () => setAt(player.currentTime * 1000)
       player.onplay = () => {

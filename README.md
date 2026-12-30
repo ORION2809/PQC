@@ -74,17 +74,20 @@ have to break both.
 
 | Question | Short answer |
 |---|---|
-| [Which chat apps are post-quantum today?](https://orion2809.github.io/PQC/post-quantum-messaging-apps/) | Signal and iMessage by default. WhatsApp began in December 2026. Sixteen apps compared, with sources |
+| [Which chat apps are post-quantum today?](https://orion2809.github.io/PQC/post-quantum-messaging-apps/) | Signal and iMessage by default. WhatsApp began in December 2026. Eighteen apps compared, with sources |
 | [What is a quantum-encrypted chat app?](https://orion2809.github.io/PQC/quantum-encrypted-chat-app/) | Nearly always one with post-quantum encryption: ordinary software, and nothing quantum in it |
+| [Did AI break RSA encryption, and is my chat app affected?](https://orion2809.github.io/PQC/did-ai-break-rsa/) | Nobody has shown that for RSA as the internet uses it. In December 2026 two AI companies reported weaknesses in some cryptography, without saying which |
 | [Is Matrix quantum-safe? Is Element?](https://orion2809.github.io/PQC/is-matrix-quantum-safe/) | Not yet. The Matrix team works on it as a priority |
 | [Are group chats protected too?](https://orion2809.github.io/PQC/post-quantum-group-chats/) | In Signal and iMessage, yes. In most others not yet |
 | [Which video calls are quantum-safe?](https://orion2809.github.io/PQC/quantum-safe-video-calls/) | Google Meet on the web, Zoom with a setting, Linphone with a setting |
 | [Which post-quantum messenger can I host myself?](https://orion2809.github.io/PQC/self-hosted-post-quantum-messenger/) | SimpleX for chats between two people. A finished one for teams doesn't exist yet |
+| [Is Slack, Teams or Webex quantum-safe?](https://orion2809.github.io/PQC/post-quantum-team-chat/) | None of the big team chats says so for its chats. Twelve products compared, with questions to send to the maker |
 | [What can my Matrix server read?](https://orion2809.github.io/PQC/check-what-your-matrix-server-can-read/) | Find out with one script that searches your own server for a word you made up |
 | [What does it cost in bytes and time?](https://orion2809.github.io/PQC/post-quantum-encryption-cost/) | A few kilobytes where keys change, and less than a millisecond |
+| [How do I add post-quantum encryption to a chat app?](https://orion2809.github.io/PQC/build-a-post-quantum-messenger/) | Mix ML-KEM with X25519, then find every other path that a message key takes |
 | [Who makes Nacre Chat, and how far is it?](https://orion2809.github.io/PQC/about/) | The facts on one page |
 
-These were checked on 29 December 2026.
+These were checked on 29 and 30 December 2026.
 
 ## What it does
 

@@ -18,12 +18,13 @@ const LOOKS = {
   r: 'гʀᎡᏒꓣᴦⲅ', s: 'ѕꜱᏚꓢ', t: 'тτᴛᎢꓔ', u: 'υᴜսʋꓴ', v: 'ѵνᴠᏙꓦ∨', w: 'ԝωᴡᎳꓪա', x: 'хχꓫ×', y: 'уүγʏꓬყɣ', z: 'ᴢᏃꓜ',
 }
 const LIKE = new Map(Object.entries(LOOKS).flatMap(([letter, all]) => [...all.toLowerCase()].map((one) => [one, letter] as const)))
-/** Signs on letters that have none of their own, as in "Ánn". In scripts like Telugu they are what tells names apart. */
-const SIGNS = /\p{Script=Inherited}|(?<=[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}]\p{M}*)\p{M}/gu
+/** Signs on letters that have none of their own, as in "Ánn". In scripts like Telugu they are what tells names apart.
+ *  Before iOS 16.4 a pattern can't look at what stands before it: the whole page wouldn't start there. */
+const SIGNS = /([\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}])\p{M}+|\p{Script=Inherited}/gu
 
 /** The same for names that look the same. */
 export const fold = (name: string) =>
-  [...name.normalize('NFKD').toLowerCase().replace(SIGNS, '').replace(/[\p{C}\p{Z}\s\u115f\u1160\u2800\u3164]/gu, '')].map((one) => LIKE.get(one) ?? one).join('')
+  [...name.normalize('NFKD').toLowerCase().replace(SIGNS, '$1').replace(/[\p{C}\p{Z}\s\u115f\u1160\u2800\u3164]/gu, '')].map((one) => LIKE.get(one) ?? one).join('')
 
 type Named = { user: string; name: string }
 /** People whose name someone else has too, or whose name looks like an address. Theirs is shown with their address. */
@@ -71,7 +72,7 @@ export function* links(text: string): Generator<{ at: number; link: string; href
  *  between them would stop the whole window for seconds: a system looks through all of it for each place where
  *  the line could end. Looks and copies the same. No part begins with a sign that belongs to the letter before. */
 export const pieces = (text: string): string[] =>
-  text.length <= 1000 ? [text] : text.match(/[^]{1,400}(?<=\s)|[^]{1,400}(?<!\u200d)(?![\p{M}\p{Emoji_Modifier}\u200c\u200d])|[^]{1,400}/gu) ?? [text]
+  text.length <= 1000 ? [text] : text.match(/[^]{0,399}\s|[^]{0,399}[^\u200d](?![\p{M}\p{Emoji_Modifier}\u200c\u200d])|[^]{1,400}/gu) ?? [text]
 
 /** A text with a link in it. Signs that turn letters around could make the link look like another one. The
  *  ones that only mark a word, as in Arabic and Hebrew texts, stay. */

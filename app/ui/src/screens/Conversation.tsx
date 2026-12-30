@@ -10,17 +10,29 @@ import { people, day, keysOf, OVER, shortName, shownState } from '../format'
 import { twins } from '../names'
 import { howCallsEnded } from '../notes'
 import { inView } from '../system'
-import { app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, markRead, openChat, openRoom, say, shorten, stillWaits, today, typing, useStore, wantedEvent } from '../store'
+import { type Absence, absences, app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, markRead, openChat, openRoom, say, shorten, stillWaits, today, typing, useStore, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
+
+/** On a slow line the answer to an earlier question can come later, and knows less. To be called before
+ *  asking; what it gives says whether the answer is newer than all that were taken before. */
+function useInOrder() {
+  const asked = useRef(0), taken = useRef(0)
+  return useCallback(() => {
+    const mine = ++asked.current
+    return () => mine > taken.current && Boolean((taken.current = mine))
+  }, [])
+}
 
 export function useRoomInfo(room: string) {
   const [info, setInfo] = useState<RoomInfo | null>(null)
   const seen = useStore(identities)
+  const inOrder = useInOrder()
   const load = useCallback(async () => {
+    const isNews = inOrder()
     const answer = await run<RoomInfo>('rooms.info', { room }).catch(() => null)
-    if (answer) setInfo(answer)
-  }, [room])
+    if (answer && isNews()) setInfo(answer)
+  }, [room, inOrder])
   useEffect(() => void load(), [load, seen])
   return [info, load] as const
 }
@@ -31,10 +43,12 @@ type ChangedPerson = { user: string; identity: string; again: boolean }
 /** People in the chat whose security identity changed and wasn't looked at yet. */
 function useChanged(room: string) {
   const [changed, setChanged] = useState<ChangedPerson[]>([])
+  const inOrder = useInOrder()
   const seen = useStore(identities)
   useEffect(() => {
-    run<{ people: ChangedPerson[] }>('trust.changed', { room }).then(({ people }) => setChanged(people), () => {})
-  }, [room, seen])
+    const isNews = inOrder()
+    run<{ people: ChangedPerson[] }>('trust.changed', { room }).then(({ people }) => isNews() && setChanged(people), () => {})
+  }, [room, seen, inOrder])
   return changed
 }
 
@@ -48,6 +62,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
   const changed = useChanged(room.id)
   const [details, setDetails] = useState(false)
   const [editing, setEditing] = useState<Editing>(null)
+  useWhenGone(editing?.item, chat?.items, () => setEditing(null))
   // The same map for as long as the names are the same, or every message would be drawn again.
   const said = JSON.stringify(info?.people.map((person) => [person.user_id, person.name ?? shortName(person.user_id)]) ?? [])
   const names = useMemo(() => new Map<string, string>(JSON.parse(said)), [said])
@@ -149,10 +164,19 @@ function Left({ room, contact }: { room: RoomSummary; contact: string }) {
   )
 }
 
-function Day({ at }: { at: number }) {
+function Day({ at, away }: { at: number; away?: Absence }) {
   useStore(today)
-  return <div className="day"><span>{day(at)}</span></div>
+  return (
+    <>
+      {away && <div className="note">Messages may be missing here. This device was away since {day(away.from)}, and the server deletes messages after {away.days} days.</div>}
+      <div className="day"><span>{day(at)}</span></div>
+    </>
+  )
 }
+
+/** The time that this device was away and the server didn't keep messages for it, if it lies between these two. */
+const between = (all: Absence[], before?: Item, after?: Item) =>
+  before && after && before.kind !== 'start' ? all.find(({ to }) => before.at < to && after.at >= to) : undefined
 
 function OngoingCall({ room, nameOf }: { room: RoomSummary; nameOf: (user: string) => string }) {
   const [there, setThere] = useState<string[]>([])
@@ -193,10 +217,31 @@ function Changed({ people, nameOf }: { people: ChangedPerson[]; nameOf: (user: s
   )
 }
 
+/** A message that is being answered or changed stands above the text box too. When it goes from the
+ *  chat, it goes from there. */
+function useWhenGone(item: Item | undefined, items: Item[] | undefined, then: () => void) {
+  const its = item && items?.find(({ event, transaction }) => (item.event ? event === item.event : transaction === item.transaction))
+  const deleted = its?.kind === 'deleted'
+  const end = its?.expires_at ?? item?.expires_at
+  useEffect(() => {
+    if (!item || (!deleted && !end)) return
+    let wait = 0
+    const look = () => {
+      const left = deleted ? 0 : end! - Date.now()
+      if (left <= 0) then()
+      else wait = window.setTimeout(look, Math.min(left, 60_000))
+    }
+    look()
+    return () => clearTimeout(wait)
+  }, [item, deleted, end])
+}
+
 const visible = (now: number, direct: boolean) => (item: Item) =>
   item.kind !== 'hidden' &&
   // The words at the beginning stand for it, and nothing is above them.
   item.kind !== 'start' &&
+  // Another app of the same account can have left this mark. Where the new ones begin is said here.
+  item.kind !== 'unread' &&
   // Your own you know, and in a group the pictures of others aren't news.
   !(item.kind === 'profile' && (item.own || (item.change === 'picture' && !direct))) &&
   !(item.kind === 'state' && !shownState(item.type)) &&
@@ -214,7 +259,6 @@ function withoutSetup(items: Item[], direct: boolean) {
 
 function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: RoomSummary; items: Item[]; atStart: boolean; me: string; nameOf: (user: string) => string; same: Set<string>; onEdit: (editing: Editing) => void }) {
   const box = useRef<HTMLDivElement>(null)
-  const [atEnd, setAtEnd] = useState(true)
   const covered = useStore(call)?.small === false
   const [missed, setMissed] = useState(0)
   const [, tick] = useState(0)
@@ -222,10 +266,15 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
   // with two looks at the clock it could be neither, and stayed until something else happened.
   const now = Date.now()
   const shown = withoutSetup(items.filter(visible(now, room.direct)), room.direct)
+  // Whoever comes back wants to go on where they stopped. If all that is new fits on the screen, that
+  // is the end. Otherwise it's the first of the new ones, and the chat counts as read at its end.
+  const [begin] = useState(() => (wantedEvent.get() ? -1 : firstNew(shown, room.unread)))
+  const [atEnd, setAtEnd] = useState(begin < 0)
+  const [newFrom, setNewFrom] = useState<string | undefined>(shown[begin]?.id)
   // Everything that was loaded stays loaded, but only a part of a long chat is drawn: the newest
   // messages, or for someone who scrolled back, all from `top` on. Each new message would take
   // longer to show otherwise.
-  const [top, setTop] = useState<string | null>(null)
+  const [top, setTop] = useState<string | null>(shown[Math.max(0, begin - MORE)]?.id ?? null)
   const newest = Math.max(0, shown.length - DRAWN)
   const found = atEnd ? -1 : shown.findIndex((item) => item.id === top)
   const start = found < 0 ? newest : Math.min(found, newest)
@@ -235,6 +284,16 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
   const first = drawn.find((item) => item.event)?.id
   const last = shown.at(-1)
   const anchor = useRef<Place>({ height: 0, top: 0, row: null, rowAt: 0 })
+
+  useLayoutEffect(() => {
+    if (begin < 0) return
+    const view = box.current!
+    view.scrollTop = view.scrollHeight
+    const above = view.querySelector('.new-line')!.getBoundingClientRect().top - view.getBoundingClientRect().top
+    if (above >= 0) return setAtEnd(true)
+    view.scrollTop += above - 16
+    setMissed(room.unread)
+  }, [])
 
   // Keep the place: stay at the end for new messages, and don't jump when older ones are added
   // above, or the words at the beginning of the chat. Whatever comes there moves the first message.
@@ -266,11 +325,36 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
     if (atEnd) shorten(room.id)
   }, [items, atEnd, room.id])
 
+  // Whoever reads further up and leaves goes on from there the next time.
+  const gotTo = useRef(begin < 0 ? last?.id : shown[begin - 1]?.id)
+  const readHere = useRef(() => {})
+  readHere.current = () => {
+    const view = box.current
+    if (!view || covered || !inView()) return
+    const end = view.getBoundingClientRect().bottom
+    const row = [...view.querySelectorAll<HTMLElement>('.message[data-event]')].findLast((one) => one.getBoundingClientRect().bottom <= end + 4)
+    const at = shown.findIndex((item) => item.event === row?.dataset.event)
+    if (at < 0 || at <= shown.findIndex((item) => item.id === gotTo.current)) return
+    gotTo.current = shown[at].id
+    const left = shown.slice(at + 1).filter((item) => !item.own && isBubble(item) && item.kind !== 'deleted').length
+    setMissed(left)
+    void markRead(room.id, { event: shown[at].event!, left })
+  }
+  const rests = useRef(0)
+  useEffect(() => () => clearTimeout(rests.current), [])
   const newestBefore = useRef(last?.id)
+  const away = useRef(false)
   useEffect(() => {
     // Several can come at once, after the connection was away.
     const at = shown.findLastIndex((item) => item.id === newestBefore.current)
-    const came = at < 0 ? 1 : shown.slice(at + 1).filter((item) => !item.own && isBubble(item)).length
+    const news = shown.slice(at + 1).filter((item) => !item.own && isBubble(item))
+    const came = at < 0 ? 1 : news.length
+    // Someone was away with the chat open. The first one that came meanwhile gets the line.
+    if (last?.own && last.id !== newestBefore.current) setNewFrom(undefined)
+    else if (!inView() && at >= 0 && news.length && !away.current) {
+      away.current = true
+      setNewFrom(news[0].id)
+    }
     newestBefore.current = last?.id
     if (atEnd) return
     // Whoever writes wants to see it.
@@ -284,7 +368,11 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
     const read = () => {
       // Nobody reads a chat under a call that covers it.
       if (covered) return
-      if (atEnd && inView()) markRead(room.id, shown.findLast((item) => item.event)?.event ?? undefined)
+      if (!inView()) return
+      away.current = false
+      if (!atEnd) return readHere.current()
+      gotTo.current = last?.id
+      void markRead(room.id)
     }
     read()
     addEventListener('focus', read)
@@ -310,6 +398,8 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
     setAtEnd(end)
     stays.current = end
     Object.assign(anchor.current, placeIn(view))
+    clearTimeout(rests.current)
+    if (!end) rests.current = window.setTimeout(() => readHere.current(), 400)
     if (view.scrollTop < 700 && !end && start > 0) setTop(shown[Math.max(0, start - MORE)].id)
     else if (view.scrollTop < 700) void loadOlder(room.id)
   }
@@ -373,6 +463,7 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
   // the marks would go away as soon as someone answers: a mark stands at one message only.
   const readTo = shown.findLastIndex((item) => item.read_by?.length || (item.own === false && !!item.event && !NOTES.includes(item.kind)))
 
+  const absent = useStore(absences)
   const outOfSight = (atEnd && shown.length > 0) || start > 0
 
   return (
@@ -383,21 +474,21 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
           {atStart && start === 0 ? <Beginning room={room} /> : <span className={`older ${outOfSight ? 'spinner still' : 'spinner'}`} role="status" aria-label={outOfSight ? undefined : 'Loading older messages'} />}
           {drawn.map((item, place) => {
             const index = start + place
-            if (item.kind === 'day') return <Day key={item.id} at={item.at} />
-            if (item.kind === 'unread') return <div key={item.id} className="new-line"><span>New</span></div>
+            if (item.kind === 'day') return <Day key={item.id} at={item.at} away={between(absent, shown[index - 1], shown[index + 1])} />
             if (NOTES.includes(item.kind)) return <Note key={item.id} item={item} me={me} nameOf={nameOf} />
             const before = shown[index - 1]
             const after = shown[index + 1]
             const together = (other?: Item) => Boolean(other && other.sender === item.sender && isBubble(other) && Math.abs(other.at - item.at) < 300_000)
+            const begins = item.id === newFrom
             return (
-              <Boundary key={item.id} instead={() => <div className="note">A message that can’t be shown</div>}><MessageRow
+              <Boundary key={item.id} instead={() => <div className="note">A message that can’t be shown</div>}>{begins && <div className="new-line"><span>New</span></div>}<MessageRow
                 item={item}
                 room={room.id}
                 direct={room.direct}
                 over={Boolean(room.over)}
                 me={me}
                 nameOf={nameOf}
-                firstOfGroup={!together(before)}
+                firstOfGroup={begins || !together(before)}
                 lastOfGroup={!together(after)}
                 twin={same.has(item.sender)}
                 readBy={item.read_by?.length ? item.read_by : NOBODY}
@@ -419,6 +510,12 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
       )}
     </>
   )
+}
+
+/** Where the messages begin that nobody has read here, or -1. The oldest can be missing on this device. */
+function firstNew(shown: Item[], unread: number) {
+  let left = unread
+  return left ? shown.findLastIndex((item) => !item.own && isBubble(item) && item.kind !== 'deleted' && !--left) : -1
 }
 
 type Place = { height: number; top: number; row: HTMLElement | null; rowAt: number; first?: string }

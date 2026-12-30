@@ -57,27 +57,18 @@ pub(super) async fn ignore_user_list_update_task(
         // the first update is always the ignore user list being loaded from the
         // store in `BaseClient::activate`, not an actual change made by the
         // user: skip it.
-        #[allow(unused_mut, unused_variables)]
-        let mut ignored = ignore_user_list_stream.next().await.unwrap_or_default();
+        #[allow(unused_variables)]
+        let ignored = ignore_user_list_stream.next().await.unwrap_or_default();
 
-        while let Some(now_ignored) = ignore_user_list_stream.next().await {
+        // The list comes from the server, and what's stored here may be the
+        // only copy left. The application hides the messages of ignored users
+        // instead.
+        #[cfg(feature = "post-quantum")]
+        inner.look_for_missed_changes(ignored, &mut ignore_user_list_stream).await;
+
+        #[cfg(not(feature = "post-quantum"))]
+        while ignore_user_list_stream.next().await.is_some() {
             info!("Received an ignore user list change");
-
-            if cfg!(feature = "post-quantum") {
-                // The list comes from the server, and what's stored here may be
-                // the only copy left. The application hides the messages of
-                // ignored users instead.
-                #[cfg(feature = "post-quantum")]
-                {
-                    let back = ignored.iter().filter(|user| !now_ignored.contains(user)).cloned();
-                    let back = back.collect::<Vec<_>>();
-                    ignored = now_ignored;
-                    if !back.is_empty() {
-                        inner.look_for_missed_changes(&back).await;
-                    }
-                }
-                continue;
-            }
 
             if let Err(err) = inner.clear_all_rooms().await {
                 error!("when clearing room storage after ignore user list change: {err}");

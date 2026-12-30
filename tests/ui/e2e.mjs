@@ -72,7 +72,7 @@ async function step(items, name, work) {
     // What the others see, since the pictures aren't always at hand.
     for (const [who, one] of Object.entries(people)) {
       if (phone && who === 'tomas') continue
-      const words = await one.page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ').slice(-400)).catch((problem) => String(problem))
+      const words = await one.page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ').slice(-400) + ' BOXES ' + [...document.querySelectorAll('textarea')].map((box) => box.value.slice(-200)).join(' | ')).catch((problem) => String(problem))
       console.log(`     ${who}: ${words}`)
     }
     // A call, a dialog, a chat or a meddling server would make every later step fail as well.
@@ -900,6 +900,23 @@ await step(['C7', 'P5'], 'Someone removed from the group gets nothing that is wr
   await tomas.sees('blue pot')
   check((await T.getByRole('textbox', { name: 'Message', exact: true }).count()) === 0, 'the removed person can still write')
   await tomas.button('Back to chats').click()
+  // If he's asked back, he doesn't get it through a change of it either, unless Mira wants that.
+  await mira.button('Chat details').click()
+  await M.locator('.details .row', { hasText: 'Add people' }).click()
+  await M.getByLabel('Find people').fill(address('tomas'))
+  await M.locator('.dialog .person', { hasText: address('tomas') }).click()
+  await M.getByText('Invited Tomás').waitFor()
+  await M.locator('.dialog').waitFor({ state: 'detached' })
+  await mira.button('Close details').click()
+  await T.getByRole('button', { name: 'Decline' }).waitFor()
+  await menu(mira, 'A surprise for Tomás', 'Edit')
+  await M.getByRole('textbox', { name: 'Message', exact: true }).fill('A surprise for Tomás: a boat')
+  await mira.button('Save').click()
+  await M.getByRole('dialog', { name: /^Send it to Tomás/ }).getByRole('button', { name: 'Cancel' }).click()
+  await wait(1500)
+  check((await I.getByText('a boat').count()) === 0, 'the change went out all the same')
+  await tomas.button('Decline').click()
+  await T.getByRole('button', { name: 'Decline' }).waitFor({ state: 'detached' })
 })
 await step(['C9'], 'Disappearing messages go for everyone', async () => {
   const deleted = async () => (await I.getByText('Message deleted').count()) + (await M.getByText('Message deleted').count())
@@ -912,7 +929,11 @@ await step(['C9'], 'Disappearing messages go for everyone', async () => {
   await mira.say('The code is 4711')
   await ines.sees('4711')
   await picture('ines', '18-disappearing-dark')
+  await menu(ines, '4711', 'Reply')
+  await I.locator('.editing', { hasText: '4711' }).waitFor()
   await I.locator('.bubble', { hasText: '4711' }).waitFor({ state: 'detached', timeout: 45_000 })
+  // Whoever was answering it doesn't keep its words above the text box either.
+  await I.locator('.editing').waitFor({ state: 'detached', timeout: 5000 })
   await until(async () => (await M.getByText('4711').count()) === 0, 'the sender still sees it', 10_000)
   // That the server deletes it too is B33 in tests/users/bugs.mjs.
   await wait(4000)
@@ -1337,12 +1358,17 @@ await step(['C2', 'C5', 'C7'], 'Decline an invitation, load a long history, a gr
   await T.getByTestId('invite').locator('b', { hasText: 'Log book' }).waitFor()
   await tomas.button('Decline').click()
   await until(async () => (await T.getByTestId('invite').count()) === 0, 'the invitation is still there')
+  // It's the second one from her that he refuses, so the app asks whether he wants to block her.
+  const block = T.getByRole('dialog', { name: 'Block Mira' })
+  if (await block.waitFor({ timeout: 20_000 }).then(() => true, () => false)) await block.getByRole('button', { name: 'Cancel' }).click()
   await mira.button('Chat details').click()
   await M.locator('.details input[type=file]').setInputFiles(file('pier.jpg'))
   await M.locator('.details .avatar img').first().waitFor()
   // In a narrow window the details lie over the chat.
   await mira.button('Close details').click()
   for (let day = 1; day <= 70; day++) await mira.say(`Entry ${day}`)
+  // A slow phone still takes the last ones from the page when all are typed.
+  await mira.sees('Entry 70')
   await until(async () => (await M.locator('[data-state=sending], [data-state=waiting]').count()) === 0, 'not everything was sent', 60_000)
   await M.reload()
   await mira.chat('Log book').click()

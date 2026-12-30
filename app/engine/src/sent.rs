@@ -87,7 +87,7 @@ pub(crate) async fn name_now(
 }
 
 /// A change or a reaction shows on the message that it belongs to, and that one was sent long ago.
-fn belongs_to_another(kind: &str, content: &Value) -> bool {
+pub(crate) fn belongs_to_another(kind: &str, content: &Value) -> bool {
     kind == "m.reaction" || content["m.relates_to"]["rel_type"] == "m.replace"
 }
 
@@ -119,6 +119,7 @@ impl Engine {
                 tokio::time::sleep(LOOK_AGAIN).await;
                 let Some(active) = weak.upgrade() else { return };
                 engine.send_refused(&active).await;
+                engine.tell_what_was_read(&active).await;
             }
         });
     }

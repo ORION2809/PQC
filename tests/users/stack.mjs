@@ -7,7 +7,8 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSyn
 import http from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { Dice, wait } from './dice.mjs'
+import { DatabaseSync } from 'node:sqlite'
+import { Dice, until, wait } from './dice.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 export const REPO = resolve(here, '../..')
@@ -16,6 +17,12 @@ export const DOMAIN = 'pqc.localhost'
 // For a world with many chats: nobody has to wait for the server's limits.
 const HIGH = '{per_second: 1000, burst_count: 10000}'
 const MANY = `rc_room_creation: ${HIGH}\nrc_invites: {per_room: ${HIGH}, per_user: ${HIGH}, per_issuer: ${HIGH}}\nrc_joins: {local: ${HIGH}, remote: ${HIGH}}\nrc_joins_per_room: ${HIGH}\n`
+
+/** What the real server allows, from the file that sets it up. With NACRE_LIMITS=real the test server allows no more. */
+const REAL = () => [...readFileSync(join(REPO, 'hosting/server/settings.py'), 'utf8').matchAll(/^ {12}"(rc_\w+)": (\{(?:.*\},|[^]*?^ {12}\},))$/gm)].map(([, name, limits]) => `${name}: ${limits.slice(0, -1).replace(/\s+/g, ' ')}\n`).join('')
+
+/** The real server forgets messages after some weeks. With NACRE_KEEP=40s one can wait for that. */
+const forgetful = (keep) => `retention: {enabled: true, default_policy: {min_lifetime: 1s, max_lifetime: ${keep}}, allowed_lifetime_min: 1s, allowed_lifetime_max: ${keep}, purge_jobs: [{interval: 10s}]}\nmedia_retention: {local_media_lifetime: ${keep}, remote_media_lifetime: ${keep}}\n`
 
 process.setMaxListeners(200)
 
@@ -72,7 +79,7 @@ export async function stack(dir, { offset = 0, bin = process.env.NACRE_BIN, pyth
     const file = join(synapse, 'homeserver.yaml')
     writeFileSync(file, readFileSync(file, 'utf8').replace(/port: 8008/, `port: ${ports.synapse}`).replace(/bind_addresses: \[.*\]|- '?::1'?\n\s*/, (found) => (found.startsWith('bind') ? "bind_addresses: ['127.0.0.1']" : '')))
   }
-  writeFileSync(join(synapse, 'more.yaml'), `user_directory: {search_all_users: true}\nmax_upload_size: 60M\npresence: {enabled: false}\nrefreshable_access_token_lifetime: ${process.env.NACRE_TOKEN_LIFE ?? '45s'}\n` + (many ? MANY : ''))
+  writeFileSync(join(synapse, 'more.yaml'), `user_directory: {search_all_users: true}\nmax_upload_size: 60M\npresence: {enabled: false}\nrefreshable_access_token_lifetime: ${process.env.NACRE_TOKEN_LIFE ?? '45s'}\n` + (many ? MANY : process.env.NACRE_LIMITS === 'real' ? REAL() : '') + (process.env.NACRE_KEEP ? forgetful(process.env.NACRE_KEEP) : ''))
   const startSynapse = async () => {
     start('synapse', python, ['-m', 'synapse.app.homeserver', '-c', 'homeserver.yaml', '-c', join(REPO, 'tests/synapse-extra.yaml'), '-c', 'more.yaml'], { cwd: synapse, env: world })
     await answers(`http://127.0.0.1:${ports.synapse}/_matrix/client/versions`, 'synapse')
@@ -132,6 +139,18 @@ keys: {${livekit.key}: ${livekit.secret}}
     db: join(synapse, 'homeserver.db'),
     /** Everyone's clock jumps, the server's too. Only the media server stays behind. */
     clock: (seconds) => writeFileSync(join(dir, 'shim', 'clock'), String(seconds)),
+    /** The server forgets all of a chat but its newest event, as the real one does after some weeks. */
+    async forget(room) {
+      const ask = (way, path, body, token) => fetch(`http://127.0.0.1:${ports.synapse}${path}`, { method: way, body: body && JSON.stringify(body), headers: token ? { authorization: `Bearer ${token}` } : {} }).then((answer) => answer.json())
+      const { access_token: token, user_id: who } = await ask('POST', '/_matrix/client/v3/register', { username: `janitor${Date.now()}`, password: 'not for people', auth: { type: 'm.login.dummy' } })
+      const db = new DatabaseSync(join(synapse, 'homeserver.db'))
+      db.exec('PRAGMA busy_timeout = 10000')
+      db.prepare('UPDATE users SET admin = 1 WHERE name = ?').run(who)
+      const { event_id: newest } = db.prepare('SELECT event_id FROM events WHERE room_id = ? ORDER BY topological_ordering DESC, stream_ordering DESC LIMIT 1').get(room)
+      db.close()
+      const { purge_id: id } = await ask('POST', `/_synapse/admin/v1/purge_history/${encodeURIComponent(room)}/${encodeURIComponent(newest)}`, { delete_local_events: true }, token)
+      return until(async () => (await ask('GET', `/_synapse/admin/v1/purge_history_status/${id}`, null, token)).status === 'complete', 20_000)
+    },
     stopServer: () => stop('synapse'),
     killServer: () => stop('synapse', 'SIGKILL'),
     startServer: startSynapse,
@@ -154,10 +173,19 @@ async function line(ports, seed, port = 0) {
     // Over https the app itself gives a dead connection up after 15 seconds. Here it can't, so the line does.
     if ((request.socket.stale || me.mode === 'hang') && process.env.LINE_GIVES_UP) setTimeout(() => request.socket.destroy(), Number(process.env.LINE_GIVES_UP))
     if (request.socket.stale) return void me.counts.lost++
+    // For how many days the server keeps messages. On the real one Caddy says it.
+    if (me.keeps && request.url === '/.well-known/nacre/keep' && me.mode === 'good') return void answer.end(String(me.keeps))
     // 'unsent': everything works but messages. 'noticket': everything but joining calls. 'nonews': everything but what others do.
     if (me.mode === 'cut' || (me.mode === 'unsent' && /\/send\/m\.room\./.test(request.url)) || (me.mode === 'noticket' && request.url.startsWith('/_nacre/call/')) || (me.mode === 'nonews' && /\/sync(\?|$)/.test(request.url))) return request.destroy()
+    // 'nohistory': everything but what was said before.
+    if (me.mode === 'nohistory' && /\/messages(\?|$)/.test(request.url)) return request.destroy()
     // 'files': only what asks for a file gets no answer, as on a connection that died halfway.
     if (me.mode === 'hang' || (me.mode === 'deaf' && /\/sync(\?|$)/.test(request.url)) || (me.mode === 'files' && /\/media\/.*download/.test(request.url))) return void me.counts.lost++
+    // 'fullshare': the person has filled their share of the server's disk.
+    if (me.mode === 'fullshare' && request.method === 'POST' && /\/media\/.*upload/.test(request.url)) {
+      request.resume()
+      return void answer.writeHead(403, { 'content-type': 'application/json' }).end('{"errcode":"M_USER_LIMIT_EXCEEDED","error":"Media upload limit exceeded","info_uri":"about:blank"}')
+    }
     // 'refused': the first two of what the server is to say later come at the moment the sign-in runs out.
     if (me.mode === 'refused' && /\/delayed_event\//.test(request.url) && (me.counts.expired = (me.counts.expired ?? 0) + 1) <= 2) {
       request.resume()

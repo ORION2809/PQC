@@ -377,6 +377,29 @@ impl PaginatedCache for Arc<RoomEventCacheInner> {
 
             gap_chunk_id
         } else {
+            // Not part of the upstream SDK: a chat that nothing was known of was asked
+            // for its newest events, and heard of them from sync before the answer got
+            // here. The answer can end anywhere then. In front of what sync brought it
+            // would hide the gap that lies there.
+            let has_events = state.room_linked_chunk().events().next().is_some();
+            let first_chunk = state.room_linked_chunk().first_chunk().identifier();
+
+            if has_events
+                && (state.room_linked_chunk().rgap().is_some()
+                    || state
+                        .store
+                        .load_previous_chunk(LinkedChunkId::Room(&state.state.room_id), first_chunk)
+                        .await?
+                        .is_some())
+            {
+                return Ok(None);
+            }
+
+            if !has_events {
+                state.state.began_with_an_answer_up_to =
+                    events.first().and_then(|event| Some(event.event_id()?.to_owned()));
+            }
+
             None
         };
 
@@ -514,5 +537,296 @@ impl PaginatedCache for Arc<RoomEventCacheInner> {
 impl fmt::Debug for RoomPagination {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.debug_tuple("RoomPagination").finish_non_exhaustive()
+    }
+}
+
+/// Not part of the upstream SDK: a server that has everything, and a device
+/// that hears of it in every odd way that the protocol allows. In the end, it
+/// must have everything too, in the same order.
+#[cfg(all(test, not(target_family = "wasm")))]
+mod every_way_to_hear_of_events {
+    use matrix_sdk_base::{RoomState, deserialized_responses::TimelineEvent, sync::Timeline};
+    use matrix_sdk_test::{async_test, event_factory::EventFactory};
+    use ruma::{EventId, MilliSecondsSinceUnixEpoch, RoomId, UInt, UserId, user_id};
+
+    use super::{
+        super::{
+            super::{read_receipts::MaybeReceiptEventContent, states::ReloadPreprocessing},
+            RoomEventCache,
+        },
+        LoadMoreEventsBackwardsOutcome, PaginatedCache,
+    };
+    use crate::{Client, test_utils::client::MockClientBuilder};
+
+    struct Dice(u64);
+
+    impl Dice {
+        fn below(&mut self, end: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) as usize % end
+        }
+    }
+
+    struct Server<'a> {
+        room_id: &'a RoomId,
+        seed: u64,
+        events: Vec<TimelineEvent>,
+    }
+
+    impl Server<'_> {
+        fn takes(&mut self, sender: &UserId) -> TimelineEvent {
+            let n = self.events.len() + 1;
+            let event = EventFactory::new()
+                .room(self.room_id)
+                .sender(sender)
+                .text_msg(format!("{n}"))
+                .event_id(&EventId::parse(format!("${n} {}", self.seed)).unwrap())
+                .server_ts(MilliSecondsSinceUnixEpoch(UInt::new(n as u64 * 1000).unwrap()))
+                .into_event();
+            self.events.push(event.clone());
+            event
+        }
+
+        /// All that is new since the last answer, or only the newest of it. An answer for a chat
+        /// that was opened has the newest events whether they're new or not.
+        fn syncs(&self, position: usize, limit: usize, opened: bool) -> Option<Timeline> {
+            let end = self.events.len();
+            let first = end.saturating_sub(limit);
+            let (start, limited) =
+                if opened { (first, first > 0) } else { (first.max(position), first > position) };
+            (start < end).then(|| Timeline {
+                limited,
+                prev_batch: Some(start.to_string()),
+                events: self.events[start..end].to_vec(),
+            })
+        }
+
+        fn tells_before(&self, token: usize, limit: usize) -> (Vec<TimelineEvent>, Option<String>) {
+            let start = token.saturating_sub(limit);
+            let events = self.events[start..token].iter().rev().cloned().collect();
+            (events, (start > 0).then(|| start.to_string()))
+        }
+    }
+
+    async fn hears(cache: &RoomEventCache, timeline: Timeline) {
+        cache
+            .handle_joined_room_update(
+                timeline,
+                MaybeReceiptEventContent::none(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+    }
+
+    fn number_of(event: &TimelineEvent) -> &str {
+        event.event_id().unwrap().as_str()[1..].split(' ').next().unwrap()
+    }
+
+    async fn ids(cache: &RoomEventCache) -> Vec<String> {
+        let events = cache.events().await.unwrap();
+        events.iter().map(|event| number_of(event).to_owned()).collect()
+    }
+
+    /// What came of it, and what happened, when that isn't right.
+    async fn one_life(client: &Client, seed: u64) -> Option<String> {
+        let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        for _ in 0..5 {
+            dice.below(2);
+        }
+        let room_id = &*RoomId::parse(format!("!r{seed}:localhost")).unwrap();
+        let me = client.user_id().unwrap().to_owned();
+        client.base_client().get_or_create_room(room_id, RoomState::Joined);
+        let (cache, _drop_handles) = client.event_cache().unwrap().room(room_id).await.unwrap();
+
+        let mut server = Server { room_id, seed, events: Vec::new() };
+        let mut story = Vec::new();
+        // How far the last answer went that got here.
+        let mut position = 0;
+        // Ours that the server has, and hasn't said so yet.
+        let mut unconfirmed: Vec<TimelineEvent> = Vec::new();
+        let mut answer: Option<(usize, Option<Timeline>)> = None;
+        let mut page: Option<(Option<String>, Vec<TimelineEvent>, Option<String>)> = None;
+        let steps = 4 + dice.below(24);
+
+        for _ in 0..steps {
+            match dice.below(12) {
+                0..=2 => {
+                    let count = 1 + dice.below(4);
+                    story.push(format!("others write {count}"));
+                    for _ in 0..count {
+                        server.takes(user_id!("@other:localhost"));
+                    }
+                }
+                3 | 4 => {
+                    let event = server.takes(&me);
+                    story.push(format!("I send {}", server.events.len()));
+                    unconfirmed.push(event);
+                }
+                5 | 6 if !unconfirmed.is_empty() => {
+                    let event = unconfirmed.remove(0);
+                    story.push(format!("I know I sent {}", number_of(&event)));
+                    cache.insert_sent_event_from_send_queue(event).await.unwrap();
+                }
+                7 if answer.is_none() => {
+                    let (limit, opened) = ([1, 3, 3, 5][dice.below(4)], dice.below(4) == 0);
+                    story.push(format!(
+                        "server answers up to {} from {position}, {limit} at most{}",
+                        server.events.len(),
+                        if opened { ", opened" } else { "" }
+                    ));
+                    answer = Some((server.events.len(), server.syncs(position, limit, opened)));
+                }
+                8 | 9 if answer.is_some() => {
+                    let (end, timeline) = answer.take().unwrap();
+                    if dice.below(5) == 0 {
+                        story.push("the answer gets lost".to_owned());
+                    } else {
+                        story.push(format!("the answer up to {end} is here"));
+                        position = end;
+                        if let Some(timeline) = timeline {
+                            hears(&cache, timeline).await;
+                        }
+                    }
+                }
+                10 if page.is_none() => {
+                    page = ask(&cache, &server, 2 + dice.below(4)).await;
+                    story.push(format!(
+                        "asked for older ones: {:?}",
+                        page.as_ref().map(|(from, events, _)| (from, events.len()))
+                    ));
+                }
+                10 | 11 if page.is_some() => {
+                    story.push("the older ones are here".to_owned());
+                    let (from, events, next) = page.take().unwrap();
+                    cache
+                        .inner
+                        .conclude_backwards_pagination_from_network(events, from, next)
+                        .await
+                        .unwrap();
+                }
+                11 => {
+                    story.push("the memory is emptied".to_owned());
+                    let mut state = cache.inner.state.write().await.unwrap();
+                    let _ = state.reload(ReloadPreprocessing::None).await.unwrap();
+                }
+                _ => {}
+            }
+            story.push(format!("   {}", ids(&cache).await.join(" ")));
+        }
+
+        for event in unconfirmed {
+            cache.insert_sent_event_from_send_queue(event).await.unwrap();
+        }
+        story.push(format!("   {}", ids(&cache).await.join(" ")));
+        for (end, timeline) in answer.into_iter().chain([(server.events.len(), None)]) {
+            let timeline = timeline.or_else(|| server.syncs(position, 20, false));
+            position = end;
+            if let Some(timeline) = timeline {
+                hears(&cache, timeline).await;
+                story.push(format!("the answer up to {end} is here"));
+            }
+            story.push(format!("   {}", ids(&cache).await.join(" ")));
+        }
+
+        // The newest one is on the screen before anyone asks for older ones.
+        let newest = server.events.len().to_string();
+        let hidden = !server.events.is_empty() && !ids(&cache).await.contains(&newest);
+
+        let mut reached = false;
+        for _ in 0..200 {
+            match cache.inner.load_more_events_backwards().await.unwrap() {
+                LoadMoreEventsBackwardsOutcome::StartOfTimeline => reached = true,
+                LoadMoreEventsBackwardsOutcome::Events { reached_start, .. } => {
+                    reached = reached_start;
+                }
+                LoadMoreEventsBackwardsOutcome::Gap { prev_token, .. } => {
+                    let from = prev_token.as_ref().map(|token| token.parse().unwrap());
+                    let (events, next) =
+                        server.tells_before(from.unwrap_or(server.events.len()), 4);
+                    cache
+                        .inner
+                        .conclude_backwards_pagination_from_network(events, prev_token, next)
+                        .await
+                        .unwrap();
+                }
+            }
+            if reached {
+                break;
+            }
+        }
+
+        let (has, should) = (
+            ids(&cache).await,
+            (1..=server.events.len()).map(|n| n.to_string()).collect::<Vec<_>>(),
+        );
+        (hidden || has != should).then(|| {
+            let missing = should.iter().any(|one| !has.contains(one));
+            format!(
+                "{} seed {seed}, hidden: {hidden}, start reached: {reached}\n{}\n=> {}",
+                if hidden || missing { "MISSING" } else { "ORDER" },
+                story.join("\n"),
+                has.join(" ")
+            )
+        })
+    }
+
+    async fn ask(
+        cache: &RoomEventCache,
+        server: &Server<'_>,
+        limit: usize,
+    ) -> Option<(Option<String>, Vec<TimelineEvent>, Option<String>)> {
+        let outcome = cache.inner.load_more_events_backwards().await.unwrap();
+        let LoadMoreEventsBackwardsOutcome::Gap { prev_token, .. } = outcome else { return None };
+        let from = prev_token.as_ref().map(|token| token.parse().unwrap());
+        let (events, next) = server.tells_before(from.unwrap_or(server.events.len()), limit);
+        Some((prev_token, events, next))
+    }
+
+    #[async_test]
+    async fn test_nothing_is_missing_and_nothing_moves() {
+        // `SEED=1000 LIVES=600` looks at others.
+        let number = |name| std::env::var(name).ok().and_then(|number| number.parse::<u64>().ok());
+        let seeds = match (number("SEED"), number("LIVES")) {
+            (None, None) => (0..120).chain([257, 1678]).collect::<Vec<_>>(),
+            (from, lives) => {
+                let from = from.unwrap_or_default();
+                (from..from + lives.unwrap_or(100)).collect()
+            }
+        };
+        let lives = seeds.len();
+        // Half of them with the store that the app uses.
+        let files = tempfile::tempdir().unwrap();
+        let clients = [
+            MockClientBuilder::new(None).build().await,
+            MockClientBuilder::new(None)
+                .on_builder(|builder| builder.sqlite_store(files.path(), None))
+                .build()
+                .await,
+        ];
+        let mut wrong = Vec::new();
+        for seed in seeds {
+            wrong.extend(one_life(&clients[seed as usize / 2 % 2], seed).await);
+        }
+        wrong.sort_by_key(|story| story.len());
+        let missing = wrong.iter().filter(|story| story.starts_with("MISSING")).count();
+        let first = wrong.iter().find(|story| story.starts_with("MISSING"));
+        assert!(
+            wrong.is_empty(),
+            "{} of {lives} wrong, {missing} with something missing\n{}\n\n{}",
+            wrong.len(),
+            first.map(String::as_str).unwrap_or_default(),
+            wrong
+                .iter()
+                .filter(|story| story.starts_with("ORDER"))
+                .take(3)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+        );
     }
 }

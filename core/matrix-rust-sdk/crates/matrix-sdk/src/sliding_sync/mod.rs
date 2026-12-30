@@ -3115,8 +3115,7 @@ mod tests {
         keys.sync_once().await?;
         assert!(tokio::time::timeout(wait, client.heard_after(start)).await.is_err());
 
-        let all = SlidingSyncList::builder("all")
-            .sync_mode(SlidingSyncMode::new_growing(10));
+        let all = SlidingSyncList::builder("all").sync_mode(SlidingSyncMode::new_growing(10));
         let rooms = client.sliding_sync("rooms")?.add_list(all).build().await?;
         rooms.sync_once().await?;
         client.heard_after(start).await;
@@ -3336,13 +3335,13 @@ mod tests {
     mod pos_and_event_cache {
         use std::{pin::pin, time::Duration};
 
+        use assert_matches::assert_matches;
         use futures_util::StreamExt;
+        use matrix_sdk_base::linked_chunk::{ChunkContent, LinkedChunkId};
         use matrix_sdk_base::{
             event_cache::store::{ControlledMemoryStore, EventCacheStore},
             store::StoreConfig,
         };
-        use assert_matches::assert_matches;
-        use matrix_sdk_base::linked_chunk::{ChunkContent, LinkedChunkId};
         use matrix_sdk_common::{
             cross_process_lock::CrossProcessLockConfig, executor::spawn, sleep::sleep,
         };

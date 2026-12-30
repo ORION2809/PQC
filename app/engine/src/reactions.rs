@@ -15,7 +15,7 @@ use tokio::sync::Mutex;
 
 use crate::{
     Active, Error, Result,
-    disappearing::{internal, is_deleted},
+    disappearing::{internal, is_deleted, is_old},
 };
 
 /// How long the next tap waits until the last one shows.
@@ -77,7 +77,18 @@ impl Active {
             // Between its sending and the answer a reaction can't be taken back for a moment.
             // Nothing happens then.
             let take_back = async {
-                timeline.toggle_reaction(id, key).await?;
+                if let Err(error) = timeline.toggle_reaction(id, key).await {
+                    if !error.to_string().contains("M_NOT_FOUND") {
+                        return Err(error.into());
+                    }
+                    // The server has forgotten it, so the others have to be told.
+                    if let TimelineEventItemId::EventId(event) = id {
+                        for one in all_mine(timeline.room(), event, key).await? {
+                            timeline.room().tell_deletion_if_forgotten(&one).await?;
+                        }
+                    }
+                    return Ok(());
+                }
                 for _ in 1..TRIES {
                     if *gone.lock().await || shows(timeline, id, key, false).await {
                         break;
@@ -147,11 +158,15 @@ async fn all_mine(room: &Room, event: &EventId, key: &str) -> Result<Vec<OwnedEv
 
 async fn take_back_all(room: &Room, left: Vec<OwnedEventId>) -> Result<()> {
     // Usually the only one is the one that is going already.
-    if left.len() < 2 {
-        return Ok(());
+    if left.len() > 1 {
+        for id in &left {
+            room.redact(id, None, None).await.map_err(Error::from)?;
+        }
     }
-    for id in left {
-        room.redact(&id, None, None).await.map_err(Error::from)?;
+    for id in &left {
+        if is_old(room, id).await {
+            room.tell_deletion_if_forgotten(id).await?;
+        }
     }
     Ok(())
 }

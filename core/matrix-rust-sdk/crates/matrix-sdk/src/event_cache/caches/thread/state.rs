@@ -47,8 +47,8 @@ use super::{
             EventCacheError, Result,
             deduplicator::{DeduplicationOutcome, filter_duplicate_events},
             persistence::{
-                find_event, find_event_with_relations, load_linked_chunk_metadata,
-                go_back_to_what_is_stored, send_updates_to_store,
+                find_event, find_event_with_relations, go_back_to_what_is_stored,
+                load_linked_chunk_metadata, send_updates_to_store,
             },
             states::{ReloadPreprocessing, StateLockReadGuard, StateLockWriteGuard},
         },

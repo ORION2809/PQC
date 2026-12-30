@@ -110,6 +110,7 @@ export const MOVES = {
       await g.field.fill(text)
       c.book.mayChange(event, text)
       await g.button('Save').click()
+      await g.sendItToo()
     },
   },
   /** Starts to change one message, then picks another, then stops. The half-written new message must still be there. */
@@ -183,8 +184,11 @@ export const MOVES = {
       await at(g, room)
       const kept = await until(async () => (await g.look()).draft === text, 1500)
       const { draft } = await g.look()
+      // Whether the engine still has it says on which side it went.
+      const late = !kept && (await until(async () => (await g.look()).draft === text, 3000))
+      const saved = kept ? undefined : await g.page.evaluate((room) => window.ear.run('timeline.open', { room }).then(({ draft }) => draft, String), room).catch(String)
       await g.field.fill('')
-      if (!kept) return { finding: 'draft-lost', words: 'A half-written message is gone after a look into another chat', seen: { draft, text, pause } }
+      if (!kept) return { finding: 'draft-lost', words: 'A half-written message is gone after a look into another chat', seen: { draft, text, pause, saved, late: Boolean(late) } }
     },
   },
   attach: {
@@ -348,6 +352,8 @@ export const MOVES = {
         await g.field.fill(''); await g.field.click()
         for (const letter of text) { await page.keyboard.type(letter); await wait(350); if ((await g.look()).incoming) throw new Skip('someone calls') }
         const now = await g.look()
+        // The other one left, or a security identity changed: the app says so in the place of the box.
+        if (now.room === other && now.draft === null && (await page.locator('.conversation .blocked, .conversation .left, .conversation .changed').count())) throw new Skip('nothing can be written there any more')
         if (now.room !== other || now.draft !== text) return { finding: 'taken-away', words: 'Someone who writes while something else is on its way is taken away from there, or loses letters', seen: { what, other, room: now.room, draft: now.draft, text, dialogs: now.dialogs, call: now.call } }
         await g.field.fill('')
       } finally { if (was === 'good' && g.engine.line.mode === 'slow') g.engine.line.set('good') }

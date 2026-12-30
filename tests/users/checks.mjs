@@ -113,7 +113,8 @@ export async function check({ world, book, people, note, shots }) {
         if (one.broken) add('picture-broken', 'A picture doesn’t load', { ...where, seen: one.file })
         // To someone who has left a chat for two nothing goes any more, and the app says so.
         const alone = list.get(room)?.direct && events.findLast((other) => other.type === 'm.room.member' && other.key !== user)?.content.membership === 'leave'
-        if (one.state === 'failed' && !alone && !wentOut(room, user, [...book.notes.values()].find((note) => note.token === TOKEN.exec(one.text)?.[1])?.at ?? 0) && !g.owner.everBlocked.size && !/^film /.test(one.file ?? '')) add('failed-stays', 'A message couldn’t be sent, although the connection is good again', { ...where, seen: { ...one, told: (await g.diagnose(room, null)).tail, log: g.unsent?.() } })
+        // Someone without a connection can write in a group that they were removed from a minute ago.
+        if (one.state === 'failed' && !alone && !wentOut(room, user, ([...book.notes.values()].find((note) => note.token === TOKEN.exec(one.text)?.[1])?.at ?? 0) - 120_000) && !g.owner.everBlocked.size && !/^film /.test(one.file ?? '')) add('failed-stays', 'A message couldn’t be sent, although the connection is good again', { ...where, seen: { ...one, told: (await g.diagnose(room, null)).tail, log: g.unsent?.() } })
         if (!one.event) continue
         const right = may.get(one.event)
         if (right && !right.may && !right.sameTime && !one.quiet && !one.own) add('reads-without-right', 'Someone who isn’t in the group reads a message', { ...where, private: true, seen: one })
@@ -170,7 +171,8 @@ export async function check({ world, book, people, note, shots }) {
     const fate = book.fate(one.room, one.at)
     if (mine.length > one.sent + one.unsure) add('sent-twice', `One press on “Send” made ${mine.length} messages`, { room: one.room, device: one.device, seen: { token: one.token, sent: one.sent, unsure: one.unsure, file: one.file } })
     const author = devices.find((g) => g.owner.user === one.user)
-    const stuck = author && shown.get(author).get(one.room).some((message) => !message.event && `${message.text} ${message.file ?? ''}`.includes(`#${one.token}`))
+    // It waits, or stands there as not sent, on the device where it was written.
+    const stuck = devices.filter((g) => g.owner.user === one.user).some((g) => shown.get(g).get(one.room).some((message) => !message.event && `${message.text} ${message.file ?? ''}`.includes(`#${one.token}`)))
     if (author && mine.length < one.sent && fate.kind === 'stays' && book.fate(one.room, one.last).kind === 'stays' && !stuck && !one.deleted && one.at > (author.approved ?? 0) && ![one.user, ...(one.by ?? [])].some((user) => wentOut(one.room, user, one.at))) add('lost', 'The app took a message, and it’s nowhere', { room: one.room, device: one.device, seen: { token: one.token, text: one.text.slice(0, 50), sent: one.sent, there: mine.length, at: one.at,
       // What the server got from this person around then, whether anyone shows it, and what the engine said.
       server: (truth.get(one.room) ?? []).filter((event) => event.sender === one.user && Math.abs(event.at - one.at) < 40_000).slice(-12).map(({ id, type, at }) => ({ id, type, after: at - one.at, shown: devices.filter((g) => shown.get(g).get(one.room).some((message) => message.event === id)).map((g) => g.name) })),
@@ -239,6 +241,18 @@ export async function check({ world, book, people, note, shots }) {
     one.picture = `${one.check}-${g.name}.png`
     await g.shot(`${shots}/${one.picture}`)
     await g.home().catch(() => {})
+  }
+  // Whether it's in what the device has stored, or only on its screen.
+  for (const one of found.filter(({ check }) => ['missing', 'order'].includes(check)).slice(0, 3)) {
+    const g = gadgets.find((other) => other.name === one.device)
+    // A real phone can't be asked that.
+    if (g.kind) continue
+    const events = await g.stored(one.room)
+    const depths = new Map((truth.get(one.room) ?? []).map(({ id, depth }) => [id, depth]))
+    const known = events?.map((id) => depths.get(id)).filter((depth) => depth !== undefined)
+    const at = one.check === 'missing' ? one.seen.at : one.seen.near.reduce((late, { at }) => Math.max(late, at ?? 0), 0)
+    one.seen.log = g.about(at)
+    one.seen.stored = !events ? null : one.check === 'missing' ? events.includes(one.seen.event) : known.every((depth, index) => !index || depth >= known[index - 1])
   }
   return found
 }

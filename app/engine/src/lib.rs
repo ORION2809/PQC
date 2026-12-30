@@ -11,6 +11,7 @@ const _: () = assert!(
     "Run cargo inside app/, so that it finds .cargo/config.toml"
 );
 
+mod absence;
 mod account;
 mod calls;
 mod clock;
@@ -25,6 +26,7 @@ mod http;
 mod keys;
 mod memory;
 mod reactions;
+mod reads;
 mod rooms;
 mod sent;
 mod spent;
@@ -120,6 +122,7 @@ pub(crate) struct Active {
     /// the server has told about it, nothing else says so.
     pub starting: Mutex<Option<(OwnedUserId, OwnedRoomId, Instant)>>,
     pub names: sent::Names,
+    pub reads: reads::Reads,
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
 }
 
@@ -265,6 +268,21 @@ const HARMLESS_TWICE: [&str; 19] = [
     "trust.devices",
     "trust.rename_device",
 ];
+
+/// When this engine began, and a number that goes up. Something that tells how things stand takes
+/// one before it looks. Some looks take seconds, on a slow line, and one that was begun later can
+/// be ready before them: whoever hears of both knows which one is newer.
+pub(crate) fn order() -> [u64; 2] {
+    static BEGAN: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        now.map_or(0, |since| since.as_millis().try_into().unwrap_or_default())
+    });
+    static LOOKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    [
+        *BEGAN,
+        LOOKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+    ]
+}
 
 pub(crate) fn parse<T: DeserializeOwned>(args: Value) -> Result<T> {
     Ok(serde_json::from_value(args)?)

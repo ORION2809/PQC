@@ -118,6 +118,11 @@ pub struct RoomEventCacheState {
     /// missed.
     send_queue_events_missed_by_sync: Vec<OwnedEventId>,
 
+    /// Not part of the upstream SDK: the newest event of an answer that this
+    /// room began with, because it was opened before sync told anything of it.
+    /// A sync that was on its way at that moment knows less than that answer.
+    pub(super) began_with_an_answer_up_to: Option<OwnedEventId>,
+
     /// A handle for subscribers.
     subscribers_handle: SubscribersHandle,
 
@@ -216,6 +221,7 @@ impl RoomEventCacheState {
             room_version_rules,
             waited_for_initial_prev_token: false,
             send_queue_events_missed_by_sync: Vec::new(),
+            began_with_an_answer_up_to: None,
             subscribers_handle: Default::default(),
             back_pagination_queue,
             unread_before: None,
@@ -421,6 +427,7 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
                 // store.
                 self.room_linked_chunk_mut().reset();
                 self.propagate_changes().await?;
+                self.state.began_with_an_answer_up_to = None;
 
                 // Reset the pagination state too: pretend we never waited for
                 // the initial prev-batch token, and indicate that we're not at
@@ -832,6 +839,18 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         mut timeline: Timeline,
         read_receipt_event: &MaybeReceiptEventContent,
     ) -> Result<(bool, Vec<VectorDiff<Event>>), EventCacheError> {
+        // Not part of the upstream SDK: what sync tells first and what the server
+        // answered before don't have to meet, and nothing says which of them is older.
+        // Sync goes on from what it tells now, so the room begins with that, and the
+        // rest is asked for again.
+        if !timeline.events.iter().all(|event| event.waiting_on_remote_echo)
+            && let Some(newest) = self.state.began_with_an_answer_up_to.take()
+            && !timeline.events.iter().any(|event| event.event_id() == Some(&newest))
+        {
+            self.state.room_linked_chunk.reset();
+            self.propagate_changes().await?;
+        }
+
         let mut prev_batch_token = timeline.prev_batch.take();
 
         let DeduplicationOutcome {
@@ -1293,11 +1312,9 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             return Ok(());
         }
 
-        if let Some(redacted_event) = apply_redaction(
-            target_event_raw,
-            redaction,
-            &self.room_version_rules.redaction,
-        ) {
+        if let Some(redacted_event) =
+            apply_redaction(target_event_raw, redaction, &self.room_version_rules.redaction)
+        {
             // It's safe to cast `redacted_event` here:
             //
             // - either the event was an `AnyTimelineEvent` cast to

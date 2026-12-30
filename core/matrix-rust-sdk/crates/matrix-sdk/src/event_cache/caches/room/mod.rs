@@ -368,7 +368,9 @@ impl RoomEventCache {
         if !redactions.is_empty() {
             state.linked_chunk_update_sender.will_store(&self.inner.room_id).await;
         }
-        state.linked_chunk_update_sender.send_to_search_index(self.inner.room_id.clone(), redactions);
+        state
+            .linked_chunk_update_sender
+            .send_to_search_index(self.inner.room_id.clone(), redactions);
 
         // Also when nothing of it is loaded: the room's record holds the words of its
         // newest message, and is made again after this.

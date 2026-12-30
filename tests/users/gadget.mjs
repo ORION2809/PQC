@@ -9,7 +9,7 @@ import { electron } from '../ui/electron.mjs'
 export const SIZES = { phone: '390x844', small: '320x568', desktop: '1280x820', tablet: '820x1180' }
 
 /** Runs in the page before the app does. */
-function ear({ skew }) {
+function ear({ skew, sluggish = 0 }) {
   // The page's own idea of the time follows the clock of its device, also when a day passes at once.
   const Real = Date
   window.shiftClock = (skew) => {
@@ -19,7 +19,7 @@ function ear({ skew }) {
     }
   }
   if (skew) window.shiftClock(skew)
-  const ear = (window.ear = { pending: new Map(), rooms: null, opened: [], state: null, online: null, writing: {} })
+  const ear = (window.ear = { pending: new Map(), rooms: null, opened: [], state: null, online: null, writing: {}, sluggish })
   const short = (args) => JSON.parse(JSON.stringify(args ?? {}, (key, value) => (typeof value === 'string' && value.length > 6000 ? `${value.length} letters` : value)))
   const tell = (one) => window.told?.(one)
   ear.asked = (id, command, args) => {
@@ -53,18 +53,25 @@ function ear({ skew }) {
     }
     for (const old of Object.keys(all)) if (Number(old) < session - 200 || Object.keys(all).length > 6 && Number(old) === Math.min(...Object.keys(all).map(Number))) delete all[old]
   }
+  // An older list can come after a newer one, see order.ts.
+  let newest = null
+  const listed = ({ rooms, order }) => {
+    if (order && newest && order[0] === newest[0] && order[1] < newest[1]) return
+    newest = order
+    ear.rooms = rooms
+  }
   ear.answered = (id, ok, error) => {
     const one = ear.pending.get(id)
     if (!one) return
     ear.pending.delete(id)
-    if (one.command === 'rooms.list' && ok) ear.rooms = ok.rooms
+    if (one.command === 'rooms.list' && ok) listed(ok)
     if (one.command === 'timeline.open' && ok) ear.follow(one.args.room, ok.session, [], ok.items)
     if (ok?.phase) ear.state = ok
     if (['timeline.typing', 'timeline.save_draft', 'media.get', 'rooms.info', 'trust.changed', 'trust.contact', 'timeline.older', 'calls.members'].includes(one.command) && !error) return
-    tell({ command: one.command, args: one.args, error: error ?? null, room: ok?.room, ms: Math.round(performance.now() - one.at) })
+    tell({ command: one.command, args: one.args, error: error ?? null, asks: Boolean(ok?.newcomers?.length), room: ok?.room, ms: Math.round(performance.now() - one.at) })
   }
   ear.event = (event, data) => {
-    if (event === 'rooms.list') ear.rooms = data.rooms
+    if (event === 'rooms.list') listed(data)
     if (event === 'app.state') ear.state = data
     if (event === 'app.connection') ear.online = data
     if (event === 'timeline.changes') ear.follow(data.room, data.session, data.changes)
@@ -78,16 +85,22 @@ function ear({ skew }) {
     own.set(id, ({ ok, error }) => (error ? reject(new Error(error.message)) : resolve(ok)))
     Socket.prototype.send.call(socket, JSON.stringify({ id, command, args }))
   })
+  const late = new WeakMap()
+  const soon = (event, act) => {
+    if (!late.has(event)) late.set(event, Math.random() * ear.sluggish)
+    if (late.get(event) > 0) setTimeout(act, late.get(event))
+    else act()
+  }
   const Socket = window.WebSocket
   window.WebSocket = class extends Socket {
     constructor(url, ...rest) {
       super(url, ...rest)
       if (!/\/engine\?profile=/.test(url)) return
-      this.addEventListener('message', ({ data }) => {
-        const message = JSON.parse(data)
+      this.addEventListener('message', (event) => {
+        const { data } = event, message = JSON.parse(data)
         if (own.has(message.id)) return void own.get(message.id)(message)
         if (message.event) ear.event(message.event, message.data)
-        else ear.answered(message.id, message.ok, message.error)
+        else soon(event, () => ear.answered(message.id, message.ok, message.error))
       })
       this.addEventListener('close', () => {
         for (const [, one] of ear.pending) tell({ command: one.command, args: one.args, error: { code: 'gone', message: 'the engine went away' }, ms: Math.round(performance.now() - one.at) })
@@ -95,6 +108,12 @@ function ear({ skew }) {
       })
       this.ours = true
       socket = this
+    }
+    // A busy phone answers late, and not in the order in which it was asked. What it tells by
+    // itself comes meanwhile.
+    set onmessage(heard) {
+      if (!this.ours) return void (super.onmessage = heard)
+      super.onmessage = (event) => (JSON.parse(event.data).event ? heard(event) : soon(event, () => heard(event)))
     }
     send(data) {
       if (this.ours) {
@@ -173,7 +192,7 @@ export class Gadget {
     this.page.on('console', (line) => line.type() === 'error' && this.trouble('console', `${line.text()} ${line.location().url.split('?')[0].replace(/^https?:\/\/[^/]*/, '')}`))
     this.page.on('dialog', (dialog) => dialog.dismiss().catch(() => {}))
     await this.page.exposeBinding('told', (_, one) => this.heard(this, one))
-    await this.page.addInitScript(ear, { skew: this.skew * 1000 })
+    await this.page.addInitScript(ear, { skew: this.skew * 1000, sluggish: Number(process.env.NACRE_SLUGGISH ?? 0) })
     await this.page.goto(this.engine.url)
     // Some have an old phone. A page that is always quick here never shows what goes wrong there.
     if (process.env.NACRE_OLD_PHONES && this.owner.processor) await (await this.page.context().newCDPSession(this.page)).send('Emulation.setCPUThrottlingRate', { rate: this.owner.processor })
@@ -193,6 +212,18 @@ export class Gadget {
       const from = last?.[1].items ?? []
       return { sessions: Object.keys(all), told: from.some((one) => one.event === event), toldCount: from.length, around: at && [from.findLast((one) => one.at && one.at <= at), from.find((one) => one.at > at)].map((one) => one && [one.event, one.at - at]), begins: from.some((one) => one.kind === 'start'), steps: last?.[1].steps.slice(-25), tail: from.slice(-4), is: from.find((one) => one.event === event) ?? null, drawn: Boolean(document.querySelector(`[data-event="${event}"]`)) }
     }, [room, event, at])
+  }
+  /** The events of a chat as they are stored, when it's opened again from there. */
+  async stored(room) {
+    const events = await this.page.evaluate(async (room) => {
+      await window.ear.run('timeline.open', { room, afresh: true })
+      for (let time = 0; time < 40; time++) if ((await window.ear.run('timeline.older', { room })).at_start) break
+      const { items } = await window.ear.run('timeline.open', { room })
+      return items.flatMap((one) => one.event ?? [])
+    }, room).catch(() => null)
+    // The interface got none of that news.
+    await this.reload().catch(() => {})
+    return events
   }
   /** What the engine wrote down about messages that it couldn't send. */
   unsent() {
@@ -240,6 +271,19 @@ export class Gadget {
   async close() {
     await this.app?.close().catch(() => {})
     if (this.data) rmSync(this.data, { recursive: true, force: true, maxRetries: 3 })
+  }
+
+  /** A changed message is asked about first when somebody joined after it went out. These people always want it to go. */
+  async sendItToo() {
+    // On a real phone nobody sees whether the engine still thinks about it.
+    let quiet = 0
+    const asked = await until(async () => {
+      const now = await this.look()
+      if (now.dialogs.some((one) => one.startsWith('Send it to '))) return 'asked'
+      quiet = now.waiting?.some((one) => one.command === 'timeline.edit') ? 0 : quiet + 1
+      return quiet > 5
+    }, 5000, 100)
+    if (asked === 'asked') await this.button('Send').last().click()
   }
 
   /** Everything that lies on top goes away, the way a person does it. */

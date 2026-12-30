@@ -1,6 +1,6 @@
 import { ShieldCheck, ShieldX } from 'lucide-react'
 import { useRef, useState } from 'react'
-import { Button, Dialog } from '../parts/basics'
+import { Button, Dialog, useQuiet } from '../parts/basics'
 import { run } from '../engine'
 import { app, attempt, rooms, useStore, verification } from '../store'
 import { shortName } from '../format'
@@ -14,7 +14,9 @@ export function VerificationDialog() {
   // Only then can the pictures have been different.
   const compared = useRef<string | null>(null)
   if (flow?.step === 'compare') compared.current = flow.flow
-  if (!flow) return null
+  const [quiet, seen] = useQuiet(flow?.step === 'asked' ? flow.flow : null)
+  // Taken back before anyone saw it.
+  if (!flow || !quiet || (flow.incoming && flow.step === 'cancelled' && seen !== flow.flow)) return null
   const other = flow.own_device ? 'your other device' : (known?.find((room) => room.direct && room.contact === flow.user)?.name ?? shortName(flow.user))
   const act = async (command: string) => {
     setBusy(true)

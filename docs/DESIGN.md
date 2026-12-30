@@ -135,6 +135,7 @@ It rotates every 100 messages or every day, and when someone leaves or a device 
 The room's own setting comes from the server and can only make that shorter.
 Within one Megolm session there is no healing; rotation is what limits a leaked key.
 The Ed25519 key that signs group messages is classical and needed only at receipt.
+The device from which somebody removes a member asks the server who is left before it sends anything more.
 
 People see messages from their invitation on, so whoever is invited gets keys before accepting.
 Membership is the server's word, as everywhere in Matrix: the app shows who joined, and only
@@ -236,6 +237,11 @@ break Ed25519.
 
 Only devices signed by their owner's identity receive keys (the SDK's identity-based
 strategy). A changed identity stops sending until the user accepts it.
+
+A device that someone removes from their account keeps that signature. The device that removed it gives it
+nothing any more, neither keys nor secrets, whatever the server says about it later. Everyone else,
+one's own other devices included, goes by the server's list of devices. A server that goes on showing a
+lost device keeps it in the conversation with them until its owner starts over with a new identity.
 
 ## 8a. Certificates
 
@@ -405,6 +411,11 @@ while another approved device of the sender shows no certificate: that one has a
 delete the message for the others. Events without the mark are treated as before: a deletion counts if it
 comes in the name of the sender, or of a member who may delete messages.
 
+A server that forgets messages after a while keeps a deletion of a forgotten one to itself, and all devices
+still have the message. So the app asks whether the server has the message, and if not, it sends the deletion
+as an encrypted event of the type `io.github.orion2809.deletion`, with the message's `event_id` and the same
+`reason`. It counts only from the message's own sender.
+
 What the server can still do: hold a deletion back, and drop a message that a device hasn't seen yet. It
 also numbers the events. If it shows someone two messages under each other's number, and their sender
 then deletes one of them, the other goes. A device that was removed keeps the key until its owner starts
@@ -428,7 +439,7 @@ The app speaks v3 only. There is no negotiation to attack.
 | Someone passes a group session's key on as their own | Changes nothing for its real owner: each person's messages are held to the device that sent us the key in their name |
 | Server deletes a message that the device has, or sends it with other content | It stays as it is. A deletion needs the signature of its sender (8b) |
 | Server says that someone isn't in a chat any more | The chat stays on the device, read only. It goes only when its owner deletes it there, or another approved device of theirs says, encrypted, that it was deleted |
-| Server answers with another message when the app asks for a quoted one | Refused if it has another ID. An encrypted reply also carries a fingerprint of the message it answers, and one that doesn't fit isn't shown |
+| Server answers with another message when the app asks for a quoted one | Refused if it has another ID. An encrypted reply also carries a fingerprint of the message it answers, and one that doesn't fit isn't shown. Every message has 16 random bytes inside that go into it, so nobody finds the words of a message that is gone, or from before their time, by trying them |
 | Server switches key backup on | Ignored |
 | Contact uses an ordinary Matrix app | Shown as not reachable securely |
 

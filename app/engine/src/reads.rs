@@ -1,0 +1,276 @@
+//! What was read here and the server hasn't heard of yet.
+//!
+//! The number of unread messages of a chat only goes down when the server says how far someone has
+//! read. Without a connection it can't, and on a slow one it takes seconds. So what was read here
+//! doesn't count here from that moment, and the server hears of it as soon as it can: also after the
+//! app was locked or closed in between.
+
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use matrix_sdk::{
+    Client, Room,
+    ruma::{
+        OwnedEventId, OwnedRoomId, api::client::receipt::create_receipt::v3::ReceiptType,
+        events::receipt::ReceiptThread,
+    },
+};
+use matrix_sdk_ui::sync_service::State;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{Active, Engine, Result, error::Error, rooms};
+
+const STORE_KEY: &[u8] = b"nacre.untold_reads";
+/// How long it waits after a failure before it tells the server once more.
+const ONCE_MORE: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Read {
+    /// Up to here.
+    event: OwnedEventId,
+    /// Only the person's own devices hear of it.
+    quietly: bool,
+    /// How many were unread, and how many of those were read now.
+    total: u64,
+    unread: u64,
+    /// How many of them name this person, and whether the person had marked the chat.
+    mentions: u64,
+    marked: bool,
+    /// How far this person had read until then, as the server knows it.
+    before: Option<OwnedEventId>,
+    /// The server knows. The numbers can still be the old ones, for a moment or until the next
+    /// message comes.
+    #[serde(skip)]
+    told: bool,
+}
+
+type All = BTreeMap<OwnedRoomId, Read>;
+
+#[derive(Default)]
+pub(crate) struct Reads {
+    all: Mutex<All>,
+    /// Whether there's something in the store.
+    kept: AtomicBool,
+}
+
+fn known(room: &Room) -> Option<OwnedEventId> {
+    room.read_receipts().latest_active.map(|last| last.event_id)
+}
+
+impl Reads {
+    pub(crate) async fn load(client: &Client) -> Self {
+        let saved = client.state_store().get_custom_value(STORE_KEY).await;
+        let saved = saved.ok().flatten();
+        Self {
+            kept: saved.is_some().into(),
+            all: Mutex::new(
+                saved
+                    .and_then(|saved| serde_json::from_slice(&saved).ok())
+                    .unwrap_or_default(),
+            ),
+        }
+    }
+
+    fn all(&self) -> std::sync::MutexGuard<'_, All> {
+        self.all.lock().expect("not poisoned")
+    }
+
+    /// Someone switched read receipts off. What waits to be told isn't for others any more either.
+    pub(crate) async fn hush(&self, client: &Client) {
+        self.all().values_mut().for_each(|read| read.quietly = true);
+        self.save(client).await;
+    }
+
+    async fn save(&self, client: &Client) {
+        let mut all = self.all().clone();
+        all.retain(|_, read| !read.told);
+        // Most is told at once, and then nothing has to be written.
+        if !self.kept.swap(!all.is_empty(), Ordering::Relaxed) && all.is_empty() {
+            return;
+        }
+        let store = client.state_store();
+        let saved = if all.is_empty() {
+            store.remove_custom_value(STORE_KEY).await.map(|_| ())
+        } else {
+            let all = serde_json::to_vec(&all).expect("plain data");
+            store.set_custom_value(STORE_KEY, all).await.map(|_| ())
+        };
+        if let Err(error) = saved {
+            tracing::warn!("What was read couldn't be kept: {error}");
+        }
+    }
+
+    /// The person has marked it as unread since, and that counts.
+    pub(crate) fn marked(&self, room: &Room) {
+        if let Some(read) = self.all().get_mut(room.room_id()) {
+            read.marked = false;
+        }
+    }
+
+    /// Takes what was read here off the numbers in the list of chats.
+    pub(crate) fn take_off(&self, room: &Room, chat: &mut Value) {
+        let mut all = self.all();
+        if chat.is_null() {
+            return;
+        }
+        let Some(read) = all.get(room.room_id()) else {
+            return;
+        };
+        let now = room.num_unread_messages();
+        let heard = known(room);
+        let moved = heard != read.before;
+        // From here on the numbers know it themselves. The server can have heard of it although its
+        // answer got lost.
+        if read.told && (moved || now < read.total)
+            || heard.as_ref() == Some(&read.event)
+            || moved && now == 0
+        {
+            all.remove(room.room_id());
+            return;
+        }
+        for (name, seen) in [("unread", read.unread), ("mentions", read.mentions)] {
+            chat[name] = json!(chat[name].as_u64().unwrap_or(0).saturating_sub(seen));
+        }
+        if read.marked && !read.told {
+            chat["marked_unread"] = json!(false);
+        }
+    }
+}
+
+impl Engine {
+    /// Someone has read a chat up to this message, and so many after it are still unread.
+    pub(crate) async fn read(
+        &self,
+        active: &Arc<Active>,
+        room: &Room,
+        event: OwnedEventId,
+        left: u64,
+        quietly: bool,
+    ) {
+        let total = room.num_unread_messages();
+        let read = Read {
+            event,
+            quietly,
+            total,
+            unread: total.saturating_sub(left),
+            // Nobody knows here in which of them they were named.
+            mentions: if left == 0 {
+                room.num_unread_mentions()
+            } else {
+                0
+            },
+            marked: room.is_marked_unread(),
+            before: known(room),
+            told: false,
+        };
+        let counted = read.unread > 0 || read.marked;
+        active.reads.all().insert(room.room_id().to_owned(), read);
+        let online = matches!(active.sync.state().get(), State::Running);
+        if !online {
+            active.reads.save(&active.client).await;
+        }
+        if !counted {
+            return;
+        }
+        let (engine, account) = (self.clone(), Arc::downgrade(active));
+        active.spawn(async move {
+            // Most of the time the server's word is there by then, and the list with it.
+            if online {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            let Some(active) = account.upgrade() else {
+                return;
+            };
+            if active.reads.all().is_empty() {
+                return;
+            }
+            if let Ok(list) = rooms::room_list(&active).await {
+                engine.emit("rooms.list", list);
+            }
+        });
+    }
+
+    /// Whether the server heard of it. When it can't be reached, it hears of it later. What it
+    /// refuses is forgotten.
+    pub(crate) async fn heard(
+        &self,
+        active: &Active,
+        room: &Room,
+        event: &OwnedEventId,
+        answer: Result<()>,
+    ) -> Result<()> {
+        let later = answer.as_ref().is_err_and(Error::is_for_now);
+        {
+            let mut all = active.reads.all();
+            // Otherwise more was read meanwhile.
+            if let Some(read) = all.get_mut(room.room_id())
+                && read.event == *event
+            {
+                if answer.is_ok() {
+                    read.told = true;
+                } else if !later {
+                    all.remove(room.room_id());
+                }
+            }
+        }
+        active.reads.save(&active.client).await;
+        if later { Ok(()) } else { answer }
+    }
+
+    /// On a bad line it can be that only this one answer got lost.
+    pub(crate) fn tell_once_more(&self, active: &Arc<Active>) {
+        let (engine, account) = (self.clone(), Arc::downgrade(active));
+        active.spawn(async move {
+            tokio::time::sleep(ONCE_MORE).await;
+            if let Some(active) = account.upgrade()
+                && matches!(active.sync.state().get(), State::Running)
+            {
+                engine.tell_what_was_read(&active).await;
+            }
+        });
+    }
+
+    pub(crate) async fn tell_what_was_read(&self, active: &Active) {
+        let mut waiting = active.reads.all().clone();
+        waiting.retain(|_, read| !read.told);
+        if waiting.is_empty() {
+            return;
+        }
+        for (id, Read { event, quietly, .. }) in waiting {
+            let Some(room) = active.client.get_room(&id) else {
+                active.reads.all().remove(&id);
+                active.reads.save(&active.client).await;
+                continue;
+            };
+            let kind = if quietly {
+                ReceiptType::ReadPrivate
+            } else {
+                ReceiptType::Read
+            };
+            let answer = async {
+                room.send_single_receipt(kind, ReceiptThread::Unthreaded, event.clone())
+                    .await?;
+                room.set_unread_flag(false).await?;
+                Ok::<_, matrix_sdk::Error>(())
+            };
+            let answer = crate::error::soon(answer).await;
+            let later = answer.as_ref().is_err_and(Error::is_for_now);
+            if let Err(error) = self.heard(active, &room, &event, answer).await {
+                tracing::warn!("The server doesn't want to know what was read: {error}");
+            }
+            if later {
+                return;
+            }
+        }
+        if let Ok(list) = rooms::room_list(active).await {
+            self.emit("rooms.list", list);
+        }
+    }
+}

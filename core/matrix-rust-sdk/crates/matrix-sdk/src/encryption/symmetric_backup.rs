@@ -14,8 +14,8 @@ use ruma::{
     api::{
         client::backup::{
             RoomKeyBackup, add_backup_keys, create_backup_version, delete_backup_keys_for_room,
-            delete_backup_keys_for_session, delete_backup_version, get_backup_keys, get_backup_keys_for_session,
-            get_latest_backup_info,
+            delete_backup_keys_for_session, delete_backup_version, get_backup_keys,
+            get_backup_keys_for_session, get_latest_backup_info,
         },
         error::ErrorKind,
     },
@@ -344,7 +344,8 @@ impl SymmetricBackup {
 
         let olm = self.client.olm_machine().await;
         let olm = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?;
-        let result = olm.store().import_from_symmetric_backup(vec![session], &state.version).await?;
+        let result =
+            olm.store().import_from_symmetric_backup(vec![session], &state.version).await?;
         Ok(result.imported_count > 0)
     }
 
@@ -466,7 +467,8 @@ impl SymmetricBackup {
         let olm = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?;
         olm.store().reset_backup_state().await?;
         let key = key.to_base64().to_string();
-        self.save(&State { key, version, next: None, old, replaced: false, with_senders: true }).await
+        self.save(&State { key, version, next: None, old, replaced: false, with_senders: true })
+            .await
     }
 
     async fn save(&self, state: &State) -> Result<()> {

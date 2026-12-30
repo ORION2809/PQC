@@ -2,8 +2,9 @@
 import { shortName } from './format'
 import { useSyncExternalStore } from 'react'
 import { type Change, changed } from './changes'
-import { code, listen, run, words } from './engine'
+import { listen, run, words } from './engine'
 import { forgetMedia, type Ready, type VoiceRecorder } from './media'
+import { inOrder, type Order } from './order'
 import type { AppState, Item, MediaSource, Ringing, RoomSummary, Verification } from './types'
 
 export class Store<T> {
@@ -58,6 +59,9 @@ export const stopRinging = (ring: Ringing) => ringing.set((all) => all.filter((o
 export const toasts = new Store<{ id: number; text: string; tone: 'info' | 'error' }[]>([])
 /** Goes up when someone's identity changed or was accepted, so that views look again. */
 export const identities = new Store(0)
+/** When this device was away for longer than the server keeps messages, `days` long: those between the two never came. */
+export type Absence = { from: number; to: number; days: number }
+export const absences = new Store<Absence[]>([])
 
 export type Theme = 'system' | 'light' | 'dark'
 export const theme = kept<Theme>('theme', 'system')
@@ -171,13 +175,13 @@ export async function keepVoice(room: string, voice: VoiceRecorder) {
   const now = life
   if (CLOSED.includes(app.get().phase) || voice.elapsed() < 1000) return void voice.cancel()
   const ready = await voice.finish().catch(() => null)
-  if (!ready || life !== now) return
+  if (!ready || life !== now || gone.has(room)) return
   unsentVoices.set(room, ready)
   say('Your voice message isn’t sent. It waits in its chat.')
 }
 export function keepDraft(room: string, text: string, wait = 600) {
   // The text box goes a moment after everything else.
-  if (CLOSED.includes(app.get().phase)) return
+  if (CLOSED.includes(app.get().phase) || gone.has(room)) return
   if (!wait) noteLeftOver(room, text)
   if (draftOf(room) === text && !saving) return
   drafts.set(room, text)
@@ -242,8 +246,24 @@ export function shorten(room: string) {
   void run('timeline.close', { room }).catch(() => {})
 }
 
+/** Whoever comes back to a chat goes on where they stopped, so what is new is loaded before the chat
+ *  shows. For very much, or when it takes long, it begins at the end. */
+const NEW_AT_MOST = 300
+const NEW_WAITS = 1500
+async function loadNew(room: string) {
+  const { unread = 0 } = rooms.get()?.find((one) => one.id === room) ?? {}
+  const others = () => chats.get()[room]?.items.filter((item) => item.event && !item.own).length ?? 0
+  const until = Date.now() + NEW_WAITS
+  if (unread > NEW_AT_MOST) return
+  while (others() < unread && !chats.get()[room]?.atStart && Date.now() < until) {
+    const through = await Promise.race([loadOlder(room), new Promise<false>((next) => setTimeout(() => next(false), until - Date.now()))])
+    if (!through) return
+  }
+}
+
 async function load(room: string, afresh: boolean) {
-  if (!chats.get()[room]) patch(room, {})
+  const cold = !chats.get()[room]
+  if (cold) patch(room, {})
   opening.set(room, (opening.get(room) ?? 0) + 1)
   const mine = life
   openedNow.add(room)
@@ -256,7 +276,7 @@ async function load(room: string, afresh: boolean) {
     sessions.set(room, session)
     // Someone can be writing while a long chat starts again.
     const written = afresh ? {} : { draft: draft ?? '' }
-    patch(room, { items, loading: false, ...written, problem: null, atStart: items.some((item) => item.kind === 'start') })
+    patch(room, { items, loading: cold, ...written, problem: null, atStart: items.some((item) => item.kind === 'start') })
     if (items.filter((item) => item.event).length < 25) void loadOlder(room)
   } catch (error) {
     openedNow.delete(room)
@@ -270,6 +290,9 @@ async function load(room: string, afresh: boolean) {
     early.delete(room)
     missed.forEach(applyChanges)
   }
+  if (!cold || mine !== life || !chats.get()[room]?.loading) return
+  await loadNew(room)
+  if (mine === life && chats.get()[room]) patch(room, { loading: false })
 }
 
 type Changes = { room: string; session: number; changes: Change[] }
@@ -342,32 +365,23 @@ function applyChanges({ room, session, changes }: Changes) {
 
 /** Then nothing of a chat stays in memory here. */
 const CLOSED = ['locked', 'signed_out', 'needs_password']
+const states = inOrder()
 listen('app.state', (state: AppState) => {
+  if (!states.isNews(state.order)) return
   if (state.protection?.certificate_shown === false && app.get().protection?.certificate_shown !== false) say('Your server doesn’t show your security keys to others. New contacts can’t write to you.', 'error')
   app.set(state)
   if (CLOSED.includes(state.phase)) forget()
   else if (state.phase === 'ready' && !rooms.get()) void loadRooms()
+  if (state.phase === 'signed_out') absences.set([])
   if (state.phase === 'signed_out') ofAccount.forEach((clear) => clear())
 })
 listen('app.connection', connection.set)
+listen('account.absences', absences.set)
 
-/** What was read without a connection. The server hears of it as soon as there's one again. */
-const untold = new Map<string, { event: string; quietly: boolean }>()
-export function markRead(room: string, event: string | undefined) {
-  const quietly = !readReceipts.get()
-  run('timeline.read', { room, quietly }).then(() => untold.delete(room), (error) => {
-    if (code(error) === 'offline' && event) untold.set(room, { event, quietly })
-    else console.warn('Not marked as read', words(error))
-  })
-}
-connection.subscribe(() => {
-  if (connection.get() !== 'online') return
-  for (const [room, { event, quietly }] of untold) {
-    run('timeline.read', { room, event, quietly }).then(() => {
-      if (untold.get(room)?.event === event) untold.delete(room)
-    }, () => {})
-  }
-})
+/** Without a connection the engine keeps it, and the server hears of it as soon as there's one again. */
+/** `upTo`: someone hasn't scrolled any further, and so many are still `left`. */
+export const markRead = (room: string, upTo: { event?: string; left?: number } = {}) =>
+  run('timeline.read', { room, ...upTo, quietly: !readReceipts.get() }).catch((error) => console.warn('Not marked as read', words(error)))
 
 /** After a sleep or in another network the old connection can be dead, and nobody would notice for a while. */
 const LONG = 20_000
@@ -396,7 +410,31 @@ listen('trust.unreachable', ({ room, people }: { room: string; people: string[] 
   if (news.length) say(`${news.map(shortName).join(', ')} can’t read this yet: the server didn’t hand over a key for them.`, 'error')
 })
 listen('app.missed_events', () => void refresh())
-listen('rooms.list', ({ rooms: list }) => rooms.set(list))
+/** Chats that went from this device. The text box of one goes a moment later, and keeps nothing any more. */
+const gone = new Set<string>()
+type List = { rooms: RoomSummary[]; order?: Order }
+const lists = inOrder()
+function listOf({ rooms: list, order }: List) {
+  if (!lists.isNews(order)) return
+  const here = new Set(list.map(({ id }) => id))
+  for (const { id } of rooms.get() ?? []) if (!here.has(id)) gone.add(id)
+  for (const id of [...gone]) {
+    if (here.has(id)) gone.delete(id)
+    else forgetWordsOf(id)
+  }
+  rooms.set(list)
+}
+/** What was said and written in a chat goes from the memory of this window with it. */
+function forgetWordsOf(room: string) {
+  if (saving?.room === room) {
+    clearTimeout(saving.timer)
+    saving = null
+  }
+  for (const kept of [drafts, unsentVoices, onItsWay, sessions, early]) kept.delete(room)
+  noteLeftOver(room, '')
+  if (chats.get()[room]) chats.set(({ [room]: _, ...others }) => others)
+}
+listen('rooms.list', listOf)
 listen('timeline.changes', (changes: Changes) => {
   const waiting = early.get(changes.room)
   if (waiting) waiting.push(changes)
@@ -430,7 +468,8 @@ function forget() {
   sessions.clear()
   early.clear()
   told.clear()
-  untold.clear()
+  gone.clear()
+  lists.forget()
   rooms.set(null)
   chats.set({})
   openRoom.set(null)
@@ -443,20 +482,23 @@ function forget() {
 
 async function loadRooms() {
   const mine = life
-  const list = await attempt(run<{ rooms: RoomSummary[] }>('rooms.list'))
-  if (list && mine === life) rooms.set(list.rooms)
+  const list = await attempt(run<List>('rooms.list'))
+  if (list && mine === life) listOf(list)
+  run<Absence[]>('account.absences').then((all) => mine === life && absences.set(all), () => {})
 }
 
 export async function refresh() {
   // Now, and not when the answer comes: news can show the chats before that, and someone opens one.
   openedNow.clear()
-  const state = await attempt(run<AppState>('app.start'))
-  if (!state) {
+  const answer = await attempt(run<AppState>('app.start'))
+  if (!answer) {
     // Nothing is lost: the account is still there. Perhaps the connection is back in a moment.
     if (app.get().phase === 'starting') setTimeout(() => void refresh(), 5000)
     return
   }
-  app.set(state)
+  if (states.isNews(answer.order)) app.set(answer)
+  // Locked in the meantime, for example.
+  const state = app.get()
   if (state.connection) connection.set(state.connection)
   if (state.user_id) {
     // Whoever starts the page again isn't in a call any more, whatever the engine remembers.

@@ -1,6 +1,6 @@
 import { Archive, ArchiveRestore, BellOff, Bell, Check, Mail, MailOpen, Phone, Pin, PinOff, Search, Settings2, SquarePen, WifiOff, X } from 'lucide-react'
 import { type KeyboardEvent, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
-import { Avatar, Button, composing, Confirm, Dots, Empty, IconButton, Mark, Menu, spot } from '../parts/basics'
+import { Avatar, Button, composing, Confirm, Dots, Empty, IconButton, Mark, Menu, spot, useHold } from '../parts/basics'
 import { run } from '../engine'
 import { gist, OVER, people, shortName, when } from '../format'
 import { folded, twins } from '../names'
@@ -188,6 +188,7 @@ function ChatRow({ room, twin, me, index, onMenu }: { room: RoomSummary; twin: b
   const { preview } = room
   const draft = useStore(leftOver)[room.id]?.trim()
   const unread = room.unread > 0 || room.marked_unread
+  const hold = useHold(({ x, y }) => !room.over && onMenu(x, y))
   const who = preview?.own ? 'You: ' : !room.direct && preview?.content.kind === 'message' ? `${preview.name ?? shortName(preview.sender ?? '')}: ` : ''
   return (
     <li>
@@ -210,6 +211,7 @@ function ChatRow({ room, twin, me, index, onMenu }: { room: RoomSummary; twin: b
           const { x, y } = spot(event)
           onMenu(x, y)
         }}
+        {...hold}
       >
         <Avatar name={room.name} seed={room.contact ?? room.id} url={room.avatar} />
         <span className="chat-main">
@@ -250,9 +252,10 @@ function Invite({ room, onDecline }: { room: RoomSummary; onDecline: () => void 
         <div className="pair">
           <Button busy={busy === 'no'} disabled={busy !== null} onClick={async () => {
             setBusy('no')
-            const gone = await attempt(run('rooms.leave', { room: room.id }).then(() => true))
+            // At once: on a slow line the answer comes when they're doing something else already.
+            onDecline()
+            await attempt(run('rooms.leave', { room: room.id }))
             setBusy(null)
-            if (gone) onDecline()
           }}>Decline</Button>
           <Button look="main" busy={busy === 'yes'} disabled={busy !== null} onClick={async () => {
             setBusy('yes')

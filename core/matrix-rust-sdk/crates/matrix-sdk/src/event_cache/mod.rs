@@ -78,6 +78,8 @@ mod states;
 mod tasks;
 
 #[cfg(feature = "e2e-encryption")]
+#[cfg(feature = "post-quantum")]
+pub use known_events::TOLD_DELETION;
 pub use redecryptor::{DecryptionRetryRequest, RedecryptorReport};
 
 pub(crate) use self::caches::room::RFindMapOutcome;
@@ -606,7 +608,10 @@ impl EventCache {
 
     /// All the events of a room that are saved in the store.
     #[cfg(feature = "experimental-search")]
-    pub async fn stored_events(&self, room_id: &RoomId) -> Result<Vec<matrix_sdk_base::event_cache::Event>> {
+    pub async fn stored_events(
+        &self,
+        room_id: &RoomId,
+    ) -> Result<Vec<matrix_sdk_base::event_cache::Event>> {
         self.inner.all_caches_for_room(room_id).await?.stored_events().await
     }
 

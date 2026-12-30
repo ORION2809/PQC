@@ -32,6 +32,12 @@ use tracing::warn;
 use super::Result;
 use crate::Room;
 
+/// An encrypted event that says that its sender deleted a message, with the
+/// same proof as in a redaction: `{ "event_id": …, "reason": … }`. It's sent
+/// when the server has forgotten the message, because it doesn't pass the
+/// redaction on then.
+pub const TOLD_DELETION: &str = "io.github.orion2809.deletion";
+
 /// Inside the encrypted message: seconds until it disappears.
 const EXPIRES_IN: &str = "io.github.orion2809.expires_in";
 
@@ -41,6 +47,7 @@ const EXPIRES_IN: &str = "io.github.orion2809.expires_in";
 ///   and [signed](is_signed) it if the event asks for that.
 /// - An encrypted event that we already have stays the way we have it.
 /// - An encrypted message that came before as another event is left out.
+/// - A [`TOLD_DELETION`] becomes the redaction that it stands for.
 pub(super) async fn keep_known_events(
     room: &Room,
     store: &EventCacheStoreLockGuard,
@@ -48,6 +55,8 @@ pub(super) async fn keep_known_events(
 ) -> Result<Vec<Event>> {
     let redaction_rules = room.clone_info().room_version_rules_or_default().redaction;
     let mut kept = Vec::with_capacity(events.len());
+    let events: Vec<_> =
+        events.into_iter().map(|event| waiting::redaction_in(room, &event).unwrap_or(event)).collect();
 
     for event in &events {
         if matches!(&event.kind, TimelineEventKind::UnableToDecrypt { utd_info, .. }
@@ -270,6 +279,25 @@ pub(super) mod waiting {
             })
         }
 
+        /// From an event of the type [`TOLD_DELETION`](super::TOLD_DELETION).
+        fn told(room: &Room, event: &Event) -> Option<Self> {
+            let encryption = event.encryption_info()?;
+            let raw = event.raw();
+            if raw.get_field::<String>("type").ok().flatten()? != super::TOLD_DELETION {
+                return None;
+            }
+            let content = raw.get_field::<Content>("content").ok().flatten()?;
+            Some(Self {
+                room: room.room_id().to_owned(),
+                redaction: event.event_id()?.to_owned(),
+                sender: encryption.sender.clone(),
+                target: content.event_id,
+                reason: Some(content.reason).filter(|reason| has_signature(reason))?,
+                sent: event.timestamp()?,
+                since: now(),
+            })
+        }
+
         fn event(&self) -> serde_json::Result<Event> {
             let raw = Raw::new(&json!({
                 "type": "m.room.redaction",
@@ -281,6 +309,18 @@ pub(super) mod waiting {
             }))?;
             Ok(Event::from_plaintext(raw.cast_unchecked()))
         }
+    }
+
+    #[derive(Deserialize)]
+    struct Content {
+        event_id: OwnedEventId,
+        reason: String,
+    }
+
+    /// The redaction that an event of the type
+    /// [`TOLD_DELETION`](super::TOLD_DELETION) stands for.
+    pub(super) fn redaction_in(room: &Room, event: &Event) -> Option<Event> {
+        Waiting::told(room, event)?.event().ok()
     }
 
     pub(super) async fn load(client: &Client) -> Vec<Waiting> {
@@ -302,9 +342,12 @@ pub(super) mod waiting {
     pub(super) async fn keep(room: &Room, redaction: &Event, target: OwnedEventId) {
         // Without a signature there's nothing to wait for.
         let Some(new) = Waiting::new(room, redaction, target) else { return };
-        let client = room.client();
+        add(&room.client(), new).await;
+    }
+
+    async fn add(client: &Client, new: Waiting) {
         let _turn = TURN.lock().await;
-        let mut all = load(&client).await;
+        let mut all = load(client).await;
         if all.iter().any(|one| one.redaction == new.redaction && one.room == new.room) {
             return;
         }
@@ -322,10 +365,28 @@ pub(super) mod waiting {
                 all.remove(oldest);
             }
         }
-        save(&client, &all).await;
+        save(client, &all).await;
     }
 
     impl EventCache {
+        /// If this event says inside the encryption that its sender deleted a
+        /// message, our copy of that goes, as with a redaction. Most of them
+        /// have become one by now, but its key can come later than the event.
+        ///
+        /// It's no problem to look at the same event more than once.
+        pub async fn look_at_told_deletion(&self, room: &Room, event: &Event) {
+            let Some(told) = Waiting::told(room, event) else { return };
+            let client = room.client();
+            match self.redact_now(&client, &told).await {
+                Ok(false) => (),
+                Ok(true) => add(&client, told).await,
+                Err(error) => {
+                    warn!("Couldn't look at a deletion: {error}");
+                    add(&client, told).await;
+                }
+            }
+        }
+
         /// Look again at the redactions that couldn't be checked when they
         /// came. Something about somebody's identity changed since.
         pub async fn look_at_waiting_redactions(&self, client: &Client) {
@@ -538,6 +599,56 @@ mod tests {
     }
 
     #[async_test]
+    async fn test_a_deletion_counts_when_its_sender_tells_it_inside_the_encryption() {
+        let server = MatrixMockServer::new().await;
+        let (client, room) = room(&server).await;
+        let f = EventFactory::new().room(room.room_id());
+        let message_id = owned_event_id!("$message");
+        server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(TestRoom::Default).add_timeline_event(
+                    f.text_msg("a word too much").sender(User::Alice).event_id(&message_id),
+                ),
+            )
+            .await;
+        let event_cache = client.event_cache().unwrap();
+        let (cache, _drop_handles) = event_cache.room(room.room_id()).await.unwrap();
+
+        let told = |by: User, reason: &str| {
+            Raw::<ruma::events::AnyTimelineEvent>::from_json_string(
+                serde_json::json!({
+                    "type": TOLD_DELETION, "event_id": "$told", "sender": OwnedUserId::from(by),
+                    "origin_server_ts": 5, "content": { "event_id": message_id, "reason": reason },
+                })
+                .to_string(),
+            )
+            .unwrap()
+        };
+        let signed = format!("io.github.orion2809.deletion.1:{}", "A".repeat(86));
+        for (event, counts) in [
+            (Event::from_plaintext(told(User::Alice, &signed).cast_unchecked()), false),
+            (decrypted(told(User::Bob, &signed), User::Bob), false),
+            // Carol may delete everyone's messages, with a redaction that the server passes on.
+            (decrypted(told(User::Carol, &signed), User::Carol), false),
+            (decrypted(told(User::Alice, "because"), User::Alice), false),
+            (decrypted(told(User::Alice, &signed), User::Alice), true),
+        ] {
+            event_cache.look_at_told_deletion(&room, &event).await;
+            let message = cache.find_event(&message_id).await.unwrap().unwrap();
+            assert_eq!(redacted_by(&message).is_some(), counts, "{:?}", event.raw());
+        }
+        assert!(waiting::load(&client).await.is_empty());
+
+        // Whoever shows the chat sees a redaction.
+        let event = decrypted(told(User::Alice, &signed), User::Alice);
+        let state = cache.state().read().await.unwrap();
+        let events = keep_known_events(&room, &state.store, vec![event]).await.unwrap();
+        let kind = events[0].raw().get_field::<String>("type").unwrap().unwrap();
+        assert_eq!((events.len(), kind.as_str()), (1, "m.room.redaction"));
+    }
+
+    #[async_test]
     async fn test_a_message_stays_the_way_we_have_it() {
         let server = MatrixMockServer::new().await;
         let (client, room) = room(&server).await;
@@ -736,17 +847,23 @@ mod tests {
                     "sender": OwnedUserId::from(User::Alice),
                     "content": { "msgtype": "m.text", "body": "lighthouse", "x": extra },
                 });
-                let event = decrypted(
-                    Raw::from_json_string(event.to_string()).unwrap(), User::Alice);
+                let event =
+                    decrypted(Raw::from_json_string(event.to_string()).unwrap(), User::Alice);
                 cache.state().write().await.unwrap().save_events([event]).await.unwrap();
                 if way == "ended" {
                     cache.empty_our_copies(&[id.clone()]).await.unwrap();
                 } else {
                     let by = if way.ends_with("Alice") { User::Alice } else { User::Carol };
-                    let redaction = EventFactory::new().redaction(&id).sender(by)
+                    let redaction = EventFactory::new()
+                        .redaction(&id)
+                        .sender(by)
                         .event_id(ruma::event_id!("$redaction"));
-                    server.sync_room(&client,
-                        JoinedRoomBuilder::new(TestRoom::Default).add_timeline_event(redaction)).await;
+                    server
+                        .sync_room(
+                            &client,
+                            JoinedRoomBuilder::new(TestRoom::Default).add_timeline_event(redaction),
+                        )
+                        .await;
                 }
                 let left = cache.find_event(&id).await.unwrap().unwrap();
                 let words = left.raw().json().get().contains("lighthouse");
@@ -767,10 +884,7 @@ mod tests {
         let event = EventFactory::new().text_msg("hello").sender(User::Alice);
         let event = event.event_id(ruma::event_id!("$hello"));
         server
-            .sync_room(
-                &client,
-                JoinedRoomBuilder::new(TestRoom::Default).add_timeline_event(event),
-            )
+            .sync_room(&client, JoinedRoomBuilder::new(TestRoom::Default).add_timeline_event(event))
             .await;
         let (id, _) = stored.recv().await.unwrap();
         assert_eq!(cache.rooms_with_unseen_events().await, [room.room_id().to_owned()]);

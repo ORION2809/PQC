@@ -10,7 +10,14 @@
     <link rel="icon" href="./icon.svg" />
   </head>
   <body>
-    <div id="root"></div>
+    <!-- The app takes these words away as soon as it starts. Where the system is too old for it, nothing would say so. -->
+    <div id="root">
+      <div class="no-start">
+        <h1>Nacre can’t start</h1>
+        <p>This device’s system may be too old for it. On Android, update “Android System WebView” and Chrome in the Play Store. On an iPhone, iPad or Mac, install the newest system update. Then open Nacre again.</p>
+        <p>Your messages stay on this device.</p>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

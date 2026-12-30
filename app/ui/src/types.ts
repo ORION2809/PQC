@@ -1,3 +1,4 @@
+import type { Order } from './order'
 export type Protection = {
   identity: boolean
   device_approved: boolean
@@ -9,6 +10,7 @@ export type Protection = {
 }
 
 export type AppState = {
+  order?: Order
   phase: 'starting' | 'damaged' | 'locked' | 'signed_out' | 'needs_password' | 'needs_approval' | 'needs_recovery' | 'ready'
   has_passcode: boolean
   short_passcode?: boolean

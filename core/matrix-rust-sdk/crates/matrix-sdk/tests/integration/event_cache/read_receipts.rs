@@ -517,15 +517,13 @@ async fn test_gappy_sync_with_events_keeps_unread_count() {
         (one_and_two, 2),
         // Nobody sees reactions as messages.
         (
-            gap("one").add_timeline_event(
-                f.reaction(event_id!("$1"), "+").event_id(event_id!("$3")),
-            ),
+            gap("one")
+                .add_timeline_event(f.reaction(event_id!("$1"), "+").event_id(event_id!("$3"))),
             2,
         ),
         (
-            JoinedRoomBuilder::new(room_id).add_timeline_event(
-                f.reaction(event_id!("$1"), "-").event_id(event_id!("$4")),
-            ),
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(f.reaction(event_id!("$1"), "-").event_id(event_id!("$4"))),
             2,
         ),
         (gap("two").add_timeline_event(f.text_msg("again").event_id(event_id!("$5"))), 3),
