@@ -137,7 +137,10 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     const [g] = first.gadgets
     // On a wide window the chat before it stays open for a moment.
     const before = (await g.look()).room
-    const said = await move(g, name ? 'newgroup' : 'newchat', name ? { name, who: others.map((one) => one.user) } : { who: others[0].user })
+    const make = () => move(g, name ? 'newgroup' : 'newchat', name ? { name, who: others.map((one) => one.user) } : { who: others[0].user })
+    let said = await make()
+    // Many chats in a short time: the server lets a new one start every 20 seconds then.
+    for (let tries = 0; tries < 4 && /Too many tries/.test(said?.note); tries++) { await wait(21_000); said = await make() }
     if (said?.note) throw new Error(said.note)
     const room = await until(async () => { const now = await g.look(); return now.open && now.room !== before && now.room }, name ? 15_000 : 6000) || (!name && before)
     if (!room) throw new Error('the new chat didn’t open')
