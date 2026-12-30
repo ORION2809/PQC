@@ -7,7 +7,9 @@
 
 <h1 align="center">Nacre Chat</h1>
 
-<p align="center">Nacre Chat is an open-source app for post-quantum encrypted chats and calls, on a server of your own.</p>
+<p align="center"><b>Nacre Chat is an open-source, self-hosted messenger with post-quantum end-to-end encryption, for chats, groups, files and calls.</b></p>
+
+<p align="center">It runs on your own Matrix server (Synapse), with LiveKit for calls. Every message key comes from X25519 and ML-KEM together.<br>Free under Apache 2.0. Early work: no outside expert has reviewed it yet.</p>
 
 <p align="center">
   <a href="LICENSE"><img alt="Licence: Apache 2.0" src="https://img.shields.io/badge/licence-Apache_2.0-0d5a5c?style=flat-square"></a>
@@ -34,8 +36,8 @@
 
 ## What is Nacre Chat?
 
-Nacre Chat, or Nacre for short, is a free, open-source messenger with post-quantum end-to-end encryption. Some call that
-a quantum-safe or quantum-encrypted chat app. It has chats for two and groups, files, voice messages, and voice and
+Nacre Chat, or Nacre for short, is a free, open-source, self-hosted messenger with post-quantum end-to-end encryption.
+Some call that a quantum-safe or quantum-encrypted chat app. It has chats for two and groups, files, voice messages, and voice and
 video calls. You host the server yourself: an ordinary Matrix server (Synapse), with LiveKit for the calls. It passes
 on what people say without being able to read it.
 
@@ -80,7 +82,7 @@ have to break both.
 | [Is Matrix quantum-safe? Is Element?](https://orion2809.github.io/PQC/is-matrix-quantum-safe/) | Not yet. The Matrix team works on it as a priority |
 | [Are group chats protected too?](https://orion2809.github.io/PQC/post-quantum-group-chats/) | In Signal and iMessage, yes. In most others not yet |
 | [Which video calls are quantum-safe?](https://orion2809.github.io/PQC/quantum-safe-video-calls/) | Google Meet on the web, Zoom with a setting, Linphone with a setting |
-| [Which post-quantum messenger can I host myself?](https://orion2809.github.io/PQC/self-hosted-post-quantum-messenger/) | SimpleX for chats between two people. A finished one for teams doesn't exist yet |
+| [Which open-source post-quantum messengers can I self-host?](https://orion2809.github.io/PQC/self-hosted-post-quantum-messenger/) | SimpleX for chats between two people. Nacre and several other young projects are being built, and a finished one for teams doesn't exist yet |
 | [Is Slack, Teams or Webex quantum-safe?](https://orion2809.github.io/PQC/post-quantum-team-chat/) | None of the big team chats says so for its chats. Twelve products compared, with questions to send to the maker |
 | [What can my Matrix server read?](https://orion2809.github.io/PQC/check-what-your-matrix-server-can-read/) | Find out with one script that searches your own server for a word you made up |
 | [What does it cost in bytes and time?](https://orion2809.github.io/PQC/post-quantum-encryption-cost/) | A few kilobytes where keys change, and less than a millisecond |
