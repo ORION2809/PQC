@@ -1590,6 +1590,14 @@ impl Encryption {
         Ok(UserDevices { inner: devices, client: self.client.clone() })
     }
 
+    /// Not part of the upstream SDK: from now on these devices of our own get
+    /// nothing from here, whatever the server shows of them.
+    pub async fn keep_out(&self, devices: &[OwnedDeviceId]) -> Result<(), Error> {
+        let olm = self.client.olm_machine().await;
+        let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+        Ok(olm.store().keep_out(olm.user_id(), devices).await?)
+    }
+
     /// Get the E2EE identity of a user from the crypto store.
     ///
     /// Usually, we only have the E2EE identity of a user locally if the user is

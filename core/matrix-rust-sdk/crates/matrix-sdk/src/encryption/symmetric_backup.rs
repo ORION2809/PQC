@@ -31,6 +31,7 @@ use super::secret_storage::{SecretStorageError, SecretStore};
 use crate::Client;
 
 const STATE_KEY: &[u8] = b"io.github.orion2809.symmetric_backup";
+const LEFT_KEY: &[u8] = b"io.github.orion2809.symmetric_backup_left";
 const BATCH: usize = 100;
 
 /// Something went wrong with the backup.
@@ -349,12 +350,38 @@ impl SymmetricBackup {
         Ok(result.imported_count > 0)
     }
 
-    /// Delete the backup from the server and forget its key.
+    /// Forget the backup's key and delete the backup from the server.
+    ///
+    /// The key goes first, whatever the server answers. Somebody else may know
+    /// it, and nothing more may be closed with it then. If this stops half way,
+    /// calling it again, or making a new backup, goes on from there.
     pub async fn delete(&self) -> Result<()> {
+        if let Some(state) = self.state().await? {
+            let mut left = self.left_versions().await?;
+            left.push(state.version.clone());
+            left.extend(state.old.iter().cloned());
+            self.save_left_versions(&left).await?;
+            self.client.state_store().remove_custom_value(STATE_KEY).await?;
+        }
         for version in self.versions().await? {
             self.delete_version(version).await?;
         }
-        self.client.state_store().remove_custom_value(STATE_KEY).await?;
+        self.save_left_versions(&[]).await
+    }
+
+    /// Versions that are to be deleted, and whose key is gone already.
+    async fn left_versions(&self) -> Result<Vec<String>> {
+        let value = self.client.state_store().get_custom_value(LEFT_KEY).await?;
+        Ok(value.map(|value| serde_json::from_slice(&value)).transpose()?.unwrap_or_default())
+    }
+
+    async fn save_left_versions(&self, left: &[String]) -> Result<()> {
+        let store = self.client.state_store();
+        if left.is_empty() {
+            store.remove_custom_value(LEFT_KEY).await?;
+        } else {
+            store.set_custom_value(LEFT_KEY, serde_json::to_vec(left)?).await?;
+        }
         Ok(())
     }
 
@@ -394,7 +421,7 @@ impl SymmetricBackup {
 
     /// All backups of this user that the server can still have.
     async fn versions(&self) -> Result<Vec<String>> {
-        let mut versions = Vec::new();
+        let mut versions = self.left_versions().await?;
         if let Some(state) = self.state().await? {
             versions.push(state.version.clone());
             versions.extend(state.old.iter().cloned());
@@ -424,9 +451,11 @@ impl SymmetricBackup {
         }
     }
 
-    /// What the server says it holds now.
+    /// What the server says it holds now. One that only waits to be deleted
+    /// doesn't count.
     pub async fn server_backup(&self) -> Result<Option<ServerBackup>> {
         match self.client.send(get_latest_backup_info::v3::Request::new()).await {
+            Ok(info) if self.left_versions().await?.contains(&info.version) => Ok(None),
             Ok(info) => Ok(Some(ServerBackup {
                 version: info.version,
                 count: info.count.into(),
@@ -461,14 +490,16 @@ impl SymmetricBackup {
         &self,
         key: &SymmetricBackupKey,
         version: String,
-        old: Vec<String>,
+        mut old: Vec<String>,
     ) -> Result<()> {
+        old.extend(self.left_versions().await?.into_iter().filter(|left| *left != version));
         let olm = self.client.olm_machine().await;
         let olm = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?;
         olm.store().reset_backup_state().await?;
         let key = key.to_base64().to_string();
         self.save(&State { key, version, next: None, old, replaced: false, with_senders: true })
-            .await
+            .await?;
+        self.save_left_versions(&[]).await
     }
 
     async fn save(&self, state: &State) -> Result<()> {

@@ -38,7 +38,10 @@ use matrix_sdk::{
     },
     send_queue::SendHandle,
 };
-use matrix_sdk_base::store::{ComposerDraft, ComposerDraftType};
+use matrix_sdk_base::{
+    crypto::olm::{BELONGS_TO, PLACE},
+    store::{ComposerDraft, ComposerDraftType},
+};
 use matrix_sdk_ui::timeline::{
     AttachmentConfig, AttachmentSource, EmbeddedEvent, EventSendState, EventTimelineItem,
     MsgLikeKind, RoomExt, Timeline, TimelineDetails, TimelineEventItemId, TimelineEventShieldState,
@@ -372,6 +375,8 @@ impl Engine {
                     if !newcomers.is_empty() {
                         return Ok(Some(json!({ "newcomers": newcomers })));
                     }
+                    let mut may_have = active.may_have.lock().expect("not poisoned");
+                    may_have.insert(event, args.also_to.clone());
                 }
                 for tries in 0.. {
                     let content = RoomMessageEventContentWithoutRelation::text_plain(text)
@@ -727,7 +732,7 @@ impl Engine {
     /// So the same questions are asked again at the moment it goes out.
     pub(crate) fn guard_sending(&self, client: &matrix_sdk::Client) {
         let engine = self.clone();
-        client.set_send_guard(Box::new(move |room| {
+        client.set_send_guard(Box::new(move |room, belongs_to| {
             let engine = engine.clone();
             Box::pin(async move {
                 if let Ok(active) = engine.active().await
@@ -739,9 +744,16 @@ impl Engine {
                 }
                 let fine = async {
                     let members = rooms::members(&room).await?;
-                    engine.is_as_it_should_be(&room, members).await
+                    engine.is_as_it_should_be(&room, members).await?;
+                    let Some((how, message)) = belongs_to else {
+                        return Ok(Default::default());
+                    };
+                    if how == "m.replace" {
+                        engine.nobody_came_since(&room, &message).await?;
+                    }
+                    Ok(what_it_belongs_to(&room, &message, &how).await)
                 };
-                let fine: Result<()> = fine.await;
+                let fine: Result<_> = fine.await;
                 fine.map_err(|error| {
                     // Nobody has to press “Try again” for that.
                     if error.is_for_now() {
@@ -752,6 +764,24 @@ impl Engine {
                 })
             })
         }));
+    }
+
+    /// A change brings all words of the message. It can have waited for the line, and whoever came
+    /// meanwhile would get what was said before.
+    async fn nobody_came_since(&self, room: &Room, message: &EventId) -> Result<()> {
+        let mut newcomers = rooms::came_after(room, message).await?;
+        if let Ok(active) = self.active().await {
+            let may_have = active.may_have.lock().expect("not poisoned");
+            let agreed = may_have.get(message).map_or(&[][..], Vec::as_slice);
+            newcomers.retain(|user| !agreed.contains(user));
+        }
+        if newcomers.is_empty() {
+            return Ok(());
+        }
+        Err(Error::new(
+            sent::NEWCOMERS,
+            "Someone joined after this message was sent.",
+        ))
     }
 
     /// Nothing is sent without encryption, to people whose identity changed
@@ -1542,6 +1572,30 @@ fn problem(error: &matrix_sdk::Error) -> &'static str {
         },
         _ => "other",
     }
+}
+
+/// Goes into a change or a reaction before it's encrypted. The server names the messages, and could
+/// give one the name of another. And a change of a message that disappears has to go with it, also
+/// for someone who doesn't have the message itself.
+async fn what_it_belongs_to(room: &Room, message: &EventId, how: &str) -> Map<String, Value> {
+    let mut more = Map::new();
+    let Some(message) = disappearing::on_this_device(room, message).await else {
+        return more;
+    };
+    if message.encryption_info().is_none() {
+        return more;
+    }
+    if let Ok(Some(place)) = message.raw().get_field::<Value>(PLACE) {
+        more.insert(BELONGS_TO.to_owned(), place);
+    }
+    if how == "m.replace"
+        && let Some(end) = disappearing::expires_at(message.raw())
+    {
+        // One second more, or it could be gone while the message still shows.
+        let left = end.saturating_sub(disappearing::now()) / 1000 + 1;
+        more.insert(EXPIRES_IN.to_owned(), left.into());
+    }
+    more
 }
 
 /// What an event says, in the few kinds that the interface draws.

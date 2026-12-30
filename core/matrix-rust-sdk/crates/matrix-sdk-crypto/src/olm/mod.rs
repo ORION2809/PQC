@@ -19,6 +19,8 @@
 
 mod account;
 mod group_sessions;
+#[cfg(feature = "post-quantum")]
+mod place;
 mod session;
 #[cfg(feature = "post-quantum")]
 mod session_signature;
@@ -39,6 +41,8 @@ pub(crate) use group_sessions::{
     ShareState,
     sender_data_finder::{self, SenderDataFinder},
 };
+#[cfg(feature = "post-quantum")]
+pub use place::{BELONGS_TO, PLACE, place_of};
 #[cfg(feature = "post-quantum")]
 pub(crate) use session::ONLY_FOR_READING;
 pub use session::{PickledSession, Session};

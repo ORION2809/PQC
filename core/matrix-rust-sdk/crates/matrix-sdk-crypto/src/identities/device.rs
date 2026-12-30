@@ -52,7 +52,7 @@ use crate::{
     olm::{InboundGroupSession, OutboundGroupSession, Session, ShareInfo, VerifyJson},
     session_manager::{CollectStrategy, withheld_code_for_device_for_share_strategy},
     store::{
-        CryptoStoreWrapper, DynCryptoStore, Result as StoreResult,
+        CryptoStoreWrapper, DynCryptoStore, Result as StoreResult, Store,
         caches::SequenceNumber,
         types::{Changes, DeviceChanges},
     },
@@ -463,25 +463,6 @@ impl Device {
         self.verification_machine.store.save_changes(changes).await
     }
 
-    /// Not part of the upstream SDK: from now on this device gets nothing from
-    /// here, also if the server takes it from the list and shows it again.
-    ///
-    /// The store forgets a device that isn't on the list any more, and what was
-    /// set with [`Device::set_local_trust`] with it.
-    pub async fn keep_out(&self) -> StoreResult<()> {
-        let store = self.verification_machine.store.inner();
-        let mut all = kept_out(&**store).await?;
-        all.insert(self.inner.name_and_key());
-        let value = serde_json::to_vec(&all)?;
-        store.set_custom_value(KEPT_OUT, value).await?;
-        // It can have been shown again meanwhile.
-        let there = store.get_device(self.user_id(), self.device_id()).await?;
-        if there.is_some_and(|there| there.name_and_key() == self.inner.name_and_key()) {
-            self.set_local_trust(LocalTrust::BlackListed).await?;
-        }
-        Ok(())
-    }
-
     /// Encrypt the given content for this `Device`.
     ///
     /// # Arguments
@@ -744,12 +725,41 @@ impl From<i64> for LocalTrust {
 /// The devices that get nothing from here, whatever the server says of them.
 const KEPT_OUT: &str = "io.github.orion2809.kept_out";
 
-/// Whose it is, its ID, and its Ed25519 key.
+/// Whose it is, its ID, and its Ed25519 key. Without a key, it's every device
+/// with this ID.
 type NameAndKey = (OwnedUserId, OwnedDeviceId, Option<String>);
 
 async fn kept_out(store: &DynCryptoStore) -> StoreResult<BTreeSet<NameAndKey>> {
     let saved = store.get_custom_value(KEPT_OUT).await?;
     Ok(saved.map(|saved| serde_json::from_slice(&saved)).transpose()?.unwrap_or_default())
+}
+
+impl Store {
+    /// Not part of the upstream SDK: from now on these devices get nothing from
+    /// here, whatever the server shows of them, now or later.
+    ///
+    /// The store forgets a device that isn't on the list any more, and what was
+    /// set with [`Device::set_local_trust`] with it. And a server that knows
+    /// which device is about to be removed can hide it just then, or show it
+    /// without its signature. So all that counts is the name.
+    pub async fn keep_out(&self, user: &UserId, devices: &[OwnedDeviceId]) -> StoreResult<()> {
+        let store = self.crypto_store();
+        // An answer of the server that is being looked at now would put back what
+        // it found before.
+        let _guard = store.identities_lock.lock().await;
+        let mut all = kept_out(&**store).await?;
+        all.extend(devices.iter().map(|id| (user.to_owned(), id.clone(), None)));
+        store.set_custom_value(KEPT_OUT, serde_json::to_vec(&all)?).await?;
+
+        let mut changes = Changes::default();
+        for id in devices {
+            if let Some(device) = store.get_device(user, id).await? {
+                device.set_trust_state(LocalTrust::BlackListed);
+                changes.devices.changed.push(device);
+            }
+        }
+        self.save_changes(changes).await
+    }
 }
 
 impl DeviceData {
@@ -823,14 +833,14 @@ impl DeviceData {
         self.local_trust_state() == LocalTrust::Verified
     }
 
-    fn name_and_key(&self) -> NameAndKey {
-        let key = self.ed25519_key().map(|key| key.to_base64());
-        (self.user_id().to_owned(), self.device_id().to_owned(), key)
-    }
-
-    /// Whether [`Device::keep_out`] was said of it before the store forgot it.
+    /// Whether [`Store::keep_out`] was said of it.
     pub(crate) async fn is_kept_out(&self, store: &DynCryptoStore) -> StoreResult<bool> {
-        Ok(kept_out(store).await?.contains(&self.name_and_key()))
+        let own_key = self.ed25519_key().map(|key| key.to_base64());
+        Ok(kept_out(store).await?.iter().any(|(user, id, key)| {
+            user == self.user_id()
+                && id == self.device_id()
+                && (key.is_none() || *key == own_key)
+        }))
     }
 
     /// Is the device locally marked as blacklisted.

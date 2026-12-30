@@ -3993,6 +3993,8 @@ mod devices;
 mod forger;
 #[path = "live/guards.rs"]
 mod guards;
+#[path = "live/place.rs"]
+mod place;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chat_with_very_much_in_it_starts_again_with_the_newest() {

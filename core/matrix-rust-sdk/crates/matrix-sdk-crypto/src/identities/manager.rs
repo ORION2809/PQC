@@ -378,7 +378,12 @@ impl IdentityManager {
                     );
                     Ok(DeviceChange::None)
                 }
-                Ok(true) => Ok(DeviceChange::Updated(device)),
+                Ok(true) => {
+                    if !device.is_blacklisted() && device.is_kept_out(&*store).await? {
+                        device.set_trust_state(LocalTrust::BlackListed);
+                    }
+                    Ok(DeviceChange::Updated(device))
+                }
                 Ok(false) => Ok(DeviceChange::None),
             }
         } else {
@@ -1856,7 +1861,7 @@ pub(crate) mod tests {
     use matrix_sdk_test::{async_test, ruma_response_from_json, test_json};
     use ruma::{
         TransactionId, api::client::keys::get_keys::v3::Response as KeysQueryResponse, device_id,
-        user_id,
+        serde::Raw, user_id,
     };
     use serde_json::json;
     use stream_assert::{assert_closed, assert_pending, assert_ready};
@@ -1871,10 +1876,10 @@ pub(crate) mod tests {
     #[cfg(feature = "experimental-x509-identity-verification")]
     use crate::olm::Account;
     use crate::{
-        CrossSigningKeyExport, OlmMachine,
+        CrossSigningKeyExport, LocalTrust, OlmMachine,
         identities::manager::testing::{other_key_query_cross_signed, own_key_query},
         olm::PrivateCrossSigningIdentity,
-        store::types::Changes,
+        store::types::{Changes, DeviceChanges},
     };
 
     fn key_query_with_failures() -> KeysQueryResponse {
@@ -2266,6 +2271,8 @@ pub(crate) mod tests {
     /// Not part of the upstream SDK.
     #[async_test]
     async fn test_a_device_that_is_kept_out_stays_out_when_it_is_shown_again() {
+        use futures_util::FutureExt as _;
+
         let manager = manager_test_helper(user_id(), device_id()).await;
         let mut nobody = other_key_query();
         nobody.device_keys.insert(other_user_id().to_owned(), Default::default());
@@ -2282,7 +2289,9 @@ pub(crate) mod tests {
         assert!(!hear(&other_key_query()).await.unwrap().is_blacklisted());
         assert!(hear(&nobody).await.is_none());
 
-        device.keep_out().await.unwrap();
+        // The server hides it just when it's removed.
+        let id = [device_id!("SKISMLNIMH").to_owned()];
+        manager.store.keep_out(other_user_id(), &id).await.unwrap();
         let hears = async |response| hear(response).await.map(|device| device.is_blacklisted());
         assert_eq!(hears(&nobody).await, None);
         assert_eq!(hears(&other_key_query()).await, Some(true));
@@ -2295,8 +2304,33 @@ pub(crate) mod tests {
             let id = device_id!("SKISMLNIMH");
             manager.store.get_device(other_user_id(), id).await.unwrap().unwrap()
         };
-        find().await.keep_out().await.unwrap();
+        manager.store.keep_out(other_user_id(), &id).await.unwrap();
         assert!(find().await.is_blacklisted());
+
+        // An answer that was looked at meanwhile holds the device from before.
+        let device = find().await;
+        device.set_trust_state(LocalTrust::Unset);
+        let devices = DeviceChanges { changed: vec![device.inner.clone()], ..Default::default() };
+        let changes = Changes { devices, ..Default::default() };
+        manager.store.save_changes(changes).await.unwrap();
+        assert!(!find().await.is_blacklisted());
+        let mut renamed = other_key_query();
+        let keys = renamed.device_keys.get_mut(other_user_id()).unwrap();
+        for device in keys.values_mut() {
+            let mut json: serde_json::Value = device.deserialize_as_unchecked().unwrap();
+            json["unsigned"] = json!({ "device_display_name": "Another name" });
+            *device = Raw::new(&json).unwrap().cast_unchecked();
+        }
+        manager.receive_keys_query_response(&TransactionId::new(), &renamed).await.unwrap();
+        assert!(find().await.is_blacklisted());
+
+        // And it waits for one that is being looked at.
+        let guard = manager.store.crypto_store();
+        let guard = guard.identities_lock.lock().await;
+        let mut waits = pin!(manager.store.keep_out(other_user_id(), &id));
+        assert!(waits.as_mut().now_or_never().is_none());
+        drop(guard);
+        waits.await.unwrap();
     }
 
     #[async_test]

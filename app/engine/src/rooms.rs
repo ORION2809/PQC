@@ -167,6 +167,7 @@ impl Engine {
                         let made = create(client, None, None, vec![user.clone()]).await;
                         change_begun(client, |all| all.retain(|one| *one != user)).await;
                         let made = made?;
+                        is_with(&made, &user).await?;
                         *last = Some((user, made.room_id().to_owned(), Instant::now()));
                         made
                     }
@@ -641,6 +642,9 @@ pub(crate) async fn mark_begun_chats(client: Client) {
                     .await
                 {
                     Ok(()) => {
+                        if let Err(error) = is_with(&room, person).await {
+                            tracing::warn!("A chat for two isn't remembered yet: {error}");
+                        }
                         return change_begun(&client, |all| all.retain(|one| one != person)).await;
                     }
                     Err(error) => tracing::warn!("A chat for two isn't marked yet: {error}"),
@@ -685,6 +689,9 @@ async fn accept(client: &Client, room: &Room) -> Result<Option<OwnedUserId>> {
                 error.into()
             }
         })?;
+    }
+    if let Some(inviter) = &inviter {
+        is_with(room, inviter).await?;
     }
     Ok(inviter)
 }
@@ -1039,9 +1046,16 @@ const FOR_TWO: &str = "nacre.for_two.";
 /// Remember whom this chat is with, now that something is sent to it. Later
 /// the server can't make a group of it, or put someone else in their place.
 pub(crate) async fn remember_contact(room: &Room) -> Result<()> {
-    if let Some(contact) = contact(room)
-        && remembered(room).await.is_none()
-    {
+    match contact(room) {
+        Some(contact) => is_with(room, &contact).await,
+        None => Ok(()),
+    }
+}
+
+/// The same when this device knows it by itself, because the chat was started or accepted here. The
+/// server could keep the list of such chats back, and then nobody would look who else is in it.
+async fn is_with(room: &Room, contact: &UserId) -> Result<()> {
+    if remembered(room).await.is_none() {
         let key = format!("{FOR_TWO}{}", room.room_id());
         room.client()
             .state_store()
@@ -1122,7 +1136,10 @@ pub(crate) async fn came_after(
     };
     // They could just as well have changed their name since. The first thing that happened after the
     // message says what they were before.
-    let mut first: BTreeMap<String, (_, bool)> = BTreeMap::new();
+    let mut first: BTreeMap<String, (_, Option<String>)> = BTreeMap::new();
+    // An invitation counts only if it's here too: it can have come after the message, and then be
+    // missing here together with what else came in that time.
+    let mut invited: BTreeSet<String> = BTreeSet::new();
     let events = cache.stored_events(room.room_id()).await;
     for event in events.map_err(crate::disappearing::internal)? {
         let (at, json) = (event.timestamp(), event.raw());
@@ -1130,17 +1147,26 @@ pub(crate) async fn came_after(
         let Some(user) = json["state_key"].as_str() else {
             continue;
         };
+        if json["type"] == "m.room.member"
+            && at <= sent
+            && json["content"]["membership"] == "invite"
+        {
+            invited.insert(user.to_owned());
+        }
         let is_earlier = |(known, _): &(_, _)| at < *known;
         if json["type"] == "m.room.member" && at > sent && first.get(user).is_none_or(is_earlier) {
             let was = json["unsigned"]["prev_content"]["membership"].as_str();
-            let was_there = matches!(was, Some("join" | "invite"));
-            first.insert(user.to_owned(), (at, was_there));
+            first.insert(user.to_owned(), (at, was.map(ToOwned::to_owned)));
         }
     }
     newer.retain(|user| {
         !first
             .get(user.as_str())
-            .is_some_and(|(_, was_there)| *was_there)
+            .is_some_and(|(_, was)| match was.as_deref() {
+                Some("join") => true,
+                Some("invite") => invited.contains(user.as_str()),
+                _ => false,
+            })
     });
     Ok(newer.into_iter().collect())
 }
@@ -1196,7 +1222,7 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
             let over = over || content["kind"] == "deleted" && has_ended(room).await;
             let content = if reader.hides(&sender, &content) {
                 json!({ "kind": "blocked" })
-            } else if unprotected && content["kind"] == "message" {
+            } else if unprotected && (content["kind"] == "message" || content["kind"] == "call") {
                 json!({ "kind": "unprotected" })
             } else if over {
                 json!({ "kind": "disappeared" })

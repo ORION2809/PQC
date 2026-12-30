@@ -444,6 +444,9 @@ The app speaks v3 only. There is no negotiation to attack.
 | Server deletes a message that the device has, or sends it with other content | It stays as it is. A deletion needs the signature of its sender (8b) |
 | Server says that someone isn't in a chat any more | The chat stays on the device, read only. It goes only when its owner deletes it there, or another approved device of theirs says, encrypted, that it was deleted |
 | Server answers with another message when the app asks for a quoted one | Refused if it has another ID. An encrypted reply also carries a fingerprint of the message it answers, and one that doesn't fit isn't shown. Every message has 16 random bytes inside that go into it, so nobody finds the words of a message that is gone, or from before their time, by trying them |
+| Server gives a message another event ID, or that of another message | A change or a reaction says inside the encryption which message it belongs to, by the session and the number in it. It isn't shown with any other |
+| A member encrypts something that looks like news from the server, with a state key for example | Only the kind, the content and the chat count of what was encrypted |
+| Server keeps the note with a new backup key from the other devices | This device uses the new one alone. The others go on with the old one as long as the server hides everything about the change from them. Whoever thinks that somebody has the old recovery key signs the other devices out as well |
 | Server switches key backup on | Ignored |
 | Contact uses an ordinary Matrix app | Shown as not reachable securely |
 

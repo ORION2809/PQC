@@ -623,6 +623,19 @@ impl InboundGroupSession {
 
         let mut decrypted_object = serde_json::from_str::<JsonObject>(&plaintext)?;
 
+        // Nothing else belongs in there. With a state key it would count as a
+        // change of the room, like someone's removal, that the server never saw
+        // and that its sender may not make.
+        #[cfg(feature = "post-quantum")]
+        decrypted_object.retain(|name, _| {
+            ["type", "content", "room_id", crate::SIGNED_DELETIONS].contains(&name.as_str())
+        });
+        #[cfg(feature = "post-quantum")]
+        decrypted_object.insert(
+            crate::olm::PLACE.to_owned(),
+            format!("{}:{}", self.session_id(), decrypted.message_index).into(),
+        );
+
         let server_ts: i64 = event.origin_server_ts.0.into();
 
         decrypted_object.insert("sender".to_owned(), event.sender.to_string().into());
@@ -967,6 +980,65 @@ mod tests {
 
     fn alice_device_id() -> &'static DeviceId {
         device_id!("ALICEDEVICE")
+    }
+
+    /// What doesn't belong into an encrypted event could make it look like
+    /// something that the server said, or like another message.
+    #[cfg(feature = "post-quantum")]
+    #[async_test]
+    async fn test_nothing_else_comes_out_of_an_encrypted_event() {
+        use crate::olm::{PLACE, place_of};
+
+        let account = Account::new(alice_id());
+        let room_id = room_id!("!test:localhost");
+        let (outbound, inbound) = account.create_group_session_pair_with_defaults(room_id).await;
+        for index in 0..2 {
+            let plaintext = json!({
+                "type": "m.room.member",
+                "content": { "membership": "ban" },
+                "room_id": room_id,
+                "state_key": "@bob:example.org",
+                "redacts": "$something",
+                "unsigned": { "redacted_because": {} },
+                "event_id": "$other",
+                "sender": "@bob:example.org",
+                "sticky": { "duration_ms": 1000 },
+                PLACE: "another:0",
+                crate::SIGNED_DELETIONS: true,
+            });
+            let ciphertext = outbound.encrypt_helper(plaintext.to_string()).await;
+            let content = json!({
+                "algorithm": "m.megolm.v1.aes-sha2",
+                "ciphertext": ciphertext,
+                "session_id": outbound.session_id(),
+            });
+            let event = json!({
+                "type": "m.room.encrypted",
+                "sender": alice_id(),
+                "event_id": "$event",
+                "origin_server_ts": 1,
+                "content": content,
+            });
+            let (decrypted, _) =
+                inbound.decrypt(&serde_json::from_value(event).unwrap()).await.unwrap();
+            let place = format!("{}:{index}", outbound.session_id());
+            assert_eq!(
+                serde_json::Value::Object(decrypted),
+                json!({
+                    "type": "m.room.member",
+                    "content": { "membership": "ban" },
+                    "room_id": room_id,
+                    "event_id": "$event",
+                    "sender": alice_id(),
+                    "origin_server_ts": 1,
+                    "unsigned": {},
+                    PLACE: place,
+                    crate::SIGNED_DELETIONS: true,
+                })
+            );
+            // Its sender has the same name for it.
+            assert_eq!(place_of(&ruma::serde::Raw::new(&content).unwrap()), Some(place));
+        }
     }
 
     #[async_test]

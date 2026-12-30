@@ -185,6 +185,41 @@ pub(crate) struct Aggregation {
 
     /// Lets one of our local echoes be aborted while it's still pending.
     pub send_handle: Option<SendHandle>,
+
+    /// The message that its sender meant, by the name that the server can't
+    /// change.
+    #[cfg(feature = "post-quantum")]
+    pub belongs_to: Option<String>,
+}
+
+impl Aggregation {
+    /// The server names the messages. It can give one the name of another, and
+    /// then a reaction or a change would show with something that its sender
+    /// never saw or wrote.
+    #[cfg(feature = "post-quantum")]
+    fn is_meant_for(&self, event: &EventTimelineItem) -> bool {
+        let Some(belongs_to) = &self.belongs_to else { return true };
+        let place = event.encryption_info().and(event.original_json()).and_then(|json| {
+            json.get_field::<String>(matrix_sdk_base::crypto::olm::PLACE).ok().flatten()
+        });
+        // It's not there in what was stored by an older version.
+        place.is_none_or(|place| place == *belongs_to)
+    }
+
+    #[cfg(not(feature = "post-quantum"))]
+    fn is_meant_for(&self, _: &EventTimelineItem) -> bool {
+        true
+    }
+
+    /// Take over whom the sender says it belongs to, from what they encrypted.
+    #[cfg(feature = "post-quantum")]
+    pub fn read_belongs_to(&mut self, event: Option<&Raw<AnySyncTimelineEvent>>) {
+        self.belongs_to = event.and_then(|event| {
+            let content = event.get_field::<serde_json::Value>("content").ok()??;
+            let name = matrix_sdk_base::crypto::olm::BELONGS_TO;
+            Some(content.get(name)?.as_str()?.to_owned())
+        });
+    }
 }
 
 /// Get the poll state from a given [`TimelineItemContent`].
@@ -244,7 +279,21 @@ fn rtc_notification_declinations_from_item<'a>(
 impl Aggregation {
     /// Create an aggregation received from the server.
     pub fn new(own_id: TimelineEventItemId, kind: AggregationKind) -> Self {
-        Self { kind, own_id, send_state: None, send_handle: None }
+        #[cfg_attr(not(feature = "post-quantum"), allow(unused_mut))]
+        let mut new = Self {
+            kind,
+            own_id,
+            send_state: None,
+            send_handle: None,
+            #[cfg(feature = "post-quantum")]
+            belongs_to: None,
+        };
+        #[cfg(feature = "post-quantum")]
+        if let AggregationKind::Edit(edit) = &new.kind {
+            let json = edit.edit_json.clone();
+            new.read_belongs_to(json.as_ref());
+        }
+        new
     }
 
     /// Create an aggregation for one of our local echoes.
@@ -258,6 +307,8 @@ impl Aggregation {
             own_id,
             send_state: Some(EventSendState::NotSentYet { progress: None }),
             send_handle,
+            #[cfg(feature = "post-quantum")]
+            belongs_to: None,
         }
     }
 
@@ -279,6 +330,10 @@ impl Aggregation {
         event: &mut Cow<'_, EventTimelineItem>,
         rules: &RoomVersionRules,
     ) -> ApplyAggregationResult {
+        if !self.is_meant_for(event) {
+            return ApplyAggregationResult::LeftItemIntact;
+        }
+
         match &self.kind {
             AggregationKind::PollResponse { sender, timestamp, answers } => {
                 match poll_state_from_item(event) {
@@ -1025,7 +1080,9 @@ fn resolve_edits(
     let mut best_edit_pos = None;
 
     for a in aggregations {
-        if let AggregationKind::Edit(pending_edit) = &a.kind {
+        if let AggregationKind::Edit(pending_edit) = &a.kind
+            && a.is_meant_for(event)
+        {
             // One of our own edits is always the most recent, even once sent
             // but not echoed yet.
             if a.send_state.is_some() {

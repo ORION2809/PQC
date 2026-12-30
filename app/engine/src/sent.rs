@@ -8,7 +8,7 @@ use matrix_sdk::{
     send_queue::{LocalEchoContent, RoomSendQueueUpdate},
 };
 use matrix_sdk_ui::timeline::{EditError, Error as TimelineError, Timeline, TimelineEventItemId};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::{Active, Engine, rooms};
@@ -18,6 +18,8 @@ const NAMES: usize = 500;
 /// A message gets its new name in the chat a moment after the server has answered.
 const MOMENT: Duration = Duration::from_millis(200);
 pub(crate) const TRIES: usize = 25;
+/// A change that isn't sent, because somebody came since the message was.
+pub(crate) const NEWCOMERS: &str = "newcomers";
 /// How often to look whether something that was refused may go now.
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
 
@@ -94,18 +96,23 @@ pub(crate) fn belongs_to_another(kind: &str, content: &Value) -> bool {
 impl Engine {
     pub(crate) fn watch_sent(&self, active: &Arc<Active>) {
         let mut updates = active.client.send_queue().subscribe();
-        let weak = Arc::downgrade(active);
+        let (engine, weak) = (self.clone(), Arc::downgrade(active));
         active.spawn(async move {
             loop {
                 match updates.recv().await {
                     Ok(news) => {
-                        if let RoomSendQueueUpdate::SentEvent {
-                            transaction_id,
-                            event_id,
-                        } = news.update
-                        {
-                            let Some(active) = weak.upgrade() else { return };
-                            active.names.add(transaction_id, event_id);
+                        let Some(active) = weak.upgrade() else { return };
+                        match news.update {
+                            RoomSendQueueUpdate::SentEvent {
+                                transaction_id,
+                                event_id,
+                            } => active.names.add(transaction_id, event_id),
+                            RoomSendQueueUpdate::SendError { error, .. }
+                                if error.to_string().contains(NEWCOMERS) =>
+                            {
+                                engine.send_refused(&active).await;
+                            }
+                            _ => (),
                         }
                     }
                     Err(RecvError::Lagged(_)) => (),
@@ -144,14 +151,23 @@ impl Engine {
             let Ok((echoes, _)) = room.send_queue().subscribe().await else {
                 continue;
             };
+            let mut not_changed = Vec::new();
             let refused: Vec<_> = echoes
                 .into_iter()
                 .filter_map(|echo| match echo.content {
                     LocalEchoContent::Event {
+                        send_handle,
+                        send_error: Some(QueueWedgeError::GenericApiError { msg }),
+                        ..
+                    } if msg == NEWCOMERS => {
+                        not_changed.push(send_handle);
+                        None
+                    }
+                    LocalEchoContent::Event {
                         serialized_event,
                         send_handle,
-                        // Only what the app itself refused. What the server refused, it refuses again.
                         send_error: Some(QueueWedgeError::GenericApiError { msg }),
+                        // Only what the app itself refused. What the server refused, it refuses again.
                     } if crate::timeline::REFUSED.contains(&msg.as_str()) => {
                         let (content, kind) = serialized_event.raw();
                         let content = content.deserialize_as_unchecked::<Value>().ok()?;
@@ -160,6 +176,13 @@ impl Engine {
                     _ => None,
                 })
                 .collect();
+            // The message shows its old words again, and the person can change it once more. Then
+            // the app asks about whoever came.
+            for one in not_changed {
+                if one.abort().await.unwrap_or(false) {
+                    self.emit("timeline.not_changed", json!({ "room": id }));
+                }
+            }
             if refused.is_empty() {
                 continue;
             }

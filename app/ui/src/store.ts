@@ -409,6 +409,7 @@ listen('trust.unreachable', ({ room, people }: { room: string; people: string[] 
   news.forEach((user) => told.add(`${room} ${user}`))
   if (news.length) say(`${news.map(shortName).join(', ')} can’t read this yet: the server didn’t hand over a key for them.`, 'error')
 })
+listen('timeline.not_changed', () => say('Someone has joined since that message was sent, so your change wasn’t sent. Change it again if they may read it.', 'error'))
 listen('app.missed_events', () => void refresh())
 /** Chats that went from this device. The text box of one goes a moment later, and keeps nothing any more. */
 const gone = new Set<string>()
