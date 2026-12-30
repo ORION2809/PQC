@@ -233,7 +233,9 @@ pub fn run() {
         .expect("the window can be opened")
         .run(|_app, _event| {
             // Whoever clicks a notification wants to see the chat, and the page opens it.
-            #[cfg(desktop)]
+            // Not on a Mac: there each one that waits would keep a thread, and ask the system twice a
+            // second whether it was clicked. A click brings the app to the front there anyway.
+            #[cfg(all(desktop, not(target_os = "macos")))]
             if matches!(_event, tauri::RunEvent::Ready) {
                 use tauri_plugin_notification::NotificationExt;
                 let app = _app.clone();

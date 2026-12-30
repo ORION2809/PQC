@@ -168,9 +168,11 @@ if (inApp && /Android/.test(navigator.userAgent)) {
   }).catch(() => {})
 }
 
+const MAC = /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints < 2
 if (inApp) {
   void import('@tauri-apps/api/core').then(({ addPluginListener }) => {
-    void addPluginListener('notification', 'actionPerformed', ({ notification }: { notification?: { extra?: { room?: string } } }) => {
+    // See the shell's lib.rs for why not on a Mac.
+    if (!MAC) void addPluginListener('notification', 'actionPerformed', ({ notification }: { notification?: { extra?: { room?: string } } }) => {
       if (notification?.extra?.room) follow(notification.extra.room)
     })
     // What was read needs no notification any more.

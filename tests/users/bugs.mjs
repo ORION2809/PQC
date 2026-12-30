@@ -4505,9 +4505,17 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
             WebSocket.prototype.send = function (data) { if (!/\/rtc/.test(this.url)) return send.call(this, data); WebSocket.prototype.send = send; window.brokeIt = true; this.close() }
           }, { capture: true, once: true })
         })
+        // Every track of the screen that there is, copies too: as long as one lives, the system says that the screen is seen.
+        await ann.page.evaluate(() => {
+          const all = (window.seenTracks = []), choose = navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices), clone = MediaStreamTrack.prototype.clone
+          navigator.mediaDevices.getDisplayMedia = async (want) => { const stream = await choose(want); all.push(...stream.getTracks()); return stream }
+          MediaStreamTrack.prototype.clone = function () { const copy = clone.call(this); if (all.includes(this)) all.push(copy); return copy }
+        })
         await ann.button('Share your screen').click(); await wait(1500); seen.broke = await ann.page.evaluate(() => window.brokeIt === true)
         seen.afterBreak = Boolean(await until(() => wide(cleo), 60_000)); seen.toasts = (await ann.look()).toasts.map((one) => one.text)
-        return { there: seen.broke ? !seen.atOnce || !seen.afterBreak : null, seen }
+        const living = () => ann.page.evaluate(() => window.seenTracks.filter((one) => one.readyState === 'live').length)
+        seen.sharing = await living(); await ann.button('Stop sharing').click().catch(() => {}); await until(async () => !(await living()), 5000); seen.left = await living()
+        return { there: seen.broke ? !seen.atOnce || !seen.afterBreak || seen.left > 0 : null, seen }
       } finally { for (const g of [ann, cleo]) if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
     },
   },

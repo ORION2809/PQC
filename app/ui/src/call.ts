@@ -703,6 +703,8 @@ export async function setScreen(on: boolean) {
     } catch (error) {
       // Most often the connection broke, and the choice needn't be made again for that.
       console.warn('The screen isn’t shared yet', error)
+      // From here on only copies go out, and nobody would stop these: the system said for ever that the screen is seen.
+      tracks.forEach((track) => track.stop())
       const same = () => here() && live?.room === room && !recovering && !live.rebuilt
       await wait(500)
       for (let tries = 0; same() && room.state !== 'connected' && tries < 60; tries++) await wait(500)
