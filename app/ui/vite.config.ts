@@ -5,7 +5,12 @@ import { defineConfig } from 'vite'
 const forOldPhones = {
   name: 'for-old-phones',
   generateBundle(_: unknown, files: Record<string, { type: string; code?: string }>) {
-    for (const [name, file] of Object.entries(files)) if (file.type === 'chunk' && /\(\?<[=!]/.test(file.code!)) throw new Error(`${name} has a pattern that iOS 16.0 can’t read: (?<= or (?<!`)
+    for (const [name, file] of Object.entries(files)) if (file.type === 'chunk') {
+      if (/\(\?<[=!]/.test(file.code!)) throw new Error(`${name} has a pattern that iOS 16.0 can’t read: (?<= or (?<!`)
+      // On an older one the app starts and then stops in the middle.
+      const newer = /\.(toSorted|toReversed|toSpliced)\(/.exec(file.code!)
+      if (newer) throw new Error(`${name} uses ${newer[1]}, which Android’s web view only has since version 110`)
+    }
   },
 }
 

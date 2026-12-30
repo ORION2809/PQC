@@ -43,7 +43,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
           if (filter === 'unread') return room.unread > 0 || room.marked_unread || (room.id === open && stood.current.has(room.id))
           return filter === 'groups' ? !room.direct : true
         })
-    return matching.toSorted((a, b) => Number(b.pinned) - Number(a.pinned))
+    return matching.sort((a, b) => Number(b.pinned) - Number(a.pinned))
   }, [list, filter, wanted, open])
   useEffect(() => { stood.current = new Set(filter === 'unread' && !wanted ? shown.map((room) => room.id) : []) }, [shown])
 

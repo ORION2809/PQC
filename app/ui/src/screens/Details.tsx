@@ -93,7 +93,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           <section>
             <h4>{people(info.people.length)}</h4>
             {info.can.invite && <Row icon={UserPlus} title="Add people" onClick={() => setAsking('invite')} />}
-            {info.people.toSorted((a, b) => Number(b.admin) - Number(a.admin)).map((person) => (
+            {[...info.people].sort((a, b) => Number(b.admin) - Number(a.admin)).map((person) => (
               <PersonRow
                 key={person.user_id}
                 person={person}
