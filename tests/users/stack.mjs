@@ -17,6 +17,9 @@ export const DOMAIN = 'pqc.localhost'
 const HIGH = '{per_second: 1000, burst_count: 10000}'
 const MANY = `rc_room_creation: ${HIGH}\nrc_invites: {per_room: ${HIGH}, per_user: ${HIGH}, per_issuer: ${HIGH}}\nrc_joins: {local: ${HIGH}, remote: ${HIGH}}\nrc_joins_per_room: ${HIGH}\n`
 
+/** What the real server allows, from the file that sets it up. With NACRE_LIMITS=real the test server allows no more. */
+const REAL = () => [...readFileSync(join(REPO, 'hosting/server/settings.py'), 'utf8').matchAll(/^ {12}"(rc_\w+)": (\{(?:.*\},|[^]*?^ {12}\},))$/gm)].map(([, name, limits]) => `${name}: ${limits.slice(0, -1).replace(/\s+/g, ' ')}\n`).join('')
+
 process.setMaxListeners(200)
 
 /**
@@ -72,7 +75,7 @@ export async function stack(dir, { offset = 0, bin = process.env.NACRE_BIN, pyth
     const file = join(synapse, 'homeserver.yaml')
     writeFileSync(file, readFileSync(file, 'utf8').replace(/port: 8008/, `port: ${ports.synapse}`).replace(/bind_addresses: \[.*\]|- '?::1'?\n\s*/, (found) => (found.startsWith('bind') ? "bind_addresses: ['127.0.0.1']" : '')))
   }
-  writeFileSync(join(synapse, 'more.yaml'), `user_directory: {search_all_users: true}\nmax_upload_size: 60M\npresence: {enabled: false}\nrefreshable_access_token_lifetime: ${process.env.NACRE_TOKEN_LIFE ?? '45s'}\n` + (many ? MANY : ''))
+  writeFileSync(join(synapse, 'more.yaml'), `user_directory: {search_all_users: true}\nmax_upload_size: 60M\npresence: {enabled: false}\nrefreshable_access_token_lifetime: ${process.env.NACRE_TOKEN_LIFE ?? '45s'}\n` + (many ? MANY : process.env.NACRE_LIMITS === 'real' ? REAL() : ''))
   const startSynapse = async () => {
     start('synapse', python, ['-m', 'synapse.app.homeserver', '-c', 'homeserver.yaml', '-c', join(REPO, 'tests/synapse-extra.yaml'), '-c', 'more.yaml'], { cwd: synapse, env: world })
     await answers(`http://127.0.0.1:${ports.synapse}/_matrix/client/versions`, 'synapse')

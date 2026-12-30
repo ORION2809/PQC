@@ -145,7 +145,8 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
           </p>
         )}
         {readBy.length > 0 && !direct && (
-          <span className="readers" role="button" tabIndex={0} aria-label="Read by" onClick={(event) => setWho({ ...spot(event), people: readBy })} onKeyDown={(event) => event.key === 'Enter' && setWho({ ...spot({ clientX: 0, clientY: 0, currentTarget: event.currentTarget }), people: readBy })} title={`Read by ${readBy.slice(0, MOST).map(nameOf).join(', ')}${readBy.length > MOST ? ` and ${readBy.length - MOST} more` : ''}`}>
+          <span className="readers" role="button" tabIndex={0} onClick={(event) => setWho({ ...spot(event), people: readBy })} onKeyDown={(event) => event.key === 'Enter' && setWho({ ...spot({ clientX: 0, clientY: 0, currentTarget: event.currentTarget }), people: readBy })} title={`Read by ${readBy.slice(0, MOST).map(nameOf).join(', ')}${readBy.length > MOST ? ` and ${readBy.length - MOST} more` : ''}`}>
+            <span className="unseen">Read by {readBy.slice(0, 5).map(nameOf).join(', ')}</span>
             {readBy.slice(0, 5).map((user) => <Avatar key={user} name={nameOf(user)} seed={user} size={16} />)}
           </span>
         )}

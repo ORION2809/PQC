@@ -93,6 +93,8 @@ write(
             },
             "rc_message": {"per_second": 2, "burst_count": 40},
             "rc_joins": {"local": {"per_second": 0.5, "burst_count": 20}},
+            # Whoever is new starts a chat with each of their colleagues. After ten, Synapse makes them wait a minute for each.
+            "rc_room_creation": {"per_second": 0.05, "burst_count": 30},
             "rc_invites": {
                 "per_room": {"per_second": 0.3, "burst_count": 60},
                 "per_user": {"per_second": 0.05, "burst_count": 20},
