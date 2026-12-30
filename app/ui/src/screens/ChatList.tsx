@@ -5,7 +5,7 @@ import { run } from '../engine'
 import { gist, OVER, people, shortName, when } from '../format'
 import { folded, twins } from '../names'
 import { missedCall } from '../notes'
-import { app, attempt, connection, leftOver, ofAccount, openChat, openRoom, readReceipts, rooms, typing, useStore } from '../store'
+import { app, attempt, connection, leftOver, ofAccount, openChat, openRoom, readReceipts, rooms, stillWaits, today, typing, useStore } from '../store'
 import type { Content, RoomSummary } from '../types'
 import type { Sheet } from './Home'
 
@@ -16,6 +16,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const list = useStore(rooms)
   const online = useStore(connection)
   const state = useStore(app)
+  useStore(today)
   const [filter, setFilter] = useState<Filter>('all')
   const [query, setQuery] = useState('')
   const [menu, setMenu] = useState<{ room: RoomSummary; x: number; y: number } | null>(null)
@@ -29,6 +30,8 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const invites = allInvites.filter(({ inviter }) => by.set(inviter?.user_id, (by.get(inviter?.user_id) ?? 0) + 1).get(inviter?.user_id)! <= 3)
   const [blocking, setBlocking] = useState<{ user_id: string; name?: string } | null>(null)
   const hidden = list?.filter((room) => room.archived && !room.muted && room.unread > 0).length ?? 0
+  /** What “Unread” showed last. */
+  const stood = useRef(new Set<string>())
   const shown = useMemo(() => {
     const all = (list ?? []).filter((room) => !room.invited)
     const matching = wanted
@@ -36,11 +39,13 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
       : all.filter((room) => {
           if (filter === 'archived') return room.archived
           if (room.archived) return false
-          if (filter === 'unread') return room.unread > 0 || room.marked_unread
+          // Whoever opens one reads it. It stays until they go on, so that nothing moves under their finger.
+          if (filter === 'unread') return room.unread > 0 || room.marked_unread || (room.id === open && stood.current.has(room.id))
           return filter === 'groups' ? !room.direct : true
         })
     return matching.toSorted((a, b) => Number(b.pinned) - Number(a.pinned))
-  }, [list, filter, wanted])
+  }, [list, filter, wanted, open])
+  useEffect(() => { stood.current = new Set(filter === 'unread' && !wanted ? shown.map((room) => room.id) : []) }, [shown])
 
   // On a busy device the list follows a moment after the typing. A chat that is about to leave it
   // would take the focus along, or the wrong one would open. Messages take longer than chats.
@@ -234,7 +239,7 @@ const declined = new Set<string>()
 ofAccount.push(() => declined.clear())
 
 function Invite({ room, onDecline }: { room: RoomSummary; onDecline: () => void }) {
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState<'no' | 'yes' | null>(null)
   const from = room.inviter?.name ?? shortName(room.inviter?.user_id ?? '')
   return (
     <div className="invite" data-testid="invite">
@@ -243,11 +248,17 @@ function Invite({ room, onDecline }: { room: RoomSummary; onDecline: () => void 
         <b>{room.direct ? from : room.name}</b>
         <small>{room.direct ? `${room.inviter?.user_id} wants to chat` : `${from} (${room.inviter?.user_id}) invited you`}</small>
         <div className="pair">
-          <Button onClick={async () => { if (await attempt(run('rooms.leave', { room: room.id }).then(() => true))) onDecline() }}>Decline</Button>
-          <Button look="main" busy={busy} onClick={async () => {
-            setBusy(true)
-            if (await attempt(run('rooms.accept', { room: room.id }))) void openChat(room.id)
-            setBusy(false)
+          <Button busy={busy === 'no'} disabled={busy !== null} onClick={async () => {
+            setBusy('no')
+            const gone = await attempt(run('rooms.leave', { room: room.id }).then(() => true))
+            setBusy(null)
+            if (gone) onDecline()
+          }}>Decline</Button>
+          <Button look="main" busy={busy === 'yes'} disabled={busy !== null} onClick={async () => {
+            setBusy('yes')
+            const waits = stillWaits()
+            if ((await attempt(run('rooms.accept', { room: room.id }))) && waits()) void openChat(room.id)
+            setBusy(null)
           }}><Check size={16} aria-hidden /> Accept</Button>
         </div>
       </div>

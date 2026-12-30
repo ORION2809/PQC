@@ -53,6 +53,7 @@ mod edit;
 mod focus_event;
 mod location;
 mod media;
+mod order;
 mod pagination;
 mod pinned_event;
 mod profiles;

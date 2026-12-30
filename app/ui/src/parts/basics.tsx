@@ -53,10 +53,10 @@ export function Button({ look = 'soft', busy, wide, className = '', children, di
   )
 }
 
-export function IconButton({ icon: Icon, label, look = '', size = 20, ...rest }: { icon: LucideIcon; label: string; look?: string; size?: number } & ButtonHTMLAttributes<HTMLButtonElement>) {
+export function IconButton({ icon: Icon, label, look = '', size = 20, busy, onClick, ...rest }: { icon: LucideIcon; label: string; look?: string; size?: number; busy?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
-    <button type="button" className={`icon-button ${look}`} aria-label={label} title={label} {...rest}>
-      <Icon size={size} strokeWidth={1.9} aria-hidden />
+    <button type="button" className={`icon-button ${look}`} aria-label={label} title={label} aria-busy={busy} onClick={busy ? undefined : onClick} {...rest}>
+      {busy ? <span className="spinner" aria-hidden /> : <Icon size={size} strokeWidth={1.9} aria-hidden />}
     </button>
   )
 }

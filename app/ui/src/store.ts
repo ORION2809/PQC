@@ -61,6 +61,8 @@ export const identities = new Store(0)
 
 export type Theme = 'system' | 'light' | 'dark'
 export const theme = kept<Theme>('theme', 'system')
+/** The day it is. Whoever says “Today” somewhere looks at it, because the app can stay open for weeks. */
+export const today = new Store(new Date().toDateString())
 export const textSize = kept<number>('text-size', 1)
 export const notify = kept<{ on: boolean; show_content: boolean }>('notifications', { on: true, show_content: false })
 /** Android: keep a connection to the server while another app is in front. */
@@ -193,7 +195,28 @@ export function keepDraft(room: string, text: string, wait = 600) {
   else save()
 }
 
-export function openChat(room: string, event: string | null = null) {
+let typed = 0
+if (typeof addEventListener === 'function') addEventListener('input', () => void typed++, { capture: true, passive: true })
+/** Ask before something that can take long on a bad line. The answer says whether the person still
+ * waits for it: whoever has gone to another chat or types something isn't taken away from there. */
+export function stillWaits() {
+  const [at, then] = [openRoom.get(), typed]
+  return () => openRoom.get() === at && typed === then
+}
+
+/** Someone taps a notification, and the app is locked or still starting. The chat opens when it can. */
+let tapped: string | null = null
+const canOpen = () => ['ready', 'needs_recovery'].includes(app.get().phase)
+app.subscribe(() => {
+  if (app.get().phase === 'signed_out') tapped = null
+  const room = tapped
+  if (!room || !canOpen()) return
+  tapped = null
+  void openChat(room)
+})
+
+export async function openChat(room: string, event: string | null = null) {
+  if (!canOpen()) return void (tapped = room)
   openRoom.set(room)
   wantedEvent.set(event)
   return load(room, false)

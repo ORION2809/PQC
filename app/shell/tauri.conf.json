@@ -9,7 +9,7 @@
   },
   "app": {
     "windows": [
-      { "title": "Nacre", "width": 1180, "height": 780, "minWidth": 360, "minHeight": 520, "useHttpsScheme": true, "generalAutofillEnabled": false }
+      { "title": "Nacre", "width": 1180, "height": 780, "minWidth": 360, "minHeight": 520, "useHttpsScheme": true, "generalAutofillEnabled": false, "dragDropEnabled": false }
     ],
     "security": {
       "csp": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob: mediastream:; font-src 'self'; connect-src 'self' blob: ipc: http://ipc.localhost https: wss:; base-uri 'none'; form-action 'none'",

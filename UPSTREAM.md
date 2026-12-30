@@ -137,6 +137,7 @@ Changed:
 - `crates/matrix-sdk-ui/src/timeline/event_item/content/reply.rs`
 - `crates/matrix-sdk-ui/src/timeline/mod.rs`
 - `crates/matrix-sdk-ui/tests/integration/timeline/edit.rs`
+- `crates/matrix-sdk-ui/tests/integration/timeline/mod.rs`
 - `crates/matrix-sdk-ui/tests/integration/timeline/send_controls.rs`
 - `crates/matrix-sdk-ui/tests/integration/timeline/subscribe.rs`
 - `crates/matrix-sdk/Cargo.toml`
@@ -219,6 +220,7 @@ Added:
 - `crates/matrix-sdk-crypto/src/store/remembered.rs`
 - `crates/matrix-sdk-crypto/src/verification/compared_keys.rs`
 - `crates/matrix-sdk-search/src/index/words.rs`
+- `crates/matrix-sdk-ui/tests/integration/timeline/order.rs`
 - `crates/matrix-sdk/src/encryption/checked_notes.rs`
 - `crates/matrix-sdk/src/encryption/symmetric_backup.rs`
 - `crates/matrix-sdk/src/event_cache/known_events.rs`

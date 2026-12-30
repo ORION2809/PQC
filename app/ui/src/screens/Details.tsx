@@ -1,11 +1,11 @@
-import { Ban, Camera, Crown, Hourglass, LogOut, Pencil, ShieldAlert, ShieldCheck, ShieldQuestion, UserPlus, UserMinus, X } from 'lucide-react'
+import { Ban, Camera, Crown, Hourglass, LogOut, MessageCircle, Pencil, ShieldAlert, ShieldCheck, ShieldQuestion, UserPlus, UserMinus, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Avatar, Button, Confirm, Dialog, Empty, Field, IconButton, Menu, onEnter, Row } from '../parts/basics'
 import { run } from '../engine'
 import { people, disappearChoices, keysMissing, disappearWords, shortName } from '../format'
 import { portrait } from '../media'
 import { pieces } from '../names'
-import { attempt, identities, openRoom, say, useStore } from '../store'
+import { attempt, identities, openChat, openRoom, say, stillWaits, useStore } from '../store'
 import type { Keys, Person, RoomInfo, RoomSummary } from '../types'
 import { PersonRow, usePeople } from './NewChat'
 
@@ -23,6 +23,8 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
   const [asking, setAsking] = useState<null | 'leave' | Person | 'block' | 'rename' | 'invite' | 'timer'>(null)
   const [menu, setMenu] = useState<{ person: Person; x: number; y: number } | null>(null)
   const picture = useRef<HTMLInputElement>(null)
+  /** What is on its way to the server: a new picture, or a time for messages. */
+  const [sending, setSending] = useState<'picture' | number | null>(null)
   const other = info?.direct ? info.people.find((person) => !person.me) : undefined
   const contact = useContact(other?.user_id)
   // The keyboard goes where the eyes go, and back again.
@@ -40,11 +42,14 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
     await onChange()
     return changed
   }
+  /** An answer that comes late closes its own window, and not the one that was opened after it. */
+  const over = (window: typeof asking) => setAsking((now) => (now === window ? null : now))
   const heir = info.people.find((one) => one.user_id === info.heir)
   const leave = async () => {
     const left = await attempt(run('rooms.leave', { room: room.id }).then(() => true))
-    if (left) openRoom.set(null)
-    setAsking(null)
+    // On a bad line they can be in another chat by now.
+    if (left && openRoom.get() === room.id) openRoom.set(null)
+    over(asking)
   }
 
   return (
@@ -54,14 +59,16 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
         <div className="details-head">
           <span className="with-camera" data-verified={Boolean(other && contact?.verified)}>
             <Avatar name={info.name} seed={room.contact ?? room.id} url={room.avatar} size={96} />
-            {!info.direct && info.can.rename && <IconButton icon={Camera} label="Change the picture" look="camera" size={16} onClick={() => picture.current?.click()} />}
+            {!info.direct && info.can.rename && <IconButton icon={Camera} label="Change the picture" look="camera" size={16} busy={sending === 'picture'} onClick={() => picture.current?.click()} />}
             <input ref={picture} type="file" accept="image/*" hidden onChange={async (event) => {
               const file = event.target.files?.[0]
               // Or choosing the same one again, after it didn't work out, would say nothing.
               event.target.value = ''
               if (!file) return
+              setSending('picture')
               const ready = await attempt(portrait(file))
               if (ready) await change(ready)
+              setSending(null)
             }} />
           </span>
           <h3>{info.name}{!info.direct && info.can.rename && <IconButton icon={Pencil} label="Rename" size={15} onClick={() => setAsking('rename')} />}</h3>
@@ -103,6 +110,12 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
 
       {menu && (
         <Menu at={menu} onClose={() => setMenu(null)} entries={[
+          { icon: MessageCircle, label: 'Send a message', run: async () => {
+            // On a bad line they can be in another chat by the time there is one.
+            const waits = stillWaits()
+            const made = await attempt(run<{ room: string }>('rooms.start_chat', { user: menu.person.user_id }))
+            if (made && waits()) void openChat(made.room)
+          } },
           { icon: ShieldCheck, label: 'Verify', run: () => void attempt(run('trust.verify', { user: menu.person.user_id })) },
           info.can.set_roles ? { icon: Crown, label: menu.person.admin ? 'No longer admin' : 'Make admin', run: async () => { await attempt(run('rooms.set_role', { room: room.id, user: menu.person.user_id, admin: !menu.person.admin })); await onChange() } } : null,
           info.can.remove && !menu.person.admin ? { icon: UserMinus, label: 'Remove from group', danger: true, run: () => setAsking(menu.person) } : null,
@@ -118,7 +131,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           if (!yes) return setAsking(null)
           // The chat goes only when they are blocked. Or they'd write again, and nobody expects it.
           if (await attempt(run('people.block', { user: other.user_id, on: true }).then(() => true))) await leave()
-          else setAsking(null)
+          else over('block')
         }}>
           <p>You won’t see messages, invitations or calls from them. This chat goes from your devices, and it doesn’t come back when you unblock them in Settings.</p>
           <p>They aren’t told that you blocked them, but they see that you left this chat. In groups that you’re both in, they still see what you write.</p>
@@ -130,23 +143,28 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
             await attempt(run('rooms.remove', { room: room.id, user: asking.user_id }))
             await onChange()
           }
-          setAsking(null)
+          over(asking)
         }}>
           <p><span className="mono">{asking.user_id}</span> gets no new messages from {info.name}, and everyone in it sees that you removed them.</p>
         </Confirm>
       )}
-      {asking === 'rename' && <Rename now={info.name} onDone={async (name) => { if (!name || (await change({ name }))) setAsking(null) }} />}
+      {asking === 'rename' && <Rename now={info.name} onDone={async (name) => { if (!name || (await change({ name }))) over('rename') }} />}
       {asking === 'timer' && (
         <Dialog title="Disappearing messages" onClose={() => setAsking(null)}>
           <p>New messages go from everyone’s devices and the server after this time. Someone can still take a screenshot.</p>
           <div className="choices" role="radiogroup" aria-label="Keep messages for">
             {disappearChoices.map(([seconds, label]) => (
-              <button key={seconds} type="button" role="radio" aria-checked={(info.disappearing ?? 0) === seconds} onClick={async () => { await change({ disappearing: seconds }); setAsking(null) }}>{label}</button>
+              <button key={seconds} type="button" role="radio" aria-checked={(info.disappearing ?? 0) === seconds} disabled={sending !== null} aria-busy={sending === seconds} onClick={async () => {
+                setSending(seconds)
+                await change({ disappearing: seconds })
+                setSending(null)
+                over('timer')
+              }}>{sending === seconds && <span className="spinner" aria-hidden />} {label}</button>
             ))}
           </div>
         </Dialog>
       )}
-      {asking === 'invite' && <Invite room={room.id} already={info.people} onClose={async () => { setAsking(null); await onChange() }} />}
+      {asking === 'invite' && <Invite room={room.id} already={info.people} onClose={async () => { over('invite'); await onChange() }} />}
     </aside>
   )
 }
@@ -172,17 +190,25 @@ function Checked({ contact, name, asked, compare }: { contact: ReturnType<typeof
     : <Row icon={ShieldQuestion} title="Not verified yet" hint="Compare seven pictures, in person or on a call, to be sure nobody is in between." end={<Button busy={asked} onClick={compare}>Verify</Button>} />
 }
 
-function Rename({ now, onDone }: { now: string; onDone: (name: string | null) => void }) {
+function Rename({ now, onDone }: { now: string; onDone: (name: string | null) => void | Promise<unknown> }) {
   const [name, setName] = useState(now)
+  const [busy, setBusy] = useState(false)
+  const save = async () => {
+    if (busy || !name.trim()) return
+    setBusy(true)
+    await onDone(name)
+    setBusy(false)
+  }
   return (
-    <Dialog title="Rename group" onClose={() => onDone(null)} footer={<Button look="main" disabled={!name.trim()} onClick={() => onDone(name)}>Save</Button>}>
-      <Field label="Group name" hint="The server can see it.">{(id) => <input id={id} value={name} onChange={(event) => setName(event.target.value)} onKeyDown={onEnter(() => name.trim() && onDone(name))} maxLength={80} autoFocus />}</Field>
+    <Dialog title="Rename group" onClose={() => onDone(null)} footer={<Button look="main" busy={busy} disabled={!name.trim()} onClick={save}>Save</Button>}>
+      <Field label="Group name" hint="The server can see it.">{(id) => <input id={id} value={name} onChange={(event) => setName(event.target.value)} onKeyDown={onEnter(save)} maxLength={80} autoFocus />}</Field>
     </Dialog>
   )
 }
 
 function Invite({ room, already, onClose }: { room: string; already: Person[]; onClose: () => void }) {
   const [query, setQuery] = useState('')
+  const [busy, setBusy] = useState<string | null>(null)
   const people = usePeople(query)?.filter((person) => !already.some((one) => one.user_id === person.user_id))
   return (
     <Dialog title="Add people" onClose={onClose}>
@@ -190,11 +216,14 @@ function Invite({ room, already, onClose }: { room: string; already: Person[]; o
       <div className="search"><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Name or @name:server" aria-label="Find people" autoFocus autoCapitalize="none" /></div>
       <div className="people">
         {people?.map((person) => (
-          <PersonRow key={person.user_id} person={person} onClick={async () => {
+          <PersonRow key={person.user_id} person={person} end={busy === person.user_id && <span className="spinner" />} onClick={async () => {
+            if (busy) return
+            setBusy(person.user_id)
             if (await attempt(run('rooms.invite', { room, user: person.user_id }).then(() => true))) {
               say(`Invited ${person.name ?? shortName(person.user_id)}`)
               onClose()
             }
+            setBusy(null)
           }} />
         ))}
         {people?.length === 0 && query.trim() && <Empty title="Nobody found">Check the spelling, or paste the full address. Whoever is in the group already doesn’t show here.</Empty>}

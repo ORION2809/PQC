@@ -1600,6 +1600,34 @@ mod timed_tests {
         );
     }
 
+    /// Not part of the upstream SDK.
+    #[async_test]
+    async fn test_a_sent_event_that_sync_skipped_moves_nothing() {
+        let room_id = TestRoom::Default;
+        let client = MockClientBuilder::new(None).build().await;
+        let own_user_id = client.user_id().unwrap().to_owned();
+        client.base_client().get_or_create_room(room_id.into(), RoomState::Joined);
+        let (room_event_cache, _drop_handles) =
+            client.event_cache().unwrap().room(room_id.into()).await.unwrap();
+
+        let f = EventFactory::new().room(room_id);
+        let ev = |id: &str, user: &ruma::UserId| {
+            f.text_msg(id).sender(user).event_id(EventId::parse(id).unwrap()).into_event()
+        };
+        let alice = ruma::user_id!("@alice:localhost");
+
+        sync_events(&room_event_cache, vec![ev("$x", alice)]).await;
+
+        // `$a` fell into a gap, and the answer to it came late. Sync won't return it.
+        for id in ["$a", "$b"] {
+            let sent = ev(id, &own_user_id);
+            room_event_cache.insert_sent_event_from_send_queue(sent).await.unwrap();
+        }
+        sync_events(&room_event_cache, vec![ev("$b", &own_user_id), ev("$c", alice)]).await;
+
+        assert_eq!(event_ids(&room_event_cache).await, ["$x", "$a", "$b", "$c"]);
+    }
+
     #[async_test]
     async fn test_gappy_sync_ignores_unsynced_sent_events_before_the_gap() {
         let room_id = TestRoom::Default;
