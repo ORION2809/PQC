@@ -3115,6 +3115,52 @@ async fn a_removed_person_or_device_has_no_key_for_the_next_message() {
     assert_ne!(keys[1], keys[2], "the laptop has the key");
 }
 
+/// Everyone who is in a call for hours says again that they are. Otherwise they'd be too old for the
+/// others, and get no key any more as soon as somebody comes or goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_call_goes_on_for_everyone_in_it() {
+    let Some(server) = server() else { return };
+    if std::env::var("NACRE_CALL_SERVICE").is_err() {
+        eprintln!("NACRE_CALL_SERVICE isn't set, so this test is skipped");
+        return;
+    }
+    let ((alice, _, _), (mut bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    // In place of four hours. SAFETY: the tests run one after the other.
+    unsafe { std::env::set_var("NACRE_CALL_STALE", "32000") };
+    let join = json!({ "room": room });
+    let started = alice.run("calls.join", join.clone()).await;
+    bob.run("calls.join", join.clone()).await;
+    let all = async |who: &Device, many: usize| {
+        who.until(
+            "everyone in the call",
+            "calls.members",
+            join.clone(),
+            |call| call["members"].as_array().unwrap().len() == many,
+        )
+        .await;
+    };
+    all(&alice, 2).await;
+    all(&bob, 2).await;
+    tokio::time::sleep(Duration::from_secs(40)).await;
+    all(&alice, 2).await;
+    all(&bob, 2).await;
+    // Alice has a new key when Carol comes, and Bob gets it too.
+    while bob.events.try_recv().is_ok() {}
+    carol.run("calls.join", join.clone()).await;
+    let alices = started["identity"].as_str().unwrap();
+    bob.event("calls.key", |e| fresh_key(e, alices).is_some())
+        .await;
+    for who in [&alice, &bob, &carol] {
+        all(who, 3).await;
+    }
+    unsafe { std::env::remove_var("NACRE_CALL_STALE") };
+}
+
 /// One key opens many messages. It goes with the last of them, and not before that.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_that_opens_nothing_any_more_goes() {

@@ -80,8 +80,20 @@ const RINGS_A_MINUTE: usize = 5;
 const MINUTE: Duration = Duration::from_secs(60);
 /// Calls that start within this many milliseconds become one.
 const SAME_MOMENT: u64 = 10_000;
-/// For servers without delayed events: ignore memberships older than this.
+/// Nobody goes by what a device said longer ago than this. It's gone without the server having noticed.
 const STALE_AFTER: u64 = 4 * 60 * 60 * 1000;
+
+fn stale_after() -> u64 {
+    // So that a test doesn't take four hours.
+    #[cfg(debug_assertions)]
+    if let Some(short) = std::env::var("NACRE_CALL_STALE")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+    {
+        return short;
+    }
+    STALE_AFTER
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub(crate) struct Member {
@@ -539,28 +551,37 @@ impl Engine {
             .send_state_event_raw(CALL_MEMBER, &key, content)
             .await?;
 
-        let Some(mut delay_id) = goodbye else {
-            return Ok(());
-        };
+        let mut delay_id = goodbye;
         let client = active.client.clone();
         let kept = open.goodbye.clone();
         let keep = move |id: &str| *kept.lock().expect("not poisoned") = Some(id.to_owned());
         let (room, me) = (open.room.clone(), open.me.clone());
         let call = Arc::downgrade(open);
+        let mut said = Instant::now();
         let task = tokio::spawn(async move {
             loop {
                 tokio::time::sleep(GONE_AFTER / 3).await;
-                let refreshed =
-                    client.update_delayed_event(delay_id.clone(), UpdateAction::Restart, None);
-                let refreshed = refreshed.await.is_ok();
+                let refreshed = match &delay_id {
+                    Some(id) => {
+                        let id = id.clone();
+                        let restart = client.update_delayed_event(id, UpdateAction::Restart, None);
+                        restart.await.is_ok()
+                    }
+                    None => true,
+                };
                 let Some(open) = call.upgrade() else { return };
                 let key = state_key(&me);
                 if refreshed {
                     // An older goodbye, made on a bad connection, can have taken us out. Or someone
-                    // wrote over our entry, which those who come later would go by.
-                    if !stands_there(&room, &me, &open.call).await {
+                    // wrote over our entry, which those who come later would go by. And in a long call
+                    // it gets too old for the others, who then send this device no key any more.
+                    let old = said.elapsed() > Duration::from_millis(stale_after() / 2);
+                    if old || !stands_there(&room, &me, &open.call).await {
                         let content = membership(&me, &open.call);
-                        let _ = room.send_state_event_raw(CALL_MEMBER, &key, content).await;
+                        let again = room.send_state_event_raw(CALL_MEMBER, &key, content);
+                        if again.await.is_ok() {
+                            said = Instant::now();
+                        }
                     }
                     continue;
                 }
@@ -569,8 +590,8 @@ impl Engine {
                     .send_state_event_raw(CALL_MEMBER, &key, json!({}))
                     .into_delayed(GONE_AFTER);
                 if let Ok(again) = again.await {
-                    delay_id = again.delay_id;
-                    keep(&delay_id);
+                    keep(&again.delay_id);
+                    delay_id = Some(again.delay_id);
                     let content = membership(&me, &open.call);
                     let _ = room.send_state_event_raw(CALL_MEMBER, &key, content).await;
                 }
@@ -1297,7 +1318,7 @@ async fn everyone_in_calls(room: &Room) -> Result<Vec<InCall>> {
             }
             _ => None,
         })
-        .filter(|one| one.since.saturating_add(STALE_AFTER) >= now())
+        .filter(|one| one.since.saturating_add(stale_after()) >= now())
         .collect();
     // As in nearly every chat.
     if all.is_empty() {
