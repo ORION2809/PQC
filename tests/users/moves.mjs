@@ -23,6 +23,9 @@ async function at(g, room) {
   if (now.blocked) throw new Skip(`nothing can be written there: ${(await g.page.locator('.blocked').allTextContents()).join(' ').slice(0, 150)}`)
   if (now.changed) {
     if (g.owner.cautious) throw new Skip('waits for a changed identity')
+    // It changed twice, and the first change was never answered.
+    const again = g.page.getByRole('button', { name: 'I’ll ask again' })
+    if (await again.count()) { await again.click(); await again.waitFor({ state: 'detached', timeout: 8000 }) }
     await g.page.getByRole('button', { name: 'I asked them' }).click()
     if (!(await until(async () => (await g.look()).draft !== null, 8000))) throw new Error('accepting a changed identity leaves the chat blocked')
   }
@@ -617,6 +620,102 @@ export const MOVES = {
       await page.keyboard.type(text)
       await page.keyboard.press('Enter')
       await g.home()
+    },
+  },
+  // -------------------------------------------------- what people do less often
+  /** Presses one chat after another without waiting for any. The last one has to be the one that opens. */
+  flick: {
+    often: 0.7, plan: async (g, c) => { const all = (await chats(g)).filter((one) => !one.archived); return all.length > 1 ? { rooms: Array.from({ length: c.dice.between(3, 7) }, () => c.dice.pick(all).id), pause: c.dice.pick([0, 40, 150, 400]) } : null },
+    async go(g, { rooms, pause }) {
+      await g.home()
+      await g.page.getByRole('tab', { name: 'All' }).click()
+      const pressed = await g.page.evaluate(async ([rooms, pause]) => {
+        let last = null
+        for (const id of rooms) {
+          const shown = window.ear.rooms.filter((one) => !one.invited && !one.archived).toSorted((a, b) => Number(b.pinned) - Number(a.pinned))
+          const row = document.querySelector('.chat-list .list-scroll > ul')?.querySelectorAll('.chat-row')[shown.findIndex((one) => one.id === id)]
+          // On a small screen the open chat covers the list.
+          if (row?.checkVisibility()) { row.click(); last = row.querySelector('b')?.textContent ?? last }
+          await new Promise((next) => setTimeout(next, pause))
+        }
+        return last
+      }, [rooms, pause])
+      if (!pressed) throw new Skip('no chat in sight')
+      const right = await until(async () => { const now = await g.look(); return now.open && now.title === pressed }, 6000)
+      if (!right) { const now = await g.look(); return { finding: 'wrong-chat-opens', words: 'After pressing several chats quickly, another one than the last is open', seen: { pressed, title: now.title, open: now.open } } }
+    },
+  },
+  /** Presses a quote, and wants to see the message that it is about. */
+  quote: {
+    often: 1, plan: async (g, c) => { const one = await own(g, c, (one) => one.quote); return one && { room: one.room, event: one.event } },
+    async go(g, { room, event }) {
+      await at(g, room)
+      const quote = g.page.locator(`.message[data-event="${event}"] .quoted`)
+      if (!(await quote.count())) throw new Skip('it has no quote')
+      await quote.click({ timeout: 4000 })
+      await until(() => g.page.evaluate(() => Boolean(document.querySelector('.message.found, .message[data-found=true], .toast'))), 6000)
+      await g.toEnd()
+    },
+  },
+  /** A sound from the middle on, and then once more from the start. */
+  listen: {
+    often: 0.6, plan: async (g, c) => { const room = await here(g, c); return room && { room, part: c.dice.next() } },
+    async go(g, { room, part }) {
+      await at(g, room)
+      const sound = g.page.locator('.sound').last()
+      if (!(await sound.count())) throw new Skip('no sound here')
+      await sound.scrollIntoViewIfNeeded()
+      const { width, height } = await sound.locator('.wave').boundingBox()
+      await sound.locator('.wave').click({ position: { x: Math.max(1, width * part), y: height / 2 } })
+      await wait(900); await sound.locator('.sound-play').click(); await wait(300)
+    },
+  },
+  /** A picture from another program: pasted, or dropped into the chat. */
+  drop: {
+    often: 0.5, plan: async (g, c) => { const room = await here(g, c); return room && { room, how: c.dice.pick(['paste', 'drop']), token: c.book.token(c.dice), sends: c.dice.chance(0.8) } },
+    async go(g, { room, how, token, sends }) {
+      await at(g, room)
+      await g.page.evaluate(async ([how, name]) => {
+        const canvas = Object.assign(document.createElement('canvas'), { width: 60, height: 40 }); canvas.getContext('2d').fillRect(5, 5, 30, 20)
+        const data = new DataTransfer()
+        data.items.add(new File([await new Promise((done) => canvas.toBlob(done))], name, { type: 'image/png' }))
+        const box = document.querySelector('textarea')
+        box.dispatchEvent(how === 'paste' ? new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }) : new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }))
+      }, [how, `Pasted #${token}.png`])
+      if (!(await until(async () => (await g.look()).dialogs.length, 6000))) return { finding: 'drop-ignored', words: `A picture that is ${how === 'paste' ? 'pasted' : 'dropped'} into a chat does nothing`, seen: await g.look() }
+      await g.page.getByRole('dialog').getByRole('button', { name: sends ? 'Send' : 'Cancel', exact: true }).click()
+      if (!(await until(async () => !(await g.look()).dialogs.length, 20_000))) { await g.tidy(); return { note: 'the picture wasn’t sent' } }
+    },
+  },
+  /** The window gets narrow, as beside another one, or a phone is turned. */
+  resize: {
+    often: 0.4, plan: async (g, c) => ({ sizes: Array.from({ length: c.dice.between(1, 3) }, () => c.dice.pick([[360, 700], [600, 500], [844, 390], [1000, 700], [320, 568]])) }),
+    async go(g, { sizes }) {
+      const before = await g.page.evaluate(() => [innerWidth, innerHeight])
+      try {
+        for (const [width, height] of sizes) {
+          await g.page.setViewportSize({ width, height }); await wait(500)
+          const now = await g.look()
+          if (now.wide) return { finding: 'too-wide', words: `The page is wider than the window at ${width} × ${height}`, seen: now }
+        }
+      } finally { await g.page.setViewportSize({ width: before[0], height: before[1] }) }
+    },
+  },
+  pictureoff: { often: 0.1, plan: async () => ({}), async go(g) { await settings(g); await g.page.locator('.profile-row').click(); const off = g.button('Remove the picture'); if (!(await until(() => off.count(), 2500))) { await shut(g); throw new Skip('there is no picture') } await off.click(); if (g.engine.line.mode === 'good' && !(await until(async () => !(await off.count()), 15_000))) { await shut(g); return { finding: 'picture-stays', words: 'The own picture can’t be taken off', seen: (await g.look()).toasts } } await shut(g) } },
+  /** “Someone saw my recovery key”. Everyone hears that the identity changed. Only who has one device, as the others would all have to be approved again. */
+  newidentity: {
+    often: 0.03, plan: async (g) => (g.owner.gadgets.length === 1 ? {} : null),
+    async go(g, _, c) {
+      if (g.engine.line.mode !== 'good') throw new Skip('not on such a line')
+      await settings(g, 'Account')
+      await g.page.locator('.settings .row', { hasText: 'Someone saw my recovery key' }).click()
+      await g.page.getByLabel('Your password').fill(c.password(g.owner))
+      await g.button('Get new keys').click()
+      const create = g.button('Create recovery key'), shown = g.page.getByTestId('recovery-key')
+      await until(async () => { if (await create.count() && await create.isEnabled()) await create.click({ timeout: 2000 }).catch(() => {}); return shown.count() }, 120_000, 1500)
+      const old = g.owner.key
+      g.owner.key = await c.keep(g)
+      if (g.owner.key === old) return { finding: 'key-stays', words: 'The new recovery key is the old one', private: true }
     },
   },
   /** The device is lost: signed out from nothing, signed in on a new one with the recovery key. */
