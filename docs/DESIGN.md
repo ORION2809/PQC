@@ -466,12 +466,32 @@ still have the message. So the app asks whether the server has the message, and 
 as an encrypted event of the type `io.github.orion2809.deletion`, with the message's `event_id` and the same
 `reason`. It counts only from the message's own sender.
 
-What the server can still do: hold a deletion back, and drop a message that a device hasn't seen yet. It
+What the server can still do: hold a deletion back, and drop a message that a device hasn't seen yet, which the chat then says (8c). It
 also numbers the events. If it shows someone two messages under each other's number, and their sender
 then deletes one of them, the other goes. A device that was removed keeps the key until its owner starts
 over with a new identity, so together with the server it can sign deletions. Like messages in a group,
 deletions are signed with Ed25519 alone. Whoever breaks that and also controls the server could delete, and
 still read nothing.
+
+## 8c. Messages that the server leaves out
+
+Nobody can make a server pass a message on, but it shouldn't go unnoticed. Next to the content of each event, inside the
+encryption, stands `"io.github.orion2809.after"`: the session and the number of the last message that this device sent
+to the chat and that the server took. A message that was tried twice isn't named, because it's encrypted anew each time
+and its sender can't know which one the others got.
+
+A device that has a message, and not the one named in it, says in the chat that something from this person is
+missing. It says so only if nothing else explains it. So it says nothing if
+
+- it opened that message before, and it's gone since,
+- it never had its key, or has nothing older from the same device: it came to the chat later,
+- there's a gap in the chat that is still being filled,
+- something was deleted there, or can't be opened, which the chat shows by itself,
+- this user had blocked the person then,
+- it's more than 25 days old, so that the server may have deleted it.
+
+What stays: nobody notices as long as the server holds back everything that comes after it, too. And the last message
+before someone stops writing has no next one that names it.
 
 ## 9. No silent downgrade
 

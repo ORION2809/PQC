@@ -1314,6 +1314,20 @@ impl Encryption {
         Ok(keys)
     }
 
+    /// Not part of the upstream SDK: whether this device ever opened a message
+    /// of this name. Nothing if it never had the key.
+    #[cfg(feature = "post-quantum")]
+    pub async fn was_opened(
+        &self,
+        room_id: &ruma::RoomId,
+        sender: &UserId,
+        place: &str,
+    ) -> Result<Option<bool>> {
+        let olm = self.client.olm_machine().await;
+        let Some(olm) = olm.as_ref() else { return Ok(None) };
+        Ok(olm.was_opened(room_id, sender, place).await?)
+    }
+
     /// Not part of the upstream SDK: forget one of them. The backup may have it
     /// too, see `SymmetricBackup::forget_session`.
     pub async fn forget_room_key(&self, room_id: &ruma::RoomId, session_id: &str) -> Result<()> {

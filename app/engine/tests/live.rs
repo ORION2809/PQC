@@ -46,8 +46,11 @@ struct Between {
     address: String,
     /// For each request, by its method and path: an answer of its own, or nothing to pass it on.
     answer: Arc<Mutex<Meddle>>,
+    /// Whether the server gets the request, and its answer is lost.
+    lose: Arc<Mutex<Lose>>,
 }
 type Meddle = Box<dyn Fn(&str) -> Option<(u16, Value)> + Send>;
+type Lose = Box<dyn Fn(&str) -> bool + Send>;
 
 impl Between {
     async fn new(server: &str) -> Self {
@@ -55,14 +58,23 @@ impl Between {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let answer: Arc<Mutex<Meddle>> = Arc::new(Mutex::new(Box::new(|_| None)));
-        let meddle = answer.clone();
+        let lose: Arc<Mutex<Lose>> = Arc::new(Mutex::new(Box::new(|_| false)));
+        let (meddle, loses) = (answer.clone(), lose.clone());
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                let (server, meddle) = (server.clone(), meddle.clone());
-                tokio::spawn(async move { Self::pass(stream, &server, &meddle).await });
+                let (server, meddle, loses) = (server.clone(), meddle.clone(), loses.clone());
+                tokio::spawn(async move { Self::pass(stream, &server, &meddle, &loses).await });
             }
         });
-        Self { address, answer }
+        Self {
+            address,
+            answer,
+            lose,
+        }
+    }
+
+    fn lose_answers(&self, which: impl Fn(&str) -> bool + Send + 'static) {
+        *self.lose.lock().unwrap() = Box::new(which);
     }
 
     fn set(&self, answer: impl Fn(&str) -> Option<(u16, Value)> + Send + 'static) {
@@ -74,6 +86,7 @@ impl Between {
         mut stream: TcpStream,
         server: &str,
         meddle: &Mutex<Meddle>,
+        loses: &Mutex<Lose>,
     ) -> std::io::Result<()> {
         let mut bytes = Vec::new();
         let end = loop {
@@ -99,7 +112,9 @@ impl Between {
                 return Ok(());
             }
         }
-        let own = meddle.lock().unwrap()(lines[0].rsplit_once(' ').unwrap().0);
+        let what = lines[0].rsplit_once(' ').unwrap().0;
+        let is_lost = loses.lock().unwrap()(what);
+        let own = meddle.lock().unwrap()(what);
         if let Some((status, body)) = own {
             let body = body.to_string();
             let answer = format!(
@@ -115,6 +130,10 @@ impl Between {
         to.write_all(format!("{}\r\n\r\n", lines.join("\r\n")).as_bytes())
             .await?;
         to.write_all(&bytes[end..]).await?;
+        if is_lost {
+            tokio::io::copy(&mut to, &mut tokio::io::sink()).await?;
+            return Ok(());
+        }
         tokio::io::copy(&mut to, &mut stream).await?;
         stream.shutdown().await
     }
@@ -230,7 +249,15 @@ impl Device {
         items["items"].as_array().unwrap().clone()
     }
 
+    /// Nothing is ever said to be missing, unless a test means it.
     async fn sees(&self, room: &str, text: &str) -> Value {
+        let found = self.sees_whatever_is_missing(room, text).await;
+        let said = self.run("timeline.missing", json!({ "room": room })).await;
+        assert_eq!(said["missing"], json!([]), "after {text}");
+        found
+    }
+
+    async fn sees_whatever_is_missing(&self, room: &str, text: &str) -> Value {
         let items = self
             .messages(room, text, |items| find(items, text).is_some())
             .await;
@@ -4014,6 +4041,8 @@ mod devices;
 mod forger;
 #[path = "live/guards.rs"]
 mod guards;
+#[path = "live/missing.rs"]
+mod missing;
 #[path = "live/people.rs"]
 mod people;
 #[path = "live/place.rs"]

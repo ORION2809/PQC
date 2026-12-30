@@ -294,6 +294,12 @@ impl Engine {
                 drop(open);
                 done()
             }
+            // Where something is missing that the server didn't pass on.
+            "timeline.missing" => {
+                let RoomArg { room } = parse(args)?;
+                let room = self.room(&active, &room)?;
+                Some(json!({ "missing": crate::missing::in_chat(&room).await? }))
+            }
             "timeline.older" => {
                 let RoomArg { room } = parse(args)?;
                 let timeline = self.timeline(&active, &room).await?;

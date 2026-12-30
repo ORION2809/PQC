@@ -592,6 +592,18 @@ impl Engine {
         let mut changes = active.client.room_info_notable_update_receiver();
         let mut sending = active.client.send_queue().subscribe();
         let mut blocking = active.client.subscribe_to_ignore_user_list_changes();
+        let mut blocked = active.client.subscribe_to_ignore_user_list_changes();
+        let client = active.client.clone();
+        active.spawn(async move {
+            loop {
+                if let Err(error) = crate::missing::note_blocked(&client).await {
+                    tracing::warn!("It isn't noted who is blocked: {error}");
+                }
+                if blocked.next().await.is_none() {
+                    return;
+                }
+            }
+        });
         let weak = Arc::downgrade(active);
         active.spawn(async move {
             use tokio::sync::broadcast::error::RecvError;

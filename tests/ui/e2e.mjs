@@ -51,6 +51,11 @@ async function step(items, name, work) {
   let error
   try {
     await work()
+    // The server here is honest, so nobody may be told that something is missing.
+    for (const [who, one] of Object.entries(people)) {
+      const told = await one.page?.getByTestId('missing').count().catch(() => 0)
+      check(!told, `${who} is told that something is missing`)
+    }
   } catch (problem) {
     error = problem.message.replace(/\u001b\[\d+m/g, '').split('\n').filter(Boolean).slice(0, 14).join(' | ').slice(0, 1200)
     if (phone === 'android') phoneThere()

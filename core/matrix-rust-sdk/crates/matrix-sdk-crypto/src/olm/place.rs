@@ -31,6 +31,10 @@ pub const PLACE: &str = "io.github.orion2809.place";
 /// to.
 pub const BELONGS_TO: &str = "io.github.orion2809.belongs_to";
 
+/// Where a device says, inside the encryption, which message it sent before this
+/// one. A server that leaves that one out can be told by it.
+pub const AFTER: &str = "io.github.orion2809.after";
+
 /// The name of a message that was encrypted just now.
 pub fn place_of<T>(content: &Raw<T>) -> Option<String> {
     #[derive(Deserialize)]

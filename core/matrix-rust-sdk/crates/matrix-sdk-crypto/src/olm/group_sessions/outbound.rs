@@ -615,15 +615,17 @@ impl OutboundGroupSession {
         event_type: &str,
         content: &Raw<AnyMessageLikeEventContent>,
     ) -> OutboundGroupSessionEncryptionResult {
-        self.encrypt_with_deletions(event_type, content, false).await
+        self.encrypt_with_marks(event_type, content, false, None).await
     }
 
-    /// The same, and say whether a deletion of the event is going to be signed.
-    pub(crate) async fn encrypt_with_deletions(
+    /// The same, and say whether a deletion of the event is going to be signed,
+    /// and which message this device sent before it.
+    pub(crate) async fn encrypt_with_marks(
         &self,
         event_type: &str,
         content: &Raw<AnyMessageLikeEventContent>,
         signed_deletions: bool,
+        after: Option<&str>,
     ) -> OutboundGroupSessionEncryptionResult {
         #[derive(Serialize)]
         struct Payload<'a> {
@@ -637,13 +639,22 @@ impl OutboundGroupSession {
                 skip_serializing_if = "std::ops::Not::not"
             )]
             signed_deletions: bool,
+            // The name is `AFTER`.
+            #[serde(rename = "io.github.orion2809.after", skip_serializing_if = "Option::is_none")]
+            after: Option<&'a str>,
             #[serde(rename = "io.github.orion2809.pad", skip_serializing_if = "str::is_empty")]
             pad: &'a str,
         }
 
         #[allow(unused_mut)]
-        let mut payload =
-            Payload { event_type, content, room_id: &self.room_id, signed_deletions, pad: "" };
+        let mut payload = Payload {
+            event_type,
+            content,
+            room_id: &self.room_id,
+            signed_deletions,
+            after,
+            pad: "",
+        };
 
         // The length of what is encrypted can be seen, and a yes is shorter than
         // most answers.

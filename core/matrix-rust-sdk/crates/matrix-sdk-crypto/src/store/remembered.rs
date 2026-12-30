@@ -18,7 +18,7 @@
 
 use std::cmp::Ordering;
 
-use ruma::{EventId, RoomId, UserId};
+use ruma::{EventId, RoomId, TransactionId, UserId};
 use sha2::{Digest, Sha256};
 use vodozemac::base64_encode;
 
@@ -84,6 +84,57 @@ impl Store {
         self.set_custom_value(&key, records).await?;
 
         Ok(true)
+    }
+
+    /// Whether a message came before, as whatever event.
+    pub(crate) async fn came_before(
+        &self,
+        room_id: &RoomId,
+        session_id: &str,
+        message_index: u32,
+        sender: &UserId,
+    ) -> Result<bool> {
+        let entry = (message_index / MESSAGES_PER_ENTRY).to_be_bytes();
+        let key = key(
+            "megolm-messages",
+            &[room_id.as_bytes(), session_id.as_bytes(), sender.as_bytes(), &entry],
+        );
+        let place = (message_index % MESSAGES_PER_ENTRY) as u8;
+        let records = self.get_custom_value(&key).await?.unwrap_or_default();
+
+        Ok(records.chunks_exact(RECORD_SIZE).any(|record| record[0] == place))
+    }
+
+    /// The name of the last message that this device sent to a room and that the
+    /// server took.
+    pub(crate) async fn last_sent(&self, room_id: &RoomId) -> Result<Option<String>> {
+        let saved = self.get_custom_value(&key("last-sent", &[room_id.as_bytes()])).await?;
+        Ok(saved.and_then(|saved| String::from_utf8(saved).ok()))
+    }
+
+    pub(crate) async fn is_first_try(
+        &self,
+        room_id: &RoomId,
+        transaction_id: &TransactionId,
+    ) -> Result<bool> {
+        const NAME: usize = 8;
+        const MOST: usize = 64;
+        let key = key("last-tried", &[room_id.as_bytes()]);
+        let name = Sha256::digest(transaction_id.as_bytes());
+        let name = &name[..NAME];
+        let mut tried = self.get_custom_value(&key).await?.unwrap_or_default();
+        if tried.chunks_exact(NAME).any(|one| one == name) {
+            return Ok(false);
+        }
+        tried.extend_from_slice(name);
+        let old = tried.len().saturating_sub(MOST * NAME);
+        self.set_custom_value(&key, tried.split_off(old)).await?;
+        Ok(true)
+    }
+
+    pub(crate) async fn set_last_sent(&self, room_id: &RoomId, place: &str) -> Result<()> {
+        let key = key("last-sent", &[room_id.as_bytes()]);
+        self.set_custom_value(&key, place.as_bytes().to_vec()).await
     }
 
     /// Remember that someone else also sent us the key of a session that we have.

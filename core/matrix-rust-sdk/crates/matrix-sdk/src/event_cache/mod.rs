@@ -631,6 +631,16 @@ impl EventCache {
         self.inner.all_caches_for_room(room_id).await?.has_gaps().await
     }
 
+    /// Not part of the upstream SDK: the newest saved events of a room, in their
+    /// order and back to the first gap between them, and about as many as asked for.
+    pub async fn newest_events(
+        &self,
+        room_id: &RoomId,
+        about: usize,
+    ) -> Result<Vec<matrix_sdk_base::event_cache::Event>> {
+        self.inner.all_caches_for_room(room_id).await?.newest_events(about).await
+    }
+
     /// Not part of the upstream SDK: ask for what is missing between the saved
     /// events of a room, if the app was closed before it all came. Returns
     /// whether something is missing.

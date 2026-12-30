@@ -247,11 +247,14 @@ impl GroupSessionManager {
 
         #[cfg(feature = "post-quantum")]
         let signed_deletions = crate::machine::deletions::are_signed(&self.store).await;
+        #[cfg(feature = "post-quantum")]
+        let after = self.store.last_sent(room_id).await?;
         #[cfg(not(feature = "post-quantum"))]
-        let signed_deletions = false;
+        let (signed_deletions, after) = (false, None::<String>);
 
-        let result =
-            session.encrypt_with_deletions(event_type, content, signed_deletions).await;
+        let result = session
+            .encrypt_with_marks(event_type, content, signed_deletions, after.as_deref())
+            .await;
 
         let mut changes = Changes::default();
         changes.outbound_group_sessions.push(session);

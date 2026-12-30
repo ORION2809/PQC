@@ -2871,6 +2871,52 @@ impl OlmMachine {
         Ok(())
     }
 
+    /// A message is about to go to the server for the first time, or once more.
+    /// Its answer can have got lost, and the server may have taken it before.
+    ///
+    /// Returns whether it's the first time.
+    #[cfg(feature = "post-quantum")]
+    pub async fn is_first_try(
+        &self,
+        room_id: &RoomId,
+        transaction_id: &TransactionId,
+    ) -> StoreResult<bool> {
+        self.store().is_first_try(room_id, transaction_id).await
+    }
+
+    /// The server took this message of ours, and the next one says so. That can't
+    /// be said of one that was tried more than once: each time it's encrypted
+    /// anew, and nobody knows which of them the others get.
+    #[cfg(feature = "post-quantum")]
+    pub async fn set_last_sent(&self, room_id: &RoomId, place: &str) -> StoreResult<()> {
+        self.store().set_last_sent(room_id, place).await
+    }
+
+    /// Whether this device ever opened a message, or sent it, going by its
+    /// [name](crate::olm::PLACE).
+    ///
+    /// Nothing if it never had the key for it, so that nobody can expect it.
+    #[cfg(feature = "post-quantum")]
+    pub async fn was_opened(
+        &self,
+        room_id: &RoomId,
+        sender: &UserId,
+        place: &str,
+    ) -> StoreResult<Option<bool>> {
+        let Some((session_id, index)) = place.rsplit_once(':') else { return Ok(None) };
+        let Ok(index) = index.parse::<u32>() else { return Ok(None) };
+        if self.store().came_before(room_id, session_id, index, sender).await? {
+            return Ok(Some(true));
+        }
+        let session = self.store().get_inbound_group_session(room_id, session_id).await?;
+        let Some(session) = session else { return Ok(None) };
+        let sender_data = &session.sender_data;
+
+        Ok((session.first_known_index() <= index
+            && sender_data.user_id().is_some_and(|user| user == sender))
+        .then_some(false))
+    }
+
     async fn decrypt_megolm_events(
         &self,
         room_id: &RoomId,

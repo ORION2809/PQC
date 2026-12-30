@@ -199,6 +199,38 @@ function Day({ at, away }: { at: number; away?: Absence }) {
   )
 }
 
+type Missing = { from: string; at: number }
+
+/** Where the server left something out. Asked a little after the last news, when what belongs together is here. */
+function useMissing(room: string, items: Item[]) {
+  const [missing, setMissing] = useState<Missing[]>([])
+  const inOrder = useInOrder()
+  const newest = items.at(-1)?.id
+  const many = items.length
+  useEffect(() => {
+    const isNews = inOrder()
+    const wait = window.setTimeout(() => {
+      run<{ missing: Missing[] }>('timeline.missing', { room }).then((said) => isNews() && setMissing(said.missing), () => {})
+    }, 4000)
+    return () => clearTimeout(wait)
+  }, [room, newest, many, inOrder])
+  return missing
+}
+
+/** The message above which it stands, or the number of messages for the end. Nothing if that part isn't on the screen. */
+function leftOutBefore(shown: Item[], atStart: boolean, { at }: Missing) {
+  const index = shown.findIndex((item) => isBubble(item) && item.at >= at)
+  if (index < 0) return shown.length
+  const isAbove = !atStart && !shown.slice(0, index + 1).some((item) => item.at < at)
+  return isAbove && shown[index].at > at ? undefined : index
+}
+
+function LeftOut({ all, me, called }: { all: Missing[]; me: string; called: Called }) {
+  return [...new Set(all.map(({ from }) => from))].map((from) => (
+    <div key={from} className="note" data-testid="missing">Something {from === me ? 'you sent from here or another device' : `from ${called(from)}`} is missing here. The server didn’t pass it on.</div>
+  ))
+}
+
 /** The time that this device was away and the server didn't keep messages for it, if it lies between these two. */
 const between = (all: Absence[], before?: Item, after?: Item) =>
   before && after && before.kind !== 'start' ? all.find(({ to }) => before.at < to && after.at >= to) : undefined
@@ -508,6 +540,7 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
   const readTo = shown.findLastIndex((item) => item.read_by?.length || (item.own === false && !!item.event && !NOTES.includes(item.kind)))
 
   const absent = useStore(absences)
+  const missing = useMissing(room.id, items)
   const outOfSight = (atEnd && shown.length > 0) || start > 0
 
   /** When this person was invited and came in. */
@@ -526,8 +559,9 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
             const after = shown[index + 1]
             const together = (other?: Item) => Boolean(other && other.sender === item.sender && isBubble(other) && Math.abs(other.at - item.at) < 300_000)
             const begins = item.id === newFrom
+            const leftOut = missing.filter((one) => leftOutBefore(shown, atStart, one) === index)
             return (
-              <Boundary key={item.id} instead={() => <div className="note">A message that can’t be shown</div>}>{begins && <div className="new-line"><span>New</span></div>}<MessageRow
+              <Boundary key={item.id} instead={() => <div className="note">A message that can’t be shown</div>}>{leftOut.length > 0 && <LeftOut all={leftOut} me={me} called={called} />}{begins && <div className="new-line"><span>New</span></div>}<MessageRow
                 item={item}
                 room={room.id}
                 direct={room.direct}
@@ -549,6 +583,7 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
               /></Boundary>
             )
           })}
+          <LeftOut all={missing.filter((one) => leftOutBefore(shown, atStart, one) === shown.length)} me={me} called={called} />
         </div>
       </div>
       {!atEnd && (

@@ -298,6 +298,13 @@ impl<'a> IntoFuture for SendRawMessageLikeEvent<'a> {
             let request = assign!(request, { sticky_duration_ms: sticky_duration });
             #[cfg(feature = "post-quantum")]
             let encrypted_content = encryption_info.is_some().then(|| request.body.clone());
+            #[cfg(feature = "post-quantum")]
+            let is_first_try = match room.client.olm_machine().await.as_ref() {
+                Some(machine) => {
+                    machine.is_first_try(room.room_id(), &request.txn_id).await.unwrap_or(false)
+                }
+                None => false,
+            };
 
             let response = room.client.send(request).with_request_config(request_config).await?;
 
@@ -313,6 +320,15 @@ impl<'a> IntoFuture for SendRawMessageLikeEvent<'a> {
                     .await
             {
                 warn!("Couldn't remember which event a message became: {error}");
+            }
+
+            #[cfg(feature = "post-quantum")]
+            if is_first_try
+                && let Some((_, place)) = &as_sent
+                && let Some(machine) = room.client.olm_machine().await.as_ref()
+                && let Err(error) = machine.set_last_sent(room.room_id(), place).await
+            {
+                warn!("Couldn't remember which message was the last one: {error}");
             }
 
             Span::current().record("event_id", tracing::field::debug(&response.event_id));
