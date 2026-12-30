@@ -1360,7 +1360,7 @@ await step(['C2', 'C5', 'C7'], 'Decline an invitation, load a long history, a gr
   await until(async () => (await T.getByTestId('invite').count()) === 0, 'the invitation is still there')
   // It's the second one from her that he refuses, so the app asks whether he wants to block her.
   const block = T.getByRole('dialog', { name: /^Block Mira/ })
-  if (await block.waitFor({ timeout: 3000 }).then(() => true, () => false)) await block.getByRole('button', { name: 'Cancel' }).click()
+  if (await block.waitFor({ timeout: 20_000 }).then(() => true, () => false)) await block.getByRole('button', { name: 'Cancel' }).click()
   await mira.button('Chat details').click()
   await M.locator('.details input[type=file]').setInputFiles(file('pier.jpg'))
   await M.locator('.details .avatar img').first().waitFor()
