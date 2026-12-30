@@ -3768,6 +3768,44 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       }
     },
   },
+  B174: {
+    words: 'Whoever taps a notification while the app is locked ends up in the list of chats after unlocking, and not in that chat',
+    async run({ ann, ben, pair }) {
+      const code = '271828'
+      let on = false
+      try {
+        await ann.home()
+        await ann.page.evaluate(() => {
+          window.notes = []
+          window.Notification = class {
+            static permission = 'granted'
+            static requestPermission = async () => 'granted'
+            constructor(title, { body }) { Object.assign(this, { body }); window.notes.push(this) }
+            close() {}
+          }
+          document.hasFocus = () => false
+        })
+        await ben.enter(pair); await ben.move('say', { room: pair, text: 'for the notification' })
+        const came = Boolean(await until(() => ann.page.evaluate(() => window.notes.length), 15_000))
+        await ann.page.evaluate(() => { document.hasFocus = () => true })
+        await settings(ann, 'App lock')
+        await ann.page.getByLabel('Passcode', { exact: true }).fill(code); await ann.page.getByLabel('Again').fill(code); await ann.button('Turn on').click()
+        await ann.button('Lock now').waitFor(); on = true
+        await wait(400); await ann.button('Lock now').click(); await until(async () => (await ann.look()).heading === 'Locked.', 15_000)
+        await ann.page.evaluate(() => window.notes.at(-1).onclick()); await wait(500)
+        await unlock(ann, code)
+        const shows = Boolean(await until(async () => (await texts(ann)).includes('for the notification'), 10_000))
+        return { there: came ? !shows : null, seen: { came, shows, said: (await ann.page.locator('.conversation').innerText().catch(() => '')).slice(0, 200) } }
+      } finally {
+        if ((await ann.look()).heading === 'Locked.') await unlock(ann, code)
+        if (on) {
+          await settings(ann, 'App lock'); await ann.button('Turn app lock off').click()
+          await ann.page.getByLabel('Your passcode').fill(code); await ann.button('Turn off').click(); await wait(1500)
+        }
+        await ann.home()
+      }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

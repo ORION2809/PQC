@@ -204,7 +204,19 @@ export function stillWaits() {
   return () => openRoom.get() === at && typed === then
 }
 
-export function openChat(room: string, event: string | null = null) {
+/** Someone taps a notification, and the app is locked or still starting. The chat opens when it can. */
+let tapped: string | null = null
+const canOpen = () => ['ready', 'needs_recovery'].includes(app.get().phase)
+app.subscribe(() => {
+  if (app.get().phase === 'signed_out') tapped = null
+  const room = tapped
+  if (!room || !canOpen()) return
+  tapped = null
+  void openChat(room)
+})
+
+export async function openChat(room: string, event: string | null = null) {
+  if (!canOpen()) return void (tapped = room)
   openRoom.set(room)
   wantedEvent.set(event)
   return load(room, false)
