@@ -409,7 +409,12 @@ listen('trust.unreachable', ({ room, people }: { room: string; people: string[] 
 listen('app.missed_events', () => void refresh())
 /** Chats that went from this device. The text box of one goes a moment later, and keeps nothing any more. */
 const gone = new Set<string>()
-function listOf(list: RoomSummary[]) {
+type List = { rooms: RoomSummary[]; order?: [engine: number, list: number] }
+let newestList: List['order']
+function listOf({ rooms: list, order }: List) {
+  // One that was begun earlier can come later. It knows less than what is on the screen.
+  if (order && newestList && order[0] === newestList[0] && order[1] < newestList[1]) return
+  newestList = order
   const here = new Set(list.map(({ id }) => id))
   for (const { id } of rooms.get() ?? []) if (!here.has(id)) gone.add(id)
   for (const id of [...gone]) {
@@ -428,7 +433,7 @@ function forgetWordsOf(room: string) {
   noteLeftOver(room, '')
   if (chats.get()[room]) chats.set(({ [room]: _, ...others }) => others)
 }
-listen('rooms.list', ({ rooms: list }) => listOf(list))
+listen('rooms.list', listOf)
 listen('timeline.changes', (changes: Changes) => {
   const waiting = early.get(changes.room)
   if (waiting) waiting.push(changes)
@@ -463,6 +468,7 @@ function forget() {
   early.clear()
   told.clear()
   gone.clear()
+  newestList = undefined
   rooms.set(null)
   chats.set({})
   openRoom.set(null)
@@ -475,8 +481,8 @@ function forget() {
 
 async function loadRooms() {
   const mine = life
-  const list = await attempt(run<{ rooms: RoomSummary[] }>('rooms.list'))
-  if (list && mine === life) listOf(list.rooms)
+  const list = await attempt(run<List>('rooms.list'))
+  if (list && mine === life) listOf(list)
   run<Absence[]>('account.absences').then((all) => mine === life && absences.set(all), () => {})
 }
 

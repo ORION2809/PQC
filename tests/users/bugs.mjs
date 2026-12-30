@@ -4311,6 +4311,32 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: shown && asked2 ? draft !== text || second !== text || !changed : null, seen: { draft, second, shown: Boolean(shown), asked: asked2, changed: Boolean(changed) } }
     },
   },
+  B197: {
+    words: 'On a slow line the list of chats goes back to an older state: a new message, or how many are unread, is gone from it until something else happens',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], 'Old news')
+      await ben.move('say', { room, text: 'the first one' })
+      const row = async () => (await ann.page.locator('.chat-row', { hasText: 'Old news' }).allInnerTexts()).join().replace(/\s+/g, ' ')
+      await ann.home(); await until(async () => (await row()).includes('the first one'), 15_000)
+      // The engine makes the list at once, and its answer takes a moment longer than its news.
+      await ann.page.addInitScript(() => {
+        if (!localStorage.getItem('slow list')) return
+        const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(WebSocket.prototype), 'onmessage'), send = WebSocket.prototype.send
+        const slow = new Set()
+        WebSocket.prototype.send = function (text) { const { id, command } = JSON.parse(text); if (command === 'rooms.list') slow.add(id); send.call(this, text) }
+        Object.defineProperty(WebSocket.prototype, 'onmessage', { set(heard) { set.call(this, (event) => (slow.has(JSON.parse(event.data).id) ? setTimeout(() => { window.lateList = (window.lateList ?? 0) + 1; heard(event) }, 6000) : heard(event))) } })
+      })
+      try {
+        await ann.page.evaluate(() => localStorage.setItem('slow list', '1')); await ann.reload(); await wait(1500)
+        await ben.move('say', { room, text: 'the newest one' })
+        const came = await until(async () => (await row().catch(() => '')).includes('the newest one'), 4000, 50)
+        const early = !(await ann.page.evaluate(() => window.lateList))
+        await until(() => ann.page.evaluate(() => window.lateList), 10_000); await wait(700)
+        const after = await row()
+        return { there: came && early ? !after.includes('the newest one') : null, seen: { came: Boolean(came), early, after } }
+      } finally { await ann.page.evaluate(() => localStorage.removeItem('slow list')); await ann.reload() }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

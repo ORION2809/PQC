@@ -2,7 +2,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -849,7 +852,17 @@ fn new_room(
     })
 }
 
+/// When this engine began, and how many lists it has made since.
+static LISTS: LazyLock<(u64, AtomicU64)> = LazyLock::new(|| {
+    let began = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let began = began.map_or(0, |since| since.as_millis());
+    (began.try_into().unwrap_or_default(), AtomicU64::new(0))
+});
+
+/// Each list says when it was begun. Some take seconds, on a slow line, and one that was begun
+/// later can be ready before them.
 pub(crate) async fn room_list(active: &Active) -> Result<Value> {
+    let order = [LISTS.0, LISTS.1.fetch_add(1, Ordering::SeqCst)];
     let mut rooms = active.client.rooms();
     rooms.retain(|room| !room.is_space());
     // An answer that was on its way when a chat was deleted brings it back until it's cleared again.
@@ -868,7 +881,7 @@ pub(crate) async fn room_list(active: &Active) -> Result<Value> {
     .await;
     rooms.retain(|room| !room.is_null());
     rooms.sort_by_key(|room| std::cmp::Reverse(room["at"].as_u64().unwrap_or(0)));
-    Ok(json!({ "rooms": rooms }))
+    Ok(json!({ "rooms": rooms, "order": order }))
 }
 
 /// Whether the server has nothing more to say about a chat that this user was in. To whoever was

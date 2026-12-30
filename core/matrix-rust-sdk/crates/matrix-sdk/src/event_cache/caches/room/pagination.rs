@@ -381,12 +381,24 @@ impl PaginatedCache for Arc<RoomEventCacheInner> {
             // for its newest events, and heard of them from sync before the answer got
             // here. The answer can end anywhere then. In front of what sync brought it
             // would hide the gap that lies there.
-            if state.room_linked_chunk().events().next().is_some() {
+            let has_events = state.room_linked_chunk().events().next().is_some();
+            let first_chunk = state.room_linked_chunk().first_chunk().identifier();
+
+            if has_events
+                && (state.room_linked_chunk().rgap().is_some()
+                    || state
+                        .store
+                        .load_previous_chunk(LinkedChunkId::Room(&state.state.room_id), first_chunk)
+                        .await?
+                        .is_some())
+            {
                 return Ok(None);
             }
 
-            state.state.began_with_an_answer_up_to =
-                events.first().and_then(|event| Some(event.event_id()?.to_owned()));
+            if !has_events {
+                state.state.began_with_an_answer_up_to =
+                    events.first().and_then(|event| Some(event.event_id()?.to_owned()));
+            }
 
             None
         };

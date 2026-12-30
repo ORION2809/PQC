@@ -14,13 +14,25 @@ import { type Absence, absences, app, attempt, chats, connection, draftOf, ident
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
+/** On a slow line the answer to an earlier question can come later, and knows less. To be called before
+ *  asking; what it gives says whether the answer is newer than all that were taken before. */
+function useInOrder() {
+  const asked = useRef(0), taken = useRef(0)
+  return useCallback(() => {
+    const mine = ++asked.current
+    return () => mine > taken.current && Boolean((taken.current = mine))
+  }, [])
+}
+
 export function useRoomInfo(room: string) {
   const [info, setInfo] = useState<RoomInfo | null>(null)
   const seen = useStore(identities)
+  const inOrder = useInOrder()
   const load = useCallback(async () => {
+    const isNews = inOrder()
     const answer = await run<RoomInfo>('rooms.info', { room }).catch(() => null)
-    if (answer) setInfo(answer)
-  }, [room])
+    if (answer && isNews()) setInfo(answer)
+  }, [room, inOrder])
   useEffect(() => void load(), [load, seen])
   return [info, load] as const
 }
@@ -31,10 +43,12 @@ type ChangedPerson = { user: string; identity: string; again: boolean }
 /** People in the chat whose security identity changed and wasn't looked at yet. */
 function useChanged(room: string) {
   const [changed, setChanged] = useState<ChangedPerson[]>([])
+  const inOrder = useInOrder()
   const seen = useStore(identities)
   useEffect(() => {
-    run<{ people: ChangedPerson[] }>('trust.changed', { room }).then(({ people }) => setChanged(people), () => {})
-  }, [room, seen])
+    const isNews = inOrder()
+    run<{ people: ChangedPerson[] }>('trust.changed', { room }).then(({ people }) => isNews() && setChanged(people), () => {})
+  }, [room, seen, inOrder])
   return changed
 }
 
