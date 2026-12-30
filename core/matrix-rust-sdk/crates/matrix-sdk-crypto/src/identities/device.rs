@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     ops::Deref,
     sync::{
         Arc,
@@ -24,7 +24,7 @@ use std::{
 use matrix_sdk_common::locks::RwLock;
 use ruma::{
     DeviceId, DeviceKeyAlgorithm, DeviceKeyId, MilliSecondsSinceUnixEpoch, OneTimeKeyAlgorithm,
-    OwnedDeviceId, OwnedDeviceKeyId, UInt, UserId,
+    OwnedDeviceId, OwnedDeviceKeyId, OwnedUserId, UInt, UserId,
     api::client::keys::upload_signatures::v3::Request as SignatureUploadRequest,
     events::{AnyToDeviceEventContent, key::verification::VerificationMethod},
     serde::Raw,
@@ -52,7 +52,7 @@ use crate::{
     olm::{InboundGroupSession, OutboundGroupSession, Session, ShareInfo, VerifyJson},
     session_manager::{CollectStrategy, withheld_code_for_device_for_share_strategy},
     store::{
-        CryptoStoreWrapper, Result as StoreResult,
+        CryptoStoreWrapper, DynCryptoStore, Result as StoreResult,
         caches::SequenceNumber,
         types::{Changes, DeviceChanges},
     },
@@ -463,6 +463,25 @@ impl Device {
         self.verification_machine.store.save_changes(changes).await
     }
 
+    /// Not part of the upstream SDK: from now on this device gets nothing from
+    /// here, also if the server takes it from the list and shows it again.
+    ///
+    /// The store forgets a device that isn't on the list any more, and what was
+    /// set with [`Device::set_local_trust`] with it.
+    pub async fn keep_out(&self) -> StoreResult<()> {
+        let store = self.verification_machine.store.inner();
+        let mut all = kept_out(&**store).await?;
+        all.insert(self.inner.name_and_key());
+        let value = serde_json::to_vec(&all)?;
+        store.set_custom_value(KEPT_OUT, value).await?;
+        // It can have been shown again meanwhile.
+        let there = store.get_device(self.user_id(), self.device_id()).await?;
+        if there.is_some_and(|there| there.name_and_key() == self.inner.name_and_key()) {
+            self.set_local_trust(LocalTrust::BlackListed).await?;
+        }
+        Ok(())
+    }
+
     /// Encrypt the given content for this `Device`.
     ///
     /// # Arguments
@@ -722,6 +741,17 @@ impl From<i64> for LocalTrust {
     }
 }
 
+/// The devices that get nothing from here, whatever the server says of them.
+const KEPT_OUT: &str = "io.github.orion2809.kept_out";
+
+/// Whose it is, its ID, and its Ed25519 key.
+type NameAndKey = (OwnedUserId, OwnedDeviceId, Option<String>);
+
+async fn kept_out(store: &DynCryptoStore) -> StoreResult<BTreeSet<NameAndKey>> {
+    let saved = store.get_custom_value(KEPT_OUT).await?;
+    Ok(saved.map(|saved| serde_json::from_slice(&saved)).transpose()?.unwrap_or_default())
+}
+
 impl DeviceData {
     /// Create a new Device, this constructor skips signature verification of
     /// the keys, `TryFrom` should be used for completely new devices we
@@ -791,6 +821,16 @@ impl DeviceData {
     /// Is the device locally marked as trusted.
     pub fn is_locally_trusted(&self) -> bool {
         self.local_trust_state() == LocalTrust::Verified
+    }
+
+    fn name_and_key(&self) -> NameAndKey {
+        let key = self.ed25519_key().map(|key| key.to_base64());
+        (self.user_id().to_owned(), self.device_id().to_owned(), key)
+    }
+
+    /// Whether [`Device::keep_out`] was said of it before the store forgot it.
+    pub(crate) async fn is_kept_out(&self, store: &DynCryptoStore) -> StoreResult<bool> {
+        Ok(kept_out(store).await?.contains(&self.name_and_key()))
     }
 
     /// Is the device locally marked as blacklisted.
