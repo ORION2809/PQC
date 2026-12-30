@@ -23,8 +23,8 @@ async function look() {
   if (!mine || !/Android/.test(navigator.userAgent) || app.get().phase !== 'ready' || Date.now() - asked < HALF_A_DAY) return
   asked = Date.now()
   const answer = await run<{ version: string | null }>('app.newest').catch(() => null)
-  // Without a connection it's asked again soon.
-  if (!answer) return void (asked = 0)
+  // Without a connection it's asked again soon, but not at every change of the app's state.
+  if (!answer) return void (asked = Date.now() - HALF_A_DAY + 60_000)
   newer.set(answer.version && isNewer(answer.version, mine) ? answer.version : null)
   if (!newer.get() || told.get() === newer.get()) return
   told.set(newer.get()!)
