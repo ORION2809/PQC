@@ -1,14 +1,18 @@
 package io.github.orion2809.nacre
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.res.Configuration
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
+import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import android.view.View
 import android.view.WindowManager
@@ -129,6 +133,20 @@ class MainActivity : TauriActivity() {
         /** What goes on while another app is in front. Called again when the camera is turned on. */
         @JavascriptInterface
         fun keep(call: Boolean, connected: Boolean) = runOnUiThread { CallService.set(this@MainActivity, call, connected) }
+
+        /**
+         * A phone that lies on a table for a while cuts every app off from the network, also one that shows
+         * a notice. Messages would come hours later, and calls not at all. Only the person can allow it.
+         */
+        @JavascriptInterface
+        fun always() = runOnUiThread {
+            if (getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) return@runOnUiThread
+            try {
+                startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+            } catch (error: ActivityNotFoundException) {
+                Log.w("Nacre", "This phone has no question about the battery")
+            }
+        }
 
         /** No pictures of the screen, also not in the list of open apps, and no presses through what another app lays over it. */
         @JavascriptInterface

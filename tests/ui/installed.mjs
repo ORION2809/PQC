@@ -66,22 +66,20 @@ function press(...names) {
   }
   return null
 }
-const asks = () => /GrantPermissionsActivity/.test(shell('dumpsys window | grep -E "mCurrentFocus|mFocusedApp" || true'))
+const asks = () => /GrantPermissionsActivity|RequestIgnoreBatteryOptimizations/.test(shell('dumpsys window | grep -E "mCurrentFocus|mFocusedApp" || true'))
 const asked = []
-/** Says yes to what Android asks, until what we wait for is there. */
-async function allowing(work) {
-  let over = false
-  const done = work.finally(() => { over = true })
-  done.catch(() => {})
-  while (!over) {
-    if (asks()) {
+/** Says yes to whatever Android asks, for as long as the test runs, as someone does who wants to use the app. */
+function answerAll() {
+  setInterval(() => {
+    try {
+      if (!asks()) return
       if (!asked.length) picture(`android-asks`)
       const pressed = press('While using the app', 'Allow only while using the app', 'Allow')
       if (pressed) { asked.push(pressed); say(`Android asked, and the person pressed “${pressed}”`) }
+    } catch {
+      // The phone starts again, or has just gone to sleep.
     }
-    await Promise.race([done.catch(() => {}), wait(700)])
-  }
-  return done
+  }, 1500).unref()
 }
 
 function install(file) {
@@ -149,15 +147,13 @@ async function call(phone, friend, name) {
   await friend.button('Video call').click()
   await phone.button('Answer').click()
   // Android asks for the microphone and then for the camera, while the call has begun already.
-  await allowing((async () => {
-    await Promise.all([phone, friend].map((one) => one.page.getByTestId('call-protected').waitFor({ timeout: 90_000 })))
-    for (const [who, one] of [['the phone', phone], ['the friend', friend]]) {
-      await until(async () => (await hears(one)) >= 1, `${who} hears nothing in the call`, 120_000)
-      await until(async () => (await playing(one)) >= 1, `${who} sees no picture in the call`, 120_000)
-    }
-  })())
+  await Promise.all([phone, friend].map((one) => one.page.getByTestId('call-protected').waitFor({ timeout: 90_000 })))
+  for (const [who, one] of [['the phone', phone], ['the friend', friend]]) {
+    await until(async () => (await hears(one)) >= 1, `${who} hears nothing in the call`, 120_000)
+    await until(async () => (await playing(one)) >= 1, `${who} sees no picture in the call`, 120_000)
+  }
   await phone.button('Turn the camera on').click({ timeout: 4000 }).catch(() => {})
-  await allowing(until(async () => (await playing(phone)) === 2 && (await playing(friend)) === 2, 'not both pictures are there in the call', 90_000))
+  await until(async () => (await playing(phone)) === 2 && (await playing(friend)) === 2, 'not both pictures are there in the call', 90_000)
   await wait(3000)
   picture(name)
   await friend.button('Leave the call').click()
@@ -170,6 +166,7 @@ let phone, friend
 try {
   secureMedia()
   adb('root'); adb('wait-for-device')
+  answerAll()
   // Some phones have none of Google's services. A web view from before 2024 also closes with them.
   if (process.env.WITHOUT_GOOGLE) say(shell('pm disable-user --user 0 com.google.android.gms'))
   shell('echo "_ --ignore-certificate-errors" > /data/local/tmp/webview-command-line; chmod 644 /data/local/tmp/webview-command-line')

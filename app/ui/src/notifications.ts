@@ -4,7 +4,7 @@ import { gist } from './format'
 import { inApp } from './engine'
 import { unmarked } from './names'
 import { hasPassed } from './shown'
-import { notify, openChat, openRoom, recoveryKept, rooms, Store } from './store'
+import { notify, openChat, openRoom, recoveryKept, rooms, stayConnected, Store } from './store'
 import { closeWindows, inView, PHONE } from './system'
 import type { AppState, RoomSummary } from './types'
 
@@ -25,6 +25,8 @@ export async function allowNotifications(): Promise<boolean> {
   if (!('Notification' in window)) return false
   const allowed = (await Notification.requestPermission()) === 'granted'
   permitted.set(allowed)
+  // What would come while the phone lies on the table needs a second word from the person.
+  if (allowed && stayConnected.get()) window.NacreScreen?.always()
   return allowed
 }
 
@@ -36,7 +38,7 @@ function askOnce() {
   if (!/Android/.test(navigator.userAgent) || !('Notification' in window) || localStorage.getItem('notifications-asked')) return
   if (!notify.get().on || !rooms.get()?.length || !recoveryKept.get() || !inView()) return
   localStorage.setItem('notifications-asked', 'true')
-  if (Notification.permission !== 'granted') void allowNotifications().catch(() => {})
+  void allowNotifications().catch(() => {})
 }
 
 /** Shows what's new while the app runs. Nothing about it leaves the device. */

@@ -174,7 +174,7 @@ await step(['U3'], 'Empty states say what to do', async () => {
 // Android's question lies on top of the app as soon as there's a chat, so someone has to answer it while the next step runs.
 let answered
 await step(['C2', 'C3', 'C5'], 'A chat starts, the invitation is accepted, and the first message is there', async () => {
-  answered = phone === 'android' ? tomas.app.allow('POST_NOTIFICATIONS') : null
+  answered = phone === 'android' ? tomas.app.allow('POST_NOTIFICATIONS', 'BATTERY') : null
   await invite(mira, 'tomas', 'Tomás')
   await mira.say('Hej Tomás! Did you find the boat?')
   await T.getByTestId('invite').waitFor()
@@ -191,7 +191,7 @@ await step(['C2', 'C3', 'C5'], 'A chat starts, the invitation is accepted, and t
   await M.locator('.meta .read').first().waitFor()
 })
 if (phone === 'android') {
-  await step(['U4'], 'Android asks once whether the app may show notifications', async () => {
+  await step(['U4'], 'Android asks whether the app may show notifications, and stay connected while the phone lies on the table', async () => {
     check(await answered, 'the app never asked')
   })
 }
@@ -450,6 +450,32 @@ if (phone === 'android') {
     adb('am', 'start', '-n', `${app}/.MainActivity`)
     await tomas.sees('Are you still there?')
     await until(async () => !notices().some((one) => /New message/.test(one)), 'the notice stays after the message was read')
+  })
+  await step(['U4', 'U5'], 'Messages and calls reach an Android phone that lies on the table with its screen dark', async () => {
+    const adb = (...args) => askPhone(['shell', ...args], { maxBuffer: 1 << 26 }).toString()
+    const notices = () => adb('dumpsys', 'notification', '--noredact').split('NotificationRecord(').slice(1).filter((one) => one.includes('pkg=io.github.orion2809.nacre')).map((one) => one.match(/android\.text=\w+ \((.*)\)/)?.[1] ?? '')
+    adb('dumpsys', 'battery', 'unplug')
+    adb('input', 'keyevent', 'SLEEP')
+    await wait(2000)
+    try {
+      const said = adb('dumpsys', 'deviceidle', 'force-idle', 'deep')
+      check(/idle/i.test(said), `the phone doesn’t sleep: ${said}`)
+      await wait(5000)
+      await mira.say('Good night')
+      await until(async () => notices().includes('New message'), 'no notice of the message', 60_000)
+      await mira.button('Voice call').click()
+      await until(async () => notices().includes('Voice call'), 'no notice of the call', 40_000)
+      await mira.button('Leave the call').click()
+      const state = adb('dumpsys', 'deviceidle', 'get', 'deep').trim()
+      check(/IDLE/.test(state), `the phone woke up by itself: ${state}`)
+    } finally {
+      adb('dumpsys', 'deviceidle', 'unforce')
+      adb('dumpsys', 'battery', 'reset')
+      adb('input', 'keyevent', 'WAKEUP')
+      adb('wm', 'dismiss-keyguard')
+      adb('am', 'start', '-n', 'io.github.orion2809.nacre/.MainActivity')
+    }
+    await tomas.sees('Good night')
   })
   await step(['U5'], 'Swept out of the list of open apps, the app opens again', async () => {
     await tomas.app.reopen(async () => {}, tomas.app.sweep)

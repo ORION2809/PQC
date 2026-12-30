@@ -404,7 +404,10 @@ function NotificationsPage() {
           notify.set({ ...now, on })
         }} />
         <Switch label="Show names and messages in them" hint="Otherwise they only say that there’s something new." on={now.show_content} disabled={!on} onChange={(show_content) => notify.set({ ...now, show_content })} />
-        {window.NacreScreen && <Switch label="Stay connected" hint="Messages and calls reach you while another app is open. Android shows a small notice for it." on={on && connected} disabled={!on} onChange={stayConnected.set} />}
+        {window.NacreScreen && <Switch label="Stay connected" hint="Messages and calls reach you while another app is open. Android shows a small notice for it." on={on && connected} disabled={!on} onChange={(on) => {
+          stayConnected.set(on)
+          if (on) window.NacreScreen!.always()
+        }} />}
       </section>
       <section className="card">
         <Switch label="Read receipts" hint="Others see when you’ve read their messages. An answer shows it too." on={receipts} onChange={(on) => {

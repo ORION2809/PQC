@@ -56,18 +56,20 @@ const PLATFORMS = {
       for (const port of PORTS) adb(['reverse', `tcp:${port}`, `tcp:${port}`])
       // The app asks for each of these when it's needed. A test that wants to see that answers it itself.
       for (const one of process.env.NACRE_ASKS ? [] : ['CAMERA', 'RECORD_AUDIO', 'POST_NOTIFICATIONS']) adb(['shell', 'pm', 'grant', APP, `android.permission.${one}`])
+      if (!process.env.NACRE_ASKS) adb(['shell', 'dumpsys', 'deviceidle', 'whitelist', `+${APP}`])
       adb(['shell', 'am', 'start', '-n', `${APP}/.MainActivity`])
     },
     back: async () => void adb(['shell', 'input', 'keyevent', 'BACK']),
-    /** Answers what Android asks for the app. Says whether it asked. */
-    async allow(permission) {
-      const granted = () => new RegExp(`${permission}: granted=true`).test(adb(['shell', 'dumpsys', 'package', APP], { maxBuffer: 1 << 26 }).toString())
-      for (const end = Date.now() + 60_000; Date.now() < end && !granted(); await wait(1000)) {
-        const screen = adb(['shell', 'rm -f /sdcard/nacre.xml; uiautomator dump /sdcard/nacre.xml > /dev/null; cat /sdcard/nacre.xml 2> /dev/null; true'], { maxBuffer: 1 << 26 }).toString()
-        const [, x, y, right, bottom] = screen.match(/permission_allow_(?:foreground_only_)?button"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/)?.map(Number) ?? []
-        if (right) adb(['shell', 'input', 'tap', `${(x + right) >> 1}`, `${(y + bottom) >> 1}`])
+    /** Says yes to what Android asks, until the app may do all of this. Says whether it may. */
+    async allow(...wanted) {
+      const ask = (...args) => adb(['shell', ...args], { maxBuffer: 1 << 26 }).toString()
+      const all = () => wanted.every((one) => (one === 'BATTERY' ? ask('dumpsys', 'deviceidle', 'whitelist').includes(APP) : new RegExp(`${one}: granted=true`).test(ask('dumpsys', 'package', APP))))
+      for (const end = Date.now() + 90_000; Date.now() < end && !all(); await wait(1000)) {
+        const screen = ask('rm -f /sdcard/nacre.xml; uiautomator dump /sdcard/nacre.xml > /dev/null; cat /sdcard/nacre.xml 2> /dev/null; true')
+        const [, x, y, right, bottom] = screen.match(/(?:permission_allow_(?:foreground_only_)?button|android:id\/button1)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/)?.map(Number) ?? []
+        if (right) ask('input', 'tap', `${(x + right) >> 1}`, `${(y + bottom) >> 1}`)
       }
-      return granted()
+      return all()
     },
     picture: () => adb(['exec-out', 'screencap', '-p'], { maxBuffer: 1 << 26 }),
     stop: () => adb(['shell', 'am', 'force-stop', APP]),
