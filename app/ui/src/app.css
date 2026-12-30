@@ -534,6 +534,12 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .bubble.picture .meta { padding-right: 0.5rem; padding-bottom: 0.125rem; }
 .bubble.picture:not(:has(> .body)):not(:has(> .quoted)) .meta { position: absolute; right: 0.625rem; bottom: 0.625rem; padding: 0.125rem 0.5rem; border-radius: 0.75rem; background: rgb(4 22 23 / 0.62); color: #fff; backdrop-filter: blur(6px); }
 .body { white-space: pre-wrap; }
+/* In Arabic or Hebrew a sentence begins on the right, whatever else stands in it, and each line for itself. */
+.body, .mention, .quoted > *, .editing small, .preview, .message-name, .chat-top b, .conversation-title b, .person b, .file b, .details-head h3, .call-name, .call > header b, .incoming b, .small-call b { unicode-bidi: plaintext; }
+.bubble:has(> .body[dir='rtl']) { text-align: right; }
+.preview[dir='rtl'] { unicode-bidi: isolate; }
+.preview[dir='rtl'], .quoted > *, .chat-top b, .conversation-title b, .person b { text-align: left; }
+.quoted > [dir='rtl'] { text-align: right; }
 .mention { font-weight: 620; color: var(--accent-text); }
 [data-own='true'] .mention { color: inherit; text-decoration: underline; text-decoration-color: var(--own-soft); text-underline-offset: 2px; }
 .meta { float: right; display: inline-flex; align-items: center; gap: 0.25rem; margin: 0.375rem 0 -0.0625rem 0.75rem; font-size: 0.6875rem; line-height: 1rem; color: var(--faint); user-select: none; font-variant-numeric: tabular-nums; }

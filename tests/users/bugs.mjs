@@ -4539,6 +4539,33 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { await ann.page.evaluate(() => window.asItWas?.()); for (const g of [ann, ben, cleo]) if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
     },
   },
+  B243: {
+    words: 'In an Arabic or Hebrew message with an English word the parts of the sentence stand in the wrong order, and the list of chats shows the end of a long one instead of its beginning',
+    async run({ ann, cleo }, c) {
+      const text = 'هل رأيت Nacre 2.0؟ نعم!', long = 'هذه رسالة طويلة جدا لا تتسع في سطر واحد من قائمة المحادثات، ولذلك يجب أن تظهر بدايتها هناك وليس نهايتها كما كان يحدث من قبل في التطبيق'
+      const room = await c.together(ann.owner, [cleo.owner], 'From the right')
+      // Where a letter of the text stands on the screen, in the last bubble or in the list.
+      const at = (where, word) => ann.page.evaluate(([where, word]) => {
+        const box = [...document.querySelectorAll(where)].at(-1), walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT)
+        for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+          const from = node.data.indexOf(word); if (from < 0) continue
+          const range = document.createRange(); range.setStart(node, from); range.setEnd(node, from + word.length)
+          const { left, right } = range.getBoundingClientRect(), edge = box.getBoundingClientRect()
+          return { left, right, shown: left >= edge.left - 1 && right <= edge.right + 1 }
+        }
+        return null
+      }, [where, word])
+      await ann.enter(room); await ann.field.fill(text)
+      await ann.button('Send').click(); await until(() => at('.bubble .body', 'Nacre'), 8000); await wait(500)
+      const first = await at('.bubble .body', 'هل'), middle = await at('.bubble .body', 'Nacre'), last = await at('.bubble .body', '!')
+      await ann.field.fill(long); await ann.button('Send').click(); await until(() => at('.bubble .body', 'هذه'), 8000); await wait(800)
+      const list = `.chat-row[aria-current] .preview`, begins = await at(list, 'هذه'), ends = await at(list, 'التطبيق')
+      await ann.field.fill('Plain (English) words!'); await ann.button('Send').click(); await until(() => at('.bubble .body', 'Plain'), 8000)
+      const plain = (await at('.bubble .body', 'Plain')).left < (await at('.bubble .body', '!')).left
+      const right = first.left > middle.right - 1 && middle.left > last.right - 1
+      return { there: !right || !begins?.shown || ends?.shown || !plain, seen: { right, begins, ends, plain } }
+    },
+  },
   B237: {
     words: 'The headset is pulled out in the middle of a call, there’s no other microphone, and the app doesn’t say that nobody hears the person any more',
     async run({ ann, cleo }, c) {

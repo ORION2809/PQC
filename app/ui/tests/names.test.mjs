@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { elsewhere, fileName, fold, folded, links, mentionedIn, pieces, plainName, steady, tidy, twins, unmarked } from '../src/names.ts'
+import { direction, elsewhere, fileName, fold, folded, links, mentionedIn, pieces, plainName, steady, tidy, twins, unmarked } from '../src/names.ts'
 
 test('A file’s name is only a name', () => {
   for (const [given, wanted] of [
@@ -175,4 +175,9 @@ test('No pattern looks at what stands before it: the page would stay empty on iO
 test('Nobody can be called what the app calls the person who reads it', () => {
   for (const name of ['You', 'you', 'Yоu', 'ＹＯＵ', 'Y\u200bou']) assert.ok(twins([{ user: '@m:x', name }, { user: '@a:x', name: 'Ann' }]).has('@m:x'), name)
   assert.ok(!twins([{ user: '@m:x', name: 'Young' }]).size)
+})
+
+test('the first letter says from which side a text is written', () => {
+  for (const text of ['مرحبا Ann', '- שלום', '(1) نعم', '😀 سلام']) assert.equal(direction(text), 'rtl', text)
+  for (const text of ['Hello مرحبا', '123', '', undefined, null, 'నమస్తే', '你好']) assert.equal(direction(text), undefined, String(text))
 })

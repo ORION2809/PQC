@@ -3,7 +3,7 @@ import { type KeyboardEvent, useDeferredValue, useEffect, useMemo, useRef, useSt
 import { Avatar, Button, composing, Confirm, Dots, Empty, IconButton, Mark, Menu, spot, useHold } from '../parts/basics'
 import { run } from '../engine'
 import { gist, OVER, people, shortName, when } from '../format'
-import { folded, twins } from '../names'
+import { direction, folded, twins } from '../names'
 import { missedCall } from '../notes'
 import { app, attempt, connection, leftOver, ofAccount, openChat, openRoom, readReceipts, rooms, stillWaits, today, typing, useStore } from '../store'
 import type { Content, RoomSummary } from '../types'
@@ -77,7 +77,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
       </header>
       <div className="search">
         <Search size={17} aria-hidden />
-        <input type="search" placeholder="Search chats and messages" aria-label="Search chats and messages" value={query} onChange={(event) => { goal.current = null; setQuery(event.target.value) }} onKeyDown={(event) => {
+        <input type="search" dir="auto" placeholder="Search chats and messages" aria-label="Search chats and messages" value={query} onChange={(event) => { goal.current = null; setQuery(event.target.value) }} onKeyDown={(event) => {
           if (composing(event) || (event.key !== 'ArrowDown' && (event.key !== 'Enter' || !query.trim()))) return
           event.preventDefault()
           // On a phone, Enter only puts the keyboard away.
@@ -134,7 +134,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
                     <Avatar name={message.room_name} seed={message.room} />
                     <span className="chat-main">
                       <span className="chat-top"><b>{message.room_name}</b><time>{when(message.at)}</time></span>
-                      <span className="chat-bottom"><span className="preview">{message.sender === state.user_id ? 'You: ' : ''}{gist(message.content, state.user_id)}</span></span>
+                      <span className="chat-bottom"><span className="preview" dir={direction(message.content.text)}>{message.sender === state.user_id ? 'You: ' : ''}{gist(message.content, state.user_id)}</span></span>
                     </span>
                   </button>
                 </li>
@@ -221,7 +221,7 @@ function ChatRow({ room, twin, me, index, onMenu }: { room: RoomSummary; twin: b
             {room.at && <time>{when(room.at)}</time>}
           </span>
           <span className="chat-bottom">
-            <span className="preview">
+            <span className="preview" dir={room.over || writing ? undefined : direction(draft && !open ? draft : preview?.content.text)}>
               {room.over ? OVER : writing ? <i className="writing">{room.direct ? 'typing' : 'someone is typing'}<Dots /></i> : draft && !open ? <><i className="draft">Draft:</i> {draft}</> : preview ? <>{['message', 'deleted'].includes(preview.content.kind) ? who : ''}{missedCall(room) ?? gist(preview.content, me, preview.sender, preview.name)}</> : room.at ? '' : 'No messages yet'}
             </span>
             {preview?.state === 'failed' && <span className="failed-dot" title="Not sent">!</span>}

@@ -5,7 +5,7 @@ import { run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, length, machine, membership, profileChange, size, thumbnail, shortName } from '../format'
 import { callWords, setting } from '../notes'
 import { hold as keep, mediaUrl, plays, useMedia, useNotHere } from '../media'
-import { elsewhere, fileName, links, pieces, plainName, steady } from '../names'
+import { direction, elsewhere, fileName, links, pieces, plainName, steady } from '../names'
 import { attempt, say } from '../store'
 import { openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote } from '../types'
@@ -228,7 +228,7 @@ function Quoted({ quote, over, me, called, onJump }: { quote: Quote; over: boole
   return (
     <button type="button" className="quoted" onClick={() => onJump(quote.event)}>
       <b>{quote.own ? 'You' : (quote.sender ? called(quote.sender, quote.name) : (quote.name ?? 'Earlier message'))}</b>
-      <span>{over ? 'Message disappeared' : quote.content ? gist(quote.content, me) : 'Not loaded'}</span>
+      <span dir={over ? undefined : direction(quote.content?.text)}>{over ? 'Message disappeared' : quote.content ? gist(quote.content, me) : 'Not loaded'}</span>
     </button>
   )
 }
@@ -246,7 +246,7 @@ function Body({ item, nameOf }: { item: Item; nameOf: (user: string) => string }
     default:
       return <span className="body">This version of Nacre can’t show this.</span>
   }
-  const text = item.text ? <span className="body">{linked(item.text, item.mentions, nameOf)}</span> : null
+  const text = item.text ? <span className="body" dir={direction(item.text)}>{linked(item.text, item.mentions, nameOf)}</span> : null
   if (item.type === 'text' || !item.file) return text
   return (
     <>

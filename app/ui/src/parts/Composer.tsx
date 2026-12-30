@@ -4,7 +4,7 @@ import { flushSync } from 'react-dom'
 import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
-import { fileName, folded, mentionedIn } from '../names'
+import { direction, fileName, folded, mentionedIn } from '../names'
 import { app, attempt, draftOf, handOver, keepDraft, keepVoice, say, sendVoice, unsentVoices, useStore } from '../store'
 import { watchDrops } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
@@ -322,7 +322,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
         <div className="editing">
           <span>
             <b>{editing.kind === 'edit' ? 'Edit message' : `Reply to ${editing.item.own ? 'yourself' : (editing.item.name ?? nameOf(editing.item.sender))}`}</b>
-            <small>{gist(editing.item, me)}</small>
+            <small dir={direction(editing.item.text)}>{gist(editing.item, me)}</small>
           </span>
           <IconButton icon={X} label="Stop" size={17} onClick={() => onEditing(null)} />
         </div>
@@ -333,6 +333,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
         <input ref={picker} type="file" multiple hidden data-testid="files" onChange={(event) => { add(event.target.files); event.target.value = '' }} />
         <div className="composer-field">
           <textarea
+            dir="auto"
             ref={box}
             rows={1}
             value={text}
@@ -497,7 +498,7 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
           </figure>
         ))}
       </div>
-      <input value={caption} onChange={(event) => setCaption(event.target.value)} placeholder="Add a caption" aria-label="Caption" onKeyDown={onEnter(send)} autoFocus />
+      <input dir="auto" value={caption} onChange={(event) => setCaption(event.target.value)} placeholder="Add a caption" aria-label="Caption" onKeyDown={onEnter(send)} autoFocus />
       {pictures && (
         <label className="check"><input type="checkbox" checked={original} onChange={(event) => setOriginal(event.target.checked)} />
           <span>Send the original<small>It keeps what the camera wrote into it, like the place and the device.</small></span></label>
