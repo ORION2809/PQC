@@ -122,7 +122,7 @@ export async function check({ world, book, people, note, shots }) {
         const right = may.get(one.event)
         if (right && !right.may && !right.sameTime && !one.quiet && !one.own) add('reads-without-right', 'Someone who isn’t in the group reads a message', { ...where, private: true, seen: one })
         const sent = byId.get(one.event)
-        if (one.quiet && /doesn’t have the key/.test(one.text)) {
+        if (one.quiet && /doesn’t have the key|just as you were added/.test(one.text)) {
           const sender = byUser.get(sent?.sender)
           const before = g.approved && sent?.at < g.approved
           // Written in the last moments of a phone that is gone, and its keys with it.

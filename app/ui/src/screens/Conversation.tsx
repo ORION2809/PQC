@@ -468,6 +468,8 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
   const absent = useStore(absences)
   const outOfSight = (atEnd && shown.length > 0) || start > 0
 
+  /** When this person was invited and came in. */
+  const came = shown.filter((item) => item.kind === 'membership' && item.person === me && ['Invited', 'Joined', 'InvitationAccepted'].includes(item.change ?? '')).map((item) => item.at)
   return (
     <>
       <div className="timeline" ref={box} onScroll={onScroll} tabIndex={0} role="log" aria-label="Messages">
@@ -494,6 +496,7 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
                 firstOfGroup={begins || !together(before)}
                 lastOfGroup={!together(after)}
                 twin={same.has(item.sender)}
+                early={item.kind === 'undecryptable' && came.some((at) => item.at > at - 3000 && item.at < at + 30_000)}
                 readBy={item.read_by?.length ? item.read_by : NOBODY}
                 read={index <= readTo}
                 ended={calls.get(item.id)}

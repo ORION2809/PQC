@@ -1108,7 +1108,7 @@ await step(['A2', 'P6'], 'A second device is approved with the recovery key and 
   await second.say('Sent from my new phone')
   await tomas.chat('Mira').click()
   await tomas.sees('Sent from my new phone')
-  await until(async () => (await second.page.getByText('doesn’t have the key').count()) === 0, 'some history is missing')
+  await until(async () => (await second.page.getByText(/doesn’t have the key|just as you were added/).count()) === 0, 'some history is missing')
 })
 await step(['A3'], 'The device list renames and removes a device', async () => {
   await settings(mira, 'Devices')

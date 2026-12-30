@@ -4413,7 +4413,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         await cleo.enter(room)
         const opened = await until(async () => (await cleo.messages()).some((one) => one.text === 'the second one'), 25_000)
         const shown = (await cleo.messages()).map((one) => one.text).slice(-6)
-        return { there: opened ? false : /doesn’t have the key/.test(shown.at(-1)) || null, seen: { joined: joined.map((one) => one?.room ? 'done' : one), shown } }
+        return { there: opened ? false : /doesn’t have the key|just as you were added/.test(shown.at(-1)) || null, seen: { joined: joined.map((one) => one?.room ? 'done' : one), shown } }
       } finally { line.late = null; line.set('good') }
     },
   },
@@ -4566,6 +4566,25 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !right || !begins?.shown || ends?.shown || !plain, seen: { right, begins, ends, plain } }
     },
   },
+  B244: {
+    words: 'A message that is written before its sender’s app knows of a new member stays closed for them, and says only that the device doesn’t have the key, as if something were broken',
+    async run({ ann, ben, cleo }, c) {
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const room = await c.together(ann.owner, [ben.owner], 'Just added')
+      try {
+        await ask(ben, 'timeline.send', { room, text: 'before anybody new', mentions: [] }); await wait(1000)
+        // Ben's app can send, but hears nothing new.
+        ben.engine.line.set('nonews'); await wait(400)
+        await ask(ann, 'rooms.invite', { room, user: cleo.owner.user })
+        if (!(await until(async () => (await cleo.rooms())?.some((one) => one.id === room && one.invited), 20_000))) return { there: null, seen: 'no invitation came' }
+        await ask(cleo, 'rooms.accept', { room }); const said = await ask(ben, 'timeline.send', { room, text: 'hello everyone', mentions: [] })
+        await cleo.enter(room)
+        const words = () => cleo.page.evaluate(() => [...document.querySelectorAll('.bubble.quiet .body')].map((one) => one.textContent.trim()))
+        const shown = await until(async () => { const all = await words(); return all.length && all }, 20_000)
+        return { there: !shown ? null : !shown.some((one) => /just as you were added/.test(one)), seen: { said, shown } }
+      } finally { ben.engine.line.set('good') }
+    },
+  },
   B237: {
     words: 'The headset is pulled out in the middle of a call, there’s no other microphone, and the app doesn’t say that nobody hears the person any more',
     async run({ ann, cleo }, c) {
@@ -4670,7 +4689,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await wait(2000)
       const shown = (await ben.messages()).map((one) => one.text)
       await late(0)
-      return { there: read && back ? shown.some((text) => /doesn’t have the key/.test(text)) : null, seen: { read: Boolean(read), back: Boolean(back), shown } }
+      return { there: read && back ? shown.some((text) => /doesn’t have the key|just as you were added/.test(text)) : null, seen: { read: Boolean(read), back: Boolean(back), shown } }
     },
   },
   B204: {
@@ -4692,7 +4711,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       for (let k = 0; k < 4; k++) { await ask(ben, 'timeline.older', { room }); await wait(500) }
       await wait(2000)
       const shown = (await ben.messages()).map((one) => one.text)
-      return { there: read && back ? shown.some((text) => /doesn’t have the key/.test(text)) : null, seen: { read: Boolean(read), back: Boolean(back), shown } }
+      return { there: read && back ? shown.some((text) => /doesn’t have the key|just as you were added/.test(text)) : null, seen: { read: Boolean(read), back: Boolean(back), shown } }
     },
   },
   B205: {
