@@ -96,6 +96,9 @@ function install(file) {
 /** From the list of downloads, with everything that Android asks on the way. */
 async function installByHand(file) {
   adb('push', file, '/sdcard/Download/Nacre-android.apk')
+  // A browser tells Android of a file when it's there. A list that was opened before stays empty.
+  shell('am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', 'file:///sdcard/Download/Nacre-android.apk')
+  await until(() => shell('content', 'query', '--uri', 'content://media/external/downloads', '--projection', '_display_name', '|| true').includes('Nacre-android.apk'), 'Android doesn’t list the file', 60_000)
   shell('am', 'start', '-a', 'android.intent.action.VIEW_DOWNLOADS')
   let shown = 0
   const tap = async (...names) => {
@@ -245,7 +248,7 @@ try {
   // A phone that runs out of memory ends the process that draws the page. The app comes back by itself.
   await wait(15_000)
   const was = shell('pidof', APP)
-  shell('pkill -9 -f sandboxed_proces[s]')
+  shell('pkill -9 -f sandboxed_proces[s] || true')
   await until(() => { const now = shell('pidof', APP, '|| true'); return now && now !== was }, 'the app stays away after Android ended its page', 60_000)
   phone = await open(words, false)
   await phone.chat('Mira').click()
