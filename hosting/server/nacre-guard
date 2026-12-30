@@ -55,14 +55,14 @@ if [ "$all" -ge "$most" ] && { [ "$all" -ge $((before + most / 10)) ] || [ "$all
       union all select user_id, 100 from push_rules_stream
       -- One for each chat, each time a device gets another name or other keys.
       union all select user_id, pg_column_size(c.*) from device_lists_changes_in_room c
-      -- Synapse writes a chat's whole list of settings down again after every hundred changes. It's
-      -- due to whoever changed the most.
+      -- Synapse writes a chat's whole list of settings down again after every hundred changes, also
+      -- after some that it refuses. In a chat with a very long list that's due to whoever made it so.
       union all select sender, size from (
         select room_id, sum(pg_column_size(s.*) + 100) as size from state_groups_state s group by room_id
-      ) lists cross join lateral (
-        select sender from events where events.room_id = lists.room_id and state_key is not null
-        group by sender order by count(*) desc limit 1
-      ) most
+      ) lists join (
+        select room_id, sender from current_state_events join events using (event_id, room_id)
+        group by room_id, sender having count(*) > ${NACRE_LIST_ENTRIES:-500}
+      ) long using (room_id)
       union all select sender, pg_column_size(json) + pg_column_size(internal_metadata) from events join event_json using (event_id)
     )
     select rtrim(translate(encode(convert_to(split_part(substr(who, 2), ':', 1), 'utf8'), 'base64'), E'\n', ''), '=') || ' ' || who

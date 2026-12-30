@@ -95,6 +95,7 @@ _, room = ask("POST", f"{CLIENT}/createRoom", {"invite": [ben["user_id"]]}, ann[
 ask("POST", f"{CLIENT}/join/{room['room_id'].replace('!', '%21')}", {}, ben["access_token"])
 fits(ask("GET", profile, token=ann["access_token"])[0] == 200, "also in a chat with that person")
 fits(ask("GET", f"{CLIENT}/register/available?username=ann")[0] == 404, "nobody is told which names are taken")
+fits(ask("POST", f"{CLIENT}/knock/{room['room_id'].replace('!', '%21')}", {}, ben["access_token"])[0] == 404, "nobody knocks at a chat")
 fits(ask("POST", f"{CLIENT}/pushers/set", {}, ann["access_token"])[0] == 404, "the server calls no other computer")
 
 device = f"{CLIENT}/sendToDevice/m.room.encrypted/"
@@ -180,6 +181,9 @@ for table, columns, row in (
     fits(setting(1, ben)[0] == 200, "someone else is below it")
     sql(f"insert into {table} ({columns}) select {row} from generate_series(1, 100000) n")
     guard(NACRE_STORED_MB="8")
+    if "group" in table:
+        fits(setting(1, ben)[0] == 200, "in a chat like any other a long list is nobody's fault")
+        guard(NACRE_STORED_MB="8", NACRE_LIST_ENTRIES="3")
     fits(setting(1, ben)[0] == 403, "what the server writes down because of someone counts for them, too")
     sql(f"delete from {table} where {'state_group = -1' if 'group' in table else 'stream_id < 0'}")
     guard(NACRE_STORED_MB="8")
@@ -202,6 +206,9 @@ fits(claims["exp"] - time.time() <= 61, "a ticket is good for a minute", claims)
 found = often(40, lambda _: ticket(ann))
 fits(found[200] >= 15 and found[429] >= 10, "one person gets so many tickets and no more", found)
 fits(ticket(ben)[0] == 200, "which nobody else notices")
+start = time.time()
+found = often(125, lambda i: ask("POST", f"{CLIENT}/join/%21made-up{i}", {}, ben["access_token"]))
+fits(time.time() - start > 15, "many tries to join a chat have to wait", [found, time.time() - start])
 found = often(250, lambda _: ticket(ann, "made up"))
 fits(found[401] >= 60 and found[429] >= 60, "nor does the server look up any number of made-up proofs", found)
 

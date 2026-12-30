@@ -76,9 +76,9 @@ https://@NAME@:8443 {
 		root * /var/www/nacre/about
 		file_server
 	}
-	# The app needs neither. One tells anyone which names are taken, the other makes the server call
-	# other computers.
-	@unused path_regexp ^/_matrix/client/.*/(register/available|pushers/set)$
+	# The app needs none of them. One tells anyone which names are taken, one makes the server call
+	# other computers, and one asks to be let into a chat whose address somebody happens to know.
+	@unused path_regexp ^/_matrix/client/.*/(register/available|pushers/set|knock/[^/]+)$
 	handle @unused {
 		header Content-Type application/json
 		respond `{"errcode":"M_UNRECOGNIZED","error":"Not on this server"}` 404
