@@ -250,6 +250,8 @@ export async function check({ world, book, people, note, shots }) {
     const events = await g.stored(one.room)
     const depths = new Map((truth.get(one.room) ?? []).map(({ id, depth }) => [id, depth]))
     const known = events?.map((id) => depths.get(id)).filter((depth) => depth !== undefined)
+    const at = one.check === 'missing' ? one.seen.at : one.seen.near.reduce((late, { at }) => Math.max(late, at ?? 0), 0)
+    one.seen.log = g.about(at)
     one.seen.stored = !events ? null : one.check === 'missing' ? events.includes(one.seen.event) : known.every((depth, index) => !index || depth >= known[index - 1])
   }
   return found

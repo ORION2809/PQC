@@ -152,7 +152,7 @@ async function trouble(end) {
     await wait(dice.between(4000, 16_000) / much)
     if (resting) continue
     const g = dice.pick(all)
-    const what = dice.weigh([['cut', 5], ['lossy', 5], ['slow', 3], ['hang', 3], ['moved', 3], ['full', 0.8], ['server', 1], ['killserver', 0.7], ['media', 1.2]])
+    const what = dice.weigh([['cut', 5], ['lossy', 5], ['slow', 3], ['hang', 3], ['moved', 3], ['sluggish', 3], ['full', 0.8], ['server', 1], ['killserver', 0.7], ['media', 1.2]])
     const ms = dice.between(3000, 25_000)
     write({ kind: 'trouble', what, gadget: g.name, ms })
     counts[`trouble: ${what}`] = (counts[`trouble: ${what}`] ?? 0) + 1
@@ -165,6 +165,13 @@ async function misfortune(what, g, ms) {
     g.troubled = Date.now()
     // The others go on meanwhile, so nobody waits for this one.
     void wait(ms).then(() => { if (!resting) g.engine.line.set('good'); lastTrouble = Math.max(lastTrouble, Date.now() - 25_000) })
+  } else if (what === 'sluggish') {
+    // A real phone can't be made slower from here.
+    if (g.kind) return
+    const answersWithin = (most) => g.page.evaluate((most) => { window.ear.sluggish = most }, most).catch(() => {})
+    await answersWithin(1500)
+    void wait(ms).then(() => answersWithin(Number(process.env.NACRE_SLUGGISH ?? 0)))
+    lastTrouble = Math.max(lastTrouble, Date.now() + ms - 25_000)
   } else if (what === 'full') {
     g.engine.fullDisk(true)
     g.diskFull = [...(g.diskFull ?? []), Date.now()]

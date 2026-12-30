@@ -352,6 +352,8 @@ export const MOVES = {
         await g.field.fill(''); await g.field.click()
         for (const letter of text) { await page.keyboard.type(letter); await wait(350); if ((await g.look()).incoming) throw new Skip('someone calls') }
         const now = await g.look()
+        // The other one left, or a security identity changed: the app says so in the place of the box.
+        if (now.room === other && now.draft === null && (await page.locator('.conversation .blocked, .conversation .left, .conversation .changed').count())) throw new Skip('nothing can be written there any more')
         if (now.room !== other || now.draft !== text) return { finding: 'taken-away', words: 'Someone who writes while something else is on its way is taken away from there, or loses letters', seen: { what, other, room: now.room, draft: now.draft, text, dialogs: now.dialogs, call: now.call } }
         await g.field.fill('')
       } finally { if (was === 'good' && g.engine.line.mode === 'slow') g.engine.line.set('good') }
