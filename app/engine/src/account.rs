@@ -200,8 +200,19 @@ impl Engine {
                 done()
             }
             "app.lock" => {
+                #[derive(Deserialize)]
+                struct Lock {
+                    /// The last words that aren't saved yet. A phone can stop the page between two
+                    /// commands, and then the app would stay open.
+                    draft: Option<Value>,
+                }
+                let Lock { draft } = parse(args)?;
                 let _guard = self.0.switching.lock().await;
                 if self.0.vault.has_passcode()? {
+                    if let Some(draft) = draft {
+                        let saved = Box::pin(self.save_draft(draft));
+                        let _ = tokio::time::timeout(Duration::from_secs(2), saved).await;
+                    }
                     self.close().await;
                     *self.0.key.write().await = None;
                     self.emit("app.state", self.state().await?);

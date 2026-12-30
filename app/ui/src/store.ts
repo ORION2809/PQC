@@ -130,14 +130,13 @@ function saveDraft(room: string) {
   }
   run('timeline.save_draft', { room, text: toKeep(room) }).then(over, over)
 }
-/** What was typed in the last moment isn't saved yet. The app can't lock before it is, but it doesn't wait for ever. */
-export async function saveNow() {
-  if (!saving) return
+/** What was typed in the last moment and isn't saved yet. Whoever takes it here saves it. */
+export function unsaved() {
+  if (!saving) return undefined
   const { room, timer } = saving
   clearTimeout(timer)
   saving = null
-  const saved = run('timeline.save_draft', { room, text: toKeep(room) }).catch(() => {})
-  await Promise.race([saved, new Promise((done) => setTimeout(done, 2000))])
+  return { room, text: toKeep(room) }
 }
 /** Gives words to the engine, and says whether it took them. Until then they're kept on this device. */
 export async function handOver(room: string, words: string, send: () => Promise<boolean | undefined>) {

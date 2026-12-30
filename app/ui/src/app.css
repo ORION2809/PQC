@@ -225,7 +225,8 @@ kbd { display: inline-grid; place-items: center; min-width: 1.5rem; height: 1.5r
   .icon-button:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
   .icon-button.accent:hover { background: var(--accent); color: var(--accent-ink); filter: brightness(1.1); }
 }
-@media (pointer: coarse) { .icon-button { width: 2.75rem; height: 2.75rem; } }
+/* A finger stays the same with large letters, and they need the room. */
+@media (pointer: coarse) { .icon-button { width: min(2.75rem, 44px); height: min(2.75rem, 44px); } }
 
 .stack { display: flex; flex-direction: column; gap: 1.125rem; }
 .pair { display: flex; gap: 0.625rem; flex-wrap: wrap; }
@@ -291,7 +292,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .card-actions .button { min-height: 2.25rem; padding: 0 0.75rem; font-size: 0.875rem; }
 
 .choices { display: grid; gap: 0.5rem; }
-.choices.three { grid-template-columns: repeat(3, 1fr); }
+.choices.three { grid-template-columns: repeat(auto-fit, minmax(5.25rem, 1fr)); }
 .choices button { min-height: 2.875rem; padding: 0.5rem 0.875rem; border-radius: var(--r-m); box-shadow: inset 0 0 0 1px var(--line); background: var(--raised); font-weight: 550; transition: background var(--fast), box-shadow var(--fast); }
 .choices.three button { text-align: center; }
 .choices button[aria-checked='true'] { background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); color: var(--accent-text); }
@@ -344,7 +345,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .menu-entry:hover, .menu-entry:focus-visible { background: var(--hover); outline: none; }
 .menu-entry.danger, .menu-entry.danger svg { color: var(--danger); }
 .quick { display: flex; justify-content: space-between; padding: 0.125rem 0.125rem 0.375rem; margin-bottom: 0.25rem; border-bottom: 1px solid var(--line); }
-.quick button { width: 2.375rem; height: 2.375rem; border-radius: 50%; font-size: 1.375rem; line-height: 1; text-align: center; transition: scale var(--fast) var(--spring), background var(--fast); }
+.quick button { width: min(2.375rem, 13vw); height: min(2.375rem, 13vw); border-radius: 50%; font-size: 1.375rem; line-height: 1; text-align: center; transition: scale var(--fast) var(--spring), background var(--fast); }
 .quick button:hover { background: var(--hover); scale: 1.2; }
 
 .toasts { position: fixed; z-index: 60; inset: auto auto calc(var(--composer, 5rem + var(--bottom)) + 0.75rem) 50%; margin: 0; border: 0; padding: 0; background: none; color: inherit; overflow: visible; translate: -50%; display: flex; flex-direction: column; align-items: center; gap: 0.5rem; width: max-content; max-width: calc(100vw - 2rem); pointer-events: none; }
@@ -793,7 +794,9 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .incoming > span:not(.avatar) { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .incoming > .avatar { box-shadow: 0 0 0 3px rgb(255 255 255 / 0.14); animation: ripple 1.8s ease-in-out infinite; }
 .incoming b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1.0625rem; } .incoming small { opacity: 0.82; }
-.incoming .round { width: 3.125rem; height: 3.125rem; }
+.incoming .round { width: min(3.125rem, 50px); height: min(3.125rem, 50px); }
+/* With large letters on a small phone the buttons go below the name. */
+.incoming { flex-wrap: wrap; } .incoming > span:not(.avatar) { flex-basis: 5rem; } .incoming > .avatar + span + .round { margin-left: auto; } .incoming small { overflow-wrap: anywhere; }
 
 /* ----------------------------------------------------------- narrow screens */
 
@@ -815,6 +818,8 @@ button.row:hover:not(:disabled) { background: var(--hover); }
   .back { display: inline-grid; margin-left: -0.5rem; }
   .conversation > header { padding-right: 0.25rem; }
   .conversation-title { gap: 0.625rem; }
+  .conversation > header { container-type: inline-size; }
+  @container (max-width: 17rem) { .conversation-title .avatar { display: none; } }
   .timeline-inner { padding-inline: 0.75rem; }
   .beginning { margin-inline: 0.25rem; width: auto; }
   .composer { padding-inline: 0.5rem; padding-bottom: calc(0.5rem + var(--bottom)); }

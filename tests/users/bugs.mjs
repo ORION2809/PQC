@@ -239,8 +239,8 @@ const BUGS = {
       await g.home()
       await g.button('Settings').first().click().catch(() => {})
       await g.page.keyboard.press('Control+,')
-      await g.page.getByRole('button', { name: /^Account/ }).first().click()
-      await g.page.getByRole('button', { name: /recovery key/i }).first().click()
+      await wait(400); await g.page.getByRole('button', { name: /^Account/ }).first().click()
+      await wait(400); await g.page.getByRole('button', { name: /recovery key/i }).first().click()
       // Only the owner may do that.
       await g.page.getByLabel('Your password').fill(PASSWORD)
       await g.button('Go on').click()
@@ -3243,7 +3243,8 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       }, name)
       const mark = Date.now() % 10000
       await ann.enter(pair)
-      await drop(`one ${mark}.bin`); await wait(500); await drop(`two ${mark}.bin`); await wait(500)
+      // A slow machine shows the chat a moment before it takes files.
+      await wait(1500); await drop(`one ${mark}.bin`); await ann.page.getByRole('dialog').waitFor({ timeout: 5000 }); await wait(500); await drop(`two ${mark}.bin`); await wait(500)
       const shown = await ann.page.locator('.file-previews figure b').allTextContents()
       await ann.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click()
       await ann.page.getByRole('dialog').waitFor({ state: 'detached', timeout: 20_000 })
@@ -3292,9 +3293,11 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   },
   B149: {
     words: 'During a call, on a phone, the small call lies over what stands in place of the text box, like “Start a new one” or a warning with its buttons',
-    async run({ ben, cleo, pair }, c) {
-      const left = await c.together(ben.owner, [cleo.owner])
-      await ben.enter(left); await cleo.page.evaluate((room) => window.ear.run('rooms.leave', { room }), left)
+    async run({ ben, pair }, c) {
+      // Other tests have a chat of Ben and Cleo already.
+      const sol = (await c.add(`sol${Date.now() % 10000}`, ['desktop'])).gadgets[0]
+      const left = await c.together(ben.owner, [sol.owner])
+      await ben.enter(left); await sol.page.evaluate((room) => window.ear.run('rooms.leave', { room }), left)
       const button = ben.button('Start a new one')
       await button.waitFor({ timeout: 20_000 })
       await ben.enter(pair); await ben.button('Voice call').first().click()
@@ -3368,6 +3371,56 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       ann.engine.line.set('good')
       const lost = /hasn’t been sent yet/
       return { there: lost.test(before) || !lost.test(after), seen: { before, after } }
+    },
+  },
+  B153: {
+    words: 'With large letters on a small phone the chat’s name isn’t shown, the buttons of a call lie over who is calling, and one reaction and one colour are outside the screen',
+    async run({ ann, ben, pair }) {
+      const { page } = ben, before = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
+      const outside = (what) => page.locator(what).evaluateAll((all) => all.filter((one) => { const { left, right } = one.getBoundingClientRect(); return left < -1 || right > innerWidth + 1 }).map((one) => one.textContent || one.ariaLabel))
+      const size = async (value) => { await ben.button('Settings').last().click(); await wait(400); await page.locator('.settings .row', { hasText: 'Appearance' }).click(); await wait(400); await page.locator('.settings input[type=range]').fill(value); await wait(300) }
+      const seen = {}
+      try {
+        await ann.enter(pair); await ann.move('say', { room: pair, text: 'to react to' })
+        await ben.home(); await page.setViewportSize({ width: 320, height: 640 }); await size('1.4')
+        seen.colours = await outside('.settings .choices button')
+        await ben.home(); await ben.enter(pair); await wait(500)
+        seen.name = await page.locator('.conversation-title b').evaluate((one) => Math.round(one.getBoundingClientRect().width))
+        await page.locator('.bubble').last().click({ button: 'right' }); await page.locator('.quick button').first().waitFor(); await wait(300)
+        seen.reactions = await outside('.quick button')
+        await page.keyboard.press('Escape'); await ben.home()
+        await ann.enter(pair); await ann.button('Voice call').first().click()
+        await page.getByTestId('incoming').waitFor({ timeout: 20_000 }); await wait(900)
+        seen.call = await page.getByTestId('incoming').evaluate((box) => {
+          const name = box.querySelector('b').getBoundingClientRect(), range = document.createRange()
+          range.selectNodeContents(box.querySelector('b').parentElement)
+          const words = [...range.getClientRects()]
+          const over = [...box.querySelectorAll('button')].some((one) => { const b = one.getBoundingClientRect(); return words.some((w) => w.width && w.left < b.right && w.right > b.left && w.top < b.bottom && w.bottom > b.top) })
+          return { name: Math.round(name.width), over }
+        })
+      } finally {
+        await ann.button('Leave the call').first().click().catch(() => {}); await wait(800)
+        await page.setViewportSize(before); await ben.home().then(() => size('1')).catch(() => {}); await ben.home().catch(() => {})
+      }
+      return { there: Boolean(seen.colours.length || seen.reactions.length || seen.name < 40 || seen.call.name < 40 || seen.call.over), seen }
+    },
+  },
+  B154: {
+    words: 'On a small phone a page of the settings opens in its middle, where the list before it stood',
+    async run({ ben }) {
+      const { page } = ben, before = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
+      const at = () => page.locator('.dialog-content').last().evaluate((one) => [Math.round(one.scrollTop), one.scrollHeight - one.clientHeight])
+      try {
+        await ben.home(); await page.setViewportSize({ width: 360, height: 560 })
+        await ben.button('Settings').last().click(); await wait(400)
+        await page.locator('.dialog-content').last().evaluate((one) => one.scrollTo(0, one.scrollHeight)); await wait(200)
+        const list = await at()
+        await page.locator('.settings .row', { hasText: 'Account' }).click(); await wait(500)
+        const next = await at()
+        await ben.button('Back to settings').click(); await wait(300)
+        const back = await at()
+        return { there: list[0] < 40 || next[1] < 40 ? null : next[0] > 0 || back[0] !== list[0], seen: { list, next, back } }
+      } finally { await page.setViewportSize(before); await ben.home().catch(() => {}) }
     },
   },
 }

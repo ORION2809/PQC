@@ -1,5 +1,5 @@
 import { ArrowLeft, Bell, Camera, ChevronRight, FileText, KeyRound, Laptop, LockKeyhole, LogOut, Palette, Shield, ShieldAlert, ShieldCheck, ShieldX, Trash2, UserRound, UserX } from 'lucide-react'
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Avatar, Button, Confirm, Dialog, Field, onEnter, IconButton, Row, Switch } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { exactly, shortName } from '../format'
@@ -19,7 +19,14 @@ const TITLES: Record<Page, string> = {
 }
 
 export function Settings({ onClose }: { onClose: () => void }) {
-  const [page, setPage] = useState<Page>('main')
+  const [page, setShown] = useState<Page>('main')
+  // The next page begins at its top, and the list is where it was after coming back.
+  const shown = useRef<HTMLDivElement>(null), place = useRef(0)
+  const setPage = (next: Page) => {
+    if (page === 'main') place.current = shown.current?.parentElement?.scrollTop ?? 0
+    setShown(next)
+  }
+  useLayoutEffect(() => void shown.current?.parentElement?.scrollTo(0, page === 'main' ? place.current : 0), [page])
   const state = useStore(app)
   const profile = useProfile()
   const [leaving, setLeaving] = useState(false)
@@ -66,7 +73,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
   return (
     <Dialog title={TITLES[page]} onClose={onClose} wide>
       {page !== 'main' && <IconButton icon={ArrowLeft} label="Back to settings" look="dialog-back" onClick={() => setPage('main')} />}
-      <div className="settings" key={page}>{pages[page]()}</div>
+      <div ref={shown} className="settings" key={page}>{pages[page]()}</div>
       {leaving && (
         <Confirm title="Sign out?" action="Sign out" danger onDone={async (yes) => {
           if (yes) await attempt(run('account.logout'))

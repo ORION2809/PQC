@@ -430,15 +430,7 @@ impl Engine {
                 done()
             }
             "timeline.save_draft" => {
-                #[derive(Deserialize)]
-                struct Draft {
-                    room: OwnedRoomId,
-                    text: String,
-                }
-                let Draft { room, text } = parse(args)?;
-                let room = self.room(&active, &room)?;
-                let _turn = active.drafts.lock().await;
-                keep_draft(&room, text).await?;
+                self.save_draft(args).await?;
                 done()
             }
             "timeline.search" => {
@@ -731,6 +723,19 @@ impl Engine {
             return Err(keys.error(&names.join(", ")));
         }
         Ok(())
+    }
+
+    pub(crate) async fn save_draft(&self, args: Value) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Draft {
+            room: OwnedRoomId,
+            text: String,
+        }
+        let Draft { room, text } = parse(args)?;
+        let active = self.active().await?;
+        let room = self.room(&active, &room)?;
+        let _turn = active.drafts.lock().await;
+        keep_draft(&room, text).await
     }
 
     /// Don't send what nobody could open. A server that holds back keys, or
