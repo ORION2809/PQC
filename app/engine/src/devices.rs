@@ -110,22 +110,23 @@ pub(crate) async fn are_gone(active: &Active, devices: &[Device]) -> Result<()> 
 }
 
 /// Removes devices from the account with `remove`. From then on they get nothing from here, whatever
-/// the server says about them: the news of it takes a moment, and the server could keep it back.
+/// the server says about them: the news of it takes a moment, and the server could keep it back. It
+/// could also hide one just while it's removed, so they count by name.
 pub(crate) async fn remove(
     active: &Active,
     ids: &[OwnedDeviceId],
     remove: impl Future<Output = Result<()>>,
 ) -> Result<()> {
-    let client = &active.client;
-    // Asked first, because the news can be here before the answer, and then nobody knows their keys.
-    let mut theirs = own_other_devices(client).await?;
-    theirs.retain(|device| ids.iter().any(|id| id == device.device_id()));
     remove.await?;
-    let _turn = active.own_devices.lock().await;
-    for device in theirs {
-        device.keep_out().await.map_err(internal)?;
-    }
-    Ok(())
+    let encryption = active.client.encryption();
+    encryption.keep_out(ids).await.map_err(internal)
+}
+
+/// The names of the approved devices that were ever seen here and not signed out since.
+pub(crate) async fn seen(client: &Client) -> Result<Vec<OwnedDeviceId>> {
+    let known = saved(client).await?.unwrap_or_default();
+    let names = known.0.keys().filter_map(|mark| mark.split(' ').next());
+    Ok(names.map(Into::into).collect())
 }
 
 async fn save(client: &Client, known: &Known) -> Result<()> {

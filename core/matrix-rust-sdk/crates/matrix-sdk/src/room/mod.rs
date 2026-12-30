@@ -2586,7 +2586,7 @@ impl Room {
                 // Before the members are read: after a break the app waits here for the news of who
                 // has joined, because someone it doesn't know about would never get the key.
                 #[cfg(feature = "post-quantum")]
-                self.ask_send_guard().await?;
+                self.ask_send_guard(None).await?;
                 #[cfg(feature = "post-quantum")]
                 self.client.encryption().go_on_if_store_went_back().await?;
                 #[cfg(feature = "post-quantum")]
@@ -2622,9 +2622,9 @@ impl Room {
                 // Look again afterwards: someone may have come in between.
                 #[cfg(feature = "post-quantum")]
                 let response = async {
-                    self.ask_send_guard().await?;
+                    self.ask_send_guard(None).await?;
                     self.share_room_key().await?;
-                    self.ask_send_guard().await
+                    self.ask_send_guard(None).await.map(drop)
                 }
                 .await;
 
@@ -2666,11 +2666,15 @@ impl Room {
         Ok(())
     }
 
-    /// Whether the app still wants to send to this room.
+    /// Whether the app still wants to send to this room. For something that
+    /// belongs to an earlier message, it says what goes into the content.
     #[cfg(feature = "post-quantum")]
-    pub(crate) async fn ask_send_guard(&self) -> Result<()> {
-        let Some(guard) = self.client.inner.send_guard.get() else { return Ok(()) };
-        guard(self.clone()).await.map_err(|msg| {
+    pub(crate) async fn ask_send_guard(
+        &self,
+        belongs_to: Option<(String, OwnedEventId)>,
+    ) -> Result<serde_json::Map<String, serde_json::Value>> {
+        let Some(guard) = self.client.inner.send_guard.get() else { return Ok(Default::default()) };
+        guard(self.clone(), belongs_to).await.map_err(|msg| {
             use matrix_sdk_base::store::QueueWedgeError::GenericApiError;
             Error::SendQueueWedgeError(Box::new(GenericApiError { msg }))
         })

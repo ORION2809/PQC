@@ -550,12 +550,6 @@ impl Device {
         self.inner.set_local_trust(trust_state).await
     }
 
-    /// Not part of the upstream SDK: from now on this device gets nothing from
-    /// here, also if the server takes it from the list and shows it again.
-    pub async fn keep_out(&self) -> Result<(), CryptoStoreError> {
-        self.inner.keep_out().await
-    }
-
     /// Is the device cross-signed by its own user.
     pub fn is_cross_signed_by_owner(&self) -> bool {
         self.inner.is_cross_signed_by_owner()

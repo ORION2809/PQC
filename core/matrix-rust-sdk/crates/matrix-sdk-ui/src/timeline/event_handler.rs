@@ -747,6 +747,13 @@ impl<'a, 'o> TimelineEventHandler<'a, 'o> {
             Flow::Local { send_handle, .. } => {
                 Aggregation::new_local(own_id, kind, send_handle.clone())
             }
+            #[cfg(feature = "post-quantum")]
+            Flow::Remote { raw_event, .. } => {
+                let mut new = Aggregation::new(own_id, kind);
+                new.read_belongs_to(Some(raw_event));
+                new
+            }
+            #[cfg(not(feature = "post-quantum"))]
             Flow::Remote { .. } => Aggregation::new(own_id, kind),
         }
     }

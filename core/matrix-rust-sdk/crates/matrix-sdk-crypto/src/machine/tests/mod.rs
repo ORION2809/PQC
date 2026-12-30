@@ -111,6 +111,8 @@ mod deletions;
 #[cfg(feature = "post-quantum")]
 mod hybrid_identity;
 mod interactive_verification;
+#[cfg(feature = "post-quantum")]
+mod kept;
 mod megolm_sender_data;
 mod olm_encryption;
 #[cfg(feature = "post-quantum")]

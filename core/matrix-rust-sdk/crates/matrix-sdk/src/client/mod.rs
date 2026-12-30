@@ -179,10 +179,21 @@ type NotificationHandlerFn = Box<dyn Fn(Notification, Room, Client) -> Notificat
 
 /// Says whether a message may go to this room as the room is now, or why not.
 ///
+/// If it belongs to an earlier message, it says how and to which one, like
+/// `m.replace` or `m.annotation`. What it answers then goes into the content.
+///
 /// See [`Client::set_send_guard`].
 #[cfg(feature = "post-quantum")]
-pub type SendGuard =
-    Box<dyn Fn(Room) -> futures_core::future::BoxFuture<'static, Result<(), String>> + Send + Sync>;
+pub type SendGuard = Box<
+    dyn Fn(
+            Room,
+            Option<(String, OwnedEventId)>,
+        ) -> futures_core::future::BoxFuture<
+            'static,
+            Result<serde_json::Map<String, serde_json::Value>, String>,
+        > + Send
+        + Sync,
+>;
 
 /// Enum controlling if a loop running callbacks should continue or abort.
 ///

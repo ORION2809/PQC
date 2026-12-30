@@ -248,6 +248,8 @@ impl Engine {
                 if passcode.as_deref().is_some_and(is_short) {
                     return Err(Error::new("weak_passcode", "Use at least 6 characters."));
                 }
+                // Clearing this device makes a new key. The old one mustn't take its place again.
+                let _guard = self.0.switching.lock().await;
                 let key = self.key().await?;
                 if self.0.vault.has_passcode()? {
                     self.check_passcode(current).await?;
@@ -1061,6 +1063,7 @@ impl Engine {
             key_check: Default::default(),
             endings: Default::default(),
             backup: Default::default(),
+            backup_behind: Default::default(),
             own_devices: Default::default(),
             files: Default::default(),
             gone: Default::default(),
@@ -1069,6 +1072,7 @@ impl Engine {
             drafts: Default::default(),
             starting: Default::default(),
             names: Default::default(),
+            may_have: Default::default(),
             reads: crate::reads::Reads::load(&client).await,
             tasks: Default::default(),
         });
@@ -1446,6 +1450,7 @@ impl Engine {
         // The server could leave one out.
         let known = crate::trust::own_other_devices(client).await?;
         others.extend(known.iter().map(|device| device.device_id().to_owned()));
+        others.extend(crate::devices::seen(client).await?);
         others.retain(|device| Some(&**device) != own);
         if others.is_empty() {
             return Ok(());

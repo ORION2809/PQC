@@ -19,6 +19,8 @@
 
 mod account;
 mod group_sessions;
+#[cfg(feature = "post-quantum")]
+mod place;
 mod session;
 #[cfg(feature = "post-quantum")]
 mod session_signature;
@@ -26,6 +28,8 @@ mod signing;
 pub(crate) mod utility;
 
 pub use account::{Account, OlmMessageHash, PickledAccount, StaticAccountData};
+#[cfg(feature = "post-quantum")]
+pub(crate) use account::SessionType;
 pub(crate) use account::{OlmDecryptionInfo, note_used_session};
 pub use group_sessions::{
     BackedUpRoomKey, EncryptionSettings, ExportedRoomKey, ForwarderData, InboundGroupSession,
@@ -37,6 +41,8 @@ pub(crate) use group_sessions::{
     ShareState,
     sender_data_finder::{self, SenderDataFinder},
 };
+#[cfg(feature = "post-quantum")]
+pub use place::{BELONGS_TO, PLACE, place_of};
 #[cfg(feature = "post-quantum")]
 pub(crate) use session::ONLY_FOR_READING;
 pub use session::{PickledSession, Session};

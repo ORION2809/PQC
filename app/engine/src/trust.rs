@@ -126,6 +126,8 @@ const HOUR: Duration = Duration::from_secs(60 * 60);
 const TOLD: &str = "nacre.told.";
 
 const BACKUP_KEY_EVENT: &str = "io.github.orion2809.backup_key";
+/// Such a key from another device, until the server let this one use it.
+const NEW_BACKUP_KEY: &[u8] = b"nacre.new_backup_key";
 
 #[derive(Serialize, Deserialize)]
 struct BackupKey {
@@ -297,6 +299,7 @@ impl Engine {
                 // out now, `watch_trust` goes on with it.
                 if let Err(error) = backup.upload().await {
                     tracing::warn!("The new backup isn't complete yet: {error}");
+                    active.backup_behind.notify_one();
                 }
                 let key = store.secret_storage_key();
                 self.set_proven(false);
@@ -755,12 +758,36 @@ impl Engine {
             .raw
             .get_field("content")?
             .ok_or_else(|| Error::bad_request("It’s empty."))?;
+        SymmetricBackupKey::from_base64(&key).map_err(|_| Error::bad_request("It isn’t a key."))?;
+        // It comes only once.
+        let store = active.client.state_store();
+        store
+            .set_custom_value(NEW_BACKUP_KEY, key.into_bytes())
+            .await?;
+        self.use_new_backup_key(active).await.map(|_| ())
+    }
+
+    /// Goes over to the key that another device sent, if there is one that isn't in use yet.
+    /// Until that works, this device would go on with one that no longer counts.
+    async fn use_new_backup_key(&self, active: &Active) -> Result<()> {
+        let store = active.client.state_store();
+        let _turn = active.backup.lock().await;
+        let Some(key) = store.get_custom_value(NEW_BACKUP_KEY).await? else {
+            return Ok(());
+        };
+        let key = zeroize::Zeroizing::new(String::from_utf8(key).unwrap_or_default());
         let key = SymmetricBackupKey::from_base64(&key)
             .map_err(|_| Error::bad_request("It isn’t a key."))?;
-        let _turn = active.backup.lock().await;
         let backup = active.client.encryption().symmetric_backup();
         // Only if the server's backup was made with this key.
-        backup.enable_with_key(&key).await?;
+        match backup.enable_with_key(&key).await {
+            Err(BackupError::OtherKey) => {
+                store.remove_custom_value(NEW_BACKUP_KEY).await?;
+                return Err(BackupError::OtherKey.into());
+            }
+            used => used?,
+        }
+        store.remove_custom_value(NEW_BACKUP_KEY).await?;
         backup.upload().await?;
         self.emit("app.state", self.state().await?);
         Ok(())
@@ -999,10 +1026,16 @@ impl Engine {
 
             let mut states = std::pin::pin!(request.changes());
             let mut state = Some(request.state());
+            let mut asking = None;
             while let Some(now) = state {
                 match now {
                     VerificationRequestState::Created { .. } => tell("waiting", json!({})),
-                    VerificationRequestState::Requested { .. } => tell("asked", json!({})),
+                    VerificationRequestState::Requested {
+                        other_device_data, ..
+                    } => {
+                        asking = Some(other_device_data.device_id().to_owned());
+                        tell("asked", json!({}));
+                    }
                     VerificationRequestState::Ready { .. } => {
                         // Both sides may start. The SDK settles who goes first.
                         if request.we_started() {
@@ -1027,7 +1060,11 @@ impl Engine {
                     }
                     // Another device of ours did it.
                     VerificationRequestState::Done => {
-                        let signed = is_signed(&weak, request.other_user_id(), None).await;
+                        // Whoever asks can say so themselves. For a device it counts only if it's
+                        // approved now, and that takes knowing which one it is.
+                        let knows = asking.is_some() || !request.is_self_verification();
+                        let user = request.other_user_id();
+                        let signed = knows && is_signed(&weak, user, asking.as_deref()).await;
                         return tell(if signed { "done" } else { "unsigned" }, json!({}));
                     }
                     VerificationRequestState::Cancelled(info) => {
@@ -1143,6 +1180,9 @@ impl Engine {
                 return;
             };
             let mut keys = std::pin::pin!(keys);
+            let Some(behind) = account.upgrade().map(|active| active.backup_behind.clone()) else {
+                return;
+            };
             loop {
                 let mut wait = Duration::from_secs(2);
                 if backup.is_enabled().await.unwrap_or(false) {
@@ -1164,8 +1204,13 @@ impl Engine {
                     tokio::time::sleep(wait).await;
                     continue;
                 }
-                if keys.next().await.is_none() {
-                    return;
+                tokio::select! {
+                    key = keys.next() => {
+                        if key.is_none() {
+                            return;
+                        }
+                    }
+                    () = behind.notified() => (),
                 }
                 tokio::time::sleep(wait).await;
             }
@@ -1175,13 +1220,31 @@ impl Engine {
         let kinds = vec![BACKUP_KEY_EVENT.into()];
         let mut messages = Box::pin(client.subscribe_to_custom_to_device_messages(kinds));
         active.spawn(async move {
-            while let Some(message) = messages.next().await {
+            // One that came before the app ended is tried once more, and then as long as the server
+            // doesn't answer.
+            let mut wait = Duration::from_secs(5);
+            loop {
+                let next = tokio::time::timeout(wait, messages.next()).await;
                 let Some(active) = account.upgrade() else {
                     return;
                 };
-                if let Err(error) = engine.receive_backup_key(&active, message).await {
-                    tracing::warn!("Ignored a key for the backup: {error}");
+                let used = match next {
+                    Ok(Some(message)) => engine.receive_backup_key(&active, message).await,
+                    Ok(None) => return,
+                    Err(_) => engine.use_new_backup_key(&active).await,
+                };
+                if let Err(error) = used {
+                    tracing::warn!("Didn't use a key for the backup: {error}");
                 }
+                let waits = active
+                    .client
+                    .state_store()
+                    .get_custom_value(NEW_BACKUP_KEY)
+                    .await;
+                wait = match waits {
+                    Ok(None) => Duration::MAX,
+                    _ => Duration::from_secs(60),
+                };
             }
         });
 

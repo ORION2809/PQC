@@ -1048,7 +1048,7 @@ impl RoomSendQueue {
 
             match Self::handle_request(&room, queued_request, cancel_upload_rx, http_progress).await
             {
-                Ok((Some(parent_key), encryption_info)) => match queue
+                Ok((Some(parent_key), encryption_info, _place)) => match queue
                     .mark_as_sent(&txn_id, parent_key.clone())
                     .await
                 {
@@ -1111,6 +1111,10 @@ impl RoomSendQueue {
                                 {
                                     use matrix_sdk_base::crypto::SIGNED_DELETIONS;
                                     event[SIGNED_DELETIONS] = true.into();
+                                }
+                                #[cfg(feature = "post-quantum")]
+                                if let Some(place) = _place {
+                                    event[matrix_sdk_base::crypto::olm::PLACE] = place.into();
                                 }
 
                                 let timeline_event = match serde_json::value::to_raw_value(&event)
@@ -1260,7 +1264,7 @@ impl RoomSendQueue {
                     }
                 },
 
-                Ok((None, _)) => {
+                Ok((None, ..)) => {
                     debug!("Request has been aborted while running, continuing.");
                 }
 
@@ -1404,7 +1408,7 @@ impl RoomSendQueue {
         request: QueuedRequest,
         cancel_upload_rx: Option<oneshot::Receiver<()>>,
         progress: Option<SharedObservable<TransmissionProgress>>,
-    ) -> Result<(Option<SentRequestKey>, Option<EncryptionInfo>), crate::Error> {
+    ) -> Result<(Option<SentRequestKey>, Option<EncryptionInfo>, Option<String>), crate::Error> {
         match request.kind {
             QueuedRequestKind::Event {
                 content,
@@ -1412,7 +1416,8 @@ impl RoomSendQueue {
                 #[cfg(feature = "unstable-msc4354")]
                 sticky_duration,
             } => {
-                let (event, event_type) = upload::merge_extra_content(content, extra_content)
+                #[cfg_attr(not(feature = "post-quantum"), allow(unused_mut))]
+                let (mut event, event_type) = upload::merge_extra_content(content, extra_content)
                     .map_err(|err| crate::Error::UnknownError(Box::new(err)))?
                     .into_raw();
 
@@ -1440,6 +1445,15 @@ impl RoomSendQueue {
 
                 trace!(txn_id = %request.transaction_id, event_id = %result.response.event_id, "event successfully sent");
 
+                // As the others get it, with what the app put in at the last moment.
+                #[cfg(feature = "post-quantum")]
+                let place = result.as_sent.map(|(content, place)| {
+                    event = content;
+                    place
+                });
+                #[cfg(not(feature = "post-quantum"))]
+                let place = None;
+
                 Ok((
                     Some(SentRequestKey::Event {
                         event_id: result.response.event_id,
@@ -1447,6 +1461,7 @@ impl RoomSendQueue {
                         event_type,
                     }),
                     result.encryption_info,
+                    place,
                 ))
             }
 
@@ -1535,6 +1550,7 @@ impl RoomSendQueue {
                             accumulated,
                         })),
                         None,
+                        None,
                     ))
                 };
 
@@ -1550,7 +1566,7 @@ impl RoomSendQueue {
                     biased;
 
                     _ = wait_for_cancel => {
-                        Ok((None, None))
+                        Ok((None, None, None))
                     }
 
                     res = fut => {
@@ -1569,11 +1585,12 @@ impl RoomSendQueue {
                 Ok((
                     Some(SentRequestKey::Redaction { event_id: result.event_id, redacts, reason }),
                     None,
+                    None,
                 ))
             }
 
             // The sending task does it.
-            QueuedRequestKind::TakeBack { .. } => Ok((None, None)),
+            QueuedRequestKind::TakeBack { .. } => Ok((None, None, None)),
         }
     }
 

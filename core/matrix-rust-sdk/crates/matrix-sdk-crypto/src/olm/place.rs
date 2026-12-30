@@ -1,0 +1,44 @@
+// Copyright 2026 The PQC app contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Not part of the upstream SDK: a name for a message that the server can't
+//! give to another one.
+//!
+//! The server hands out the event IDs. It can give the same message different
+//! ones for different people, and then what one of them says about it, like a
+//! reaction or a change, belongs to another message for the others. The session
+//! and the index in it are the same for everyone who can open the message.
+
+use ruma::serde::Raw;
+use serde::Deserialize;
+use vodozemac::megolm::MegolmMessage;
+
+/// Where the name is in a decrypted event. Nothing that was encrypted gets
+/// there.
+pub const PLACE: &str = "io.github.orion2809.place";
+/// Where the sender says, inside the encryption, which message this one belongs
+/// to.
+pub const BELONGS_TO: &str = "io.github.orion2809.belongs_to";
+
+/// The name of a message that was encrypted just now.
+pub fn place_of<T>(content: &Raw<T>) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Content {
+        session_id: String,
+        ciphertext: String,
+    }
+    let Content { session_id, ciphertext } = content.deserialize_as_unchecked().ok()?;
+    let index = MegolmMessage::from_base64(&ciphertext).ok()?.message_index();
+    Some(format!("{session_id}:{index}"))
+}

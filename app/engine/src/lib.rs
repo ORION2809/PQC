@@ -112,6 +112,8 @@ pub(crate) struct Active {
     pub endings: Arc<disappearing::Endings>,
     /// Whoever changes the backup or uploads to it takes turns.
     pub backup: Mutex<()>,
+    /// Something of the backup didn't work out, and `watch_trust` goes on with it.
+    pub backup_behind: Arc<tokio::sync::Notify>,
     pub own_devices: Mutex<()>,
     pub files: files::Files,
     pub gone: gone::GoneChats,
@@ -124,6 +126,8 @@ pub(crate) struct Active {
     /// the server has told about it, nothing else says so.
     pub starting: Mutex<Option<(OwnedUserId, OwnedRoomId, Instant)>>,
     pub names: sent::Names,
+    /// Who may have the words of a message though they came after it, because the user said so.
+    pub may_have: std::sync::Mutex<HashMap<matrix_sdk::ruma::OwnedEventId, Vec<OwnedUserId>>>,
     pub reads: reads::Reads,
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
 }

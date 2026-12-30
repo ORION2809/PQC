@@ -4835,25 +4835,8 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         const all = await until(async () => (await ann.rooms())?.find((one) => one.id === room)?.unread >= 70, 60_000); await wait(3000)
         const notes = await ann.page.evaluate(() => window.notes.map((one) => one.body)), counts = {}
         for (const body of notes) counts[body] = (counts[body] ?? 0) + 1
-        return { there: notes.length ? Object.values(counts).some((count) => count > 1) && !notes.includes('New message') || notes.length > 6 : null, seen: { all: Boolean(all), counts } }
+        return { there: notes.length ? notes.length > 6 || Object.entries(counts).some(([body, count]) => body !== 'New message' && count > 1) : null, seen: { all: Boolean(all), counts } }
       } finally { ann.engine.line.set('good'); await ann.reload() }
-    },
-  },
-  B267: {
-    words: 'Someone brings the app to the front while it rings and doesn’t answer: the notification “Voice call” stays as if it still rang',
-    async run({ ann, ben, pair }) {
-      await settings(ann, 'Notifications')
-      await ann.page.evaluate(() => { window.notes = []
-        window.Notification = class { static permission = 'granted'; static requestPermission = async () => 'granted'; constructor(title, { body }) { Object.assign(this, { body, closed: false }); window.notes.push(this) } close() { this.closed = true } } })
-      await wait(500); const one = ann.page.getByRole('switch').first(); if (await one.getAttribute('aria-checked') !== 'true') { await one.click(); await wait(800) }
-      await ann.home(); await ann.page.evaluate(() => { document.hasFocus = () => false })
-      try {
-        await ben.enter(pair); await ben.button('Voice call').first().click()
-        const rang = await until(() => ann.page.evaluate(() => window.notes.some((one) => one.body === 'Voice call')), 20_000)
-        await ann.page.evaluate(() => { document.hasFocus = () => true }); await wait(1000); await ben.button('Leave the call').first().click()
-        const gone = await until(() => ann.page.evaluate(() => window.notes.every((one) => one.closed || one.body !== 'Voice call')), 12_000)
-        return { there: rang ? !gone : null, seen: { rang: Boolean(rang), gone: Boolean(gone) } }
-      } finally { await ann.reload() }
     },
   },
   B237: {

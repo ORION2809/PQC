@@ -280,7 +280,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
         await load()
       }}>
         <p>It’s signed out and clears its chats when it’s next online.</p>
-        {removing.approved && <p>If it was lost or stolen, that isn’t enough, because its keys could be copied before. Also change your password, and choose “Someone saw my recovery key”. Both are in <button type="button" className="link" onClick={onAccount}>Settings, Account</button>.</p>}
+        <p>If it was lost or stolen, that isn’t enough, because its keys could be copied before. Also change your password, and choose “Someone saw my recovery key”. Both are in <button type="button" className="link" onClick={onAccount}>Settings, Account</button>.</p>
       </OneField>}
     </div>
   )

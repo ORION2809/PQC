@@ -136,6 +136,7 @@ Changed:
 - `crates/matrix-sdk-ui/Cargo.toml`
 - `crates/matrix-sdk-ui/src/room_list_service/mod.rs`
 - `crates/matrix-sdk-ui/src/sync_service.rs`
+- `crates/matrix-sdk-ui/src/timeline/controller/aggregations.rs`
 - `crates/matrix-sdk-ui/src/timeline/event_handler.rs`
 - `crates/matrix-sdk-ui/src/timeline/event_item/content/reply.rs`
 - `crates/matrix-sdk-ui/src/timeline/futures.rs`
@@ -214,16 +215,19 @@ Added:
 - `crates/matrix-sdk-crypto/src/identities/testdata/`
 - `crates/matrix-sdk-crypto/src/machine/checked_notes.rs`
 - `crates/matrix-sdk-crypto/src/machine/deletions.rs`
+- `crates/matrix-sdk-crypto/src/machine/kept.rs`
 - `crates/matrix-sdk-crypto/src/machine/own_certificate.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/checked_notes.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/compared_keys.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/deletions.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/hybrid_identity.rs`
+- `crates/matrix-sdk-crypto/src/machine/tests/kept.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/own_certificate.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/remembered.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/signed_keys.rs`
 - `crates/matrix-sdk-crypto/src/machine/tests/signed_sessions.rs`
 - `crates/matrix-sdk-crypto/src/machine/waiting_messages.rs`
+- `crates/matrix-sdk-crypto/src/olm/place.rs`
 - `crates/matrix-sdk-crypto/src/olm/session_signature.rs`
 - `crates/matrix-sdk-crypto/src/store/remembered.rs`
 - `crates/matrix-sdk-crypto/src/verification/compared_keys.rs`

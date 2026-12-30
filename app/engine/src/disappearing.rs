@@ -519,7 +519,15 @@ impl Active {
         match &result {
             Ok(true) => {
                 self.forget_files_of(id).await;
-                self.put_ending(id, None).await;
+                // The server can keep the news of it back. What was said goes from here all the same.
+                let left = match self.empty_here(room, id, &mut rest).await {
+                    Ok(()) => None,
+                    Err(error) => {
+                        tracing::warn!("A deleted message is still here: {error}");
+                        Some(rest)
+                    }
+                };
+                self.put_ending(id, left).await;
             }
             Ok(false) => {
                 self.forget_files_of(id).await;

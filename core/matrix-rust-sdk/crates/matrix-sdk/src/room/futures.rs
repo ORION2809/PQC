@@ -62,6 +62,10 @@ pub struct SendMessageLikeEventResult {
     pub response: send_message_event::v3::Response,
     /// The encryption info, if the event was encrypted
     pub encryption_info: Option<EncryptionInfo>,
+    /// Not part of the upstream SDK: what was encrypted, if it was, and its
+    /// name that the server can't change.
+    #[cfg(feature = "post-quantum")]
+    pub as_sent: Option<(Raw<AnyMessageLikeEventContent>, String)>,
 }
 
 /// Future returned by [`Room::send`].
@@ -274,7 +278,14 @@ impl<'a> IntoFuture for SendRawMessageLikeEvent<'a> {
         } = self;
 
         let fut = async move {
-            let PreparedMessageLikeEvent { txn_id, event_type, content, encryption_info } =
+            let PreparedMessageLikeEvent {
+                txn_id,
+                event_type,
+                content,
+                encryption_info,
+                #[cfg(feature = "post-quantum")]
+                as_sent,
+            } =
                 prepare_message_like_event(room, event_type, content, transaction_id).await?;
 
             let request = send_message_event::v3::Request::new_raw(
@@ -307,7 +318,12 @@ impl<'a> IntoFuture for SendRawMessageLikeEvent<'a> {
             Span::current().record("event_id", tracing::field::debug(&response.event_id));
             info!("Sent event in room");
 
-            Ok(SendMessageLikeEventResult { response, encryption_info })
+            Ok(SendMessageLikeEventResult {
+                response,
+                encryption_info,
+                #[cfg(feature = "post-quantum")]
+                as_sent,
+            })
         };
 
         Box::pin(fut.instrument(tracing_span))
@@ -359,7 +375,7 @@ impl<'a> IntoFuture for SendDelayedRawMessageLikeEvent<'a> {
         } = self;
 
         let fut = async move {
-            let PreparedMessageLikeEvent { txn_id, event_type, content, encryption_info: _ } =
+            let PreparedMessageLikeEvent { txn_id, event_type, content, .. } =
                 prepare_message_like_event(room, event_type, content, transaction_id).await?;
 
             let request = send_delayed_event::msc4140::Request::new_raw(
@@ -384,6 +400,15 @@ impl<'a> IntoFuture for SendDelayedRawMessageLikeEvent<'a> {
     }
 }
 
+/// The earlier message that a change or a reaction belongs to.
+#[cfg(feature = "post-quantum")]
+fn belongs_to(content: &Raw<AnyMessageLikeEventContent>) -> Option<(String, ruma::OwnedEventId)> {
+    let relation = content.get_field::<serde_json::Value>("m.relates_to").ok()??;
+    let kind = relation.get("rel_type")?.as_str()?;
+    let event = ruma::OwnedEventId::try_from(relation.get("event_id")?.as_str()?).ok()?;
+    ["m.replace", "m.annotation"].contains(&kind).then(|| (kind.to_owned(), event))
+}
+
 /// A message-like event that is ready to be handed to the homeserver.
 struct PreparedMessageLikeEvent<'a> {
     txn_id: OwnedTransactionId,
@@ -392,6 +417,9 @@ struct PreparedMessageLikeEvent<'a> {
     content: Raw<AnyMessageLikeEventContent>,
     /// The encryption info, if the content was encrypted.
     encryption_info: Option<EncryptionInfo>,
+    /// See [`SendMessageLikeEventResult::as_sent`].
+    #[cfg(feature = "post-quantum")]
+    as_sent: Option<(Raw<AnyMessageLikeEventContent>, String)>,
 }
 
 /// The steps shared by every way of sending a message-like event: check that
@@ -412,6 +440,8 @@ async fn prepare_message_like_event<'a>(
     #[cfg(not(feature = "e2e-encryption"))]
     trace!("Sending plaintext event to room because we don't have encryption support.");
 
+    #[cfg(feature = "post-quantum")]
+    let mut as_sent = None;
     #[cfg(feature = "e2e-encryption")]
     let mut encryption_info: Option<EncryptionInfo> = None;
     #[cfg(not(feature = "e2e-encryption"))]
@@ -433,6 +463,16 @@ async fn prepare_message_like_event<'a>(
                 "Sending encrypted event because the room is encrypted.",
             );
 
+            #[cfg(feature = "post-quantum")]
+            if let Some(belongs_to) = belongs_to(&content) {
+                ensure_room_encryption_ready(room).await?;
+                let more = room.ask_send_guard(Some(belongs_to)).await?;
+                let mut with_more: serde_json::Map<String, serde_json::Value> =
+                    content.deserialize_as_unchecked()?;
+                with_more.extend(more);
+                content = Raw::new(&with_more)?.cast_unchecked();
+            }
+
             // One after the other: a message in between could use up the room key.
             let turn = room.client.locks().encrypting.of(room.room_id());
             let _turn = turn.lock().await;
@@ -450,6 +490,11 @@ async fn prepare_message_like_event<'a>(
                     result => break result?,
                 }
             };
+            #[cfg(feature = "post-quantum")]
+            {
+                use matrix_sdk_base::crypto::olm::place_of;
+                as_sent = place_of(&result.content).map(|place| (content, place));
+            }
             content = result.content.cast();
             encryption_info = Some(result.encryption_info);
             event_type = "m.room.encrypted";
@@ -458,10 +503,17 @@ async fn prepare_message_like_event<'a>(
         Span::current().record("is_room_encrypted", false);
         trace!("Sending plaintext event because the room is NOT encrypted.");
         #[cfg(feature = "post-quantum")]
-        room.ask_send_guard().await?;
+        room.ask_send_guard(None).await?;
     }
 
-    Ok(PreparedMessageLikeEvent { txn_id, event_type, content, encryption_info })
+    Ok(PreparedMessageLikeEvent {
+        txn_id,
+        event_type,
+        content,
+        encryption_info,
+        #[cfg(feature = "post-quantum")]
+        as_sent,
+    })
 }
 
 /// Future returned by [`Room::send_attachment`].

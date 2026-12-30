@@ -4,6 +4,12 @@
 [env]
 LIBCRUX_DISABLE_SIMD128 = "1"
 LIBCRUX_DISABLE_SIMD256 = "1"
+# The parts in C (the database, the certificates' cryptography) get a guard on the stack, which ends the
+# app when something writes past its room. Every other system's compiler does that by itself.
+CFLAGS_aarch64_linux_android = "-fstack-protector-strong"
+CFLAGS_x86_64_linux_android = "-fstack-protector-strong"
+CFLAGS_armv7_linux_androideabi = "-fstack-protector-strong"
+CFLAGS_i686_linux_android = "-fstack-protector-strong"
 # Goes into the web view of the Android app: the keyboard is asked not to learn from what is written
 # here. Its suggestions would repeat words of a chat in every other app, and some keyboards send
 # what they learned to their maker. See docs/DECISIONS.md #180.
