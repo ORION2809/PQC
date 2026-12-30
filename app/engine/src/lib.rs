@@ -108,6 +108,8 @@ pub(crate) struct Active {
     pub joining: calls::Joining,
     pub rings: calls::Lately,
     pub comparisons: calls::Lately,
+    /// One device that nobody knows yet is looked up after the other.
+    pub strangers: Mutex<()>,
     pub news: timeline::News,
     /// When a check of people's keys last took too long.
     pub key_check: std::sync::Mutex<Option<Instant>>,

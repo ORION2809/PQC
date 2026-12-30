@@ -59,8 +59,7 @@ use ruma::{
     assign,
     events::{
         AnyMessageLikeEvent, AnyMessageLikeEventContent, AnyTimelineEvent, AnyToDeviceEvent,
-        MessageLikeEventContent, key::verification::request::ToDeviceKeyVerificationRequestEvent,
-        secret::request::SecretName,
+        MessageLikeEventContent, secret::request::SecretName,
     },
     serde::{JsonObject, Raw},
 };
@@ -1929,17 +1928,19 @@ impl OlmMachine {
         self.inner.verification_machine.get_request(user_id, flow_id)
     }
 
-    /// Look at a request to verify once more.
-    ///
-    /// It isn't taken up while the device that sends it is unknown here, as it
-    /// is for a device that has just signed in. Once the keys of the sender have
-    /// been queried, this takes it up.
-    pub async fn receive_verification_request_again(
+    /// Whether a request to verify waits here, because the device that sent it
+    /// isn't known yet. So it is for a device that has just signed in.
+    pub fn has_early_verification_request(&self, sender: &UserId, flow_id: &str) -> bool {
+        self.inner.verification_machine.has_early_request(sender, flow_id)
+    }
+
+    /// Take up such a request, once the keys of the sender have been queried.
+    pub async fn take_up_early_verification_request(
         &self,
-        event: ToDeviceKeyVerificationRequestEvent,
+        sender: &UserId,
+        flow_id: &str,
     ) -> StoreResult<()> {
-        let event = ToDeviceEvents::KeyVerificationRequest(event);
-        self.inner.verification_machine.receive_any_event(&event).await
+        self.inner.verification_machine.take_up_early_request(sender, flow_id).await
     }
 
     /// Get all the verification requests of a given user.

@@ -166,6 +166,10 @@ export async function handOver(room: string, words: string, send: () => Promise<
 export const leaving = new Set<string>()
 /** What someone made of a message that they were changing, when they went away before it was saved. */
 export const halfChanged = new Map<string, { room: string; text: string }>()
+export function keepChange(item: string, room: string, text: string) {
+  // The text box goes a moment after everything else.
+  if (!CLOSED.includes(app.get().phase) && !gone.has(room)) halfChanged.set(item, { room, text })
+}
 export const unsentVoices = new Map<string, Ready>()
 export async function sendVoice(room: string, ready: Ready, about: { reply_to?: string | null; disappearing?: number }) {
   const now = life
@@ -459,7 +463,10 @@ listen('trust.verification', (next: Verification) => {
   // A second request doesn't push away the one on the screen.
   if (now && now.flow !== next.flow && !['done', 'unsigned', 'cancelled'].includes(now.step)) return
   // Someone pressed “Start” on another device of theirs. It goes on there, so nothing has stopped.
-  if (next.step === 'cancelled' && next.elsewhere) return now?.flow === next.flow ? verification.set(null) : undefined
+  if (next.step === 'cancelled' && next.elsewhere) {
+    if (now?.flow !== next.flow) return
+    if (now.step === 'asked') return verification.set(null)
+  }
   verification.set(next)
 })
 listen('trust.identities', () => identities.set((n) => n + 1))

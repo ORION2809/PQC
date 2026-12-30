@@ -75,12 +75,9 @@ use ruma::{
         error::{ErrorBody, StandardErrorBody},
     },
     assign,
-    events::{
-        key::verification::request::ToDeviceKeyVerificationRequestEvent,
-        room::{
-            MediaSource, ThumbnailInfo,
-            member::{MembershipChange, OriginalSyncRoomMemberEvent},
-        },
+    events::room::{
+        MediaSource, ThumbnailInfo,
+        member::{MembershipChange, OriginalSyncRoomMemberEvent},
     },
 };
 #[cfg(feature = "experimental-send-custom-to-device")]
@@ -1500,19 +1497,27 @@ impl Encryption {
     }
 
     /// Take up a request to verify that came from a device which wasn't known
-    /// here yet: query the keys of the sender, and look at the request again.
+    /// here yet, after querying the keys of the sender. There is none when it
+    /// was cancelled meanwhile.
     pub async fn take_up_verification_request(
         &self,
-        event: ToDeviceKeyVerificationRequestEvent,
+        sender: &UserId,
+        flow_id: &str,
     ) -> Result<Option<VerificationRequest>> {
-        self.request_user_identity(&event.sender).await?;
-        let (sender, flow) = (event.sender.clone(), event.content.transaction_id.clone());
+        let waits = {
+            let olm = self.client.olm_machine().await;
+            olm.as_ref().is_some_and(|olm| olm.has_early_verification_request(sender, flow_id))
+        };
+        if !waits {
+            return Ok(None);
+        }
+        self.request_user_identity(sender).await?;
         {
             let olm = self.client.olm_machine().await;
             let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
-            olm.receive_verification_request_again(event).await?;
+            olm.take_up_early_verification_request(sender, flow_id).await?;
         }
-        Ok(self.get_verification_request(&sender, flow).await)
+        Ok(self.get_verification_request(sender, flow_id).await)
     }
 
     /// Get a specific device of a user.

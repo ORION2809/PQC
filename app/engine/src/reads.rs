@@ -58,7 +58,7 @@ type All = BTreeMap<OwnedRoomId, Read>;
 pub(crate) struct Reads {
     all: Mutex<All>,
     /// What was last said about each chat's mark. It counts here only once the server repeats it.
-    flags: Mutex<BTreeMap<OwnedRoomId, bool>>,
+    flags: tokio::sync::Mutex<BTreeMap<OwnedRoomId, bool>>,
     /// Whether there's something in the store.
     kept: AtomicBool,
 }
@@ -71,7 +71,9 @@ impl Reads {
     /// Marks a chat as unread, or takes the mark off again, also when it was only just set.
     pub(crate) async fn flag(&self, room: &Room, unread: bool) -> matrix_sdk::Result<()> {
         let id = room.room_id().to_owned();
-        let last = self.flags.lock().expect("not poisoned").get(&id).copied();
+        // The second of two waits until the server has heard of the first.
+        let mut flags = self.flags.lock().await;
+        let last = flags.insert(id.clone(), unread);
         if last == Some(!unread) && room.is_marked_unread() == unread {
             let request = set_room_account_data::v3::Request::new(
                 room.own_user_id().to_owned(),
@@ -82,7 +84,6 @@ impl Reads {
         } else {
             room.set_unread_flag(unread).await?;
         }
-        self.flags.lock().expect("not poisoned").insert(id, unread);
         Ok(())
     }
 
@@ -91,7 +92,7 @@ impl Reads {
         let saved = saved.ok().flatten();
         Self {
             kept: saved.is_some().into(),
-            flags: Mutex::default(),
+            flags: Default::default(),
             all: Mutex::new(
                 saved
                     .and_then(|saved| serde_json::from_slice(&saved).ok())

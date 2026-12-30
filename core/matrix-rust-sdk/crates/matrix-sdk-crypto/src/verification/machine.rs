@@ -26,7 +26,9 @@ use ruma::{
     TransactionId, UInt, UserId,
     events::{
         AnyToDeviceEvent, AnyToDeviceEventContent, ToDeviceEvent,
-        key::verification::VerificationMethod,
+        key::verification::{
+            VerificationMethod, request::ToDeviceKeyVerificationRequestEventContent,
+        },
     },
     serde::Raw,
     uint,
@@ -37,7 +39,7 @@ use tracing::{Span, debug, info, instrument, trace, warn};
 use super::{
     FlowId, Verification, VerificationResult, VerificationStore,
     cache::{RequestInfo, VerificationCache},
-    event_enums::{AnyEvent, AnyVerificationContent, OutgoingContent},
+    event_enums::{AnyEvent, AnyVerificationContent, OutgoingContent, RequestContent},
     requests::VerificationRequest,
     sas::Sas,
 };
@@ -77,11 +79,25 @@ pub(super) fn server_now() -> MilliSecondsSinceUnixEpoch {
         .map_or(now, MilliSecondsSinceUnixEpoch)
 }
 
+/// A request from a device that isn't known yet.
+#[derive(Debug)]
+struct EarlyRequest {
+    sender: OwnedUserId,
+    flow_id: FlowId,
+    content: ToDeviceKeyVerificationRequestEventContent,
+    #[cfg(feature = "post-quantum")]
+    shown_key: Option<ShownKey>,
+}
+
+/// So many of them are kept. Anyone can send one.
+const MOST_EARLY_REQUESTS: usize = 10;
+
 #[derive(Clone, Debug)]
 pub struct VerificationMachine {
     pub(crate) store: VerificationStore,
     verifications: VerificationCache,
     requests: Arc<StdRwLock<HashMap<OwnedUserId, HashMap<String, VerificationRequest>>>>,
+    early_requests: Arc<StdRwLock<Vec<EarlyRequest>>>,
     /// The ML-DSA key in the message that is handled now.
     #[cfg(feature = "post-quantum")]
     shown_key: Arc<StdRwLock<Option<ShownKey>>>,
@@ -97,6 +113,7 @@ impl VerificationMachine {
             store: VerificationStore { account, private_identity: identity, inner: store },
             verifications: VerificationCache::new(),
             requests: Default::default(),
+            early_requests: Default::default(),
             #[cfg(feature = "post-quantum")]
             shown_key: Default::default(),
         }
@@ -117,8 +134,8 @@ impl VerificationMachine {
         &self,
         device: DeviceData,
         flow_id: &FlowId,
+        shown: Option<ShownKey>,
     ) -> Result<DeviceData, CryptoStoreError> {
-        let shown = self.shown_key.write().take();
         let shown = shown.filter(|key| key.is_from(&device, flow_id.as_str()));
 
         // What a certificate says counts more.
@@ -129,6 +146,55 @@ impl VerificationMachine {
             Some(ours) => shown.of_device(device, &ours),
             None => device,
         })
+    }
+
+    /// Whether a request waits until the device that sent it is known.
+    pub(crate) fn has_early_request(&self, sender: &UserId, flow_id: &str) -> bool {
+        let early = self.early_requests.read();
+        early.iter().any(|one| one.sender == sender && one.flow_id.as_str() == flow_id)
+    }
+
+    /// The keys of the sender were queried. If its request still waits and is
+    /// still fresh, it's one like any other now.
+    pub(crate) async fn take_up_early_request(
+        &self,
+        sender: &UserId,
+        flow_id: &str,
+    ) -> Result<(), CryptoStoreError> {
+        let known = |one: &EarlyRequest| one.sender == sender && one.flow_id.as_str() == flow_id;
+        let device_id = {
+            let early = self.early_requests.read();
+            let Some(one) = early.iter().find(|one| known(one)) else { return Ok(()) };
+            one.content.from_device.clone()
+        };
+        let device_data = self.store.get_device(sender, &device_id).await?;
+
+        // It can have been cancelled just now.
+        let request = {
+            let mut early = self.early_requests.write();
+            let Some(place) = early.iter().position(known) else { return Ok(()) };
+            early.remove(place)
+        };
+        let Some(device_data) = device_data else {
+            warn!(?sender, "The device that wants to verify isn't known to the server either");
+            return Ok(());
+        };
+        if !Self::is_timestamp_valid(request.content.timestamp) {
+            return Ok(());
+        }
+        #[cfg(feature = "post-quantum")]
+        let device_data =
+            self.with_shown_key(device_data, &request.flow_id, request.shown_key).await?;
+
+        self.insert_request(VerificationRequest::from_request(
+            self.verifications.clone(),
+            self.store.clone(),
+            sender,
+            request.flow_id,
+            &RequestContent::ToDevice(&request.content),
+            device_data,
+        ));
+        Ok(())
     }
 
     pub(crate) fn own_user_id(&self) -> &UserId {
@@ -460,17 +526,29 @@ impl VerificationMachine {
                     return Ok(());
                 }
 
+                #[cfg(feature = "post-quantum")]
+                let shown_key = self.shown_key.write().take();
                 let Some(device_data) =
                     self.store.get_device(event.sender(), r.from_device()).await?
                 else {
-                    warn!(
-                        "Could not retrieve the device data for the incoming verification request, \
-                         ignoring it"
-                    );
+                    warn!("The device that sent this verification request isn't known yet");
+                    if let RequestContent::ToDevice(content) = r {
+                        let mut early = self.early_requests.write();
+                        early.retain(|one| Self::is_timestamp_valid(one.content.timestamp));
+                        if early.len() < MOST_EARLY_REQUESTS {
+                            early.push(EarlyRequest {
+                                sender: event.sender().to_owned(),
+                                flow_id,
+                                content: (*content).clone(),
+                                #[cfg(feature = "post-quantum")]
+                                shown_key,
+                            });
+                        }
+                    }
                     return Ok(());
                 };
                 #[cfg(feature = "post-quantum")]
-                let device_data = self.with_shown_key(device_data, &flow_id).await?;
+                let device_data = self.with_shown_key(device_data, &flow_id, shown_key).await?;
 
                 let request = VerificationRequest::from_request(
                     self.verifications.clone(),
@@ -484,6 +562,9 @@ impl VerificationMachine {
                 self.insert_request(request);
             }
             AnyVerificationContent::Cancel(c) => {
+                self.early_requests.write().retain(|one| {
+                    one.sender != event.sender() || one.flow_id.as_str() != flow_id.as_str()
+                });
                 if let Some(verification) = self.get_request(event.sender(), flow_id.as_str()) {
                     verification.receive_cancel(event.sender(), c);
                 }
@@ -510,7 +591,10 @@ impl VerificationMachine {
                         self.store.get_device(event.sender(), c.from_device()).await?
                     {
                         #[cfg(feature = "post-quantum")]
-                        let device_data = self.with_shown_key(device_data, &flow_id).await?;
+                        let shown_key = self.shown_key.write().take();
+                        #[cfg(feature = "post-quantum")]
+                        let device_data =
+                            self.with_shown_key(device_data, &flow_id, shown_key).await?;
                         request.receive_ready(event.sender(), c, device_data);
                     } else {
                         warn!("Could not retrieve the data for the accepting device, ignoring it");
@@ -683,6 +767,7 @@ mod tests {
             store,
             verifications: VerificationCache::new(),
             requests: Default::default(),
+            early_requests: Default::default(),
             #[cfg(feature = "post-quantum")]
             shown_key: Default::default(),
         };
@@ -717,6 +802,65 @@ mod tests {
             identity,
             Arc::new(CryptoStoreWrapper::new(alice_id(), alice_device_id(), MemoryStore::new())),
         );
+    }
+
+    #[async_test]
+    async fn test_a_request_from_an_unknown_device_waits_for_its_keys() {
+        use ruma::{
+            events::{
+                ToDeviceEvent,
+                key::verification::{
+                    VerificationMethod,
+                    cancel::{CancelCode, ToDeviceKeyVerificationCancelEventContent},
+                    request::ToDeviceKeyVerificationRequestEventContent,
+                },
+            },
+            owned_device_id,
+        };
+
+        use crate::{store::types::Changes, types::events::ToDeviceEvents};
+
+        let (machine, _) = verification_machine().await;
+        let new_device = Account::with_device_id(bob_id(), &owned_device_id!("NEWDEVICE"));
+        let ask = |flow: &str| {
+            ToDeviceEvents::KeyVerificationRequest(ToDeviceEvent::new(
+                bob_id().to_owned(),
+                ToDeviceKeyVerificationRequestEventContent::new(
+                    new_device.device_id().to_owned(),
+                    flow.into(),
+                    vec![VerificationMethod::SasV1],
+                    MilliSecondsSinceUnixEpoch::now(),
+                ),
+            ))
+        };
+        for flow in ["first", "second"] {
+            machine.receive_any_event(&ask(flow)).await.unwrap();
+            assert!(machine.has_early_request(bob_id(), flow));
+            assert!(machine.get_request(bob_id(), flow).is_none());
+        }
+
+        // One is cancelled before anything is known.
+        let cancel = ToDeviceEvents::KeyVerificationCancel(ToDeviceEvent::new(
+            bob_id().to_owned(),
+            ToDeviceKeyVerificationCancelEventContent::new(
+                "first".into(),
+                "changed my mind".to_owned(),
+                CancelCode::User,
+            ),
+        ));
+        machine.receive_any_event(&cancel).await.unwrap();
+
+        // The keys come.
+        let mut changes = Changes::default();
+        changes.devices.new.push(crate::DeviceData::from_account(&new_device));
+        machine.store.inner().save_changes(changes).await.unwrap();
+        for flow in ["first", "second"] {
+            machine.take_up_early_request(bob_id(), flow).await.unwrap();
+            assert!(!machine.has_early_request(bob_id(), flow));
+        }
+        assert!(machine.get_request(bob_id(), "first").is_none());
+        let taken = machine.get_request(bob_id(), "second").expect("the other one is there");
+        assert!(!taken.is_cancelled());
     }
 
     #[async_test]

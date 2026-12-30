@@ -165,7 +165,8 @@ static SESSION: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) struct OpenTimeline {
     pub timeline: Arc<Timeline>,
-    since: Instant,
+    /// When it was last opened, or needed for something.
+    since: std::sync::Mutex<Instant>,
     task: AbortHandle,
     typing: AbortHandle,
 }
@@ -297,7 +298,9 @@ impl Engine {
             "timeline.need" => {
                 let RoomArg { room } = parse(args)?;
                 let mut timelines = active.timelines.lock().await;
-                if !timelines.contains_key(room.as_str()) {
+                if let Some(open) = timelines.get(room.as_str()) {
+                    *open.since.lock().expect("not poisoned") = Instant::now();
+                } else {
                     let known = self.room(&active, &room)?;
                     Box::pin(self.listen(&active, &known, &mut timelines)).await?;
                     self.close_old(&active, &mut timelines);
@@ -707,7 +710,7 @@ impl Engine {
         ended::mark(room, first.iter_mut()).await;
         let open = OpenTimeline {
             timeline: timeline.clone(),
-            since: Instant::now(),
+            since: Instant::now().into(),
             task: task.abort_handle(),
             typing: self.watch_typing(room),
         };
@@ -718,9 +721,12 @@ impl Engine {
     /// The interface forgets them too, so that they open like any other the next time.
     fn close_old(&self, active: &Active, timelines: &mut HashMap<String, Arc<OpenTimeline>>) {
         let on_screen = active.on_screen.lock().expect("not poisoned").clone();
-        let ages = timelines
-            .iter()
-            .map(|(room, open)| (room.clone(), open.since.elapsed()));
+        let ages = timelines.iter().map(|(room, open)| {
+            (
+                room.clone(),
+                open.since.lock().expect("not poisoned").elapsed(),
+            )
+        });
         for room in left_long_ago(ages, on_screen.as_ref().map(|room| room.as_str())) {
             timelines.remove(&room);
             self.emit("timeline.closed", json!({ "room": room }));

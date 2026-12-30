@@ -1790,7 +1790,7 @@ const BUGS = {
           send.call(this, text)
         }
         const hold = (heard) => (event) => {
-          if (start === null || JSON.parse(event.data).id !== start) return heard(event)
+          if (start === null || typeof event.data !== 'string' || JSON.parse(event.data).id !== start) return heard(event)
           start = null; setTimeout(() => { heard(event); window.lateStart = 'came' }, 14_000)
         }
         Object.defineProperty(WebSocket.prototype, 'onmessage', { set(heard) { set.call(this, hold(heard)) } })
@@ -3754,7 +3754,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     async run({ ben }) {
       // What the phone's own part hears.
       await ben.page.addInitScript(() => {
-        if (sessionStorage.getItem('android')) window.NacreScreen = { ready() {}, dark() {}, shield() {}, copySecret() {}, keep(_, connected) { window.reaches = connected } }
+        if (sessionStorage.getItem('android')) window.NacreScreen = { ready() {}, dark() {}, shield() {}, copySecret() {}, expects() {}, ring() {}, keep(_, connected) { window.reaches = connected } }
       })
       await ben.page.evaluate(() => sessionStorage.setItem('android', '1'))
       const code = '271828', reaches = (what) => until(() => ben.page.evaluate((what) => window.reaches === what, what), 8000)
@@ -4134,7 +4134,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(WebSocket.prototype), 'onmessage'), send = WebSocket.prototype.send
         const slow = new Set()
         WebSocket.prototype.send = function (text) { const { id, command } = JSON.parse(typeof text === 'string' ? text : '{}'); if (command === 'timeline.edit') slow.add(id); send.call(this, text) }
-        Object.defineProperty(WebSocket.prototype, 'onmessage', { set(heard) { set.call(this, (event) => (slow.has(JSON.parse(event.data).id) ? setTimeout(() => { window.lateEdit = 'came'; heard(event) }, 3000) : heard(event))) } })
+        Object.defineProperty(WebSocket.prototype, 'onmessage', { set(heard) { set.call(this, (event) => (typeof event.data === 'string' && slow.has(JSON.parse(event.data).id) ? setTimeout(() => { window.lateEdit = 'came'; heard(event) }, 3000) : heard(event))) } })
       })
       await ann.crash(100); await ann.enter(room)
       await until(async () => (await ann.messages()).some((one) => one.event === event), 15_000)
@@ -4250,6 +4250,8 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     },
   },
   B193: {
+    // Everyone's clock jumps by weeks, but the media server's. No call goes through after that.
+    last: true,
     words: 'A device that was away for longer than the server keeps messages doesn’t say that some may be missing',
     async run({ ann, ben }, c) {
       const room = await c.together(ann.owner, [ben.owner], 'Back from the desert')
@@ -4331,7 +4333,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(WebSocket.prototype), 'onmessage'), send = WebSocket.prototype.send
         const slow = new Set()
         WebSocket.prototype.send = function (text) { const { id, command } = JSON.parse(typeof text === 'string' ? text : '{}'); if (command === 'rooms.list') slow.add(id); send.call(this, text) }
-        Object.defineProperty(WebSocket.prototype, 'onmessage', { set(heard) { set.call(this, (event) => (slow.has(JSON.parse(event.data).id) ? setTimeout(() => { window.lateList = (window.lateList ?? 0) + 1; heard(event) }, 6000) : heard(event))) } })
+        Object.defineProperty(WebSocket.prototype, 'onmessage', { set(heard) { set.call(this, (event) => (typeof event.data === 'string' && slow.has(JSON.parse(event.data).id) ? setTimeout(() => { window.lateList = (window.lateList ?? 0) + 1; heard(event) }, 6000) : heard(event))) } })
       })
       try {
         await ann.page.evaluate(() => localStorage.setItem('slow list', '1')); await ann.reload(); await wait(1500)
@@ -4352,7 +4354,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(WebSocket.prototype), 'onmessage'), send = WebSocket.prototype.send
         const slow = new Set()
         WebSocket.prototype.send = function (text) { const { id, command } = JSON.parse(typeof text === 'string' ? text : '{}'); if (command === 'rooms.leave') slow.add(id); send.call(this, text) }
-        Object.defineProperty(WebSocket.prototype, 'onmessage', { set(heard) { set.call(this, (event) => (slow.has(JSON.parse(event.data).id) ? setTimeout(() => heard(event), 8000) : heard(event))) } })
+        Object.defineProperty(WebSocket.prototype, 'onmessage', { set(heard) { set.call(this, (event) => (typeof event.data === 'string' && slow.has(JSON.parse(event.data).id) ? setTimeout(() => heard(event), 8000) : heard(event))) } })
       })
       const invite = async (name) => {
         const said = await cleo.page.evaluate(([name, user]) => window.ear.run('rooms.start_group', { name, people: [user] }).then(() => 'done', (error) => error.message), [name, ann.owner.user])
@@ -4452,7 +4454,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(WebSocket.prototype), 'onmessage'), send = WebSocket.prototype.send
         const slow = new Set()
         WebSocket.prototype.send = function (text) { const { id, command } = JSON.parse(typeof text === 'string' ? text : '{}'); if (command === 'account.profile') slow.add(id); send.call(this, text) }
-        Object.defineProperty(WebSocket.prototype, 'onmessage', { set(heard) { set.call(this, (event) => (slow.has(JSON.parse(event.data).id) ? setTimeout(() => { window.lateProfile = (window.lateProfile ?? 0) + 1; heard(event) }, 5000) : heard(event))) } })
+        Object.defineProperty(WebSocket.prototype, 'onmessage', { set(heard) { set.call(this, (event) => (typeof event.data === 'string' && slow.has(JSON.parse(event.data).id) ? setTimeout(() => { window.lateProfile = (window.lateProfile ?? 0) + 1; heard(event) }, 5000) : heard(event))) } })
       })
       try {
         await page.evaluate(() => localStorage.setItem('slow profile', '1')); await ann.reload(); await ann.home()
@@ -4605,8 +4607,14 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       for (let n = 1; n <= 20; n++) await ben.page.evaluate(([room, n]) => window.ear.run('timeline.send', { room, text: `note ${n}\n`.repeat(6), mentions: [] }), [room, n])
       if (!(await until(async () => (await ann.rooms())?.find((one) => one.id === room)?.unread >= 20, 30_000))) return { there: null, seen: (await ann.rooms())?.find((one) => one.id === room) }
       await ann.enter(room); await wait(1500)
-      const unread = (await ann.rooms()).find((one) => one.id === room)?.unread
-      await ann.page.locator('.chat-list .chat-row', { hasText: 'Read from outside' }).click({ button: 'right' }); const entry = ann.page.locator('.menu').getByText('Mark as read')
+      const count = async () => (await ann.rooms()).find((one) => one.id === room)?.unread
+      // On a slow machine it opens at its end, and then everything counts as read.
+      if (!(await count())) {
+        await ann.page.locator('.timeline').hover(); await ann.page.mouse.wheel(0, -2500); await wait(800)
+        await ben.page.evaluate((room) => window.ear.run('timeline.send', { room, text: 'one more', mentions: [] }), room); await until(count, 10_000)
+      }
+      const unread = await count()
+      await ann.page.locator(`.chat-list [data-room="${room}"]`).click({ button: 'right' }); const entry = ann.page.locator('.menu').getByText('Mark as read')
       if (!(await entry.count())) return { there: null, seen: { unread, menu: await ann.page.locator('.menu').innerText() } }
       await entry.click(); await wait(1000)
       await ben.page.evaluate((room) => window.ear.run('timeline.send', { room, text: 'after the menu', mentions: [] }), room); await wait(3000)
@@ -4873,7 +4881,9 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       try {
         for (let n = 0; n < 2 && !said.includes('in'); n++) {
           g.engine.line.heard = (request) => { if (/\/login(\?|$)/.test(request.url) && request.method === 'POST') g.engine.line.set('cut') }
-          said.push(await sign()); g.engine.line.heard = undefined; g.engine.line.set('good')
+          said.push(await sign()); g.engine.line.heard = undefined
+          // Once more while the line is still away, and then it's back.
+          said.push(await sign()); g.engine.line.set('good')
         }
         if (!said.includes('in')) said.push(await sign())
         await wait(3000); const now = await devices()
@@ -4975,8 +4985,16 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         await run('rooms.mark_unread', { room, on: true }); await run('timeline.read', { room, quietly: false }); await new Promise((next) => setTimeout(next, 4000))
         return [(await run('rooms.list')).rooms.find((one) => one.id === room)?.marked_unread]
       }, pair)
-      if (marked) await ann.page.evaluate((room) => window.ear.run('rooms.mark_unread', { room, on: false }), pair)
-      return { there: marked, seen: { marked } }
+      // On a slow line the server hasn't even answered to the first one.
+      ann.engine.line.set('slow')
+      const slowly = await ann.page.evaluate(async (room) => {
+        const { run } = window.ear, first = run('rooms.mark_unread', { room, on: true }); await new Promise((next) => setTimeout(next, 100))
+        await run('timeline.read', { room, quietly: false }); await first; await new Promise((next) => setTimeout(next, 6000))
+        return (await run('rooms.list')).rooms.find((one) => one.id === room)?.marked_unread
+      }, pair)
+      ann.engine.line.set('good')
+      if (marked || slowly) await ann.page.evaluate((room) => window.ear.run('rooms.mark_unread', { room, on: false }), pair)
+      return { there: marked || slowly, seen: { marked, slowly } }
     },
   },
   B280: {
@@ -5686,7 +5704,7 @@ const afresh = () => Promise.all(Object.values(c.people).flatMap((one) => one.ga
   await g.reload().catch(() => {})
   await until(async () => ['home', 'locked'].includes((await g.look()).heading), 20_000).catch(() => {})
 }))
-for (const [id, bug] of Object.entries(BUGS)) {
+for (const [id, bug] of Object.entries(BUGS).sort(([, one], [, other]) => Number(one.last ?? false) - Number(other.last ?? false))) {
   if (options.only && !options.only.split(',').includes(id)) continue
   if (options.part) { const [part, of] = options.part.split('/').map(Number); if (Number(id.slice(1)) % of !== part) continue }
   // An engine that stands still answers nothing any more, and everything here would wait for it.

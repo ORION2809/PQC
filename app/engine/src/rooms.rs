@@ -198,6 +198,7 @@ impl Engine {
                     return Err(Error::bad_request("Give the group a name."));
                 }
                 for person in &people {
+                    must_not_be_blocked(client, person).await?;
                     self.must_be_reachable(&active, person).await?;
                 }
                 let room = create(client, Some(name), topic, people).await?;

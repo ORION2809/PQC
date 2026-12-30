@@ -5,7 +5,7 @@ import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { direction, fileName, folded, mentionedIn } from '../names'
-import { app, attempt, draftOf, halfChanged, handOver, keepDraft, keepVoice, say, sendVoice, unsentVoices, useStore } from '../store'
+import { app, attempt, draftOf, halfChanged, handOver, keepChange, keepDraft, keepVoice, say, sendVoice, unsentVoices, useStore } from '../store'
 import { closedByApp, watchDrops } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
 import { Avatar, Button, composing, Confirm, Dialog, endOfWriting, IconButton, measured, onEnter, useQuiet } from './basics'
@@ -113,7 +113,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   useEffect(() => () => {
     latest.current.here = false
     const { editing, text } = latest.current
-    if (editing?.kind === 'edit' && text.trim() && text !== editing.item.text) halfChanged.set(nameOfItem(editing.item), { room: room.id, text })
+    if (editing?.kind === 'edit' && text.trim() && text !== editing.item.text) keepChange(nameOfItem(editing.item), room.id, text)
     keepDraft(room.id, latest.current.editing?.kind === 'edit' ? kept.current : latest.current.text, 0)
     if (typed.current) run('timeline.typing', { room: room.id, on: false }).catch(() => {})
   }, [room.id])
@@ -172,14 +172,14 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
           const answer = yes ? await attempt(run<{ newcomers?: string[] } | null>('timeline.edit', { ...change, also_to: people }).then((answer) => answer ?? {})) : undefined
           // Someone else came while the question stood there.
           if (answer?.newcomers?.length) return latest.current.here ? ask(answer.newcomers) : notSent(answer.newcomers)
-          if (!answer) halfChanged.set(nameOfItem(editing.item), { room: room.id, text: words })
+          if (!answer) keepChange(nameOfItem(editing.item), room.id, words)
           setNewcomers(null)
         } })
         return ask(newcomers)
       }
       if (answer) return
       // Whoever writes something else by now keeps the box. The words wait for the next “Edit”.
-      halfChanged.set(nameOfItem(editing.item), { room: room.id, text: words })
+      keepChange(nameOfItem(editing.item), room.id, words)
       if (latest.current.here && !latest.current.editing && !latest.current.text) onEditing({ ...editing })
       return
     }
@@ -471,7 +471,7 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
     // Those that didn't go, also from an earlier try.
     const rest = now.current.filter((file) => !these.includes(file) || left.includes(file) || unclear.includes(file))
     if (!open.current) {
-      if (rest.length) say(`${rest.length === 1 ? `“${fileName(rest[0].name)}” wasn’t` : `${rest.length} files weren’t`} sent to ${room.name}. Pick ${rest.length === 1 ? 'it' : 'them'} again.`, 'error')
+      if (rest.length && app.get().phase === 'ready') say(`${rest.length === 1 ? `“${fileName(rest[0].name)}” wasn’t` : `${rest.length} files weren’t`} sent to ${room.name}. Pick ${rest.length === 1 ? 'it' : 'them'} again.`, 'error')
       return
     }
     if (!rest.length) return onClose()
