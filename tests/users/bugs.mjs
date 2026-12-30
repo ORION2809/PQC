@@ -2770,7 +2770,8 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const unread = async () => (await ben.page.evaluate(() => window.ear.run('rooms.list'))).rooms.find((one) => one.id === room)?.unread
       const say = async (word, count) => {
         for (let n = 1; n <= count; n++) await ask('timeline.send', { text: `${word} ${n}`, mentions: [] })
-        const mine = await until(async () => { const { items } = await ask('timeline.open'); const mine = items.filter((one) => one.text?.startsWith(word)); return mine.length === count && mine.every((one) => one.event) && mine }, 60_000)
+        // After very many at once the chat holds only the newest ones. The others load on scrolling up.
+        const mine = await until(async () => { const { items } = await ask('timeline.open'); const mine = items.filter((one) => one.text?.startsWith(word)); return mine.at(-1)?.text === `${word} ${count}` && mine.every((one) => one.event) && mine }, 60_000)
         await ask('timeline.edit', { event: mine[1].event, text: `${word} 2 changed`, mentions: [] })
         await ask('timeline.react', { event: mine[2].event, key: '👍' })
         await ask('timeline.delete', { event: mine[0].event })
@@ -2781,7 +2782,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await say('awake', 4)
       const awake = await until(async () => (await unread()) === 3, 15_000) ? 3 : await unread()
       await ben.enter(room); await until(async () => (await unread()) === 0, 15_000); await ben.home()
-      await ben.engine.kill(); await say('asleep', 60); await wait(3000); await ben.engine.up(); await ben.reload()
+      await ben.engine.kill(); try { await say('asleep', 60); await wait(3000) } finally { await ben.engine.up(); await ben.reload() }
       // What was deleted may count, as nobody knows yet what it was.
       const right = await until(async () => { const now = await unread(); return now >= 59 && now <= 63 }, 20_000)
       const asleep = await unread()

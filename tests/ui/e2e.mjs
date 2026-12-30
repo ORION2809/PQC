@@ -537,8 +537,14 @@ await step(['V3', 'P5'], 'In a call, only the person can switch on their microph
     await mira.button('Unmute').waitFor()
     await mira.button('Turn the camera on').waitFor()
     await wait(3000)
+    // It can be back sooner than anyone looks twice.
+    await M.evaluate(() => {
+      const look = () => { if (!document.querySelector('[data-testid=call][data-status=on]')) window.broke = true }
+      window.broke = false
+      new MutationObserver(look).observe(document.body, { subtree: true, childList: true, attributeFilter: ['data-status'] })
+    })
     await cut()
-    await until(async () => (await M.locator('[data-testid=call][data-status=on]').count()) === 0, 'the line didn’t break, so this proves nothing')
+    await until(() => M.evaluate(() => window.broke), 'the line didn’t break, so this proves nothing')
     await M.locator('[data-testid=call][data-status=on]').waitFor()
     await off('after a new connection')
   }
