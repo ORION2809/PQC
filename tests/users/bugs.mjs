@@ -3467,6 +3467,25 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: closed ? true : gone ? false : null, seen: { gone, closed: Boolean(closed), title: (await ann.look()).title } }
     },
   },
+  B157: {
+    words: 'In an app that stays open over midnight, what was written yesterday still stands under “Today”, and the list shows only its time',
+    async run({ ann, ben, pair }) {
+      await ben.enter(pair); await ben.move('say', { room: pair, text: 'before midnight' })
+      await ann.enter(pair); await until(() => ann.page.locator('.bubble', { hasText: 'before midnight' }).count(), 15_000)
+      const look = () => ann.page.evaluate((room) => ({ day: [...document.querySelectorAll('.day span')].at(-1)?.textContent, list: document.querySelector(`[data-room="${room}"] time`)?.textContent }), pair)
+      const before = await look()
+      // Nothing else draws the page anew by now.
+      await wait(8000)
+      // Five minutes after the next midnight.
+      await ann.page.evaluate(() => {
+        const Real = Date, next = new Real(); next.setHours(24, 5, 0, 0)
+        const ahead = next - Real.now()
+        window.Date = class extends Real { constructor(...all) { if (all.length) super(...all); else super(Real.now() + ahead) } static now() { return Real.now() + ahead } }
+      })
+      const after = (await until(async () => { const now = await look(); return now.day === 'Yesterday' && now.list === 'Yesterday' && now }, 9000)) || await look()
+      return { there: before.day !== 'Today' ? null : after.day !== 'Yesterday' || after.list !== 'Yesterday', seen: { before, after } }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

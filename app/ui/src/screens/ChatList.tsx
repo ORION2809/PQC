@@ -5,7 +5,7 @@ import { run } from '../engine'
 import { gist, OVER, people, shortName, when } from '../format'
 import { folded, twins } from '../names'
 import { missedCall } from '../notes'
-import { app, attempt, connection, leftOver, openChat, openRoom, readReceipts, rooms, stillWaits, typing, useStore } from '../store'
+import { app, attempt, connection, leftOver, openChat, openRoom, readReceipts, rooms, stillWaits, today, typing, useStore } from '../store'
 import type { Content, RoomSummary } from '../types'
 import type { Sheet } from './Home'
 
@@ -16,6 +16,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const list = useStore(rooms)
   const online = useStore(connection)
   const state = useStore(app)
+  useStore(today)
   const [filter, setFilter] = useState<Filter>('all')
   const [query, setQuery] = useState('')
   const [menu, setMenu] = useState<{ room: RoomSummary; x: number; y: number } | null>(null)

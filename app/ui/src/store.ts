@@ -61,6 +61,8 @@ export const identities = new Store(0)
 
 export type Theme = 'system' | 'light' | 'dark'
 export const theme = kept<Theme>('theme', 'system')
+/** The day it is. Whoever says “Today” somewhere looks at it, because the app can stay open for weeks. */
+export const today = new Store(new Date().toDateString())
 export const textSize = kept<number>('text-size', 1)
 export const notify = kept<{ on: boolean; show_content: boolean }>('notifications', { on: true, show_content: false })
 /** Android: keep a connection to the server while another app is in front. */

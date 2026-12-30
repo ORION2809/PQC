@@ -10,7 +10,7 @@ import { people, day, keysOf, OVER, shortName, shownState } from '../format'
 import { twins } from '../names'
 import { howCallsEnded } from '../notes'
 import { inView } from '../system'
-import { app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, markRead, openChat, openRoom, say, stillWaits, typing, useStore, wantedEvent } from '../store'
+import { app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, markRead, openChat, openRoom, say, stillWaits, today, typing, useStore, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -147,6 +147,11 @@ function Left({ room, contact }: { room: RoomSummary; contact: string }) {
       }}>Start a new one</Button>
     </div>
   )
+}
+
+function Day({ at }: { at: number }) {
+  useStore(today)
+  return <div className="day"><span>{day(at)}</span></div>
 }
 
 function OngoingCall({ room, nameOf }: { room: RoomSummary; nameOf: (user: string) => string }) {
@@ -372,7 +377,7 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
           {atStart && start === 0 ? <Beginning room={room} /> : <span className={`older ${atEnd || start > 0 ? 'spinner still' : 'spinner'}`} role="status" aria-label={atEnd || start > 0 ? undefined : 'Loading older messages'} />}
           {drawn.map((item, place) => {
             const index = start + place
-            if (item.kind === 'day') return <div key={item.id} className="day"><span>{day(item.at)}</span></div>
+            if (item.kind === 'day') return <Day key={item.id} at={item.at} />
             if (item.kind === 'unread') return <div key={item.id} className="new-line"><span>New</span></div>
             if (NOTES.includes(item.kind)) return <Note key={item.id} item={item} me={me} nameOf={nameOf} />
             const before = shown[index - 1]
