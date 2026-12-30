@@ -794,13 +794,19 @@ impl Engine {
         );
     }
 
-    /// Whether this person's identity changed and wasn't accepted yet.
-    async fn is_changed(&self, active: &Active, user: &UserId) -> bool {
-        if Some(user) == active.client.user_id() {
+    /// Whether this person's identity changed and wasn't accepted yet, or others in the chat know
+    /// them as somebody else, or nobody there let them in.
+    async fn is_changed(&self, room: &Room, user: &UserId) -> bool {
+        if user == room.own_user_id() {
             return false;
         }
-        let changed = self.identity_changed(&active.client, user).await;
-        changed.unwrap_or(true)
+        let strangers = crate::let_in::strangers(room).await;
+        if strangers.map_or(true, |all| all.iter().any(|one| one == user)) {
+            return true;
+        }
+        let otherwise = crate::let_in::known_otherwise(room, [user]).await;
+        let changed = self.identity_changed(&room.client(), user).await;
+        changed.unwrap_or(true) || otherwise.map_or(true, |all| !all.is_empty())
     }
 
     /// Those of these devices that may have a call key: their owner approved
@@ -819,7 +825,7 @@ impl Engine {
         let mut devices = BTreeMap::new();
         for member in members {
             // One changed identity must not keep the key from everyone else.
-            if self.is_changed(active, &member.user).await {
+            if self.is_changed(&open.room, &member.user).await {
                 tracing::warn!("{} gets no key: their identity changed", member.identity());
                 continue;
             }
@@ -977,7 +983,7 @@ impl Engine {
         // Somebody may have been removed a moment ago.
         let _ = room.sync_members().await;
         for user in room.joined_user_ids().await.unwrap_or_default() {
-            if self.is_changed(active, &user).await {
+            if self.is_changed(room, &user).await {
                 tracing::warn!("{kind} doesn't go to someone whose identity changed");
                 continue;
             }
@@ -1112,7 +1118,7 @@ impl Engine {
             return Err("its sender isn’t in the chat");
         }
         // Someone may have taken their place, and the user hasn't looked yet.
-        if self.is_changed(active, &sender.user).await {
+        if self.is_changed(&room, &sender.user).await {
             return Err("its sender’s identity changed");
         }
 

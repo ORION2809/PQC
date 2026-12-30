@@ -585,6 +585,8 @@ impl Engine {
                     };
                     people.push(json!({
                         "user": user, "identity": identity, "again": told != identity,
+                        // It didn't change here. The others in the group know somebody else.
+                        "otherwise": !self.identity_changed(client, &user).await?,
                     }));
                 }
                 Some(json!({ "people": people }))
@@ -607,13 +609,18 @@ impl Engine {
                     .pin_if_shown(&identity)
                     .await?;
                 if accepted {
+                    crate::let_in::accepted_identity(client, &user, &identity).await?;
                     forget_told(client, &user).await;
                     // Whoever said it wants to go on writing, and doesn't wait for the server.
                     let (engine, account) = (self.clone(), Arc::downgrade(&active));
                     let user = user.clone();
                     active.spawn(async move {
-                        if let Some(active) = account.upgrade() {
-                            engine.send_refused(&active, Some(&user)).await;
+                        let Some(active) = account.upgrade() else {
+                            return;
+                        };
+                        engine.send_refused(&active, Some(&user)).await;
+                        if let Err(error) = crate::let_in::tell_about(&active.client, &user).await {
+                            tracing::warn!("The groups don't know a new identity yet: {error}");
                         }
                     });
                 }
@@ -939,15 +946,18 @@ impl Engine {
         Ok(identity.is_some_and(|identity| identity.needs_approval()))
     }
 
-    /// The people in a chat whose identity changed and wasn't accepted yet.
+    /// The people in a chat whose identity changed and wasn't accepted yet, or whom others in it know
+    /// as somebody else.
     pub(crate) async fn changed_identities(
         &self,
         room: &Room,
         members: Vec<RoomMember>,
     ) -> Result<Vec<OwnedUserId>> {
-        let mut changed = Vec::new();
+        let users = members.iter().map(|member| member.user_id());
+        let mut changed = crate::let_in::known_otherwise(room, users).await?;
         for member in members {
             if member.user_id() != room.own_user_id()
+                && !changed.iter().any(|user| user == member.user_id())
                 && self
                     .identity_changed(&room.client(), member.user_id())
                     .await?

@@ -37,8 +37,9 @@ export function useRoomInfo(room: string) {
   return [info, load] as const
 }
 
-/** `again`: it isn't the identity that the user was told about before, and maybe asked them about. */
-type ChangedPerson = { user: string; identity: string; again: boolean }
+/** `again`: it isn't the identity that the user was told about before, and maybe asked them about.
+ *  `otherwise`: it didn't change here, but others in the group know this person with another one. */
+type ChangedPerson = { user: string; identity: string; again: boolean; otherwise?: boolean }
 
 /** People in the chat whose security identity changed and wasn't looked at yet. */
 function useChanged(room: string) {
@@ -222,11 +223,12 @@ function OngoingCall({ room, nameOf }: { room: RoomSummary; nameOf: (user: strin
 function Changed({ people, nameOf }: { people: ChangedPerson[]; nameOf: (user: string) => string }) {
   const names = people.map(({ user }) => `${nameOf(user)} (${user})`).join(', ')
   const again = people.some((one) => one.again)
+  const otherwise = !again && people.every((one) => one.otherwise)
   return (
     <section ref={measured} className="changed" role="alert" data-testid="identity-changed">
       <ShieldAlert size={22} aria-hidden />
       <div>
-        <b>The security identity of {names} changed{again && ' again'}.</b>
+        <b>{otherwise ? `Others in this group know ${names} with another security identity.` : `The security identity of ${names} changed${again ? ' again' : ''}.`}</b>
         <p>{again
           ? 'It isn’t the one that you were told about before. Ask them once more, or better, compare pictures.'
           : 'That happens when someone starts over with a new account identity. It would also happen if someone got in between you. Nothing is sent until you decide.'}</p>

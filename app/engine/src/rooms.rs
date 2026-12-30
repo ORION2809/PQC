@@ -1253,23 +1253,35 @@ pub(crate) async fn came_after(
     // An invitation counts only if it's here too: it can have come after the message, and then be
     // missing here together with what else came in that time.
     let mut invited: BTreeSet<String> = BTreeSet::new();
-    let events = cache.stored_events(room.room_id()).await;
-    for event in events.map_err(crate::disappearing::internal)? {
-        let (at, json) = (event.timestamp(), event.raw());
-        let json: Value = json.deserialize_as_unchecked().unwrap_or_default();
-        let Some(user) = json["state_key"].as_str() else {
-            continue;
-        };
-        if json["type"] == "m.room.member"
-            && at <= sent
-            && json["content"]["membership"] == "invite"
-        {
-            invited.insert(user.to_owned());
+    // The list of people is newer than the chat for a moment, when both just came.
+    for wait in [0, 300, 1000] {
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        first.clear();
+        invited.clear();
+        let events = cache.stored_events(room.room_id()).await;
+        for event in events.map_err(crate::disappearing::internal)? {
+            let (at, json) = (event.timestamp(), event.raw());
+            let json: Value = json.deserialize_as_unchecked().unwrap_or_default();
+            let Some(user) = json["state_key"].as_str() else {
+                continue;
+            };
+            if json["type"] == "m.room.member"
+                && at <= sent
+                && json["content"]["membership"] == "invite"
+            {
+                invited.insert(user.to_owned());
+            }
+            let is_earlier = |(known, _): &(_, _)| at < *known;
+            if json["type"] == "m.room.member"
+                && at > sent
+                && first.get(user).is_none_or(is_earlier)
+            {
+                let was = json["unsigned"]["prev_content"]["membership"].as_str();
+                first.insert(user.to_owned(), (at, was.map(ToOwned::to_owned)));
+            }
         }
-        let is_earlier = |(known, _): &(_, _)| at < *known;
-        if json["type"] == "m.room.member" && at > sent && first.get(user).is_none_or(is_earlier) {
-            let was = json["unsigned"]["prev_content"]["membership"].as_str();
-            first.insert(user.to_owned(), (at, was.map(ToOwned::to_owned)));
+        if newer.iter().all(|user| first.contains_key(user.as_str())) {
+            break;
         }
     }
     newer.retain(|user| {

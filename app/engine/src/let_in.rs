@@ -7,7 +7,8 @@
 //!
 //! ```text
 //! io.github.orion2809.people, one for each member who let somebody in:
-//!   words:     { "in": { <user>: <how often they were let in> }, "out": { <user>: <the same> } }
+//!   words:     { "in": { <user>: <how often they were let in> }, "out": { <user>: <the same> },
+//!                "who": { <user>: <fingerprint of their identity> } }
 //!   signature: both kinds of signatures over the words, the chat and the user
 //! ```
 //!
@@ -16,6 +17,10 @@
 //! them in once more, which counts one higher: the word from before doesn't bring them back.
 //!
 //! The same words stand signed in the account, so that the user's other devices know it too.
+//!
+//! They also say as whom each of these people is known, by the fingerprint of the identity. Whoever sees
+//! somebody for the first time has only the server to ask who that is. If the others in the group know
+//! somebody else under that name, the app asks before anything is sent.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -40,6 +45,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{Active, Engine, Error, Result, rooms};
 
+/// In place of a person, for what this user's own devices noted.
+const NOTE: &str = "note";
 /// The words of a member are readable for the server, which knows who is in a chat anyway.
 pub(crate) const PEOPLE: &str = "io.github.orion2809.people";
 const BOOK: &str = "nacre.let_in.";
@@ -63,6 +70,18 @@ struct Words {
     outside: BTreeMap<OwnedUserId, u64>,
 }
 
+/// Fingerprints of people's identities.
+type Who = BTreeMap<OwnedUserId, String>;
+
+/// All that is signed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Said {
+    #[serde(flatten)]
+    words: Words,
+    #[serde(default)]
+    who: Who,
+}
+
 /// What this device knows about who belongs in a chat.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Book {
@@ -77,6 +96,9 @@ struct Book {
     /// The words of others that are in here already.
     #[serde(default)]
     read: BTreeMap<String, String>,
+    /// As whom each of those knows the people here.
+    #[serde(default)]
+    who: BTreeMap<String, Who>,
     /// The chat was here before there were books: whoever is in it then belongs in it.
     #[serde(default)]
     from_before: bool,
@@ -153,7 +175,7 @@ impl Signed {
     }
 
     /// What the user says, if it's really from them.
-    async fn read(&self, room: &Room, user: &UserId) -> Option<Words> {
+    async fn read(&self, room: &Room, user: &UserId) -> Option<Said> {
         let encryption = room.client().encryption();
         let mut theirs = encryption
             .are_words_of(user, room.room_id(), &self.words, &self.signature)
@@ -317,7 +339,7 @@ async fn learn(room: &Room) -> Result<Book> {
         .map(|(user, signed)| (user.to_string(), user, signed))
         .collect();
     if let Some(note) = own_note(room).await? {
-        all.push(("note".to_owned(), own.to_owned(), note));
+        all.push((NOTE.to_owned(), own.to_owned(), note));
     }
     all.retain(|(place, _, signed)| book.read.get(place) != Some(&signed.name()));
 
@@ -328,13 +350,14 @@ async fn learn(room: &Room) -> Result<Book> {
             .position(|(_, user, _)| user == own || book.words.has(user));
         let Some(next) = next else { break };
         let (place, user, signed) = all.swap_remove(next);
-        let Some(words) = signed.read(room, &user).await else {
+        let Some(said) = signed.read(room, &user).await else {
             tracing::warn!("Nobody knows whether {user} said who is in a chat");
             continue;
         };
         book = change(room, |book| {
             let also_who_is_out = user == own || book.hosts.contains(&user);
-            book.words.take_in(&words, also_who_is_out);
+            book.words.take_in(&said.words, also_who_is_out);
+            book.who.insert(place.clone(), said.who);
             book.read.insert(place, signed.name());
         })
         .await?;
@@ -428,9 +451,92 @@ pub(crate) async fn strangers_by_now(room: &Room) -> Result<Vec<OwnedUserId>> {
     }
 }
 
+/// As whom this device knows the people in the book. Nobody whose changed identity the user hasn't
+/// looked at yet.
+async fn known_as(room: &Room, book: &Book) -> Result<Who> {
+    let encryption = room.client().encryption();
+    let mut who = Who::new();
+    for user in book.words.inside.keys() {
+        if user != room.own_user_id()
+            && book.words.has(user)
+            && let Some(identity) = encryption.get_user_identity(user).await?
+            && !identity.needs_approval()
+            && let Some(name) = identity.fingerprint()
+        {
+            who.insert(user.clone(), name);
+        }
+    }
+    Ok(who)
+}
+
+/// Followed by a person: the identity of theirs that this user accepted, whatever others know.
+const ACCEPTED: &str = "nacre.let_in.accepted.";
+
+/// Those of these people whom others in the group know as somebody else than the server shows here.
+/// Whoever compared pictures with them knows better, and so does whoever asked them.
+pub(crate) async fn known_otherwise(
+    room: &Room,
+    people: impl IntoIterator<Item = &UserId>,
+) -> Result<Vec<OwnedUserId>> {
+    let client = room.client();
+    let book: Book = load(&client, &key(room)).await?;
+    let mut otherwise = Vec::new();
+    for user in people {
+        let names: Vec<_> = book
+            .who
+            .iter()
+            .filter(|(place, _)| {
+                let from = UserId::parse(place.as_str());
+                from.map_or(*place == NOTE, |from| from != user && book.words.has(&from))
+            })
+            .filter_map(|(_, who)| who.get(user))
+            .collect();
+        if names.is_empty() || user == room.own_user_id() {
+            continue;
+        }
+        let encryption = client.encryption();
+        let mut identity = encryption.get_user_identity(user).await?;
+        if identity.is_none() {
+            // The next thing that is sent would ask for it and go to whoever that is.
+            identity = crate::error::soon(encryption.request_user_identity(user)).await?;
+        }
+        let Some(identity) = identity.filter(|identity| !identity.is_verified()) else {
+            continue;
+        };
+        let Some(now) = identity.fingerprint() else {
+            continue;
+        };
+        if names.contains(&&now) {
+            continue;
+        }
+        let accepted: Option<String> =
+            load(&client, format!("{ACCEPTED}{user}").as_bytes()).await?;
+        if accepted != Some(now) {
+            otherwise.push(user.to_owned());
+        }
+    }
+    Ok(otherwise)
+}
+
+/// The user looked at this identity and wants to go on.
+pub(crate) async fn accepted_identity(client: &Client, user: &UserId, name: &str) -> Result<()> {
+    save(client, format!("{ACCEPTED}{user}").as_bytes(), &name).await
+}
+
+/// The groups with this person hear as whom they're known from now on.
+pub(crate) async fn tell_about(client: &Client, user: &UserId) -> Result<()> {
+    for room in client.joined_rooms() {
+        let book: Book = load(client, &key(&room)).await?;
+        if book.words.has(user) {
+            tell(&room).await?;
+        }
+    }
+    Ok(())
+}
+
 /// Tell the others in the chat whom this user let in, and the user's own devices what this one knows.
 pub(crate) async fn tell(room: &Room) -> Result<()> {
-    type Told = HashMap<(OwnedUserId, OwnedRoomId, bool), (Words, Instant)>;
+    type Told = HashMap<(OwnedUserId, OwnedRoomId, bool), (Said, Instant)>;
     static TOLD: LazyLock<std::sync::Mutex<Told>> = LazyLock::new(Default::default);
 
     if room.state() != RoomState::Joined || rooms::other_person(room).await.is_some() {
@@ -450,13 +556,24 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
         None => None,
     };
     let (said, noted) = (said.unwrap_or_default(), noted.unwrap_or_default());
-    let to_say = book
-        .mine
-        .iter()
-        .any(|user| book.words.has(user) && !said.has(user));
-    let mut known = said;
-    known.take_in(&noted, true);
-    let to_note = !to_say && !known.covers(&book.words);
+    let who = known_as(room, &book).await?;
+    // Someone who starts over is somebody else from then on.
+    let is_old = |said: &Who| {
+        said.iter()
+            .any(|(user, name)| who.get(user).is_some_and(|now| now != name))
+    };
+    let to_say = is_old(&said.who)
+        || book.mine.iter().any(|user| {
+            let nameless = who.contains_key(user) && !said.who.contains_key(user);
+            book.words.has(user) && (!said.words.has(user) || nameless)
+        });
+    let mut known = said.words;
+    known.take_in(&noted.words, true);
+    let to_note = !to_say && (is_old(&noted.who) || !known.covers(&book.words));
+    let now = Said {
+        words: book.words,
+        who,
+    };
 
     for (due, to_all) in [(to_say, true), (to_note, false)] {
         let place = (own.to_owned(), room.room_id().to_owned(), to_all);
@@ -464,11 +581,11 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
             .lock()
             .expect("not poisoned")
             .get(&place)
-            .is_some_and(|(words, at)| *words == book.words && at.elapsed() < SEND_AGAIN);
+            .is_some_and(|(told, at)| *told == now && at.elapsed() < SEND_AGAIN);
         if !due || just_told {
             continue;
         }
-        let words = serde_json::to_string(&book.words)?;
+        let words = serde_json::to_string(&now)?;
         let encryption = room.client().encryption();
         // Until this device is approved, nobody would believe it.
         let Some(signature) = encryption.sign_words(room.room_id(), &words).await else {
@@ -484,7 +601,7 @@ pub(crate) async fn tell(room: &Room) -> Result<()> {
         }
         TOLD.lock()
             .expect("not poisoned")
-            .insert(place, (book.words.clone(), Instant::now()));
+            .insert(place, (now.clone(), Instant::now()));
     }
     Ok(())
 }

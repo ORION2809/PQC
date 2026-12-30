@@ -72,9 +72,16 @@ async fn nobody_gets_into_a_group_on_the_servers_word_alone() {
     alice.sees(&room, "Hello Alice").await;
 
     let forged = ByHand::new(&server, &alice_id).await;
+    // It has what Alice signed before, and puts Eve's name into it.
+    let place = format!("rooms/{room}/state/io.github.orion2809.people/{alice_id}");
+    let mut said = forged.ask("GET", &place, Value::Null).await;
+    let words = said["words"].as_str().unwrap();
+    assert!(words.contains(&bob_id));
+    said["words"] = words.replace(&bob_id, &eve_id).into();
+    forged.ask("PUT", &place, said).await;
     let invite = json!({ "user_id": eve_id });
     forged
-        .ask("POST", &format!("rooms/{room}/invite"), invite.clone())
+        .ask("POST", &format!("rooms/{room}/invite"), invite)
         .await;
     comes(&eve, &room).await;
     are_there(&[&alice, &bob], &room, 3).await;
@@ -261,4 +268,49 @@ async fn a_group_from_before_goes_on() {
     for one in [&alice, &bob, &carol] {
         assert_eq!(strangers(one, &room).await, json!([eve_id]));
     }
+}
+
+/// Whoever comes into a group sees most people in it for the first time, and has only the server to
+/// ask who they are. Whoever let them in knows some of them already.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_joins_hears_from_the_others_who_somebody_is() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&carol, &carol_id)]).await;
+    let invite = json!({ "room": room, "user": bob_id });
+    alice.run("rooms.invite", invite).await;
+    // Alice's app is closed, and what the server shows as Carol has other keys from now on.
+    alice
+        .run("app.set_passcode", json!({ "passcode": "2718281" }))
+        .await;
+    alice.run("app.lock", json!({})).await;
+    let start_over = json!({ "password": PASSWORD });
+    carol.run("trust.start_over", start_over).await;
+    carol.run("trust.create_recovery", json!({})).await;
+
+    comes(&bob, &room).await;
+    are_there(&[&bob], &room, 3).await;
+    let args = json!({ "room": room });
+    let shown = bob
+        .until("the other Carol", "trust.changed", args, |changed| {
+            changed["people"][0]["user"] == *carol_id
+        })
+        .await;
+    assert_eq!(shown["people"][0]["otherwise"], true, "{shown:#}");
+    assert_eq!(shown["people"][0]["again"], false, "{shown:#}");
+    assert_eq!(shown["people"].as_array().unwrap().len(), 1);
+    assert_eq!(strangers(&bob, &room).await, json!([]));
+    assert_eq!(says(&bob, &room, "Who are you?").await, "identity_changed");
+    never_reads(&carol, &room, "Who are you?").await;
+
+    let accept = json!({ "user": carol_id, "identity": shown["people"][0]["identity"] });
+    bob.run("trust.accept_identity", accept).await;
+    let changed = bob.run("trust.changed", json!({ "room": room })).await;
+    assert_eq!(changed["people"], json!([]));
+    assert_eq!(says(&bob, &room, "I asked you").await, "fine");
+    carol.sees(&room, "I asked you").await;
 }

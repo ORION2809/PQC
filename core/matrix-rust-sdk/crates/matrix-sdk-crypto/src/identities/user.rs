@@ -187,6 +187,17 @@ impl UserIdentity {
         }
     }
 
+    /// The same, and nothing before there was a certificate. Only this names the
+    /// identity in the same way on every device.
+    #[cfg(feature = "post-quantum")]
+    pub fn fingerprint(&self) -> Option<String> {
+        let hybrid = match self {
+            UserIdentity::Own(u) => u.inner.hybrid(),
+            UserIdentity::Other(u) => u.inner.hybrid(),
+        };
+        hybrid.fingerprint().map(vodozemac::base64_encode)
+    }
+
     /// Accept the identity of another user if it's still the one that was shown.
     /// See [`OtherUserIdentity::pin_if_shown`].
     pub async fn pin_if_shown(&self, shown: &str) -> Result<bool, CryptoStoreError> {

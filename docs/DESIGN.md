@@ -197,7 +197,8 @@ So whoever lets somebody in signs that:
 
 ```text
 type:      "io.github.orion2809.people", state key: the user who says it
-words:     { "in": { user: how often they were let in }, "out": { user: the same } }     as text
+words:     { "in": { user: how often they were let in }, "out": { user: the same },
+             "who": { user: the fingerprint of their identity (8a), base64 } }     as text
 signature: base64(0x01 || master ML-DSA key || self-signing ML-DSA key || identity: both signatures
                   || words: both signatures)
 signed:    M("words about a room"; user, hash of the identity statement (8a), room, words)
@@ -219,6 +220,12 @@ Each device keeps a book of who belongs in each group:
 If someone is in the group and not in the book, nothing is sent there and no call key goes to them, until the user
 says that they belong there or takes them out. The words go to the server before the invitation. In a new group they
 come a moment after it, so the app waits for them for up to five seconds.
+
+`who` says as whom the signer knows these people. Someone who joins sees most of the others for the first
+time and has only the server to ask who they are, so it could show them a false Carol. If somebody in the group
+knows a Carol and nobody knows this one, that counts like a changed identity: nothing is sent, and no
+call key goes to her, until the user has compared pictures with her or says that it's fine. When someone starts over, the others
+sign it anew once their users have accepted that.
 
 Whoever starts over with a new identity on a new device has no book that they can believe. The app asks once in
 each group whether the people there belong in it.
@@ -480,6 +487,7 @@ The app speaks v3 only. There is no negotiation to attack.
 | Someone passes a group session's key on as their own | Changes nothing for its real owner: each person's messages are held to the device that sent us the key in their name |
 | Server deletes a message that the device has, or sends it with other content | It stays as it is. A deletion needs the signature of its sender (8b) |
 | Server puts someone into a group | Nobody in the group let them in, so they get no key and nothing is sent there until the user decides (6c) |
+| Server shows someone who joins a group a false identity of a member | The person who let them in signed as whom they know the member. The app asks before it sends anything (6c) |
 | Server says that someone isn't in a chat any more | The chat stays on the device, read only. It goes only when its owner deletes it there, or another approved device of theirs says, encrypted, that it was deleted |
 | Server answers with another message when the app asks for a quoted one | Refused if it has another ID. An encrypted reply also carries a fingerprint of the message it answers, and one that doesn't fit isn't shown. Every message has 16 random bytes inside that go into it, so nobody finds the words of a message that is gone, or from before their time, by trying them |
 | Server gives a message another event ID, or that of another message | A change or a reaction says inside the encryption which message it belongs to, by the session and the number in it. It isn't shown with any other |
