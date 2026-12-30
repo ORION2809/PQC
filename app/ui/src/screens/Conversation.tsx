@@ -284,7 +284,7 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
     const read = () => {
       // Nobody reads a chat under a call that covers it.
       if (covered) return
-      if (atEnd && inView()) markRead(room.id, shown.findLast((item) => item.event)?.event ?? undefined)
+      if (atEnd && inView()) void markRead(room.id)
     }
     read()
     addEventListener('focus', read)

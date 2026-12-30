@@ -2,7 +2,7 @@
 import { shortName } from './format'
 import { useSyncExternalStore } from 'react'
 import { type Change, changed } from './changes'
-import { code, listen, run, words } from './engine'
+import { listen, run, words } from './engine'
 import { forgetMedia, type Ready, type VoiceRecorder } from './media'
 import type { AppState, Item, MediaSource, Ringing, RoomSummary, Verification } from './types'
 
@@ -351,23 +351,9 @@ listen('app.state', (state: AppState) => {
 })
 listen('app.connection', connection.set)
 
-/** What was read without a connection. The server hears of it as soon as there's one again. */
-const untold = new Map<string, { event: string; quietly: boolean }>()
-export function markRead(room: string, event: string | undefined) {
-  const quietly = !readReceipts.get()
-  run('timeline.read', { room, quietly }).then(() => untold.delete(room), (error) => {
-    if (code(error) === 'offline' && event) untold.set(room, { event, quietly })
-    else console.warn('Not marked as read', words(error))
-  })
-}
-connection.subscribe(() => {
-  if (connection.get() !== 'online') return
-  for (const [room, { event, quietly }] of untold) {
-    run('timeline.read', { room, event, quietly }).then(() => {
-      if (untold.get(room)?.event === event) untold.delete(room)
-    }, () => {})
-  }
-})
+/** Without a connection the engine keeps it, and the server hears of it as soon as there's one again. */
+export const markRead = (room: string) =>
+  run('timeline.read', { room, quietly: !readReceipts.get() }).catch((error) => console.warn('Not marked as read', words(error)))
 
 /** After a sleep or in another network the old connection can be dead, and nobody would notice for a while. */
 const LONG = 20_000
@@ -430,7 +416,6 @@ function forget() {
   sessions.clear()
   early.clear()
   told.clear()
-  untold.clear()
   rooms.set(null)
   chats.set({})
   openRoom.set(null)

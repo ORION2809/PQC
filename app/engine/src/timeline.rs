@@ -421,15 +421,8 @@ impl Engine {
                     room: OwnedRoomId,
                     #[serde(default)]
                     quietly: bool,
-                    /// Up to here and no further. What was read without a connection is told later,
-                    /// and more can have arrived by then.
-                    event: Option<OwnedEventId>,
                 }
-                let Read {
-                    room,
-                    quietly,
-                    event,
-                } = parse(args)?;
+                let Read { room, quietly } = parse(args)?;
                 let timeline = self.timeline(&active, &room).await?;
                 // Without read receipts nobody else hears of it. The person's own devices have to,
                 // or what was read would count as unread for ever.
@@ -438,12 +431,19 @@ impl Engine {
                 } else {
                     ReceiptType::Read
                 };
-                if let Some(event) = event {
-                    timeline.send_single_receipt(kind, event).await?;
-                } else {
-                    timeline.mark_as_read(kind).await?;
-                    timeline.room().set_unread_flag(false).await?;
-                }
+                let room = timeline.room();
+                // Up to here and no further. What was read without a connection is told later, and
+                // more can have arrived by then.
+                let Some(event) = timeline.latest_event_id().await else {
+                    room.set_unread_flag(false).await?;
+                    return Ok(done());
+                };
+                self.read(&active, room, event.clone(), quietly).await;
+                let answer = match timeline.mark_as_read(kind).await {
+                    Ok(_) => room.set_unread_flag(false).await.map_err(Error::from),
+                    Err(error) => Err(error.into()),
+                };
+                self.heard(&active, room, &event, answer).await?;
                 done()
             }
             "timeline.typing" => {

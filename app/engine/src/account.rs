@@ -1014,6 +1014,7 @@ impl Engine {
             drafts: Default::default(),
             starting: Default::default(),
             names: Default::default(),
+            reads: crate::reads::Reads::load(&client).await,
             tasks: Default::default(),
         });
 
@@ -1238,6 +1239,14 @@ impl Engine {
                 }
                 if matches!(now, SyncState::Running) {
                     client.send_queue().set_enabled(true).await;
+                    if let Some(active) = weak.upgrade() {
+                        let (engine, account) = (engine.clone(), weak.clone());
+                        active.spawn(async move {
+                            if let Some(active) = account.upgrade() {
+                                engine.tell_what_was_read(&active).await;
+                            }
+                        });
+                    }
                 }
                 engine.emit("app.connection", connection_name(&now));
                 if matches!(now, SyncState::Error(_) | SyncState::Terminated) {

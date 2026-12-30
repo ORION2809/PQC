@@ -119,6 +119,7 @@ impl Engine {
                 tokio::time::sleep(LOOK_AGAIN).await;
                 let Some(active) = weak.upgrade() else { return };
                 engine.send_refused(&active).await;
+                engine.tell_what_was_read(&active).await;
             }
         });
     }

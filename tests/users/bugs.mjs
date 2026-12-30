@@ -3906,6 +3906,32 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { await cleo.page.evaluate((name) => window.ear.run('account.set_profile', { name }), was); await ann.field.fill('').catch(() => {}); await wait(2500) }
     },
   },
+  B180: {
+    words: 'What someone reads without a connection still counts as unread in the list, and for ever when the app locks or closes before there’s one again',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], 'In the tunnel')
+      const run = (command, args = {}) => ben.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const unread = async () => (await ben.rooms())?.find((one) => one.id === room)?.unread
+      const passcode = 'long enough 8'
+      await run('app.set_passcode', { passcode })
+      try {
+        await ben.home()
+        for (const n of [1, 2, 3]) await ann.move('say', { room, text: `stop ${n}` })
+        if (!(await until(async () => (await unread()) === 3, 15_000))) return { there: null, seen: `${await unread()} unread at first` }
+        ben.engine.line.set('cut'); await wait(1500)
+        await ben.enter(room); await wait(1500); await ben.home()
+        const without = await until(async () => (await unread()) === 0, 3000)
+        await run('app.lock'); await until(async () => (await ben.look()).heading === 'Locked.', 10_000)
+        await run('app.unlock', { passcode }); await until(async () => (await ben.look()).state === 'ready', 20_000)
+        const later = await until(async () => (await unread()) === 0, 3000)
+        ben.engine.line.set('good')
+        const after = await until(async () => (await ann.page.evaluate((room) => window.ear.run('timeline.open', { room }), room)).items.some((one) => one.text === 'stop 3' && one.read_by?.length), 45_000)
+        await ann.move('say', { room, text: 'stop 4' })
+        const next = await until(async () => (await unread()) === 1, 15_000)
+        return { there: !without || !later || !after || !next, seen: { without: Boolean(without), later: Boolean(later), after: Boolean(after), next: next ? 1 : await unread() } }
+      } finally { ben.engine.line.set('good'); await run('app.set_passcode', { passcode: null, current: passcode }) }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

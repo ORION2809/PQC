@@ -320,7 +320,9 @@ impl Engine {
             }
             "rooms.mark_unread" => {
                 let Flag { room, on } = parse(args)?;
-                self.room(&active, &room)?.set_unread_flag(on).await?;
+                let room = self.room(&active, &room)?;
+                room.set_unread_flag(on).await?;
+                active.reads.marked(&room);
                 done()
             }
             "people.search" => {
@@ -854,7 +856,12 @@ pub(crate) async fn room_list(active: &Active) -> Result<Value> {
     }));
     let mut shown = shown.await.into_iter();
     rooms.retain(|_| shown.next().unwrap_or(false));
-    let mut rooms = join_all(rooms.iter().map(summary)).await;
+    let mut rooms = join_all(rooms.iter().map(async |room| {
+        let mut chat = summary(room).await;
+        active.reads.take_off(room, &mut chat);
+        chat
+    }))
+    .await;
     rooms.retain(|room| !room.is_null());
     rooms.sort_by_key(|room| std::cmp::Reverse(room["at"].as_u64().unwrap_or(0)));
     Ok(json!({ "rooms": rooms }))

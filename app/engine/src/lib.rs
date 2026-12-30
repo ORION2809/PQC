@@ -25,6 +25,7 @@ mod http;
 mod keys;
 mod memory;
 mod reactions;
+mod reads;
 mod rooms;
 mod sent;
 mod spent;
@@ -120,6 +121,7 @@ pub(crate) struct Active {
     /// the server has told about it, nothing else says so.
     pub starting: Mutex<Option<(OwnedUserId, OwnedRoomId, Instant)>>,
     pub names: sent::Names,
+    pub reads: reads::Reads,
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
 }
 
