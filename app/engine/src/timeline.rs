@@ -403,6 +403,11 @@ impl Engine {
             "timeline.cancel" => {
                 let args: MessageArg = parse(args)?;
                 let timeline = self.timeline(&active, &args.room).await?;
+                // It went just then, and “Don’t send” still means that nobody should read it.
+                if let TimelineEventItemId::EventId(event) = active.names.newest(args.id()?) {
+                    active.take_back(timeline.room(), &event).await?;
+                    return Ok(Some(json!({ "cancelled": true })));
+                }
                 let handle = self.send_handle(&timeline, &args).await?;
                 let cancelled = handle
                     .abort()
