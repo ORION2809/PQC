@@ -154,6 +154,47 @@ async fn nobody_gets_into_a_group_on_the_servers_word_alone() {
     carol.sees(&room, "It was me").await;
 }
 
+/// Somebody was let in again and said no. Then the server invites them once more, at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_declined_is_out() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    assert_eq!(says(&alice, &room, "Hello").await, "fine");
+    bob.sees(&room, "Hello").await;
+    let forged = ByHand::new(&server, &alice_id).await;
+    let who = json!({ "room": room, "user": carol_id });
+    alice.run("rooms.remove", who.clone()).await;
+    are_there(&[&alice, &bob], &room, 2).await;
+    alice.run("rooms.invite", who).await;
+    let invited = |list: &Value| {
+        let all = list["rooms"].as_array().unwrap();
+        all.iter()
+            .any(|one| one["id"] == *room && one["invited"] == true)
+    };
+    carol
+        .until("the invitation", "rooms.list", json!({}), invited)
+        .await;
+    carol.run("rooms.leave", json!({ "room": room })).await;
+    let invite = json!({ "user_id": carol_id });
+    forged
+        .ask("POST", &format!("rooms/{room}/invite"), invite)
+        .await;
+    for one in [&alice, &bob] {
+        one.until(
+            "that nobody let Carol in",
+            "rooms.strangers",
+            json!({ "room": room }),
+            |said| said["people"] == json!([carol_id]),
+        )
+        .await;
+    }
+}
+
 /// The other devices of someone who accepted an invitation didn't see it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_device_knows_who_belongs_in_a_group() {
