@@ -87,7 +87,7 @@ pub(crate) async fn name_now(
 }
 
 /// A change or a reaction shows on the message that it belongs to, and that one was sent long ago.
-fn belongs_to_another(kind: &str, content: &Value) -> bool {
+pub(crate) fn belongs_to_another(kind: &str, content: &Value) -> bool {
     kind == "m.reaction" || content["m.relates_to"]["rel_type"] == "m.replace"
 }
 

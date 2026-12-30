@@ -184,9 +184,14 @@ impl Active {
             && let Ok(first) = EventId::parse(first)
             && let Some(first) = on_this_device(room, &first).await
             && (is_deleted(first.raw()) || is_over(first.raw()))
-            && let Err(error) = self.empty_copies(room, &[id.to_owned()]).await
         {
-            tracing::warn!("The edit of a message that is gone is still here: {error}");
+            let own = Some(room.own_user_id());
+            if event.sender().as_deref() == own && first.sender().as_deref() == own {
+                self.take_back_late_change(room, id).await;
+            }
+            if let Err(error) = self.empty_copies(room, &[id.to_owned()]).await {
+                tracing::warn!("The edit of a message that is gone is still here: {error}");
+            }
         }
     }
 
@@ -194,6 +199,7 @@ impl Active {
     /// Whoever deletes it sends that for each of them too, but maybe it never gets here.
     async fn forget_rest_of(&self, room: &Room, message: &EventId) {
         self.forget_files_of(message).await;
+        self.drop_what_waits_for(room, message).await;
         let emptied = async {
             let edits = edits_of(room, message).await?;
             if edits.is_empty() {

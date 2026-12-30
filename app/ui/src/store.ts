@@ -171,13 +171,13 @@ export async function keepVoice(room: string, voice: VoiceRecorder) {
   const now = life
   if (CLOSED.includes(app.get().phase) || voice.elapsed() < 1000) return void voice.cancel()
   const ready = await voice.finish().catch(() => null)
-  if (!ready || life !== now) return
+  if (!ready || life !== now || gone.has(room)) return
   unsentVoices.set(room, ready)
   say('Your voice message isn’t sent. It waits in its chat.')
 }
 export function keepDraft(room: string, text: string, wait = 600) {
   // The text box goes a moment after everything else.
-  if (CLOSED.includes(app.get().phase)) return
+  if (CLOSED.includes(app.get().phase) || gone.has(room)) return
   if (!wait) noteLeftOver(room, text)
   if (draftOf(room) === text && !saving) return
   drafts.set(room, text)
@@ -401,7 +401,28 @@ listen('trust.unreachable', ({ room, people }: { room: string; people: string[] 
   if (news.length) say(`${news.map(shortName).join(', ')} can’t read this yet: the server didn’t hand over a key for them.`, 'error')
 })
 listen('app.missed_events', () => void refresh())
-listen('rooms.list', ({ rooms: list }) => rooms.set(list))
+/** Chats that went from this device. The text box of one goes a moment later, and keeps nothing any more. */
+const gone = new Set<string>()
+function listOf(list: RoomSummary[]) {
+  const here = new Set(list.map(({ id }) => id))
+  for (const { id } of rooms.get() ?? []) if (!here.has(id)) gone.add(id)
+  for (const id of [...gone]) {
+    if (here.has(id)) gone.delete(id)
+    else forgetWordsOf(id)
+  }
+  rooms.set(list)
+}
+/** What was said and written in a chat goes from the memory of this window with it. */
+function forgetWordsOf(room: string) {
+  if (saving?.room === room) {
+    clearTimeout(saving.timer)
+    saving = null
+  }
+  for (const kept of [drafts, unsentVoices, onItsWay, sessions, early]) kept.delete(room)
+  noteLeftOver(room, '')
+  if (chats.get()[room]) chats.set(({ [room]: _, ...others }) => others)
+}
+listen('rooms.list', ({ rooms: list }) => listOf(list))
 listen('timeline.changes', (changes: Changes) => {
   const waiting = early.get(changes.room)
   if (waiting) waiting.push(changes)
@@ -435,6 +456,7 @@ function forget() {
   sessions.clear()
   early.clear()
   told.clear()
+  gone.clear()
   rooms.set(null)
   chats.set({})
   openRoom.set(null)
@@ -448,7 +470,7 @@ function forget() {
 async function loadRooms() {
   const mine = life
   const list = await attempt(run<{ rooms: RoomSummary[] }>('rooms.list'))
-  if (list && mine === life) rooms.set(list.rooms)
+  if (list && mine === life) listOf(list.rooms)
 }
 
 export async function refresh() {

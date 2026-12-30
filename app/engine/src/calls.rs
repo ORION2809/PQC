@@ -778,7 +778,7 @@ impl Engine {
                 device = known(&member).await;
             }
             match device {
-                Some(device) if device.is_cross_signed_by_owner() => {
+                Some(device) if device.is_cross_signed_by_owner() && !device.is_blacklisted() => {
                     devices.insert(member, device);
                 }
                 _ => tracing::warn!(

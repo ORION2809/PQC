@@ -896,13 +896,16 @@ impl DeviceData {
             &X509Verifier,
         >,
     ) -> bool {
-        self.is_locally_trusted()
-            || self.is_cross_signing_trusted(
-                own_identity,
-                device_owner,
-                #[cfg(feature = "experimental-x509-identity-verification")]
-                x509_verifier,
-            )
+        // Not part of the upstream SDK, where a signature counts more than that the
+        // user blacklisted the device. It could ask for room keys and secrets then.
+        !self.is_blacklisted()
+            && (self.is_locally_trusted()
+                || self.is_cross_signing_trusted(
+                    own_identity,
+                    device_owner,
+                    #[cfg(feature = "experimental-x509-identity-verification")]
+                    x509_verifier,
+                ))
     }
 
     pub(crate) fn is_cross_signing_trusted(

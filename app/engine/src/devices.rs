@@ -2,16 +2,26 @@
 //! key, or an open phone for a minute, can approve a device of their own, and then reads everything
 //! without a sign of it.
 
-use std::{collections::BTreeMap, pin::pin, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    pin::pin,
+    sync::Arc,
+    time::Duration,
+};
 
 use futures_util::StreamExt;
-use matrix_sdk::{Client, encryption::identities::Device, ruma::DeviceKeyAlgorithm};
+use matrix_sdk::{
+    Client,
+    encryption::{LocalTrust, identities::Device},
+    ruma::{DeviceKeyAlgorithm, OwnedDeviceId},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{Active, Engine, Result, disappearing::now, trust::own_other_devices};
 
 const KNOWN: &[u8] = b"nacre.own_devices";
+const REMOVED: &[u8] = b"nacre.own_devices.removed";
 /// Whoever holds this device right now may be the one who approved the other. So the question comes
 /// when they are likely to have given it back.
 const LATER: u64 = 60 * 60 * 1000;
@@ -81,10 +91,7 @@ pub(crate) async fn to_ask_about(client: &Client) -> Result<Vec<Value>> {
 }
 
 /// The user said that these are theirs.
-pub(crate) async fn are_known(
-    active: &Active,
-    ids: &[matrix_sdk::ruma::OwnedDeviceId],
-) -> Result<()> {
+pub(crate) async fn are_known(active: &Active, ids: &[OwnedDeviceId]) -> Result<()> {
     let _turn = active.own_devices.lock().await;
     let client = &active.client;
     let mut known = saved(client).await?.unwrap_or_default();
@@ -104,6 +111,55 @@ pub(crate) async fn are_gone(active: &Active, devices: &[Device]) -> Result<()> 
     save(&active.client, &known).await
 }
 
+async fn removed(client: &Client) -> Result<BTreeSet<String>> {
+    let saved = client.state_store().get_custom_value(REMOVED).await?;
+    Ok(saved
+        .and_then(|saved| serde_json::from_slice(&saved).ok())
+        .unwrap_or_default())
+}
+
+/// Removes devices from the account with `remove`. From then on they get nothing from here, whatever
+/// the server says about them: the news of it takes a moment, and the server could keep it back.
+pub(crate) async fn remove(
+    active: &Active,
+    ids: &[OwnedDeviceId],
+    remove: impl Future<Output = Result<()>>,
+) -> Result<()> {
+    let client = &active.client;
+    // Asked first, because the news can be here before the answer, and then nobody knows their keys.
+    let theirs: Vec<_> = own_other_devices(client)
+        .await?
+        .iter()
+        .filter(|device| ids.iter().any(|id| id == device.device_id()))
+        .map(mark)
+        .collect();
+    remove.await?;
+    let _turn = active.own_devices.lock().await;
+    let mut all = removed(client).await?;
+    all.extend(theirs);
+    let value = serde_json::to_vec(&all).expect("valid JSON");
+    client
+        .state_store()
+        .set_custom_value(REMOVED, value)
+        .await?;
+    shut_out(client).await
+}
+
+/// The library forgets that when the server takes a device from the list, and puts it there again.
+async fn shut_out(client: &Client) -> Result<()> {
+    let removed = removed(client).await?;
+    if removed.is_empty() {
+        return Ok(());
+    }
+    for device in own_other_devices(client).await? {
+        if !device.is_blacklisted() && removed.contains(&mark(&device)) {
+            tracing::warn!("The server shows a device that was removed");
+            device.set_local_trust(LocalTrust::BlackListed).await?;
+        }
+    }
+    Ok(())
+}
+
 async fn save(client: &Client, known: &Known) -> Result<()> {
     let value = serde_json::to_vec(known).expect("valid JSON");
     client.state_store().set_custom_value(KNOWN, value).await?;
@@ -114,6 +170,7 @@ async fn save(client: &Client, known: &Known) -> Result<()> {
 async fn look(active: &Active) -> Result<Option<Duration>> {
     let _turn = active.own_devices.lock().await;
     let client = &active.client;
+    shut_out(client).await?;
     let own = client.encryption().get_own_device().await?;
     // Until this device is approved, it can't tell which of the others are.
     if !own.is_some_and(|device| device.is_cross_signed_by_owner()) {
