@@ -663,15 +663,19 @@ pub(crate) async fn mark_begun_chats(client: Client) {
 
 /// With whom the chat is, if it's one for two.
 async fn accept(client: &Client, room: &Room) -> Result<Option<OwnedUserId>> {
-    let details = room.invite_details().await.ok();
+    let details = match room.invite_details().await {
+        // It would be taken for a group.
+        Err(error) if room.state() == RoomState::Invited => return Err(error.into()),
+        details => details.ok(),
+    };
     // Asked before joining: only the invitation says so until the account data is there.
     let direct = room.is_direct().await.unwrap_or(false);
     // First, because joining can work without an answer coming back. Then the chat is there, and
     // nothing would say any more that it's one for two.
     let inviter = details
         .filter(|_| direct)
-        .and_then(|details| details.inviter)
-        .map(|inviter| inviter.user_id().to_owned());
+        // The server may leave out what else it knows about them.
+        .map(|details| details.inviter_id);
     if let Some(inviter) = &inviter {
         client
             .account()
@@ -705,8 +709,8 @@ async fn accept(client: &Client, room: &Room) -> Result<Option<OwnedUserId>> {
 async fn invitations_of(active: &Active, user: &UserId) -> Vec<Room> {
     let mut found = Vec::new();
     for room in active.client.invited_rooms() {
-        let inviter = room.invite_details().await.ok().and_then(|it| it.inviter);
-        if inviter.is_some_and(|inviter| inviter.user_id() == user) {
+        let details = room.invite_details().await;
+        if details.is_ok_and(|details| details.inviter_id == user) {
             found.push(room);
         }
     }

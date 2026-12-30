@@ -1014,6 +1014,7 @@ impl Engine {
             key_check: Default::default(),
             endings: Default::default(),
             backup: Default::default(),
+            backup_behind: Default::default(),
             own_devices: Default::default(),
             files: Default::default(),
             gone: Default::default(),

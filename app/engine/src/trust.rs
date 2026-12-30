@@ -299,6 +299,7 @@ impl Engine {
                 // out now, `watch_trust` goes on with it.
                 if let Err(error) = backup.upload().await {
                     tracing::warn!("The new backup isn't complete yet: {error}");
+                    active.backup_behind.notify_one();
                 }
                 let key = store.secret_storage_key();
                 self.set_proven(false);
@@ -1172,6 +1173,9 @@ impl Engine {
                 return;
             };
             let mut keys = std::pin::pin!(keys);
+            let Some(behind) = account.upgrade().map(|active| active.backup_behind.clone()) else {
+                return;
+            };
             loop {
                 let mut wait = Duration::from_secs(2);
                 if backup.is_enabled().await.unwrap_or(false) {
@@ -1193,8 +1197,13 @@ impl Engine {
                     tokio::time::sleep(wait).await;
                     continue;
                 }
-                if keys.next().await.is_none() {
-                    return;
+                tokio::select! {
+                    key = keys.next() => {
+                        if key.is_none() {
+                            return;
+                        }
+                    }
+                    () = behind.notified() => (),
                 }
                 tokio::time::sleep(wait).await;
             }
@@ -1204,20 +1213,31 @@ impl Engine {
         let kinds = vec![BACKUP_KEY_EVENT.into()];
         let mut messages = Box::pin(client.subscribe_to_custom_to_device_messages(kinds));
         active.spawn(async move {
+            // One that came before the app ended is tried once more, and then as long as the server
+            // doesn't answer.
+            let mut wait = Duration::from_secs(5);
             loop {
-                let next = tokio::time::timeout(Duration::from_secs(60), messages.next()).await;
+                let next = tokio::time::timeout(wait, messages.next()).await;
                 let Some(active) = account.upgrade() else {
                     return;
                 };
                 let used = match next {
                     Ok(Some(message)) => engine.receive_backup_key(&active, message).await,
                     Ok(None) => return,
-                    // One that came before, if the server didn't answer then.
                     Err(_) => engine.use_new_backup_key(&active).await,
                 };
                 if let Err(error) = used {
                     tracing::warn!("Didn't use a key for the backup: {error}");
                 }
+                let waits = active
+                    .client
+                    .state_store()
+                    .get_custom_value(NEW_BACKUP_KEY)
+                    .await;
+                wait = match waits {
+                    Ok(None) => Duration::MAX,
+                    _ => Duration::from_secs(60),
+                };
             }
         });
 
