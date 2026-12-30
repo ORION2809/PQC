@@ -15,7 +15,9 @@ function before(finding) {
   const about = token ? log.filter((one) => one.t <= at && one.kind !== 'checked' && JSON.stringify(one.args ?? one).includes(token)) : []
   const near = about[0] ? log.filter((one) => one.kind === 'trouble' && one.t > about[0].t - 25 && one.t < about.at(-1).t + 25) : []
   const own = log.filter((one) => one.t <= at && one.t > at - 400 && one.gadget === (finding.whose ?? finding.device) && ['move', 'trouble', 'failed'].includes(one.kind) && (one.kind !== 'move' || !/^(say|react|look|wander|back|emoji)$/.test(one.move))).slice(-14)
-  return [...new Set([...about.slice(-8), ...near.slice(0, 6), ...(about.length ? [] : own)])].sort((a, b) => a.t - b.t).map((one) => JSON.stringify(one).slice(0, 260))
+  // A change that got lost: what happened on that device right after it.
+  const then = about[0] && finding.whose ? log.filter((one) => one.t >= about.at(-1).t && one.t < about.at(-1).t + 90 && one.gadget === finding.whose).slice(0, 14) : []
+  return [...new Set([...about.slice(-8), ...near.slice(0, 6), ...then, ...(about.length ? [] : own)])].sort((a, b) => a.t - b.t).map((one) => JSON.stringify(one).slice(0, 260))
 }
 for (const line of read('findings.jsonl').split('\n').filter(Boolean)) {
   const one = JSON.parse(line)
@@ -25,8 +27,8 @@ for (const line of read('findings.jsonl').split('\n').filter(Boolean)) {
   if (!one.private) for (const line of before(one)) console.log('  before', line)
 }
 // What the engine of a device said that got stuck: each thing once, with its first time and how often.
-const stuck = read('findings.jsonl').split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter((one) => /^(endless-wait|missing|stays-offline|history-won’t-load|unreadable|never-leaves|order)$/.test(one.check) && !one.private)
-for (const device of new Set(stuck.map((one) => one.device).filter(Boolean))) {
+const stuck = read('findings.jsonl').split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter((one) => /^(endless-wait|missing|stays-offline|history-won’t-load|unreadable|never-leaves|order|text-differs)$/.test(one.check) && !one.private)
+for (const device of new Set(stuck.flatMap((one) => [one.device, one.whose]).filter(Boolean))) {
   const said = new Map()
   // eslint-disable-next-line no-control-regex
   for (const line of read(`world/logs/engine-${device}.log`).replace(/\x1b\[[0-9;]*m/g, '').split(/\n(?=\d{4}-\d\d-\d\dT)/)) {

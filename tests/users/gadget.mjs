@@ -1,5 +1,5 @@
 // One device in someone's hand: the real interface in a window, with an ear on what it asks the engine.
-import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { REPO } from './stack.mjs'
@@ -236,7 +236,11 @@ export class Gadget {
     await this.engine.up()
     await this.reload()
   }
-  async close() { await this.app?.close().catch(() => {}) }
+  /** For good. What the window kept on the disk is about 3 MB, and goes too. */
+  async close() {
+    await this.app?.close().catch(() => {})
+    if (this.data) rmSync(this.data, { recursive: true, force: true, maxRetries: 3 })
+  }
 
   /** Everything that lies on top goes away, the way a person does it. */
   async tidy() {

@@ -5,7 +5,7 @@
 // Three people and a second device go through every item of docs/FEATURES.md
 // that has something to see. Each step says which items it proves.
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { adb as askPhone, device, phoneAway, phoneThere } from './device.mjs'
@@ -341,7 +341,7 @@ await step(['C6'], 'Photo with caption, video, file and voice message', async ()
   check((await M.locator('.bubble', { hasText: 'IMG_2041' }).count()) === 0, 'the photo was sent as it was')
   // Several at once: what's fine goes, the question is about the photo alone, and the window keeps what's too big.
   if (!outside) {
-    const folder = mkdtempSync(join(tmpdir(), 'nacre-files-'))
+    const folder = scratch
     writeFileSync(join(folder, 'IMG_2042.HEIC'), '\0\0\0\x18ftypheic\0\0\0\0mif1heic')
     // Each server has its own limit.
     writeFileSync(join(folder, 'large.bin'), Buffer.alloc((process.env.NACRE_TEST_REAL_SERVER ? 101 : 51) * 1024 * 1024))
@@ -1445,4 +1445,5 @@ network.close()
 const failed = results.filter((one) => !one.passed)
 writeFileSync(join(out, 'result.json'), JSON.stringify({ at: new Date().toISOString(), where: { android: 'One person used the app on an Android emulator, the others Chromium (Electron) on Linux.', ios: 'One person used the app on an iPhone simulator, the others Chromium (Electron) on a Mac.', desktop: 'One person used the desktop app on Linux, which has no calls there.' }[phone], passed: results.length - failed.length, failed: failed.length, steps: results }, null, 2) + '\n')
 console.log(`\n${results.length - failed.length} passed, ${failed.length} failed. Evidence: ${out}`)
+rmSync(scratch, { recursive: true, force: true })
 process.exit(failed.length ? 1 : 0)

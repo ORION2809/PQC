@@ -7,7 +7,7 @@
 .env.*
 /local/
 dist/
-node_modules/
+node_modules
 target/
 /app/ui/public/licences.txt
 /app/shell/gen/

@@ -26,6 +26,7 @@ mod keys;
 mod memory;
 mod reactions;
 mod rooms;
+mod sent;
 mod spent;
 mod stored;
 mod timeline;
@@ -118,6 +119,7 @@ pub(crate) struct Active {
     /// Whoever starts a chat for two takes turns. The last one that was made, and with whom: until
     /// the server has told about it, nothing else says so.
     pub starting: Mutex<Option<(OwnedUserId, OwnedRoomId, Instant)>>,
+    pub names: sent::Names,
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
 }
 

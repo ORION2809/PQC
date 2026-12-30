@@ -2742,6 +2742,12 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const room = await c.together(g.owner, [ben.owner], 'Behind the lock')
       const run = (command, args = {}) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then((answer) => answer ?? 'done', (error) => ({ error: error.message })), [command, args])
       const passcode = 'long enough 8'
+      // The way the page does it when nobody touched it for long: with the words that aren't saved yet.
+      const lock = () => g.page.evaluate(() => {
+        const now = Date.now
+        Date.now = () => now() + 5 * 3600_000
+        try { document.dispatchEvent(new Event('visibilitychange')) } finally { Date.now = now }
+      })
       await run('app.set_passcode', { passcode }); const seen = []
       for (const [at, pause] of [0, 5, 15, 30, 45, 60, 80, 120].entries()) {
         await g.enter(room); const text = `behind ${at}.`
@@ -2750,7 +2756,9 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         const pressed = g.page.keyboard.press('Enter').catch(() => {})
         // At once still means after the press: this way to the engine can be faster than the keyboard's.
         if (!pause) await pressed
-        await wait(pause); await run('app.lock'); await pressed; await wait(300)
+        await wait(pause); await lock(); await pressed
+        if (!(await until(async () => (await g.look()).heading === 'Locked.', 10_000))) return { there: null, seen: 'the app didn’t lock' }
+        await wait(300)
         await run('app.unlock', { passcode })
         await until(async () => (await g.look()).state === 'ready', 20_000); await g.enter(room)
         await until(async () => (await g.look()).draft !== null, 10_000)
@@ -3695,10 +3703,11 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B171: {
     words: 'Signing out takes three seconds longer than it has to, and so does deleting an account',
     async run(_, c) {
-      const g = c.people.sofia?.gadgets[0] ?? (await c.blank('sofia')).gadgets[0]
+      // Nobody whom another test signs in.
+      const g = c.people.priya?.gadgets[0] ?? (await c.blank('priya')).gadgets[0]
       const { url } = g.engine.line, took = {}
       for (const way of ['logout', 'delete']) {
-        await g.page.evaluate(([server, username, password]) => window.ear.run('account.register', { server, username, password, name: 'Sofia' }), [url, `sofia${Date.now().toString(36)}`, PASSWORD])
+        await g.page.evaluate(([server, username, password]) => window.ear.run('account.register', { server, username, password, name: 'Priya' }), [url, `priya${Date.now().toString(36)}`, PASSWORD])
         await wait(4000)
         took[way] = await g.page.evaluate(async ([way, password]) => {
           const from = Date.now()
@@ -3816,6 +3825,84 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       if (offered) { await wait(400); await entry.click() } else await ann.page.keyboard.press('Escape')
       const there = offered && Boolean(await until(async () => (await ann.look()).title === 'Cleo', 15_000))
       return { there: !there, seen: { offered, there, title: (await ann.look()).title } }
+    },
+  },
+  B176: {
+    words: 'Someone reacts to a message or changes one without a connection, and may not send when it’s back, because an identity changed: it looks done here, and the others never get it, also after “it’s fine”',
+    async run(_, c) {
+      const one = (await c.add(`kim${Date.now() % 10000}`, ['desktop'])).gadgets[0], two = (await c.add(`lou${Date.now() % 10000}`, ['desktop'])).gadgets[0]
+      const room = await c.together(one.owner, [two.owner], 'Changed identity')
+      const ask = (g, command, args = {}) => g.page.evaluate(([a, b]) => window.ear.run(a, b), [command, args])
+      const items = async (g) => (await ask(g, 'timeline.open', { room })).items.filter((item) => item.event && item.text)
+      const find = async (g, text) => (await items(g)).find((item) => item.text === text)
+      for (const text of ['first', 'second']) await ask(one, 'timeline.send', { room, text, mentions: [] })
+      if (!(await until(async () => (await find(one, 'second')) && (await find(two, 'second')), 20_000))) return { there: null, seen: 'the messages didn’t come' }
+      one.engine.line.set('cut'); await wait(300)
+      await ask(two, 'trust.start_over', { password: PASSWORD })
+      await ask(one, 'timeline.react', { room, event: (await find(one, 'second')).event, key: '👍' })
+      await ask(one, 'timeline.edit', { room, event: (await find(one, 'first')).event, text: 'first, changed', mentions: [] })
+      one.engine.line.set('good')
+      await one.enter(room); const fine = one.button('I asked them, it’s fine'); await fine.waitFor({ timeout: 20_000 }); await wait(4000)
+      await fine.click()
+      const got = async () => [Boolean(await find(two, 'first, changed')), (await find(two, 'second'))?.reactions.length === 1]
+      await until(async () => (await got()).every(Boolean), 20_000)
+      const [changed, reaction] = await got()
+      return { there: !changed || !reaction, seen: { changed, reaction } }
+    },
+  },
+  B177: {
+    words: 'Someone begins to change a message that is still on its way, and is done when it has arrived: “Event not found in timeline”, and the change is gone',
+    async run({ ann, group: room }) {
+      const ask = (command, args = {}) => ann.page.evaluate(([a, b]) => window.ear.run(a, b), [command, args])
+      const text = `on its way ${Date.now() % 100000}`, find = async (text) => (await ask('timeline.open', { room })).items.find((item) => item.text === text)
+      ann.engine.line.set('slow')
+      try {
+        await ask('timeline.send', { room, text, mentions: [] })
+        const { transaction } = await until(async () => { const item = await find(text); return item?.transaction && item }, 5000) || {}
+        ann.engine.line.set('good')
+        await until(async () => (await find(text))?.event, 20_000)
+        // So does a chat in which very much arrives at once.
+        await ask('timeline.close', { room }); await ask('timeline.open', { room })
+        const said = await ask('timeline.edit', { room, transaction, text: `${text}, changed`, mentions: [] }).then(() => 'fine', (error) => error.message)
+        const changed = Boolean(await until(() => find(`${text}, changed`), 5000))
+        return { there: !transaction ? null : !changed, seen: { said: said.slice(0, 200), changed } }
+      } finally { ann.engine.line.set('good') }
+    },
+  },
+  B178: {
+    words: 'On a slow line: whoever looks for one person under “New chat” still sees the others under the name that they typed, and taps the wrong one',
+    async run({ ann, pair }) {
+      try {
+        await ann.enter(pair)
+        await ann.button('New chat').first().click()
+        const people = () => ann.page.locator('.dialog .person').allInnerTexts()
+        if (!(await until(async () => (await people()).length > 1, 8000))) return { there: null, seen: 'nobody stands there' }
+        const before = await people()
+        ann.engine.line.set('hang')
+        await ann.page.getByLabel('Find people').fill('cleo'); await wait(1500)
+        const friend = await people()
+        await ann.page.getByLabel('Find people').fill('nobody-of-that-name'); await wait(1500)
+        const nobody = await people(), says = await ann.page.locator('.dialog').innerText()
+        ann.engine.line.set('good')
+        await ann.page.getByLabel('Find people').fill('cleo')
+        const found = await until(async () => (await people()).some((one) => /cleo/i.test(one)), 40_000)
+        return { there: friend.length !== 1 || !/cleo/i.test(friend[0]) || nobody.length > 0 || /Nobody found/.test(says) || !found, seen: { before, friend, nobody, found: Boolean(found) } }
+      } finally { ann.engine.line.set('good'); await ann.page.keyboard.press('Escape'); await ann.home() }
+    },
+  },
+  B179: {
+    words: 'Whoever writes “@” and the last name of someone in the group, or the name in their address, isn’t offered them',
+    async run({ ann, cleo, group }) {
+      const was = await cleo.page.evaluate(() => window.ear.run('account.profile').then(({ name }) => name))
+      await cleo.page.evaluate(() => window.ear.run('account.set_profile', { name: 'Philippa Marchetti' }))
+      try {
+        await ann.enter(group)
+        const field = ann.field, offered = () => ann.page.locator('.suggestions [role=option]').allInnerTexts()
+        const ask = async (word) => { await field.fill(''); await field.click(); await ann.page.keyboard.type(`and @${word}`, { delay: 30 }); return Boolean(await until(async () => (await offered()).some((one) => one.includes('Philippa')), 12_000)) }
+        const first = await ask('phil'), last = await ask('march'), address = await ask('cle')
+        await field.fill('')
+        return { there: !first ? null : !last || !address, seen: { first, last, address } }
+      } finally { await cleo.page.evaluate((name) => window.ear.run('account.set_profile', { name }), was); await ann.field.fill('').catch(() => {}); await wait(2500) }
     },
   },
 }
