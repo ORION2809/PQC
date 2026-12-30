@@ -87,7 +87,7 @@ function ear({ skew, sluggish = 0 }) {
   })
   const late = new WeakMap()
   const soon = (event, act) => {
-    if (!late.has(event)) late.set(event, Math.random() * ear.sluggish)
+    if (!late.has(event)) late.set(event, ear.behind ?? Math.random() * ear.sluggish)
     if (late.get(event) > 0) setTimeout(act, late.get(event))
     else act()
   }

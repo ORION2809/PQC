@@ -12,6 +12,8 @@ export class Book {
     this.notes = new Map()
     /** Event to the note it belongs to, learned from the screens. */
     this.events = new Map()
+    /** The same, also before the answer to the sending is here. On a slow device that can come after the message was deleted. */
+    this.early = { keys: new Map(), deleted: new Map() }
     this.timers = new Map()
     this.next = 0
     /** How far a day that passed for everyone has moved the clocks, the server's too. */
@@ -39,6 +41,8 @@ export class Book {
       else if (error.code === 'gone' || error.code === 'bridge') note.unsure++
       else note.refused++
       this.notes.set(key, note)
+      const deleted = this.early.deleted.get(key)
+      if (deleted) { note.deleted = deleted; (note.gone ??= new Set()).add(deleted.event); this.early.deleted.delete(key) }
     }
     // It hasn't gone out yet when the app first asks whether somebody who came later may read it.
     if (command === 'timeline.edit' && !asks) {
@@ -50,7 +54,8 @@ export class Book {
       else { note.texts = note.edited && at - note.edited < 60_000 ? [...(note.texts ?? []), note.text] : null; note.text = args.text; note.edited = at; note.changedOn = gadget.name }
     }
     if (command === 'timeline.delete') {
-      const note = this.of(args)
+      const note = this.of(args) ?? this.notes.get(this.early.keys.get(args.event))
+      if (!note && !error && this.early.keys.has(args.event)) this.early.deleted.set(this.early.keys.get(args.event), { at, event: args.event })
       if (note) note.deleted = error ? (note.deleted ?? 'unsure') : { at, event: args.event }
       if (note && !error) (note.gone ??= new Set()).add(args.event)
     }
@@ -66,6 +71,7 @@ export class Book {
     for (const one of list) {
       if (!one.event) continue
       const token = TOKEN.exec(`${one.text} ${one.file ?? ''}`)?.[1]
+      if (token) this.early.keys.set(one.event, this.key(room, token))
       if (token && this.notes.has(this.key(room, token))) this.events.set(one.event, this.key(room, token))
     }
   }

@@ -40,6 +40,8 @@ export async function check({ world, book, people, note, shots }) {
   // while later, stays wrong.
   const early = found
   let rooms = 0
+  /** What the server holds, as of the last look. */
+  let truth = new Map()
   const looks = []
   const shown = new Map()
   for (const second of [false, true]) {
@@ -85,7 +87,7 @@ export async function check({ world, book, people, note, shots }) {
   await wait(2500)
 
   // ------------------------------------------------------------- compare
-  const truth = book.server()
+  truth = book.server()
   rooms = truth.size
   const byUser = new Map(Object.values(people).map((one) => [one.user, one]))
   for (const g of gadgets) {
