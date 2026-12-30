@@ -664,10 +664,15 @@ export async function setScreen(on: boolean) {
     forgetShared()
     call.set((now) => now && { ...now, screen: false })
   }
-  if (!live || starting || recovering) return
-  // Closing the system's picker isn't a mistake.
+  if (!live) return
+  if (starting || recovering) return void (on && say('The call is still connecting. You can share your screen in a moment.'))
   const me = live.room.localParticipant
-  await whileSwitching(me.setScreenShareEnabled(on, { audio: true })).catch(() => {})
+  await whileSwitching(me.setScreenShareEnabled(on, { audio: true })).catch((error: Error) => {
+    // Closing the system's picker isn't a mistake.
+    if (!on || ['NotAllowedError', 'AbortError'].includes(error?.name)) return
+    console.warn('Sharing the screen failed', error)
+    if (live?.room.localParticipant === me) say('Your screen couldn’t be shared. Try again.', 'error')
+  })
   forgetShared()
   if (me.isScreenShareEnabled) for (const source of [Track.Source.ScreenShare, Track.Source.ScreenShareAudio]) {
     const track = me.getTrackPublication(source)?.track?.mediaStreamTrack.clone()
