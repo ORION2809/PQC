@@ -241,7 +241,7 @@ export class Gadget {
     try {
       const lines = readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => line.includes(session))
       const given = lines.filter((line) => line.includes('Created batch')).map((line) => [line.slice(11, 23), ...[...line.matchAll(/\("(\w+)", "([^"]+)", "(\w+)"\)/g)].filter((one) => one[2] === user).map((one) => `${one[3]} by ${one[1]}`)])
-      return { given: given.slice(0, 8), came: lines.filter((line) => /handle_key|withheld/i.test(line)).slice(0, 4).map((line) => [line.slice(11, 23), /message_index=\d+/.exec(line)?.[0], line.split('}: ').at(-1).slice(0, 90)]) }
+      return { given: given.slice(0, 8), missed: lines.filter((line) => /Can't find the room key/.test(line)).map((line) => line.slice(11, 19)).filter((at, k, all) => !k || k === all.length - 1), came: lines.filter((line) => /handle_key|m\.room_key/.test(line) && !/Can't find the room key/.test(line)).slice(0, 5).map((line) => [line.slice(11, 23), /message_index=\d+/.exec(line)?.[0], line.split('}: ').at(-1).slice(0, 90)]) }
     } catch { return null }
   }
   /** What the engine wrote down about keys around a time, for a message that can't be opened. */
