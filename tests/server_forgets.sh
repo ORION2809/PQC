@@ -25,6 +25,7 @@ update events set received_ts = received_ts - $age, origin_server_ts = origin_se
 update local_media_repository set created_ts = created_ts - $age;
 update devices set last_seen = last_seen - $age;
 update user_daily_visits set timestamp = timestamp - $age;
+update scheduled_tasks set timestamp = timestamp - $age;
 update open_id_tokens set ts_valid_until_ms = ts_valid_until_ms - $age;
 create table if not exists nacre_nights (ts bigint primary key, stream_id bigint not null);
 insert into nacre_nights select (extract(epoch from now()) * 1000)::bigint - $age, max(stream_id) from device_inbox having count(*) > 0;
@@ -59,7 +60,7 @@ ask "_synapse/admin/v1/media/delete?before_ts=$(($(date +%s%3N) - 30 * 86400000)
 is "$(sql -c "select count(*) $readable")" 0 "no message is left, not even the last of a chat"
 is "$(sql -c 'select count(*) from device_inbox')" 0 "nothing waits for a device any more"
 is "$(sql -c 'select count(*) from open_id_tokens')" 0 "nothing says who asked for a call when"
-# Which ones, and what may keep them.
+# Which ones, and what may keep them. A chat that everyone has deleted goes a day after that, as a whole.
 sql -F ' ' -c "select 'still there:', type, room_id, state_key, 'depth', depth, 'of', (select max(depth) from events x where x.room_id = e.room_id), case when outlier then 'outlier' end, case when exists (select 1 from event_forward_extremities f where f.event_id = e.event_id) then 'at the end' end, 'in lists', (select count(*) from state_groups_state s where s.event_id = e.event_id) $former"
 is "$(sql -c "select count(*) $former")" 0 "nothing says who was in a call before the last one, or what a chat was called before"
 is "$(sql -c "select count(*) from current_state_delta_stream d where type in $kinds and event_id is not null and not exists (select 1 from events e where e.event_id = d.event_id)")" 0 "and no other list names them"
