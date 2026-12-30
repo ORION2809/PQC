@@ -15,3 +15,18 @@ export function inOrder() {
     forget() { newest = undefined },
   }
 }
+
+/** What someone does in a chat arrives there in the order in which they did it. */
+const SAID = new Set(['timeline.send', 'timeline.send_file', 'timeline.edit', 'timeline.react'])
+/** What switches something on and off. The engine tries these again when an answer gets lost, and an old
+ *  “on” that comes after the “off” would undo it. */
+const SET = new Set(['rooms.pin', 'rooms.mute', 'rooms.archive', 'rooms.mark_unread', 'rooms.change', 'rooms.set_role', 'people.block'])
+
+/** Commands with the same queue go one after the other, and all others at once. */
+export function queueOf(command: string, args: { room?: string; user?: string }): string | null {
+  if (SET.has(command)) return [command, args.room ?? '', args.user ?? ''].join(' ')
+  if (!args.room) return null
+  if (SAID.has(command)) return args.room
+  // Drafts have a queue of their own: they're saved while a message is still on its way.
+  return command === 'timeline.save_draft' ? `draft ${args.room}` : null
+}

@@ -4413,6 +4413,51 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { line.late = null; line.set('good') }
     },
   },
+  B202: {
+    words: 'Messages that disappeared before anyone read them still count as unread in the list, until the chat is opened and nothing new is there',
+    async run({ ann, ben }, c) {
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => error.message), [command, args])
+      const room = await c.together(ann.owner, [ben.owner], 'Soon gone')
+      const row = async () => (await ben.rooms()).find((one) => one.id === room)
+      try {
+        await ask(ann, 'timeline.send', { room, text: 'stays', mentions: [] }); await wait(1500)
+        await ben.enter(room); await wait(1500); await ben.home()
+        await ask(ann, 'rooms.change', { room, disappearing: 30 }); await wait(1500)
+        const before = (await row()).unread
+        for (const text of ['one', 'two']) await ask(ann, 'timeline.send', { room, text, mentions: [] })
+        const came = await until(async () => (await row()).unread === 2, 20_000)
+        // Ann's device is off when their time comes, so the server still has them.
+        await wait(1500); await ann.engine.kill()
+        const gone = await until(async () => (await row()).preview?.content?.text === 'stays', 60_000)
+        await wait(3000)
+        const { unread } = await row()
+        return { there: before === 0 && came && gone ? unread > 0 : null, seen: { before, came: Boolean(came), gone: Boolean(gone), unread } }
+      } finally { await ann.engine.up(); await ann.reload() }
+    },
+  },
+  B203: {
+    words: 'On a slow line, the name that someone types in their profile is replaced by the old one when the server answers',
+    async run({ ann }) {
+      const page = ann.page
+      await page.addInitScript(() => {
+        if (!localStorage.getItem('slow profile')) return
+        const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(WebSocket.prototype), 'onmessage'), send = WebSocket.prototype.send
+        const slow = new Set()
+        WebSocket.prototype.send = function (text) { const { id, command } = JSON.parse(text); if (command === 'account.profile') slow.add(id); send.call(this, text) }
+        Object.defineProperty(WebSocket.prototype, 'onmessage', { set(heard) { set.call(this, (event) => (slow.has(JSON.parse(event.data).id) ? setTimeout(() => { window.lateProfile = (window.lateProfile ?? 0) + 1; heard(event) }, 5000) : heard(event))) } })
+      })
+      try {
+        await page.evaluate(() => localStorage.setItem('slow profile', '1')); await ann.reload(); await ann.home()
+        await settings(ann); await wait(6000); await page.locator('.profile-row').click()
+        const box = page.getByLabel('Name', { exact: true }), before = await page.evaluate(() => window.lateProfile ?? 0)
+        await box.fill('Ann of the harbour'); await wait(1000)
+        const typed = await box.inputValue(), early = await page.evaluate(() => window.lateProfile ?? 0)
+        await until(async () => await page.evaluate(() => window.lateProfile ?? 0) > early, 15_000); await wait(500)
+        const after = await box.inputValue()
+        return { there: early === before && typed === 'Ann of the harbour' ? after !== typed : null, seen: { before, early, typed, after } }
+      } finally { await page.evaluate(() => localStorage.removeItem('slow profile')); await ann.reload() }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

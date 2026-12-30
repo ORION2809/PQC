@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { inOrder } from '../src/order.ts'
+import { inOrder, queueOf } from '../src/order.ts'
 
 test('an older look that comes later is left out', () => {
   const lists = inOrder()
@@ -25,4 +25,19 @@ test('news without a number is taken as it comes, and changes nothing for the ot
   assert.equal(states.isNews([7, 4]), false)
   states.forget()
   assert.equal(states.isNews([7, 4]), true)
+})
+
+test('“off” waits for “on”, and nothing waits for another chat', () => {
+  assert.equal(queueOf('rooms.pin', { room: '!a' }), queueOf('rooms.pin', { room: '!a' }))
+  assert.notEqual(queueOf('rooms.pin', { room: '!a' }), null)
+  assert.notEqual(queueOf('rooms.pin', { room: '!a' }), queueOf('rooms.pin', { room: '!b' }))
+  assert.notEqual(queueOf('rooms.pin', { room: '!a' }), queueOf('rooms.mute', { room: '!a' }))
+  assert.notEqual(queueOf('people.block', { user: '@a:b' }), queueOf('people.block', { user: '@c:b' }))
+})
+
+test('a draft doesn’t wait for the messages of its chat, and what only asks waits for nothing', () => {
+  assert.equal(queueOf('timeline.send', { room: '!a' }), queueOf('timeline.edit', { room: '!a' }))
+  assert.notEqual(queueOf('timeline.save_draft', { room: '!a' }), queueOf('timeline.send', { room: '!a' }))
+  assert.equal(queueOf('rooms.info', { room: '!a' }), null)
+  assert.equal(queueOf('app.state', {}), null)
 })

@@ -364,6 +364,9 @@ impl RoomEventCache {
             redactions.push(Event::from_plaintext(redaction.cast_unchecked()));
         }
 
+        // Nobody can read them any more, so they don't count as unread ones.
+        state.update_read_receipts(None).await?;
+
         // The words go from the search index as well.
         if !redactions.is_empty() {
             state.linked_chunk_update_sender.will_store(&self.inner.room_id).await;

@@ -13,7 +13,11 @@ export function useContact(user: string | undefined) {
   const [contact, setContact] = useState<{ known: boolean; verified: boolean; changed: boolean; keys: Keys | null; compared_before: boolean } | null>(null)
   const seen = useStore(identities)
   useEffect(() => {
-    if (user) run('trust.contact', { user }).then(setContact, () => {})
+    if (!user) return
+    // An answer from before the last news knows less.
+    let current = true
+    run('trust.contact', { user }).then((now) => { if (current) setContact(now) }, () => {})
+    return () => { current = false }
   }, [user, seen])
   return contact
 }
