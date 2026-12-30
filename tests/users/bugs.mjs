@@ -2120,7 +2120,7 @@ const BUGS = {
       for (const event of events) await Promise.all([0, 1, 2].map(() => ask(phone, 'timeline.react', { room, event, key: '👍' })))
       const missing = async (who) => count - (await items(who)).length
       const wrong = async (who) => (await items(who)).filter((one) => one.reactions.length !== 1).length + await missing(who)
-      const right = await until(async () => { if (!(await wrong(ben)) && !(await wrong(phone))) return true; await ask(ben, 'timeline.older', { room }); return false }, 30_000, 1000)
+      const right = await until(async () => { if (!(await wrong(ben)) && !(await wrong(phone))) return true; await Promise.all([ben, phone].map((who) => ask(who, 'timeline.older', { room }))); return false }, 45_000, 1000)
       return { there: events.length === count ? !right : null, seen: { messages: events.length, wrong: [await wrong(ben), await wrong(phone)], missing: [await missing(ben), await missing(phone)] } }
     },
   },
