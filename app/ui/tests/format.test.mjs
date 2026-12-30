@@ -57,3 +57,16 @@ test('what is missing in people’s security keys', () => {
   assert.equal(chat('needs_update', 'incomplete').nobody, true)
   assert.equal(chat('needs_update', 'older').nobody, false)
 })
+
+test('dates stand in English in every language, with the order and the clock that people have there', () => {
+  const at = Date.UTC(2026, 11, 30, 15, 20)
+  const say = (language, options) => { const [where, clock] = format.english(language); return new Intl.DateTimeFormat(where, { ...options, ...clock, timeZone: 'UTC' }).format(at).replace(/\s/g, ' ') }
+  const time = { hour: 'numeric', minute: '2-digit' }, date = { day: 'numeric', month: 'long', year: 'numeric' }
+  assert.equal(say('de-DE', time), '15:20')
+  assert.equal(say('de-DE', date), '30 December 2026')
+  assert.match(say('hi-IN', time), /^3:20 pm$/i)
+  assert.equal(say('hi-IN', { weekday: 'long' }), 'Wednesday')
+  for (const language of ['ar-EG', 'fa-IR', 'th-TH', 'bn-BD', 'mr', 'ja-JP', 'zh', 'eo']) assert.match(say(language, { dateStyle: 'full', timeStyle: 'short' }), /^[\x20-\x7e]*2026[\x20-\x7e]*(15:20|3:20)[\x20-\x7e]*$/, language)
+  // Whoever has their device in English keeps it as it is.
+  assert.deepEqual(format.english('en-IN'), ['en-IN', {}])
+})

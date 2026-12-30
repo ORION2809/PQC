@@ -1,14 +1,29 @@
 import type { Content, FileInfo, Keys, Person } from './types'
 
-const made = () => ({
-  time: new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }),
-  weekday: new Intl.DateTimeFormat(undefined, { weekday: 'long' }),
-  shortDay: new Intl.DateTimeFormat(undefined, { weekday: 'short' }),
-  date: new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'long', year: 'numeric' }),
-  shortDate: new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' }),
-  longAgo: new Intl.DateTimeFormat(undefined, { month: 'short', year: 'numeric' }),
-  full: new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short' }),
-})
+/**
+ * The app speaks English, so a day or a month stands in English too, and not in the middle of an English
+ * sentence in the language of the device. The order and the clock with 12 or 24 hours stay as people there have them.
+ */
+export function english(language?: string): [string | undefined, Intl.DateTimeFormatOptions] {
+  const { locale, hourCycle } = new Intl.DateTimeFormat(language, { hour: 'numeric' }).resolvedOptions()
+  if (/^en\b/.test(locale)) return [language, {}]
+  const { region } = new Intl.Locale(locale).maximize()
+  return [region ? `en-${region}` : 'en', { hourCycle }]
+}
+
+const made = () => {
+  const [where, clock] = english()
+  const like = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(where, { ...options, ...clock })
+  return {
+    time: like({ hour: 'numeric', minute: '2-digit' }),
+    weekday: like({ weekday: 'long' }),
+    shortDay: like({ weekday: 'short' }),
+    date: like({ day: 'numeric', month: 'long', year: 'numeric' }),
+    shortDate: like({ day: 'numeric', month: 'short' }),
+    longAgo: like({ month: 'short', year: 'numeric' }),
+    full: like({ dateStyle: 'full', timeStyle: 'short' }),
+  }
+}
 type Format = keyof ReturnType<typeof made>
 let formats = made()
 let zone = formats.time.resolvedOptions().timeZone
