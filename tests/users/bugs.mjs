@@ -3507,6 +3507,30 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: seen.answers || seen.marked !== '4711' || !seen.beside, seen }
     },
   },
+  B159: {
+    words: 'Whoever marks a part of a message and presses the right button on it can only copy all of it, and a link in a message can’t be copied at all',
+    async run({ ann, ben, pair }) {
+      await ben.enter(pair); await ben.move('say', { room: pair, text: 'the code is 8823 see https://example.org/way/in?to=8823 please' }); await ann.enter(pair)
+      const bubble = ann.page.locator('.bubble', { hasText: 'the code is 8823' }).last(); await bubble.waitFor({ timeout: 15_000 }); await wait(500)
+      const middle = (words) => bubble.evaluate((one, words) => {
+        const walk = document.createTreeWalker(one, NodeFilter.SHOW_TEXT); let node
+        while ((node = walk.nextNode()) && !node.data.includes(words));
+        const range = document.createRange(), at = node.data.indexOf(words); range.setStart(node, at); range.setEnd(node, at + words.length)
+        const { x, y, width, height } = range.getBoundingClientRect(); return { x: x + width / 2, y: y + height / 2 }
+      }, words)
+      const pick = async (entry) => {
+        const one = ann.page.getByRole('menuitem', { name: entry, exact: true })
+        if (!(await until(() => one.count(), 1500))) { await ann.page.keyboard.press('Escape'); return 'no such entry' }
+        await one.click(); await wait(300); return ann.page.evaluate(() => window.ear.copied)
+      }
+      const code = await middle('8823'), link = await middle('example.org')
+      await ann.page.mouse.dblclick(code.x, code.y); await wait(300); await ann.page.mouse.click(code.x, code.y, { button: 'right' })
+      const seen = { part: await pick('Copy selection') }
+      await wait(500); await ann.page.mouse.click(link.x, link.y, { button: 'right' }); seen.link = await pick('Copy link')
+      await wait(500); await ann.page.mouse.click(code.x, code.y, { button: 'right' }); seen.all = await pick('Copy text')
+      return { there: seen.part !== '8823' || seen.link !== 'https://example.org/way/in?to=8823' || !seen.all?.startsWith('the code is'), seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

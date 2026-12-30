@@ -73,7 +73,8 @@ type Props = {
 /** In a long chat only the rows that changed are drawn again, so every prop has to stay the same
  *  thing for as long as it says the same. */
 export const MessageRow = memo(function MessageRow({ item, room, direct, over, me, nameOf, firstOfGroup, lastOfGroup, twin, readBy, read, quoteOver, ended, onReply, onEdit, onJump }: Props) {
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
+  const [menu, setMenu] = useState<{ x: number; y: number; marked?: string; link?: string } | null>(null)
+  const marked = useRef('')
   const [deleting, setDeleting] = useState(false)
   const [forwarding, setForwarding] = useState(false)
   const hold = useRef(0)
@@ -100,11 +101,13 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
             onContextMenu={(event) => {
               if (!isMessage) return
               event.preventDefault()
-              setMenu(spot(event))
+              setMenu({ ...spot(event), marked: marked.current, link: linkAt(event.target) })
             }}
+            // Before the press takes it away, or marks another word by itself as on a Mac.
+            onMouseDown={({ clientX, clientY }) => { marked.current = onWord(clientX, clientY) ? getSelection()!.toString().trim() : '' }}
             onTouchStart={(event) => {
-              const { clientX: x, clientY: y } = event.touches[0]
-              hold.current = window.setTimeout(() => isMessage && setMenu({ x, y }), 420)
+              const { clientX: x, clientY: y } = event.touches[0], link = linkAt(event.target)
+              hold.current = window.setTimeout(() => isMessage && setMenu({ x, y, link }), 420)
             }}
             onTouchMove={() => clearTimeout(hold.current)}
             onTouchEnd={() => clearTimeout(hold.current)}
@@ -164,7 +167,9 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
           )}
           entries={[
             canAct ? { icon: CornerUpLeft, label: 'Reply', run: () => onReply(item) } : null,
-            item.text ? { icon: Copy, label: 'Copy text', run: () => navigator.clipboard.writeText(item.text!).then(() => say('Copied'), () => say('That couldn’t be copied.', 'error')) } : null,
+            menu.marked ? { icon: Copy, label: 'Copy selection', run: () => copy(menu.marked!) } : null,
+            menu.link ? { icon: Copy, label: 'Copy link', run: () => copy(menu.link!) } : null,
+            item.text ? { icon: Copy, label: 'Copy text', run: () => copy(item.text!) } : null,
             canForward ? { icon: Forward, label: 'Forward', run: () => setForwarding(true) } : null,
             item.editable && item.type === 'text' && canAct ? { icon: Pencil, label: 'Edit', run: () => onEdit(item) } : null,
             item.own && item.event && !over ? { icon: Trash2, label: 'Delete for everyone', danger: true, run: () => setDeleting(true) } : null,
@@ -184,6 +189,9 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
     </div>
   )
 })
+
+const copy = (text: string) => navigator.clipboard.writeText(text).then(() => say('Copied'), () => say('That couldn’t be copied.', 'error'))
+const linkAt = (target: EventTarget) => (target as Element).closest<HTMLAnchorElement>('a[href]')?.href
 
 /** Whether a word that is marked lies under this point. Beside the words the browser marks the nearest one. */
 function onWord(x: number, y: number) {
