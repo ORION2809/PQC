@@ -188,7 +188,7 @@ function OngoingCall({ room, nameOf }: { room: RoomSummary; nameOf: (user: strin
     const again = setInterval(look, 4000)
     return () => clearInterval(again)
   }, [room.id])
-  const names = there.slice(0, 2).map(nameOf).join(there.length > 2 ? ', ' : ' and ')
+  const names = there.slice(0, 2).map((user) => nameOf(user)).join(there.length > 2 ? ', ' : ' and ')
   return (
     <div className="ongoing">
       <Phone size={16} aria-hidden /> <span>{!there.length ? 'There’s a call in this chat.' : there.length > 2 ? `${names} and ${there.length - 2} more are in a call.` : `${names} ${there.length > 1 ? 'are' : 'is'} in a call.`}</span>

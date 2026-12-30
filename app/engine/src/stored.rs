@@ -106,6 +106,7 @@ impl Engine {
         if let Some(cache) = active.client.event_cache() {
             cache.look_at_told_deletion(room, event).await;
         }
+        active.look_for_key_of(room, event);
         active.look_at_stored(room, event).await;
         if event.encryption_info().is_some()
             && !is_over(raw)

@@ -4555,6 +4555,27 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: began && failed && invited ? !after : null, seen: { began, failed, invited, back: back?.content?.text ?? back?.content?.kind ?? back, after } }
     },
   },
+  B208: {
+    words: 'Someone has just signed in on a second device, and a message comes whose key only the first one gets: the list of chats shows nothing of it there until they open the chat',
+    async run({ ann }, c) {
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const newest = (room) => async (g) => { const one = (await g.rooms())?.find((one) => one.id === room); return one?.invited ? 'invited' : one && (one.preview?.content.text ?? 'nothing') }
+      const seen = {}
+      // Whether the key goes to the new device depends on how soon the message is there.
+      for (const name of ['nora', 'rosa', 'sina', 'tess']) {
+        const [first, other] = (await c.add(name, ['desktop', 'phone'])).gadgets
+        const { room } = await ask(ann, 'rooms.start_group', { name: `For ${name}`, people: [first.owner.user] }), shown = newest(room)
+        await until(async () => (await shown(first)) === 'invited', 20_000, 50); await ask(first, 'rooms.accept', { room })
+        await until(async () => !['invited', undefined].includes(await shown(other)), 20_000, 30)
+        await ask(ann, 'timeline.open', { room }); await ask(ann, 'timeline.send', { room, text: 'the first word', mentions: [] })
+        if (!(await until(async () => (await shown(first)) === 'the first word', 20_000))) return { there: null, seen: 'the message didn’t come' }
+        const from = Date.now()
+        seen[name] = (await until(async () => (await shown(other)) === 'the first word', 20_000)) ? Date.now() - from : 'never'
+        if (seen[name] === 'never') break
+      }
+      return { there: Object.values(seen).includes('never'), seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })
