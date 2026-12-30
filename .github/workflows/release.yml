@@ -1,60 +1,26 @@
-# Builds the app the way people would get it: optimised, and without the test driver.
-# Started by hand. It signs nothing and publishes nothing; the files stay with the run.
+# Only on this branch: what only Windows can say about the shell of the app.
 name: Release build
 on: workflow_dispatch
 permissions: { contents: read }
-env: { CARGO_INCREMENTAL: 0, PYTHONUTF8: 1 }
+env: { CARGO_INCREMENTAL: 0, CARGO_PROFILE_DEV_DEBUG: 0, CARGO_PROFILE_TEST_DEBUG: 0, PYTHONUTF8: 1 }
 
 jobs:
-  android:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Prepare the machine
-        run: |
-          "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
-          rustup target add aarch64-linux-android
-          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
-          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
-      - run: npm ci && python3 ../licences.py && npm run build
-        working-directory: app/ui
-      - name: Android app, unsigned
-        working-directory: app/shell
-        run: |
-          ../ui/node_modules/.bin/tauri android init --ci
-          python3 mobile/prepare_android.py
-          ../../tests/ci/again.sh ../ui/node_modules/.bin/tauri android build --ci --apk --aab --target aarch64
-          mkdir -p ../../out && find gen/android \( -name '*.apk' -o -name '*.aab' \) -exec cp {} ../../out/ \;
-          ../../tests/release_is_clean.sh ../../out/*
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with: { name: nacre-android-unsigned, path: out }
-  desktop:
-    strategy:
-      fail-fast: false
-      matrix: { os: [ubuntu-24.04, windows-2025] }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 90
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: |
           "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
-      - if: runner.os == 'Linux'
-        run: |
-          "$GITHUB_WORKSPACE"/tests/ci/apt.sh libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - run: npm ci && python3 ../licences.py && npm run build
         working-directory: app/ui
-      - run: |
-          ../ui/node_modules/.bin/tauri build --ci
-          shopt -s nullglob globstar
-          ../../tests/release_is_clean.sh ../target/release/bundle/**/*.{deb,AppImage,msi} ../target/release/bundle/**/*-setup.exe
-        working-directory: app/shell
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: nacre-${{ matrix.os }}-unsigned
-          path: |
-            app/target/release/bundle/**/*.deb
-            app/target/release/bundle/**/*.AppImage
-            app/target/release/bundle/**/*.msi
-            app/target/release/bundle/**/*-setup.exe
+      - id: shell
+        continue-on-error: true
+        run: cargo test --locked -p nacre-app --lib -- --nocapture 2>&1 | tee "$RUNNER_TEMP/said" | tail -60; test "${PIPESTATUS[0]}" = 0
+        working-directory: app
+      - name: What it said
+        run: grep -E "^test |panicked|assert|left|right|^error" -A3 "$RUNNER_TEMP/said" | head -40 | while read -r line; do echo "::notice::$line"; done
+      - name: The tests passed
+        if: steps.shell.outcome == 'success'
+        run: "true"
