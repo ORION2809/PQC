@@ -2665,7 +2665,10 @@ impl Room {
         let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
         let missing = olm.users_without_session(others.iter().map(|user| user.as_ref())).await?;
         if !others.is_empty() && missing.len() == others.len() {
-            return Err(Error::UnknownError("nobody in the room could open this message".into()));
+            // They may be between two phones: it's tried again once someone has a new device.
+            use matrix_sdk_base::store::QueueWedgeError::GenericApiError;
+            let msg = crate::send_queue::NO_KEYS.to_owned();
+            return Err(Error::SendQueueWedgeError(Box::new(GenericApiError { msg })));
         }
         Ok(())
     }

@@ -1393,6 +1393,7 @@ fn problem(error: &matrix_sdk::Error) -> &'static str {
                 "contact_blocked",
                 "needs_update",
                 "keys_incomplete",
+                matrix_sdk::send_queue::NO_KEYS,
             ]
             .into_iter()
             .find(|code| code == msg)

@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use futures_util::StreamExt;
 use matrix_sdk::{
     Client, SessionChange, SqliteStoreConfig,
     authentication::{SessionTokens, matrix::MatrixSession},
@@ -25,7 +26,10 @@ use matrix_sdk::{
     search_index::SearchIndexStoreKind,
 };
 use matrix_sdk_base::crypto::{CollectStrategy, DecryptionSettings, TrustRequirement};
-use matrix_sdk_ui::sync_service::{State as SyncState, SyncService};
+use matrix_sdk_ui::{
+    encryption_sync_service::EncryptionSyncService,
+    sync_service::{State as SyncState, SyncService},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
@@ -37,6 +41,9 @@ use crate::{
     done, parse,
     vault::Secret,
 };
+
+/// How long signing out waits for keys that are on their way.
+const KEYS_ON_THE_WAY: Duration = Duration::from_secs(5);
 
 /// What someone asked for when the connection broke off.
 #[derive(PartialEq)]
@@ -263,6 +270,7 @@ impl Engine {
                 };
                 let _ = self.leave_call(&active).await;
                 active.sync.stop().await;
+                let _ = tokio::time::timeout(KEYS_ON_THE_WAY, last_keys(&active)).await;
                 // The newest keys may not be in the backup yet, and this is the
                 // last chance.
                 let last = async {
@@ -279,6 +287,16 @@ impl Engine {
                 drop(active);
                 self.wipe().await?;
                 Some(json!({ "reached_server": reached }))
+            }
+            // What someone wrote and what hasn't been sent goes with the account.
+            "account.unsent" => {
+                let active = self.active().await?;
+                let store = active.client.state_store();
+                let mut unsent = 0;
+                for room in store.load_rooms_with_unsent_requests().await? {
+                    unsent += store.load_send_queue_requests(&room).await?.len();
+                }
+                Some(json!({ "unsent": unsent }))
             }
             "account.change_password" => {
                 let ChangePassword {
@@ -1302,6 +1320,22 @@ async fn sign_out_others_of(client: &Client, password: &str) -> Result<()> {
     }
     patiently!(client.delete_devices(&others, Some(password_auth(client, password, None))))?;
     Ok(())
+}
+
+/// Fetches the keys that wait for this device on the server, before it goes. What came while it had
+/// no connection could never be opened otherwise, not even on the next device: nobody else puts
+/// these keys into the backup.
+async fn last_keys(active: &Active) {
+    let Some(permit) = active.sync.try_get_encryption_sync_permit() else {
+        return;
+    };
+    let timeouts = Some((Duration::ZERO, KEYS_ON_THE_WAY));
+    let Ok(service) = EncryptionSyncService::new(active.client.clone(), timeouts).await else {
+        return;
+    };
+    // Each brings up to a hundred.
+    let mut answers = std::pin::pin!(service.run_iterations(permit).take(5));
+    while let Some(Ok(())) = answers.next().await {}
 }
 
 fn is_short(passcode: &str) -> bool {

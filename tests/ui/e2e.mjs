@@ -122,7 +122,9 @@ const tomas = (people.tomas = await (phone ? device(phone, FRONT) : person(`toma
 const [M, T] = [mira.page, tomas.page]
 const settings = async (one, page) => {
   await one.button('Settings').last().click()
-  if (!page) return
+  if (page) await turn(one, page)
+}
+const turn = async (one, page) => {
   await one.page.locator('.settings .row', { hasText: page }).first().click()
   // What stands at the same place on that page doesn't hear a second press right after the first.
   await wait(400)
@@ -961,13 +963,13 @@ await step(['P7', 'U6'], 'The protection screen follows the live state, and the 
   await until(async () => (await M.locator('.licences').textContent()).includes('vodozemac'), 'the licence list is empty')
   await mira.button('Back to settings').click()
   // A new recovery key takes the account's password, also with app lock on.
-  await M.locator('.settings .row', { hasText: 'Account' }).click()
+  await turn(mira, 'Account')
   await M.locator('.settings .row', { hasText: 'Make a new recovery key' }).click()
   await M.getByLabel('Your password').waitFor()
   await mira.button('Cancel').click()
   await mira.button('Back to settings').click()
   // A window that a busy computer leaves in the background for a while would lock itself.
-  await M.locator('.settings .row', { hasText: 'App lock' }).click()
+  await turn(mira, 'App lock')
   await mira.button('Turn app lock off').click()
   // Someone who finds the app open can't.
   await M.getByLabel('Your passcode').fill('1111111')
@@ -1391,7 +1393,7 @@ await step(['A1'], 'Change the password, sign out, sign in with it, delete the a
   await ines.button('Change password').click()
   await I.getByText('Your password is changed').waitFor()
   await ines.button('Back to settings').click()
-  await I.locator('.settings .row', { hasText: 'Sign out' }).click()
+  await turn(ines, 'Sign out')
   await I.getByText('Older ones don’t come back.').waitFor()
   await ines.button('Sign out').last().click()
   await ines.button('Create account').waitFor()

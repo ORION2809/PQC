@@ -23,6 +23,13 @@ export function Settings({ onClose }: { onClose: () => void }) {
   const state = useStore(app)
   const profile = useProfile()
   const [leaving, setLeaving] = useState(false)
+  const [unsent, setUnsent] = useState(false)
+  /** What waits for a connection goes with the account, and nobody would know. */
+  const leave = async () => {
+    const waiting = await run<{ unsent: number }>('account.unsent').catch(() => ({ unsent: 0 }))
+    setUnsent(waiting.unsent > 0)
+    setLeaving(true)
+  }
   const pages: Record<Page, () => ReactNode> = {
     main: () => (
       <>
@@ -43,7 +50,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
         ] as const).map(([target, icon, title, hint]) => (
           <Row key={target} icon={icon} title={title} hint={hint ?? undefined} onClick={() => setPage(target)} end={<ChevronRight size={16} aria-hidden />} />
         ))}
-        <Row icon={LogOut} title="Sign out" danger onClick={() => setLeaving(true)} />
+        <Row icon={LogOut} title="Sign out" danger onClick={() => void leave()} />
       </>
     ),
     profile: () => <ProfilePage />,
@@ -66,6 +73,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
           setLeaving(false)
         }}>
           <p>Your chats go from this device. When you sign in again, your recovery key or another device opens the messages that the server still has. Older ones don’t come back.</p>
+          {unsent && <p className="warning">Something you wrote hasn’t been sent yet. It would be lost.</p>}
           {state.has_passcode && <p>App lock goes off as well. Turn it on again after you sign in.</p>}
         </Confirm>
       )}

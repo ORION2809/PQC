@@ -122,6 +122,8 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     await g.home()
     await g.button('Settings').last().click()
     await g.page.locator('.settings .row', { hasText: 'Sign out' }).click()
+    // A second press at the same place counts only after a moment.
+    await wait(400)
     await g.button('Sign out').last().click()
     await g.button('Create account').waitFor({ timeout: 30_000 })
     await signIn(g)

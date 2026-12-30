@@ -1178,6 +1178,7 @@ impl Engine {
         });
         // A device can get its certificate, or lose what made it count, without a new identity.
         let (engine, encryption) = (self.clone(), client.encryption());
+        let account = weak.clone();
         active.spawn(async move {
             let Ok(changes) = encryption.devices_stream().await else {
                 return;
@@ -1187,6 +1188,16 @@ impl Engine {
                 let people: Vec<_> = change.new.keys().chain(change.changed.keys()).collect();
                 if !people.is_empty() {
                     engine.emit("trust.identities", json!({ "people": people }));
+                    // What was written to someone between two phones goes now, or to someone who
+                    // has just updated the app.
+                    if let Some(active) = account.upgrade() {
+                        let reasons = [
+                            matrix_sdk::send_queue::NO_KEYS,
+                            "keys_incomplete",
+                            "needs_update",
+                        ];
+                        active.client.send_queue().try_again(&reasons).await;
+                    }
                 }
             }
         });

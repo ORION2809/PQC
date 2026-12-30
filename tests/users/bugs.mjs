@@ -1252,6 +1252,7 @@ const BUGS = {
       for (const how of ['unheard', 'closed']) {
         await g.home(); await g.button('Settings').last().click()
         await g.page.locator('.settings .row', { hasText: 'Account' }).first().click()
+        await wait(400)
         await g.page.locator('.settings .row', { hasText: 'Someone saw my recovery key' }).click()
         await g.page.getByLabel('Your password').fill(password)
         if (how === 'unheard') { g.engine.line.set('unheard'); await g.button('Get new keys').click(); await wait(4000); g.engine.line.set('good') }
@@ -3308,6 +3309,65 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       })
       await ben.page.getByTestId('small-call').getByRole('button', { name: 'Leave the call' }).click(); await ben.home()
       return { there: !seen.reached || seen.small[1] > seen.text[0], seen }
+    },
+  },
+  B150: {
+    words: 'What was written without a connection, while the friend was between two phones, stays “Not sent” for ever',
+    async run({ ann }, c) {
+      const pam = (c.people.pam ?? await c.add('pam', ['phone'])).gadgets[0]
+      const room = (c.pams ??= await c.together(ann.owner, [pam.owner]))
+      await ann.enter(room)
+      const state = () => ann.page.locator('.bubble', { hasText: 'are you there' }).last().evaluate((bubble) => bubble.closest('.message, article, li')?.innerText ?? bubble.innerText)
+      ann.engine.line.set('cut'); await wait(1500)
+      await ann.move('say', { room, text: 'are you there' }); await wait(1000)
+      await pam.home()
+      await pam.button('Settings').last().click()
+      await pam.page.locator('.settings .row', { hasText: 'Sign out' }).click(); await wait(400)
+      await pam.button('Sign out').last().click()
+      await pam.button('Create account').waitFor({ timeout: 30_000 }); await wait(2000)
+      ann.engine.line.set('good')
+      const refused = await until(async () => /Not sent/.test(await state()) && await state(), 60_000)
+      await c.signIn(pam); await wait(500); await pam.home()
+      const came = await until(() => pam.page.locator(`[data-room="${room}"]`, { hasText: 'are you there' }).count(), 40_000)
+      const after = await state()
+      return { there: !refused ? null : !came || /Not sent/.test(after), seen: { refused, came: Boolean(came), after } }
+    },
+  },
+  B151: {
+    words: 'Whoever signs out right after a time without a connection can never open what came meanwhile, not even with the recovery key',
+    async run({ ann }, c) {
+      const rae = (c.people.rae ?? await c.add('rae', ['phone'])).gadgets[0]
+      const room = (c.raes ??= await c.together(ann.owner, [rae.owner]))
+      await rae.home(); rae.engine.line.set('cut'); await wait(1500)
+      // A new key for each, as after a while.
+      await ann.enter(room); await ann.move('say', { room, text: 'the key is under the pot' }); await wait(3000)
+      rae.engine.line.set('good')
+      await rae.page.evaluate(() => window.ear.run('account.logout'))
+      await rae.reload(); await c.signIn(rae); await wait(500); await rae.home(); await rae.enter(room)
+      const read = await until(() => rae.page.locator('.bubble', { hasText: 'under the pot' }).count(), 25_000)
+      const shows = (await rae.page.locator('.bubble').allInnerTexts()).slice(-3)
+      return { there: !read, seen: { shows } }
+    },
+  },
+  B152: {
+    words: 'Signing out deletes messages that haven’t been sent yet, and doesn’t say so',
+    async run({ ann, pair }) {
+      const says = async () => {
+        await ann.button('Settings').last().click()
+        await ann.page.locator('.settings .row', { hasText: 'Sign out' }).click()
+        const asks = ann.page.getByRole('dialog', { name: 'Sign out?' }).or(ann.page.getByRole('alertdialog', { name: 'Sign out?' })).last()
+        await asks.waitFor(); await wait(500)
+        const text = await asks.innerText()
+        await asks.getByRole('button', { name: 'Cancel' }).click(); await ann.home()
+        return text
+      }
+      await ann.home(); const before = await says()
+      ann.engine.line.set('cut'); await wait(1000)
+      await ann.move('say', { room: pair, text: 'only here so far' }); await wait(1000)
+      const after = await says()
+      ann.engine.line.set('good')
+      const lost = /hasn’t been sent yet/
+      return { there: lost.test(before) || !lost.test(after), seen: { before, after } }
     },
   },
 }
