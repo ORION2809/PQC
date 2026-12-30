@@ -281,11 +281,7 @@ async fn look_for_changes_by_someone_who_was_ignored(fails_first: bool) {
         f.text_msg("three").event_id(three).into_raw_timeline(),
     ];
     server.mock_room_state_encryption().plain().mount().await;
-    server
-        .mock_get_members()
-        .ok(vec![f.member(User::Alice).into_raw()])
-        .mount()
-        .await;
+    server.mock_get_members().ok(vec![f.member(User::Alice).into_raw()]).mount().await;
     server
         .sync_room(
             &client,
@@ -316,11 +312,12 @@ async fn look_for_changes_by_someone_who_was_ignored(fails_first: bool) {
         edit(event_id!("$newer"), "two, changed again"),
         edit(event_id!("$older"), "two, changed"),
     ];
+    let answer = RoomMessagesResponseTemplate::default();
+    // The second time it looks as far back as it goes.
+    let answer = if fails_first { answer } else { answer.end_token("more") };
     server
         .mock_room_messages()
-        .ok(RoomMessagesResponseTemplate::default()
-            .end_token("more")
-            .events(missed.into_iter().chain(old.into_iter().rev()).collect::<Vec<_>>()))
+        .ok(answer.events(missed.into_iter().chain(old.into_iter().rev()).collect::<Vec<_>>()))
         .expect(1)
         .mount()
         .await;

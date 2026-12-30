@@ -115,8 +115,8 @@ use crate::{
     Account, AuthApi, AuthSession, Error, HttpError, Media, Pusher, RefreshTokenError, Result,
     Room, SessionTokens,
     authentication::{
-        AuthCtx, AuthData, KeepTokensCallback, ReloadSessionCallback, SaveSessionCallback, matrix::MatrixAuth,
-        oauth::OAuth,
+        AuthCtx, AuthData, KeepTokensCallback, ReloadSessionCallback, SaveSessionCallback,
+        matrix::MatrixAuth, oauth::OAuth,
     },
     client::{
         homeserver_capabilities::HomeserverCapabilities,
@@ -181,9 +181,8 @@ type NotificationHandlerFn = Box<dyn Fn(Notification, Room, Client) -> Notificat
 ///
 /// See [`Client::set_send_guard`].
 #[cfg(feature = "post-quantum")]
-pub type SendGuard = Box<
-    dyn Fn(Room) -> futures_core::future::BoxFuture<'static, Result<(), String>> + Send + Sync,
->;
+pub type SendGuard =
+    Box<dyn Fn(Room) -> futures_core::future::BoxFuture<'static, Result<(), String>> + Send + Sync>;
 
 /// Enum controlling if a loop running callbacks should continue or abort.
 ///

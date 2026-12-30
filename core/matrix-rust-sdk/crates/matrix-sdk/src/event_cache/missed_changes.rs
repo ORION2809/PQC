@@ -165,7 +165,8 @@ impl EventCacheInner {
                 .await
                 .map_err(|error| EventCacheError::PaginationError(error.into()))?;
 
-            let theirs = answer.chunk.into_iter().filter(|event| event.sender().as_ref() == Some(user));
+            let theirs =
+                answer.chunk.into_iter().filter(|event| event.sender().as_ref() == Some(user));
             let mut knows_the_oldest = false;
 
             for event in theirs {

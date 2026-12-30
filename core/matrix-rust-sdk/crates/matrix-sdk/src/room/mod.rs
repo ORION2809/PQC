@@ -2659,7 +2659,8 @@ impl Room {
     /// Don't send a message that nobody else in the room could open.
     #[cfg(feature = "post-quantum")]
     async fn someone_must_have_the_key(&self) -> Result<()> {
-        let mut others = self.client.state_store().get_user_ids(self.room_id(), RoomMemberships::ACTIVE).await?;
+        let mut others =
+            self.client.state_store().get_user_ids(self.room_id(), RoomMemberships::ACTIVE).await?;
         others.retain(|user| user != self.own_user_id());
         let olm = self.client.olm_machine().await;
         let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
@@ -3935,20 +3936,19 @@ impl Room {
             return Err(Error::InsufficientData);
         };
 
-        let sender_member = if let Some(member) =
-            self.get_member_no_sync(member.event().sender()).await?
-        {
-            // If the sender room member info is already available, return it
-            Some(member)
-        } else if self.are_members_synced() {
-            // The room members are synced and we couldn't find the sender info
-            None
-        } else if self.sync_members().await.is_ok() {
-            // Try getting the sender room member info again after syncing
-            self.get_member_no_sync(member.event().sender()).await?
-        } else {
-            None
-        };
+        let sender_member =
+            if let Some(member) = self.get_member_no_sync(member.event().sender()).await? {
+                // If the sender room member info is already available, return it
+                Some(member)
+            } else if self.are_members_synced() {
+                // The room members are synced and we couldn't find the sender info
+                None
+            } else if self.sync_members().await.is_ok() {
+                // Try getting the sender room member info again after syncing
+                self.get_member_no_sync(member.event().sender()).await?
+            } else {
+                None
+            };
 
         Ok(RoomMemberWithSenderInfo { room_member: member, sender_info: sender_member })
     }

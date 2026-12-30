@@ -183,10 +183,8 @@ where
             let _ = sender.send(Some(outcome));
         });
 
-        let shared_task = SharedPaginationTask {
-            outcome,
-            _join_handle: Arc::new(AbortOnDrop::new(join_handle)),
-        };
+        let shared_task =
+            SharedPaginationTask { outcome, _join_handle: Arc::new(AbortOnDrop::new(join_handle)) };
 
         ObservableWriteGuard::set(
             &mut status_guard,
@@ -478,8 +476,8 @@ mod tests {
     use matrix_sdk_base::event_cache::Event;
 
     use super::{
-        super::super::Result, BackPaginationOutcome, LoadMoreEventsBackwardsOutcome, PaginatedCache,
-        Pagination, SharedPaginationStatus,
+        super::super::Result, BackPaginationOutcome, LoadMoreEventsBackwardsOutcome,
+        PaginatedCache, Pagination, SharedPaginationStatus,
     };
 
     /// A cache that is emptied in the middle of a pagination: at a moment when

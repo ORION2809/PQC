@@ -3927,8 +3927,8 @@ mod tests {
 
     use eyeball::SharedObservable;
     use matrix_sdk_base::store::{
-        ChildTransactionId, DependentQueuedRequest, DependentQueuedRequestKind,
-        QueueWedgeError, SerializableEventContent,
+        ChildTransactionId, DependentQueuedRequest, DependentQueuedRequestKind, QueueWedgeError,
+        SerializableEventContent,
     };
     use matrix_sdk_test::{JoinedRoomBuilder, SyncResponseBuilder, TestRoom, User, async_test};
     use ruma::{
@@ -3940,8 +3940,8 @@ mod tests {
     use strass::assert_let;
 
     use super::{
-        RoomSendQueueUpdate, build_redaction_event, build_timeline_event,
-        TRY_AGAIN, canonicalize_dependent_requests, is_recoverable, while_it_moves,
+        RoomSendQueueUpdate, TRY_AGAIN, build_redaction_event, build_timeline_event,
+        canonicalize_dependent_requests, is_recoverable, while_it_moves,
     };
     use crate::{
         SessionChange, TransmissionProgress,

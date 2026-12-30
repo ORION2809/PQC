@@ -1293,11 +1293,9 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             return Ok(());
         }
 
-        if let Some(redacted_event) = apply_redaction(
-            target_event_raw,
-            redaction,
-            &self.room_version_rules.redaction,
-        ) {
+        if let Some(redacted_event) =
+            apply_redaction(target_event_raw, redaction, &self.room_version_rules.redaction)
+        {
             // It's safe to cast `redacted_event` here:
             //
             // - either the event was an `AnyTimelineEvent` cast to

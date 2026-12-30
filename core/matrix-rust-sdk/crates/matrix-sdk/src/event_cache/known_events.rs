@@ -736,17 +736,23 @@ mod tests {
                     "sender": OwnedUserId::from(User::Alice),
                     "content": { "msgtype": "m.text", "body": "lighthouse", "x": extra },
                 });
-                let event = decrypted(
-                    Raw::from_json_string(event.to_string()).unwrap(), User::Alice);
+                let event =
+                    decrypted(Raw::from_json_string(event.to_string()).unwrap(), User::Alice);
                 cache.state().write().await.unwrap().save_events([event]).await.unwrap();
                 if way == "ended" {
                     cache.empty_our_copies(&[id.clone()]).await.unwrap();
                 } else {
                     let by = if way.ends_with("Alice") { User::Alice } else { User::Carol };
-                    let redaction = EventFactory::new().redaction(&id).sender(by)
+                    let redaction = EventFactory::new()
+                        .redaction(&id)
+                        .sender(by)
                         .event_id(ruma::event_id!("$redaction"));
-                    server.sync_room(&client,
-                        JoinedRoomBuilder::new(TestRoom::Default).add_timeline_event(redaction)).await;
+                    server
+                        .sync_room(
+                            &client,
+                            JoinedRoomBuilder::new(TestRoom::Default).add_timeline_event(redaction),
+                        )
+                        .await;
                 }
                 let left = cache.find_event(&id).await.unwrap().unwrap();
                 let words = left.raw().json().get().contains("lighthouse");
@@ -767,10 +773,7 @@ mod tests {
         let event = EventFactory::new().text_msg("hello").sender(User::Alice);
         let event = event.event_id(ruma::event_id!("$hello"));
         server
-            .sync_room(
-                &client,
-                JoinedRoomBuilder::new(TestRoom::Default).add_timeline_event(event),
-            )
+            .sync_room(&client, JoinedRoomBuilder::new(TestRoom::Default).add_timeline_event(event))
             .await;
         let (id, _) = stored.recv().await.unwrap();
         assert_eq!(cache.rooms_with_unseen_events().await, [room.room_id().to_owned()]);
