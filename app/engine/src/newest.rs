@@ -36,7 +36,16 @@ mod tests {
     #[test]
     fn a_server_can_only_name_a_number() {
         assert_eq!(version("0.3.12\n").as_deref(), Some("0.3.12"));
-        for wrong in ["", "0.3", "v0.3.1", "0.3.1.4", "0.3.1 or evil.example", "0..1", "1.2.1234567", "<b>1.2.3"] {
+        for wrong in [
+            "",
+            "0.3",
+            "v0.3.1",
+            "0.3.1.4",
+            "0.3.1 or evil.example",
+            "0..1",
+            "1.2.1234567",
+            "<b>1.2.3",
+        ] {
             assert_eq!(version(wrong), None, "{wrong}");
         }
     }
