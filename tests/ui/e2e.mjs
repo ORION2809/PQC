@@ -446,6 +446,10 @@ if (phone === 'android') {
     check(!notices().some((one) => /still there|Mira/.test(one)), `a notice says too much: ${notices().join(' | ')}`)
     await mira.button('Voice call').click()
     await notice(/Voice call/)
+    // Android lays it over whatever else is open. One that isn't important enough waits in a list, and nobody sees that it rings.
+    const records = adb('dumpsys', 'notification', '--noredact').split('NotificationRecord(').slice(1).filter((one) => one.includes(`pkg=${app}`) && /android\.text=\w+ \((Voice call|New message)\)/.test(one))
+    check(records.length >= 1 && records.every((one) => /importance=4/.test(one)), `not important enough: ${records.map((one) => one.slice(0, 300)).join(' | ')}`)
+    console.log(`     while it rings: ${adb('dumpsys', 'audio').split('\n').filter((line) => /started/.test(line) && /AudioPlaybackConfiguration/.test(line)).map((line) => line.trim().slice(0, 200)).join(' | ')}`)
     await mira.button('Leave the call').click()
     adb('am', 'start', '-n', `${app}/.MainActivity`)
     await tomas.sees('Are you still there?')
