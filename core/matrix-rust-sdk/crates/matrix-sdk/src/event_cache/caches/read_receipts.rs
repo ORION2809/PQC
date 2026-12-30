@@ -105,7 +105,7 @@ use std::{
 };
 
 use matrix_sdk_base::{
-    linked_chunk::ChunkContent,
+    linked_chunk::{ChunkContent, ChunkIdentifier},
     read_receipts::{LatestReadReceipt, ReadReceipts},
     serde_helpers::extract_relation,
     store::DynStateStore,
@@ -695,6 +695,115 @@ pub(crate) async fn compute_unread_counts<T>(
     }
 
     debug!(?read_receipts, "no better receipt");
+}
+
+/// How many unread events stand before the ones in memory.
+///
+/// Not part of the upstream SDK. The counts above are made from what is in
+/// memory. Without the event that was read last, those further back were
+/// forgotten as soon as the next event came, after a restart or after the
+/// linked chunk was shrunk, until all of them were loaded once more.
+pub(super) struct UnreadBefore {
+    /// The first event in memory, at that time.
+    first: OwnedEventId,
+    counts: ReadReceipts,
+    /// Whether more events were left out by the server, which aren't counted.
+    gap: bool,
+}
+
+impl UnreadBefore {
+    /// Whether all unread events are in memory: the one that was read last, or
+    /// everything that there is.
+    pub fn is_needless(linked_chunk: &EventLinkedChunk, read_receipts: &ReadReceipts) -> bool {
+        let first = linked_chunk.first_chunk();
+        if first.is_items() && first.identifier() == ChunkIdentifier::new(0) {
+            return true;
+        }
+
+        read_receipts.latest_active.as_ref().is_some_and(|receipt| {
+            linked_chunk.revents().any(|(_, event)| event.event_id() == Some(&*receipt.event_id))
+        })
+    }
+
+    /// `read_receipts` counts all events until now, also those that aren't in
+    /// memory any more, or not yet.
+    pub fn new(
+        user_id: &UserId,
+        linked_chunk: &EventLinkedChunk,
+        event_filter: &impl EventFilter,
+        read_receipts: &ReadReceipts,
+    ) -> Option<Self> {
+        if Self::is_needless(linked_chunk, read_receipts) {
+            return None;
+        }
+
+        let first = linked_chunk.events().find_map(|(_, event)| event.event_id())?.to_owned();
+        let here = count_from(&first, user_id, linked_chunk, event_filter)?;
+        let mut counts = ReadReceipts::default();
+        counts.num_unread = read_receipts.num_unread.saturating_sub(here.num_unread);
+        counts.num_notifications =
+            read_receipts.num_notifications.saturating_sub(here.num_notifications);
+        counts.num_mentions = read_receipts.num_mentions.saturating_sub(here.num_mentions);
+
+        Some(Self { first, counts, gap: false })
+    }
+
+    /// There are more unread events than these, perhaps.
+    pub fn with_gap(self) -> Self {
+        Self { gap: true, ..self }
+    }
+
+    pub fn has_gap(&self) -> bool {
+        self.gap
+    }
+
+    /// Whether there are any, all of them are counted, and the event that this
+    /// begins with is still in memory.
+    pub fn fits(&self, linked_chunk: &EventLinkedChunk) -> bool {
+        !self.gap
+            && self.counts.num_unread > 0
+            && linked_chunk.events().any(|(_, event)| event.event_id() == Some(&*self.first))
+    }
+
+    /// Correct the counts, and say whether that was possible.
+    pub fn add_to(
+        &self,
+        user_id: &UserId,
+        linked_chunk: &EventLinkedChunk,
+        event_filter: &impl EventFilter,
+        read_receipts: &mut ReadReceipts,
+    ) -> bool {
+        let Some(here) = count_from(&self.first, user_id, linked_chunk, event_filter) else {
+            return false;
+        };
+        read_receipts.num_unread = self.counts.num_unread + here.num_unread;
+        read_receipts.num_notifications = self.counts.num_notifications + here.num_notifications;
+        read_receipts.num_mentions = self.counts.num_mentions + here.num_mentions;
+
+        true
+    }
+}
+
+/// Count this event and the ones after it, if it's in memory.
+fn count_from(
+    first: &EventId,
+    user_id: &UserId,
+    linked_chunk: &EventLinkedChunk,
+    event_filter: &impl EventFilter,
+) -> Option<ReadReceipts> {
+    let mut events = linked_chunk
+        .events()
+        .map(|(_, event)| event)
+        .skip_while(|event| event.event_id() != Some(first))
+        .peekable();
+    events.peek()?;
+
+    let mut counts = ReadReceipts::default();
+    for event in events.filter(|event| event_filter.filter(event)) {
+        counts.process_event(event, user_id);
+    }
+
+    Some(counts)
 }
 
 /// Is the event worth marking a timeline as unread?

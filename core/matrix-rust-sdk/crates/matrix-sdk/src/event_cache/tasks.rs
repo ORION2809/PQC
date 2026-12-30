@@ -465,6 +465,10 @@ const LONGEST_PAUSE: std::time::Duration = std::time::Duration::from_secs(60);
 #[cfg(feature = "experimental-search")]
 const MOST_WAITING_EVENTS: usize = 5000;
 
+/// How many events are written at once, about.
+#[cfg(feature = "experimental-search")]
+const MOST_EVENTS_AT_ONCE: usize = 256;
+
 /// Takes the [`Event`]s sent to the search index and passes them to the
 /// [`RoomIndex`] of their room, which will add/remove/edit them in the index
 /// based on their type.
@@ -492,19 +496,47 @@ pub(super) async fn search_indexing_task(
     loop {
         let (again, todo) = tokio::select! {
             received = search_index_receiver.recv() => {
-                let Some((room_id, events)) = received else { return };
+                let Some(first) = received else { return };
 
-                if let Some((_, earlier)) = waiting.iter_mut().find(|(room, _)| *room == room_id) {
-                    if earlier.len() < MOST_WAITING_EVENTS {
-                        earlier.extend(events);
+                // Not part of the upstream SDK: whatever came in meanwhile goes along. Each
+                // write takes a while, however little there is to write, and messages can come
+                // in faster than that. They'd wait here in clear text, more and more of them.
+                let mut todo: Vec<(ruma::OwnedRoomId, Vec<_>)> = Vec::new();
+                let mut count = 0;
+                let mut next = Some(first);
+
+                while let Some((room_id, events)) = next {
+                    count += events.len();
+
+                    let earlier = waiting.iter_mut().find(|(room, _)| *room == room_id);
+
+                    if let Some((_, earlier)) = earlier {
+                        if earlier.len() < MOST_WAITING_EVENTS {
+                            earlier.extend(events);
+                        }
+                        // Whatever comes in says that it may be worth another try. The pauses
+                        // are for the time when nothing happens.
+                        next_try = next_try.min(last_try + SHORTEST_PAUSE);
+                    } else if let Some((_, same)) =
+                        todo.iter_mut().find(|(room, _)| *room == room_id)
+                    {
+                        same.extend(events);
+                    } else {
+                        todo.push((room_id, events));
                     }
-                    // Whatever comes in says that it may be worth another try. The pauses are
-                    // for the time when nothing happens.
-                    next_try = next_try.min(last_try + SHORTEST_PAUSE);
+
+                    next = if count < MOST_EVENTS_AT_ONCE {
+                        search_index_receiver.try_recv().ok()
+                    } else {
+                        None
+                    };
+                }
+
+                if todo.is_empty() {
                     continue;
                 }
 
-                (false, vec![(room_id, events)])
+                (false, todo)
             }
             _ = tokio::time::sleep_until(next_try), if !waiting.is_empty() => {
                 (true, std::mem::take(&mut waiting))

@@ -1230,7 +1230,18 @@ await step(['P5', 'C2'], 'Someone whom the server slips into a chat for two is s
   await tomas.chat('Mira').click()
   await tomas.sees('Only for Tomás, again')
   await tomas.button('Back to chats').click()
+  // Very many things that no app shows, sent by anybody in the chat, don't make it look empty.
+  let left = 500
+  await Promise.all(Array.from({ length: 10 }, async () => {
+    while (left-- > 0) {
+      const sent = await fetch(`${FRONT}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/send/example.unseen/${id}-${left}`, { method: 'PUT', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: '{}' })
+      check(sent.ok, `the server refused it: ${sent.status}`)
+    }
+  }))
   await api('logout', {}, token)
+  await M.reload()
+  await mira.chat('Tomás Reyes').click()
+  await mira.sees('Only for Tomás, again')
 })
 await step(['A5', 'A2'], 'Someone starts over without a recovery key: nothing goes to them until they’re accepted', async () => {
   const noor = (people.noor = await person(`noor${id}`, PHONE))

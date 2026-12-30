@@ -140,6 +140,10 @@ impl RoomEventCache {
     /// subscriber. Creating, and especially dropping, a [`Subscriber`] isn't
     /// free, as it triggers side-effects.
     pub async fn subscribe(&self) -> Result<(Vec<Event>, Subscriber<RoomEventCacheUpdate>)> {
+        // Not part of the upstream SDK. The last subscriber can have gone only
+        // just now, and the task that shrinks the room hasn't heard of it yet.
+        self.inner.state.write().await?.shrink_if_long_without_subscribers().await?;
+
         let state = self.inner.state.read().await?;
         let events =
             state.room_linked_chunk().events().map(|(_position, item)| item.clone()).collect();
@@ -561,7 +565,7 @@ impl RoomEventCacheInner {
             );
         }
 
-        Ok(())
+        state.shrink_if_long_without_subscribers().await
     }
 }
 
@@ -2459,6 +2463,49 @@ mod timed_tests {
                 None
             );
         }
+    }
+
+    #[async_test]
+    async fn test_a_room_that_nobody_has_open_stays_small() {
+        let room_id = TestRoom::Default;
+        let client = MockClientBuilder::new(None).build().await;
+        let event_cache = client.event_cache().unwrap();
+        client.base_client().get_or_create_room(room_id.into(), RoomState::Joined);
+        let (room_event_cache, _drop_handles) = event_cache.room(room_id.into()).await.unwrap();
+
+        let f = EventFactory::new().room(room_id).sender(User::Alice);
+        let fill = async |from: usize| {
+            for i in from..from + 500 {
+                let id = EventId::parse(format!("${i}")).unwrap();
+                sync_events(&room_event_cache, vec![f.text_msg("hey").event_id(&id).into_event()])
+                    .await;
+            }
+        };
+        let unread = || client.get_room(room_id.into()).unwrap().num_unread_messages();
+        fill(0).await;
+        assert_eq!(unread(), 500);
+        let in_memory = event_ids(&room_event_cache).await;
+        assert!(in_memory.len() <= 256, "{} events in memory", in_memory.len());
+        assert_eq!(in_memory.last().unwrap(), "$499");
+
+        // Somebody who looks at it keeps what they have, and nothing is lost.
+        let (events, stream) = room_event_cache.subscribe().await.unwrap();
+        let before = events.len();
+        fill(500).await;
+        assert_eq!(event_ids(&room_event_cache).await.len(), before + 500);
+        assert_eq!(unread(), 1000);
+        let all = loop {
+            let outcome = room_event_cache.pagination().run_backwards_once(200).await.unwrap();
+            if outcome.reached_start || outcome.events.is_empty() {
+                break event_ids(&room_event_cache).await;
+            }
+        };
+        assert_eq!(all, (0..1000).map(|i| format!("${i}")).collect::<Vec<_>>());
+
+        // Whoever opens it again right after that begins with the newest ones.
+        drop(stream);
+        let (events, _stream) = room_event_cache.subscribe().await.unwrap();
+        assert!(events.len() <= 256, "{} events in memory", events.len());
     }
 
     #[async_test]

@@ -22,11 +22,15 @@ use eyeball::SharedObservable;
 use eyeball_im::VectorDiff;
 use matrix_sdk_base::{
     RoomInfoNotableUpdateReasons, apply_redaction,
-    event_cache::{Event, Gap, store::EventCacheStoreLockGuard},
+    event_cache::{
+        Event, Gap,
+        store::{DEFAULT_CHUNK_CAPACITY, EventCacheStoreLockGuard},
+    },
     linked_chunk::{
         ChunkContent, ChunkIdentifier, ChunkIdentifierGenerator, LinkedChunkId, OwnedLinkedChunkId,
         Position, Update, lazy_loader,
     },
+    read_receipts::ReadReceipts,
     serde_helpers::extract_redaction_target,
     sync::Timeline,
 };
@@ -61,7 +65,8 @@ use super::{
         event_linked_chunk::EventLinkedChunk,
         pagination::SharedPaginationStatus,
         read_receipts::{
-            MaybeReceiptEventContent, RoomReadReceiptEventFilter, compute_unread_counts,
+            MaybeReceiptEventContent, RoomReadReceiptEventFilter, UnreadBefore,
+            compute_unread_counts,
         },
         subscriber::SubscribersHandle,
     },
@@ -118,6 +123,9 @@ pub struct RoomEventCacheState {
 
     /// A handle to the shared back-pagination queue.
     back_pagination_queue: Option<BackPaginationQueue>,
+
+    /// Not part of the upstream SDK: the unread events that aren't in memory.
+    unread_before: Option<UnreadBefore>,
 }
 
 impl RoomEventCacheState {
@@ -210,7 +218,47 @@ impl RoomEventCacheState {
             send_queue_events_missed_by_sync: Vec::new(),
             subscribers_handle: Default::default(),
             back_pagination_queue,
+            unread_before: None,
         })
+    }
+
+    /// The counts of all unread events, if all of them are in memory or were
+    /// counted before. Not part of the upstream SDK.
+    ///
+    /// More can have been loaded since they were counted last, so they are
+    /// counted once more. Nothing is saved: the next event does that.
+    async fn all_unread(&self) -> Option<ReadReceipts> {
+        let room = self.weak_room.get()?;
+        let client = room.client();
+        let event_filter = RoomReadReceiptEventFilter::new(self, client.state_store());
+        let mut read_receipts = room.read_receipts().clone();
+
+        compute_unread_counts(
+            &self.own_user_id,
+            None,
+            &self.room_linked_chunk,
+            &event_filter,
+            &mut read_receipts,
+            None,
+        )
+        .await;
+
+        (UnreadBefore::is_needless(&self.room_linked_chunk, &read_receipts)
+            || self.unread_before.as_ref()?.add_to(
+                &self.own_user_id,
+                &self.room_linked_chunk,
+                &event_filter,
+                &mut read_receipts,
+            ))
+        .then_some(read_receipts)
+    }
+
+    /// Those of them that aren't in memory. Not part of the upstream SDK.
+    fn unread_out_of_memory(&self, unread: &ReadReceipts) -> Option<UnreadBefore> {
+        let client = self.weak_room.get()?.client();
+        let event_filter = RoomReadReceiptEventFilter::new(self, client.state_store());
+
+        UnreadBefore::new(&self.own_user_id, &self.room_linked_chunk, &event_filter, unread)
     }
 
     /// Return a read-only reference to the underlying room linked chunk.
@@ -404,6 +452,8 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
     /// Otherwise, returns `None`.
     #[instrument(skip(self))]
     async fn shrink_to_last_reloaded_chunk(&mut self) -> Result<(), EventCacheError> {
+        self.state.unread_before = None;
+
         // Attempt to load the last chunk.
         let linked_chunk_id = LinkedChunkId::Room(&self.state.room_id);
 
@@ -501,12 +551,39 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             // a new subscriber could be created, creating a race, except that
             // this method takes a `&mut`, ensuring an exclusive access to the
             // state, ensuring no other subscribers can be created.
+            let unread = self.state.all_unread().await;
+            let gap = self.state.unread_before.as_ref().is_some_and(UnreadBefore::has_gap);
             self.shrink_to_last_reloaded_chunk().await?;
+            let before = unread.and_then(|unread| self.state.unread_out_of_memory(&unread));
+            self.state.unread_before =
+                if gap { before.map(UnreadBefore::with_gap) } else { before };
 
             Ok(Some(self.state.room_linked_chunk.updates_as_vector_diffs()))
         } else {
             Ok(None)
         }
+    }
+
+    /// Shrink a room that nobody has open once many events came in.
+    ///
+    /// Not part of the upstream SDK. Rooms are shrunk there when their last
+    /// subscriber goes. One that was never opened, or not since, kept every new
+    /// event in memory until the app was closed, and its members decide how
+    /// many there are and how long they are.
+    pub(super) async fn shrink_if_long_without_subscribers(
+        &mut self,
+    ) -> Result<(), EventCacheError> {
+        /// Up to the end of a chunk there can be this many anyway.
+        const MOST: usize = 2 * DEFAULT_CHUNK_CAPACITY;
+
+        if self.state.subscribers_handle.count() == 0
+            && self.state.room_linked_chunk.events().count() > MOST
+        {
+            // Nobody is there to tell about the diffs.
+            let _ = self.auto_shrink_if_no_subscribers().await?;
+        }
+
+        Ok(())
     }
 
     /// Remove events by their position, in `EventLinkedChunk` and in
@@ -933,7 +1010,13 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             // render it (yet).
             //
             // We must do this _after_ persisting these events to storage.
+            // Not part of the upstream SDK: what was counted until now stays, until the events
+            // in the gap are there and can be counted too.
+            let unread = self.state.all_unread().await;
             self.shrink_to_last_reloaded_chunk().await?;
+            self.state.unread_before = unread
+                .and_then(|unread| self.state.unread_out_of_memory(&unread))
+                .map(UnreadBefore::with_gap);
         }
 
         let timeline_event_diffs = self.room_linked_chunk.updates_as_vector_diffs();
@@ -1094,9 +1177,31 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             &self.state.room_linked_chunk,
             &event_filter,
             &mut read_receipts,
-            self.state.back_pagination_queue.as_ref(),
+            // Nothing has to be loaded to count what was counted before.
+            self.state.back_pagination_queue.as_ref().filter(|_| {
+                receipt_event.is_some()
+                    || !prev_read_receipts.pending.is_empty()
+                    || !self
+                        .state
+                        .unread_before
+                        .as_ref()
+                        .is_some_and(|before| before.fits(&self.state.room_linked_chunk))
+            }),
         )
         .await;
+
+        if UnreadBefore::is_needless(&self.state.room_linked_chunk, &read_receipts)
+            || self.state.unread_before.as_ref().is_some_and(|before| {
+                !before.add_to(
+                    &self.state.own_user_id,
+                    &self.state.room_linked_chunk,
+                    &event_filter,
+                    &mut read_receipts,
+                )
+            })
+        {
+            self.state.unread_before = None;
+        }
 
         if prev_read_receipts != read_receipts {
             // The read receipt has changed! Do a little dance to update the

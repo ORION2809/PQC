@@ -26,11 +26,13 @@ export function useNotifications(state: AppState) {
       for (const [id, { at }] of shown) if (hasPassed(at, list.find((room) => room.id === id))) takeBack(id)
       const unread = list.reduce((sum, room) => sum + (room.muted ? 0 : room.unread), 0)
       document.title = unread ? `(${unread}) Nacre` : 'Nacre'
+      // One person’s invitations make themselves heard once, until they’re answered.
+      const waiting = (user?: string) => !!user && [...before!.values()].some((room) => room.invited && room.inviter?.user_id === user)
       for (const room of before ? list : []) {
         const old = before!.get(room.id)
         // The number alone isn't enough: reading one message and getting the next can arrive as one change.
         const newer = room.unread > 0 && (room.at ?? 0) > (old?.at ?? 0) && room.preview?.content.kind === 'message' && !room.preview.content.edited
-        const isNew = room.invited ? !old : room.unread > (old?.unread ?? 0) || newer
+        const isNew = room.invited ? !old && !waiting(room.inviter?.user_id) : room.unread > (old?.unread ?? 0) || newer
         const looking = inView() && openRoom.get() === room.id
         if (isNew && !room.muted && !looking && !room.preview?.own && room.preview?.content.kind !== 'blocked') show(room, me)
       }

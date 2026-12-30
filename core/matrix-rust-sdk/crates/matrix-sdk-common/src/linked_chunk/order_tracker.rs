@@ -70,6 +70,15 @@ impl<Item> Extend<VectorDiff<Item>> for NullAccumulator<Item> {
     }
 }
 
+// Not part of the upstream SDK, see `UpdatesInner::forget_reader`.
+impl<Item, Gap> Drop for OrderTracker<Item, Gap> {
+    fn drop(&mut self) {
+        if let Ok(mut updates) = self.updates.write() {
+            updates.forget_reader(self.token);
+        }
+    }
+}
+
 impl<Item, Gap> OrderTracker<Item, Gap>
 where
     Item: Clone,

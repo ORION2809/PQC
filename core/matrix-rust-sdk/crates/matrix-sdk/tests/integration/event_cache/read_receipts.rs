@@ -489,6 +489,58 @@ async fn test_gappy_sync_keeps_then_next_sync_resets_unread_count() {
     assert_eq!(room.num_unread_messages(), 1);
 }
 
+/// Not part of the upstream SDK: somebody who sends so much that the server
+/// leaves some out doesn't make the unread messages of the others forgotten.
+#[async_test]
+async fn test_gappy_sync_with_events_keeps_unread_count() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+
+    let room_id = TestRoom::Default;
+    let f = EventFactory::new().room(room_id).sender(User::Bob);
+
+    let room = server.sync_joined_room(&client, room_id).await;
+    let (room_event_cache, _drop_handles) =
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
+    let (_, mut room_cache_updates) = room_event_cache.subscribe().await.unwrap();
+
+    let gap = |name: &str| {
+        JoinedRoomBuilder::new(room_id)
+            .set_timeline_limited()
+            .set_timeline_prev_batch(name.to_owned())
+    };
+    let one_and_two = JoinedRoomBuilder::new(room_id)
+        .add_timeline_event(f.text_msg("hello").event_id(event_id!("$1")))
+        .add_timeline_event(f.text_msg("world").event_id(event_id!("$2")));
+
+    for (update, unread) in [
+        (one_and_two, 2),
+        // Nobody sees reactions as messages.
+        (
+            gap("one").add_timeline_event(
+                f.reaction(event_id!("$1"), "+").event_id(event_id!("$3")),
+            ),
+            2,
+        ),
+        (
+            JoinedRoomBuilder::new(room_id).add_timeline_event(
+                f.reaction(event_id!("$1"), "-").event_id(event_id!("$4")),
+            ),
+            2,
+        ),
+        (gap("two").add_timeline_event(f.text_msg("again").event_id(event_id!("$5"))), 3),
+        (
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(f.text_msg("and again").event_id(event_id!("$6"))),
+            4,
+        ),
+    ] {
+        server.sync_room(&client, update).await;
+        assert_let_timeout!(Ok(_) = room_cache_updates.recv());
+        assert_eq!(room.num_unread_messages(), unread);
+    }
+}
+
 /// Test that messages with mentions increment the number of mentions.
 #[async_test]
 async fn test_mentions_increments_unread_mentions() {

@@ -20,6 +20,7 @@ mod cache;
 mod client;
 mod error;
 mod list;
+mod pace;
 
 use std::{
     collections::{BTreeMap, btree_map::Entry},
@@ -805,6 +806,7 @@ impl SlidingSync {
         debug!("Starting sync stream");
 
         let mut internal_channel_receiver = self.inner.internal_channel.subscribe();
+        let mut pace = pace::Pace::new();
 
         stream! {
             loop {
@@ -829,7 +831,10 @@ impl SlidingSync {
                         }
                     }
 
-                    update_summary = self.sync_once() => {
+                    update_summary = async {
+                        pace.wait().await;
+                        self.sync_once().await
+                    } => {
                         match update_summary {
                             Ok(updates) => {
                                 yield Ok(updates);
