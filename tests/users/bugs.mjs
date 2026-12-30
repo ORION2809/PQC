@@ -4825,6 +4825,26 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !['group', 'start', 'leave'].every((one) => /no space left/.test(seen[one]?.error)) || !seen.opens || seen.after !== 'started', seen }
     },
   },
+  B225: {
+    words: 'A contact’s identity changed while messages to them waited for the connection. The person says that it’s fine, and the messages stay “Not sent” all the same',
+    async run({ ann }, c) {
+      const ask = (who, command, args = {}) => who.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const uma = (c.people.uma ?? (await c.add('uma', ['phone']))).gadgets[0], room = await c.together(ann.owner, [uma.owner]), { page } = ann
+      const states = () => page.evaluate(() => [...document.querySelectorAll('.message')].filter((one) => /waits/.test(one.textContent)).map((one) => one.innerText.replace(/\s+/g, ' ')))
+      await ann.enter(room); ann.engine.line.set('cut'); await wait(400)
+      try {
+        for (const text of ['one waits', 'two waits']) { await ann.field.fill(text); await ann.button('Send').click() }
+        if (!(await until(async () => (await states()).length === 2, 20_000))) return { there: null, seen: { written: await states() } }
+        await ask(uma, 'trust.start_over', { password: 'correct horse battery 42' })
+        uma.owner.key = (await ask(uma, 'trust.create_recovery')).recovery_key; await ask(uma, 'trust.recovery_kept', { recovery_key: uma.owner.key })
+      } finally { ann.engine.line.set('good') }
+      const refused = await until(async () => { const all = await states(); return all.length === 2 && all.every((one) => /Not sent/.test(one)) }, 40_000)
+      if (!refused) return { there: null, seen: { went: await states() } }
+      await page.getByRole('button', { name: 'I asked them' }).click()
+      const came = await until(async () => { const { items = [] } = await ask(uma, 'timeline.open', { room }); return ['one waits', 'two waits'].every((text) => items.some((one) => one.text === text)) }, 15_000) === true
+      return { there: !came, seen: { came, states: await states() } }
+    },
+  },
   B212: {
     words: 'Someone blocks a person whose messages in a group they haven’t read: nobody sees those messages any more, but the group counts them as unread for ever',
     async run({ ann }, c) {

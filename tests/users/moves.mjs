@@ -712,7 +712,8 @@ export const MOVES = {
       await g.page.getByLabel('Your password').fill(c.password(g.owner))
       await g.button('Get new keys').click()
       const create = g.button('Create recovery key'), shown = g.page.getByTestId('recovery-key')
-      await until(async () => { if (await create.count() && await create.isEnabled()) await create.click({ timeout: 2000 }).catch(() => {}); return shown.count() }, 120_000, 1500)
+      // The proof of who it is lasts only some minutes, and ends with the app.
+      await until(async () => { if (await g.page.getByLabel('Your password').count()) await c.proves(g); else if (await create.count() && await create.isEnabled()) await create.click({ timeout: 2000 }).catch(() => {}); return shown.count() }, 120_000, 1500)
       const old = g.owner.key
       g.owner.key = await c.keep(g)
       if (g.owner.key === old) return { finding: 'key-stays', words: 'The new recovery key is the old one', private: true }

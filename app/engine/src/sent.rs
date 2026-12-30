@@ -118,7 +118,7 @@ impl Engine {
             loop {
                 tokio::time::sleep(LOOK_AGAIN).await;
                 let Some(active) = weak.upgrade() else { return };
-                engine.send_refused(&active).await;
+                engine.send_refused(&active, false).await;
                 engine.tell_what_was_read(&active).await;
             }
         });
@@ -127,7 +127,10 @@ impl Engine {
     /// A message that may not be sent says so, with “Try again” beside it. A change or a reaction
     /// that waited for the line, and was refused then, can't say it anywhere: here it looked sent,
     /// and nobody else ever got it. So it goes by itself as soon as it may.
-    pub(crate) async fn send_refused(&self, active: &Active) {
+    ///
+    /// With `decided` the person said just now that a changed identity is fine. The chat told them
+    /// that nothing is sent until then, so what waited for that word goes now, messages too.
+    pub(crate) async fn send_refused(&self, active: &Active, decided: bool) {
         let store = active.client.state_store();
         for id in store
             .load_rooms_with_unsent_requests()
@@ -155,7 +158,9 @@ impl Engine {
                     } if crate::timeline::REFUSED.contains(&msg.as_str()) => {
                         let (content, kind) = serialized_event.raw();
                         let content = content.deserialize_as_unchecked::<Value>().ok()?;
-                        belongs_to_another(kind, &content).then_some(send_handle)
+                        let goes = belongs_to_another(kind, &content)
+                            || (decided && msg == "identity_changed");
+                        goes.then_some(send_handle)
                     }
                     _ => None,
                 })
