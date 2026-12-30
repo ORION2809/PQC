@@ -119,7 +119,8 @@ try {
   await nia.page.getByRole('menuitem', { name: 'Reply' }).click()
   await nia.say('An answer to that')
   await ola.page.locator('.message', { hasText: 'An answer to that' }).locator('.quoted', { hasText: 'ola 1' }).waitFor()
-  await ola.page.locator('.bubble', { hasText: 'ola 1' }).last().click({ button: 'right' })
+  // The answer quotes these words too, so it's the first one.
+  await ola.page.locator('.bubble', { hasText: 'ola 1' }).first().click({ button: 'right' })
   await ola.page.getByRole('menuitem', { name: 'Edit' }).click()
   await ola.page.getByRole('textbox', { name: 'Message', exact: true }).fill('Changed by the old version')
   await ola.button('Save').click()
