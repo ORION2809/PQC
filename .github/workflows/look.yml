@@ -1,0 +1,27 @@
+name: Look inside
+# Builds the file for phones and looks inside. On a branch of its own, never on main.
+on: { push: { branches: ["look/**"] } }
+permissions: { contents: read }
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env: { CARGO_TARGET_DIR: /mnt/target }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - id: look
+        continue-on-error: true
+        run: |
+          sudo mkdir -p /mnt/target && sudo chown "$USER" /mnt/target
+          tests/ci/fetch.sh 300 rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+          rustup target add aarch64-linux-android
+          export NDK_HOME=$ANDROID_NDK_LATEST_HOME JAVA_HOME=$JAVA_HOME_17_X64 CARGO_PROFILE_RELEASE_STRIP=symbols
+          (cd app/ui && npm ci && python3 ../licences.py && npm run build)
+          cd app/shell
+          ../ui/node_modules/.bin/tauri android init --ci
+          python3 mobile/prepare_android.py
+          ../../tests/ci/again.sh ../ui/node_modules/.bin/tauri android build --ci --apk --split-per-abi --target aarch64
+          cp gen/android/app/build/outputs/apk/arm64/release/app-arm64-release-unsigned.apk ../../new.apk
+          cd ../..; ls -l new.apk
+          tests/release_is_clean.sh new.apk && echo "LOOK OK" || echo "LOOK BAD"
+          unzip -q new.apk -d x; readelf -sW x/lib/*/*.so | grep -c stack_chk
