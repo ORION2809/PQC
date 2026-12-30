@@ -145,6 +145,8 @@ async fn all_mine(room: &Room, event: &EventId, key: &str) -> Result<Vec<OwnedEv
     let own = room.own_user_id();
     let mut left: Vec<_> = reactions
         .iter()
+        // The server could invent one, with the name of another event of this person.
+        .filter(|one| one.encryption_info().is_some_and(|info| info.sender == own))
         .filter(|one| one.sender().as_deref() == Some(own) && !is_deleted(one.raw()))
         .filter(|one| {
             let content = one.raw().get_field::<Value>("content").ok().flatten();
