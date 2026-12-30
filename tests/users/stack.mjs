@@ -79,7 +79,9 @@ export async function stack(dir, { offset = 0, bin = process.env.NACRE_BIN, pyth
     const file = join(synapse, 'homeserver.yaml')
     writeFileSync(file, readFileSync(file, 'utf8').replace(/port: 8008/, `port: ${ports.synapse}`).replace(/bind_addresses: \[.*\]|- '?::1'?\n\s*/, (found) => (found.startsWith('bind') ? "bind_addresses: ['127.0.0.1']" : '')))
   }
-  writeFileSync(join(synapse, 'more.yaml'), `user_directory: {search_all_users: true}\nmax_upload_size: 60M\npresence: {enabled: false}\nrefreshable_access_token_lifetime: ${process.env.NACRE_TOKEN_LIFE ?? '45s'}\n` + (many ? MANY : process.env.NACRE_LIMITS === 'real' ? REAL() : '') + (process.env.NACRE_KEEP ? forgetful(process.env.NACRE_KEEP) : ''))
+  writeFileSync(join(synapse, 'more.yaml'), `user_directory: {search_all_users: true}\nmax_upload_size: 60M\npresence: {enabled: false}\nrefreshable_access_token_lifetime: ${process.env.NACRE_TOKEN_LIFE ?? '45s'}\n` + (many ? MANY : process.env.NACRE_LIMITS === 'real' ? REAL() : '') + (process.env.NACRE_KEEP ? forgetful(process.env.NACRE_KEEP) : '')
+    // The real server has PostgreSQL. This names an empty database there, as in user=synapse,host=127.0.0.1,port=5432,database=round.
+    + (process.env.NACRE_DATABASE ? `database: {name: psycopg2, args: {${process.env.NACRE_DATABASE.replace(/=/g, ': ').replace(/,/g, ', ')}}}\n` : ''))
   const startSynapse = async () => {
     start('synapse', python, ['-m', 'synapse.app.homeserver', '-c', 'homeserver.yaml', '-c', join(REPO, 'tests/synapse-extra.yaml'), '-c', 'more.yaml'], { cwd: synapse, env: world })
     await answers(`http://127.0.0.1:${ports.synapse}/_matrix/client/versions`, 'synapse')

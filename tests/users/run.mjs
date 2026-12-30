@@ -228,7 +228,7 @@ async function rest(label) {
   for (const one of grouped.values()) finding({ ...one, room: names.get(one.room) ?? one.room, label })
   const cost = Object.fromEntries(await Promise.all(all.map(async (g) => [g.name, await g.cost()])))
   const disk = Number(execFileSync('du', ['-sm', join(out, 'world/devices')]).toString().split('\t')[0])
-  costs.push({ t: clock(), disk, db: Math.round(statSync(world.db).size / 1e6), devices: cost })
+  costs.push({ t: clock(), disk, db: Math.round((statSync(world.db, { throwIfNoEntry: false })?.size ?? 0) / 1e6), devices: cost })
   write({ kind: 'cost', disk, devices: cost })
   for (const g of all) if (!g.engine.alive()) await g.engine.up().then(() => g.reload())
   await save()
