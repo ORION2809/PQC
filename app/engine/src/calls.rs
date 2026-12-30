@@ -658,6 +658,12 @@ impl Engine {
             let calls = room.subscribe_to_state_events(StateEventType::from(CALL_MEMBER));
             let people = room.subscribe_to_state_events(StateEventType::RoomMember);
             let changes = futures_util::stream::select(calls.map(drop), people.map(drop));
+            // What the server tells of a removal isn't among the changes of a chat that one is in.
+            let mut now = room.subscribe_info();
+            let gone = async move {
+                while now.get().state() == RoomState::Joined && now.next().await.is_some() {}
+            };
+            let changes = futures_util::stream::select(changes, futures_util::stream::once(gone));
             let devices = match room.client().encryption().devices_stream().await {
                 Ok(devices) => devices.map(drop).boxed(),
                 Err(_) => futures_util::stream::pending().boxed(),

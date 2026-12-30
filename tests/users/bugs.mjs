@@ -4621,6 +4621,24 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !seen.line.right || !seen.closed.right, seen }
     },
   },
+  B211: {
+    words: 'Someone who is taken out of a group in the middle of a call sits in the call for up to 20 seconds more, and nothing says why it’s silent',
+    async run({ ann, cleo }, c) {
+      const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => ({ error: error.message })), [command, args])
+      const room = await c.together(ann.owner, [cleo.owner], 'A short call'), took = []
+      try {
+        await ann.enter(room); await cleo.enter(room); await ann.button('Voice call').first().click()
+        if (!(await until(async () => (await cleo.look()).incoming, 20_000))) return { there: null, seen: 'it didn’t ring' }
+        await cleo.button('Answer').click()
+        if (!(await until(async () => (await cleo.look()).call === 'on', 20_000))) return { there: null, seen: 'the call didn’t begin' }
+        // The app looks every 20 seconds in any case, and from the last change on.
+        await wait(4000); await ask(ann, 'rooms.remove', { room, user: cleo.owner.user })
+        const from = Date.now(); await until(async () => !(await cleo.look()).call, 25_000, 50); took.push(Date.now() - from)
+        const { toasts } = await cleo.look()
+        return { there: took[0] > 8000, seen: { took, toasts } }
+      } finally { for (const g of [ann, cleo]) if ((await g.look()).call) await g.button('Leave the call').first().click().catch(() => {}) }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

@@ -59,6 +59,8 @@ ask "_synapse/admin/v1/media/delete?before_ts=$(($(date +%s%3N) - 30 * 86400000)
 is "$(sql -c "select count(*) $readable")" 0 "no message is left, not even the last of a chat"
 is "$(sql -c 'select count(*) from device_inbox')" 0 "nothing waits for a device any more"
 is "$(sql -c 'select count(*) from open_id_tokens')" 0 "nothing says who asked for a call when"
+# Which ones, and what may keep them.
+sql -F ' ' -c "select 'still there:', type, room_id, state_key, 'depth', depth, 'of', (select max(depth) from events x where x.room_id = e.room_id), case when outlier then 'outlier' end, case when exists (select 1 from event_forward_extremities f where f.event_id = e.event_id) then 'at the end' end, 'in lists', (select count(*) from state_groups_state s where s.event_id = e.event_id) $former"
 is "$(sql -c "select count(*) $former")" 0 "nothing says who was in a call before the last one, or what a chat was called before"
 is "$(sql -c "select count(*) from current_state_delta_stream d where type in $kinds and event_id is not null and not exists (select 1 from events e where e.event_id = d.event_id)")" 0 "and no other list names them"
 is "$(sql -c 'select count(*) from devices where ip is not null and last_seen < (extract(epoch from now()) * 1000)::bigint - 7 * 86400000')" 0 "nothing says where a device was last"
