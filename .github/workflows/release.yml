@@ -111,7 +111,7 @@ jobs:
         id: built
         with:
           path: out
-          key: release-people-${{ matrix.which == 'new' && needs.ready.outputs.commit || needs.ready.outputs.before }}
+          key: release-people-2-${{ matrix.which == 'new' && needs.ready.outputs.commit || needs.ready.outputs.before }}
       - if: steps.built.outputs.cache-hit != 'true'
         run: |
           tests/ci/fetch.sh 300 rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
@@ -120,6 +120,7 @@ jobs:
           mkdir -p out
           for one in nacre-bridge nacre-call-token; do strip -o out/$one app/target/debug/$one; done
           tar cf out/page.tar -C app/ui dist
+          cp tests/ui/person.mjs out/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: "people-${{ matrix.which }}", path: out, retention-days: 1 }
 
@@ -165,7 +166,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { ref: "${{ needs.ready.outputs.commit }}" }
       - env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh run download "$GITHUB_RUN_ID" --name people-new --dir new && gh run download "$GITHUB_RUN_ID" --name throwaway --dir signed
+        run: gh run download "$GITHUB_RUN_ID" --name people-new --dir new && gh run download "$GITHUB_RUN_ID" --name throwaway --dir signed && { gh run download "$GITHUB_RUN_ID" --name people-before --dir before || true; }
       - name: Servers and the other person
         run: |
           sudo mkdir -p /mnt/avd && sudo chown "$USER" /mnt/avd
@@ -185,7 +186,10 @@ jobs:
       - name: Installed, used, updated
         run: |
           nohup adb logcat -v time > logcat-live.txt 2>&1 &
-          [ ! -f signed/before.apk ] || export OLDER=signed/before.apk
+          if [ -f signed/before.apk ]; then
+            cp before/person.mjs tests/ui/person-before.mjs
+            export OLDER=signed/before.apk OLD_WORDS=$PWD/tests/ui/person-before.mjs
+          fi
           APK=signed/new.apk tests/ci/on_a_screen.sh node tests/ui/installed.mjs out
       - name: Why not
         if: failure()
@@ -223,6 +227,7 @@ jobs:
         run: |
           export NACRE_BIN=$PWD/in/people-new NACRE_UI=$PWD/in/people-new/dist OLD_BIN=$PWD/in/people-before OLD_UI=$PWD/in/people-before/dist
           export PYTHON=~/synapse/bin/python LIVEKIT=/usr/local/bin/livekit-server NACRE_SHIM_LIB=/tmp/shim.so
+          cp in/people-before/person.mjs tests/ui/person-before.mjs; export OLD_WORDS=$PWD/tests/ui/person-before.mjs
           tests/ci/on_a_screen.sh node --no-warnings tests/ui/versions.mjs ~/versions
       - name: Why not
         if: failure()

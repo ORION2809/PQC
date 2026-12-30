@@ -19,6 +19,8 @@ const out = process.argv[2]
 mkdirSync(out, { recursive: true })
 const OLD = [process.env.OLD_BIN, process.env.OLD_UI]
 const NEW = [process.env.NACRE_BIN, process.env.NACRE_UI ?? join(here, '../../app/ui/dist')]
+// Each version is used the way its own tests use it, since a button can get another name.
+const before = process.env.OLD_WORDS ? (await import(process.env.OLD_WORDS)).words : words
 const PASS = 'a long pass phrase'
 const wait = (ms) => new Promise((done) => setTimeout(done, ms))
 const start = Date.now()
@@ -47,7 +49,7 @@ async function newcomer(name, version) {
   engine.becomes(...version)
   const one = { name, engine, async open() {
     await engine.up()
-    if (!one.app) Object.assign(one, words({ ...(await electron({
+    if (!one.app) Object.assign(one, (version === OLD ? before : words)({ ...(await electron({
       args: ['--no-sandbox', join(here, 'window.cjs')],
       env: { ...process.env, NACRE_WINDOW_DATA: mkdtempSync(join(tmpdir(), 'nacre-window-')), NACRE_WINDOW_SIZE: '1280x820', NACRE_WINDOW_URL: engine.url },
     })), problems: [], server: engine.line.url }))

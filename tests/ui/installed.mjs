@@ -94,7 +94,9 @@ function install(file) {
 }
 
 let device
-async function open() {
+// The version before is used the way its own tests used it, since a button can get another name.
+const before = process.env.OLD_WORDS ? (await import(process.env.OLD_WORDS)).words : words
+async function open(use = words) {
   shell('monkey', '-p', APP, '-c', 'android.intent.category.LAUNCHER', '1')
   device ??= (await _android.devices())[0]
   const view = await device.webView({ pkg: APP }, { timeout: 90_000 })
@@ -102,7 +104,7 @@ async function open() {
   page.setDefaultTimeout(45_000)
   const problems = []
   page.on('pageerror', (error) => problems.push(`error: ${error.message}`))
-  const me = words({ page, problems, server: FRONT, back: async () => shell('input', 'keyevent', 'BACK') })
+  const me = use({ page, problems, server: FRONT, back: async () => shell('input', 'keyevent', 'BACK') })
   await page.locator('.start, .chat-list').first().waitFor()
   me.agent = await page.evaluate(() => navigator.userAgent)
   return me
@@ -138,7 +140,7 @@ try {
   shell('pm', 'uninstall', APP, '|| true')
 
   const first = install(OLDER ?? APK)
-  phone = await open()
+  phone = await open(OLDER ? before : words)
   say(/Chrome\/[\d.]+/.exec(phone.agent)?.[0] ?? phone.agent)
   picture('1-first-screen')
   friend = await person(`mira${id}`, DESKTOP)
