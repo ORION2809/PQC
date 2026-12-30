@@ -2,7 +2,7 @@
 "title": "Quantum-safe calling apps: voice and video calls compared",
 "h1": "Which voice and video calls are quantum-safe?",
 "card": "Google Meet, Zoom, Webex, FaceTime, WhatsApp, Signal, Teams, Proton Meet: which calls have post-quantum keys, and for which you have to switch something on.",
-"deck": "A recorded call can wait on a disk for years, like a recorded message. Thirteen well-known calling apps and six small ones, what each says about it, and where you have to switch something on.",
+"deck": "A recorded call can wait on a disk for years, like a recorded message. Thirteen well-known calling apps and seven small ones, what each says about it, and where you have to switch something on.",
 "description": "Which calling apps have post-quantum encryption: Google Meet on the web, Zoom with a setting, Linphone. What FaceTime, WhatsApp, Signal and Teams do.",
 "group": "ask", "published": "2026-12-29", "changed": "2026-12-30", "checked": "2026-12-30",
 "related": ["post-quantum-calls", "post-quantum-messaging-apps", "post-quantum-group-chats", "harvest-now-decrypt-later", "self-hosted-post-quantum-messenger"],
@@ -36,7 +36,7 @@
 </section>
 
 <section><h2>Smaller apps that promise quantum-safe calls</h2>
-<p>If you search a store for a quantum-safe calling app, you mostly find names that few people know. This is what they say about calls on their own pages. We tried none of them. On the pages we read, none said that its code is open, and none named an independent review of its encryption that you could read.</p>
+<p>If you search a store for a quantum-safe calling app, you mostly find names that few people know. This is what they say about calls on their own pages. We tried none of them. Only Umbera says that code is open, the part that encrypts, and none named an independent review of its encryption that you could read.</p>
 <div class="table"><table>
 <caption>What smaller calling apps say about themselves, read on 30 December 2026</caption>
 <thead><tr><th scope="col">App</th><th scope="col">What it says about calls</th><th scope="col">What to know</th></tr></thead>
@@ -46,6 +46,7 @@
 <tr><th scope="row">KvantPhone</th><td><a href="https://kvantphone.com/white-paper/">ML-KEM-1024 for keys and ML-DSA-87 for proof,</a> with new keys when people come or go</td><td>iOS and Android. No price on the page</td></tr>
 <tr><th scope="row">Q-Audion</th><td><a href="https://www.q-audion.com/en/technology/post-quantum">ML-KEM-1024 with X25519,</a> renewed at least every five minutes between two people</td><td>Free, says its store page. Nothing on group calls where we looked</td></tr>
 <tr><th scope="row">Qlavis</th><td><a href="https://qlavis.app/">ML-KEM-1024 for each call,</a> and no call without it</td><td>iOS 26 or newer only. It names no second method next to ML-KEM</td></tr>
+<tr><th scope="row">Umbera</th><td><a href="https://github.com/UmberaAPP/UMBERA/blob/main/docs/PQ_STATUS.md">ML-KEM-1024 with X25519 for each call,</a> and for each pair of people in a group call</td><td>Android, iPhone and computers. If someone has a version from before 2.1.0, the call goes on without it. It says itself that no outsider has reviewed it</td></tr>
 <tr><th scope="row">Vyxo</th><td><a href="https://play.google.com/store/apps/details?id=com.mazool.vyxo&amp;hl=en_NZ">“Brand-new post-quantum keys”</a> for each voice and video call</td><td>Android. Its page says that groups don’t have the quantum-safe layer</td></tr>
 </tbody></table></div>
 <p>A small app isn’t a bad one, and ours is so young that there’s nothing to download. But a claim like that is easy to write and hard to check from outside. <a href="{{p:quantum-encrypted-chat-app}}">Six questions</a> help to tell them apart. Start with who has looked at it.</p>

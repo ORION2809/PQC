@@ -2,7 +2,7 @@
 "title": "Best post-quantum encrypted messaging apps of 2026, compared",
 "h1": "The post-quantum encrypted messaging apps of 2026, compared",
 "card": "Signal, iMessage, WhatsApp and fifteen more: which protect chats, groups and calls, and which run on a server of your own.",
-"deck": "Eighteen well-known apps and seven that promise both chats and calls. Four questions: are chats protected, are groups, are calls, and can you run the server yourself? With a source for each answer, and what nobody has published yet.",
+"deck": "Eighteen well-known apps and eight that promise both chats and calls. Four questions: are chats protected, are groups, are calls, and can you run the server yourself? With a source for each answer, and what nobody has published yet.",
 "description": "Which messaging apps have post-quantum encryption in 2026? Signal, iMessage, WhatsApp, RCS, SimpleX, Matrix and others: chats, groups, calls, own server.",
 "group": "ask",
 "related": ["post-quantum-group-chats", "quantum-safe-video-calls", "self-hosted-post-quantum-messenger", "quantum-encrypted-chat-app", "harvest-now-decrypt-later"],
@@ -38,10 +38,11 @@
 <tr><th scope="row">KvantPhone</th><td><a href="https://kvantphone.com/white-paper/">Messages and calls,</a> groups and conferences, ML-KEM-1024</td><td><a href="https://kvantphone.com/features/">Yes</a></td><td>Sold to companies. iOS and Android</td></tr>
 <tr><th scope="row">Q-Audion</th><td><a href="https://www.q-audion.com/en">Messages, files and calls,</a> ML-KEM-1024 with X25519 for calls</td><td>Yes, for companies</td><td>Free app for iPhone and iPad, says its store page. Nothing on groups where we looked</td></tr>
 <tr><th scope="row">Qlavis</th><td><a href="https://qlavis.app/">Messages, files and calls,</a> ML-KEM-1024</td><td>Not mentioned</td><td>iOS 26 or newer. It names no second method</td></tr>
+<tr><th scope="row">Umbera</th><td><a href="https://github.com/UmberaAPP/UMBERA/blob/main/docs/PQ_STATUS.md">Messages, groups, files and calls,</a> ML-KEM with X25519. Calls with older versions of the app go without it</td><td>No, its server isn’t published</td><td>Android, iPhone, Windows, Mac, Linux. The encryption code is open, the apps aren’t. No outside review yet, it says</td></tr>
 <tr><th scope="row">Vyxo</th><td><a href="https://play.google.com/store/apps/details?id=com.mazool.vyxo&amp;hl=en_NZ">Chats and calls for two,</a> ML-KEM-768 with a classic method. Not groups</td><td>Not mentioned</td><td>Android, free</td></tr>
 <tr><th scope="row">Nacre Chat, our project</th><td>Chats, groups, files and calls, ML-KEM with X25519</td><td>Yes, that’s the only way</td><td><b>Open source,</b> free, and not ready for real use: no downloads, no outside review</td></tr>
 </tbody></table></div>
-<p>On the pages we read, none of the first six says that its code is open. <a href="https://post-quantum.com/">PQChat by Post-Quantum</a> also runs chats and calls on a customer’s own infrastructure, but its page doesn’t say which method protects which part. If you want open source on your own server today, it takes two: SimpleX for chats between two people, and Linphone for calls. <a href="{{p:self-hosted-post-quantum-messenger}}">More on hosting it yourself</a>, and <a href="{{p:quantum-safe-video-calls}}">more on calls</a>.</p>
+<p>Of these, only Umbera and Nacre Chat say that code is open: at Umbera the part that encrypts, at Nacre Chat all of it, the server setup included. <a href="https://post-quantum.com/">PQChat by Post-Quantum</a> also runs chats and calls on a customer’s own infrastructure, but its page doesn’t say which method protects which part. If you want open source on your own server today, it takes two: SimpleX for chats between two people, and Linphone for calls. <a href="{{p:self-hosted-post-quantum-messenger}}">More on hosting it yourself</a>, and <a href="{{p:quantum-safe-video-calls}}">more on calls</a>.</p>
 </section>
 
 <section><h2>Eighteen apps, side by side</h2>
@@ -123,7 +124,7 @@
 <h3>Can I host a quantum-safe messenger myself?</h3>
 <p>Open source: SimpleX for chats between two people, and Linphone for calls. Companies can also buy one with both, such as Bittium Secure Call, Cellcrypt or KvantPhone. Nacre Chat aims at chats, groups and calls together, and <a href="{{p:self-host-encrypted-chat}}">can be tried on one Ubuntu server</a>, but please wait for its outside review before you rely on it.</p>
 <h3>Which post-quantum app has both chats and calls?</h3>
-<p>Of the well-known ones, none says so yet for both. Bittium Secure Call, Cellcrypt, KvantPhone, Q-Audion, Qlavis and Vyxo say so on their own pages. Nacre Chat has both in open code, and isn’t ready for real use.</p>
+<p>Of the well-known ones, none says so yet for both. Bittium Secure Call, Cellcrypt, KvantPhone, Q-Audion, Qlavis, Umbera and Vyxo say so on their own pages. Nacre Chat has both in open code, and isn’t ready for real use.</p>
 <h3>What about my old messages?</h3>
 <p>An update can’t protect what was recorded before it. <a href="{{p:harvest-now-decrypt-later}}">That’s the point of “harvest now, decrypt later”.</a></p>
 </section>
