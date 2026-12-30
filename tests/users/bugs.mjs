@@ -3710,6 +3710,30 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: Object.values(took).some((ms) => ms > 3000), seen: took }
     },
   },
+  B172: {
+    words: 'Whoever opens the list of microphones during a call and plugs in a headset then doesn’t see it there',
+    async run({ ann, ben, pair }) {
+      try {
+        await ann.enter(pair); await ann.button('Voice call').first().click()
+        await ben.button('Answer').first().click({ timeout: 30_000 })
+        await ann.page.locator('section.call[data-status=on]').waitFor({ timeout: 40_000 })
+        await ann.button('Microphone, camera and speaker').click()
+        const list = ann.page.locator('.dialog select').first(); await list.waitFor({ timeout: 8000 })
+        const names = () => list.locator('option').allTextContents()
+        const before = await names()
+        await ann.page.evaluate(() => {
+          const media = navigator.mediaDevices, all = media.enumerateDevices.bind(media)
+          media.enumerateDevices = async () => { const now = await all(); return [...now, { deviceId: 'headset', groupId: 'headset', kind: 'audioinput', label: 'Headset', toJSON() {} }] }
+          media.dispatchEvent(new Event('devicechange'))
+        })
+        const there = await until(async () => (await names()).includes('Headset'), 4000)
+        return { there: !before.length ? null : !there, seen: { before, after: await names() } }
+      } finally {
+        await ann.button('Done').click().catch(() => {}); await wait(500)
+        await ann.button('Leave the call').click().catch(() => {}); await ann.home(); await ann.reload()
+      }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

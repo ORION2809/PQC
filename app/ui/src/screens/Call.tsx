@@ -339,7 +339,12 @@ function DeviceDialog({ onClose }: { onClose: () => void }) {
   const [all, setAll] = useState<Record<string, MediaDeviceInfo[]>>({})
   const [, again] = useState(0)
   useEffect(() => {
-    kinds.forEach(([kind]) => devices(kind).then((list) => setAll((now) => ({ ...now, [kind]: list }))))
+    const look = () => kinds.forEach(([kind]) => devices(kind).then((list) => setAll((now) => ({ ...now, [kind]: list }))))
+    look()
+    // Someone opens this, finds their headset missing and plugs it in.
+    const media = navigator.mediaDevices
+    media?.addEventListener('devicechange', look)
+    return () => media?.removeEventListener('devicechange', look)
   }, [])
   return (
     <Dialog title="Microphone, camera and speaker" onClose={onClose} footer={<Button look="main" onClick={onClose}>Done</Button>}>
