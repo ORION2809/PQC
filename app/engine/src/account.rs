@@ -228,7 +228,9 @@ impl Engine {
                 }
                 let Lock { draft } = parse(args)?;
                 let _guard = self.0.switching.lock().await;
-                if self.0.vault.has_passcode()? {
+                // The page asks only when there is one. If that can't be read right now, the app
+                // doesn't stay open for it.
+                if self.0.vault.has_passcode().unwrap_or(true) {
                     if let Some(draft) = draft {
                         let saved = Box::pin(self.save_draft(draft));
                         let _ = tokio::time::timeout(Duration::from_secs(2), saved).await;

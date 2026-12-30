@@ -701,3 +701,21 @@ async fn files_of_nearly_the_same_size_look_alike_to_the_server() {
     assert_eq!(sizes[0], sizes[1]);
     assert!(sizes[0] > 100_902 && sizes[2] == 4096, "{sizes:?}");
 }
+
+/// The page of a contact says what this device knows, also when the server refuses to answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_known_of_a_contact_doesnt_wait_for_the_server() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _)) = tokio::join!(
+        register(&between.address, "alice"),
+        register(&server, "bob")
+    );
+    chat(&alice, &bob, &bob_id).await;
+    between.set(|request| {
+        let refused = json!({ "errcode": "M_FORBIDDEN", "error": "Not now" });
+        request.contains("/keys/query").then_some((403, refused))
+    });
+    let contact = alice.run("trust.contact", json!({ "user": bob_id })).await;
+    assert_eq!(contact["known"], true, "{contact}");
+}

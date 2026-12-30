@@ -539,7 +539,7 @@ impl Engine {
             }
             "trust.contact" => {
                 let UserArg { user } = parse(args)?;
-                let identity = encryption.request_user_identity(&user).await?;
+                let identity = newest_identity(client, &user).await?;
                 let keys = Keys::of(client, &user).await?;
                 let verified = identity.as_ref().is_some_and(UserIdentity::is_verified);
                 Some(json!({
@@ -631,12 +631,7 @@ impl Engine {
                 let methods = vec![VerificationMethod::SasV1];
                 let own = client.user_id().expect("signed in").to_owned();
                 let user = user.unwrap_or_else(|| own.clone());
-                // What is known here is nearly always the newest, so nobody waits long for the server.
-                let newest = encryption.request_user_identity(&user);
-                let identity = match timeout(Duration::from_secs(4), newest).await {
-                    Ok(Ok(identity)) => identity,
-                    _ => encryption.get_user_identity(&user).await?,
-                };
+                let identity = newest_identity(client, &user).await?;
                 let identity = identity.ok_or_else(|| Error::not_found("person"))?;
                 if user != own && Keys::of(client, &user).await?.is_some() {
                     return Err(Error::new(
@@ -1403,6 +1398,20 @@ async fn is_signed(active: &Weak<Active>, user: &UserId, device: Option<&DeviceI
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     false
+}
+
+/// What is known here is nearly always the newest, so nobody waits long for the server, and it can't
+/// keep back what this device knows by refusing.
+async fn newest_identity(
+    client: &Client,
+    user: &matrix_sdk::ruma::UserId,
+) -> Result<Option<UserIdentity>> {
+    let encryption = client.encryption();
+    let newest = encryption.request_user_identity(user);
+    Ok(match timeout(Duration::from_secs(4), newest).await {
+        Ok(Ok(identity)) => identity,
+        _ => encryption.get_user_identity(user).await?,
+    })
 }
 
 /// A comparison ended early. An app that doesn't know our way to compare says so with this code.
