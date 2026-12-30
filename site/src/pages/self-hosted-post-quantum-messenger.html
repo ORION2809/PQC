@@ -1,19 +1,19 @@
 <!--{
-"title": "Open-source post-quantum messengers you can self-host (2026)",
-"h1": "Which post-quantum messenger can you host yourself?",
+"title": "Self-hosted post-quantum messengers, open source (2026)",
+"h1": "Which open-source post-quantum messenger can you self-host?",
 "card": "SimpleX today, Rocket.Chat from January, Matrix later: what you can run on your own server, what it protects, and what to set up now.",
 "deck": "Signal, iMessage and WhatsApp have post-quantum keys, but only on their makers’ servers. This is what exists for a server of your own, and how far each one is.",
-"description": "Self-hosted messengers with post-quantum encryption: SimpleX has it for chats for two, Rocket.Chat plans it for January 2027, Matrix is working on it.",
+"description": "Self-hosted, open-source messengers with post-quantum encryption: SimpleX works today for chats for two. Seven young projects compared, Nacre Chat among them.",
 "group": "ask", "published": "2026-12-29", "changed": "2026-12-30",
 "related": ["self-host-encrypted-chat", "is-matrix-quantum-safe", "check-what-your-matrix-server-can-read", "post-quantum-messaging-apps", "quantum-safe-video-calls"],
 "hero": "storm",
 "heroAlt": "A pearl disc stands calm in a storm of thousands of loose plates",
 "about": [["Self-hosting (web services)", "https://en.wikipedia.org/wiki/Self-hosting_(web_services)"], ["Post-quantum cryptography", "https://en.wikipedia.org/wiki/Post-quantum_cryptography"], ["Instant messaging", "https://en.wikipedia.org/wiki/Instant_messaging"]]
 }-->
-<p class="answer">For chats between two people, SimpleX: its servers are open source and easy to run yourself, and chats for two have post-quantum keys by default. For calls, Linphone with its own SIP server. For a team chat with groups, files and calls in one, nothing finished exists today. Rocket.Chat has announced it for January 2027, and Matrix is working on it.</p>
-<p>That’s how it stood on 29 December 2026. Nacre Chat, the project behind this site, is an open-source app with post-quantum chats, groups, files and calls that you host yourself, but it’s early work, without an outside review or ready-made downloads. So read it here as one more entry in the list.</p>
+<p class="answer">If you want an open-source post-quantum messenger on your own server today, take SimpleX for chats between two people: its servers are easy to run yourself, and chats for two have post-quantum keys by default. For calls, Linphone with its own SIP server. For a team chat with groups, files and calls in one, nothing finished exists today. Rocket.Chat has announced it for January 2027, and Matrix is working on it.</p>
+<p>That’s how it stood at the end of December 2026. Nacre Chat, the project behind this site, is an open-source, self-hosted messenger with post-quantum end-to-end encryption for chats, groups, files and calls. It’s early work, without an outside review or ready-made downloads, so read it here as one more entry in the list.</p>
 
-<section><h2>The list</h2>
+<section><h2>Known software for your own server</h2>
 <div class="table"><table>
 <caption>Chat software for your own server, and its post-quantum encryption between people, checked on 29 December 2026</caption>
 <thead><tr><th scope="col">Software</th><th scope="col">Post-quantum between people?</th><th scope="col">What to know</th></tr></thead>
@@ -28,7 +28,23 @@
 <tr><th scope="row">Nextcloud Talk</th><td><b>No</b></td><td>Chat isn’t end-to-end encrypted, <a href="https://blogs.lupyd.com/blog/open-source-team-chat-end-to-end-encryption-compared/">and calls only if you switch it on</a></td></tr>
 <tr><th scope="row">Nacre, our project</th><td><b>In code, not ready for use</b></td><td>Chats, groups, files and calls on Synapse and LiveKit. No outside review, no downloads yet</td></tr>
 </tbody></table></div>
-<p>There are also young projects on GitHub that say in their description that they do this, such as <a href="https://qrypt.chat/">QryptChat</a>, <a href="https://git.hloth.dev/hloth/byom">byom</a>, <a href="https://github.com/mgolcu00/pqmsg">pqmsg</a>, <a href="https://github.com/LigneLibre/HQCHAT">hqChat</a>, <a href="https://github.com/nakocorp/barking">Barking</a> and <a href="https://github.com/QuantumShieldLabs/qsl-desktop">QSL</a>. <a href="https://github.com/guardyn/guardyn">Guardyn</a> has groups and calls between two too, and said itself in December 2026 that its post-quantum part was written but not switched on yet. We haven’t tested any of them, and found no outside review. The same caution holds for them as for us.</p>
+</section>
+
+<section><h2>Open-source projects that are still being built</h2>
+<p>Several young projects on GitHub want to be exactly this: an open-source messenger with post-quantum end-to-end encryption that you host yourself. Nacre is one of them. We read what each says about itself and tested none of the others. We found no outside review of any, ours included.</p>
+<div class="table"><table>
+<caption>Young open-source projects, in the order of the alphabet, from their own pages on 30 December 2026</caption>
+<thead><tr><th scope="col">Project</th><th scope="col">What it is, and its post-quantum keys</th><th scope="col">What’s missing, by its own account</th></tr></thead>
+<tbody>
+<tr><th scope="row"><a href="https://github.com/nakocorp/barking">Barking</a></th><td>Messages for two over relays that anyone can run, from the command line. X25519 with ML-KEM. AGPL</td><td>Calls itself a prototype, not audited from outside</td></tr>
+<tr><th scope="row"><a href="https://git.hloth.dev/hloth/byom">byom</a></th><td>Building blocks in JavaScript for a messenger of your own. ML-KEM-1024. MIT</td><td>It isn’t a finished messenger, and says so</td></tr>
+<tr><th scope="row"><a href="https://github.com/guardyn/guardyn">Guardyn</a></th><td>Chats, groups, and calls for two. X25519 with ML-KEM-768 is written. Apache 2.0</td><td>The post-quantum part wasn’t switched on when we read it in December</td></tr>
+<tr><th scope="row"><a href="https://github.com/LigneLibre/Frncaa">hqChat</a></th><td>Text, photos and videos for two, with an iPhone app in the App Store. HQC-256 alone, without a second method. The server is AGPL</td><td>No groups, no calls, no independent audit</td></tr>
+<tr><th scope="row"><a href="https://github.com/ORION2809/PQC">Nacre Chat</a>, our project</th><td>Chats, groups, files, voice and video calls on your own Matrix server. X25519 with ML-KEM. Apache 2.0</td><td>No outside review, no downloads, not tested on real phones</td></tr>
+<tr><th scope="row"><a href="https://github.com/ItsTrinabha/obscura">Obscura</a></th><td>Texts, photos, videos and files in the browser, started with one Docker command. X25519 with ML-KEM-768. MIT</td><td>No groups, no calls, one device per account, no independent audit</td></tr>
+<tr><th scope="row"><a href="https://github.com/mgolcu00/pqmsg">pqmsg</a></th><td>A small server in Rust with building blocks for apps, and a demo in the browser. P-384 with ML-KEM-1024 and HQC-256. MIT or Apache 2.0</td><td>Not audited</td></tr>
+</tbody></table></div>
+<p><a href="https://qrypt.chat/">QryptChat</a> and <a href="https://github.com/QuantumShieldLabs/qsl-desktop">QSL</a> have similar aims. If one of these does what you need, try it on a test machine first. The same caution holds for all of them as for us.</p>
 </section>
 
 <section><h2>Two connections, two answers</h2>
