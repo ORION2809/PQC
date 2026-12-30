@@ -42,6 +42,8 @@ use crate::{
         requests::{OutgoingRequest, ToDeviceRequest},
     },
 };
+#[cfg(feature = "post-quantum")]
+use crate::types::HYBRID_ONE_TIME_KEY_ALGORITHM;
 
 #[derive(Debug, Clone)]
 pub(crate) struct SessionManager {
@@ -573,6 +575,21 @@ impl SessionManager {
                 let device_keys = self.store.get_own_device().await?.as_device_keys().clone();
                 let session = match account.create_outbound_session(&device, key_map, device_keys) {
                     Ok(s) => s,
+                    // Someone who has just signed in: when we asked, their certificate wasn't there
+                    // yet, and it is by now. So the device wants a key with two signatures, and we
+                    // hold one with a single one. Nothing is wrong with the device. The next claim
+                    // asks for the other kind, and doesn't have to wait.
+                    #[cfg(feature = "post-quantum")]
+                    Err(_)
+                        if device.one_time_key_algorithm().as_str() != HYBRID_ONE_TIME_KEY_ALGORITHM
+                            && !key_map.is_empty()
+                            && key_map
+                                .keys()
+                                .all(|id| id.algorithm().as_str() == HYBRID_ONE_TIME_KEY_ALGORITHM) =>
+                    {
+                        info!(?user_id, ?device_id, "The device signs its keys in another way by now");
+                        continue;
+                    }
                     Err(e) => {
                         warn!(
                             ?user_id, ?device_id, error = ?e,

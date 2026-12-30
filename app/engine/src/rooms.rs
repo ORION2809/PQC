@@ -134,8 +134,17 @@ impl Engine {
                 if Some(&*user) == client.user_id() {
                     return Err(Error::new("yourself", "That’s your own address."));
                 }
-                let mut existing = None;
+                let mut last = active.starting.lock().await;
+                let just_made = last.as_ref().filter(|(with, _, at)| {
+                    *with == user && at.elapsed() < Duration::from_secs(20)
+                });
+                let mut existing = just_made
+                    .and_then(|(_, room, _)| client.get_room(room))
+                    .filter(|room| room.state() == RoomState::Joined);
                 for room in client.joined_rooms() {
+                    if existing.is_some() {
+                        break;
+                    }
                     // The server keeps the list of who a chat is with. So what this device wrote down
                     // comes first, and then who is really in it.
                     if other_person(&room).await.as_ref() == Some(&user)
@@ -157,7 +166,9 @@ impl Engine {
                         change_begun(client, |all| all.push(user.clone())).await;
                         let made = create(client, None, None, vec![user.clone()]).await;
                         change_begun(client, |all| all.retain(|one| *one != user)).await;
-                        made?
+                        let made = made?;
+                        *last = Some((user, made.room_id().to_owned(), Instant::now()));
+                        made
                     }
                 };
                 Some(json!({ "room": room.room_id() }))
@@ -166,8 +177,9 @@ impl Engine {
                 let CreateGroup {
                     name,
                     topic,
-                    people,
+                    mut people,
                 } = parse(args)?;
+                people.retain(|one| Some(&**one) != client.user_id());
                 let name = name.trim().to_owned();
                 if name.is_empty() {
                     return Err(Error::bad_request("Give the group a name."));
@@ -315,7 +327,7 @@ impl Engine {
                 let Query { query } = parse(args)?;
                 let query = query.trim();
                 let mut people: Vec<Value> = Vec::new();
-                if let Ok(user) = UserId::parse(query) {
+                if let Some(user) = address(query) {
                     // A full address also finds people the directory hides.
                     match client.account().fetch_user_profile_of(&user).await {
                         Ok(profile) => {
@@ -324,10 +336,22 @@ impl Engine {
                             people.push(json!({ "user_id": user, "name": name, "avatar": avatar }));
                         }
                         // The server keeps names to people who share a chat. Whether there's
-                        // someone at that address shows when a chat with them starts.
+                        // someone at that address shows when a chat with them starts. The
+                        // directory can still know who it is.
                         Err(error) => match Error::from(error) {
                             error if error.code == "forbidden" => {
-                                people.push(json!({ "user_id": user }));
+                                let found = client.search_users(user.as_str(), 20).await;
+                                let found = found.ok().and_then(|found| {
+                                    found.results.into_iter().find(|one| one.user_id == user)
+                                });
+                                people.push(match found {
+                                    Some(one) => json!({
+                                        "user_id": user,
+                                        "name": one.display_name,
+                                        "avatar": one.avatar_url,
+                                    }),
+                                    None => json!({ "user_id": user }),
+                                });
                             }
                             // Without an answer nobody can say that there's no such person.
                             error if error.code == "offline" => return Err(error),
@@ -509,6 +533,24 @@ impl Engine {
             }
         });
     }
+}
+
+/// The address that someone typed or pasted. A phone begins a line with a capital letter, though
+/// addresses have none, other apps pass them on as a link, and the @ is easily left out.
+fn address(typed: &str) -> Option<OwnedUserId> {
+    let typed = typed.trim();
+    let typed = typed.strip_prefix("https://matrix.to/#/").unwrap_or(typed);
+    let typed = typed
+        .split('?')
+        .next()?
+        .replace("%40", "@")
+        .replace("%3A", ":");
+    let (name, server) = typed.split_once(':')?;
+    let name = name.strip_prefix('@').unwrap_or(name);
+    if name.is_empty() || server.is_empty() || typed.contains(char::is_whitespace) {
+        return None;
+    }
+    UserId::parse(format!("@{name}:{server}").to_lowercase()).ok()
 }
 
 fn archived() -> TagName {
@@ -1242,4 +1284,37 @@ pub(crate) async fn disappearing(room: &Room) -> Option<u64> {
         .as_u64()
         .filter(|seconds| *seconds > 0)
         .map(|seconds| seconds.min(crate::disappearing::LONGEST))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::address;
+
+    #[test]
+    fn an_address_is_understood_however_someone_writes_it() {
+        for typed in [
+            "@zara:example.org",
+            " @Zara:Example.org ",
+            "zara:example.org",
+            "https://matrix.to/#/@zara:example.org",
+            "https://matrix.to/#/%40zara%3Aexample.org?via=example.org",
+        ] {
+            assert_eq!(address(typed).unwrap(), "@zara:example.org", "{typed}");
+        }
+        assert_eq!(
+            address("zara:example.org:8448").unwrap(),
+            "@zara:example.org:8448"
+        );
+        for typed in [
+            "",
+            "zara",
+            "@zara",
+            "zara:",
+            ":example.org",
+            "Zara: hello there",
+            "https://example.org",
+        ] {
+            assert_eq!(address(typed), None, "{typed}");
+        }
+    }
 }

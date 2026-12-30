@@ -24,7 +24,12 @@ function ear({ skew }) {
   const tell = (one) => window.told?.(one)
   ear.asked = (id, command, args) => {
     ear.pending.set(id, { command, args: short(args), at: performance.now() })
-    if (command === 'timeline.open') ear.opened = [...ear.opened.filter((room) => room !== args.room), args.room]
+    if (command === 'timeline.open') {
+      const others = ear.opened.filter((room) => room !== args.room)
+      // Forwarding opens a chat behind the one on the screen.
+      const behind = [...document.querySelectorAll('.dialog')].some((one) => one.textContent.startsWith('Forward to'))
+      ear.opened = behind ? [args.room, ...others] : [...others, args.room]
+    }
     if (command === 'timeline.close') ear.opened = ear.opened.filter((room) => room !== args.room)
   }
   // What the engine told the interface about each open chat, put together without any hurry. When a
@@ -111,7 +116,7 @@ function look() {
   const text = (one) => (one?.innerText ?? one?.textContent ?? '').trim()
   const rows = [...document.querySelectorAll('.chat-list .chat-row')]
   const open = document.querySelector('.home')?.dataset.open === 'true'
-  const dialogs = [...document.querySelectorAll('dialog[open]')].map((one) => one.getAttribute('aria-label') ?? '')
+  const dialogs = [...document.querySelectorAll('dialog[open]:not(.incoming)')].map((one) => one.getAttribute('aria-label') ?? '')
   const field = document.querySelector('.composer textarea')
   return {
     heading: text(document.querySelector('.start h1')) || (document.querySelector('.home') ? 'home' : document.querySelector('.splash') ? 'splash' : ''),
@@ -193,11 +198,18 @@ export class Gadget {
   unsent() {
     try { return readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => /when sending request/.test(line)).slice(-4).map((line) => line.replace(/access_token=[^&\s]+/g, '…').slice(0, 500)) } catch { return [] }
   }
+  /** What the engine wrote down around a time, for a message that is nowhere. */
+  about(at) {
+    try {
+      const near = (line) => { const then = Date.parse(line.slice(0, 27)); return then > at - 3000 && then < at + 30_000 }
+      return readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => /^\d{4}-/.test(line) && near(line)).slice(0, 40).map((line) => line.replace(/access_token=[^&\s]+/g, 'access_token=…').slice(11, 260))
+    } catch { return [] }
+  }
   /** What the engine wrote down about keys around a time, for a message that can't be opened. */
   aboutKeys(at) {
     try {
       const near = (line) => { const then = Date.parse(line.slice(0, 27)); return then > at - 90_000 && then < at + 20_000 }
-      return readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => /^\d{4}-/.test(line) && near(line) && /sendToDevice|to-device|claim|session|room key|withheld|been deleted|one-time/i.test(line)).slice(-6).map((line) => line.replace(/access_token=[^&\s]+/g, '…').slice(0, 260))
+      return readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => /^\d{4}-/.test(line) && near(line) && /sendToDevice|to-device|claim|session|room key|withheld|been deleted|one-time/i.test(line)).slice(-6).map((line) => line.replace(/access_token=[^&\s]+/g, '…').replace(/one_time_key: .*?\}, (?=\w+:)/, '').slice(0, 320))
     } catch { return [] }
   }
   /** Asks the engine itself for older messages, and tells what it says and how long that takes. */
@@ -248,7 +260,13 @@ export class Gadget {
   }
   async home() {
     const now = await this.tidy()
-    if (now.open && this.size !== 'desktop') await this.button('Back to chats').click({ timeout: 4000 }).catch(() => {})
+    if (now.open && this.size !== 'desktop') {
+      // A press at the same place right after another one doesn't count, and the button that makes a call small was there.
+      for (let tries = 0; tries < 3; tries++) {
+        await this.button('Back to chats').click({ timeout: 4000 }).catch(() => {})
+        if (await until(async () => !(await this.look()).open, 600, 60)) break
+      }
+    }
     if (now.query) await this.button('Clear search').click({ timeout: 4000 }).catch(() => {})
     return this.look()
   }

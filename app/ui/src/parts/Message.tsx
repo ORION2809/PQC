@@ -1,14 +1,15 @@
 import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, FileText, Forward, Hourglass, LockKeyholeOpen, Pause, Pencil, Phone, PhoneMissed, Play, RotateCcw, ShieldAlert, SmilePlus, Trash2, TriangleAlert, Video } from 'lucide-react'
-import { type ReactNode, memo, useEffect, useRef, useState } from 'react'
+import { type MouseEvent, type ReactNode, memo, useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { run } from '../engine'
-import { clock, exactly, FILE_WORDS, gist, length, machine, membership, profileChange, size, thumbnail } from '../format'
+import { clock, exactly, FILE_WORDS, gist, length, machine, membership, profileChange, size, thumbnail, shortName } from '../format'
 import { callWords, setting } from '../notes'
-import { hold, mediaUrl, useMedia, useNotHere } from '../media'
-import { elsewhere, links, plainName, steady } from '../names'
+import { hold, mediaUrl, plays, useMedia, useNotHere } from '../media'
+import { elsewhere, fileName, links, pieces, plainName, steady } from '../names'
 import { attempt, say } from '../store'
 import { openLink, saveFile } from '../system'
 import type { FileInfo, Item, Quote } from '../types'
-import { Avatar, Confirm, IconButton, Menu, spot } from './basics'
+import { Avatar, Confirm, IconButton, Menu, modal, spot } from './basics'
 import { ForwardDialog } from './Forward'
 
 /** Others decide how many reactions, readers and bars there are. More than this helps nobody. */
@@ -32,8 +33,9 @@ const PROBLEMS: Record<string, string> = {
   someone_else: 'Not sent: this chat is for two, and someone else is in it now.',
   contact_left: 'Not sent: they aren’t in this chat any more.',
   contact_blocked: 'Not sent: you blocked them.',
-  needs_update: 'Not sent: they have to update Nacre first.',
-  keys_incomplete: 'Not sent: their security keys are incomplete.',
+  needs_update: 'Not sent yet: they have to update Nacre first.',
+  keys_incomplete: 'Not sent yet: their security keys are incomplete.',
+  no_keys: 'Not sent yet: they have no device right now that could open it. It goes by itself once they do.',
   other: 'Not sent.',
 }
 
@@ -106,6 +108,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
             }}
             onTouchMove={() => clearTimeout(hold.current)}
             onTouchEnd={() => clearTimeout(hold.current)}
+            onTouchCancel={() => clearTimeout(hold.current)}
             onDoubleClick={() => canAct && onReply(item)}
           >
             {item.forwarded && isMessage && <span className="forwarded"><Forward size={13} aria-hidden /> Forwarded</span>}
@@ -160,7 +163,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
           )}
           entries={[
             canAct ? { icon: CornerUpLeft, label: 'Reply', run: () => onReply(item) } : null,
-            item.text ? { icon: Copy, label: 'Copy text', run: () => navigator.clipboard.writeText(item.text!).then(() => say('Copied')) } : null,
+            item.text ? { icon: Copy, label: 'Copy text', run: () => navigator.clipboard.writeText(item.text!).then(() => say('Copied'), () => say('That couldn’t be copied.', 'error')) } : null,
             canForward ? { icon: Forward, label: 'Forward', run: () => setForwarding(true) } : null,
             item.editable && item.type === 'text' && canAct ? { icon: Pencil, label: 'Edit', run: () => onEdit(item) } : null,
             item.own && item.event && !over ? { icon: Trash2, label: 'Delete for everyone', danger: true, run: () => setDeleting(true) } : null,
@@ -221,11 +224,12 @@ function Body({ item, nameOf }: { item: Item; nameOf: (user: string) => string }
 
 /** Links are made here from plain text. Messages never carry markup. */
 function linked(text: string, mentions: string[] | undefined, nameOf: (user: string) => string): ReactNode[] {
-  const names = (mentions ?? []).slice(0, 100).map((user) => `@${nameOf(user)}`).filter((name) => name.length > 1)
+  // The longest first, or “@Jonas” would be “@Jo” and three letters.
+  const names = (mentions ?? []).slice(0, 100).flatMap((user) => [`@${nameOf(user)}`, `@${shortName(user)}`]).filter((name) => name.length > 1).toSorted((a, b) => b.length - a.length)
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const named = names.length ? new RegExp(`(${names.map(escape).join('|')})`, 'g') : null
+  const named = names.length ? new RegExp(`(${names.map(escape).join('|')})`, 'gi') : null
   const marked = (part: string, key: number): ReactNode[] =>
-    named ? part.split(named).map((one, index) => (index % 2 ? <span key={`${key} ${index}`} className="mention">{one}</span> : one)) : [part]
+    named ? part.split(named).map((one, index) => (index % 2 ? <span key={`${key} ${index}`} className="mention">{one}</span> : pieces(one))).flat() : pieces(part)
   const whole = steady(text)
   const parts: ReactNode[] = []
   let done = 0
@@ -235,7 +239,7 @@ function linked(text: string, mentions: string[] | undefined, nameOf: (user: str
     const real = elsewhere(href)
     parts.push(real
       ? <UnclearLink key={at} link={link} {...real} />
-      : <a key={at} href={href} target="_blank" rel="noopener noreferrer nofollow">{link}</a>)
+      : <a key={at} href={href} target="_blank" rel="noopener noreferrer nofollow">{pieces(link)}</a>)
   }
   parts.push(...marked(whole.slice(done), done))
   return parts
@@ -287,10 +291,18 @@ function FileBox({ kind, file, sent, away }: { kind: string; file: FileInfo; sen
   )
 }
 
+/** Large files take a while on a slow line, and nobody would know that something happens. */
+const beingSaved = new Set<string>()
 export async function save(file: FileInfo) {
+  const key = JSON.stringify(file.source)
+  const words = `Loading “${fileName(file.name)}”. That can take a moment.`
+  if (beingSaved.has(key)) return say(words)
+  beingSaved.add(key)
+  const slow = setTimeout(() => say(words), 1500)
   const url = await attempt(mediaUrl(file.source, 'application/octet-stream', file.info?.size))
-  if (!url) return
-  await attempt(fetch(url).then((answer) => answer.blob()).then((bytes) => saveFile(file.name, bytes)))
+  clearTimeout(slow)
+  if (url) await attempt(fetch(url).then((answer) => answer.blob()).then((bytes) => saveFile(file.name, bytes)))
+  beingSaved.delete(key)
 }
 
 function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boolean }) {
@@ -319,7 +331,22 @@ function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boo
 function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose: () => void }) {
   const { url, failed } = useMedia(file.source, file.info?.mimetype, kind === 'image', file.info?.size)
   const box = useRef<HTMLDialogElement>(null)
-  useEffect(() => box.current!.showModal(), [])
+  useEffect(() => modal(box.current!), [])
+  const stage = useRef<HTMLDivElement>(null)
+  /** How wide it is while someone looks at it closely. */
+  const [wide, setWide] = useState<number | null>(null)
+  /** Closer to where they pressed, or back. A long screenshot gets as wide as the window. */
+  function closer(event: MouseEvent<HTMLImageElement>) {
+    event.stopPropagation()
+    if (wide) return setWide(null)
+    const { left, top, width, height } = event.currentTarget.getBoundingClientRect()
+    const { clientWidth, clientHeight } = stage.current!
+    const times = Math.min(event.currentTarget.naturalWidth / width, Math.max(clientWidth / width, clientHeight / height, 2.5))
+    if (times < 1.2) return onClose()
+    const [x, y] = [event.clientX - left, event.clientY - top]
+    flushSync(() => setWide(width * times))
+    stage.current!.scrollTo(x * times - clientWidth / 2, y * times - clientHeight / 2)
+  }
   return (
     <dialog ref={box} className="viewer" onCancel={onClose} onClick={(event) => (event.target as HTMLElement).tagName !== 'VIDEO' && onClose()} aria-label={file.name}>
       <header onClick={(event) => event.stopPropagation()}>
@@ -327,7 +354,7 @@ function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose
         <button type="button" onClick={() => save(file)}>Save</button>
         <button type="button" onClick={onClose}>Close</button>
       </header>
-      {url ? kind === 'image' ? <img src={url} alt={file.name} /> : <video src={url} controls autoPlay playsInline /> : failed ? <p>Nacre can’t show this file. You can still save it.</p> : <span className="spinner" />}
+      {url ? kind === 'image' ? <div ref={stage} className="viewer-stage" data-large={Boolean(wide)} tabIndex={wide ? 0 : undefined}><img src={url} alt={file.name} onClick={closer} style={wide ? { width: wide } : undefined} /></div> : <video src={url} controls autoPlay playsInline /> : failed ? <p>Nacre can’t show this file. You can still save it.</p> : <span className="spinner" />}
     </dialog>
   )
 }
@@ -340,20 +367,40 @@ function Sound({ file, voice }: { file: FileInfo; voice: boolean }) {
   const bars = file.waveform?.length ? file.waveform.slice(0, 120).map((level) => (level > 1 ? level / 1024 : level)) : Array.from({ length: 40 }, (_, index) => 0.25 + 0.2 * Math.sin(index))
   const loudest = Math.max(0.15, ...bars)
   const release = useRef(() => {})
-  useEffect(() => () => { audio.current?.pause(); release.current() }, [])
+  const here = useRef(false)
+  const loading = useRef(false)
+  useEffect(() => {
+    here.current = true
+    return () => { here.current = false; audio.current?.pause(); release.current() }
+  }, [])
   async function toggle() {
+    // Whoever taps again because it takes a while would hear it twice.
+    if (loading.current) return
     if (!audio.current) {
+      loading.current = true
       const url = await attempt(mediaUrl(file.source, file.info?.mimetype ?? 'audio/webm', file.info?.size))
-      if (!url) return
+      loading.current = false
+      if (!url || !here.current) return
       release.current = hold(file.source)
       const player = (audio.current = new Audio(url))
       player.ontimeupdate = () => setAt(player.currentTime * 1000)
-      player.onplay = () => setPlaying(true)
+      player.onplay = () => {
+        plays(player)
+        setPlaying(true)
+      }
       player.onpause = () => setPlaying(false)
       player.onended = () => setAt(0)
     }
-    if (playing) audio.current.pause()
-    else await audio.current.play()
+    if (playing) return audio.current.pause()
+    await audio.current.play().catch((error: DOMException) => {
+      // Stopped before it began is no problem.
+      if (error.name !== 'AbortError') say('This device can’t play this sound.', 'error')
+    })
+  }
+  /** Whoever taps into the middle of one that doesn't play yet wants to hear it from there. */
+  async function seek(part: number) {
+    if (!audio.current) await toggle()
+    if (audio.current && total) audio.current.currentTime = part * (total / 1000)
   }
   return (
     <span className="sound">
@@ -361,9 +408,8 @@ function Sound({ file, voice }: { file: FileInfo; voice: boolean }) {
         {playing ? <Pause size={18} fill="currentColor" aria-hidden /> : <Play size={18} fill="currentColor" aria-hidden />}
       </button>
       <span className="wave" aria-hidden onClick={(event) => {
-        const player = audio.current
         const { left, width } = event.currentTarget.getBoundingClientRect()
-        if (player && total) player.currentTime = ((event.clientX - left) / width) * (total / 1000)
+        void seek((event.clientX - left) / width)
       }}>
         {bars.map((level, index) => <i key={index} data-past={total > 0 && index / bars.length < at / total} style={{ height: `${Math.max(12, (level / loudest) * 100)}%` }} />)}
       </span>

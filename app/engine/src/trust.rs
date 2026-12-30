@@ -448,7 +448,15 @@ impl Engine {
                 // One that was signed out a moment ago isn't hidden. Only this device hasn't heard.
                 if !hidden.iter().all(is_listed) {
                     encryption.request_user_identity(user).await?;
-                    hidden = own_other_devices(client).await?;
+                    let now = own_other_devices(client).await?;
+                    let is_there = |device: &Device| {
+                        now.iter().any(|one| one.device_id() == device.device_id())
+                    };
+                    hidden.retain(|device| !is_there(device));
+                    if !hidden.is_empty() {
+                        crate::devices::are_gone(&active, &hidden).await?;
+                    }
+                    hidden = now;
                 }
                 hidden.retain(|device| !is_listed(device));
                 let hidden: Vec<_> = hidden
@@ -1170,6 +1178,7 @@ impl Engine {
         });
         // A device can get its certificate, or lose what made it count, without a new identity.
         let (engine, encryption) = (self.clone(), client.encryption());
+        let account = weak.clone();
         active.spawn(async move {
             let Ok(changes) = encryption.devices_stream().await else {
                 return;
@@ -1179,6 +1188,16 @@ impl Engine {
                 let people: Vec<_> = change.new.keys().chain(change.changed.keys()).collect();
                 if !people.is_empty() {
                     engine.emit("trust.identities", json!({ "people": people }));
+                    // What was written to someone between two phones goes now, or to someone who
+                    // has just updated the app.
+                    if let Some(active) = account.upgrade() {
+                        let reasons = [
+                            matrix_sdk::send_queue::NO_KEYS,
+                            "keys_incomplete",
+                            "needs_update",
+                        ];
+                        active.client.send_queue().try_again(&reasons).await;
+                    }
                 }
             }
         });

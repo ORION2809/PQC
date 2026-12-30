@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { adb as askPhone, device, phoneAway, phoneThere } from './device.mjs'
 import { DESKTOP, person, PHONE, SERVER } from './person.mjs'
-import { listenIn, speakAs, switchOn, newestRoom, ticket } from './outsider.mjs'
+import { listenIn, speakAs, switchOn, takeAway, newestRoom, ticket } from './outsider.mjs'
 import { ALGORITHM, proxy } from './proxy.mjs'
 
 // `ONLY=P3,C7 node …` runs the first steps and those for these items.
@@ -122,7 +122,12 @@ const tomas = (people.tomas = await (phone ? device(phone, FRONT) : person(`toma
 const [M, T] = [mira.page, tomas.page]
 const settings = async (one, page) => {
   await one.button('Settings').last().click()
-  if (page) await one.page.locator('.settings .row', { hasText: page }).first().click()
+  if (page) await turn(one, page)
+}
+const turn = async (one, page) => {
+  await one.page.locator('.settings .row', { hasText: page }).first().click()
+  // What stands at the same place on that page doesn't hear a second press right after the first.
+  await wait(400)
 }
 const close = (one) => one.page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).last().click()
 const menu = async (one, text, entry) => {
@@ -524,6 +529,18 @@ await step(['V3', 'P5'], 'In a call, only the person can switch on their microph
     // The server for real use refuses to do it at all. The one for tests tries.
     check(told.length === 2 && (process.env.NACRE_TEST_REAL_SERVER || told.every(Boolean)), `the media server didn’t try, so this proves nothing: ${told}`)
     await off('when the media server said so')
+    // It takes them away, so that the window shows them as off, and then it breaks the line.
+    await mira.button('Unmute').click()
+    await mira.button('Turn the camera on').click()
+    await T.locator('.tile video').first().waitFor()
+    const cut = await takeAway(own)
+    await mira.button('Unmute').waitFor()
+    await mira.button('Turn the camera on').waitFor()
+    await wait(3000)
+    await cut()
+    await until(async () => (await M.locator('[data-testid=call][data-status=on]').count()) === 0, 'the line didn’t break, so this proves nothing')
+    await M.locator('[data-testid=call][data-status=on]').waitFor()
+    await off('after a new connection')
   }
   // Someone in the chat says that there's an older call. The app goes there by itself.
   const ask = (path, body, token, method = 'PUT') => fetch(`${FRONT}/_matrix/client/v3/${path}`, { method, headers: token ? { authorization: `Bearer ${token}` } : {}, body: JSON.stringify(body) }).then((answer) => answer.json())
@@ -946,13 +963,13 @@ await step(['P7', 'U6'], 'The protection screen follows the live state, and the 
   await until(async () => (await M.locator('.licences').textContent()).includes('vodozemac'), 'the licence list is empty')
   await mira.button('Back to settings').click()
   // A new recovery key takes the account's password, also with app lock on.
-  await M.locator('.settings .row', { hasText: 'Account' }).click()
+  await turn(mira, 'Account')
   await M.locator('.settings .row', { hasText: 'Make a new recovery key' }).click()
   await M.getByLabel('Your password').waitFor()
   await mira.button('Cancel').click()
   await mira.button('Back to settings').click()
   // A window that a busy computer leaves in the background for a while would lock itself.
-  await M.locator('.settings .row', { hasText: 'App lock' }).click()
+  await turn(mira, 'App lock')
   await mira.button('Turn app lock off').click()
   // Someone who finds the app open can't.
   await M.getByLabel('Your passcode').fill('1111111')
@@ -1008,8 +1025,12 @@ await step(['C2'], 'Blocking hides someone and can be undone', async () => {
   await tomas.sees('call me')
   await tomas.button('Chat details').click()
   await T.locator('.details .row', { hasText: 'Block' }).click()
+  await T.getByText('This chat goes from your devices').waitFor()
+  await T.getByText('they see that you left this chat').waitFor()
   await tomas.button('Block').click()
-  await until(async () => (await T.locator('.chat-row', { hasText: 'Ines' }).count()) === 0, 'the chat is still there')
+  await until(async () => (await T.locator('.chat-row', { hasText: 'Ines Okafor' }).count()) === 0, 'the chat is still there')
+  // What the question said is what happens.
+  await I.getByText('left this chat').waitFor()
   await settings(tomas, 'Blocked people')
   await T.locator('.person', { hasText: `ines${id}` }).click()
   await T.getByText('You haven’t blocked anyone.').waitFor()
@@ -1365,13 +1386,15 @@ await step(['A1'], 'Change the password, sign out, sign in with it, delete the a
   await settings(ines, 'Account')
   await I.getByLabel('Password now').fill('wrong wrong wrong')
   await I.getByLabel('New password').fill('another long phrase')
+  await I.getByLabel('Again').fill('another long phrase')
   await ines.button('Change password').click()
   await I.getByText('That isn’t your password.').waitFor()
   await I.getByLabel('Password now').fill(PASS)
   await ines.button('Change password').click()
   await I.getByText('Your password is changed').waitFor()
   await ines.button('Back to settings').click()
-  await I.locator('.settings .row', { hasText: 'Sign out' }).click()
+  await turn(ines, 'Sign out')
+  await I.getByText('Older ones don’t come back.').waitFor()
   await ines.button('Sign out').last().click()
   await ines.button('Create account').waitFor()
   check((await I.getByLabel('Server').inputValue()) === '' && await I.evaluate(() => !localStorage['recent-emoji']), 'something of the account stays after signing out')

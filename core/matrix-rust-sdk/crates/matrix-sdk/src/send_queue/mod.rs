@@ -256,7 +256,7 @@ impl SendQueue {
             match session_changes.recv().await {
                 Ok(SessionChange::TokensRefreshed) => {
                     let Some(client) = client.get() else { break };
-                    client.send_queue().unwedge_requests_with_expired_token().await;
+                    client.send_queue().unwedge_requests(&is_expired_token).await;
                 }
 
                 Ok(SessionChange::UnknownToken(_)) => {}
@@ -267,7 +267,7 @@ impl SendQueue {
                 Err(broadcast::error::RecvError::Lagged(num)) => {
                     warn!(num, "missed some session changes, unwedging just in case");
                     let Some(client) = client.get() else { break };
-                    client.send_queue().unwedge_requests_with_expired_token().await;
+                    client.send_queue().unwedge_requests(&is_expired_token).await;
                 }
 
                 Err(broadcast::error::RecvError::Closed) => break,
@@ -275,9 +275,18 @@ impl SendQueue {
         }
     }
 
-    /// Unwedge every request that was wedged because the access token had been
-    /// rejected, in every room that has unsent requests.
-    async fn unwedge_requests_with_expired_token(&self) {
+    /// Not part of the upstream SDK: try again what couldn't be sent for one of
+    /// these reasons, [`NO_KEYS`] or what a send guard said.
+    pub async fn try_again(&self, reasons: &[&str]) {
+        self.unwedge_requests(&|error| {
+            matches!(error, QueueWedgeError::GenericApiError { msg } if reasons.contains(&msg.as_str()))
+        })
+        .await;
+    }
+
+    /// Unwedge every request that was wedged for one kind of reason, in every
+    /// room that has unsent requests.
+    async fn unwedge_requests(&self, kind: Kind<'_>) {
         let room_ids = match self.client.state_store().load_rooms_with_unsent_requests().await {
             Ok(room_ids) => room_ids,
             Err(err) => {
@@ -288,7 +297,7 @@ impl SendQueue {
 
         for room_id in room_ids {
             let Some(room) = self.client.get_room(&room_id) else { continue };
-            self.for_room(room).unwedge_requests_with_expired_token().await;
+            self.for_room(room).unwedge_requests(kind).await;
         }
     }
 
@@ -525,6 +534,17 @@ async fn while_it_moves<T>(
 /// What a send guard says when it couldn't find out whether the message may go,
 /// and the next try can be different. The message waits then.
 pub const TRY_AGAIN: &str = "try_again";
+
+/// Why a message isn't sent when nobody in the room has a device that could
+/// open it.
+pub const NO_KEYS: &str = "no_keys";
+
+/// Which wedged requests are meant.
+type Kind<'a> = &'a (dyn Fn(&QueueWedgeError) -> bool + Send + Sync);
+
+fn is_expired_token(error: &QueueWedgeError) -> bool {
+    matches!(error, QueueWedgeError::ExpiredAccessToken)
+}
 
 /// Whether something couldn't be stored, because there was no room for it. The
 /// store's own error is below several others that hide its type, and the send
@@ -1584,13 +1604,13 @@ impl RoomSendQueue {
             .send(SendQueueUpdate { room_id: self.inner.room.room_id().to_owned(), update });
     }
 
-    /// Clear the wedged status of every request that was wedged because the
-    /// access token had been rejected.
-    async fn unwedge_requests_with_expired_token(&self) {
-        let transaction_ids = match self.inner.queue.requests_with_expired_token().await {
+    /// Clear the wedged status of every request that was wedged for one kind of
+    /// reason.
+    async fn unwedge_requests(&self, kind: Kind<'_>) {
+        let transaction_ids = match self.inner.queue.wedged_requests(kind).await {
             Ok(transaction_ids) => transaction_ids,
             Err(err) => {
-                warn!("error when looking for requests wedged by an expired token: {err}");
+                warn!("error when looking for wedged requests: {err}");
                 return;
             }
         };
@@ -1937,10 +1957,11 @@ impl QueueStorage {
             .await?)
     }
 
-    /// The transaction ids of the requests that were wedged because the
-    /// access token had been rejected.
-    async fn requests_with_expired_token(
+    /// The transaction ids of the requests that were wedged for one kind of
+    /// reason.
+    async fn wedged_requests(
         &self,
+        kind: Kind<'_>,
     ) -> Result<Vec<OwnedTransactionId>, RoomSendQueueStorageError> {
         Ok(self
             .store
@@ -1951,7 +1972,7 @@ impl QueueStorage {
             .load_send_queue_requests(&self.room_id)
             .await?
             .into_iter()
-            .filter(|request| matches!(request.error, Some(QueueWedgeError::ExpiredAccessToken)))
+            .filter(|request| request.error.as_ref().is_some_and(kind))
             .map(|request| request.transaction_id)
             .collect())
     }

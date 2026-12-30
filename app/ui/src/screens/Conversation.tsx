@@ -1,16 +1,16 @@
 import { ArrowDown, ArrowLeft, Info, Phone, ShieldAlert, ShieldCheck, Shield, Video, WifiOff } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Avatar, Button, Dots, Empty, IconButton, Mark } from '../parts/basics'
+import { Avatar, Button, Dots, Empty, IconButton, Mark, measured } from '../parts/basics'
 import { Boundary } from '../parts/Boundary'
 import { Composer, type Editing } from '../parts/Composer'
 import { MessageRow, Note } from '../parts/Message'
 import { call, joinCall } from '../call'
-import { run, words } from '../engine'
+import { run } from '../engine'
 import { people, day, keysOf, OVER, shortName, shownState } from '../format'
 import { twins } from '../names'
 import { howCallsEnded } from '../notes'
 import { inView } from '../system'
-import { app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, openChat, openRoom, readReceipts, say, typing, useStore, wantedEvent } from '../store'
+import { app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, markRead, openChat, openRoom, say, typing, useStore, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -103,15 +103,15 @@ export function Conversation({ room }: { room: RoomSummary }) {
           <Timeline room={room} items={chat.items} atStart={chat.atStart} me={me} nameOf={nameOf} same={same} onEdit={setEditing} />
         )}
         {room.over ? (
-          <p className="blocked">{OVER} You can read it until you delete it.</p>
+          <p ref={measured} className="blocked">{OVER} You can read it until you delete it.</p>
         ) : room.left && room.contact ? (
           <Left room={room} contact={room.contact} />
         ) : changed.length > 0 ? (
           <Changed people={changed} nameOf={nameOf} />
         ) : !room.encrypted ? (
-          <p className="blocked">This chat isn’t encrypted, so Nacre doesn’t send anything to it.</p>
+          <p ref={measured} className="blocked">This chat isn’t encrypted, so Nacre doesn’t send anything to it.</p>
         ) : keys.nobody ? (
-          <p className="blocked" role="alert" data-testid="keys-missing">{keys.lines.join(' ')}</p>
+          <p ref={measured} className="blocked" role="alert" data-testid="keys-missing">{keys.lines.join(' ')}</p>
         ) : (
           chat && !chat.loading && (
             <>
@@ -130,7 +130,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
 function Left({ room, contact }: { room: RoomSummary; contact: string }) {
   const [busy, setBusy] = useState(false)
   return (
-    <div className="blocked">
+    <div ref={measured} className="blocked">
       <span>{room.name} left this chat.</span>
       <Button busy={busy} onClick={async () => {
         setBusy(true)
@@ -169,7 +169,7 @@ function Changed({ people, nameOf }: { people: ChangedPerson[]; nameOf: (user: s
   const names = people.map(({ user }) => `${nameOf(user)} (${user})`).join(', ')
   const again = people.some((one) => one.again)
   return (
-    <section className="changed" role="alert" data-testid="identity-changed">
+    <section ref={measured} className="changed" role="alert" data-testid="identity-changed">
       <ShieldAlert size={22} aria-hidden />
       <div>
         <b>The security identity of {names} changed{again && ' again'}.</b>
@@ -256,19 +256,25 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
     return () => observer.disconnect()
   }, [])
 
+  const newestBefore = useRef(last?.id)
   useEffect(() => {
-    if (atEnd) setMissed(0)
+    // Several can come at once, after the connection was away.
+    const at = shown.findLastIndex((item) => item.id === newestBefore.current)
+    const came = at < 0 ? 1 : shown.slice(at + 1).filter((item) => !item.own && isBubble(item)).length
+    newestBefore.current = last?.id
+    if (atEnd) return
     // Whoever writes wants to see it.
-    else if (last?.own && last.state !== 'sent') setAtEnd(true)
-    else if (last && !last.own) setMissed((count) => count + 1)
+    if (last?.own && last.state !== 'sent') setAtEnd(true)
+    else if (last && !last.own) setMissed((count) => count + came)
   }, [last?.id])
+  // Whoever was at the end has seen them, also when nothing new came since.
+  useEffect(() => { if (atEnd) setMissed(0) }, [atEnd])
 
   useEffect(() => {
     const read = () => {
       // Nobody reads a chat under a call that covers it.
       if (covered) return
-      if (atEnd && inView() && readReceipts.get()) run('timeline.read', { room: room.id }).catch((error) => console.warn('Not marked as read', words(error)))
-      else if (atEnd && inView()) run('rooms.mark_unread', { room: room.id, on: false }).catch(() => {})
+      if (atEnd && inView()) markRead(room.id, shown.findLast((item) => item.event)?.event ?? undefined)
     }
     read()
     addEventListener('focus', read)
@@ -395,7 +401,7 @@ function Timeline({ room, items, atStart, me, nameOf, same, onEdit }: { room: Ro
         </div>
       </div>
       {!atEnd && (
-        <button type="button" className="to-end" onClick={() => setAtEnd(true)} aria-label={missed ? `${missed} new messages, go to the end` : 'Go to the end'}>
+        <button type="button" className="to-end" onClick={() => setAtEnd(true)} aria-label={missed ? `${missed === 1 ? '1 new message' : `${missed} new messages`}, go to the end` : 'Go to the end'}>
           <ArrowDown size={18} aria-hidden />{missed > 0 && <span className="badge">{missed}</span>}
         </button>
       )}

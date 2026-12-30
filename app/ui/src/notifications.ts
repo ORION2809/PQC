@@ -1,10 +1,11 @@
 import { useEffect } from 'react'
+import { call } from './call'
 import { gist } from './format'
 import { inApp } from './engine'
 import { unmarked } from './names'
 import { hasPassed } from './shown'
 import { notify, openChat, openRoom, rooms } from './store'
-import { inView, PHONE } from './system'
+import { closeWindows, inView, PHONE } from './system'
 import type { AppState, RoomSummary } from './types'
 
 export async function allowNotifications(): Promise<boolean> {
@@ -45,6 +46,13 @@ export function useNotifications(state: AppState) {
   }, [state.phase])
 }
 
+/** Someone pressed a notification. The chat isn't to open behind the settings, or behind a call. */
+function follow(room: string) {
+  closeWindows()
+  call.set((now) => now && { ...now, small: true })
+  void openChat(room)
+}
+
 function show(room: RoomSummary, me: string) {
   const { show_content } = notify.get()
   const body = room.invited
@@ -74,7 +82,17 @@ function remove(tags: string[]) {
 
 /** Someone calls, or called and nobody answered. */
 export function showCall(room: RoomSummary, body: string) {
-  if (!room.muted && !inView()) post(room, body, `call ${room.id}`)
+  if (room.muted || inView()) return
+  const note = post(room, body, `call ${room.id}`)
+  if (note) calls.set(room.id, note)
+}
+const calls = new Map<string, Notification>()
+
+/** Someone answered or declined, here or on another device. Then nothing rings any more. */
+export function endCall(room: string) {
+  if (inApp && PHONE) remove([`call ${room}`])
+  else if (!inApp) calls.get(room)?.close()
+  calls.delete(room)
 }
 
 function post(room: RoomSummary, body: string, tag: string) {
@@ -85,7 +103,7 @@ function post(room: RoomSummary, body: string, tag: string) {
   const note = new Notification(show_content ? room.name : 'Nacre', { body: LINUX ? unmarked(body) : body, tag, silent: false, ...(PHONE ? phone : { icon: './icon.svg' }) })
   note.onclick = () => {
     window.focus()
-    void openChat(room.id)
+    follow(room.id)
     note.close()
   }
   return note
@@ -100,7 +118,7 @@ const number = (text: string) => [...text].reduce((sum, letter) => (Math.imul(su
 if (inApp && PHONE) {
   void import('@tauri-apps/api/core').then(({ addPluginListener }) => {
     void addPluginListener('notification', 'actionPerformed', ({ notification }: { notification?: { extra?: { room?: string } } }) => {
-      if (notification?.extra?.room) void openChat(notification.extra.room)
+      if (notification?.extra?.room) follow(notification.extra.room)
     })
     // What was read needs no notification any more.
     const seen = () => {

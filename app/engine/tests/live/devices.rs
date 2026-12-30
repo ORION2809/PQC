@@ -59,6 +59,31 @@ async fn an_added_device_is_news_until_its_owner_knows_it() {
     alice.run("trust.know_devices", known).await;
     let list = alice.run("trust.devices", json!({})).await;
     assert_eq!(find(&list).unwrap()["added"], Value::Null);
+
+    // The server hides it well while the list is open, and gives it out again afterwards.
+    let hidden = other_id.as_str().unwrap().to_owned();
+    liar.tell(move |path, answer| {
+        let all = answer["devices"].as_array_mut();
+        if let Some(all) = all.filter(|_| path.contains("/v3/devices")) {
+            all.retain(|one| one["device_id"] != hidden);
+        }
+        let all = answer["device_keys"].as_object_mut();
+        for one in all.into_iter().flat_map(|all| all.values_mut()) {
+            one.as_object_mut().unwrap().remove(&hidden);
+        }
+    });
+    let list = alice.run("trust.devices", json!({})).await;
+    assert!(find(&list).is_none(), "{list:#}");
+    liar.tell(|_, _| ());
+    // With one more device, the app asks for the keys again.
+    let third = Device::new().await;
+    let login = json!({ "server": server, "username": alice_id, "password": PASSWORD });
+    third.run("account.login", login).await;
+    alice
+        .until("the news", "trust.devices", json!({}), |list| {
+            find(list).is_some_and(|one| one["added"].is_u64())
+        })
+        .await;
 }
 
 /// Nothing gets through any more once the password is changed, as if the app were closed there. The

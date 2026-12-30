@@ -1922,14 +1922,19 @@ impl Room {
     pub async fn set_is_direct(&self, is_direct: bool) -> Result<()> {
         let user_id = self.client.user_id().ok_or(Error::AuthenticationRequired)?;
 
-        let mut content = self
+        // One at a time, and from the server rather than from the store as upstream
+        // does, like in `Account::mark_as_dm()`: what was changed a moment ago isn't in
+        // the store before the next sync, and would be undone.
+        let _guard = self.client.locks().mark_as_dm_lock.lock().await;
+        let before = self
             .client
             .account()
-            .account_data::<DirectEventContent>()
+            .fetch_account_data_static::<DirectEventContent>()
             .await?
             .map(|c| c.deserialize())
             .transpose()?
             .unwrap_or_default();
+        let mut content = before.clone();
 
         let this_room_id = self.inner.room_id();
 
@@ -1950,6 +1955,10 @@ impl Room {
 
             // Remove user ids that don't have any room marked as DM
             content.retain(|_, list| !list.is_empty());
+        }
+
+        if content.0 == before.0 {
+            return Ok(());
         }
 
         let request = set_global_account_data::v3::Request::new(user_id.to_owned(), &content)?;
@@ -2656,7 +2665,10 @@ impl Room {
         let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
         let missing = olm.users_without_session(others.iter().map(|user| user.as_ref())).await?;
         if !others.is_empty() && missing.len() == others.len() {
-            return Err(Error::UnknownError("nobody in the room could open this message".into()));
+            // They may be between two phones: it's tried again once someone has a new device.
+            use matrix_sdk_base::store::QueueWedgeError::GenericApiError;
+            let msg = crate::send_queue::NO_KEYS.to_owned();
+            return Err(Error::SendQueueWedgeError(Box::new(GenericApiError { msg })));
         }
         Ok(())
     }

@@ -1,12 +1,12 @@
 import { ArrowLeft, Bell, Camera, ChevronRight, FileText, KeyRound, Laptop, LockKeyhole, LogOut, Palette, Shield, ShieldAlert, ShieldCheck, ShieldX, Trash2, UserRound, UserX } from 'lucide-react'
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Avatar, Button, Confirm, Dialog, Field, onEnter, IconButton, Row, Switch } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { exactly, shortName } from '../format'
 import { lockNow } from '../lock'
 import { portrait } from '../media'
 import { allowNotifications } from '../notifications'
-import { app, attempt, identities, lockAfter, notify, readReceipts, say, shieldScreen, stayConnected, textSize, theme, type Theme, useStore } from '../store'
+import { app, attempt, connection, identities, lockAfter, notify, readReceipts, say, shieldScreen, stayConnected, textSize, theme, type Theme, useStore } from '../store'
 import { PHONE, shieldScreenHere } from '../system'
 import type { Person } from '../types'
 import { PersonRow } from './NewChat'
@@ -19,10 +19,24 @@ const TITLES: Record<Page, string> = {
 }
 
 export function Settings({ onClose }: { onClose: () => void }) {
-  const [page, setPage] = useState<Page>('main')
+  const [page, setShown] = useState<Page>('main')
+  // The next page begins at its top, and the list is where it was after coming back.
+  const shown = useRef<HTMLDivElement>(null), place = useRef(0)
+  const setPage = (next: Page) => {
+    if (page === 'main') place.current = shown.current?.parentElement?.scrollTop ?? 0
+    setShown(next)
+  }
+  useLayoutEffect(() => void shown.current?.parentElement?.scrollTo(0, page === 'main' ? place.current : 0), [page])
   const state = useStore(app)
   const profile = useProfile()
   const [leaving, setLeaving] = useState(false)
+  const [unsent, setUnsent] = useState(false)
+  /** What waits for a connection goes with the account, and nobody would know. */
+  const leave = async () => {
+    const waiting = await run<{ unsent: number }>('account.unsent').catch(() => ({ unsent: 0 }))
+    setUnsent(waiting.unsent > 0)
+    setLeaving(true)
+  }
   const pages: Record<Page, () => ReactNode> = {
     main: () => (
       <>
@@ -43,7 +57,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
         ] as const).map(([target, icon, title, hint]) => (
           <Row key={target} icon={icon} title={title} hint={hint ?? undefined} onClick={() => setPage(target)} end={<ChevronRight size={16} aria-hidden />} />
         ))}
-        <Row icon={LogOut} title="Sign out" danger onClick={() => setLeaving(true)} />
+        <Row icon={LogOut} title="Sign out" danger onClick={() => void leave()} />
       </>
     ),
     profile: () => <ProfilePage />,
@@ -59,13 +73,14 @@ export function Settings({ onClose }: { onClose: () => void }) {
   return (
     <Dialog title={TITLES[page]} onClose={onClose} wide>
       {page !== 'main' && <IconButton icon={ArrowLeft} label="Back to settings" look="dialog-back" onClick={() => setPage('main')} />}
-      <div className="settings" key={page}>{pages[page]()}</div>
+      <div ref={shown} className="settings" key={page}>{pages[page]()}</div>
       {leaving && (
         <Confirm title="Sign out?" action="Sign out" danger onDone={async (yes) => {
           if (yes) await attempt(run('account.logout'))
           setLeaving(false)
         }}>
-          <p>Your chats go from this device. You need your recovery key or another device to read them again.</p>
+          <p>Your chats go from this device. When you sign in again, your recovery key or another device opens the messages that the server still has. Older ones don’t come back.</p>
+          {unsent && <p className="warning">Something you wrote hasn’t been sent yet. It would be lost.</p>}
           {state.has_passcode && <p>App lock goes off as well. Turn it on again after you sign in.</p>}
         </Confirm>
       )}
@@ -85,12 +100,17 @@ function ProfilePage() {
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
-  const load = useCallback(() => run<Person>('account.profile').then((now) => { setProfile(now); setName(now.name ?? '') }, () => {}), [])
-  useEffect(() => void load(), [load])
+  const load = useCallback((named: boolean) => run<Person>('account.profile').then((now) => { setProfile(now); if (named) setName(now.name ?? '') }, () => {}), [])
+  const online = useStore(connection) !== 'offline'
+  const known = useRef(false)
+  useEffect(() => { if (!known.current) void load(true).then(() => {}) }, [load, online])
+  known.current ||= profile !== null
   const save = async (args: object) => {
     setBusy(true)
-    if (await attempt(run('account.set_profile', args).then(() => true))) say('Saved')
-    await load()
+    const saved = await attempt(run('account.set_profile', args).then(() => true))
+    if (saved) say('Saved')
+    // A name that isn't saved yet stays in its box: after a new picture, and when it didn't go through.
+    await load(Boolean(saved) && 'name' in args)
     setBusy(false)
   }
   return (
@@ -101,6 +121,7 @@ function ProfilePage() {
           <IconButton icon={Camera} label="Change your picture" look="camera" size={16} onClick={() => picker.current?.click()} />
           <input ref={picker} type="file" accept="image/*" hidden onChange={async (event) => {
             const file = event.target.files?.[0]
+            event.target.value = ''
             const ready = file && (await attempt(portrait(file)))
             if (ready) await save(ready)
           }} />
@@ -158,7 +179,7 @@ function ProtectionPage() {
           <li>Your address, name and picture, the names of your devices, your internet address, and when you’re online.</li>
           <li>Who is in which chat, the names of groups, and when messages are sent and how big they are.</li>
           <li>When there’s a call and who is in it.</li>
-          <li>How far you’ve read, whom you blocked, and which chats you muted, pinned or archived.</li>
+          <li>How far you’ve read, in which chat you’re writing, whom you blocked, and which chats you muted, pinned or archived.</li>
         </ul>
       </section>
       <section>
@@ -210,7 +231,9 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
   const [renaming, setRenaming] = useState<Device | null>(null)
   const load = useCallback(() => attempt(run<{ devices: Device[] }>('trust.devices')).then((answer) => answer && setList(answer.devices)), [])
   const seen = useStore(identities)
-  useEffect(() => void load(), [load, seen])
+  // Whoever opened this without a connection sees the list once there is one.
+  const online = useStore(connection) !== 'offline'
+  useEffect(() => void ((online || !list) && load()), [load, seen, online])
   if (!list) return <span className="spinner" />
   return (
     <div className="stack">
@@ -229,8 +252,8 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
           </div>
         </section>
       ))}
-      {renaming && <OneField title="Rename device" label="Name" now={renaming.name ?? ''} action="Save" onDone={async (name) => {
-        if (name !== null) await attempt(run('trust.rename_device', { device: renaming.id, name }))
+      {renaming && <OneField title="Rename device" label="Name" now={renaming.name ?? ''} most={60} action="Save" onDone={async (name) => {
+        if (name !== null && !(await attempt(run('trust.rename_device', { device: renaming.id, name }).then(() => true)))) return
         setRenaming(null)
         await load()
       }}>
@@ -251,7 +274,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
   )
 }
 
-function OneField({ title, label, now = '', action, secret, danger, onDone, children }: { title: string; label: string; now?: string; action: string; secret?: boolean; danger?: boolean; onDone: (value: string | null) => Promise<void>; children?: ReactNode }) {
+function OneField({ title, label, now = '', most, action, secret, danger, onDone, children }: { title: string; label: string; now?: string; most?: number; action: string; secret?: boolean; danger?: boolean; onDone: (value: string | null) => Promise<void>; children?: ReactNode }) {
   const [value, setValue] = useState(now)
   const [busy, setBusy] = useState(false)
   const save = async () => {
@@ -268,7 +291,7 @@ function OneField({ title, label, now = '', action, secret, danger, onDone, chil
       </>
     }>
       {children}
-      <Field label={label}>{(id) => <input id={id} type={secret ? 'password' : 'text'} value={value} onChange={(event) => setValue(event.target.value)} onKeyDown={onEnter(save)} autoComplete="off" autoFocus />}</Field>
+      <Field label={label}>{(id) => <input id={id} type={secret ? 'password' : 'text'} value={value} maxLength={most} onChange={(event) => setValue(event.target.value)} onKeyDown={onEnter(save)} autoComplete="off" autoFocus />}</Field>
     </Dialog>
   )
 }
@@ -300,7 +323,7 @@ function LockPage() {
   }
   return (
     <div className="stack">
-      <p>Everything on this device is encrypted with your passcode. If you forget it, sign in again with your recovery key.</p>
+      <p>Everything on this device is encrypted with your passcode. If you forget it, nobody can open these chats. You can sign in again with your recovery key then, but only the messages that the server still has come back.</p>
       {short && <p className="notice"><ShieldAlert size={18} aria-hidden /> Your passcode is short, so it’s quickly guessed. Change it to one with at least 6 characters.</p>}
       <Field label="Lock after">{(id) => (
         <select id={id} value={after} onChange={(event) => lockAfter.set(Number(event.target.value))}>
@@ -391,11 +414,13 @@ function LookPage() {
 
 function BlockedPage() {
   const [people, setPeople] = useState<string[] | null>(null)
-  useEffect(() => void attempt(run<{ people: string[] }>('people.blocked')).then((answer) => answer && setPeople(answer.people)), [])
-  if (people?.length === 0) return <p>You haven’t blocked anyone.</p>
+  const online = useStore(connection) !== 'offline'
+  useEffect(() => void attempt(run<{ people: string[] }>('people.blocked')).then((answer) => answer && setPeople(answer.people)), [online])
+  if (!people) return <span className="spinner" />
+  if (people.length === 0) return <p>You haven’t blocked anyone.</p>
   return (
     <div className="people">
-      {people?.map((user) => (
+      {people.map((user) => (
         <PersonRow key={user} person={{ user_id: user, name: null, avatar: null }} end={<span className="link">Unblock</span>} onClick={async () => {
           if (await attempt(run('people.block', { user, on: false }).then(() => true))) setPeople((all) => all!.filter((one) => one !== user))
         }} />
@@ -408,6 +433,7 @@ function AccountPage() {
   const [asking, setAsking] = useState<null | 'proof' | 'recovery' | 'seen' | 'delete'>(null)
   const [old, setOld] = useState('')
   const [next, setNext] = useState('')
+  const [again, setAgain] = useState('')
   const [others, setOthers] = useState(false)
   const [problem, setProblem] = useState<{ code: string; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
@@ -416,6 +442,8 @@ function AccountPage() {
     <div className="stack">
       <form className="stack" onSubmit={async (event) => {
         event.preventDefault()
+        // A slip in it would show only at the next sign-in, and there's no way back then.
+        if (next !== again) return setProblem({ code: 'different', text: 'The two passwords aren’t the same.' })
         setBusy(true)
         try {
           const stay = await run('account.change_password', { old, new: next, sign_out_others: others }).then(() => null, (error) => {
@@ -425,6 +453,7 @@ function AccountPage() {
           say(stay ?? 'Your password is changed')
           setOld('')
           setNext('')
+          setAgain('')
           setProblem(null)
         } catch (error) {
           setProblem({ code: code(error), text: words(error) })
@@ -432,7 +461,8 @@ function AccountPage() {
         setBusy(false)
       }}>
         <Field label="Password now" error={problem?.code === 'wrong_password' ? 'That isn’t your password.' : null}>{(id) => <input id={id} type="password" value={old} onChange={(event) => setOld(event.target.value)} autoComplete="current-password" required />}</Field>
-        <Field label="New password" hint="At least 10 characters." error={problem && problem.code !== 'wrong_password' ? problem.text : null}>{(id) => <input id={id} type="password" value={next} onChange={(event) => setNext(event.target.value)} autoComplete="new-password" minLength={10} required />}</Field>
+        <Field label="New password" hint="At least 10 characters." error={problem && !['wrong_password', 'different'].includes(problem.code) ? problem.text : null}>{(id) => <input id={id} type="password" value={next} onChange={(event) => setNext(event.target.value)} autoComplete="new-password" minLength={10} required />}</Field>
+        <Field label="Again" error={problem?.code === 'different' ? problem.text : null}>{(id) => <input id={id} type="password" value={again} onChange={(event) => setAgain(event.target.value)} autoComplete="new-password" required />}</Field>
         <Switch label="Sign out my other devices" hint="Turn this on if someone may know your password. Those devices clear everything they hold." on={others} onChange={setOthers} />
         <Button type="submit" busy={busy}>Change password</Button>
       </form>

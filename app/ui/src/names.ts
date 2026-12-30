@@ -67,6 +67,12 @@ export function* links(text: string): Generator<{ at: number; link: string; href
   }
 }
 
+/** A long text in parts, to be put behind each other. A line of forty thousand letters without a space
+ *  between them would stop the whole window for seconds: a system looks through all of it for each place where
+ *  the line could end. Looks and copies the same. No part begins with a sign that belongs to the letter before. */
+export const pieces = (text: string): string[] =>
+  text.length <= 1000 ? [text] : text.match(/[^]{1,400}(?<=\s)|[^]{1,400}(?<!\u200d)(?![\p{M}\p{Emoji_Modifier}\u200c\u200d])|[^]{1,400}/gu) ?? [text]
+
 /** A text with a link in it. Signs that turn letters around could make the link look like another one. The
  *  ones that only mark a word, as in Arabic and Hebrew texts, stay. */
 export const steady = (text: string) => (/https?:\/\/|www\./i.test(text) ? text.replace(/[\u202a-\u202e\u2066-\u2069]/g, '') : text)
@@ -105,4 +111,38 @@ export function tidy<T>(value: T): T {
     }
   }
   return value
+}
+
+/** For a search by name: “Jose” finds José, and “istanbul” finds İstanbul. Signs that make another word, as in Hindi, stay. */
+export const folded = (text: string) =>
+  text.normalize('NFKD').replace(/[\u0300-\u036f\u064b-\u065f\u0670]/g, '').toLowerCase().replace(/[\u0300-\u036f]/g, '').replaceAll('ı', 'i').normalize('NFC')
+
+export type Called = { user: string; names: string[] }
+/**
+ * Whom a text mentions: whoever was picked from the list, and whoever is written out as they're
+ * called. A name that two people have says nothing, unless one of them was picked.
+ */
+export function mentionedIn(text: string, picked: Called[], people: Called[]): string[] {
+  const whose = new Map<string, Set<string>>()
+  const learn = (all: Called[], known: ReadonlySet<string>) => {
+    for (const { user, names } of all) {
+      for (const name of new Set(names.map((one) => one.toLowerCase()))) {
+        if (name && !known.has(name)) whose.set(name, (whose.get(name) ?? new Set()).add(user))
+      }
+    }
+  }
+  learn(picked, new Set())
+  const chosen = new Set(whose.keys())
+  learn(people, chosen)
+  for (const [name, users] of whose) if (users.size > 1 && !chosen.has(name)) whose.delete(name)
+  // “@Jonas” isn't Jo.
+  const names = [...whose.keys()].toSorted((a, b) => b.length - a.length)
+  const found = new Set<string>()
+  const lower = text.toLowerCase()
+  for (let at = lower.indexOf('@'); at >= 0; at = lower.indexOf('@', at + 1)) {
+    if (/[\p{L}\p{N}]$/u.test(lower.slice(Math.max(0, at - 2), at))) continue
+    const name = names.find((one) => lower.startsWith(one, at + 1) && !/^[\p{L}\p{N}]/u.test(lower.slice(at + 1 + one.length)))
+    whose.get(name ?? '')?.forEach((user) => found.add(user))
+  }
+  return [...found]
 }

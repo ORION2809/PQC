@@ -18,7 +18,8 @@ import {
 } from 'livekit-client'
 import MediaWorker from './media-worker?worker'
 import { code, listen, run, words } from './engine'
-import { attempt, say, Store } from './store'
+import { hush } from './media'
+import { attempt, kept, ringing, say, Store } from './store'
 import { shortName } from './format'
 import { type Key, userOf, withKey } from './keys'
 import { twins } from './names'
@@ -59,6 +60,22 @@ sendEvenly()
 
 export const call = new Store<Call | null>(null)
 export const inCall = () => call.get() !== null
+// Whoever is called hears the ring, and nobody in the call hears what someone else said before.
+// A ring for the call that this device is in is over. Left here, it would count as missed afterwards.
+const heard = () => {
+  const room = call.get()?.room
+  if (ringing.get().some((ring) => ring.room === room)) ringing.set((all) => all.filter((ring) => ring.room !== room))
+}
+ringing.subscribe(() => {
+  heard()
+  if (ringing.get().length) hush()
+})
+let calling = false
+call.subscribe(() => {
+  heard()
+  if (!calling && inCall()) hush()
+  calling = inCall()
+})
 
 async function material(bytes: Uint8Array<ArrayBuffer>) {
   const key = await crypto.subtle.importKey('raw', bytes, 'HKDF', false, ['deriveBits', 'deriveKey'])
@@ -87,7 +104,7 @@ class Keys extends BaseKeyProvider {
 let members = new Set<string>()
 const belongs = (participant: RemoteParticipant) => members.has(participant.identity)
 
-let live: { room: Room; keys: Keys; worker: Worker; voices: Voices; undecodable: Set<string> } | null = null
+let live: { room: Room; keys: Keys; worker: Worker; voices: Voices; undecodable: Set<string>; rebuilt: boolean } | null = null
 /** The keys of this call. They can arrive before the connection stands, and a new connection needs them again. */
 let known: Key[] = []
 
@@ -188,9 +205,29 @@ function sound(room: Room) {
   }
 }
 
+/**
+ * The media server can take away what someone sends, and then the window says that it's off. After a new
+ * connection it doesn't come back by itself, or the server could switch on a microphone, a camera or a
+ * shared screen that way.
+ */
+function shownAsOff(room: Room) {
+  const me = room.localParticipant
+  const off = { mic: wanted.mic && !me.isMicrophoneEnabled, camera: wanted.camera && !me.isCameraEnabled, screen: shared.length > 0 && !me.isScreenShareEnabled }
+  const calm = room.state === 'connected' && !live?.rebuilt && !starting && !recovering && !switching
+  return calm && (off.mic || off.camera || off.screen) ? off : null
+}
+
 /** Listens for who speaks, for as long as this connection is the one. */
 async function hear(room: Room, voices: Voices) {
+  let times = 0
   while (live?.room === room) {
+    const off = shownAsOff(room)
+    times = off ? times + 1 : 0
+    if (off && times > 3) {
+      if (off.mic) wanted.mic = false
+      if (off.camera) wanted.camera = false
+      if (off.screen) forgetShared()
+    }
     const people = [room.localParticipant, ...[...room.remoteParticipants.values()].filter(belongs)]
     if (await voices.listen(people.map((person) => {
       const track = person.isMicrophoneEnabled ? person.getTrackPublication(Track.Source.Microphone)?.track : undefined
@@ -345,19 +382,28 @@ async function nobodyAnswers(mine: number) {
 
 type Ticket = { call: string; url: string; token: string; identity: string; index: number; key: string; started?: boolean; ring?: string | null }
 
+/** The microphone, camera and speaker that this person chose, for the next call too. */
+const picked = kept<Partial<Record<MediaDeviceKind, string>>>('call-devices', {}, true)
+/** The camera on the back of a phone, until the call is over. */
+let facing: 'user' | 'environment' | undefined
+
 async function connect(ticket: Ticket) {
+  const { audioinput, videoinput, audiooutput } = picked.get()
+  // Without the microphone or camera of last time the system's own one goes on. A speaker has to be there.
+  const speaker = audiooutput && (await devices('audiooutput')).some((one) => one.deviceId === audiooutput)
   const keys = new Keys()
   const worker = new MediaWorker()
   const room = new Room({
     encryption: { keyProvider: keys, worker },
     adaptiveStream: true,
     dynacast: true,
-    videoCaptureDefaults: { resolution: VideoPresets.h720.resolution },
-    audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    videoCaptureDefaults: { resolution: VideoPresets.h720.resolution, ...(facing ? { facingMode: facing } : { deviceId: videoinput }) },
+    audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, deviceId: audioinput },
+    ...(speaker && { audioOutput: { deviceId: audiooutput } }),
     publishDefaults: { simulcast: true, red: true, dtx: false },
     disconnectOnPageLeave: true,
   })
-  live = { room, keys, worker, voices: new Voices(), undecodable: new Set() }
+  live = { room, keys, worker, voices: new Voices(), undecodable: new Set(), rebuilt: false }
   // Someone can hang up at any moment while this goes on.
   const gone = () => {
     if (live?.room === room) return
@@ -390,15 +436,14 @@ async function connect(ticket: Ticket) {
   room.on(RoomEvent.ParticipantDisconnected, () => void endWhenAlone(room))
   // A lost server connection that comes back whole needs a look at the pictures. One that was
   // rebuilt gets a new start: the media server can mix up the old and the new connection.
-  let rebuilt = false
-  room.on(RoomEvent.Reconnecting, () => { rebuilt = true })
+  room.on(RoomEvent.Reconnecting, () => { if (live?.room === room) live.rebuilt = true })
   let before: string[] = []
   room.on(RoomEvent.SignalReconnecting, () => {
     repairs = 0
     void pictures(room).then((shown) => { before = [...shown.keys()] })
   })
   room.on(RoomEvent.Reconnected, () => {
-    if (rebuilt) void wait(1500).then(() => { if (live?.room === room) void recover() })
+    if (live?.room === room && live.rebuilt) void wait(1500).then(() => { if (live?.room === room) void recover() })
     else void checkPictures(room, before)
   })
   room.on(RoomEvent.TrackUnsubscribed, (track) => track.detach().forEach((element) => element.remove()))
@@ -438,6 +483,12 @@ const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
 let recovering = false
 /** What the person switched on, for a new connection. The old one has let go of it by then. */
 const wanted = { mic: true, camera: false }
+/** Something is being switched on or off right now. */
+let switching = 0
+const whileSwitching = <T>(work: Promise<T>) => {
+  switching++
+  return work.finally(() => switching--)
+}
 /** Repairs since the last break. A picture that stands still can also be the other side's fault. */
 let repairs = 0
 
@@ -466,6 +517,8 @@ async function joinAgain(now: Call) {
       const without = await switchOn(live!.room)
       if (without.mic) wanted.mic = true
       if (without.camera) wanted.camera = true
+      if (call.get()?.call !== now.call || !live) return
+      await shareAgain(live.room)
       if (call.get()?.call !== now.call || !live) return
       void checkPictures(live.room, [])
       return
@@ -541,6 +594,8 @@ async function drop() {
 
 async function hangUp() {
   turn++
+  facing = undefined
+  forgetShared()
   starting = false
   known = []
   missing.clear()
@@ -566,7 +621,7 @@ const later = (change: Partial<Call>) => {
 export async function setMic(on: boolean) {
   wanted.mic = on
   if (later({ mic: on }) && (on || !live)) return
-  await attempt(live!.room.localParticipant.setMicrophoneEnabled(on).catch(() => {
+  await attempt(whileSwitching(live!.room.localParticipant.setMicrophoneEnabled(on)).catch(() => {
     throw { message: 'Allow the microphone for Nacre in your system’s settings.' }
   }))
   look()
@@ -575,17 +630,37 @@ export async function setMic(on: boolean) {
 export async function setCamera(on: boolean) {
   wanted.camera = on
   if (later({ camera: on }) && (on || !live)) return
-  await attempt(live!.room.localParticipant.setCameraEnabled(on).catch(() => {
+  await attempt(whileSwitching(live!.room.localParticipant.setCameraEnabled(on)).catch(() => {
     throw { message: 'Allow the camera for Nacre in your system’s settings.' }
   }))
   look()
 }
 
 export async function setScreen(on: boolean) {
-  if (!live || starting) return
+  if (recovering && !on) {
+    forgetShared()
+    call.set((now) => now && { ...now, screen: false })
+  }
+  if (!live || starting || recovering) return
   // Closing the system's picker isn't a mistake.
-  await live.room.localParticipant.setScreenShareEnabled(on, { audio: true }).catch(() => {})
+  const me = live.room.localParticipant
+  await whileSwitching(me.setScreenShareEnabled(on, { audio: true })).catch(() => {})
+  forgetShared()
+  if (me.isScreenShareEnabled) for (const source of [Track.Source.ScreenShare, Track.Source.ScreenShareAudio]) {
+    const track = me.getTrackPublication(source)?.track?.mediaStreamTrack.clone()
+    if (track) shared.push({ source, track })
+  }
   look()
+}
+
+/** What the person shares, for a new connection. Nobody but them can choose it again. It ends when they stop it in the system. */
+const shared: { source: Track.Source; track: MediaStreamTrack }[] = []
+const forgetShared = () => shared.splice(0).forEach(({ track }) => track.stop())
+async function shareAgain(room: Room) {
+  for (const { source, track } of shared) {
+    if (track.readyState !== 'live') continue
+    await room.localParticipant.publishTrack(track.clone(), { source }).catch((error) => console.warn('Sharing again failed', error))
+  }
 }
 
 export const canShareScreen = Boolean(navigator.mediaDevices?.getDisplayMedia) && !/Android|iPhone|iPad/.test(navigator.userAgent)
@@ -593,10 +668,14 @@ export const canShareScreen = Boolean(navigator.mediaDevices?.getDisplayMedia) &
 export async function flipCamera() {
   const camera = live?.room.localParticipant.getTrackPublication(Track.Source.Camera)?.videoTrack
   if (!camera) return
-  const back = camera.mediaStreamTrack.getSettings().facingMode === 'user'
-  await attempt(camera.restartTrack({ facingMode: back ? 'environment' : 'user' }))
+  const next = camera.mediaStreamTrack.getSettings().facingMode === 'user' ? 'environment' : 'user'
+  if (await attempt(camera.restartTrack({ facingMode: next }).then(() => true))) facing = next
 }
 
 export const devices = (kind: MediaDeviceKind) => Room.getLocalDevices(kind, false).catch(() => [] as MediaDeviceInfo[])
 export const chosen = (kind: MediaDeviceKind) => live?.room.getActiveDevice(kind)
-export const choose = (kind: MediaDeviceKind, id: string) => attempt(live ? live.room.switchActiveDevice(kind, id) : Promise.resolve(false))
+export async function choose(kind: MediaDeviceKind, id: string) {
+  if (!live || !(await attempt(live.room.switchActiveDevice(kind, id)))) return
+  picked.set({ ...picked.get(), [kind]: id })
+  if (kind === 'videoinput') facing = undefined
+}

@@ -12,8 +12,8 @@ export async function saveFile(name: string, bytes: Blob): Promise<boolean> {
     const place = await save({ defaultPath: fileName(name) })
     if (!place) return false
     await writeFile(place, new Uint8Array(await bytes.arrayBuffer()))
-    // Windows then asks before it starts a program that somebody sent.
-    if (WINDOWS) await (await import('@tauri-apps/api/core')).invoke('came_from_elsewhere', { path: place })
+    // Windows and a Mac then ask before they start a program that somebody sent.
+    if (/Windows|Mac OS/.test(navigator.userAgent)) await (await import('@tauri-apps/api/core')).invoke('came_from_elsewhere', { path: place })
     return true
   }
   const link = document.createElement('a')
@@ -31,6 +31,13 @@ export const shieldScreenHere: ((on: boolean) => void) | undefined =
   // An iPad says that it's a Mac.
   : inApp && !PHONE && (WINDOWS || (/Mac OS/.test(navigator.userAgent) && !navigator.maxTouchPoints)) ? (on) => void shieldWindow(on).catch(() => {})
   : undefined
+
+/** The recovery key. Android and Windows keep a list of what was copied, and Apple's devices hand it on to each other. */
+export async function copySecret(text: string) {
+  if (window.NacreScreen) return window.NacreScreen.copySecret(text)
+  if (inApp && /Windows|Mac OS/.test(navigator.userAgent) && await (await import('@tauri-apps/api/core')).invoke('copy_secret', { text })) return
+  await navigator.clipboard.writeText(text)
+}
 
 export async function openLink(url: string) {
   if (inApp) await (await import('@tauri-apps/plugin-opener')).openUrl(url)
@@ -50,3 +57,10 @@ if (inApp) {
 
 /** Whether someone looks at the app. A web view on a phone can be in front without having the focus. */
 export const inView = () => (PHONE ? document.visibilityState === 'visible' : document.hasFocus())
+
+/** Windows that lie over everything else, like the settings or a picture. */
+export const OPEN_WINDOWS = 'dialog[open]:not(.incoming)'
+/** Before something that the person asked for would show behind them. As if they had pressed Escape. */
+export const closeWindows = () => {
+  for (const one of [...document.querySelectorAll(OPEN_WINDOWS)].reverse()) one.dispatchEvent(new Event('cancel', { cancelable: true }))
+}

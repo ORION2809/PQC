@@ -1,21 +1,22 @@
 import { ChevronDown, LayoutGrid, Maximize2, MessageCircle, Mic, MicOff, MonitorUp, MonitorX, PhoneOff, Phone, Settings2, ShieldCheck, SwitchCamera, UserRound, Video, VideoOff, WifiOff } from 'lucide-react'
 import type { Track } from 'livekit-client'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { Avatar, Button, Dialog } from '../parts/basics'
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Avatar, Button, Dialog, layers, letterOf } from '../parts/basics'
 import { call, type Call, canShareScreen, choose, chosen, devices, flipCamera, joinCall, leaveCall, type Seat, setCamera, setMic, setScreen } from '../call'
 import { listen, run } from '../engine'
 import { length, shortName } from '../format'
-import { attempt, connection, openChat, ringing, rooms, say, useStore } from '../store'
-import { showCall } from '../notifications'
+import { app, attempt, connection, openChat, ringing, rooms, say, stopRinging, useStore } from '../store'
+import { endCall, showCall } from '../notifications'
+import { closeWindows, OPEN_WINDOWS } from '../system'
 import type { Ringing, RoomInfo } from '../types'
 
 export function CallLayer() {
   const now = useStore(call)
-  const ring = useStore(ringing)
+  const rings = useStore(ringing)
   return (
     <>
       {now && (now.small ? <SmallCall now={now} /> : <FullCall now={now} />)}
-      {ring && ring.room !== now?.room && <Incoming ring={ring} />}
+      {rings.map((ring, index) => <Incoming key={ring.event} ring={ring} below={index < rings.length - 1} />)}
     </>
   )
 }
@@ -63,15 +64,18 @@ function useRing(kind: 'in' | 'out' | null) {
   }, [kind])
 }
 
-function Incoming({ ring }: { ring: Ringing }) {
+/** `below`: someone else called after that, and is on top for now. */
+function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
   const room = useStore(rooms)?.find((one) => one.id === ring.room)
-  useRing('in')
+  useRing(below ? null : 'in')
   useEffect(() => {
     const chat = () => rooms.get()?.find((one) => one.id === ring.room)
     const about = chat()
     if (about) showCall(about, ring.video ? 'Video call' : 'Voice call')
+    let wasMissed = false
     const missed = () => {
-      ringing.set(null)
+      wasMissed = true
+      stopRinging(ring)
       say(`Missed call from ${ring.room_name}`)
       const about = chat()
       if (about) showCall(about, 'Missed call')
@@ -81,7 +85,7 @@ function Incoming({ ring }: { ring: Ringing }) {
     const stop = [
       listen('calls.declined', ({ event, by }) => {
         if (event !== ring.event) return
-        if (by === ring.me) ringing.set(null)
+        if (by === ring.me) stopRinging(ring)
         else if (by === ring.from) missed()
       }),
     ]
@@ -90,10 +94,10 @@ function Incoming({ ring }: { ring: Ringing }) {
     let empty = 0
     const check = setInterval(async () => {
       const { members } = await run('calls.members', { room: ring.room }).catch(() => ({ members: null }))
-      if (ringing.get() !== ring) return
+      if (!ringing.get().includes(ring)) return
       // Another device of ours answered. One that was in the call before it rang didn't: its app was
       // closed or lost its line, and that is why they call back. Clocks differ a little.
-      if (members?.some(({ user, since }: { user: string; since: number }) => user === ring.me && since > ring.began - 5000)) ringing.set(null)
+      if (members?.some(({ user, since }: { user: string; since: number }) => user === ring.me && since > ring.began - 5000)) stopRinging(ring)
       else if (members?.length) seen = true
       else if (members && (seen || ++empty >= 8)) missed()
     }, 1000)
@@ -101,6 +105,8 @@ function Incoming({ ring }: { ring: Ringing }) {
       clearTimeout(end)
       clearInterval(check)
       stop.forEach((one) => one())
+      // The app can lock in the middle of it. Then the notification is all that still says so.
+      if (!wasMissed && app.get().phase === 'ready') endCall(ring.room)
     }
   }, [ring])
 
@@ -109,25 +115,47 @@ function Incoming({ ring }: { ring: Ringing }) {
     run<RoomInfo>('rooms.info', { room: ring.room }).then(({ people }) => setCaller(people.find((one) => one.user_id === ring.from)?.name ?? null), () => {})
   }, [ring])
 
+  // Someone can be in the settings, or look at a picture. Those windows lie over everything else,
+  // and nothing beside them can be pressed. So the call comes as one of them then.
+  const box = useRef<HTMLDialogElement>(null)
+  const layer = useStore(layers)
+  useLayoutEffect(() => {
+    const dialog = box.current!
+    if (dialog.open) dialog.close()
+    if (below) return
+    const before = document.activeElement as HTMLElement | null
+    if (document.querySelector(OPEN_WINDOWS)) {
+      dialog.showModal()
+      // Not on a button: whoever is typing would decline with the next space.
+      dialog.focus()
+      return () => before?.focus()
+    }
+    dialog.show()
+    before?.focus()
+    if (document.activeElement !== before) (document.activeElement as HTMLElement | null)?.blur()
+  }, [layer, below])
+
   const answer = async (video: boolean) => {
-    ringing.set(null)
+    stopRinging(ring)
     if (!room) return
+    // The call would be behind them.
+    closeWindows()
     void openChat(ring.room)
     await attempt(joinCall(room, video, { rings: false }))
   }
   return (
-    <div className="incoming" role="alertdialog" aria-label={`Call from ${ring.room_name}`} data-testid="incoming">
+    <dialog ref={box} tabIndex={-1} className="incoming" onCancel={(event) => event.preventDefault()} onKeyDown={(event) => event.key === 'Escape' && event.preventDefault()} role="alertdialog" aria-label={`Call from ${ring.room_name}`} data-testid="incoming">
       <Avatar name={ring.room_name} seed={room?.contact ?? ring.room} url={room?.avatar} size={52} />
       <span>
         <b>{ring.room_name}</b>
         <small>{room && !room.direct ? `${caller ? `${caller} (${ring.from})` : ring.from} calls the group` : `${ring.video ? 'Video call' : 'Voice call'} · ${ring.from}`}</small>
       </span>
       <Round icon={<PhoneOff size={22} />} label="Decline" look="end" onClick={() => {
-        ringing.set(null)
+        stopRinging(ring)
         void run('calls.decline', { room: ring.room, event: ring.event }).catch(() => {})
       }} />
       <Round icon={ring.video ? <Video size={22} /> : <Phone size={22} />} label="Answer" look="go" onClick={() => answer(ring.video)} />
-    </div>
+    </dialog>
   )
 }
 
@@ -183,9 +211,12 @@ function FullCall({ now }: { now: Call }) {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if ((event.target as HTMLElement).matches('input, textarea')) return
-      if (event.key === 'm') void setMic(!now.mic)
-      if (event.key === 'v') void setCamera(!now.camera)
+      // In the window with the devices a letter picks one of them, and Escape closes that window only.
+      if ((event.target as HTMLElement).closest('dialog, input, textarea, select')) return
+      // Ctrl V pastes, and nobody expects the camera to go on with it. A key that is held is one press.
+      const alone = !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat
+      if (alone && letterOf(event) === 'm') void setMic(!now.mic)
+      if (alone && letterOf(event) === 'v') void setCamera(!now.camera)
       if (event.key === 'Escape') call.set((value) => value && { ...value, small: true })
     }
     addEventListener('keydown', onKey)

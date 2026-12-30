@@ -3,7 +3,7 @@ import { type ButtonHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, ty
 import { createPortal } from 'react-dom'
 import { initials } from '../format'
 import { useFace } from '../media'
-import { toasts, useStore } from '../store'
+import { Store, toasts, useStore } from '../store'
 
 /** The mark: a nacre spiral on deep teal. Drawn here so that it can sit on any ground. */
 export function Mark({ size = 40, onDark }: { size?: number; onDark?: boolean }) {
@@ -108,6 +108,17 @@ const FIELDS = '.dialog-content :is(input:not([type=checkbox], [type=radio], [ty
  *  Safari and the app on a Mac tell of the Enter that ends it only by its number. */
 export const composing = (event: ReactKeyboardEvent) => event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229
 
+/** Goes up when a window opens or closes that lies over all others, whatever their z-index. */
+export const layers = new Store(0)
+export function modal(dialog: HTMLDialogElement) {
+  dialog.showModal()
+  layers.set((n) => n + 1)
+  return () => {
+    dialog.close()
+    layers.set((n) => n + 1)
+  }
+}
+
 /** A dialog that keeps the keyboard inside, closes with Escape and gives the focus back. */
 export function Dialog({ title, onClose, children, wide, footer }: { title: string; onClose?: () => void; children: ReactNode; wide?: boolean; footer?: ReactNode }) {
   const box = useRef<HTMLDialogElement>(null)
@@ -115,11 +126,11 @@ export function Dialog({ title, onClose, children, wide, footer }: { title: stri
   close.current = onClose
   useEffect(() => {
     const dialog = box.current!
-    dialog.showModal()
+    const shut = modal(dialog)
     // The browser picks the first button, which closes it. Whoever has a keyboard wants to type.
     // On a phone that would bring up the keyboard without being asked.
     if (!matchMedia('(pointer: coarse)').matches) (dialog.querySelector<HTMLElement>(FIELDS) ?? dialog.querySelector<HTMLElement>('.dialog-body'))?.focus()
-    return () => dialog.close()
+    return shut
   }, [])
   return (
     <dialog
@@ -143,6 +154,10 @@ export function Dialog({ title, onClose, children, wide, footer }: { title: stri
     </dialog>
   )
 }
+
+/** The letter that a shortcut goes by. On a Russian or a Greek keyboard the same key gives another one. */
+export const letterOf = ({ key, code }: { key: string; code: string }) =>
+  (/^[\x20-\x7e]$/.test(key) ? key : code === 'Comma' ? ',' : /^Key[A-Z]$/.test(code) ? code.slice(3) : '').toLowerCase()
 
 /** For a field that is the only one in its window. */
 export const onEnter = (act: () => unknown) => (event: ReactKeyboardEvent) => {
@@ -273,8 +288,16 @@ export function Menu({ at, entries, onClose, head }: { at: { x: number; y: numbe
 
 export function Toasts() {
   const all = useStore(toasts)
+  const layer = useStore(layers)
+  const box = useRef<HTMLDivElement>(null)
+  // Over the settings too. Else someone presses a button there, and what went wrong stands behind it.
+  useEffect(() => {
+    if (!box.current?.showPopover) return
+    if (box.current.matches(':popover-open')) box.current.hidePopover()
+    box.current.showPopover()
+  }, [layer])
   return (
-    <div className="toasts" role="status" aria-live="polite">
+    <div ref={box} className="toasts" popover="manual" role="status" aria-live="polite">
       {all.map((toast) => (
         <div key={toast.id} className={`toast ${toast.tone}`}>{toast.text}</div>
       ))}
@@ -291,4 +314,18 @@ export function Empty({ icon: Icon, title, children, action }: { icon?: LucideIc
       {action}
     </div>
   )
+}
+
+/** How tall the text box is by now, or what stands in its place. What floats over the messages, like a small call, stays above it. */
+export function measured(footer: HTMLElement | null) {
+  if (!footer) return
+  const { style } = document.documentElement
+  const tell = () => style.setProperty('--composer', `${footer.offsetHeight + parseFloat(getComputedStyle(footer).marginBottom)}px`)
+  const observer = new ResizeObserver(tell)
+  observer.observe(footer)
+  tell()
+  return () => {
+    observer.disconnect()
+    style.removeProperty('--composer')
+  }
 }

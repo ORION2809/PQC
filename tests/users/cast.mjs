@@ -1,7 +1,7 @@
 // Gives everyone an account and devices, in a world of their own.
 import { join } from 'node:path'
 import { Book } from './book.mjs'
-import { Dice, until } from './dice.mjs'
+import { Dice, until, wait } from './dice.mjs'
 import { Gadget } from './gadget.mjs'
 import { Phone } from './phone.mjs'
 import { MOVES } from './moves.mjs'
@@ -16,7 +16,7 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
   const world = await stack(join(out, 'world'), { offset, many })
   const book = new Book(world)
   const people = {}
-  const context = { world, book, people, lose, signIn, password: (owner) => owner.password ?? PASSWORD }
+  const context = { world, book, people, lose, signIn, quiet, password: (owner) => owner.password ?? PASSWORD }
   const hear = (g, one) => { book.heard(g, one); heard(g, one) }
   async function gadget(owner, size, name) {
     const one = ['android', 'ios'].includes(size)
@@ -41,6 +41,7 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     await page.getByLabel('Your name').fill(owner.name)
     await page.getByLabel('Username').fill(id)
     await page.getByLabel('Password').fill(PASSWORD)
+    if (await page.getByLabel('Again').count()) await page.getByLabel('Again').fill(PASSWORD)
     await first.button('Create account').click()
     await first.button('Create recovery key').click({ timeout: 60_000 })
     owner.key = await keep(first)
@@ -59,11 +60,23 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     return owner
   }
   /** Shows the recovery key, checks it like the app asks, and says it. */
+  /** A call can come in at any moment, and stands over everything. */
+  async function quiet(g) {
+    if ((await g.look()).incoming) await g.page.getByTestId('incoming').last().getByRole('button', { name: 'Decline' }).click({ timeout: 3000 }).catch(() => {})
+  }
+  /** Making a key again takes the password. */
+  async function proves(g) {
+    const field = g.page.getByLabel('Your password')
+    if (!(await field.count())) return
+    await quiet(g); await field.fill(g.owner.password ?? PASSWORD); await g.button('Go on').click(); await wait(1000)
+  }
   async function keep(g) {
     await g.page.getByTestId('recovery-key').waitFor({ timeout: 60_000 })
+    await quiet(g)
     const key = (await g.page.getByTestId('recovery-key').locator('span').allTextContents()).join(' ')
     await g.page.getByRole('button', { name: 'I kept it' }).click()
     await g.page.getByLabel('Last group').fill(key.split(' ').at(-1))
+    await quiet(g)
     await g.button('Done').click()
     await g.page.getByRole('heading', { name: 'Chats' }).waitFor({ timeout: 30_000 })
     return key
@@ -93,12 +106,24 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     await signIn(one)
     return one
   }
+  /** Goes on where someone was interrupted: at the sign-in, or before a new recovery key was kept. */
+  async function resume(g) {
+    const { state } = await g.look()
+    if (['signed_out', 'needs_approval'].includes(state) && g.owner.key) return signIn(g).then(() => 'signed in again')
+    if (state !== 'needs_recovery' || !g.owner.key) return null
+    const create = g.button('Create recovery key'), shown = g.page.getByTestId('recovery-key')
+    await until(async () => { await proves(g); if (await create.count() && await create.isEnabled()) await create.click({ timeout: 2000 }).catch(() => {}); return shown.count() }, 60_000, 2000)
+    g.owner.key = await keep(g)
+    return 'kept a new recovery key'
+  }
   /** Signs out and in again with the recovery key: a lost phone, and a new one. */
   async function lose(g) {
     g.engine.line.set('good')
     await g.home()
     await g.button('Settings').last().click()
     await g.page.locator('.settings .row', { hasText: 'Sign out' }).click()
+    // A second press at the same place counts only after a moment.
+    await wait(400)
     await g.button('Sign out').last().click()
     await g.button('Create account').waitFor({ timeout: 30_000 })
     await signIn(g)
@@ -110,9 +135,12 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
   /** Starts a chat for two, or a group, and waits until everyone is in it. */
   const together = async (first, others, name) => {
     const [g] = first.gadgets
-    await move(g, name ? 'newgroup' : 'newchat', name ? { name, who: others.map((one) => one.user) } : { who: others[0].user })
-    await until(async () => (await g.look()).open, 15_000)
-    const { room } = await g.look()
+    // On a wide window the chat before it stays open for a moment.
+    const before = (await g.look()).room
+    const said = await move(g, name ? 'newgroup' : 'newchat', name ? { name, who: others.map((one) => one.user) } : { who: others[0].user })
+    if (said?.note) throw new Error(said.note)
+    const room = await until(async () => { const now = await g.look(); return now.open && now.room !== before && now.room }, name ? 15_000 : 6000) || (!name && before)
+    if (!room) throw new Error('the new chat didn’t open')
     for (const one of others) {
       const [phone] = one.gadgets
       if (!(await until(async () => (await phone.look()).invites, 20_000))) throw new Error(`${one.id} got no invitation`)
@@ -126,5 +154,5 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     return room
   }
   const close = async () => { await Promise.all(Object.values(people).flatMap((one) => one.gadgets).map((g) => g.close())); await world.close() }
-  return { world, book, people, context, register, blank, another, signIn, keep, lose, move, add, together, close }
+  return { world, book, people, context, register, blank, another, signIn, resume, quiet, keep, lose, move, add, together, close }
 }

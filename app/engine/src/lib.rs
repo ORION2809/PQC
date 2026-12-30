@@ -41,7 +41,10 @@ use std::{
 };
 
 use futures_util::future::BoxFuture;
-use matrix_sdk::Client;
+use matrix_sdk::{
+    Client,
+    ruma::{OwnedRoomId, OwnedUserId},
+};
 use matrix_sdk_ui::sync_service::SyncService;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -110,6 +113,9 @@ pub(crate) struct Active {
     pub reacting: tokio::sync::Mutex<HashMap<String, u64>>,
     /// Whoever changes a draft that is kept takes turns.
     pub drafts: Mutex<()>,
+    /// Whoever starts a chat for two takes turns. The last one that was made, and with whom: until
+    /// the server has told about it, nothing else says so.
+    pub starting: Mutex<Option<(OwnedUserId, OwnedRoomId, Instant)>>,
     tasks: std::sync::Mutex<Vec<AbortHandle>>,
 }
 

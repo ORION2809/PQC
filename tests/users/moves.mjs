@@ -43,7 +43,10 @@ async function own(g, c, test) {
 const settings = async (g, page) => {
   await g.home()
   await g.button('Settings').last().click()
-  if (page) await g.page.locator('.settings .row', { hasText: page }).first().click()
+  if (!page) return
+  await g.page.locator('.settings .row', { hasText: page }).first().click()
+  // What stands at the same place on that page doesn't hear a second press right after the first.
+  await wait(400)
 }
 const shut = async (g) => { for (let tries = 0; tries < 4 && (await g.look()).dialogs.length; tries++) { await g.page.keyboard.press('Escape'); await wait(120) } }
 async function details(g, room) {
@@ -100,10 +103,11 @@ export const MOVES = {
   reply: { often: 4, plan: async (g, c) => { const to = await own(g, c, () => true); return to && { room: to.room, event: to.event, text: message(c, g) } }, async go(g, { room, event, text }) { await at(g, room); await g.menu(event, 'Reply'); await write(g, text) } },
   edit: {
     often: 3, plan: async (g, c) => { const one = await own(g, c, (one) => one.own && !one.file && TOKEN.test(one.text)); return one && { room: one.room, event: one.event, text: `${words(g.owner.words, c.dice)} (changed ${c.dice.between(1, 99)}) #${TOKEN.exec(one.text)[1]}`.trim() } },
-    async go(g, { room, event, text }) {
+    async go(g, { room, event, text }, c) {
       await at(g, room)
       await g.menu(event, 'Edit')
       await g.field.fill(text)
+      c.book.mayChange(event, text)
       await g.button('Save').click()
     },
   },
@@ -137,7 +141,8 @@ export const MOVES = {
       const { draft: left } = await g.look()
       await g.field.fill('')
       if (entry === 'Reply' && during !== draft) return { finding: 'reply-after-edit', words: 'Picking “Reply” while changing a message leaves the old message’s text in the box, ready to be sent as the answer', seen: { during, draft } }
-      if (left !== draft) return { finding: 'draft-lost-in-edit', words: 'A half-written message is lost when one message is being changed and another one is picked', seen: { left, draft } }
+      // Something that a full disk gave back stands before it.
+      if (!(left === draft || left?.endsWith(`\n${draft}`))) return { finding: 'draft-lost-in-edit', words: 'A half-written message is lost when one message is being changed and another one is picked', seen: { left, draft } }
     },
   },
   delete: { often: 2, plan: async (g, c) => { const one = await own(g, c, (one) => one.own); return one && { room: one.room, event: one.event } }, async go(g, { room, event }) { await at(g, room); await g.menu(event, 'Delete for everyone'); await g.button('Delete').click(); await until(async () => !(await g.look()).dialogs.length, 12_000) } },
@@ -378,9 +383,27 @@ export const MOVES = {
       await settings(g, page)
       await wait(300)
       if (page === 'Appearance') await g.page.getByRole('radio').nth(tap % 3).click()
-      if (page === 'Notifications') { await g.page.getByRole('switch').nth(2).click(); await g.page.getByRole('switch').nth(2).click() }
+      if (page === 'Notifications') { await g.page.getByRole('switch').nth(2).click(); await wait(500); await g.page.getByRole('switch').nth(2).click() }
       if (page === 'Devices') await until(async () => (await g.page.locator('.settings .card').count()) > 0, 8000)
       await g.button('Back to settings').click()
+      await shut(g)
+    },
+  },
+  /** Stays in a window for a while, as people do. Whoever calls meanwhile has to reach them. */
+  linger: {
+    often: 0.8, plan: async (g, c) => ({ where: c.dice.pick(['Account', 'Appearance', 'New chat']), ms: c.dice.between(2000, 9000), answers: c.dice.chance(0.7) }),
+    async go(g, { where, ms, answers }) {
+      if (where === 'New chat') { await g.home(); await g.button('New chat').first().click() } else await settings(g, where)
+      for (const end = Date.now() + ms; Date.now() < end; await wait(400)) {
+        if (!(await g.look()).incoming) continue
+        await wait(600)
+        const card = g.page.getByTestId('incoming').last().getByRole('button', { name: answers ? 'Answer' : 'Decline' })
+        const reached = await card.click({ timeout: 4000 }).then(() => true, () => false)
+        // It can have ended in that moment.
+        if (!reached && (await g.look()).incoming) throw new Error('a call can’t be answered over an open window')
+        if (reached && answers) await until(async () => (await g.look()).call, 8000)
+        break
+      }
       await shut(g)
     },
   },
@@ -422,6 +445,7 @@ export const MOVES = {
         await settings(g, 'Account')
         await g.page.getByLabel('Password now').fill(c.password(g.owner))
         await g.page.getByLabel('New password').fill(next)
+        await g.page.getByLabel('Again').fill(next)
         if (rest) await g.page.getByRole('switch', { name: /Sign out my other/ }).click()
         await g.button('Change password').click()
         const said = await until(async () => (await g.page.getByText('Your password is changed').count()) ? 'changed' : (await g.page.locator('.settings .field-error, .settings [role=alert]').allTextContents()).join(' ') || null, 60_000)
@@ -460,10 +484,10 @@ export const MOVES = {
       await shown.waitFor({ timeout: 5000 })
       const key = (await shown.locator('span').allTextContents()).join(' ')
       if (key === g.owner.key) return { finding: 'key-stays', words: 'The new recovery key is the old one', private: true }
-      await g.page.getByRole('button', { name: 'I kept it' }).click()
+      await c.quiet(g); await g.page.getByRole('button', { name: 'I kept it' }).click()
       await g.page.getByLabel('Last group').fill(key.split(' ').at(-1))
       g.owner.key = key
-      await g.button('Done').click()
+      await c.quiet(g); await g.button('Done').click()
       await shut(g)
     },
   },
@@ -475,6 +499,8 @@ export const MOVES = {
       if (!other || other.borrowed) throw new Skip('the other device is busy')
       other.borrowed = true
       try {
+        // What it still sends goes with it, as on a phone that somebody else signs out.
+        await until(async () => !(await other.look()).waiting.length, 8000); await wait(4000)
         const id = await other.page.evaluate(() => window.ear.run('trust.devices').then((all) => all.devices.find((one) => one.this).id))
         const before = await g.page.evaluate(() => window.ear.run('trust.devices').then((all) => all.devices.map((one) => one.id)))
         if (!before.includes(id)) return { finding: 'device-missing', words: 'The list of devices leaves one out', seen: { id, before } }
@@ -497,7 +523,7 @@ export const MOVES = {
         if (what === 'escape') { await g.page.keyboard.press('Escape'); continue }
         if (what === 'back') { await g.page.evaluate(() => (window.nacreBack ? window.nacreBack() : history.back())); continue }
         await g.page.evaluate((where) => {
-          const top = [...document.querySelectorAll('dialog[open]')].at(-1) ?? document.querySelector('.menu') ?? document.body
+          const top = [...document.querySelectorAll('dialog[open]:not(.incoming)')].at(-1) ?? document.querySelector('.menu') ?? document.body
           const all = [...top.querySelectorAll('button, [role=button], [role=switch], input[type=checkbox]')].filter((one) => one.getClientRects().length && !one.disabled && !/Sign out|Delete|Leave|Remove|Block|call|Answer|Decline|Get new keys|Start over|recovery|Send|Lock now|Turn|Accept|Attach|picture|camera|Don’t send|Save|Create|Forward|Record|Verify|Approve|Install|asked them|person|admin/i.test(`${one.textContent} ${one.getAttribute('aria-label')} ${one.className}`))
           all[Math.floor(where * all.length)]?.click()
         }, where)

@@ -1,30 +1,44 @@
 import type { Content, FileInfo, Keys, Person } from './types'
 
-const time = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
-const weekday = new Intl.DateTimeFormat(undefined, { weekday: 'long' })
-const shortDay = new Intl.DateTimeFormat(undefined, { weekday: 'short' })
-const date = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'long', year: 'numeric' })
-const shortDate = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' })
-const full = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short' })
+const made = () => ({
+  time: new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }),
+  weekday: new Intl.DateTimeFormat(undefined, { weekday: 'long' }),
+  shortDay: new Intl.DateTimeFormat(undefined, { weekday: 'short' }),
+  date: new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'long', year: 'numeric' }),
+  shortDate: new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' }),
+  longAgo: new Intl.DateTimeFormat(undefined, { month: 'short', year: 'numeric' }),
+  full: new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short' }),
+})
+type Format = keyof ReturnType<typeof made>
+let formats = made()
+let zone = formats.time.resolvedOptions().timeZone
+/** Each of these keeps the time zone in which it was made. Says whether the person has gone to another one. */
+export function travelled() {
+  const now = new Intl.DateTimeFormat().resolvedOptions().timeZone
+  if (now === zone) return false
+  zone = now
+  formats = made()
+  return true
+}
 
 /** A server can write any number as the time of a message, and dates end somewhere. */
 const real = (at: number) => Math.abs(at) <= 8.64e15
-const write = (format: Intl.DateTimeFormat, at: number) => (real(at) ? format.format(at) : '–')
+const write = (format: Format, at: number) => (real(at) ? formats[format].format(at) : '–')
 
 const daysAgo = (at: number) => {
   const start = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime()
   return Math.round((start(new Date()) - start(new Date(at))) / 86_400_000)
 }
 
-export const clock = (at: number) => write(time, at)
-export const exactly = (at: number) => write(full, at)
+export const clock = (at: number) => write('time', at)
+export const exactly = (at: number) => write('full', at)
 export const machine = (at: number) => (real(at) ? new Date(at).toISOString() : undefined)
 
 export function day(at: number): string {
   const ago = daysAgo(at)
   if (ago === 0) return 'Today'
   if (ago === 1) return 'Yesterday'
-  return ago > 1 && ago < 7 ? write(weekday, at) : write(date, at)
+  return ago > 1 && ago < 7 ? write('weekday', at) : write('date', at)
 }
 
 /** For the chat list: as short as it can be. */
@@ -32,7 +46,9 @@ export function when(at: number): string {
   const ago = daysAgo(at)
   if (ago <= 0) return clock(at)
   if (ago === 1) return 'Yesterday'
-  return ago < 7 ? write(shortDay, at) : write(shortDate, at)
+  if (ago < 7) return write('shortDay', at)
+  // The same day comes back every year.
+  return write(ago < 300 ? 'shortDate' : 'longAgo', at)
 }
 
 export function length(ms: number): string {
@@ -81,17 +97,18 @@ export const disappearChoices: [number, string][] = [
 export const disappearWords = (seconds: number | null) =>
   disappearChoices.find(([value]) => value === (seconds ?? 0))?.[1] ?? `${seconds} seconds`
 
-/** One line that says what a message holds. */
+/** One line that says what a message holds. Of a long text, more than fits anywhere. */
 export function gist(content: Content | undefined, me: string | undefined, sender?: string, name?: string | null): string {
+  const text = content?.text && [...content.text.slice(0, 1000)].slice(0, 400).join('')
   if (!content) return 'Message'
   const who = content.person === me ? 'You' : (content.person_name ?? shortName(content.person ?? sender ?? ''))
   switch (content.kind) {
     case 'message':
       if (content.type !== 'text') {
         const kind = FILE_WORDS[content.type ?? 'file'] ?? 'File'
-        return content.text ? `${kind}: ${content.text}` : content.type === 'file' ? (content.file?.name ?? kind) : kind
+        return text ? `${kind}: ${text}` : content.type === 'file' ? (content.file?.name ?? kind) : kind
       }
-      return content.text ?? ''
+      return text ?? ''
     case 'deleted':
       return 'Message deleted'
     case 'disappeared':

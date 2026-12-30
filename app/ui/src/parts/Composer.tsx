@@ -2,26 +2,12 @@ import { ArrowUp, Check, Hourglass, Mic, Paperclip, Smile, Trash2, X } from 'luc
 import { type ClipboardEvent, type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
-import { prepare, type Ready, VoiceRecorder } from '../media'
-import { fileName } from '../names'
-import { app, attempt, draftOf, handOver, keepDraft, say, useStore } from '../store'
+import { hush, prepare, type Ready, VoiceRecorder } from '../media'
+import { fileName, folded, mentionedIn } from '../names'
+import { app, attempt, draftOf, handOver, keepDraft, keepVoice, say, sendVoice, unsentVoices, useStore } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
-import { Avatar, Button, composing, Dialog, IconButton } from './basics'
+import { Avatar, Button, composing, Dialog, IconButton, measured, onEnter } from './basics'
 import { EmojiPicker } from './Emoji'
-
-/** How tall the text box is by now. What floats over the messages stays above it. */
-function measured(footer: HTMLElement | null) {
-  if (!footer) return
-  const { style } = document.documentElement
-  const tell = () => style.setProperty('--composer', `${footer.offsetHeight}px`)
-  const observer = new ResizeObserver(tell)
-  observer.observe(footer)
-  tell()
-  return () => {
-    observer.disconnect()
-    style.removeProperty('--composer')
-  }
-}
 
 export type Editing = { kind: 'reply' | 'edit'; item: Item } | null
 
@@ -31,10 +17,14 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   const me = useStore(app).user_id
   const [text, setText] = useState(() => draftOf(room.id))
   const [files, setFiles] = useState<File[]>([])
+  const waiting = useRef(files)
+  waiting.current = files
   const [emoji, setEmoji] = useState(false)
   const [voice, setVoice] = useState<VoiceRecorder | null>(null)
+  const [unsent, setUnsent] = useState(() => unsentVoices.get(room.id) ?? null)
   const [asking, setAsking] = useState<{ word: string; start: number } | null>(null)
   const [choice, setChoice] = useState(0)
+  /** Whom the person picked from the list, and as whom. */
   const mentions = useRef(new Map<string, string>())
   const box = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
@@ -44,17 +34,22 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   const before = useRef<Editing>(null)
   /** What someone made of a message, when the change didn't go through. */
   const again = useRef(new Map<string, string>())
-  // The microphone goes off with the view: another chat, the lock, a warning in its place.
+  /** Messages the engine didn't take, as they stand at the top of the box, and how many were sent. */
+  const back = useRef<{ number: number; words: string }[]>([])
+  const count = useRef(0)
+  // The microphone goes off with the view: another chat, the lock, a warning in its place. Except
+  // for the lock, what was said stays.
   const recording = useRef<VoiceRecorder | null>(null)
   const gone = useRef(false)
   useEffect(() => {
     gone.current = false
     return () => {
       gone.current = true
-      void recording.current?.cancel()
+      if (recording.current) void keepVoice(room.id, recording.current)
     }
   }, [])
   async function record() {
+    hush()
     const voice = await attempt(VoiceRecorder.start(() => {}))
     if (gone.current) return void voice?.cancel()
     recording.current = voice ?? null
@@ -111,8 +106,15 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   const disappearing = info ? (info.disappearing ?? 0) : undefined
   const people = info?.people.filter((person) => !person.me && !person.invited) ?? []
   const suggestions = asking && !room.direct
-    ? people.filter((person) => (person.name ?? shortName(person.user_id)).toLowerCase().startsWith(asking.word.toLowerCase())).slice(0, 5)
+    ? people.filter((person) => folded(person.name ?? shortName(person.user_id)).startsWith(folded(asking.word))).slice(0, 5)
     : []
+
+  // Without the list too: a draft doesn't remember what was picked, and some people type faster.
+  const mentionsOf = (words: string) => room.direct ? [] : mentionedIn(
+    words,
+    [...mentions.current].map(([user, name]) => ({ user, names: [name] })),
+    people.map(({ user_id: user, name }) => ({ user, names: [name ?? '', shortName(user)] })),
+  )
 
   function write(value: string, caret: number) {
     setText(value)
@@ -128,7 +130,7 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
   function mention(index: number) {
     const person = suggestions[index]
     const name = person.name ?? shortName(person.user_id)
-    mentions.current.set(name, person.user_id)
+    mentions.current.set(person.user_id, name)
     setText(`${text.slice(0, asking!.start)}@${name} ${text.slice(asking!.start + asking!.word.length + 1)}`)
     setAsking(null)
     box.current?.focus()
@@ -143,28 +145,39 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
       const { event, transaction } = editing.item
       onEditing(null)
       if (words === editing.item.text) return
-      const changed = await attempt(run('timeline.edit', { room: room.id, event, transaction, text: words }).then(() => true))
+      const changed = await attempt(run('timeline.edit', { room: room.id, event, transaction, text: words, mentions: mentionsOf(words) }).then(() => true))
       if (changed || !latest.current.here) return
       // Whoever writes something else by now keeps the box. The words wait for the next “Edit”.
       again.current.set(nameOfItem(editing.item), words)
       if (!latest.current.editing && !latest.current.text) onEditing({ ...editing })
       return
     }
-    const mentioned = [...mentions.current].filter(([name]) => words.includes(`@${name}`)).map(([, user]) => user)
+    const mentioned = mentionsOf(words)
     const reply_to = editing?.item.event
-    const names = new Map(mentions.current)
+    const picked = new Map(mentions.current)
+    const number = ++count.current
     setText('')
+    latest.current.text = ''
     onEditing(null)
     mentions.current.clear()
     const sent = await handOver(room.id, words, () => attempt(run('timeline.send', { room: room.id, text: words, reply_to, mentions: mentioned, disappearing }).then(() => true)))
     if (sent) return
-    // It goes back into the box, before what was typed since.
-    names.forEach((user, name) => mentions.current.set(name, user))
-    const before = (now: string) => (now ? `${words}\n${now}` : words)
+    // It goes back into the box, before what was typed since. Of several, the first one stays on top.
+    picked.forEach((name, user) => mentions.current.set(user, name))
+    const before = (now: string) => {
+      const top = back.current.map((one) => one.words).join('\n')
+      const stands = top !== '' && (now === top || now.startsWith(`${top}\n`))
+      back.current = [...(stands ? back.current : []), { number, words }].toSorted((a, b) => a.number - b.number)
+      return [...back.current.map((one) => one.words), stands ? now.slice(top.length + 1) : now].filter(Boolean).join('\n')
+    }
+    const { here, editing: doing, text: now } = latest.current
     // A message that is being changed has the box now.
-    if (latest.current.here && latest.current.editing?.kind === 'edit') kept.current = before(kept.current)
-    else if (latest.current.here) setText(before)
-    else keepDraft(room.id, [words, draftOf(room.id)].filter(Boolean).join('\n'), 0)
+    if (here && doing?.kind === 'edit') kept.current = before(kept.current)
+    else if (here) {
+      setText((latest.current.text = before(now)))
+      // It was an answer, and still is one.
+      if (editing && !doing && !now) onEditing(editing)
+    } else keepDraft(room.id, before(draftOf(room.id)), 0)
   }
 
   /** Puts something where the cursor is. */
@@ -200,8 +213,10 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
 
   const add = (list: FileList | File[] | null | undefined) => {
     if (!list?.length) return
-    if (list.length > MOST_FILES) say(`${MOST_FILES} files can go at a time, so the last ${list.length - MOST_FILES} are left out.`, 'error')
-    setFiles([...list].slice(0, MOST_FILES))
+    // Whoever drags a second photo into the window wants to send both.
+    const all = [...waiting.current, ...list]
+    if (all.length > MOST_FILES) say(`${MOST_FILES} files can go at a time, so the last ${all.length - MOST_FILES} are left out.`, 'error')
+    setFiles((waiting.current = all.slice(0, MOST_FILES)))
   }
   const onPaste = (event: ClipboardEvent) => {
     const { files } = event.clipboardData
@@ -227,12 +242,34 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
     }
   }, [])
 
+  async function sendSound(ready: Ready) {
+    const answered = editing
+    onEditing(null)
+    setUnsent(null)
+    const sent = await sendVoice(room.id, ready, { reply_to: answered?.item.event, disappearing })
+    if (sent || !latest.current.here) return
+    setUnsent(unsentVoices.get(room.id) ?? null)
+    if (answered && !latest.current.editing) onEditing(answered)
+  }
   if (voice) {
-    return <Recording voice={voice} onEnd={async (ready) => {
+    return <Recording voice={voice} onStop={() => (recording.current = null)} onEnd={(ready) => {
       setVoice(null)
-      if (ready) await attempt(run('timeline.send_file', { room: room.id, reply_to: editing?.item.event, disappearing, ...ready }))
-      onEditing(null)
+      if (ready) void sendSound(ready)
+      else onEditing(null)
     }} />
+  }
+  // Whoever spoke for three minutes doesn't want to say it all again.
+  if (unsent && editing?.kind !== 'edit') {
+    return (
+      <footer className="composer" ref={measured}>
+        <div className="composer-line recording" role="status">
+          <IconButton icon={Trash2} label="Throw away" onClick={() => { unsentVoices.delete(room.id); setUnsent(null); onEditing(null) }} />
+          <span className="recording-time">{length(unsent.duration ?? 0)}</span>
+          <span className="recording-words">Not sent</span>
+          <IconButton icon={ArrowUp} label="Send voice message" look="send" onClick={() => sendSound(unsent)} />
+        </div>
+      </footer>
+    )
   }
   return (
     <footer className="composer" ref={measured}>
@@ -281,33 +318,40 @@ export function Composer({ room, info, editing, onEditing, nameOf }: { room: Roo
         )}
       </div>
       {emoji && <EmojiPicker onClose={() => setEmoji(false)} onPick={insert} />}
-      {files.length > 0 && <SendFiles files={files} onLeft={setFiles} room={room} disappearing={disappearing} replyTo={editing?.item.event} onClose={() => { setFiles([]); onEditing(null) }} />}
+      {files.length > 0 && <SendFiles files={files} onLeft={setFiles} room={room} disappearing={disappearing} replyTo={editing?.kind === 'reply' ? editing.item.event : null} onClose={() => { setFiles([]); if (editing?.kind === 'reply') onEditing(null) }} />}
     </footer>
   )
 }
 
-function Recording({ voice, onEnd }: { voice: VoiceRecorder; onEnd: (ready: Ready | null) => void }) {
+/** `onStop`: sent or thrown away. The sound may take a moment to be ready after that. */
+function Recording({ voice, onStop, onEnd }: { voice: VoiceRecorder; onStop: () => void; onEnd: (ready: Ready | null) => void }) {
   const [, tick] = useState(0)
   useEffect(() => {
     const timer = setInterval(() => tick((n) => n + 1), 200)
     return () => clearInterval(timer)
   }, [])
   const elapsed = voice.elapsed()
+  // Two quick taps are one.
+  const ending = useRef(false)
+  const end = (work: () => Promise<Ready | null>) => async () => {
+    if (ending.current) return
+    ending.current = true
+    onStop()
+    onEnd((await attempt(work())) ?? null)
+  }
   return (
     <footer className="composer" ref={measured}>
       <div className="composer-line recording" role="status">
-        <IconButton icon={Trash2} label="Throw away" onClick={async () => { await voice.cancel(); onEnd(null) }} />
+        <IconButton icon={Trash2} label="Throw away" onClick={end(async () => { await voice.cancel(); return null })} />
         <span className="recording-dot" aria-hidden />
         <span className="recording-time">{length(elapsed)}</span>
         <span className="recording-words">Recording</span>
-        <IconButton icon={ArrowUp} label="Send voice message" look="send" onClick={async () => {
-          if (voice.elapsed() < 600) {
-            await voice.cancel()
-            say('That was too short to send.')
-            return onEnd(null)
-          }
-          onEnd(await voice.finish())
-        }} />
+        <IconButton icon={ArrowUp} label="Send voice message" look="send" onClick={end(async () => {
+          if (voice.elapsed() >= 600) return voice.finish()
+          await voice.cancel()
+          say('That was too short to send.')
+          return null
+        })} />
       </div>
     </footer>
   )
@@ -332,6 +376,9 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
   }, [files])
 
   const sending = useRef(false)
+  /** Another one can come while the first ones go out. */
+  const now = useRef(files)
+  now.current = files
   const went = useRef(false)
   const answers = useRef(replyTo)
   const open = useRef(true)
@@ -368,7 +415,7 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
       }
     }
     // Those that didn't go, also from an earlier try.
-    const rest = files.filter((file) => !these.includes(file) || left.includes(file) || unclear.includes(file))
+    const rest = now.current.filter((file) => !these.includes(file) || left.includes(file) || unclear.includes(file))
     if (!rest.length) return onClose()
     setCaption(words)
     onLeft(rest)
@@ -411,7 +458,7 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
           </figure>
         ))}
       </div>
-      <input value={caption} onChange={(event) => setCaption(event.target.value)} placeholder="Add a caption" aria-label="Caption" onKeyDown={(event) => event.key === 'Enter' && send()} autoFocus />
+      <input value={caption} onChange={(event) => setCaption(event.target.value)} placeholder="Add a caption" aria-label="Caption" onKeyDown={onEnter(send)} autoFocus />
       {pictures && (
         <label className="check"><input type="checkbox" checked={original} onChange={(event) => setOriginal(event.target.checked)} />
           <span>Send the original<small>It keeps what the camera wrote into it, like the place and the device.</small></span></label>

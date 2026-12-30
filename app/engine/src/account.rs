@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use futures_util::StreamExt;
 use matrix_sdk::{
     Client, SessionChange, SqliteStoreConfig,
     authentication::{SessionTokens, matrix::MatrixSession},
@@ -25,7 +26,10 @@ use matrix_sdk::{
     search_index::SearchIndexStoreKind,
 };
 use matrix_sdk_base::crypto::{CollectStrategy, DecryptionSettings, TrustRequirement};
-use matrix_sdk_ui::sync_service::{State as SyncState, SyncService};
+use matrix_sdk_ui::{
+    encryption_sync_service::EncryptionSyncService,
+    sync_service::{State as SyncState, SyncService},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
@@ -37,6 +41,9 @@ use crate::{
     done, parse,
     vault::Secret,
 };
+
+/// How long signing out waits for keys that are on their way.
+const KEYS_ON_THE_WAY: Duration = Duration::from_secs(5);
 
 /// What someone asked for when the connection broke off.
 #[derive(PartialEq)]
@@ -193,8 +200,19 @@ impl Engine {
                 done()
             }
             "app.lock" => {
+                #[derive(Deserialize)]
+                struct Lock {
+                    /// The last words that aren't saved yet. A phone can stop the page between two
+                    /// commands, and then the app would stay open.
+                    draft: Option<Value>,
+                }
+                let Lock { draft } = parse(args)?;
                 let _guard = self.0.switching.lock().await;
                 if self.0.vault.has_passcode()? {
+                    if let Some(draft) = draft {
+                        let saved = Box::pin(self.save_draft(draft));
+                        let _ = tokio::time::timeout(Duration::from_secs(2), saved).await;
+                    }
                     self.close().await;
                     *self.0.key.write().await = None;
                     self.emit("app.state", self.state().await?);
@@ -263,6 +281,7 @@ impl Engine {
                 };
                 let _ = self.leave_call(&active).await;
                 active.sync.stop().await;
+                let _ = tokio::time::timeout(KEYS_ON_THE_WAY, last_keys(&active)).await;
                 // The newest keys may not be in the backup yet, and this is the
                 // last chance.
                 let last = async {
@@ -279,6 +298,16 @@ impl Engine {
                 drop(active);
                 self.wipe().await?;
                 Some(json!({ "reached_server": reached }))
+            }
+            // What someone wrote and what hasn't been sent goes with the account.
+            "account.unsent" => {
+                let active = self.active().await?;
+                let store = active.client.state_store();
+                let mut unsent = 0;
+                for room in store.load_rooms_with_unsent_requests().await? {
+                    unsent += store.load_send_queue_requests(&room).await?.len();
+                }
+                Some(json!({ "unsent": unsent }))
             }
             "account.change_password" => {
                 let ChangePassword {
@@ -304,14 +333,18 @@ impl Engine {
                 }
                 let mut result = change(&old).await;
                 // Without an answer nobody knows which password counts now. The server takes the
-                // new one from whoever shows the new one, so that is how it says.
+                // new one from whoever shows the new one, so that is how it says. The first try can
+                // still be on its way there: too late for this question, and in time to make the old
+                // password wrong. So the new one is shown once more.
                 if result.as_ref().is_err_and(|error| error.code == "offline") {
-                    result = patiently!(change(&new));
-                    if result
-                        .as_ref()
-                        .is_err_and(|error| error.code == "wrong_password")
-                    {
-                        result = change(&old).await;
+                    for known in [&new, &old, &new] {
+                        result = patiently!(change(known));
+                        if !result
+                            .as_ref()
+                            .is_err_and(|error| error.code == "wrong_password")
+                        {
+                            break;
+                        }
                     }
                 }
                 result?;
@@ -624,7 +657,7 @@ impl Engine {
         self.must_be_signed_out().await?;
         let this = Unfinished {
             server: args.server.trim().to_owned(),
-            username: args.username.trim().to_lowercase(),
+            username: new_name(&args.username),
             password: Zeroizing::new(args.password.clone()),
         };
         let before = self.0.unfinished.lock().expect("not poisoned").take();
@@ -645,7 +678,7 @@ impl Engine {
                 let device = args.device.clone().unwrap_or_else(default_device_name);
                 let login = client
                     .matrix_auth()
-                    .login_username(args.username.trim().to_lowercase(), &args.password)
+                    .login_username(new_name(&args.username), &args.password)
                     .initial_device_display_name(&device)
                     .request_refresh_token()
                     .send();
@@ -698,7 +731,7 @@ impl Engine {
 
     async fn ask_for_account(&self, client: &Client, args: &Register) -> Result<()> {
         let mut request = assign!(register::v3::Request::new(), {
-            username: Some(args.username.trim().to_lowercase()),
+            username: Some(new_name(&args.username)),
             password: Some(args.password.clone()),
             initial_device_display_name: Some(args.device.clone().unwrap_or_else(default_device_name)),
             refresh_token: true,
@@ -755,7 +788,7 @@ impl Engine {
         let device = args.device.unwrap_or_else(default_device_name);
         client
             .matrix_auth()
-            .login_username(args.username.trim(), &args.password)
+            .login_username(known_name(&args.username), &args.password)
             .initial_device_display_name(&device)
             .request_refresh_token()
             .send()
@@ -967,6 +1000,7 @@ impl Engine {
             missing: Default::default(),
             reacting: Default::default(),
             drafts: Default::default(),
+            starting: Default::default(),
             tasks: Default::default(),
         });
 
@@ -1299,6 +1333,22 @@ async fn sign_out_others_of(client: &Client, password: &str) -> Result<()> {
     Ok(())
 }
 
+/// Fetches the keys that wait for this device on the server, before it goes. What came while it had
+/// no connection could never be opened otherwise, not even on the next device: nobody else puts
+/// these keys into the backup.
+async fn last_keys(active: &Active) {
+    let Some(permit) = active.sync.try_get_encryption_sync_permit() else {
+        return;
+    };
+    let timeouts = Some((Duration::ZERO, KEYS_ON_THE_WAY));
+    let Ok(service) = EncryptionSyncService::new(active.client.clone(), timeouts).await else {
+        return;
+    };
+    // Each brings up to a hundred.
+    let mut answers = std::pin::pin!(service.run_iterations(permit).take(5));
+    while let Some(Ok(())) = answers.next().await {}
+}
+
 fn is_short(passcode: &str) -> bool {
     passcode.chars().count() < 6
 }
@@ -1387,9 +1437,47 @@ fn next_step<'a>(flows: &[Vec<&str>], done: &[&str], code: Option<&'a str>) -> R
     }
 }
 
+/// A username as people type it at the sign-in: “@ann”, “ann:example.org” and “ann@example.org” are ann.
+fn known_name(typed: &str) -> String {
+    let typed = typed.trim();
+    let name = typed.strip_prefix('@').unwrap_or(typed);
+    match name.split_once([':', '@']) {
+        Some((name, server)) if !name.is_empty() && !server.is_empty() => {
+            format!("@{}:{server}", name.to_lowercase())
+        }
+        _ => name.to_owned(),
+    }
+}
+
+/// The username of a new account, without what only a whole address has.
+fn new_name(typed: &str) -> String {
+    let typed = typed.trim();
+    let name = match typed.strip_prefix('@') {
+        Some(address) => address.split(':').next().unwrap_or(address),
+        None => typed,
+    };
+    name.to_lowercase()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_username_is_understood_as_people_type_it() {
+        for typed in [" ann", "@ann"] {
+            assert_eq!(known_name(typed), "ann");
+        }
+        for typed in ["@Ann:example.org", "ann:example.org", "ann@example.org"] {
+            assert_eq!(known_name(typed), "@ann:example.org");
+        }
+        for typed in ["Ann ", "@ann", "@ann:example.org"] {
+            assert_eq!(new_name(typed), "ann");
+        }
+        // These aren't names, and the server says so.
+        assert_eq!(new_name("ann smith"), "ann smith");
+        assert_eq!(known_name("ann:"), "ann:");
+    }
 
     #[tokio::test]
     async fn a_device_without_its_key_starts_again_only_when_told() {

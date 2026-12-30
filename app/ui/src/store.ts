@@ -2,8 +2,8 @@
 import { shortName } from './format'
 import { useSyncExternalStore } from 'react'
 import { type Change, changed } from './changes'
-import { listen, run, words } from './engine'
-import { forgetMedia } from './media'
+import { code, listen, run, words } from './engine'
+import { forgetMedia, type Ready, type VoiceRecorder } from './media'
 import type { AppState, Item, MediaSource, Ringing, RoomSummary, Verification } from './types'
 
 export class Store<T> {
@@ -52,7 +52,9 @@ export const openRoom = new Store<string | null>(null)
 export const wantedEvent = new Store<string | null>(null)
 export const typing = new Store<Record<string, string[]>>({})
 export const verification = new Store<Verification | null>(null)
-export const ringing = new Store<Ringing | null>(null)
+/** Who is calling. Two people can call at the same time: the newest is on top, and then the other one again. */
+export const ringing = new Store<Ringing[]>([])
+export const stopRinging = (ring: Ringing) => ringing.set((all) => all.filter((one) => one !== ring))
 export const toasts = new Store<{ id: number; text: string; tone: 'info' | 'error' }[]>([])
 /** Goes up when someone's identity changed or was accepted, so that views look again. */
 export const identities = new Store(0)
@@ -128,6 +130,14 @@ function saveDraft(room: string) {
   }
   run('timeline.save_draft', { room, text: toKeep(room) }).then(over, over)
 }
+/** What was typed in the last moment and isn't saved yet. Whoever takes it here saves it. */
+export function unsaved() {
+  if (!saving) return undefined
+  const { room, timer } = saving
+  clearTimeout(timer)
+  saving = null
+  return { room, text: toKeep(room) }
+}
 /** Gives words to the engine, and says whether it took them. Until then they're kept on this device. */
 export async function handOver(room: string, words: string, send: () => Promise<boolean | undefined>) {
   onItsWay.set(room, [...(onItsWay.get(room) ?? []), words])
@@ -144,6 +154,24 @@ export async function handOver(room: string, words: string, send: () => Promise<
   if (at >= 0) onItsWay.set(room, left.filter((_, index) => index !== at))
   if (sent && !CLOSED.includes(app.get().phase)) saveDraft(room)
   return sent
+}
+/** Voice messages that the engine didn't take. Each stays with its chat until it's sent or thrown away. */
+export const unsentVoices = new Map<string, Ready>()
+export async function sendVoice(room: string, ready: Ready, about: { reply_to?: string | null; disappearing?: number }) {
+  const now = life
+  unsentVoices.delete(room)
+  const sent = await attempt(run('timeline.send_file', { room, ...about, ...ready }).then(() => true))
+  if (!sent && life === now) unsentVoices.set(room, ready)
+  return sent
+}
+/** Someone went to another chat, or answered a call, while they spoke. What they said waits in its chat. */
+export async function keepVoice(room: string, voice: VoiceRecorder) {
+  const now = life
+  if (CLOSED.includes(app.get().phase) || voice.elapsed() < 1000) return void voice.cancel()
+  const ready = await voice.finish().catch(() => null)
+  if (!ready || life !== now) return
+  unsentVoices.set(room, ready)
+  say('Your voice message isn’t sent. It waits in its chat.')
 }
 export function keepDraft(room: string, text: string, wait = 600) {
   // The text box goes a moment after everything else.
@@ -269,6 +297,24 @@ listen('app.state', (state: AppState) => {
 })
 listen('app.connection', connection.set)
 
+/** What was read without a connection. The server hears of it as soon as there's one again. */
+const untold = new Map<string, { event: string; quietly: boolean }>()
+export function markRead(room: string, event: string | undefined) {
+  const quietly = !readReceipts.get()
+  run('timeline.read', { room, quietly }).then(() => untold.delete(room), (error) => {
+    if (code(error) === 'offline' && event) untold.set(room, { event, quietly })
+    else console.warn('Not marked as read', words(error))
+  })
+}
+connection.subscribe(() => {
+  if (connection.get() !== 'online') return
+  for (const [room, { event, quietly }] of untold) {
+    run('timeline.read', { room, event, quietly }).then(() => {
+      if (untold.get(room)?.event === event) untold.delete(room)
+    }, () => {})
+  }
+})
+
 /** After a sleep or in another network the old connection can be dead, and nobody would notice for a while. */
 const LONG = 20_000
 let awake = Date.now()
@@ -311,7 +357,7 @@ listen('trust.verification', (next: Verification) => {
   verification.set(next)
 })
 listen('trust.identities', () => identities.set((n) => n + 1))
-listen('calls.ringing', (ring: Ringing) => ringing.set(ring))
+listen('calls.ringing', (ring: Ringing) => ringing.set((all) => [...all.filter((one) => one.room !== ring.room), ring]))
 listen('account.signed_out_by_server', () => say('The server signed this device out. Sign in again.', 'error'))
 
 /** Goes up then, so that an answer to an earlier question isn't kept. */
@@ -323,19 +369,21 @@ function forget() {
   if (saving) clearTimeout(saving.timer)
   saving = null
   drafts.clear()
+  unsentVoices.clear()
   onItsWay.clear()
   beingSaved.clear()
   leftOver.set({})
   sessions.clear()
   early.clear()
   told.clear()
+  untold.clear()
   rooms.set(null)
   chats.set({})
   openRoom.set(null)
   wantedEvent.set(null)
   typing.set({})
   verification.set(null)
-  ringing.set(null)
+  ringing.set([])
   newRecovery.set({ busy: false, key: null })
 }
 

@@ -1,7 +1,7 @@
 /** Files: opening encrypted ones, and getting ones ready to send. All of it happens on the device. */
 import { useEffect, useState } from 'react'
 import { run } from './engine'
-import { cleaned, cleanVideo, kindOf, moves, plainName, sizeOf } from './pictures'
+import { cleaned, cleanVideo, kindOf, moves, plainName, sizeOf, scaleFor } from './pictures'
 import { notHere, useStore } from './store'
 import { PHONE } from './system'
 import type { MediaSource } from './types'
@@ -184,8 +184,8 @@ export type Ready = {
   thumbnail_height?: number
 }
 
-async function shrink(source: CanvasImageSource, width: number, height: number, longest: number, quality: number) {
-  const scale = Math.min(1, longest / Math.max(width, height))
+async function shrink(source: CanvasImageSource, width: number, height: number, longest: number, quality: number, shortest?: number, points?: number) {
+  const scale = scaleFor(width, height, longest, shortest, points)
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(1, Math.round(width * scale))
   canvas.height = Math.max(1, Math.round(height * scale))
@@ -205,8 +205,8 @@ async function redrawn(file: Blob) {
   if (!picture) return null
   try {
     return {
-      full: await shrink(picture, picture.width, picture.height, 2560, 0.86),
-      small: await shrink(picture, picture.width, picture.height, 640, 0.72),
+      full: await shrink(picture, picture.width, picture.height, 2560, 0.86, 1080),
+      small: await shrink(picture, picture.width, picture.height, 640, 0.72, 320, 1e6),
     }
   } finally {
     picture.close()
@@ -288,12 +288,29 @@ async function firstFrame(file: File): Promise<Partial<Ready>> {
   }
 }
 
+/** One sound at a time: the next one ends the one before. */
+let sounding: HTMLAudioElement | null = null
+export const hush = () => {
+  sounding?.pause()
+  document.querySelectorAll<HTMLVideoElement>('.viewer video').forEach((video) => video.pause())
+}
+export function plays(sound: HTMLAudioElement) {
+  if (sounding !== sound) hush()
+  sounding = sound
+}
+/** Someone listens, watches or speaks, and touches nothing meanwhile. */
+export const inUse = () =>
+  VoiceRecorder.running > 0 || Boolean(sounding && !sounding.paused) || [...document.querySelectorAll('video')].some((video) => !video.paused && !video.muted)
+
 /** Records a voice message and measures how loud it is over time. */
 export class VoiceRecorder {
+  static running = 0
   private chunks: Blob[] = []
   private levels: number[] = []
   private timer = 0
   private started = performance.now()
+  /** The microphone can go while someone speaks, for example because it was pulled out. */
+  private over = 0
   private constructor(private stream: MediaStream, private recorder: MediaRecorder, private context: AudioContext) {}
 
   static async start(onLevel: (level: number) => void): Promise<VoiceRecorder> {
@@ -310,7 +327,9 @@ export class VoiceRecorder {
     context.createMediaStreamSource(stream).connect(meter)
     const samples = new Float32Array(meter.fftSize)
     voice.recorder.ondataavailable = ({ data }) => voice.chunks.push(data)
+    voice.recorder.addEventListener('stop', () => { VoiceRecorder.running--; voice.over = performance.now(); clearInterval(voice.timer) })
     voice.recorder.start(250)
+    VoiceRecorder.running++
     voice.timer = window.setInterval(() => {
       meter.getFloatTimeDomainData(samples)
       const level = Math.min(1, Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length) * 4)
@@ -320,7 +339,7 @@ export class VoiceRecorder {
     return voice
   }
 
-  elapsed = () => performance.now() - this.started
+  elapsed = () => (this.over || performance.now()) - this.started
 
   private ended: Promise<void> | null = null
   private end = () => (this.ended ??= this.stop())
@@ -341,6 +360,8 @@ export class VoiceRecorder {
   async finish(): Promise<Ready> {
     const duration = Math.round(this.elapsed())
     await this.end()
+    // Another app can hold the microphone, and then nothing comes. Nobody could play that.
+    if (!this.chunks.some((chunk) => chunk.size)) throw { code: 'microphone', message: 'The microphone gave no sound, so there is nothing to send. Try again.' }
     const mime = this.recorder.mimeType.split(';')[0]
     const bars = 60
     const waveform = Array.from({ length: Math.min(bars, this.levels.length) }, (_, bar, all = Math.min(bars, this.levels.length)) => {

@@ -87,17 +87,39 @@ mod platform {
                 }
             };
         }
-        let entry = keyring::Entry::new(&app.config().identifier, "device secret")?;
-        match entry.get_secret() {
-            Ok(bytes) => into_secret(&bytes),
-            Err(keyring::Error::NoEntry) => {
-                let secret = random_secret();
-                entry.set_secret(&secret[..])?;
-                // Storage that forgets would lose every chat at the next start.
-                into_secret(&entry.get_secret()?)
-            }
+        let name = &app.config().identifier;
+        if let Some(bytes) = get(name)? {
+            return into_secret(&bytes);
+        }
+        set(name, &random_secret()[..])?;
+        // Storage that forgets would lose every chat at the next start.
+        into_secret(&get(name)?.ok_or("the key storage forgets what it's given")?)
+    }
+
+    const USER: &str = "device secret";
+
+    #[cfg(target_os = "linux")]
+    fn get(name: &str) -> Result<Option<Vec<u8>>, Problem> {
+        crate::desktop_keys::get(name, USER)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn set(name: &str, secret: &[u8]) -> Result<(), Problem> {
+        crate::desktop_keys::set(name, USER, secret)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn get(name: &str) -> Result<Option<Vec<u8>>, Problem> {
+        match keyring::Entry::new(name, USER)?.get_secret() {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(keyring::Error::NoEntry) => Ok(None),
             Err(error) => Err(error.into()),
         }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn set(name: &str, secret: &[u8]) -> Result<(), Problem> {
+        Ok(keyring::Entry::new(name, USER)?.set_secret(secret)?)
     }
 }
 

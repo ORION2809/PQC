@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { people } from '../format'
 import { run } from '../engine'
 import { mediaUrl, toBase64 } from '../media'
+import { folded } from '../names'
 import { attempt, openRoom, rooms, say, useStore } from '../store'
 import type { Item } from '../types'
 import { Avatar, Dialog, Empty } from './basics'
@@ -12,7 +13,7 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
   const list = useStore(rooms) ?? []
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
-  const shown = list.filter((room) => !room.invited && !room.over && !room.left && room.encrypted && room.name.toLowerCase().includes(query.trim().toLowerCase()))
+  const shown = list.filter((room) => !room.invited && !room.over && !room.left && room.encrypted && folded(room.name).includes(folded(query.trim())))
 
   async function send(room: string, name: string) {
     setBusy(room)
@@ -26,7 +27,7 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
         const bytes = await fetch(await mediaUrl(source, info?.mimetype)).then((answer) => answer.blob())
         await run('timeline.send_file', { room, name: file, mime: info?.mimetype ?? 'application/octet-stream', data: await toBase64(bytes), caption: item.text, width: info?.w, height: info?.h, duration: info?.duration, waveform, forwarded: true })
       }
-      if (room !== here) await run('timeline.close', { room })
+      // The engine closes it by itself later on. The person can be in that chat by now.
       return true
     })())
     setBusy(null)

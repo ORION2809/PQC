@@ -1,7 +1,8 @@
 import { useEffect } from 'react'
 import { run } from './engine'
 import { inCall } from './call'
-import { app, lockAfter, refresh } from './store'
+import { inUse } from './media'
+import { app, lockAfter, refresh, unsaved } from './store'
 import type { AppState } from './types'
 
 let locking: Promise<unknown> = Promise.resolve()
@@ -14,9 +15,10 @@ export const unlock = async (passcode: string) => {
 }
 
 export async function lockNow() {
+  const draft = unsaved()
   // What is on the screen goes at once. The engine forgets its keys a moment later.
   app.set((now) => ({ ...now, phase: 'locked' }))
-  const lock = run('app.lock')
+  const lock = run('app.lock', { draft })
   locking = lock.catch(() => {})
   try {
     await lock
@@ -26,19 +28,26 @@ export async function lockNow() {
   }
 }
 
+/** Whoever sends a sound says how long it is, and one that goes on for ever would keep the app open. */
+const LISTENS = 60 * 60_000
+
 /** With app lock on, lock after a while without use, or in the background. */
 export function useAutoLock(state: AppState) {
   const on = state.has_passcode && Boolean(state.user_id) && state.phase !== 'locked'
   useEffect(() => {
     if (!on) return
     let last = Date.now()
+    let touched = last
     const check = () => {
       const over = !inCall() && Date.now() - last > lockAfter.get() * 60_000
       if (over) void lockNow().catch(() => {})
+      // Whoever speaks into a voice message or listens to one touches nothing meanwhile. A computer
+      // that slept in the middle of that has locked by now.
+      else if (inUse() && Date.now() - touched < LISTENS) last = Date.now()
       return over
     }
     // Timers stand still while a computer sleeps, so the first press can come before the next check.
-    const used = () => void (check() || (last = Date.now()))
+    const used = () => void (check() || (last = touched = Date.now()))
     const events = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const
     events.forEach((name) => addEventListener(name, used, { passive: true, capture: true }))
     document.addEventListener('visibilitychange', check)

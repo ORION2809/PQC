@@ -1,5 +1,6 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { leaveCall } from './call'
+import { travelled } from './format'
 import { CallLayer } from './screens/Call'
 import { Home } from './screens/Home'
 import { Approve, Damaged, Lock, Recovery, SignInAgain, Welcome } from './screens/Start'
@@ -11,7 +12,23 @@ import { useAutoLock } from './lock'
 import { useNotifications } from './notifications'
 import { app, recoveryInSettings, recoveryKept, refresh, say, textSize, theme, useStore } from './store'
 
+/** Goes up when the device comes to another time zone. All times on the page are written anew then. */
+function useTrips() {
+  const [trips, setTrips] = useState(0)
+  useEffect(() => {
+    const look = () => void (travelled() && setTrips((now) => now + 1))
+    const timer = setInterval(look, 5000)
+    document.addEventListener('visibilitychange', look)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', look)
+    }
+  }, [])
+  return trips
+}
+
 export function App() {
+  const trips = useTrips()
   const state = useStore(app)
   const look = useStore(theme)
   const scale = useStore(textSize)
@@ -32,7 +49,7 @@ export function App() {
   return (
     <>
       <Boundary instead={() => <main className="splash"><Failed what="This" again={() => location.reload()} /></main>}>
-        <Screen phase={state.phase} />
+        <Screen phase={state.phase} trips={trips} />
       </Boundary>
       <Boundary instead={(again) => <CallFailed again={again} />}><CallLayer /></Boundary>
       <Boundary instead={() => null}><VerificationDialog /></Boundary>
@@ -51,7 +68,7 @@ function CallFailed({ again }: { again: () => void }) {
   return null
 }
 
-function Screen({ phase }: { phase: string }) {
+function Screen({ phase, trips }: { phase: string; trips: number }) {
   // Closing the app before the key was written down starts over with a new key.
   const keptKey = useStore(recoveryKept)
   const inSettings = useStore(recoveryInSettings)
@@ -74,8 +91,8 @@ function Screen({ phase }: { phase: string }) {
     case 'needs_approval':
       return <Approve />
     case 'needs_recovery':
-      return inSettings ? <Home /> : <Recovery key="recovery" />
+      return inSettings ? <Home key={trips} /> : <Recovery key="recovery" />
     default:
-      return <Home />
+      return <Home key={trips} />
   }
 }

@@ -30,14 +30,25 @@ export async function newestRoom() {
   return rooms.toSorted((a, b) => Number(b.creation_time) - Number(a.creation_time))[0].name
 }
 
+const about = async (who, method, body) => (await fetch(`${ROOMS}/twirp/livekit.RoomService/${method}`, {
+  method: 'POST',
+  headers: { 'content-type': 'application/json', authorization: `Bearer ${ticket({ roomAdmin: true, room: body.room })}` },
+  body: JSON.stringify({ identity: who, ...body }),
+})).json()
+/** What a media server could do: take away what someone sends. Gives what breaks their line, after which they may send again. */
+export async function takeAway(who) {
+  const room = await newestRoom()
+  await about(who, 'UpdateParticipant', { room, permission: { can_subscribe: true, can_publish: false } })
+  return async () => {
+    await about(who, 'UpdateParticipant', { room, permission: { can_subscribe: true, can_publish: true, can_publish_data: true } })
+    await about(who, 'RemoveParticipant', { room })
+  }
+}
+
 /** What a media server could do: tell the app of someone who muted themselves to send again. */
 export async function switchOn(who) {
   const room = await newestRoom()
-  const ask = async (method, body) => (await fetch(`${ROOMS}/twirp/livekit.RoomService/${method}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${ticket({ roomAdmin: true, room })}` },
-    body: JSON.stringify({ room, identity: who, ...body }),
-  })).json()
+  const ask = (method, body) => about(who, method, { room, ...body })
   const { tracks } = await ask('GetParticipant')
   // On a slow phone the news that something is off can arrive at that very moment, so it tries a few times.
   return Promise.all(tracks.map(async ({ sid }) => {

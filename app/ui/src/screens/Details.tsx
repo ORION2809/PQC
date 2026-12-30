@@ -1,9 +1,10 @@
 import { Ban, Camera, Crown, Hourglass, LogOut, Pencil, ShieldAlert, ShieldCheck, ShieldQuestion, UserPlus, UserMinus, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { Avatar, Button, Confirm, Dialog, Field, IconButton, Menu, onEnter, Row } from '../parts/basics'
+import { Avatar, Button, Confirm, Dialog, Empty, Field, IconButton, Menu, onEnter, Row } from '../parts/basics'
 import { run } from '../engine'
 import { people, disappearChoices, keysMissing, disappearWords, shortName } from '../format'
 import { portrait } from '../media'
+import { pieces } from '../names'
 import { attempt, identities, openRoom, say, useStore } from '../store'
 import type { Keys, Person, RoomInfo, RoomSummary } from '../types'
 import { PersonRow, usePeople } from './NewChat'
@@ -35,8 +36,9 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
 
   const gone = info.direct || room.over
   const change = async (args: object) => {
-    await attempt(run('rooms.change', { room: room.id, ...args }))
+    const changed = await attempt(run('rooms.change', { room: room.id, ...args }).then(() => true))
     await onChange()
+    return changed
   }
   const heir = info.people.find((one) => one.user_id === info.heir)
   const leave = async () => {
@@ -55,6 +57,8 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
             {!info.direct && info.can.rename && <IconButton icon={Camera} label="Change the picture" look="camera" size={16} onClick={() => picture.current?.click()} />}
             <input ref={picture} type="file" accept="image/*" hidden onChange={async (event) => {
               const file = event.target.files?.[0]
+              // Or choosing the same one again, after it didn't work out, would say nothing.
+              event.target.value = ''
               if (!file) return
               const ready = await attempt(portrait(file))
               if (ready) await change(ready)
@@ -62,7 +66,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           </span>
           <h3>{info.name}{!info.direct && info.can.rename && <IconButton icon={Pencil} label="Rename" size={15} onClick={() => setAsking('rename')} />}</h3>
           {other && <p className="mono">{other.user_id}</p>}
-          {info.topic && <p>{info.topic}</p>}
+          {info.topic && <p>{pieces(info.topic)}</p>}
         </div>
 
         {other && (
@@ -112,10 +116,12 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
       {asking === 'block' && other && (
         <Confirm title={`Block ${other.name ?? shortName(other.user_id)}?`} action="Block" danger onDone={async (yes) => {
           if (!yes) return setAsking(null)
-          await attempt(run('people.block', { user: other.user_id, on: true }))
-          await leave()
+          // The chat goes only when they are blocked. Or they'd write again, and nobody expects it.
+          if (await attempt(run('people.block', { user: other.user_id, on: true }).then(() => true))) await leave()
+          else setAsking(null)
         }}>
-          <p>You won’t see messages, invitations or calls from them. They aren’t told. You can undo it in Settings.</p>
+          <p>You won’t see messages, invitations or calls from them. This chat goes from your devices, and it doesn’t come back when you unblock them in Settings.</p>
+          <p>They aren’t told that you blocked them, but they see that you left this chat. In groups that you’re both in, they still see what you write.</p>
         </Confirm>
       )}
       {asking && typeof asking === 'object' && (
@@ -129,7 +135,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           <p><span className="mono">{asking.user_id}</span> gets no new messages from {info.name}, and everyone in it sees that you removed them.</p>
         </Confirm>
       )}
-      {asking === 'rename' && <Rename now={info.name} onDone={async (name) => { if (name) await change({ name }); setAsking(null) }} />}
+      {asking === 'rename' && <Rename now={info.name} onDone={async (name) => { if (!name || (await change({ name }))) setAsking(null) }} />}
       {asking === 'timer' && (
         <Dialog title="Disappearing messages" onClose={() => setAsking(null)}>
           <p>New messages go from everyone’s devices and the server after this time. Someone can still take a screenshot.</p>
@@ -191,6 +197,7 @@ function Invite({ room, already, onClose }: { room: string; already: Person[]; o
             }
           }} />
         ))}
+        {people?.length === 0 && query.trim() && <Empty title="Nobody found">Check the spelling, or paste the full address. Whoever is in the group already doesn’t show here.</Empty>}
       </div>
     </Dialog>
   )

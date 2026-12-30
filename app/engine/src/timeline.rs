@@ -232,6 +232,8 @@ struct MessageArg {
     event: Option<OwnedEventId>,
     transaction: Option<OwnedTransactionId>,
     text: Option<String>,
+    #[serde(default)]
+    mentions: Vec<OwnedUserId>,
     key: Option<String>,
 }
 
@@ -336,7 +338,8 @@ impl Engine {
                 }
                 // A change holds its text twice, for apps that don't know changes.
                 must_fit(text, LONGEST / 2)?;
-                let content = RoomMessageEventContentWithoutRelation::text_plain(text);
+                let content = RoomMessageEventContentWithoutRelation::text_plain(text)
+                    .add_mentions(Mentions::with_user_ids(args.mentions.clone()));
                 let content = matrix_sdk::room::edit::EditedContent::RoomMessage(content);
                 timeline.edit(&args.id()?, content).await?;
                 done()
@@ -386,10 +389,34 @@ impl Engine {
                 Some(json!({ "cancelled": cancelled }))
             }
             "timeline.read" => {
-                let RoomArg { room } = parse(args)?;
+                #[derive(Deserialize)]
+                struct Read {
+                    room: OwnedRoomId,
+                    #[serde(default)]
+                    quietly: bool,
+                    /// Up to here and no further. What was read without a connection is told later,
+                    /// and more can have arrived by then.
+                    event: Option<OwnedEventId>,
+                }
+                let Read {
+                    room,
+                    quietly,
+                    event,
+                } = parse(args)?;
                 let timeline = self.timeline(&active, &room).await?;
-                timeline.mark_as_read(ReceiptType::Read).await?;
-                timeline.room().set_unread_flag(false).await?;
+                // Without read receipts nobody else hears of it. The person's own devices have to,
+                // or what was read would count as unread for ever.
+                let kind = if quietly {
+                    ReceiptType::ReadPrivate
+                } else {
+                    ReceiptType::Read
+                };
+                if let Some(event) = event {
+                    timeline.send_single_receipt(kind, event).await?;
+                } else {
+                    timeline.mark_as_read(kind).await?;
+                    timeline.room().set_unread_flag(false).await?;
+                }
                 done()
             }
             "timeline.typing" => {
@@ -403,15 +430,7 @@ impl Engine {
                 done()
             }
             "timeline.save_draft" => {
-                #[derive(Deserialize)]
-                struct Draft {
-                    room: OwnedRoomId,
-                    text: String,
-                }
-                let Draft { room, text } = parse(args)?;
-                let room = self.room(&active, &room)?;
-                let _turn = active.drafts.lock().await;
-                keep_draft(&room, text).await?;
+                self.save_draft(args).await?;
                 done()
             }
             "timeline.search" => {
@@ -704,6 +723,19 @@ impl Engine {
             return Err(keys.error(&names.join(", ")));
         }
         Ok(())
+    }
+
+    pub(crate) async fn save_draft(&self, args: Value) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Draft {
+            room: OwnedRoomId,
+            text: String,
+        }
+        let Draft { room, text } = parse(args)?;
+        let active = self.active().await?;
+        let room = self.room(&active, &room)?;
+        let _turn = active.drafts.lock().await;
+        keep_draft(&room, text).await
     }
 
     /// Don't send what nobody could open. A server that holds back keys, or
@@ -1366,6 +1398,7 @@ fn problem(error: &matrix_sdk::Error) -> &'static str {
                 "contact_blocked",
                 "needs_update",
                 "keys_incomplete",
+                matrix_sdk::send_queue::NO_KEYS,
             ]
             .into_iter()
             .find(|code| code == msg)
