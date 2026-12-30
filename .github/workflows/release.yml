@@ -197,7 +197,8 @@ jobs:
           [ '${{ matrix.webview }}' != fresh ] || tests/ci/fresh_webview.sh give ~/webview
       - name: Installed, used, updated
         run: |
-          nohup adb logcat -v time > logcat-live.txt 2>&1 &
+          # It ends whenever the test changes how it reaches the phone, so it starts again.
+          nohup bash -c 'while :; do adb logcat -b all -v time; sleep 1; done' > logcat-live.txt 2>&1 &
           if [ -f "signed/before-$ABI.apk" ] && [ -z '${{ matrix.alone }}' ]; then
             export OLDER="signed/before-$ABI.apk"
             [ ! -f before/person.mjs ] || { cp before/person.mjs tests/ui/person-before.mjs; export OLD_WORDS=$PWD/tests/ui/person-before.mjs; }
@@ -207,7 +208,9 @@ jobs:
         if: failure()
         run: |
           tail -12 emulator.log
-          grep -E 'FATAL|AndroidRuntime|ANR in|chromium|nacre' logcat-live.txt | grep -ivE 'token|eyJ' | cut -c1-260 | tail -80 || true
+          grep -E 'FATAL|AndroidRuntime|ANR in|chromium|nacre' logcat-live.txt | grep -vE 'token|eyJ|avc:|libunwind' | cut -c1-260 | tail -80 || true
+          echo '== What ended'
+          grep -E 'am_(crash|kill|proc_died|anr|wtf)|lowmemorykiller|lmkd|Fatal signal|has died|Force (stopping|finishing)|F/(DEBUG|libc)' logcat-live.txt | grep -vE 'token|eyJ' | awk '!seen[$0]++' | cut -c1-240 | tail -90 || true
           grep -E 'WARN|ERROR' ~/servers/logs/bridge.log | grep -ivE 'token|eyJ' | tail -20 | cut -c1-260 || true
           grep -iE 'error|warn' ~/servers/logs/livekit.log | sed -E 's/eyJ[A-Za-z0-9._-]+/…/g' | tail -10 | cut -c1-300 || true
       # So that they can be looked at from the log alone.
