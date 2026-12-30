@@ -1065,6 +1065,31 @@ async fn a_quote_that_isnt_here_asks_the_server_for_nothing() {
     assert_eq!(first["event"], old);
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(*asked.lock().unwrap(), [""; 0]);
+
+    // A change brings all words of a message, also to whoever came after it.
+    let name = json!({ "name": "Carola" });
+    carol.run("account.set_profile", name).await;
+    alice
+        .until(
+            "the new name",
+            "rooms.info",
+            json!({ "room": room }),
+            |info| {
+                let people = info["people"].as_array().unwrap();
+                people.iter().any(|one| one["name"] == "Carola")
+            },
+        )
+        .await;
+    let new = find(&items, "A new one").unwrap()["event"].clone();
+    for (event, newcomers) in [(&old, json!([bob_id])), (&new, Value::Null)] {
+        let edit = json!({ "room": room, "event": event, "text": "Changed" });
+        let answer = alice.run("timeline.edit", edit).await;
+        assert_eq!(answer["newcomers"], newcomers);
+    }
+    let sure = json!({ "room": room, "event": old, "text": "Fine", "also_newcomers": true });
+    alice.run("timeline.edit", sure).await;
+    carol.sees(room, "Fine").await;
+    carol.sees(room, "Changed").await;
 }
 
 /// Everyone in a chat can write the address of its files into a message of their own.

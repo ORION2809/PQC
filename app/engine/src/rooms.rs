@@ -1093,6 +1093,54 @@ async fn is_for_two(room: &Room) -> bool {
     intruders(room).await.is_empty()
 }
 
+/// Who is in this group, or invited to it, and wasn't yet when this message was sent. They don't have
+/// its words, and a change of it would bring them.
+pub(crate) async fn came_after(
+    room: &Room,
+    message: &matrix_sdk::ruma::EventId,
+) -> Result<Vec<OwnedUserId>> {
+    if is_direct(room).await {
+        return Ok(vec![]);
+    }
+    let Some(message) = crate::disappearing::on_this_device(room, message).await else {
+        return Ok(vec![]);
+    };
+    let sent = message.timestamp();
+    let people = members(room).await?.into_iter();
+    let mut newer: BTreeSet<_> = people
+        .filter(|member| member.event().origin_server_ts() > sent)
+        .map(|member| member.user_id().to_owned())
+        .filter(|user| user != room.own_user_id())
+        .collect();
+    let client = room.client();
+    let Some(cache) = client.event_cache().filter(|_| !newer.is_empty()) else {
+        return Ok(vec![]);
+    };
+    // They could just as well have changed their name since. The first thing that happened after the
+    // message says what they were before.
+    let mut first: BTreeMap<String, (_, bool)> = BTreeMap::new();
+    let events = cache.stored_events(room.room_id()).await;
+    for event in events.map_err(crate::disappearing::internal)? {
+        let (at, json) = (event.timestamp(), event.raw());
+        let json: Value = json.deserialize_as_unchecked().unwrap_or_default();
+        let Some(user) = json["state_key"].as_str() else {
+            continue;
+        };
+        let is_earlier = |(known, _): &(_, _)| at < *known;
+        if json["type"] == "m.room.member" && at > sent && first.get(user).is_none_or(is_earlier) {
+            let was = json["unsigned"]["prev_content"]["membership"].as_str();
+            let was_there = matches!(was, Some("join" | "invite"));
+            first.insert(user.to_owned(), (at, was_there));
+        }
+    }
+    newer.retain(|user| {
+        !first
+            .get(user.as_str())
+            .is_some_and(|(_, was_there)| *was_there)
+    });
+    Ok(newer.into_iter().collect())
+}
+
 /// Whether this is a chat for two, and only two are in it. The server's word on it counts until
 /// something was sent there, see `remember_contact`.
 async fn is_direct(room: &Room) -> bool {
