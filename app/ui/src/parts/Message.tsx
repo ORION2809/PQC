@@ -41,11 +41,14 @@ const PROBLEMS: Record<string, string> = {
   other: 'Not sent.',
 }
 
-export function Note({ item, me, nameOf }: { item: Item; me: string; nameOf: (user: string) => string }) {
+/** The name of a person, or another one for them, with the address if someone could take them for somebody else. */
+export type Called = (user: string, name?: string | null) => string
+
+export function Note({ item, me, nameOf, called }: { item: Item; me: string; nameOf: (user: string) => string; called: Called }) {
   if (item.kind === 'profile') return <div className="note">{item.change === 'picture' ? `${nameOf(item.sender)} changed their picture` : profileChange(item)}</div>
-  const by = item.sender === me ? 'You' : (item.name ?? nameOf(item.sender))
-  const who = item.person === me ? 'You' : (item.person_name ?? nameOf(item.person ?? ''))
-  return <div className="note">{item.kind === 'state' ? setting(item, by, (user) => (user === me ? 'you' : nameOf(user))) : membership(item.change, who, by)}</div>
+  const by = item.sender === me ? 'You' : called(item.sender, item.name)
+  const who = item.person === me ? 'You' : called(item.person ?? '', item.person_name)
+  return <div className="note">{item.kind === 'state' ? setting(item, by, (user) => (user === me ? 'you' : called(user))) : membership(item.change, who, by)}</div>
 }
 
 type Props = {
@@ -57,6 +60,7 @@ type Props = {
   over: boolean
   me: string
   nameOf: (user: string) => string
+  called: Called
   firstOfGroup: boolean
   lastOfGroup: boolean
   /** Someone else here has the same name. */
@@ -74,7 +78,7 @@ type Props = {
 
 /** In a long chat only the rows that changed are drawn again, so every prop has to stay the same
  *  thing for as long as it says the same. */
-export const MessageRow = memo(function MessageRow({ item, room, direct, over, me, nameOf, firstOfGroup, lastOfGroup, twin, readBy, read, quoteOver, ended, onReply, onEdit, onJump }: Props) {
+export const MessageRow = memo(function MessageRow({ item, room, direct, over, me, nameOf, called, firstOfGroup, lastOfGroup, twin, readBy, read, quoteOver, ended, onReply, onEdit, onJump }: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number; marked?: string; link?: string } | null>(null)
   const marked = useRef('')
   /** A phone shows no words beside the finger, so who reacted and who has read it stand in a menu too. */
@@ -114,7 +118,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
             onDoubleClick={({ clientX, clientY }) => canAct && !onWord(clientX, clientY) && onReply(item)}
           >
             {item.forwarded && isMessage && <span className="forwarded"><Forward size={13} aria-hidden /> Forwarded</span>}
-            {item.reply && <Quoted quote={item.reply} over={quoteOver} me={me} nameOf={nameOf} onJump={onJump} />}
+            {item.reply && <Quoted quote={item.reply} over={quoteOver} me={me} called={called} onJump={onJump} />}
             <Body item={item} nameOf={nameOf} />
             <span className="meta" title={exactly(item.at)}>
               {item.expires_at && <Hourglass size={11} aria-label="Disappears" />}
@@ -133,7 +137,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
         {item.reactions?.length > 0 && (
           <div className="reactions">
             {item.reactions.slice(0, MOST).map(({ key, mine, people }) => (
-              <Reaction key={key} sign={[...key].slice(0, 16).join('')} mine={mine} names={people.slice(0, MOST).map((one) => (one === me ? 'You' : nameOf(one)))} count={people.length} over={over} onPress={() => react(key)} onWho={(at) => setWho({ ...at, people })} />
+              <Reaction key={key} sign={[...key].slice(0, 16).join('')} mine={mine} names={people.slice(0, MOST).map((one) => (one === me ? 'You' : called(one)))} count={people.length} over={over} onPress={() => react(key)} onWho={(at) => setWho({ ...at, people })} />
             ))}
             {item.reactions.length > MOST && <small>+{item.reactions.length - MOST}</small>}
           </div>
@@ -147,8 +151,8 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
           </p>
         )}
         {readBy.length > 0 && !direct && (
-          <span className="readers" role="button" tabIndex={0} onClick={(event) => setWho({ ...spot(event), people: readBy })} onKeyDown={(event) => event.key === 'Enter' && setWho({ ...spot({ clientX: 0, clientY: 0, currentTarget: event.currentTarget }), people: readBy })} title={`Read by ${readBy.slice(0, MOST).map(nameOf).join(', ')}${readBy.length > MOST ? ` and ${readBy.length - MOST} more` : ''}`}>
-            <span className="unseen">Read by {readBy.slice(0, 5).map(nameOf).join(', ')}</span>
+          <span className="readers" role="button" tabIndex={0} onClick={(event) => setWho({ ...spot(event), people: readBy })} onKeyDown={(event) => event.key === 'Enter' && setWho({ ...spot({ clientX: 0, clientY: 0, currentTarget: event.currentTarget }), people: readBy })} title={`Read by ${readBy.slice(0, MOST).map((user) => called(user)).join(', ')}${readBy.length > MOST ? ` and ${readBy.length - MOST} more` : ''}`}>
+            <span className="unseen">Read by {readBy.slice(0, 5).map((user) => called(user)).join(', ')}</span>
             {readBy.slice(0, 5).map((user) => <Avatar key={user} name={nameOf(user)} seed={user} size={16} />)}
           </span>
         )}
@@ -174,7 +178,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
           ]}
         />
       )}
-      {who && <Who {...who} me={me} nameOf={nameOf} onClose={() => setWho(null)} />}
+      {who && <Who {...who} me={me} called={called} onClose={() => setWho(null)} />}
       {deleting && (
         <Confirm title="Delete for everyone?" action="Delete" danger onDone={async (yes) => {
           if (yes) await attempt(run('timeline.delete', which))
@@ -197,8 +201,8 @@ function Reaction({ sign, mine, names, count, over, onPress, onWho }: { sign: st
   )
 }
 
-function Who({ x, y, people, me, nameOf, onClose }: { x: number; y: number; people: string[]; me: string; nameOf: (user: string) => string; onClose: () => void }) {
-  const all = people.slice(0, MOST).map((user) => ({ user, name: user === me ? 'You' : nameOf(user) }))
+function Who({ x, y, people, me, called, onClose }: { x: number; y: number; people: string[]; me: string; called: Called; onClose: () => void }) {
+  const all = people.slice(0, MOST).map((user) => ({ user, name: user === me ? 'You' : called(user) }))
   const label = ({ user, name }: (typeof all)[number]) => (all.filter((one) => one.name === name).length > 1 ? `${name} (${user})` : name)
   const more = people.length - all.length
   return <Menu at={{ x, y }} onClose={onClose} entries={[...all.map(label), ...(more ? [`${more} more`] : [])].map((label) => ({ icon: UserRound, label, run: () => {} }))} />
@@ -220,10 +224,10 @@ function Delivery({ item, read }: { item: Item; read: boolean }) {
   return read ? <CheckCheck size={14} className="read" aria-label="Read" /> : <Check size={14} aria-label="Sent" />
 }
 
-function Quoted({ quote, over, me, nameOf, onJump }: { quote: Quote; over: boolean; me: string; nameOf: (user: string) => string; onJump: (event: string) => void }) {
+function Quoted({ quote, over, me, called, onJump }: { quote: Quote; over: boolean; me: string; called: Called; onJump: (event: string) => void }) {
   return (
     <button type="button" className="quoted" onClick={() => onJump(quote.event)}>
-      <b>{quote.own ? 'You' : (quote.name ?? (quote.sender ? nameOf(quote.sender) : 'Earlier message'))}</b>
+      <b>{quote.own ? 'You' : (quote.sender ? called(quote.sender, quote.name) : (quote.name ?? 'Earlier message'))}</b>
       <span>{over ? 'Message disappeared' : quote.content ? gist(quote.content, me) : 'Not loaded'}</span>
     </button>
   )

@@ -1086,7 +1086,11 @@ async fn a_quote_that_isnt_here_asks_the_server_for_nothing() {
         let answer = alice.run("timeline.edit", edit).await;
         assert_eq!(answer["newcomers"], newcomers);
     }
-    let sure = json!({ "room": room, "event": old, "text": "Fine", "also_newcomers": true });
+    // Somebody else came while the question stood there.
+    let other = json!({ "room": room, "event": old, "text": "Fine", "also_to": ["@else:where"] });
+    let answer = alice.run("timeline.edit", other).await;
+    assert_eq!(answer["newcomers"], json!([bob_id]));
+    let sure = json!({ "room": room, "event": old, "text": "Fine", "also_to": [bob_id] });
     alice.run("timeline.edit", sure).await;
     carol.sees(room, "Fine").await;
     carol.sees(room, "Changed").await;
@@ -1253,6 +1257,10 @@ async fn nobody_deletes_what_someone_else_wrote_by_telling_it() {
     alice.sees(room, "Bye").await;
 
     between.set(|_| Some((502, json!({}))));
+    // It ends the answer that is waiting for news.
+    let last = json!({ "msgtype": "m.text", "body": "The last that he gets" });
+    carol.send(room, "m.room.message", last).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
     alice
         .run(
             "timeline.send",

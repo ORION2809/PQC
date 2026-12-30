@@ -191,8 +191,14 @@ export const onEnter = (act: () => unknown) => (event: ReactKeyboardEvent) => {
   void act()
 }
 
-export function Confirm({ title, children, action, danger, onDone }: { title: string; children: ReactNode; action: string; danger?: boolean; onDone: (yes: boolean) => void | Promise<unknown> }) {
+/** `sudden`: it opens by itself, perhaps right under a finger that taps twice. A press counts a moment later. */
+export function Confirm({ title, children, action, danger, sudden = false, onDone }: { title: string; children: ReactNode; action: string; danger?: boolean; sudden?: boolean; onDone: (yes: boolean) => void | Promise<unknown> }) {
   const [busy, setBusy] = useState(false)
+  const [early, setEarly] = useState(sudden)
+  useEffect(() => {
+    const timer = setTimeout(() => setEarly(false), 700)
+    return () => clearTimeout(timer)
+  }, [])
   return (
     <Dialog
       title={title}
@@ -203,7 +209,9 @@ export function Confirm({ title, children, action, danger, onDone }: { title: st
           <Button
             look={danger ? 'danger' : 'main'}
             busy={busy}
+            aria-disabled={early || undefined}
             onClick={async () => {
+              if (early) return
               setBusy(true)
               await onDone(true)
               setBusy(false)
