@@ -13,8 +13,8 @@ const plain = (s) => s.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&
 const id = (s) => plain(s).toLowerCase().replace(/[’']/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
 
 export function load() {
-  const order = ['post-quantum-messaging-apps', 'did-ai-break-rsa', 'quantum-encrypted-chat-app', 'is-matrix-quantum-safe', 'post-quantum-group-chats', 'quantum-safe-video-calls', 'self-hosted-post-quantum-messenger', 'check-what-your-matrix-server-can-read', 'harvest-now-decrypt-later', 'post-quantum-encryption-cost',
-    'post-quantum-matrix', 'post-quantum-double-ratchet', 'what-a-chat-server-sees', 'self-host-encrypted-chat', 'post-quantum-calls', 'about']
+  const order = ['post-quantum-messaging-apps', 'did-ai-break-rsa', 'quantum-encrypted-chat-app', 'is-matrix-quantum-safe', 'post-quantum-group-chats', 'quantum-safe-video-calls', 'self-hosted-post-quantum-messenger', 'post-quantum-team-chat', 'check-what-your-matrix-server-can-read', 'harvest-now-decrypt-later', 'post-quantum-encryption-cost',
+    'post-quantum-matrix', 'post-quantum-double-ratchet', 'build-a-post-quantum-messenger', 'what-a-chat-server-sees', 'self-host-encrypted-chat', 'post-quantum-calls', 'about']
   const found = readdirSync(at('src/pages')).map((f) => f.replace('.html', ''))
   if (found.sort().join() !== [...order].sort().join()) throw new Error('src/pages and the list in pages.mjs differ')
   return order.map((slug) => { const t = readFileSync(at(`src/pages/${slug}.html`), 'utf8'), m = t.match(/^<!--(\{[\s\S]*?\})-->/); return { slug, ...JSON.parse(m[1]), body: t.slice(m[0].length) } })

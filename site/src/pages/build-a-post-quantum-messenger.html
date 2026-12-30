@@ -1,0 +1,126 @@
+<!--{
+"title": "How to add post-quantum encryption to a chat app (2026)",
+"h1": "How do you add post-quantum encryption to a chat app?",
+"card": "Which building blocks exist, thirty lines that run, what has to change besides the handshake, and the tests that catch a half-done job.",
+"deck": "For people who build messengers. What to take instead of inventing it, a small example that runs, and the list that we worked through in a real app.",
+"description": "Add X25519 and ML-KEM together to a messenger: libsignal, MLS or your own protocol, a working example, what else must change, sizes, tests and mistakes.",
+"group": "deep", "published": "2026-12-30", "changed": "2026-12-30", "checked": "2026-12-30",
+"related": ["post-quantum-double-ratchet", "post-quantum-matrix", "post-quantum-encryption-cost", "post-quantum-calls", "quantum-encrypted-chat-app"],
+"hero": "agree",
+"heroAlt": "Two dark figures of plates face each other across the water, with glowing discs between them: the secrets of a handshake",
+"about": [["ML-KEM", "https://en.wikipedia.org/wiki/ML-KEM"], ["Post-quantum cryptography", "https://en.wikipedia.org/wiki/Post-quantum_cryptography"], ["Double Ratchet Algorithm", "https://en.wikipedia.org/wiki/Double_Ratchet_Algorithm"], ["Messaging Layer Security", "https://en.wikipedia.org/wiki/Messaging_Layer_Security"]]
+}-->
+<p class="answer">Keep your cipher, and change how keys are agreed. Run X25519 and ML-KEM side by side, feed both secrets and a hash of everything that was sent into one key derivation, and do the same again each time keys are renewed. Take a protocol that exists: PQXDH for chats between two people, MLS with its post-quantum suites for groups. Then look for every other place where a message key travels, above all the backup. That part takes longer than the handshake.</p>
+<p>We did this in Nacre Chat, an open-source messenger on Matrix, so the numbers and the list come from code that runs. It has had no outside review. Read it as notes from people who’ve been through it, and have a cryptographer look at yours.</p>
+
+<section><h2>What you can build on</h2>
+<div class="table"><table>
+<caption>Ready parts for a post-quantum messenger, as of December 2026</caption>
+<thead><tr><th scope="col">Part</th><th scope="col">What you get</th><th scope="col">What to know first</th></tr></thead>
+<tbody>
+<tr><th scope="row">libsignal</th><td>Signal’s own code for chats between two people and groups</td><td><a href="https://github.com/signalapp/libsignal">AGPL, and “use outside of Signal is unsupported”</a>. <a href="https://github.com/signalapp/SparsePostQuantumRatchet">The new ratchet</a> is AGPL too</td></tr>
+<tr><th scope="row">PQXDH, the document</th><td>How to start a session with both kinds of key</td><td><a href="https://signal.org/docs/specifications/pqxdh/">In the public domain.</a> It covers the start, not the renewal, and says itself that it doesn’t prove identity against a quantum computer</td></tr>
+<tr><th scope="row">MLS with post-quantum suites</th><td>Groups, with renewal built in</td><td><a href="https://datatracker.ietf.org/doc/draft-ietf-mls-pq-ciphersuites/">Close to a standard:</a> draft 9 of 23 December 2026 is with the steering group. <a href="https://blog.openmls.tech/tags/pq/">OpenMLS</a> has had an early hybrid suite since 2024, with a number of its own</td></tr>
+<tr><th scope="row">Post-quantum HPKE</th><td>Sealing something to someone’s public key in one call</td><td>In Apple’s CryptoKit <a href="https://developer.apple.com/videos/play/wwdc2025/314/">since iOS 26</a>. No ratchet, so one stolen key opens everything sealed to it</td></tr>
+<tr><th scope="row">vodozemac, changed</th><td>Olm sessions with both kinds of key, for Matrix servers</td><td><a href="https://github.com/ORION2809/PQC/tree/main/core/vodozemac">That’s ours,</a> under Apache 2.0. Not reviewed, and it doesn’t talk to other Matrix apps</td></tr>
+</tbody></table></div>
+<p>For ML-KEM itself, take what your platform has. <a href="https://pq-migration.symbolic.software/static/pdf/playbook.pdf">Nadim Kobeissi’s migration guide</a> of December 2026 says so too, and advises building new groups on MLS and not on a protocol of your own. We didn’t follow that second piece of advice, because we wanted to keep Matrix servers as they are. It cost us a review that nobody has done yet.</p>
+</section>
+
+<section><h2>Both kinds of key in thirty lines</h2>
+<p>This runs in Node, with the <a href="https://github.com/paulmillr/noble-post-quantum">noble libraries</a>. It’s the core of the idea and nothing more: no signatures, no renewal, no storage. The libraries are good for learning, but nobody outside has audited them, so take your platform’s own for a real app.</p>
+<pre tabindex="0"><code>import { x25519 } from '@noble/curves/ed25519.js'
+import { ml_kem768 } from '@noble/post-quantum/ml-kem.js'
+import { hkdf } from '@noble/hashes/hkdf.js'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { concatBytes, randomBytes, utf8ToBytes } from '@noble/hashes/utils.js'
+
+const label = utf8ToBytes('my-app/hybrid/1')
+const curve = () =&gt; { const s = randomBytes(32); return { s, p: x25519.getPublicKey(s) } }
+const mix = (dh, ss, ...seen) =&gt; hkdf(sha256, concatBytes(dh, ss), undefined,
+  concatBytes(label, sha256(concatBytes(...seen))), 32)
+
+// Bob publishes both halves, signed together
+const bob = curve(), kem = ml_kem768.keygen()
+
+// Alice: a new X25519 key, and one secret locked to Bob's ML-KEM key
+const alice = curve()
+const { cipherText, sharedSecret } = ml_kem768.encapsulate(kem.publicKey)
+const hers = mix(x25519.getSharedSecret(alice.s, bob.p), sharedSecret,
+  alice.p, bob.p, kem.publicKey, cipherText)
+
+// Bob gets alice.p and cipherText, and makes the same key
+const his = mix(x25519.getSharedSecret(bob.s, alice.p),
+  ml_kem768.decapsulate(cipherText, kem.secretKey),
+  alice.p, bob.p, kem.publicKey, cipherText)</code></pre>
+<p>Alice sends 1,120 bytes and Bob had published 1,216. Both end with the same 32 bytes. Three things in it are easy to get wrong:</p>
+<ul>
+<li><b>Both secrets go into one derivation,</b> one after the other. Don’t combine them with XOR, and don’t cut one short.</li>
+<li><b>Everything that was sent goes in too:</b> both public keys, the ciphertext and a label that names your protocol and its version. Otherwise someone can swap a part, and nobody notices.</li>
+<li><b>A wrong ciphertext gives no error.</b> ML-KEM quietly returns another secret. You notice only when the first message doesn’t open, so throw a one-time key away after that check, not before.</li>
+</ul>
+</section>
+
+{{still:mix|Streams of glowing plates, the secrets from X25519 and ML-KEM, run down into one dark whirl|Four secrets run into one hash. Take one kind away, and the key can’t be made.}}
+
+<section><h2>Everything else that carries a key</h2>
+<p>The handshake is the small part. This list is the project. One path left on elliptic curves undoes the rest, because a message key that leaks later opens what it protected.</p>
+<ol>
+<li><b>The renewal.</b> A chat that lasts for years hangs on its first key if only the start is new. <a href="{{p:post-quantum-double-ratchet}}">A ratchet with ML-KEM looks like this.</a></li>
+<li><b>The backup.</b> Many keep all message keys on the server, locked to one X25519 key. That’s a complete collection for whoever waits. A symmetric key that only the devices have solves it.</li>
+<li><b>Linking a new device.</b> A QR code that opens an X25519 channel carries the account’s secrets.</li>
+<li><b>Groups.</b> A shared group key is fine, if each copy travels in a post-quantum session.</li>
+<li><b>Calls.</b> The media key too. <a href="{{p:post-quantum-calls}}">How sound and picture stay sealed.</a></li>
+<li><b>Files.</b> Usually fine: their key is inside a message.</li>
+<li><b>Notifications.</b> Look at what goes through Apple’s and Google’s servers.</li>
+<li><b>Signatures.</b> They can come later, since a forged one doesn’t open a recording. If you add ML-DSA, count the bytes first: <a href="{{p:post-quantum-encryption-cost}}">3,309 for each signature</a>.</li>
+</ol>
+</section>
+
+<section><h2>Don’t leave a way back</h2>
+<p>If old and new apps have to talk, there’s a moment when a server can say “this one only knows the old way”. Decide three things before you write code:</p>
+<ul>
+<li>Is what a device can do signed by that device? An unsigned list can be shortened by anyone on the way.</li>
+<li>Does an app remember that a contact had the new version, and refuse to go back?</li>
+<li>Does the chat say so when someone in it still uses the older kind?</li>
+</ul>
+<p>We chose the strict way for keys: Nacre speaks one version only. The price is that it can’t chat with any other Matrix app.</p>
+</section>
+
+<section><h2>What it costs</h2>
+<ul>
+<li><b>Time:</b> starting a session takes 0.30 ms on one core of our test computer. Nobody will notice.</li>
+<li><b>Bytes:</b> about 2,300 for each change of direction with ML-KEM-768. That matters if every chat message carries them. If your sessions only carry group keys, as ours do, it doesn’t.</li>
+<li><b>Key supply:</b> uploading 50 one-time keys grew from about 10 KB to 340 KB, most of it ML-DSA signatures. Check the limits of your server and your database.</li>
+</ul>
+<p>Signal spreads its bytes over many messages instead. That’s kinder to thin connections, and <a href="https://signal.org/docs/specifications/mlkembraid/">much more to build</a>.</p>
+</section>
+
+<section><h2>Tests that catch a half-done job</h2>
+<ol>
+<li><b>Take one half away.</b> Replace the ML-KEM secret with zeros on one side: the two must no longer agree. Then the same with X25519. If the test still passes, your new key is decoration.</li>
+<li><b>Flip every single byte</b> of a message. Each time it has to fail, and the session has to work afterwards.</li>
+<li><b>Two libraries.</b> Run NIST’s vectors through both and compare. We found it useful to have a second version in another language too.</li>
+<li><b>Lose, repeat and mix up messages.</b> Phones do that all day.</li>
+<li><b>Read your own server.</b> Send a made-up word and search the whole database for it. <a href="{{p:check-what-your-matrix-server-can-read}}">Here’s ours for Matrix.</a></li>
+<li><b>Play the server.</b> Hide the new version, hand out an old key, hand out none. The app has to refuse and say so.</li>
+</ol>
+<p>Do all of it on real ARM phones as well, which ours still wait for. In 2025 a mistake in a well-checked ML-KEM library <a href="https://rustsec.org/advisories/RUSTSEC-2025-0133.html">gave wrong secrets on some ARM chips</a>. It’s fixed. We build our phone apps with the slower, better checked version of that code anyway.</p>
+</section>
+
+<section><h2>What you may say about it</h2>
+<p>“X25519 and ML-KEM together, for chats, groups and calls, not for signatures” is a sentence that someone can check. “Quantum encryption” isn’t. Say what isn’t covered, and who has looked at it. If nobody has, say that. <a href="{{p:quantum-encrypted-chat-app}}">These six questions</a> are the ones that careful readers will ask you.</p>
+</section>
+
+<section><h2>Questions and short answers</h2>
+<h3>Can I use ML-KEM alone?</h3>
+<p>You can, and the American standard allows it. Most messengers mix it with X25519, because ML-KEM is young and X25519 has been studied for longer. If one of them falls, the other still holds.</p>
+<h3>ML-KEM-768 or ML-KEM-1024?</h3>
+<p>768 is the usual choice. We take 1024 for the start of a session and 768 for each renewal, <a href="https://security.apple.com/blog/imessage-pq3/">the split that Apple uses too</a>. The larger one adds <a href="https://csrc.nist.gov/pubs/fips/203/final">384 bytes to the key and 480 to the ciphertext</a>.</p>
+<h3>Do I have to replace AES?</h3>
+<p>No. A quantum computer helps little against a cipher with one shared key. AES-256 or ChaCha20 can stay.</p>
+<h3>Can I use libsignal in my own app?</h3>
+<p>Its licence is the AGPL, and its readme says that use outside of Signal isn’t supported and that things may change without notice. If that’s fine for you and your licence, you can. If not, the document for PQXDH is in the public domain.</p>
+<h3>Is there an open-source example to read?</h3>
+<p>Signal’s, in Rust. Ours is a changed vodozemac, <a href="{{code:docs/DESIGN.md}}">with a design that explains each step</a>, and this site’s home page runs a small copy of it in JavaScript. Neither copy of ours has been reviewed.</p>
+</section>

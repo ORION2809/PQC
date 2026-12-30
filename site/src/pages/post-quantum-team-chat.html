@@ -1,0 +1,99 @@
+<!--{
+"title": "Is Slack, Teams or Webex quantum-safe? Team chat in 2026",
+"h1": "Which team chats have post-quantum encryption?",
+"card": "Slack, Teams, Google Chat, Webex, Zoom, Rocket.Chat, Element, Wire and others: who can read your messages, and which products say more than “soon”.",
+"deck": "Twelve products that companies chat with. For each one: who can read along today, what its maker says about quantum computers, and what you can run yourself.",
+"description": "Slack, Microsoft Teams and Google Chat don’t offer post-quantum end-to-end encrypted chats. What Webex, Rocket.Chat, Element, Wire and others have or plan.",
+"group": "ask", "published": "2026-12-30", "changed": "2026-12-30", "checked": "2026-12-30",
+"related": ["self-hosted-post-quantum-messenger", "post-quantum-messaging-apps", "quantum-safe-video-calls", "self-host-encrypted-chat", "did-ai-break-rsa"],
+"hero": "group",
+"heroAlt": "Sixty small discs stand in a wide circle around one large pearl disc, each holding a copy of the same key",
+"about": [["Post-quantum cryptography", "https://en.wikipedia.org/wiki/Post-quantum_cryptography"], ["End-to-end encryption", "https://en.wikipedia.org/wiki/End-to-end_encryption"], ["Collaborative software", "https://en.wikipedia.org/wiki/Collaborative_software"]]
+}-->
+<p class="answer">Among the big team chats, none that we checked says that its chats are end-to-end encrypted with post-quantum keys. Slack, Microsoft Teams and Google Chat encrypt messages on the way and in storage, so the service itself can open them. Webex has announced post-quantum keys for its end-to-end encrypted meetings, and Zoom has them for meetings if an admin switches them on. For chats on a server of your own, Rocket.Chat has announced them for January 2027, and Element is working on them.</p>
+<p>We checked this on 30 December 2026 in the makers’ own documents where we could open them. We make something in this field ourselves: Nacre Chat, an open-source chat and calling app for a server of your own. It’s early work without an outside review, so it isn’t a choice for your company today.</p>
+
+<section><h2>First question: who can read it now?</h2>
+<p>In most team chats, a message is encrypted from your computer to the company’s servers, opened there, and encrypted again for storage. That lets the service search, moderate and answer a court. It also means that a quantum computer isn’t the shortest way to your messages.</p>
+<p>So “post-quantum” can mean two things on a product page:</p>
+<ol>
+<li><b>Up to the server.</b> Nobody who records the line today can open it later. Whoever runs the server, or breaks into it, still can.</li>
+<li><b>From person to person.</b> The server holds only sealed messages, and the seal is made for later computers too.</li>
+</ol>
+<p>The first is worth having and costs you nothing. The table is about the second.</p>
+</section>
+
+<section><h2>Twelve products, side by side</h2>
+<div class="table"><table>
+<caption>Team chat and post-quantum encryption between people, checked on 30 December 2026</caption>
+<thead><tr><th scope="col">Product</th><th scope="col">Can the service read chats?</th><th scope="col">Post-quantum between people</th><th scope="col">Your own server</th></tr></thead>
+<tbody>
+<tr><th scope="row">Slack</th><td><b>Yes.</b> Data is <a href="https://slack.com/trust/security">“encrypted at rest and in transit”</a>, with no word of end-to-end</td><td>Nothing published that we found</td><td>No</td></tr>
+<tr><th scope="row">Microsoft Teams</th><td><b>Yes.</b> It’s built so that organizations <a href="https://learn.microsoft.com/en-us/microsoftteams/teams-security-guide">“can decrypt the content if needed”</a></td><td>Not named in <a href="https://learn.microsoft.com/en-us/microsoftteams/teams-end-to-end-encryption">the guide to its end-to-end encryption</a>, which covers calls for two and meetings, not chats</td><td>No</td></tr>
+<tr><th scope="row">Google Chat</th><td><b>Yes.</b> Google’s list for encryption with keys of your own <a href="https://secria.me/blog/is-google-chat-encrypted/">didn’t include Chat in November</a></td><td>Nothing published that we found. <a href="{{p:quantum-safe-video-calls}}">Google Meet</a> has it up to the server</td><td>No</td></tr>
+<tr><th scope="row">Webex</th><td>For meetings, no, if “Zero Trust” encryption is chosen</td><td><b>Planned for meetings.</b> A paper of July 2026 <a href="https://help.webex.com/article/nhxkyce">names ML-KEM-768 beside P-256</a>, for the third quarter of 2026. We couldn’t confirm that it’s out</td><td>No</td></tr>
+<tr><th scope="row">Zoom</th><td>For meetings, no, if end-to-end encryption is on. We didn’t check its chat</td><td><b>Yes, for meetings,</b> <a href="https://www.zoom.com/en/blog/post-quantum-encryption-zoom-meetings/">since 2024</a>, once an admin allows it</td><td>No</td></tr>
+<tr><th scope="row">NetSfere</th><td>The maker says no</td><td><b>Its maker says yes,</b> <a href="https://netsfere.com/Resources/pqc">with ML-KEM-1024</a>. The page names no outside review, and we haven’t seen the code</td><td>We found nothing</td></tr>
+<tr><th scope="row">Threema Work</th><td>No</td><td><a href="https://research.ibm.com/blog/signal-threema-quantum-safe">Planned,</a> with IBM, without a date</td><td>For companies</td></tr>
+<tr><th scope="row">Wire</th><td>No</td><td>The server <a href="https://isitpq.com/wire/">accepts new suites since December</a>, with the advice not to use them yet</td><td>Yes</td></tr>
+<tr><th scope="row">Rocket.Chat</th><td>Yes, unless encryption is switched on for a room</td><td><b>Announced</b> <a href="https://rocketchat.com/blog/nsa-post-quantum-advisory">for version 9.3 in January 2027</a>. Today <a href="https://docs.rocket.chat/docs/end-to-end-encryption-specifications">it hands out keys with RSA</a></td><td>Yes</td></tr>
+<tr><th scope="row">Element, Matrix</th><td>No, in encrypted rooms</td><td><a href="https://matrix.org/blog/2026/12/24/metadata-private-matrix/">A priority since December,</a> without a date</td><td>Yes</td></tr>
+<tr><th scope="row">Mattermost</th><td><b>Yes,</b> <a href="https://blogs.lupyd.com/blog/open-source-team-chat-end-to-end-encryption-compared/">by design</a></td><td>Announced <a href="https://www.executivebiz.com/articles/mattermost-qrypt-partnership">with Qrypt in 2025</a>. We found no release</td><td>Yes</td></tr>
+<tr><th scope="row">Nacre, our project</th><td>No</td><td><b>In code,</b> for chats, groups, files and calls. No outside review, no downloads, not ready for real use</td><td>Yes, that’s the only way</td></tr>
+</tbody></table></div>
+<p>“Nothing published that we found” isn’t a no. If you’re a customer, ask. There’s a text for that below.</p>
+</section>
+
+{{still:server|A long corridor of grey server racks built from thousands of plates, with a few coloured messages passing through that stay sealed|If the service can open your messages, a quantum computer isn’t your first worry. If it can’t, the kind of lock matters.}}
+
+<section><h2>Which one for which company</h2>
+<ul>
+<li><b>You need search, bots and archives over everything:</b> stay with what you have. End-to-end encryption would take these away. Look at who has admin rights, how long messages are kept, and which outside apps may read along.</li>
+<li><b>A few people talk about things that must stay secret for years:</b> give those few Signal, today. It’s post-quantum for chats and groups. It has no company accounts and no archive, so ask your lawyers whether that’s allowed.</li>
+<li><b>Everyone needs end-to-end encryption on your own server:</b> Element or Wire now, with the post-quantum part to come as an update. Rocket.Chat, if its January version holds what it says.</li>
+<li><b>Only the meetings are sensitive:</b> Zoom with end-to-end encryption switched on. <a href="{{p:quantum-safe-video-calls}}">What that switches off, and what the others do.</a></li>
+<li><b>You want to follow or test something new:</b> <a href="{{p:self-host-encrypted-chat}}">Nacre on a test server</a>. Not with real conversations.</li>
+</ul>
+</section>
+
+<section><h2>Why companies ask about this now</h2>
+<p>On 2 December 2026 the NSA asked the owners of sensitive US systems <a href="https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/">to move to post-quantum methods faster</a>. The American standards office NIST wrote a day later that organizations should <a href="https://www.nist.gov/pqc/nist-statement-implications-recent-research-cryptographic-security">“aggressively accelerate”</a> the change, beginning with what matters most. AI had found weaknesses in some of today’s methods. <a href="{{p:did-ai-break-rsa}}">What’s known about them, and what isn’t.</a></p>
+<p>For a chat, the reason is simple: a contract, a diagnosis or a source’s name can still be harmful in ten years, and <a href="{{p:harvest-now-decrypt-later}}">what’s recorded today can be opened later</a>. A message about lunch can’t.</p>
+</section>
+
+<section><h2>Seven questions to send your vendor</h2>
+<p>Copy this, and don’t accept “we take security seriously” as an answer:</p>
+<pre tabindex="0"><code>1. Can anyone at your company, or with access to your servers,
+   read our chats, files, calls or backups?
+2. Which key exchange do your apps use between people, by name?
+3. Is it post-quantum today, for whom, and is it on by default?
+4. If it isn't: which version will bring it, and when?
+5. What happens with someone whose app is older?
+   Does it fall back, and does the app say so?
+6. Does it cover groups, files, calls and stored history,
+   or only chats between two people?
+7. Who outside your company has reviewed it, and can we read that?</code></pre>
+<p>Numbers 1 and 5 bring the most. The first tells you whether the rest matters at all. The fifth tells you whether they’ve built it or only planned it.</p>
+</section>
+
+<section><h2>What you can do without any vendor</h2>
+<ol>
+<li><b>Keep less.</b> A message that was deleted from the server after 30 days can’t be taken from there in five years.</li>
+<li><b>Look at your own servers.</b> A current web server in front of a chat <a href="{{p:self-hosted-post-quantum-messenger}}">speaks post-quantum TLS already</a>.</li>
+<li><b>Sort by how long something has to stay secret.</b> Start with what still hurts in ten years, and move only those talks.</li>
+<li><b>Put a date in the contract.</b> “Post-quantum keys between people by the end of 2027” is a sentence that a buyer can write.</li>
+</ol>
+</section>
+
+<section><h2>Questions and short answers</h2>
+<h3>Is Slack quantum-safe?</h3>
+<p>We found no statement that it is. Slack isn’t end-to-end encrypted, so its servers can open your messages whatever computer comes. That matters more than the quantum question.</p>
+<h3>Is Microsoft Teams quantum-safe?</h3>
+<p>Not by its own guides, which don’t name a post-quantum method. End-to-end encryption exists for calls between two people, off by default, and for meetings with a Premium licence. Chats aren’t covered.</p>
+<h3>Is there an open-source team chat with post-quantum encryption?</h3>
+<p>No finished one that we know of. Rocket.Chat has announced it for January 2027, and Matrix and Wire are working on it. Nacre Chat has it in code for chats, groups, files and calls, without a review and without downloads.</p>
+<h3>Does our VPN solve this?</h3>
+<p>It protects the way to the server, if it’s post-quantum itself. It doesn’t change who can read what lies on the server.</p>
+<h3>Do we have to change everything at once?</h3>
+<p>No. Begin with the few conversations that have to stay closed for many years.</p>
+</section>
