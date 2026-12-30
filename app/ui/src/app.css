@@ -868,6 +868,24 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 }
 @media (prefers-contrast: more) { :root { --line: rgb(12 58 61 / 0.4); --faint: var(--soft); --glass: var(--panel); } :root[data-theme='dark'] { --line: rgb(190 230 224 / 0.4); } }
 
+/* Windows with its own few colors for people who see badly. It takes the app's colors and shadows away, so what lies on top
+   needs a ground again, and what is chosen, switched on or a window of its own needs an edge. */
+@media (forced-colors: active) {
+  .call, .call[data-pictures='true'], .small-call, .incoming, .viewer, .start, .conversation, .dialog-body, .menu, .toast, .chat-list, .conversation > header, .details, .suggestions, .emoji-picker, .to-end, .tile { background: Canvas; }
+  .call::before, .call::after, .call-voice::before, .call-voice::after { display: none; }
+  .small-call, .incoming, .menu, .toast, .suggestions, .emoji-picker, .to-end, .bubble, .tile, .card, .avatar, .badge, .round, .button, .choices button, .composer-field, .reactions button { outline: 1px solid CanvasText; outline-offset: -1px; }
+  .bubble.bare, .bubble.quiet { outline: 0; }
+  .dialog { outline: 1px solid CanvasText; border-radius: var(--r-xl); }
+  .chip::after { forced-color-adjust: none; background: Highlight; }
+  .chat-row[aria-current], .choices button[aria-checked='true'], .reactions button[aria-pressed='true'], .emoji-tabs button[aria-selected='true'], .suggestions [aria-selected='true'] button, .menu-entry:hover, .menu-entry:focus-visible, .round[aria-pressed='true'], .icon-button[aria-pressed='true'] { outline: 2px solid Highlight; outline-offset: -2px; }
+  .switch { outline: 1px solid CanvasText; outline-offset: -1px; }
+  .switch i { forced-color-adjust: none; background: CanvasText; }
+  [aria-checked='true'] > .switch { forced-color-adjust: none; background: Highlight; }
+  [aria-checked='true'] > .switch i { background: HighlightText; }
+  .wave i { forced-color-adjust: none; background: CanvasText; }
+  :focus-visible, .call :focus-visible, .small-call :focus-visible, .incoming :focus-visible, .composer-field:focus-within { outline: 3px solid Highlight; outline-offset: 0; }
+}
+
 /* In index.html: a window where nothing has started after a while. */
 @keyframes no-start { to { visibility: visible; } }
 .no-start { visibility: hidden; animation: no-start 0s forwards; animation-delay: 15s !important; max-width: 26rem; margin: 25vh auto 0; padding: 0 1.5rem; line-height: 1.5; }

@@ -4462,6 +4462,24 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { await page.evaluate(() => localStorage.removeItem('slow profile')); await ann.reload() }
     },
   },
+  B239: {
+    words: 'With Windows’ own colors for people who see badly the chat shows through a call, and a switch looks the same whether it’s on or off',
+    async run({ ann, cleo }, c) {
+      const room = await c.together(ann.owner, [cleo.owner], 'Few colors'), { page } = ann
+      const ground = (what) => page.evaluate((what) => { const one = document.querySelector(what); return one && getComputedStyle(one).backgroundColor }, what)
+      const clear = (color) => !color || color === 'transparent' || /, 0(\.\d+)?\)$/.test(color)
+      try {
+        await page.emulateMedia({ forcedColors: 'active' })
+        await ann.enter(room); await ann.button('Voice call').first().click(); await page.locator('section.call').waitFor()
+        const call = await ground('section.call'); await ann.button('Leave the call').first().click(); await wait(500)
+        await settings(ann, 'Notifications')
+        const one = page.getByRole('switch', { name: 'Show notifications' }), look = () => one.evaluate((one) => getComputedStyle(one.querySelector('.switch')).backgroundColor)
+        const colors = new Set([await look()]); await one.click(); await wait(600); colors.add(await look()); await one.click(); await wait(600)
+        const dialog = await ground('.dialog-body')
+        return { there: clear(call) || clear(dialog) || colors.size < 2, seen: { call, dialog, colors: [...colors] } }
+      } finally { await page.emulateMedia({ forcedColors: null }); await ann.tidy(); if ((await ann.look()).call) await ann.button('Leave the call').first().click().catch(() => {}) }
+    },
+  },
   B237: {
     words: 'The headset is pulled out in the middle of a call, there’s no other microphone, and the app doesn’t say that nobody hears the person any more',
     async run({ ann, cleo }, c) {
