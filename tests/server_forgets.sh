@@ -38,10 +38,12 @@ for _ in $(seq 60); do
   sleep 5
   [ "$(sql -c "select count(*) from (select events.room_id $readable group by 1 having count(*) > 1) r")" = 0 ] && break
 done
-# Synapse lets go of its lists of old moments ten minutes after that, and looks once a minute.
+# Synapse lets go of its lists of old moments ten minutes after that, and looks once a minute. The chats
+# that everyone has deleted go in that time, too.
 for _ in $(seq 30); do
   sql -c "update state_groups_pending_deletion set insertion_ts = insertion_ts - $age"
-  [ "$(sql -c "select count(*) $former and exists (select 1 from state_groups_state s where s.event_id = e.event_id)")" = 0 ] && break
+  [ "$(sql -c "select count(*) $former and exists (select 1 from state_groups_state s where s.event_id = e.event_id)")" = 0 ] &&
+    [ "$(sql -c "select count(*) from scheduled_tasks where status in ('scheduled', 'active')")" = 0 ] && break
   sleep 5
 done
 systemctl start nacre-forget
@@ -64,6 +66,7 @@ is "$(sql -c 'select count(*) from open_id_tokens')" 0 "nothing says who asked f
 sql -F ' ' -c "select 'still there:', type, room_id, state_key, 'depth', depth, 'of', (select max(depth) from events x where x.room_id = e.room_id), case when outlier then 'outlier' end, case when exists (select 1 from event_forward_extremities f where f.event_id = e.event_id) then 'at the end' end, 'in lists', (select count(*) from state_groups_state s where s.event_id = e.event_id) $former"
 is "$(sql -c "select count(*) $former")" 0 "nothing says who was in a call before the last one, or what a chat was called before"
 is "$(sql -c "select count(*) from current_state_delta_stream d where type in $kinds and event_id is not null and not exists (select 1 from events e where e.event_id = d.event_id)")" 0 "and no other list names them"
+is "$(sql -c 'select count(*) from current_state_delta_stream d where not exists (select 1 from rooms r where r.room_id = d.room_id)')" 0 "a chat that everyone has deleted is in no list of changes"
 is "$(sql -c 'select count(*) from devices where ip is not null and last_seen < (extract(epoch from now()) * 1000)::bigint - 7 * 86400000')" 0 "nothing says where a device was last"
 is "$(sql -c 'select count(*) from user_daily_visits where timestamp < (extract(epoch from now()) * 1000)::bigint - 7 * 86400000')" 0 "nothing says on which days someone used it"
 is "$(find $files -type f | wc -l)" "$(sql -c "select count(*) from local_media_repository m where exists (select 1 from profiles p where p.avatar_url like '%/' || m.media_id) or exists (select 1 from room_memberships r where r.avatar_url like '%/' || m.media_id) or exists (select 1 from room_stats_state r where r.avatar like '%/' || m.media_id)")" "only pictures of people and groups are left"
