@@ -226,7 +226,8 @@ export async function check({ world, book, people, note, shots }) {
     const now = await g.look()
     if (now.spinners.length) add('spinner', `Something goes on spinning: ${now.spinners[0]}`, { device: g.name, seen: now.spinners })
     for (const one of g.problems.splice(0)) {
-      if (/missing key at index|InvalidKey: Decryption failed|ERR_CONNECTION|ERR_EMPTY|ERR_NETWORK|leave request while trying to|development bridge|WebSocket connection to|the engine went away|licences\.txt|websocket error during connection establishment|encryption status, participant not found/.test(one.text)) continue
+      // The last one: on a new way to the media server its first offer can still speak of someone who has left.
+      if (/missing key at index|Tried to add a track for a participant, that's not present|InvalidKey: Decryption failed|ERR_CONNECTION|ERR_EMPTY|ERR_NETWORK|leave request while trying to|development bridge|WebSocket connection to|the engine went away|licences\.txt|websocket error during connection establishment|encryption status, participant not found/.test(one.text)) continue
       add(one.kind === 'crash' ? 'window-crashed' : 'error-in-page', `Error in the app’s page: ${one.text.split('\n')[0].slice(0, 160)}`, { device: g.name, seen: one })
     }
   }
