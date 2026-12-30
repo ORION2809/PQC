@@ -134,7 +134,7 @@ pub use matrix_sdk_base::crypto::{
         SessionCreationError as MegolmSessionCreationError,
         SessionExportError as OlmSessionExportError,
     },
-    vodozemac,
+    padded_size, vodozemac,
 };
 use matrix_sdk_common::cross_process_lock::CrossProcessLockConfig;
 

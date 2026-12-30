@@ -657,3 +657,65 @@ async fn a_stranger_fills_no_device() {
     let grown = size_of(alice._dir.path()).saturating_sub(before);
     assert!(grown < 10_000_000, "30 MB of notes left {grown} bytes");
 }
+
+/// Whoever runs the server and has the same file can't recognise it by its size.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_of_nearly_the_same_size_look_alike_to_the_server() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let room = chat(&alice, &bob, &bob_id).await;
+    let hand = ByHand::new(&server, &alice_id).await;
+    let mut sizes = Vec::new();
+    for (name, length) in [("one", 100_001), ("two", 100_902), ("small", 5)] {
+        let bytes = vec![7u8; length];
+        let file = json!({
+            "room": room, "name": format!("{name}.pdf"), "mime": "application/pdf",
+            "data": STANDARD.encode(&bytes), "caption": name,
+        });
+        alice.run("timeline.send_file", file).await;
+        let source = bob.sees(&room, name).await["file"]["source"].clone();
+        let got = bob.run("media.get", json!({ "source": source })).await;
+        assert_eq!(
+            got["data"],
+            STANDARD.encode(&bytes),
+            "{name} came out different"
+        );
+        let address = source.to_string();
+        let start = address.find("mxc://").unwrap() + "mxc://".len();
+        let address: String = address[start..]
+            .chars()
+            .take_while(|&c| c.is_ascii_alphanumeric() || "/.:_-".contains(c))
+            .collect();
+        let url = format!("{server}/_matrix/client/v1/media/download/{address}");
+        let answer = matrix_sdk::reqwest::Client::new()
+            .get(url)
+            .bearer_auth(&hand.token)
+            .send()
+            .await
+            .unwrap();
+        assert!(answer.status().is_success(), "{}", answer.status());
+        sizes.push(answer.bytes().await.unwrap().len());
+    }
+    assert_eq!(sizes[0], sizes[1]);
+    assert!(sizes[0] > 100_902 && sizes[2] == 4096, "{sizes:?}");
+}
+
+/// The page of a contact says what this device knows, also when the server refuses to answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_known_of_a_contact_doesnt_wait_for_the_server() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _)) = tokio::join!(
+        register(&between.address, "alice"),
+        register(&server, "bob")
+    );
+    chat(&alice, &bob, &bob_id).await;
+    between.set(|request| {
+        let refused = json!({ "errcode": "M_FORBIDDEN", "error": "Not now" });
+        request.contains("/keys/query").then_some((403, refused))
+    });
+    let contact = alice.run("trust.contact", json!({ "user": bob_id })).await;
+    assert_eq!(contact["known"], true, "{contact}");
+}

@@ -1337,7 +1337,7 @@ async fn everyone_in_calls(room: &Room) -> Result<Vec<InCall>> {
         return Ok(all);
     }
     let joined: HashSet<_> = room.joined_user_ids().await?.into_iter().collect();
-    let intruders = crate::rooms::intruders(room).await;
+    let intruders = crate::rooms::intruders(room).await?;
     all.retain(|one| joined.contains(&one.member.user) && !intruders.contains(&one.member.user));
     all.sort_by(|a, b| (a.since, &a.member).cmp(&(b.since, &b.member)));
     Ok(all)

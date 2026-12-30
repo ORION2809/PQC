@@ -162,6 +162,17 @@ impl VerificationStore {
         &self,
         device_being_verified: DeviceData,
     ) -> Result<IdentitiesBeingVerified, CryptoStoreError> {
+        // The request holds the device as it was known when the request came. Since then it may have
+        // got its certificate. Other keys than those that asked never take their place.
+        #[cfg(feature = "post-quantum")]
+        let device_being_verified = self
+            .get_device(device_being_verified.user_id(), device_being_verified.device_id())
+            .await?
+            .filter(|newest| {
+                newest.hybrid().is_some() && newest.keys() == device_being_verified.keys()
+            })
+            .unwrap_or(device_being_verified);
+
         let own_public_identity =
             self.get_user_identity(&self.account.user_id).await?.and_then(|i| i.into_own());
 

@@ -152,6 +152,16 @@ async fn an_app_that_was_put_back_gives_out_new_one_time_keys() {
 
     // The server has none of the old ones any more, and it took the new ones.
     tokio::time::sleep(Duration::from_secs(5)).await;
+    // On a busy computer they take longer.
+    for _ in 0..25 {
+        let (name, is_fallback) = next_key().await;
+        assert!(!name.contains(":AAAAAAAA"), "{name} is an old one");
+        if !is_fallback {
+            seen.push(name);
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
     for _ in 0..20 {
         let (name, is_fallback) = next_key().await;
         assert!(!is_fallback, "the server has no fresh ones");

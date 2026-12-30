@@ -252,7 +252,7 @@ async fn deleted_words_go_although_the_server_keeps_the_news_back() {
     sleep(WHILE).await;
     let alice = alice.starts_again().await;
     let items = alice.run("timeline.open", json!({ "room": room })).await;
-    assert!(!items.to_string().contains("4711"), "{items:#}");
+    assert!(!items.to_string().contains("code is 47"), "{items:#}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -305,7 +305,7 @@ async fn a_change_that_waited_isnt_for_who_came_meanwhile() {
         .await;
     carol.sees(&room, "Hello").await;
     let items = carol.run("timeline.open", json!({ "room": room })).await;
-    assert!(!items.to_string().contains("471"), "{items:#}");
+    assert!(!items.to_string().contains("code is 47"), "{items:#}");
     // Asked again, the app says who would see it.
     let edit = json!({ "room": room, "event": event, "text": "The code is 4712" });
     let answer = alice.run("timeline.edit", edit).await;
