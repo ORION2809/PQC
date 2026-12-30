@@ -89,10 +89,18 @@ struct Comparison {
 
 impl Comparison {
     async fn start(a: &Person, b: &Person, meddle: Meddle<'_>) -> Self {
+        Self::start_and_show(a, b, meddle, false).await
+    }
+
+    /// With `later`, `b` hears of the certificate of `a` only after the request.
+    async fn start_and_show(a: &Person, b: &Person, meddle: Meddle<'_>, later: bool) -> Self {
         let device = a.machine.get_device(b.user(), b.machine.device_id(), None).await;
         let (ours, request) = device.unwrap().unwrap().request_verification();
         send(a, b, request, meddle).await;
         let theirs = b.machine.get_verification_request(a.user(), ours.flow_id().as_str()).unwrap();
+        if later {
+            a.show_to(b, true).await;
+        }
         send(b, a, theirs.accept().unwrap(), meddle).await;
 
         let started = ours.start_sas().await.unwrap();
@@ -319,6 +327,22 @@ async fn test_a_contact_without_a_certificate_can_not_be_compared() {
         person.sync(vec![]).await;
     }
     assert!(Comparison::start(&bob, &alice, &nothing).await.was_refused());
+}
+
+/// A device that was approved a moment ago: its request can be faster than its certificate.
+#[async_test]
+async fn test_a_certificate_may_come_after_the_request() {
+    let (alice, bob) = (Person::new(alice()).await, Person::new(bob()).await);
+    require_certificates();
+    for person in [&alice, &bob] {
+        person.has_uploaded().await;
+        show(&[person.device_keys(true).await], &person.identity, person).await;
+    }
+    alice.show_to(&bob, false).await;
+    bob.show_to(&alice, true).await;
+    let comparison = Comparison::start_and_show(&alice, &bob, &nothing, true).await;
+    assert!(comparison.are_same());
+    assert_eq!(comparison.confirm(&alice, &bob).await, [true, true]);
 }
 
 /// Alice's phone, and a laptop on which she has just signed in.

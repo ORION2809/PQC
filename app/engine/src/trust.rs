@@ -650,6 +650,10 @@ impl Engine {
             "trust.verify_accept" => {
                 let FlowArg { flow } = parse(args)?;
                 if let Flow::Request(request) = self.flow(&active, &flow).await? {
+                    // A device that was approved a moment ago may not be known as such here yet, and
+                    // then its app would be taken for one that's too old.
+                    let newest = encryption.request_user_identity(request.other_user_id());
+                    let _ = timeout(Duration::from_secs(4), newest).await;
                     request
                         .accept_with_methods(vec![VerificationMethod::SasV1])
                         .await?;
