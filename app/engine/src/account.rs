@@ -533,7 +533,16 @@ impl Engine {
     }
 
     /// What the interface should show.
+    /// It says when it was begun, like the list of chats: what waited for the disk in between can
+    /// come after what is newer.
     pub(crate) async fn state(&self) -> Result<Value> {
+        let order = crate::order();
+        let mut state = self.state_now().await?;
+        state["order"] = json!(order);
+        Ok(state)
+    }
+
+    async fn state_now(&self) -> Result<Value> {
         let has_passcode = self.0.vault.has_passcode()?;
         if self.0.key.read().await.is_none() {
             return Ok(json!({ "phase": "locked", "has_passcode": has_passcode }));

@@ -4,6 +4,7 @@ import { useSyncExternalStore } from 'react'
 import { type Change, changed } from './changes'
 import { listen, run, words } from './engine'
 import { forgetMedia, type Ready, type VoiceRecorder } from './media'
+import { inOrder, type Order } from './order'
 import type { AppState, Item, MediaSource, Ringing, RoomSummary, Verification } from './types'
 
 export class Store<T> {
@@ -364,7 +365,9 @@ function applyChanges({ room, session, changes }: Changes) {
 
 /** Then nothing of a chat stays in memory here. */
 const CLOSED = ['locked', 'signed_out', 'needs_password']
+const states = inOrder()
 listen('app.state', (state: AppState) => {
+  if (!states.isNews(state.order)) return
   if (state.protection?.certificate_shown === false && app.get().protection?.certificate_shown !== false) say('Your server doesn’t show your security keys to others. New contacts can’t write to you.', 'error')
   app.set(state)
   if (CLOSED.includes(state.phase)) forget()
@@ -409,12 +412,10 @@ listen('trust.unreachable', ({ room, people }: { room: string; people: string[] 
 listen('app.missed_events', () => void refresh())
 /** Chats that went from this device. The text box of one goes a moment later, and keeps nothing any more. */
 const gone = new Set<string>()
-type List = { rooms: RoomSummary[]; order?: [engine: number, list: number] }
-let newestList: List['order']
+type List = { rooms: RoomSummary[]; order?: Order }
+const lists = inOrder()
 function listOf({ rooms: list, order }: List) {
-  // One that was begun earlier can come later. It knows less than what is on the screen.
-  if (order && newestList && order[0] === newestList[0] && order[1] < newestList[1]) return
-  newestList = order
+  if (!lists.isNews(order)) return
   const here = new Set(list.map(({ id }) => id))
   for (const { id } of rooms.get() ?? []) if (!here.has(id)) gone.add(id)
   for (const id of [...gone]) {
@@ -468,7 +469,7 @@ function forget() {
   early.clear()
   told.clear()
   gone.clear()
-  newestList = undefined
+  lists.forget()
   rooms.set(null)
   chats.set({})
   openRoom.set(null)
@@ -489,13 +490,15 @@ async function loadRooms() {
 export async function refresh() {
   // Now, and not when the answer comes: news can show the chats before that, and someone opens one.
   openedNow.clear()
-  const state = await attempt(run<AppState>('app.start'))
-  if (!state) {
+  const answer = await attempt(run<AppState>('app.start'))
+  if (!answer) {
     // Nothing is lost: the account is still there. Perhaps the connection is back in a moment.
     if (app.get().phase === 'starting') setTimeout(() => void refresh(), 5000)
     return
   }
-  app.set(state)
+  if (states.isNews(answer.order)) app.set(answer)
+  // Locked in the meantime, for example.
+  const state = app.get()
   if (state.connection) connection.set(state.connection)
   if (state.user_id) {
     // Whoever starts the page again isn't in a call any more, whatever the engine remembers.
