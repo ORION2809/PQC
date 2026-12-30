@@ -18,7 +18,7 @@ import {
 } from 'livekit-client'
 import MediaWorker from './media-worker?worker'
 import { code, listen, run, words } from './engine'
-import { hush } from './media'
+import { hush, whyNot } from './media'
 import { attempt, kept, ringing, say, Store } from './store'
 import { shortName } from './format'
 import { type Key, userOf, withKey } from './keys'
@@ -107,10 +107,13 @@ const belongs = (participant: RemoteParticipant) => members.has(participant.iden
 let live: { room: Room; keys: Keys; worker: Worker; voices: Voices; undecodable: Set<string>; rebuilt: boolean } | null = null
 /** The keys of this call. They can arrive before the connection stands, and a new connection needs them again. */
 let known: Key[] = []
+/** Before that, nobody can say that the call with them is protected: they may be silent, and then nothing fails to open. */
+const keyed = (identity: string) => known.some((one) => one.identity === identity && one.call === call.get()?.call)
 
 listen('calls.key', (key: Key) => {
   known = withKey(known, key)
-  if (missing.delete(key.identity)) look()
+  missing.delete(key.identity)
+  look()
   if (live && call.get()?.call === key.call) void live.keys.set(key.identity, key.index, key.key)
   setTimeout(() => retire(key), OVERLAP)
 })
@@ -189,7 +192,7 @@ function seat(participant: Participant): Seat {
     camera: track(Track.Source.Camera),
     screen: track(Track.Source.ScreenShare),
     weak: participant.connectionQuality === ConnectionQuality.Poor || participant.connectionQuality === ConnectionQuality.Lost,
-    open: participant.isLocal || ([...participant.trackPublications.values()].every((one) => one.isEncrypted) && !live?.undecodable.has(participant.identity) && !missing.has(participant.identity)),
+    open: participant.isLocal || (keyed(participant.identity) && [...participant.trackPublications.values()].every((one) => one.isEncrypted) && !live?.undecodable.has(participant.identity) && !missing.has(participant.identity)),
   }
 }
 
@@ -267,6 +270,7 @@ function look() {
   call.set((now) => {
     if (!now) return now
     const others = [...room.remoteParticipants.values()].filter(belongs)
+    for (const { identity } of others) if (!keyed(identity)) void askFor(identity)
     const seats = [room.localParticipant, ...others].map(seat)
     const status = room.state === 'reconnecting' || room.state === 'signalReconnecting' ? 'reconnecting' : room.state !== 'connected' ? now.status : seats.length > 1 ? 'on' : now.direct && now.since ? 'reconnecting' : 'waiting'
     return {
@@ -345,8 +349,8 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
     const room = live!.room
     const without = await switchOn(room)
     if (over()) return
-    if (without.mic) say('Allow the microphone, so that the others can hear you.', 'error')
-    if (without.camera) say('Allow the camera for Nacre in your system’s settings.', 'error')
+    if (without.mic) say(whyNot('microphone', without.mic, 'Allow the microphone, so that the others can hear you.'), 'error')
+    if (without.camera) say(whyNot('camera', without.camera), 'error')
     starting = false
     look()
     // It can have said so while this device was still connecting.
@@ -367,13 +371,16 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
  */
 async function switchOn(room: Room) {
   const me = room.localParticipant
-  const without = { mic: false, camera: false }
-  const failed = () => true
+  const without: { mic?: Error; camera?: Error } = {}
+  const worked = () => undefined
+  const failed = (error: Error) => error ?? new Error('unknown')
   for (let tries = 0; live?.room === room && tries < 10; tries++) {
     if (me.isMicrophoneEnabled !== wanted.mic) {
-      if (await me.setMicrophoneEnabled(wanted.mic).then(() => false, failed)) wanted.mic = !(without.mic = true)
+      without.mic = await me.setMicrophoneEnabled(wanted.mic).then(worked, failed)
+      if (without.mic) wanted.mic = false
     } else if (me.isCameraEnabled !== wanted.camera) {
-      if (await me.setCameraEnabled(wanted.camera).then(() => false, failed)) wanted.camera = !(without.camera = true)
+      without.camera = await me.setCameraEnabled(wanted.camera).then(worked, failed)
+      if (without.camera) wanted.camera = false
     } else break
   }
   return without
@@ -448,8 +455,14 @@ async function connect(ticket: Ticket) {
   changes.forEach((event) => room.on(event, look))
   // The media server can mute us, and LiveKit lets it take that back. Here only the person can.
   room.on(RoomEvent.TrackMuted, (track, person) => {
-    if (person.isLocal && track.source === Track.Source.Microphone) wanted.mic = false
-    if (person.isLocal && track.source === Track.Source.Camera) wanted.camera = false
+    if (!person.isLocal) return
+    const { mic, camera } = wanted
+    if (track.source === Track.Source.Microphone) wanted.mic = false
+    if (track.source === Track.Source.Camera) wanted.camera = false
+    if (live?.room !== room) return
+    // A headset that is pulled out, or whose battery is empty, and there's nothing else to speak into.
+    if (mic && !wanted.mic) say('Your microphone went off, so the others don’t hear you.', 'error')
+    if (camera && !wanted.camera) say('Your camera went off.', 'error')
   })
   room.on(RoomEvent.LocalTrackPublished, (track) => {
     const unmute = track.unmute.bind(track)
@@ -644,8 +657,8 @@ const later = (change: Partial<Call>) => {
 export async function setMic(on: boolean) {
   wanted.mic = on
   if (later({ mic: on }) && (on || !live)) return
-  await attempt(whileSwitching(live!.room.localParticipant.setMicrophoneEnabled(on)).catch(() => {
-    throw { message: 'Allow the microphone for Nacre in your system’s settings.' }
+  await attempt(whileSwitching(live!.room.localParticipant.setMicrophoneEnabled(on)).catch((error) => {
+    throw { message: whyNot('microphone', error) }
   }))
   look()
 }
@@ -653,8 +666,8 @@ export async function setMic(on: boolean) {
 export async function setCamera(on: boolean) {
   wanted.camera = on
   if (later({ camera: on }) && (on || !live)) return
-  await attempt(whileSwitching(live!.room.localParticipant.setCameraEnabled(on)).catch(() => {
-    throw { message: 'Allow the camera for Nacre in your system’s settings.' }
+  await attempt(whileSwitching(live!.room.localParticipant.setCameraEnabled(on)).catch((error) => {
+    throw { message: whyNot('camera', error) }
   }))
   look()
 }
@@ -664,10 +677,15 @@ export async function setScreen(on: boolean) {
     forgetShared()
     call.set((now) => now && { ...now, screen: false })
   }
-  if (!live || starting || recovering) return
-  // Closing the system's picker isn't a mistake.
+  if (!live) return
+  if (starting || recovering) return void (on && say('The call is still connecting. You can share your screen in a moment.'))
   const me = live.room.localParticipant
-  await whileSwitching(me.setScreenShareEnabled(on, { audio: true })).catch(() => {})
+  await whileSwitching(me.setScreenShareEnabled(on, { audio: true })).catch((error: Error) => {
+    // Closing the system's picker isn't a mistake.
+    if (!on || ['NotAllowedError', 'AbortError'].includes(error?.name)) return
+    console.warn('Sharing the screen failed', error)
+    if (live?.room.localParticipant === me) say('Your screen couldn’t be shared. Try again.', 'error')
+  })
   forgetShared()
   if (me.isScreenShareEnabled) for (const source of [Track.Source.ScreenShare, Track.Source.ScreenShareAudio]) {
     const track = me.getTrackPublication(source)?.track?.mediaStreamTrack.clone()

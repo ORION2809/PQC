@@ -84,7 +84,7 @@ impl From<matrix_sdk::Error> for Error {
         if let matrix_sdk::Error::ConcurrentRequestFailed = &error {
             return Self::new("offline", "The server can’t be reached.");
         }
-        internal(&error)
+        of_a_full_disk(&error).unwrap_or_else(|| internal(&error))
     }
 }
 
@@ -130,7 +130,9 @@ fn from_http(error: &matrix_sdk::HttpError) -> Error {
             Error::new("no_room", "The server has no room for this right now.")
         }
         Some(ErrorKind::NotFound) => Error::new("not_found", "The server doesn’t know that."),
-        Some(kind) => Error::new("server", format!("The server answered: {}", kind.errcode())),
+        Some(kind) => answered(kind.errcode().as_str()),
+        // The server is started again, or down, and what stands before it says so.
+        None if error.is_from_the_gate() => Error::new("offline", "The server can’t be reached."),
         // An answer that isn't Matrix isn't a lost connection: something in
         // between, or the server itself, refuses to help.
         None if matches!(error, matrix_sdk::HttpError::Api(_)) => {
@@ -142,6 +144,17 @@ fn from_http(error: &matrix_sdk::HttpError) -> Error {
 
 fn says_full(words: &str) -> bool {
     words.contains("disk is full") || words.contains("No space left")
+}
+
+/// The server can write anything there, also a sentence that the app would then seem to say.
+fn answered(code: &str) -> Error {
+    let plain = |one: char| one.is_ascii_uppercase() || one.is_ascii_digit() || one == '_';
+    let words = if code.len() <= 40 && code.chars().all(plain) {
+        format!("The server answered: {code}")
+    } else {
+        "The server gave an answer that makes no sense.".to_owned()
+    };
+    Error::new("server", words)
 }
 
 fn disk_full() -> Error {
@@ -168,7 +181,21 @@ fn internal(error: &impl std::fmt::Display) -> Error {
     if words.contains("error sending request") || words.starts_with("Unable to ") {
         return Error::new("offline", "The server can’t be reached.");
     }
-    Error::new("internal", words)
+    // Neither with an answer of the server that came the same way: “… [403 / M_FORBIDDEN] User …”.
+    let code = words
+        .split_once("the server returned an error: [")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .and_then(|(code, _)| code.split_once(" / "));
+    match code {
+        Some((_, "M_FORBIDDEN")) => Error::new("forbidden", "The server didn’t allow that."),
+        Some((_, "M_LIMIT_EXCEEDED")) => {
+            Error::new("slow_down", "Too many tries. Wait a little and try again.")
+        }
+        Some((_, "M_NOT_FOUND")) => Error::new("not_found", "The server doesn’t know that."),
+        Some((_, "M_UNKNOWN_TOKEN")) => signed_out(),
+        Some((_, code)) => answered(code),
+        None => Error::new("internal", words),
+    }
 }
 
 impl From<BackupError> for Error {
@@ -195,7 +222,6 @@ macro_rules! internal {
     )*};
 }
 internal!(
-    matrix_sdk_ui::timeline::Error,
     matrix_sdk_base::StoreError,
     matrix_sdk_base::crypto::CryptoStoreError,
     matrix_sdk_ui::sync_service::Error,
@@ -203,6 +229,24 @@ internal!(
     matrix_sdk::NotificationSettingsError,
     std::io::Error,
 );
+
+impl From<matrix_sdk_ui::timeline::Error> for Error {
+    fn from(error: matrix_sdk_ui::timeline::Error) -> Self {
+        use matrix_sdk::send_queue::RoomSendQueueError as Queue;
+        use matrix_sdk_ui::timeline::Error as Chat;
+        match error {
+            // It was deleted, or it isn't loaded any more.
+            Chat::EventNotInTimeline(_) | Chat::FailedToToggleReaction => {
+                Self::not_found("message")
+            }
+            Chat::SendQueueError(Queue::RoomNotJoined | Queue::RoomDisappeared) => {
+                Self::new("forbidden", "You aren’t in this chat any more.")
+            }
+            Chat::Sdk(error) => error.into(),
+            other => of_a_full_disk(&other).unwrap_or_else(|| internal(&other)),
+        }
+    }
+}
 
 impl From<serde_json::Error> for Error {
     fn from(error: serde_json::Error) -> Self {
@@ -232,5 +276,19 @@ mod tests {
         let full = Outside(std::io::Error::other("database or disk is full"));
         assert_eq!(of_a_full_disk(&full).unwrap().code, "disk_full");
         assert!(of_a_full_disk(&Outside(std::io::Error::other("no answer"))).is_none());
+    }
+
+    #[test]
+    fn an_answer_of_the_server_is_understood_from_its_words() {
+        let said = |code| {
+            internal(&format!(
+                "the server returned an error: [{code}] User @a:x not in room !b"
+            ))
+        };
+        assert_eq!(said("403 / M_FORBIDDEN").code, "forbidden");
+        assert_eq!(said("401 / M_UNKNOWN_TOKEN").code, "signed_out");
+        assert_eq!(said("400 / M_ODD").message, "The server answered: M_ODD");
+        assert!(!said("400 / Go to evil.example").message.contains("evil"));
+        assert_eq!(internal(&"something else").code, "internal");
     }
 }

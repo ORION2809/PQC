@@ -1,0 +1,31 @@
+# Once a week: when the app has changed since the newest release, the newest commit of main that passed
+# all four checks becomes the next one. Does nothing until the owner sets the variable RELEASES in the
+# repository's settings: "drafts" (they publish each one themselves) or "public" (it goes out by itself).
+# A correction that can't wait: start "Release build" by hand, without "trial".
+name: Release when ready
+on:
+  schedule: [{ cron: "17 4 * * 1" }]
+  workflow_dispatch:
+permissions: { contents: read, actions: write }
+
+jobs:
+  look:
+    if: vars.RELEASES == 'drafts' || vars.RELEASES == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: main, fetch-depth: 300 }
+      - run: |
+          last=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2> /dev/null || true)
+          [[ $last =~ ^v[0-9.]+$ ]] || { echo 'The first release is started by hand.'; exit 0; }
+          git fetch -q --depth 1 origin "refs/tags/$last:refs/tags/$last"
+          for commit in $(git rev-list --first-parent -n 60 HEAD); do
+            if git diff --quiet "$last" "$commit" -- app core; then echo "Nothing of the app has changed since $last that passed all checks."; exit 0; fi
+            tests/ci/ready.sh "$commit" > /dev/null || continue
+            echo "$commit passed everything"
+            gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main -f trial=false -f commit="$commit"
+            exit 0
+          done
+          echo 'No newer commit has passed all four checks yet.'

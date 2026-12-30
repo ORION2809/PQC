@@ -44,7 +44,6 @@ pub fn ahead() -> Option<i64> {
 
 /// What the server writes on an event that it gets now, as far as this device
 /// can tell. A difference that no time zone explains isn't believed.
-#[cfg(feature = "post-quantum")]
 pub(crate) fn there() -> ruma::MilliSecondsSinceUnixEpoch {
     use ruma::{MilliSecondsSinceUnixEpoch, UInt};
     const TOO_FAR: u64 = 26 * 60 * 60 * 1000;

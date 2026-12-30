@@ -79,7 +79,9 @@ export async function stack(dir, { offset = 0, bin = process.env.NACRE_BIN, pyth
     const file = join(synapse, 'homeserver.yaml')
     writeFileSync(file, readFileSync(file, 'utf8').replace(/port: 8008/, `port: ${ports.synapse}`).replace(/bind_addresses: \[.*\]|- '?::1'?\n\s*/, (found) => (found.startsWith('bind') ? "bind_addresses: ['127.0.0.1']" : '')))
   }
-  writeFileSync(join(synapse, 'more.yaml'), `user_directory: {search_all_users: true}\nmax_upload_size: 60M\npresence: {enabled: false}\nrefreshable_access_token_lifetime: ${process.env.NACRE_TOKEN_LIFE ?? '45s'}\n` + (many ? MANY : process.env.NACRE_LIMITS === 'real' ? REAL() : '') + (process.env.NACRE_KEEP ? forgetful(process.env.NACRE_KEEP) : ''))
+  writeFileSync(join(synapse, 'more.yaml'), `user_directory: {search_all_users: true}\nmax_upload_size: 60M\npresence: {enabled: false}\nrefreshable_access_token_lifetime: ${process.env.NACRE_TOKEN_LIFE ?? '45s'}\n` + (many ? MANY : process.env.NACRE_LIMITS === 'real' ? REAL() : '') + (process.env.NACRE_KEEP ? forgetful(process.env.NACRE_KEEP) : '')
+    // The real server has PostgreSQL. This names an empty database there, as in user=synapse,host=127.0.0.1,port=5432,database=round.
+    + (process.env.NACRE_DATABASE ? `database: {name: psycopg2, args: {${process.env.NACRE_DATABASE.replace(/=/g, ': ').replace(/,/g, ', ')}}}\n` : ''))
   const startSynapse = async () => {
     start('synapse', python, ['-m', 'synapse.app.homeserver', '-c', 'homeserver.yaml', '-c', join(REPO, 'tests/synapse-extra.yaml'), '-c', 'more.yaml'], { cwd: synapse, env: world })
     await answers(`http://127.0.0.1:${ports.synapse}/_matrix/client/versions`, 'synapse')
@@ -140,6 +142,15 @@ keys: {${livekit.key}: ${livekit.secret}}
     line: (seed, port) => line(ports, seed, port),
     api: `http://127.0.0.1:${ports.synapse}`,
     db: join(synapse, 'homeserver.db'),
+    /** What the server's database answers, from whichever kind it is. */
+    ask(question) {
+      if (process.env.NACRE_DATABASE) {
+        const { user, host, port, database } = Object.fromEntries(process.env.NACRE_DATABASE.split(',').map((one) => one.split('=')))
+        return JSON.parse(execFileSync('psql', ['-h', host, '-p', port, '-U', user, '-d', database, '-qAtc', `select coalesce(json_agg(t), '[]') from (${question}) t`], { maxBuffer: 2 ** 30 }))
+      }
+      const db = new DatabaseSync(join(synapse, 'homeserver.db'), { readOnly: true })
+      try { db.exec('pragma busy_timeout = 10000'); return db.prepare(question).all() } finally { db.close() }
+    },
     /** Everyone's clock jumps, the server's too. Only the media server stays behind. */
     clock: (seconds) => writeFileSync(join(dir, 'shim', 'clock'), String(seconds)),
     /** The server forgets all of a chat but its newest event, as the real one does after some weeks. */
@@ -181,10 +192,17 @@ async function line(ports, seed, port = 0) {
     if (me.keeps && request.url === '/.well-known/nacre/keep' && me.mode === 'good') return void answer.end(String(me.keeps))
     // 'unsent': everything works but messages. 'noticket': everything but joining calls. 'nonews': everything but what others do.
     if (me.mode === 'cut' || (me.mode === 'unsent' && /\/send\/m\.room\./.test(request.url)) || (me.mode === 'noticket' && request.url.startsWith('/_nacre/call/')) || (me.mode === 'nonews' && /\/sync(\?|$)/.test(request.url))) return request.destroy()
+    // 'nokeys': the server says that it took a key for someone, and throws it away.
+    if (me.mode === 'nokeys' && request.url.includes('/sendToDevice/')) { me.counts.lost++; request.resume(); return void answer.writeHead(200, { 'content-type': 'application/json' }).end('{}') }
     // 'nohistory': everything but what was said before.
     if (me.mode === 'nohistory' && /\/messages(\?|$)/.test(request.url)) return request.destroy()
     // 'files': only what asks for a file gets no answer, as on a connection that died halfway.
     if (me.mode === 'hang' || (me.mode === 'deaf' && /\/sync(\?|$)/.test(request.url)) || (me.mode === 'files' && /\/media\/.*download/.test(request.url))) return void me.counts.lost++
+    // 'gate': the server is being started again behind its gate. 'portal': a Wi-Fi answers everything with its own page.
+    if (me.mode === 'gate' || me.mode === 'portal') {
+      request.resume()
+      return void answer.writeHead(me.mode === 'gate' ? 502 : 200, { 'content-type': 'text/html' }).end('<!doctype html><title>Welcome</title><h1>One moment, please</h1>')
+    }
     // 'fullshare': the person has filled their share of the server's disk.
     if (me.mode === 'fullshare' && request.method === 'POST' && /\/media\/.*upload/.test(request.url)) {
       request.resume()
@@ -224,12 +242,17 @@ async function line(ports, seed, port = 0) {
         if (mute) { me.counts.unanswered++; from.resume(); return answer.destroy() }
         if (from.statusCode === 200 && /\/device_signing\/upload/.test(request.url)) me.counts.newKeys = (me.counts.newKeys ?? 0) + 1
         if (what && from.statusCode === 200 && (me.mode === 'deaf' || !(me.unheard ??= new Set()).has(what))) { me.unheard?.add(what); from.resume(); return answer.destroy() }
+        // 'code': the server took the invitation code, and its answer to that gets lost once.
+        if (me.mode === 'code' && /\/register(\?|$)/.test(request.url) && (me.counts.codes = (me.counts.codes ?? 0) + 1) === 2) { from.resume(); return answer.destroy() }
         if (answer.destroyed) return
         if (request.socket.stale) return void from.resume()
         // 'late': what the server says to such a question is on its way for a long time.
-        setTimeout(() => { if (answer.destroyed) return void from.resume(); answer.writeHead(from.statusCode, from.headers); from.pipe(answer) }, me.late?.path.test(request.url) ? me.late.ms : 0)
-        // For whoever wants to see what the server said.
-        if (me.heard) { const parts = []; from.on('data', (part) => parts.push(part)); from.on('end', () => me.heard(request, from, Buffer.concat(parts))) }
+        setTimeout(() => {
+          if (answer.destroyed) return void from.resume()
+          answer.writeHead(from.statusCode, from.headers); from.pipe(answer)
+          // For whoever wants to see what the server said. Not before, or the device gets only the rest.
+          if (me.heard) { const parts = []; from.on('data', (part) => parts.push(part)); from.on('end', () => me.heard?.(request, from, Buffer.concat(parts))) }
+        }, me.late?.path.test(request.url) ? me.late.ms : 0)
         from.on('error', () => answer.destroy())
       })
       forward.on('error', () => answer.destroy())
@@ -249,7 +272,7 @@ async function line(ports, seed, port = 0) {
   me.set = (mode) => {
     me.mode = mode; me.unheard = null
     // What is on its way breaks off. A new network also means new connections.
-    if (mode === 'cut' || mode === 'moved' || mode === 'deaf') sockets.forEach((socket) => socket.destroy())
+    if (['cut', 'moved', 'deaf', 'gate', 'portal'].includes(mode)) sockets.forEach((socket) => socket.destroy())
     if (mode === 'moved') me.mode = 'good'
     if (mode === 'nonews') me.listening.forEach((socket) => socket.destroy())
     // What hung goes on hanging until the device gives up, as it does in a tunnel.

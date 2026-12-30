@@ -97,6 +97,7 @@ Changed:
 - `crates/matrix-sdk-crypto/src/olm/group_sessions/inbound.rs`
 - `crates/matrix-sdk-crypto/src/olm/group_sessions/outbound.rs`
 - `crates/matrix-sdk-crypto/src/olm/group_sessions/sender_data.rs`
+- `crates/matrix-sdk-crypto/src/olm/group_sessions/sender_data_finder.rs`
 - `crates/matrix-sdk-crypto/src/olm/mod.rs`
 - `crates/matrix-sdk-crypto/src/olm/session.rs`
 - `crates/matrix-sdk-crypto/src/olm/signing/mod.rs`
@@ -137,6 +138,7 @@ Changed:
 - `crates/matrix-sdk-ui/src/sync_service.rs`
 - `crates/matrix-sdk-ui/src/timeline/event_handler.rs`
 - `crates/matrix-sdk-ui/src/timeline/event_item/content/reply.rs`
+- `crates/matrix-sdk-ui/src/timeline/futures.rs`
 - `crates/matrix-sdk-ui/src/timeline/mod.rs`
 - `crates/matrix-sdk-ui/tests/integration/timeline/edit.rs`
 - `crates/matrix-sdk-ui/tests/integration/timeline/mod.rs`
@@ -160,11 +162,11 @@ Changed:
 - `crates/matrix-sdk/src/encryption/secret_storage/secret_store.rs`
 - `crates/matrix-sdk/src/encryption/verification/sas.rs`
 - `crates/matrix-sdk/src/error.rs`
+- `crates/matrix-sdk/src/event_cache/back_pagination_queue.rs`
 - `crates/matrix-sdk/src/event_cache/caches/event_linked_chunk.rs`
 - `crates/matrix-sdk/src/event_cache/caches/mod.rs`
 - `crates/matrix-sdk/src/event_cache/caches/pagination.rs`
 - `crates/matrix-sdk/src/event_cache/caches/pinned_events/mod.rs`
-- `crates/matrix-sdk/src/event_cache/back_pagination_queue.rs`
 - `crates/matrix-sdk/src/event_cache/caches/read_receipts.rs`
 - `crates/matrix-sdk/src/event_cache/caches/room/mod.rs`
 - `crates/matrix-sdk/src/event_cache/caches/room/pagination.rs`
@@ -176,12 +178,11 @@ Changed:
 - `crates/matrix-sdk/src/event_cache/redecryptor.rs`
 - `crates/matrix-sdk/src/event_cache/search_backfill.rs`
 - `crates/matrix-sdk/src/event_cache/tasks.rs`
-- `crates/matrix-sdk/src/latest_events/latest_event/builder.rs`
-- `crates/matrix-sdk/src/latest_events/latest_event/mod.rs`
-- `crates/matrix-sdk/src/latest_events/room_latest_events.rs`
 - `crates/matrix-sdk/src/http_client/mod.rs`
 - `crates/matrix-sdk/src/http_client/native.rs`
 - `crates/matrix-sdk/src/latest_events/latest_event/builder.rs`
+- `crates/matrix-sdk/src/latest_events/latest_event/mod.rs`
+- `crates/matrix-sdk/src/latest_events/room_latest_events.rs`
 - `crates/matrix-sdk/src/lib.rs`
 - `crates/matrix-sdk/src/media.rs`
 - `crates/matrix-sdk/src/message_search.rs`

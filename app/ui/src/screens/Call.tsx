@@ -35,6 +35,12 @@ function useClock(since: number | null) {
 function useRing(kind: 'in' | 'out' | null) {
   useEffect(() => {
     if (!kind) return
+    // Android rings by itself: as loud as its ringtone is set, and not at all in a silent phone.
+    const phone = kind === 'in' && window.NacreScreen
+    if (phone) {
+      phone.ring(true)
+      return () => phone.ring(false)
+    }
     const context = new AudioContext()
     const note = (frequency: number, at: number, loud: number) => {
       const tone = context.createOscillator()
@@ -202,7 +208,14 @@ function FullCall({ now }: { now: Call }) {
   const unread = useStore(rooms)?.find((one) => one.id === now.room)?.unread ?? 0
   const others = now.seats.filter((seat) => !seat.me)
   const me = now.seats.find((seat) => seat.me)
-  const sharing = now.seats.find((seat) => seat.screen)
+  // Several can share at once. The newest screen of someone else is the large one, until another is picked.
+  const [picked, setPicked] = useState<string | null>(null)
+  const order = useRef<string[]>([])
+  const screens = now.seats.filter((seat) => seat.screen)
+  const known = order.current.filter((one) => screens.some((seat) => seat.identity === one))
+  order.current = [...known, ...screens.map((seat) => seat.identity).filter((one) => !known.includes(one))]
+  const theirs = screens.filter((seat) => !seat.me).sort((a, b) => order.current.indexOf(b.identity) - order.current.indexOf(a.identity))
+  const sharing = theirs.find((seat) => seat.identity === picked) ?? theirs[0] ?? screens[0]
   const loudest = useRef<string | null>(null)
   loudest.current = others.find((seat) => seat.speaking)?.identity ?? loudest.current
   const main = others.find((seat) => seat.identity === loudest.current) ?? others[0]
@@ -252,13 +265,18 @@ function FullCall({ now }: { now: Call }) {
             <p className="call-words" aria-hidden>{statusWords(now, clock)}</p>
             {/* Without a picture nothing else says why it's quiet. */}
             <p className="call-quiet" role="status">
-              {main?.muted ? <><MicOff size={15} aria-hidden /> {nameIn(now, main)} is muted</> : main?.weak ? <><WifiOff size={15} aria-hidden /> {nameIn(now, main)} has a weak connection</> : !main && now.since && !now.direct ? 'Nobody else is here right now' : null}
+              {main?.muted ? <><MicOff size={15} aria-hidden /> {nameIn(now, main)} is muted</> : main && !main.open && now.status === 'on' ? 'Waiting for the key…' : main?.weak ? <><WifiOff size={15} aria-hidden /> {nameIn(now, main)} has a weak connection</> : !main && now.since && !now.direct ? 'Nobody else is here right now' : null}
             </p>
           </div>
         ) : focus ? (
           <>
             <Tile seat={focus} track={focus.screen ?? focus.camera} contain={Boolean(focus.screen)} large />
             <div className="call-strip">
+              {theirs.filter((seat) => seat !== sharing).map((seat) => (
+                <button key={`${seat.identity} screen`} type="button" className="tile-pick" onClick={() => setPicked(seat.identity)} aria-label={`Show ${nameIn(now, seat)}’s screen`}>
+                  <Tile seat={seat} track={seat.screen} contain />
+                </button>
+              ))}
               {now.seats.filter((seat) => seat !== focus || sharing).filter((seat) => !seat.me || seat.camera || now.seats.length > 2).map((seat) => <Tile key={seat.identity} seat={seat} track={seat.camera} />)}
             </div>
           </>

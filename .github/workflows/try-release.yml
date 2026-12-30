@@ -1,0 +1,16 @@
+# A push to a branch under try-release/ builds the Android app as for a release and tries it. The run is
+# started by GitHub's own bot, so a failure is news for whoever pushed, and mails nobody.
+name: Try a release
+on:
+  push:
+    branches: ["try-release/**"]
+permissions: { contents: read, actions: write }
+
+jobs:
+  start:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # "[built-by 123]" in the message uses the files of that run again, for a change of the tests only.
+      - run: gh workflow run release.yml --repo ${{ github.repository }} --ref "$GITHUB_REF_NAME" -f trial=true -f before=785251c -f built_by="$(sed -nE 's/.*\[built-by ([0-9]+)\].*/\1/p' <<< "$WORDS" | head -1)"
+        env: { GH_TOKEN: "${{ github.token }}", WORDS: "${{ github.event.head_commit.message }}" }

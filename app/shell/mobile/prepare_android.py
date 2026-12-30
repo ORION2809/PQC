@@ -12,7 +12,7 @@ text = manifest.read_text()
 
 wanted = ["CAMERA", "RECORD_AUDIO", "MODIFY_AUDIO_SETTINGS", "POST_NOTIFICATIONS", "VIBRATE",
           "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MICROPHONE", "FOREGROUND_SERVICE_CAMERA", "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
-          "FOREGROUND_SERVICE_SPECIAL_USE", "HIDE_OVERLAY_WINDOWS"]
+          "FOREGROUND_SERVICE_SPECIAL_USE", "HIDE_OVERLAY_WINDOWS", "RECEIVE_BOOT_COMPLETED"]
 lines = [f'    <uses-permission android:name="android.permission.{one}" />' for one in wanted if f".{one}\"" not in text]
 # A tablet without a camera can still chat.
 lines += [f'    <uses-feature android:name="android.hardware.{one}" android:required="false" />' for one in ("camera", "microphone") if f'hardware.{one}"' not in text]
@@ -37,6 +37,19 @@ if ".CallService" not in text:
         f'<property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="{html.escape(why)}" /></service>'
     )
     text = text.replace("</application>", f"    {service}\n    </application>", 1)
+if ".AfterStart" not in text:
+    after = "".join(f'<action android:name="android.intent.action.{one}" />' for one in ("BOOT_COMPLETED", "MY_PACKAGE_REPLACED"))
+    receiver = f'<receiver android:name=".AfterStart" android:exported="false"><intent-filter>{after}</intent-filter></receiver>'
+    text = text.replace("</application>", f"    {receiver}\n    </application>", 1)
+# A library of the system's would fetch a font for emoji from Google's services at every start, for texts
+# that this app doesn't have. While it does, Android closes the app when those services restart.
+if "EmojiCompatInitializer" not in text:
+    text = text.replace("<manifest ", '<manifest xmlns:tools="http://schemas.android.com/tools" ', 1)
+    without = (
+        '<provider android:name="androidx.startup.InitializationProvider" android:authorities="${applicationId}.androidx-startup"'
+        ' android:exported="false" tools:node="merge"><meta-data android:name="androidx.emoji2.text.EmojiCompatInitializer" tools:node="remove" /></provider>'
+    )
+    text = text.replace("</application>", f"    {without}\n    </application>", 1)
 # The system's web view would tell Google how it is used and when it crashes, with this app's name, and
 # look up addresses there. It only ever shows the app's own page.
 for name, value in (("MetricsOptOut", "true"), ("EnableSafeBrowsing", "false")):
@@ -54,7 +67,7 @@ rules.write_text(
 )
 
 package = main / "java/io/github/orion2809/nacre"
-for one in ("DeviceSecret.kt", "MainActivity.kt", "CallService.kt"):
+for one in ("DeviceSecret.kt", "MainActivity.kt", "CallService.kt", "Ring.kt"):
     shutil.copy(here / "android" / one, package / one)
 keep = main.parents[1] / "proguard-rules.pro"
 rule = "-keep class io.github.orion2809.nacre.** { *; }\n"
@@ -62,6 +75,13 @@ if rule not in (keep.read_text() if keep.exists() else ""):
     with keep.open("a") as file:
         file.write("\n" + rule)
 shutil.copytree(here / "android/res", main / "res", dirs_exist_ok=True)
+# The engine is by far the largest part. Packed, it takes a third of the time to download.
+gradle = main.parents[1] / "build.gradle.kts"
+text = gradle.read_text()
+if "useLegacyPackaging" not in text:
+    text, changed = re.subn(r"(?m)^android \{\n", "android {\n    packaging { jniLibs { useLegacyPackaging = true } }\n", text, count=1)
+    assert changed, "The Android project looks different now"
+    gradle.write_text(text)
 icons = here.parent / "icons/android"
 if icons.exists():
     shutil.copytree(icons, main / "res", dirs_exist_ok=True)

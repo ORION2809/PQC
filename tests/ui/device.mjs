@@ -54,10 +54,22 @@ const PLATFORMS = {
   android: {
     start() {
       for (const port of PORTS) adb(['reverse', `tcp:${port}`, `tcp:${port}`])
-      for (const one of ['CAMERA', 'RECORD_AUDIO', 'POST_NOTIFICATIONS']) adb(['shell', 'pm', 'grant', APP, `android.permission.${one}`])
+      // The app asks for each of these when it's needed. A test that wants to see that answers it itself.
+      for (const one of process.env.NACRE_ASKS ? [] : ['CAMERA', 'RECORD_AUDIO', 'POST_NOTIFICATIONS']) adb(['shell', 'pm', 'grant', APP, `android.permission.${one}`])
       adb(['shell', 'am', 'start', '-n', `${APP}/.MainActivity`])
     },
     back: async () => void adb(['shell', 'input', 'keyevent', 'BACK']),
+    /** Says yes to what Android asks, until the app may do all of this. Says whether it may. */
+    async allow(...wanted) {
+      const ask = (...args) => adb(['shell', ...args], { maxBuffer: 1 << 26 }).toString()
+      const all = () => wanted.every((one) => new RegExp(`${one}: granted=true`).test(ask('dumpsys', 'package', APP)))
+      for (const end = Date.now() + 90_000; Date.now() < end && !all(); await wait(1000)) {
+        const screen = ask('rm -f /sdcard/nacre.xml; uiautomator dump /sdcard/nacre.xml > /dev/null; cat /sdcard/nacre.xml 2> /dev/null; true')
+        const [, x, y, right, bottom] = screen.match(/permission_allow_(?:foreground_only_)?button"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/)?.map(Number) ?? []
+        if (right) ask('input', 'tap', `${(x + right) >> 1}`, `${(y + bottom) >> 1}`)
+      }
+      return all()
+    },
     picture: () => adb(['exec-out', 'screencap', '-p'], { maxBuffer: 1 << 26 }),
     stop: () => adb(['shell', 'am', 'force-stop', APP]),
     /** What sweeping it out of the list of open apps does: the screen goes, the process may stay. */
@@ -354,7 +366,7 @@ export async function device(kind, server) {
   })
   const problems = []
   /** Closes the whole app, runs `meanwhile`, and opens it again. */
-  const reopen = async (meanwhile, stop = platform.stop) => {
+  const reopen = async (meanwhile, stop = () => platform.stop()) => {
     stop()
     line?.destroy()
     line = undefined
@@ -364,6 +376,6 @@ export async function device(kind, server) {
   }
   /** What the machine and the engine are doing, for the moment when a step fails. */
   const look = platform.busy && (() => execFileSync('bash', ['-c', platform.busy], { maxBuffer: 1 << 26, timeout: 60_000 }).toString())
-  const app = { report, look, reopen, sweep: platform.sweep, async close() { platform.stop(); line?.destroy(); listener.close() } }
+  const app = { report, look, reopen, sweep: platform.sweep, allow: platform.allow, async close() { platform.stop(); line?.destroy(); listener.close() } }
   return words({ app, page, problems, server, back: platform.back && (() => platform.back(page)) })
 }

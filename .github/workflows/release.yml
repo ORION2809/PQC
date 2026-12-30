@@ -1,35 +1,331 @@
-# Builds the app the way people would get it: optimised, and without the test driver.
-# Started by hand. It signs nothing and publishes nothing; the files stay with the run.
+# Builds the Android app the way people get it, tries the finished file on five Android versions, and
+# makes a draft of a release. Nobody but the owner sees a draft; publishing it is their press on GitHub.
+#
+# With "trial" (the way it starts unless told otherwise) the app is signed with a key that is made on
+# the spot and thrown away, and the draft goes again at the end. Without it, the project's own key
+# signs, which waits until the owner approves it. See docs/RELEASE.md.
 name: Release build
-on: workflow_dispatch
-permissions: { contents: read }
-env: { CARGO_INCREMENTAL: 0, PYTHONUTF8: 1 }
+on:
+  workflow_dispatch:
+    inputs:
+      trial: { description: "Only try it: a throwaway key, and no release", type: boolean, default: true }
+      commit: { description: "What to build. Empty means the newest commit of this branch", default: "" }
+      before: { description: "The version that people update from: a tag or a commit. Empty means the newest release", default: "" }
+      built_by: { description: "Only for a trial: the number of a run whose files are used again instead of building", default: "" }
+      desktop: { description: "Also Windows and Linux, unsigned, without a release", type: boolean, default: false }
+permissions: { contents: read, actions: read }
+concurrency: { group: "release-${{ github.ref }}", cancel-in-progress: true }
+env: { CARGO_INCREMENTAL: 0, PYTHONUTF8: 1, GH_REPO: "${{ github.repository }}", BUILT_BY: "${{ inputs.trial && inputs.built_by || github.run_id }}" }
 
 jobs:
-  android:
+  # Everything that can be known before an hour of building.
+  ready:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 5
+    permissions: { contents: read, actions: read }
+    outputs: { commit: "${{ steps.read.outputs.commit }}", old: "${{ steps.read.outputs.old }}", version: "${{ steps.read.outputs.version }}", versions: "${{ steps.read.outputs.versions }}", before: "${{ steps.read.outputs.before }}" }
+    env: { GH_TOKEN: "${{ github.token }}", TRIAL: "${{ inputs.trial }}", BEFORE: "${{ inputs.before }}" }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Prepare the machine
+        with: { ref: "${{ inputs.commit || github.sha }}" }
+      # The first two numbers stand in the code, the last one counts the releases. So a release needs no
+      # change of the code, and what was tested is what goes out.
+      - name: Which version this is, and which one people have
+        id: read
         run: |
-          "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
-          rustup target add aarch64-linux-android
+          commit=$(git rev-parse HEAD)
+          line=$(tests/ci/same_version.sh); line=${line%.*}
+          last=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[]|select(.draft|not).tag_name' | sed -nE "s/^v${line//./\\.}\.([0-9]+)$/\1/p" | sort -n | tail -1)
+          version=$line.$((${last:-0} + 1))
+          old=
+          if [ -z "$BEFORE" ]; then BEFORE=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2> /dev/null || true); [[ $BEFORE =~ ^v[0-9.]+$ ]] || BEFORE=; old=${BEFORE#v}; fi
+          if [ -n "$BEFORE" ]; then BEFORE=$(gh api "repos/$GITHUB_REPOSITORY/commits/$BEFORE" --jq .sha); versions='["new","before"]'; else versions='["new"]'; fi
+          echo "Version $version from $commit. People update from ${old:-${BEFORE:-nothing}}"
+          { echo "commit=$commit"; echo "version=$version"; echo "old=$old"; echo "before=$BEFORE"; echo "versions=$versions"; } >> "$GITHUB_OUTPUT"
+      - name: All four checks passed for exactly this commit
+        run: |
+          tests/ci/ready.sh "$(git rev-parse HEAD)" || [ "$TRIAL" = true ]
+          [ "$TRIAL" = true ] || [ "$GITHUB_REF" = refs/heads/main ]
+
+  build:
+    needs: ready
+    if: inputs.built_by == '' || !inputs.trial
+    strategy: { matrix: { which: "${{ fromJSON(needs.ready.outputs.versions) }}" } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env: { CARGO_TARGET_DIR: /mnt/target, VERSION: "${{ matrix.which == 'new' && needs.ready.outputs.version || needs.ready.outputs.old }}" }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ matrix.which == 'new' && needs.ready.outputs.commit || needs.ready.outputs.before }}" }
+      # Never for a real one: whatever runs on main could have put a file there, and this one gets signed.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: built
+        if: inputs.trial
+        with:
+          path: out
+          key: release-files-5-${{ matrix.which == 'new' && needs.ready.outputs.commit || needs.ready.outputs.before }}-${{ matrix.which == 'new' && needs.ready.outputs.version || needs.ready.outputs.old }}
+      - name: Prepare the machine
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          sudo mkdir -p /mnt/target && sudo chown "$USER" /mnt/target
+          tests/ci/fetch.sh 300 rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+          rustup target add aarch64-linux-android x86_64-linux-android
           echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
-      - run: npm ci && python3 ../licences.py && npm run build
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: inputs.trial && steps.built.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('app/shell/Cargo.toml', 'app/shell/mobile/prepare_android.py') }}
+          restore-keys: gradle-
+      - name: Interface
+        if: steps.built.outputs.cache-hit != 'true'
+        run: npm ci && python3 ../licences.py && npm run build
         working-directory: app/ui
+      # One file for phones (arm64), which is what people get, and one for emulators (x86_64).
       - name: Android app, unsigned
+        if: steps.built.outputs.cache-hit != 'true'
         working-directory: app/shell
         run: |
           ../ui/node_modules/.bin/tauri android init --ci
           python3 mobile/prepare_android.py
-          ../../tests/ci/again.sh ../ui/node_modules/.bin/tauri android build --ci --apk --aab --target aarch64
-          mkdir -p ../../out && find gen/android \( -name '*.apk' -o -name '*.aab' \) -exec cp {} ../../out/ \;
-          ../../tests/release_is_clean.sh ../../out/*
+          version=(); [ -z "$VERSION" ] || version=(--config "{\"version\":\"$VERSION\"}")
+          # The names of the functions inside are of use only to whoever looks for a mistake, and take a lot of room.
+          export CARGO_PROFILE_RELEASE_STRIP=symbols
+          ../../tests/ci/again.sh ../ui/node_modules/.bin/tauri android build --ci --apk --split-per-abi --target aarch64 --target x86_64 "${version[@]}"
+          mkdir -p ../../out
+          for one in arm64 x86_64; do cp gen/android/app/build/outputs/apk/$one/release/app-$one-release-unsigned.apk ../../out/$one.apk; done
+          ../../tests/release_is_clean.sh ../../out/*.apk
+      - run: ls -l out && (unzip -lv out/arm64.apk | sort -k3 -n -r | head -8 || true)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with: { name: nacre-android-unsigned, path: out }
+        with: { name: "built-${{ matrix.which }}", path: out, retention-days: 1 }
+
+  # The same two versions for the other people in the tests, who sit at computers.
+  people:
+    needs: ready
+    if: inputs.built_by == '' || !inputs.trial
+    strategy: { matrix: { which: "${{ fromJSON(needs.ready.outputs.versions) }}" } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ matrix.which == 'new' && needs.ready.outputs.commit || needs.ready.outputs.before }}" }
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: built
+        with:
+          path: out
+          key: release-people-2-${{ matrix.which == 'new' && needs.ready.outputs.commit || needs.ready.outputs.before }}
+      - if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          tests/ci/fetch.sh 300 rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+          (cd app/ui && npm ci && npx vite build)
+          (cd app && cargo build --locked -p nacre-bridge -p nacre-call-token)
+          mkdir -p out
+          for one in nacre-bridge nacre-call-token; do strip -o out/$one app/target/debug/$one; done
+          tar cf out/page.tar -C app/ui dist
+          cp tests/ui/person.mjs out/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: "people-${{ matrix.which }}", path: out, retention-days: 1 }
+
+  # Both versions with one throwaway key, because Android takes an update only from the same hand.
+  throwaway:
+    needs: [ready, build]
+    if: ${{ !cancelled() && !failure() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ needs.ready.outputs.commit }}" }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh run download "$BUILT_BY" --pattern "built-*" --dir in
+      - run: |
+          export KEY_PASSWORD=$(openssl rand -hex 16)
+          keytool -genkeypair -storetype PKCS12 -keystore key.p12 -storepass "$KEY_PASSWORD" -alias nacre -keyalg RSA -keysize 4096 -validity 30 -dname 'CN=Nacre trial key'
+          mkdir out
+          for one in new before; do for abi in arm64 x86_64; do [ ! -d in/built-$one ] || [ -f in/built-$one/$abi.apk ] || cp in/built-$one/unsigned.apk in/built-$one/$abi.apk; [ ! -d in/built-$one ] || tests/ci/sign_android.sh in/built-$one/$abi.apk out/$one-$abi.apk; done; done
+          rm key.p12
+          for one in out/*.apk; do "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/aapt2" dump badging "$one" | grep -E "^(package|native-code|sdkVersion|targetSdkVersion|minSdkVersion)"; done
+          ls -l out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: throwaway, path: out, retention-days: 1 }
+
+  # The finished file, not a test build, on the Android versions that people have.
+  phones:
+    needs: [ready, people, throwaway]
+    if: ${{ !cancelled() && !failure() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { api: 28, android: "9, never updated", abi: x86_64, too_old: 1 }
+          - { api: 29, android: 10, abi: x86_64, webview: fresh }
+          - { api: 31, android: 12, abi: x86_64, webview: fresh }
+          # With the web view of early 2023. The versions before 0.2.1 couldn't show the chats there.
+          - { api: 33, android: "13, a web view from 2023", abi: x86_64, alone: 1, without_google: 1 }
+          - { api: 35, android: 15, abi: x86_64, by_hand: 1 }
+          - { api: 36, android: 16, abi: x86_64 }
+          # These two can run what phones get, by translating it. Slower, but it's the very file.
+          - { api: 34, android: "14, the file for phones", abi: arm64, without_google: 1 }
+          - { api: 36, android: "16, the file for phones", abi: arm64 }
+    name: Android ${{ matrix.android }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env: { API: "${{ matrix.api }}", ABI: "${{ matrix.abi }}", TOO_OLD: "${{ matrix.too_old }}", BY_HAND: "${{ matrix.by_hand }}", WITHOUT_GOOGLE: "${{ matrix.without_google }}", NO_APP: 1, GPU: host, NACRE_TEST_ANY_CERTIFICATE: 1, NACRE_TEST_MEDIA_IP: 10.0.2.2, NACRE_TEST_LIVEKIT_URL: "wss://127.0.0.1:7443", NACRE_TEST_NEWEST: "9.9.9", VERSION: "${{ needs.ready.outputs.version }}" }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ needs.ready.outputs.commit }}" }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh run download "$BUILT_BY" --name people-new --dir new && gh run download "$GITHUB_RUN_ID" --name throwaway --dir signed && { gh run download "$BUILT_BY" --name people-before --dir before || true; }
+      - name: Servers and the other person
+        run: |
+          sudo mkdir -p /mnt/avd && sudo chown "$USER" /mnt/avd
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          tests/ci/apt.sh xvfb > /dev/null
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
+          curl -fsSL --retry 5 --retry-all-errors https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz | sudo tar xz -C /usr/local/bin livekit-server
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null || true
+          (cd app/ui && npm ci && node node_modules/electron/install.js)
+          tar xf new/page.tar -C app/ui && chmod +x new/nacre-*
+          sudo ip addr add 10.0.2.2/32 dev lo
+          PYTHON=~/synapse/bin/python tests/servers.sh ~/servers new
+      - name: A phone
+        run: |
+          [ '${{ matrix.webview }}' != fresh ] || tests/ci/fresh_webview.sh take ~/webview
+          tests/ci/emulator.sh start
+          [ '${{ matrix.webview }}' != fresh ] || tests/ci/fresh_webview.sh give ~/webview
+      - name: Installed, used, updated
+        run: |
+          # It ends whenever the test changes how it reaches the phone, so it starts again.
+          nohup bash -c 'while :; do adb logcat -b all -v time; sleep 1; done' > logcat-live.txt 2>&1 &
+          if [ -f "signed/before-$ABI.apk" ] && [ -z '${{ matrix.alone }}' ]; then
+            export OLDER="signed/before-$ABI.apk"
+            [ ! -f before/person.mjs ] || { cp before/person.mjs tests/ui/person-before.mjs; export OLD_WORDS=$PWD/tests/ui/person-before.mjs; }
+          fi
+          APK="signed/new-$ABI.apk" tests/ci/on_a_screen.sh node tests/ui/installed.mjs out
+      - name: Why not
+        if: failure()
+        run: |
+          tail -12 emulator.log
+          grep -E 'FATAL|AndroidRuntime|ANR in|chromium|nacre' logcat-live.txt | grep -vE 'token|eyJ|avc:|libunwind' | cut -c1-260 | tail -80 || true
+          echo '== What ended'
+          grep -E 'am_(crash|kill|proc_died|anr|wtf)|lowmemorykiller|lmkd|Fatal signal|has died|Force (stopping|finishing)|F/(DEBUG|libc)' logcat-live.txt | grep -vE 'token|eyJ' | awk '!seen[$0]++' | cut -c1-240 | tail -90 || true
+          grep -E 'WARN|ERROR' ~/servers/logs/bridge.log | grep -ivE 'token|eyJ' | tail -20 | cut -c1-260 || true
+          grep -iE 'error|warn' ~/servers/logs/livekit.log | sed -E 's/eyJ[A-Za-z0-9._-]+/…/g' | tail -10 | cut -c1-300 || true
+      # So that they can be looked at from the log alone.
+      - name: Small pictures of what was seen
+        if: always()
+        run: |
+          command -v convert > /dev/null || sudo apt-get install -yqq imagemagick > /dev/null
+          for one in out/*.png; do convert "$one" -resize 360x -quality 45 "${one%.png}.webp" && echo "PICTURE $(basename "$one" .png) $(base64 -w0 "${one%.png}.webp")"; done || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: "seen-on-${{ matrix.api }}-${{ matrix.abi }}", path: out, retention-days: 3 }
+
+  # The version that people have, the new one, and days that pass.
+  versions:
+    needs: [ready, people]
+    if: ${{ !cancelled() && !failure() && needs.ready.outputs.before != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ needs.ready.outputs.commit }}" }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 22 }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh run download "$BUILT_BY" --pattern "people-*" --dir in
+      - run: |
+          python3 -m venv ~/synapse && ~/synapse/bin/pip install -q matrix-synapse==1.167.1
+          curl -fsSL --retry 5 --retry-all-errors https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_linux_amd64.tar.gz | sudo tar xz -C /usr/local/bin livekit-server
+          cc -shared -fPIC -O2 -o /tmp/shim.so tests/users/shim.c -ldl
+          tests/ci/apt.sh xvfb > /dev/null
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 > /dev/null || true
+          (cd app/ui && npm ci && node node_modules/electron/install.js)
+          for one in new before; do tar xf in/people-$one/page.tar -C in/people-$one && chmod +x in/people-$one/nacre-*; done
+      - name: They understand each other
+        run: |
+          export NACRE_BIN=$PWD/in/people-new NACRE_UI=$PWD/in/people-new/dist OLD_BIN=$PWD/in/people-before OLD_UI=$PWD/in/people-before/dist
+          export PYTHON=~/synapse/bin/python LIVEKIT=/usr/local/bin/livekit-server NACRE_SHIM_LIB=/tmp/shim.so
+          [ ! -f in/people-before/person.mjs ] || { cp in/people-before/person.mjs tests/ui/person-before.mjs; export OLD_WORDS=$PWD/tests/ui/person-before.mjs; }
+          tests/ci/on_a_screen.sh node --no-warnings tests/ui/versions.mjs ~/versions
+      - name: Why not
+        if: failure()
+        run: for one in ~/versions/logs/engine-*.log; do echo "== $one"; grep -E 'WARN|ERROR' "$one" | grep -ivE 'token|eyJ' | tail -15 | cut -c1-260; done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with: { name: seen-versions, path: ~/versions/*.png, retention-days: 3 }
+
+  # The only job that sees the project's key. The environment "release" lets it run only on main, and
+  # only after the owner has pressed "Approve". It checks out no code and builds nothing, so that
+  # nothing from the repository or from a package runs beside the key.
+  sign:
+    needs: [ready, phones, versions]
+    if: ${{ !inputs.trial && !cancelled() && needs.phones.result == 'success' && needs.versions.result != 'failure' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions: { actions: read }
+    env: { VERSION: "${{ needs.ready.outputs.version }}" }
+    steps:
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh run download "$GITHUB_RUN_ID" --name built-new --dir in
+      - name: Sign with the project's key
+        env:
+          ANDROID_KEY: ${{ secrets.ANDROID_KEY }}             # nacre-android.p12, as base64
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          FINGERPRINT: ${{ vars.ANDROID_FINGERPRINT }}        # SHA-256, public
+        run: |
+          umask 077
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          trap 'rm -f key.p12' EXIT
+          base64 -d <<< "$ANDROID_KEY" > key.p12
+          mkdir out
+          "$tools/zipalign" -P 16 -f 4 in/arm64.apk aligned.apk
+          "$tools/apksigner" sign --ks key.p12 --ks-type PKCS12 --ks-key-alias nacre --ks-pass env:KEY_PASSWORD --out "out/Nacre-android.apk" aligned.apk
+          rm -f out/*.idsig
+          # An app signed with another key can't take the place of the one that people have.
+          seen=$("$tools/apksigner" verify --min-sdk-version 28 --print-certs "out/Nacre-android.apk" | sed -n 's/^.*certificate SHA-256 digest: //p' | sort -u)
+          [ "$(tr -d ': ' <<< "$FINGERPRINT" | tr 'A-F' 'a-f')" = "$seen" ]
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: signed, path: out, retention-days: 7 }
+
+  draft:
+    needs: [ready, phones, versions, sign]
+    if: ${{ !cancelled() && needs.phones.result == 'success' && needs.versions.result != 'failure' && (inputs.trial || needs.sign.result == 'success') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { contents: write, actions: read }
+    env: { GH_TOKEN: "${{ github.token }}", COMMIT: "${{ needs.ready.outputs.commit }}", VERSION: "${{ needs.ready.outputs.version }}", TRIAL: "${{ inputs.trial }}" }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ needs.ready.outputs.commit }}" }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh run download "$GITHUB_RUN_ID" --name "${{ inputs.trial && 'throwaway' || 'signed' }}" --dir in
+      - name: A draft that nobody else sees
+        run: |
+          mkdir files
+          if [ "$TRIAL" = true ]; then cp in/new-arm64.apk files/Nacre-android.apk; tag="trial-$GITHUB_RUN_ID"; else cp in/*.apk files/; tag="v$VERSION"; fi
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/aapt2" dump badging files/*.apk | grep -E "^package: name='io.github.orion2809.nacre' .*versionName='$VERSION'"
+          key=$("$tools/apksigner" verify --min-sdk-version 28 --print-certs files/*.apk | sed -n 's/^.*certificate SHA-256 digest: //p' | sort -u)
+          (cd files && sha256sum Nacre-android.apk | tee SHA256SUMS.txt)
+          sed -e "s/@VERSION@/$VERSION/g" -e "s/@KEY@/$key/g" -e "s/@SUM@/$(cut -d' ' -f1 files/SHA256SUMS.txt)/g" docs/release-notes.md > notes.md
+          gh release create "$tag" files/* --target "$COMMIT" --draft --title "Nacre Chat $VERSION for Android, an early version" --notes-file notes.md
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq ".[]|select(.tag_name==\"$tag\")|{id,draft,files:[.assets[]|{name,size,digest}]}" | tee made.json
+          [ "$(jq .draft made.json)" = true ]
+          # Signed with a key that no longer exists, so nobody could ever update from it.
+          if [ "$TRIAL" = true ]; then gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$(jq .id made.json)"; echo 'The trial draft is gone again.'; fi
+      # Only when the owner has said so once, in the repository's settings. Otherwise they press "Publish release".
+      - name: Out it goes
+        if: ${{ !inputs.trial && vars.RELEASES == 'public' }}
+        run: gh release edit "v$VERSION" --draft=false --latest
+
   desktop:
+    if: inputs.desktop
     strategy:
       fail-fast: false
       matrix: { os: [ubuntu-24.04, windows-2025] }

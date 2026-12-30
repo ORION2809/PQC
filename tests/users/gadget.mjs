@@ -128,6 +128,8 @@ function ear({ skew, sluggish = 0 }) {
   // A dozen cameras at once are too much for one computer, so everyone sends a small picture.
   const ask = MediaDevices.prototype.getUserMedia
   MediaDevices.prototype.getUserMedia = function (want) { return ask.call(this, want?.video ? { ...want, video: { width: 320, height: 180, frameRate: 8 } } : want) }
+  const share = MediaDevices.prototype.getDisplayMedia
+  if (share) MediaDevices.prototype.getDisplayMedia = function (want) { return share.call(this, { ...want, video: { width: 640, height: 480, frameRate: 4 } }) }
   // What the clipboard got. There is only one on this computer, for everyone.
   Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text) => void (ear.copied = text), readText: async () => ear.copied ?? '' } })
 }

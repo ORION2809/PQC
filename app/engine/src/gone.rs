@@ -26,6 +26,7 @@ use serde_json::Value;
 
 use crate::{
     Active, Engine, Error, Result,
+    clock::there,
     disappearing::{now, sane},
     rooms, trust,
 };
@@ -149,7 +150,8 @@ impl Active {
             .await
             .map_err(|error| {
                 tracing::error!("What was deleted couldn't be saved: {error}");
-                Error::new("internal", "That couldn’t be saved.")
+                crate::error::of_a_full_disk(&error)
+                    .unwrap_or_else(|| Error::new("internal", "That couldn’t be saved."))
             })?;
         Ok(())
     }
@@ -172,8 +174,8 @@ impl Active {
             return Ok(());
         }
         let word = Gone {
-            // Whoever's clock is behind means everything that was said until now all the same.
-            at: now().max(self.newest(room).await),
+            // By the server's clock, like the times of the messages. What this device has read counts in any case.
+            at: there().max(self.newest(room).await),
             tell: Some(TRIES),
             told: 0,
             next: 0,
@@ -197,7 +199,7 @@ impl Active {
         if let Err(error) = unmuted {
             tracing::info!("The account still has the rule of a deleted chat: {error}");
         }
-        self.clear(room).await?;
+        self.clear(room, true).await?;
         self.gone_now(room).await
     }
 
@@ -246,7 +248,11 @@ impl Active {
     }
 
     /// Files, words that can be searched, and everything else that this device has of a chat.
-    async fn clear(&self, room: &Room) -> Result<()> {
+    ///
+    /// Only the device where it was deleted asks the server to forget it, once, right after leaving. If
+    /// someone asks this person back while the server does that, it forgets the invitation as well,
+    /// for good, and no device ever hears of it.
+    async fn clear(&self, room: &Room, first: bool) -> Result<()> {
         self.timelines.lock().await.remove(room.room_id().as_str());
         if let Some(cache) = self.client.event_cache() {
             match cache.stored_events(room.room_id()).await {
@@ -260,8 +266,8 @@ impl Active {
             }
         }
         self.forget_endings_in(room.room_id()).await;
-        // Another device may have made the server forget it already.
-        if room.state() == RoomState::Joined || room.forget().await.is_err() {
+        // The server may have forgotten it already, or someone asked this person back just now.
+        if !first || room.state() == RoomState::Joined || room.forget().await.is_err() {
             room.forget_here().await?;
         }
         // Last, because the text box is still there when the chat goes. Otherwise the words would
@@ -330,7 +336,7 @@ impl Active {
             .ok_or_else(|| Error::bad_request("It’s empty."))?;
         let word = Gone {
             // A clock that is ahead doesn't reach into the future.
-            at: at.min(now()),
+            at: at.min(there()),
             tell: None,
             told: 0,
             next: 0,
@@ -369,8 +375,10 @@ impl Active {
                     self.is_back(&room).await?;
                 }
                 (RoomState::Joined | RoomState::Left | RoomState::Banned, true) => {
+                    // Deleted here, and the app was closed before the server heard it.
+                    let first = gone[id].tell.is_some() && gone[id].done.is_none();
                     // One that can't be cleared now doesn't keep the others here.
-                    match self.clear(&room).await {
+                    match self.clear(&room, first).await {
                         Ok(()) => self.gone_now(&room).await?,
                         Err(error) => tracing::warn!("Couldn't clear a deleted chat: {error}"),
                     }

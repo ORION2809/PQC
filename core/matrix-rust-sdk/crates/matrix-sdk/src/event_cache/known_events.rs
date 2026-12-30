@@ -238,7 +238,7 @@ fn is_over(event: &Event) -> bool {
     let Some((seconds, sent)) = seconds.zip(event.timestamp()) else { return false };
     let end = u64::from(sent.get()).saturating_add(seconds.saturating_mul(1000));
 
-    end <= u64::from(MilliSecondsSinceUnixEpoch::now().get())
+    end <= u64::from(crate::server_clock::there().get())
 }
 
 /// Signed redactions that may be right, though we can't say so yet.

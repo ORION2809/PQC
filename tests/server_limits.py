@@ -95,6 +95,7 @@ _, room = ask("POST", f"{CLIENT}/createRoom", {"invite": [ben["user_id"]]}, ann[
 ask("POST", f"{CLIENT}/join/{room['room_id'].replace('!', '%21')}", {}, ben["access_token"])
 fits(ask("GET", profile, token=ann["access_token"])[0] == 200, "also in a chat with that person")
 fits(ask("GET", f"{CLIENT}/register/available?username=ann")[0] == 404, "nobody is told which names are taken")
+fits(ask("POST", f"{CLIENT}/knock/{room['room_id'].replace('!', '%21')}", {}, ben["access_token"])[0] == 404, "nobody knocks at a chat")
 fits(ask("POST", f"{CLIENT}/pushers/set", {}, ann["access_token"])[0] == 404, "the server calls no other computer")
 
 device = f"{CLIENT}/sendToDevice/m.room.encrypted/"
@@ -124,8 +125,70 @@ fits(status == 403 and answer["errcode"] == "M_RESOURCE_LIMIT_EXCEEDED", "with a
 fits(ask("PUT", f"{device}four", to_ann, ben["access_token"])[0] == 200, "but people can still write")
 guard(NACRE_NO_FILES_AT="0", NACRE_NO_WRITING_AT="0")
 fits(ask("PUT", f"{device}five", to_ann, ben["access_token"])[0] == 403, "until it's fuller still")
+filters = f"{CLIENT}/user/{ben['user_id']}/filter"
+fits(ask("POST", filters, {}, ben["access_token"])[0] == 403, "and nothing else takes up room then either")
+fits(ask("POST", f"{CLIENT}/keys/query", {"device_keys": {}}, ben["access_token"])[0] == 200, "what keeps nothing goes on")
+# An app asks for its next sign-in with nothing but the old one's other half, every few minutes. A made-up one isn't known.
+renewed = lambda: ask("POST", f"{CLIENT}/refresh", {"refresh_token": "syr_made-up"})[1].get("errcode") == "M_UNKNOWN_TOKEN"
+fits(renewed(), "and nobody is signed out by it")
+news = lambda who: ask("POST", "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync", {"lists": {}}, who["access_token"])[0] == 200
+fits(news(ben), "and everyone still hears what comes")
 subprocess.run(["systemctl", "start", "nacre-guard"], check=True)
 fits(ask("POST", UPLOAD, picture(), ann["access_token"])[0] == 200, "with room on the disk everything goes on")
+
+
+# Files have an end for each person already.
+setting = lambda i, who, more="", token=True: ask("PUT", f"{CLIENT}/user/{who['user_id']}/account_data/io.github.orion2809.checked.{i}{more}", {"it": base64.b64encode(os.urandom(1_500_000)).decode()}, who["access_token"] if token else None)
+fits(all(setting(i, ann)[0] == 200 for i in range(6)), "someone stores a lot that isn't a file")
+guard(NACRE_STORED_MB="8")
+status, answer = setting(7, ann)
+fits(status == 403 and answer["errcode"] == "M_RESOURCE_LIMIT_EXCEEDED", "that has an end for each person too", answer)
+fits(setting(8, ann, f"?access_token={ann['access_token']}", token=False)[0] == 401, "also with the sign-in in another place")
+turn = lambda dots, rest: ask("PUT", f"{CLIENT}/user/{ann['user_id']}/account_data/x{rest.replace('/', dots)}", {"it": 1}, ann["access_token"])[0]
+fits({turn("%2F", "/../../../../rooms/r/redact/z"), turn("%2f", "/%2e%2E/../../../rooms/r/redact/z"), turn("/", "/../../../../rooms/r/redact/z"), turn("%2F", "/../../../../../v4/sync")} == {404}, "an address that leads somewhere else leads nowhere")
+fits(turn("%2F", "/rooms/r/redact/z") == 403, "nor does another way to write one help")
+fits(ask("GET", f"{CLIENT}/account/whoami", token=ann["access_token"])[0] == 200, "who is there can still read")
+fits(setting(1, ben)[0] == 200, "and nobody else notices")
+fits(news(ann) and renewed(), "who is there also hears what comes, and stays signed in")
+rows = lambda table: int(subprocess.run(["runuser", "-u", "synapse", "--", "psql", "-qAtX", "-d", "synapse", "-c", f"select count(*) from {table}"], check=True, capture_output=True, text=True, cwd="/").stdout)
+asking = lambda size: ask("POST", f"{CLIENT}/delete_devices", {"devices": ["x" * size]}, ann["access_token"])[0]
+fits(asking(100) == 401 and asking(70_000) == 413, "what the server keeps until it has the password is short")
+subprocess.run(["runuser", "-u", "synapse", "--", "psql", "-qAtX", "-d", "synapse", "-c", "update ui_auth_sessions set creation_time = creation_time - 600000"], check=True, cwd="/")
+fits(asking(100) == 401 and rows("ui_auth_sessions") > 1, "it keeps some of them")
+guard(NACRE_STORED_MB="8", NACRE_ASKED_MB="0")
+fits(rows("ui_auth_sessions") == 1, "but not for long when they are many")
+listen = lambda who, size, one="one": ask("POST", "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync", {"conn_id": one, "lists": {"all": {"ranges": [[0, 9]], "timeline_limit": 1, "required_state": [["m.room.name", "x" * size]]}}}, who["access_token"])[0]
+fits(listen(ann, 300_000) == 413 and listen(ann, 100_000) == 200 and listen(ben, 100) == 200, "nor does an app ask for any amount of news")
+asks = f"sliding_sync_connections where user_id = '{ann['user_id']}'"
+for i in range(25):
+    listen(ann, 100, f"c{i}")
+before = rows(asks)
+guard(NACRE_STORED_MB="8", NACRE_NEWS_MB="0")
+fits(before > 25 and rows(asks) == 20 and news(ann), "and the oldest start over when there are many", before)
+place = ""
+for i in range(16):
+    lists = {"all": {"ranges": [[0, 9]], "timeline_limit": 1, "required_state": [["m.room.name", secrets.token_urlsafe(90_000)]]}}
+    place = "?pos=" + ask("POST", f"/_matrix/client/unstable/org.matrix.simplified_msc3575/sync{place}", {"conn_id": "c24", "lists": lists}, ann["access_token"])[1]["pos"]
+guard(NACRE_STORED_MB="8", NACRE_NEWS_MB="0")
+fits(rows(asks + " and conn_id = 'c24'") == 0 and news(ann), "and one that asked for a lot")
+guard(NACRE_STORED_MB="900")
+sql = lambda words: subprocess.run(["runuser", "-u", "synapse", "--", "psql", "-qAtX", "-d", "synapse", "-c", words], check=True, cwd="/")
+_, own = ask("POST", f"{CLIENT}/createRoom", {}, ben["access_token"])
+for table, columns, row in (
+    ("state_groups_state", "state_group, room_id, type, state_key, event_id", f"-1, '{own['room_id']}', 'x', n, 'made up'"),
+    ("device_lists_changes_in_room", "user_id, device_id, room_id, stream_id, converted_to_destinations, instance_name", f"'{ben['user_id']}', 'D', n, -n, true, 'x'"),
+):
+    fits(setting(1, ben)[0] == 200, "someone else is below it")
+    sql(f"insert into {table} ({columns}) select {row} from generate_series(1, 100000) n")
+    guard(NACRE_STORED_MB="8")
+    if "group" in table:
+        fits(setting(1, ben)[0] == 200, "in a chat like any other a long list is nobody's fault")
+        guard(NACRE_STORED_MB="8", NACRE_LIST_ENTRIES="3")
+    fits(setting(1, ben)[0] == 403, "what the server writes down because of someone counts for them, too")
+    sql(f"delete from {table} where {'state_group = -1' if 'group' in table else 'stream_id < 0'}")
+    guard(NACRE_STORED_MB="8")
+guard(NACRE_STORED_MB="900")
+fits(setting(9, ann)[0] == 200, "below it everything goes on")
 
 
 def ticket(who, proof=None):
@@ -143,6 +206,9 @@ fits(claims["exp"] - time.time() <= 61, "a ticket is good for a minute", claims)
 found = often(40, lambda _: ticket(ann))
 fits(found[200] >= 15 and found[429] >= 10, "one person gets so many tickets and no more", found)
 fits(ticket(ben)[0] == 200, "which nobody else notices")
+start = time.time()
+found = often(125, lambda i: ask("POST", f"{CLIENT}/join/%21made-up{i}", {}, ben["access_token"]))
+fits(time.time() - start > 15, "many tries to join a chat have to wait", [found, time.time() - start])
 found = often(250, lambda _: ticket(ann, "made up"))
 fits(found[401] >= 60 and found[429] >= 60, "nor does the server look up any number of made-up proofs", found)
 

@@ -55,6 +55,24 @@ pub(crate) struct Unfinished {
     password: Zeroizing<String>,
 }
 
+impl Unfinished {
+    fn of(args: &Register) -> Self {
+        Self {
+            server: args.server.trim().to_owned(),
+            username: new_name(&args.username),
+            password: Zeroizing::new(args.password.clone()),
+        }
+    }
+}
+
+/// The server keeps one use of an invite code for whoever gave it, and knows them by their session.
+/// Asked in another one, it says that the code is used up.
+pub(crate) struct Kept {
+    by: Unfinished,
+    code: String,
+    session: Option<String>,
+}
+
 /// On a bad line, a few times before giving up. Only for what may be done twice.
 macro_rules! patiently {
     ($work:expr) => {{
@@ -263,6 +281,11 @@ impl Engine {
                 let active = self.active().await?;
                 let days = self.server_keeps(&active).await.ok().flatten();
                 Some(json!({ "days": days }))
+            }
+            // The newest version of the app that people can get, if the server says so.
+            "app.newest" => {
+                let active = self.active().await?;
+                Some(json!({ "version": self.newest_app(&active).await? }))
             }
             "account.absences" => {
                 let active = self.active().await?;
@@ -668,11 +691,7 @@ impl Engine {
     async fn register(&self, args: Register) -> Result<()> {
         let _guard = self.0.switching.lock().await;
         self.must_be_signed_out().await?;
-        let this = Unfinished {
-            server: args.server.trim().to_owned(),
-            username: new_name(&args.username),
-            password: Zeroizing::new(args.password.clone()),
-        };
+        let this = Unfinished::of(&args);
         let before = self.0.unfinished.lock().expect("not poisoned").take();
         let client = self.client(&args.server, None).await?;
         let result = Box::pin(self.make_account(client, &args, before.as_ref() == Some(&this)));
@@ -756,18 +775,46 @@ impl Engine {
             .as_deref()
             .map(str::trim)
             .filter(|code| !code.is_empty());
+        let with_code = |code: &str, session| {
+            AuthData::RegistrationToken(assign!(RegistrationToken::new(code.to_owned()), {
+                session
+            }))
+        };
+        let keep = |kept| *self.0.code_kept.lock().expect("not poisoned") = kept;
+        let kept = self.0.code_kept.lock().expect("not poisoned").take();
+        let kept = kept.filter(|kept| kept.by == Unfinished::of(args) && Some(&*kept.code) == code);
+        let mut goes_on = kept.is_some();
+        request.auth = kept
+            .as_ref()
+            .map(|kept| with_code(&kept.code, kept.session.clone()));
+        keep(kept);
         let mut code_given = false;
         // A server may ask for several steps one after another. More than these two kinds it can't.
-        for last in [false, false, false, true] {
+        for last in [false, false, false, false, true] {
             let error = match auth.register(request.clone()).await {
-                Ok(_) => break,
+                Ok(_) => {
+                    keep(None);
+                    break;
+                }
                 Err(error) => error,
             };
+            let refused = (error
+                .as_client_api_error()
+                .map(|error| error.status_code.as_u16()))
+            .is_some_and(|status| (400..500).contains(&status) && status != 429)
+                || (error.as_uiaa_response()).is_some_and(|info| info.auth_error.is_some());
+            if std::mem::take(&mut goes_on) && refused {
+                // It has forgotten that session.
+                keep(None);
+                request.auth = None;
+                continue;
+            }
             let info = match error.as_uiaa_response() {
                 Some(info) if !last => info,
                 _ => return Err(error.into()),
             };
             if code_given && info.auth_error.is_some() {
+                keep(None);
                 return Err(Error::new(
                     "needs_invite_code",
                     "That invite code doesn’t work.",
@@ -783,9 +830,12 @@ impl Engine {
             request.auth = Some(match next_step(&flows, &done, code)? {
                 Step::Code(code) => {
                     code_given = true;
-                    AuthData::RegistrationToken(assign!(RegistrationToken::new(code.to_owned()), {
-                        session
-                    }))
+                    keep(Some(Kept {
+                        by: Unfinished::of(args),
+                        code: code.to_owned(),
+                        session: session.clone(),
+                    }));
+                    with_code(code, session)
                 }
                 Step::Nothing => AuthData::Dummy(assign!(Dummy::new(), { session })),
             });

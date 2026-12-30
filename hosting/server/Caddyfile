@@ -56,6 +56,12 @@ https://@NAME@:8443 {
 	}
 	encode gzip
 
+	# The rules below read an address after its signs are turned back and its dots are followed, and
+	# Synapse reads it as it was sent. No app writes one where that makes a difference, so nothing
+	# is found there.
+	@crooked vars_regexp {http.request.uri} "^[^?]*(/|%2[fF])(\.|%2[eE]){1,2}(/|%2[fF]|\?|$)"
+	rewrite @crooked /nothing
+
 	handle / {
 		respond "A Nacre server. Open the app and enter @NAME@ as the server."
 	}
@@ -70,9 +76,9 @@ https://@NAME@:8443 {
 		root * /var/www/nacre/about
 		file_server
 	}
-	# The app needs neither. One tells anyone which names are taken, the other makes the server call
-	# other computers.
-	@unused path_regexp ^/_matrix/client/.*/(register/available|pushers/set)$
+	# The app needs none of them. One tells anyone which names are taken, one makes the server call
+	# other computers, and one asks to be let into a chat whose address somebody happens to know.
+	@unused path_regexp ^/_matrix/client/.*/(register/available|pushers/set|knock/[^/]+)$
 	handle @unused {
 		header Content-Type application/json
 		respond `{"errcode":"M_UNRECOGNIZED","error":"Not on this server"}` 404
@@ -100,16 +106,22 @@ https://@NAME@:8443 {
 	@writing {
 		path /_matrix/client/*
 		method POST PUT DELETE
-		# Waits for news, and takes nothing with it.
+		# Waits for news, see below.
 		not path /_matrix/client/unstable/org.matrix.simplified_msc3575/sync /_matrix/client/v4/sync
 	}
 	handle @writing {
 		request_body {
 			max_size 4MB
 		}
+		# These are short. Some of them Synapse keeps for two days, also from visitors it doesn't know.
+		@short path_regexp ^/_matrix/client/[^/]+/(org\.matrix\.msc4140/delayed_events/.+|user_directory/search|user/[^/]+/openid/request_token|rooms/[^/]+/(redact/.+|leave|forget|receipt/.+|read_markers)|register.*|login|refresh|logout|logout/all|delete_devices|devices/.+|account/.+|keys/device_signing/upload)$
+		request_body @short {
+			max_size 64KB
+		}
+		# What takes something away, or keeps nothing, goes on.
 		@full {
-			method PUT
-			not path_regexp ^/_matrix/client/[^/]+/rooms/[^/]+/redact/
+			method PUT POST
+			not path_regexp ^/_matrix/client/[^/]+/(org\.matrix\.msc4140/delayed_events/.+|user_directory/search|user/[^/]+/openid/request_token|rooms/[^/]+/(redact/.+|leave|forget|receipt/.+|read_markers)|login|refresh|logout|logout/all|delete_devices|account/deactivate|account/password|keys/query|keys/claim)$
 			file {
 				root /run/nacre
 				try_files /no-writing
@@ -118,6 +130,17 @@ https://@NAME@:8443 {
 		handle @full {
 			header Content-Type application/json
 			respond `{"errcode":"M_RESOURCE_LIMIT_EXCEEDED","error":"This server has no room right now","admin_contact":""}` 403
+		}
+		reverse_proxy 127.0.0.1:8009
+	}
+	# Waiting for news goes on with a full disk. Synapse remembers what each app asked for.
+	@news {
+		path /_matrix/client/unstable/org.matrix.simplified_msc3575/sync /_matrix/client/v4/sync
+		method POST
+	}
+	handle @news {
+		request_body {
+			max_size 256KB
 		}
 		reverse_proxy 127.0.0.1:8009
 	}

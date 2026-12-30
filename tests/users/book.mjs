@@ -1,6 +1,5 @@
 // What should be true, written down from what the engine said yes to. The checks compare it with
 // what every device shows, and with what the server holds.
-import { DatabaseSync } from 'node:sqlite'
 
 export const TOKEN = /#([a-z0-9]{6})/
 /** How long after a change of who is in a chat a message may still be on its way to someone. */
@@ -13,7 +12,7 @@ export class Book {
     /** Event to the note it belongs to, learned from the screens. */
     this.events = new Map()
     /** The same, also before the answer to the sending is here. On a slow device that can come after the message was deleted. */
-    this.early = { keys: new Map(), deleted: new Map() }
+    this.early = { keys: new Map(), deleted: new Map(), loose: [] }
     this.timers = new Map()
     this.next = 0
     /** How far a day that passed for everyone has moved the clocks, the server's too. */
@@ -56,6 +55,8 @@ export class Book {
     if (command === 'timeline.delete') {
       const note = this.of(args) ?? this.notes.get(this.early.keys.get(args.event))
       if (!note && !error && this.early.keys.has(args.event)) this.early.deleted.set(this.early.keys.get(args.event), { at, event: args.event })
+      // Deleted before anything said which message that is.
+      if (!note && !error && !this.early.keys.has(args.event)) this.early.loose.push({ room: args.room, user: gadget.owner.user, at })
       if (note) note.deleted = error ? (note.deleted ?? 'unsure') : { at, event: args.event }
       if (note && !error) (note.gone ??= new Set()).add(args.event)
     }
@@ -87,21 +88,15 @@ export class Book {
 
   /** What the server holds, in its order. */
   server() {
-    const db = new DatabaseSync(this.world.db, { readOnly: true })
-    try {
-      db.exec('pragma busy_timeout = 10000')
-      const rooms = new Map()
-      const redacted = new Set(db.prepare('select redacts from redactions').all().map((one) => one.redacts))
-      for (const row of db.prepare('select e.event_id id, e.room_id room, e.type type, e.sender sender, e.state_key key, e.stream_ordering stream, e.topological_ordering depth, e.origin_server_ts at, j.json json from events e join event_json j using (event_id) where not e.outlier and e.rejection_reason is null order by e.stream_ordering').all()) {
-        const { content } = JSON.parse(row.json)
-        const one = { ...row, json: undefined, content, redacted: redacted.has(row.id), relation: content['m.relates_to']?.rel_type }
-        rooms.set(row.room, [...(rooms.get(row.room) ?? []), one])
-      }
-      this.held = new Map([...rooms].map(([room, all]) => [room, all.filter((one) => one.type === 'io.github.orion2809.disappearing').map((one) => ({ at: one.at, seconds: one.content.seconds ?? 0 }))]))
-      return rooms
-    } finally {
-      db.close()
+    const rooms = new Map()
+    const redacted = new Set(this.world.ask('select redacts from redactions').map((one) => one.redacts))
+    for (const row of this.world.ask('select e.event_id id, e.room_id room, e.type type, e.sender sender, e.state_key key, e.stream_ordering stream, e.topological_ordering depth, e.origin_server_ts at, j.json json from events e join event_json j using (event_id) where not e.outlier and e.rejection_reason is null order by e.stream_ordering')) {
+      const { content } = JSON.parse(row.json)
+      const one = { ...row, json: undefined, content, redacted: redacted.has(row.id), relation: content['m.relates_to']?.rel_type }
+      rooms.set(row.room, [...(rooms.get(row.room) ?? []), one])
     }
+    this.held = new Map([...rooms].map(([room, all]) => [room, all.filter((one) => one.type === 'io.github.orion2809.disappearing').map((one) => ({ at: one.at, seconds: one.content.seconds ?? 0 }))]))
+    return rooms
   }
 }
 

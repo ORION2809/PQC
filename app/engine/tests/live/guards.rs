@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
 use crate::{
-    Anyone, Between, ByHand, Device, PASSWORD, chat, forger::Liar, group, register, server,
+    Anyone, Between, ByHand, Device, PASSWORD, chat, find, forger::Liar, group, register, server,
 };
 
 /// Long enough for a note from one device to another.
@@ -435,4 +435,173 @@ async fn the_server_gets_no_deletion_by_making_something_up() {
     let sent = deletions(&to_phone);
     assert_eq!(sent.len(), 1, "{sent:#?}");
     assert!(!sent[0].0.contains(&name[1..]), "{sent:#?}");
+}
+
+/// A key goes when nothing needs it any more. What a blocked person changes is only looked for when
+/// they're unblocked, and what came while there was no connection isn't here yet. Both need theirs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_stays_while_its_messages_may_be_missing() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    // In place of two days. SAFETY: the tests run one after the other.
+    unsafe { std::env::set_var("NACRE_SPARE_KEYS", "3000") };
+    let ((bob, _, _), (alice, alice_id, _), (carol, carol_id, _), (dave, dave_id, _)) = tokio::join!(
+        register(&between.address, "bob"),
+        register(&server, "alice"),
+        register(&server, "carol"),
+        register(&server, "dave")
+    );
+    unsafe { std::env::remove_var("NACRE_SPARE_KEYS") };
+    let others = [
+        (&alice, &*alice_id),
+        (&carol, &*carol_id),
+        (&dave, &*dave_id),
+    ];
+    let room = group(&bob, &others).await;
+    let say = async |who: &Device, text: &str| {
+        let send = json!({ "room": room, "text": text });
+        who.run("timeline.send", send).await;
+        who.sees(&room, text).await;
+    };
+    let block = async |on: bool| {
+        bob.run("people.block", json!({ "user": carol_id, "on": on }))
+            .await;
+    };
+    let finds = async |fits: &(dyn Fn(&Value) -> bool + Sync)| {
+        for _ in 0..40 {
+            bob.run("timeline.older", json!({ "room": room })).await;
+            let now = bob.run("timeline.open", json!({ "room": room })).await;
+            if now["items"].as_array().unwrap().iter().any(fits) {
+                return true;
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+        false
+    };
+    // Whoever leaves takes the key along, so that what comes next is under another one.
+    let leaves = async |who: &Device| {
+        who.run("rooms.leave", json!({ "room": room })).await;
+        sleep(ARRIVED).await;
+    };
+    say(&carol, "Frist").await;
+    bob.sees(&room, "Frist").await;
+    // All that came before is here, so there's no gap.
+    assert!(finds(&|item| item["kind"] == "start").await);
+    let frist = carol.sees(&room, "Frist").await["event"].clone();
+    block(true).await;
+    leaves(&dave).await;
+    let edit = json!({ "room": room, "event": frist, "text": "First" });
+    carol.run("timeline.edit", edit).await;
+    say(&bob, "Something else").await;
+    sleep(ARRIVED * 5).await;
+    block(false).await;
+    bob.sees(&room, "First").await;
+
+    // Bob is away, and then the server doesn't say what he has missed. Carol leaves in between, so
+    // nothing that he gets is under the key of what he missed.
+    let gone = json!({ "errcode": "M_UNKNOWN", "error": "gone" });
+    let away = gone.clone();
+    between.set(move |request| request.contains("/sync").then(|| (502, away.clone())));
+    // The answer that he waits for already still comes.
+    say(&carol, "Not missed").await;
+    sleep(ARRIVED).await;
+    say(&alice, "Missed").await;
+    leaves(&carol).await;
+    for n in 0..60 {
+        say(&alice, &format!("After it {n}")).await;
+    }
+    between.set(move |request| {
+        let earlier = request.contains("/messages?") && request.contains("from=");
+        earlier.then(|| (502, gone.clone()))
+    });
+    bob.sees(&room, "After it 59").await;
+    // Then nobody can send him the key again.
+    alice.run("account.logout", json!({})).await;
+    let now = bob.run("timeline.open", json!({ "room": room })).await;
+    let items = now["items"].as_array().unwrap();
+    assert!(find(items, "Missed").is_none(), "then this proves nothing");
+    sleep(ARRIVED * 5).await;
+    between.set(|_| None);
+    let missed = finds(&|item| item["text"] == "Missed").await;
+    assert!(missed, "its key is gone");
+}
+
+/// Bob is asked back into a chat that he was removed from. A server that says the invitation is over
+/// can't make his app throw away what was said there.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invitation_that_is_over_takes_no_messages_along() {
+    let Some(server) = server() else { return };
+    let between = Between::new(&server).await;
+    let ((bob, bob_id, _), (alice, _, _)) = tokio::join!(
+        register(&between.address, "bob"),
+        register(&server, "alice")
+    );
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    let send = json!({ "room": room, "text": "Kept for years" });
+    alice.run("timeline.send", send).await;
+    bob.sees(&room, "Kept for years").await;
+    let person = json!({ "room": room, "user": bob_id });
+    let invited = async |on: bool| {
+        bob.until("the invite", "rooms.list", json!({}), |list| {
+            let rooms = list["rooms"].as_array().unwrap();
+            on == rooms
+                .iter()
+                .any(|one| one["id"] == *room && one["invited"] == true)
+        })
+        .await;
+    };
+    alice.run("rooms.remove", person.clone()).await;
+    sleep(ARRIVED * 3).await;
+    alice.run("rooms.invite", person).await;
+    invited(true).await;
+
+    let over = json!({ "errcode": "M_FORBIDDEN", "error": "over" });
+    between.set(move |request| request.contains("/join").then(|| (403, over.clone())));
+    let accept = json!({ "room": room });
+    let error = bob.engine.dispatch("rooms.accept", accept.clone()).await;
+    assert_eq!(error.unwrap_err().code, "invitation_over");
+    sleep(ARRIVED * 3).await;
+    between.set(|_| None);
+    bob.run("rooms.accept", accept).await;
+    bob.sees(&room, "Kept for years").await;
+}
+
+/// Needs `NACRE_CALL_SERVICE` as well. The server hands the ring out when it's over, and the call goes
+/// on. Bob's app shows the call, and doesn't ring for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ring_that_comes_too_late_is_silent() {
+    let Some(server) = server() else { return };
+    if std::env::var("NACRE_CALL_SERVICE").is_err() {
+        eprintln!("NACRE_CALL_SERVICE isn't set, so this test is skipped");
+        return;
+    }
+    let between = Between::new(&server).await;
+    let ((bob, bob_id, _), (alice, _, _)) = tokio::join!(
+        register(&between.address, "bob"),
+        register(&server, "alice")
+    );
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    sleep(ARRIVED).await;
+    let mut events = bob.engine.events();
+    let gone = json!({ "errcode": "M_UNKNOWN", "error": "gone" });
+    between.set(move |request| request.contains("/sync").then(|| (502, gone.clone())));
+    alice.run("calls.join", json!({ "room": room })).await;
+    sleep(Duration::from_secs(47)).await;
+    between.set(|_| None);
+    bob.until("the call", "rooms.list", json!({}), |list| {
+        let rooms = list["rooms"].as_array().unwrap();
+        rooms
+            .iter()
+            .any(|one| one["id"] == *room && one["in_call"] == true)
+    })
+    .await;
+    sleep(ARRIVED * 4).await;
+    let events = std::iter::from_fn(|| events.try_recv().ok());
+    assert!(
+        !events
+            .into_iter()
+            .any(|event| event.event == "calls.ringing"),
+        "it rang for a call that began long ago"
+    );
+    alice.run("calls.leave", json!({})).await;
 }
