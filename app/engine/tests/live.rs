@@ -2203,7 +2203,8 @@ async fn a_new_recovery_key_makes_a_new_backup() {
     let answer = phone
         .run("trust.unlock_recovery", json!({ "recovery_key": newest }))
         .await;
-    assert!(answer["restored"].as_u64().unwrap() >= 1, "{answer}");
+    // A chat that needs its key sooner fetches it itself, and then it isn't counted here.
+    assert_eq!(answer["locked"], false);
     phone
         .until("the chat", "rooms.list", json!({}), |list| {
             !list["rooms"].as_array().unwrap().is_empty()

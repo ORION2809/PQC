@@ -84,7 +84,9 @@ where
     fn into_future(self) -> Self::IntoFuture {
         let Self { client, reader, send_progress, request_config } = self;
         Box::pin(async move {
-            let mut encryptor = matrix_sdk_base::crypto::AttachmentEncryptor::new(reader);
+            // The server only sees a rounded size.
+            let mut reader = matrix_sdk_base::crypto::PaddedFile::new(reader);
+            let mut encryptor = matrix_sdk_base::crypto::AttachmentEncryptor::new(&mut reader);
 
             let mut buf = Vec::new();
             encryptor.read_to_end(&mut buf)?;

@@ -964,7 +964,8 @@ impl Engine {
             Ok(Ok(limit)) => u64::from(limit),
             _ => u64::MAX,
         };
-        if bytes.len() as u64 > limit {
+        // What goes up is a little longer, so that the server doesn't see the real size.
+        if matrix_sdk::encryption::padded_size(bytes.len()) as u64 > limit {
             let megabytes = limit / 1024 / 1024;
             return Err(Error::new(
                 "too_big",
