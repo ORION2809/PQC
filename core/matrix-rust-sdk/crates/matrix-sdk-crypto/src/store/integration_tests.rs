@@ -244,6 +244,14 @@ macro_rules! cryptostore_integration_tests {
                 let loaded_session = sessions.get(0).cloned().expect("We should find the session in the store.");
 
                 assert_eq!(&session, &loaded_session, "The loaded session should be the same one we put into the store.");
+
+                let key = session.sender_key.to_base64();
+                store
+                    .save_changes(Changes { forgotten_sessions: vec![session], ..Default::default() })
+                    .await
+                    .unwrap();
+                let sessions = store.get_sessions(&key).await.unwrap();
+                assert!(sessions.is_none_or(|sessions| sessions.is_empty()));
             }
 
             #[async_test]

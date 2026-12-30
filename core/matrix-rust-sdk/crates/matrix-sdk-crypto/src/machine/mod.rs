@@ -81,6 +81,12 @@ use crate::dehydrated_devices::{DehydratedDevices, DehydrationError};
 use crate::error::SecretPushError;
 #[cfg(feature = "post-quantum")]
 use crate::identities::certificate;
+#[cfg(feature = "post-quantum")]
+use crate::olm::SessionType;
+#[cfg(not(feature = "post-quantum"))]
+use crate::types::events::room_key_withheld::{
+    MegolmV1AesSha2WithheldContent, RoomKeyWithheldContent,
+};
 #[cfg(feature = "experimental-msc4350")]
 use crate::identities::impersonation::{MembershipCheck, is_validly_impersonated_by};
 #[cfg(feature = "experimental-send-custom-to-device")]
@@ -122,9 +128,7 @@ use crate::{
             },
             room_key::{MegolmV1AesSha2Content, RoomKeyContent},
             room_key_bundle::RoomKeyBundleContent,
-            room_key_withheld::{
-                MegolmV1AesSha2WithheldContent, RoomKeyWithheldContent, RoomKeyWithheldEvent,
-            },
+            room_key_withheld::RoomKeyWithheldEvent,
         },
         requests::{
             AnyIncomingResponse, KeysQueryRequest, OutgoingRequest, ToDeviceRequest,
@@ -302,6 +306,9 @@ pub struct OlmMachineInner {
     /// The notes that this run of the app has sent.
     #[cfg(feature = "post-quantum")]
     sent_notes: Mutex<BTreeMap<OwnedUserId, certificate::Note>>,
+    /// How much of what others send is kept.
+    #[cfg(feature = "post-quantum")]
+    kept: matrix_sdk_common::locks::Mutex<kept::Kept>,
 }
 
 #[cfg(not(tarpaulin_include))]
@@ -447,6 +454,8 @@ impl OlmMachine {
             missed_own_key: Default::default(),
             #[cfg(feature = "post-quantum")]
             sent_notes: Default::default(),
+            #[cfg(feature = "post-quantum")]
+            kept: Default::default(),
         });
 
         Self { inner }
@@ -1277,6 +1286,7 @@ impl OlmMachine {
     }
 
     /// Handle a received, decrypted, `m.room_key_bundle` to-device event.
+    #[cfg_attr(feature = "post-quantum", allow(dead_code))]
     #[instrument()]
     async fn receive_room_key_bundle_data(
         &self,
@@ -1309,6 +1319,20 @@ impl OlmMachine {
     fn add_withheld_info(&self, changes: &mut Changes, event: &RoomKeyWithheldEvent) {
         debug!(?event.content, "Processing `m.room_key.withheld` event");
 
+        #[cfg(feature = "post-quantum")]
+        if let Some(entry) = Self::only_what_counts(event)
+            && let Some(room_id) = entry.content.room_id().map(ToOwned::to_owned)
+            && let Some(session_id) = entry.content.megolm_session_id().map(ToOwned::to_owned)
+            && self.keeps(&event.sender, kept::Kind::Refusal)
+        {
+            changes
+                .withheld_session_info
+                .entry(room_id)
+                .or_default()
+                .insert(session_id, entry);
+        }
+
+        #[cfg(not(feature = "post-quantum"))]
         if let RoomKeyWithheldContent::MegolmV1AesSha2(
             MegolmV1AesSha2WithheldContent::BlackListed(c)
             | MegolmV1AesSha2WithheldContent::Unverified(c)
@@ -1807,6 +1831,8 @@ impl OlmMachine {
         );
 
         match &*decrypted.result.event {
+            #[cfg(feature = "post-quantum")]
+            AnyDecryptedOlmEvent::RoomKey(e) if !self.keeps(&e.sender, kept::Kind::Key) => {}
             AnyDecryptedOlmEvent::RoomKey(e) => {
                 let session = self.add_room_key(decrypted.result.sender_key, e).await?;
                 decrypted.inbound_group_session = session;
@@ -1847,6 +1873,13 @@ impl OlmMachine {
             AnyDecryptedOlmEvent::Dummy(_) => {
                 debug!("Received an `m.dummy` event");
             }
+            // Nobody hands on the keys of earlier messages here, so nothing
+            // would ever read it.
+            #[cfg(feature = "post-quantum")]
+            AnyDecryptedOlmEvent::RoomKeyBundle(_) => {
+                debug!("Received a room key bundle, which isn't used here");
+            }
+            #[cfg(not(feature = "post-quantum"))]
             AnyDecryptedOlmEvent::RoomKeyBundle(e) => {
                 debug!("Received a room key bundle event {:?}", e);
                 self.receive_room_key_bundle_data(decrypted.result.sender_key, e, changes).await?;
@@ -2067,6 +2100,10 @@ impl OlmMachine {
             Err(DecryptToDeviceError::FromDehydratedDevice) => return None,
         };
 
+        #[cfg(feature = "post-quantum")]
+        let new_with = matches!(decrypted.session, SessionType::New(_))
+            .then_some(decrypted.result.sender_key);
+
         // New sessions modify the account so we need to save that one as well.
         if let Err(error) =
             note_used_session(&self.inner.store, &e.sender, decrypted.session, changes).await
@@ -2076,6 +2113,12 @@ impl OlmMachine {
 
         #[cfg(feature = "post-quantum")]
         changes.sessions.extend(decrypted.closed_sessions);
+        #[cfg(feature = "post-quantum")]
+        if let Some(sender_key) = new_with
+            && let Err(error) = self.forget_oldest_sessions(sender_key, changes).await
+        {
+            error!(?error, "Couldn't look up the sessions with a device");
+        }
         changes.message_hashes.push(decrypted.message_hash);
 
         if let Some(group_session) = decrypted.inbound_group_session {
@@ -4119,6 +4162,8 @@ impl From<DecryptToDeviceError> for OlmError {
 #[cfg(feature = "post-quantum")]
 pub(crate) mod checked_notes;
 pub(crate) mod deletions;
+#[cfg(feature = "post-quantum")]
+mod kept;
 #[cfg(feature = "post-quantum")]
 mod own_certificate;
 #[cfg(feature = "post-quantum")]

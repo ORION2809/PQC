@@ -81,6 +81,8 @@ pub struct Changes {
     pub backup_decryption_key: Option<BackupDecryptionKey>,
     pub dehydrated_device_pickle_key: Option<DehydratedDeviceKey>,
     pub sessions: Vec<Session>,
+    /// Not part of the upstream SDK: sessions that are to be deleted.
+    pub forgotten_sessions: Vec<Session>,
     pub message_hashes: Vec<OlmMessageHash>,
     pub inbound_group_sessions: Vec<InboundGroupSession>,
     pub outbound_group_sessions: Vec<OutboundGroupSession>,
@@ -174,6 +176,7 @@ impl Changes {
             && self.backup_decryption_key.is_none()
             && self.dehydrated_device_pickle_key.is_none()
             && self.sessions.is_empty()
+            && self.forgotten_sessions.is_empty()
             && self.message_hashes.is_empty()
             && self.inbound_group_sessions.is_empty()
             && self.outbound_group_sessions.is_empty()

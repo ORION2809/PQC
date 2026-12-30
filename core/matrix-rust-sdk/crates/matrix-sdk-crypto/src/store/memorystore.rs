@@ -264,6 +264,13 @@ impl CryptoStore for MemoryStore {
             pickled_session.push((session_id.clone(), pickle));
         }
         self.save_sessions(pickled_session);
+        for session in changes.forgotten_sessions {
+            if let Some(of_sender) =
+                self.sessions.write().get_mut(&session.sender_key().to_base64())
+            {
+                of_sender.remove(session.session_id());
+            }
+        }
 
         self.save_inbound_group_sessions(changes.inbound_group_sessions, None).await?;
         self.save_outbound_group_sessions(changes.outbound_group_sessions);

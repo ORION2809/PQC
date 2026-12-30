@@ -26,6 +26,8 @@ mod signing;
 pub(crate) mod utility;
 
 pub use account::{Account, OlmMessageHash, PickledAccount, StaticAccountData};
+#[cfg(feature = "post-quantum")]
+pub(crate) use account::SessionType;
 pub(crate) use account::{OlmDecryptionInfo, note_used_session};
 pub use group_sessions::{
     BackedUpRoomKey, EncryptionSettings, ExportedRoomKey, ForwarderData, InboundGroupSession,

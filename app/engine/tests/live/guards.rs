@@ -2,10 +2,13 @@
 //! taken out.
 
 use std::{
+    fs,
+    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
+use futures_util::future::join_all;
 use matrix_sdk::ruma::{UserId, serde::Raw};
 use matrix_sdk_base::crypto::{
     CollectStrategy,
@@ -604,4 +607,53 @@ async fn a_ring_that_comes_too_late_is_silent() {
         "it rang for a call that began long ago"
     );
     alice.run("calls.leave", json!({})).await;
+}
+
+fn size_of(folder: &Path) -> u64 {
+    let entries = fs::read_dir(folder).unwrap().map(|entry| entry.unwrap());
+    entries
+        .map(|entry| match entry.metadata().unwrap() {
+            data if data.is_dir() => size_of(&entry.path()),
+            data => data.len(),
+        })
+        .sum()
+}
+
+/// Anybody with an account can send notes to a device, without a chat, and nothing shows them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stranger_fills_no_device() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let device = alice.run("app.state", json!({})).await["device_id"].clone();
+    let device = device.as_str().unwrap();
+    let hand = ByHand::new(&server, &bob_id).await;
+    let before = size_of(alice._dir.path());
+
+    let long = "x".repeat(60_000);
+    for some in 0..25 {
+        join_all((0..20).map(async |one| {
+            let note = json!({
+                "algorithm": "m.megolm.v1.aes-sha2",
+                "code": "m.unverified",
+                "reason": "No reason",
+                "org.example.more": long,
+                "room_id": format!("!{some}-{one}:example.org"),
+                "sender_key": "9n7mdWKOjr9c4NTlG6zV8dbFtNK79q9vZADoh7nMUwA",
+                "session_id": format!("{some}-{one}"),
+            });
+            let path = format!("sendToDevice/m.room_key.withheld/{some}-{one}");
+            let body = json!({ "messages": { &alice_id: { device: note } } });
+            hand.ask("PUT", &path, body).await;
+        }))
+        .await;
+    }
+    // Whatever comes after them has to wait for them.
+    let room = chat(&bob, &alice, &alice_id).await;
+    bob.run("timeline.send", json!({ "room": room, "text": "hello" }))
+        .await;
+    alice.sees(&room, "hello").await;
+
+    let grown = size_of(alice._dir.path()).saturating_sub(before);
+    assert!(grown < 10_000_000, "30 MB of notes left {grown} bytes");
 }

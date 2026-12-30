@@ -1220,6 +1220,11 @@ impl CryptoStore for SqliteCryptoStore {
             let pickle = session.pickle().await;
             session_changes.push((session_id, sender_key, pickle));
         }
+        let forgotten_sessions: Vec<_> = changes
+            .forgotten_sessions
+            .iter()
+            .map(|session| self.encode_key("session", session.session_id()))
+            .collect();
 
         let mut inbound_session_changes = Vec::new();
         for session in changes.inbound_group_sessions {
@@ -1290,6 +1295,9 @@ impl CryptoStore for SqliteCryptoStore {
                 for (session_id, sender_key, pickle) in &session_changes {
                     let serialized_session = this.serialize_value(&pickle)?;
                     txn.set_session(session_id, sender_key, &serialized_session)?;
+                }
+                for session_id in &forgotten_sessions {
+                    txn.execute("DELETE FROM session WHERE session_id = ?1", (session_id,))?;
                 }
 
                 for (room_id, session_id, pickle, sender_key) in &inbound_session_changes {
