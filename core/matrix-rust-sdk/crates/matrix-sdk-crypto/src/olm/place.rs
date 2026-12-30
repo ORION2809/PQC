@@ -28,8 +28,12 @@ use vodozemac::megolm::MegolmMessage;
 /// there.
 pub const PLACE: &str = "io.github.orion2809.place";
 /// Where the sender says, inside the encryption, which message this one belongs
-/// to.
+/// to. More than one if it went out more than once.
 pub const BELONGS_TO: &str = "io.github.orion2809.belongs_to";
+
+/// The same in what this device keeps of an own message that went out more than
+/// once: nobody knows which one the others got.
+pub const PLACES: &str = "io.github.orion2809.places";
 
 /// Where a device says, inside the encryption, which message it sent before this
 /// one. A server that leaves that one out can be told by it.

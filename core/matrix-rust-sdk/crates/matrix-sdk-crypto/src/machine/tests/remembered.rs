@@ -332,3 +332,28 @@ async fn test_a_message_of_this_device_without_its_key_shows_it_once() {
     assert_matches!(read(&machine, &ours).await, Err(MegolmError::MissingRoomKey(_)));
     assert!(!machine.went_back().await.unwrap());
 }
+
+/// The answer to a message can get lost. Nobody knows then which of its tries
+/// the server took.
+#[async_test]
+async fn test_a_message_that_went_out_twice_has_two_names() {
+    let machine = person(alice()).await;
+    let (one, other) = (ruma::TransactionId::new(), ruma::TransactionId::new());
+    let tried = async |message: &ruma::TransactionId, name: &str| {
+        machine.note_try(room(), message, name).await.unwrap()
+    };
+    assert_eq!(tried(&one, "a:0").await, ["a:0"]);
+    assert_eq!(tried(&other, "a:1").await, ["a:1"]);
+    assert_eq!(tried(&one, "a:2").await, ["a:0", "a:2"]);
+    // Only the last ones are kept, of a message and of all of them.
+    for number in 0..100 {
+        let names = tried(&one, &format!("b:{number}")).await;
+        assert!(names.len() <= 16);
+        assert_eq!(*names.last().unwrap(), format!("b:{number}"));
+    }
+    for number in 0..100 {
+        let another = ruma::TransactionId::new();
+        assert_eq!(tried(&another, &format!("c:{number}")).await.len(), 1);
+    }
+    assert_eq!(tried(&one, "d:0").await, ["d:0"]);
+}

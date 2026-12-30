@@ -43,7 +43,7 @@ pub(crate) use group_sessions::{
 };
 #[cfg(feature = "post-quantum")]
 pub(crate) use place::Marks;
-pub use place::{AFTER, BELONGS_TO, PLACE, WRITTEN, place_of};
+pub use place::{AFTER, BELONGS_TO, PLACE, PLACES, WRITTEN, place_of};
 #[cfg(feature = "post-quantum")]
 pub(crate) use session::ONLY_FOR_READING;
 pub use session::{PickledSession, Session};

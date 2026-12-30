@@ -63,9 +63,10 @@ pub struct SendMessageLikeEventResult {
     /// The encryption info, if the event was encrypted
     pub encryption_info: Option<EncryptionInfo>,
     /// Not part of the upstream SDK: what was encrypted, if it was, and its
-    /// name that the server can't change.
+    /// name that the server can't change. More than one if it went out more than
+    /// once.
     #[cfg(feature = "post-quantum")]
-    pub as_sent: Option<(Raw<AnyMessageLikeEventContent>, String)>,
+    pub as_sent: Option<(Raw<AnyMessageLikeEventContent>, Vec<String>)>,
 }
 
 /// Future returned by [`Room::send`].
@@ -299,11 +300,13 @@ impl<'a> IntoFuture for SendRawMessageLikeEvent<'a> {
             #[cfg(feature = "post-quantum")]
             let encrypted_content = encryption_info.is_some().then(|| request.body.clone());
             #[cfg(feature = "post-quantum")]
-            let is_first_try = match room.client.olm_machine().await.as_ref() {
-                Some(machine) => {
-                    machine.is_first_try(room.room_id(), &request.txn_id).await.unwrap_or(false)
+            let as_sent = match (as_sent, room.client.olm_machine().await.as_ref()) {
+                (Some((content, place)), Some(machine)) => {
+                    let places = machine.note_try(room.room_id(), &request.txn_id, &place).await;
+                    // If that can't be kept, it's as if nobody knew.
+                    Some((content, places.unwrap_or_default()))
                 }
-                None => false,
+                _ => None,
             };
 
             let response = room.client.send(request).with_request_config(request_config).await?;
@@ -323,8 +326,8 @@ impl<'a> IntoFuture for SendRawMessageLikeEvent<'a> {
             }
 
             #[cfg(feature = "post-quantum")]
-            if is_first_try
-                && let Some((_, place)) = &as_sent
+            if let Some((_, places)) = &as_sent
+                && let [place] = &places[..]
                 && let Some(machine) = room.client.olm_machine().await.as_ref()
                 && let Err(error) = machine.set_last_sent(room.room_id(), place).await
             {

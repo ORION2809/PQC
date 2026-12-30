@@ -39,7 +39,7 @@ use matrix_sdk::{
     send_queue::SendHandle,
 };
 use matrix_sdk_base::{
-    crypto::olm::{BELONGS_TO, PLACE},
+    crypto::olm::{BELONGS_TO, PLACE, PLACES},
     store::{ComposerDraft, ComposerDraftType},
 };
 use matrix_sdk_ui::timeline::{
@@ -1680,8 +1680,10 @@ async fn what_it_belongs_to(room: &Room, message: &EventId, how: &str) -> Map<St
     if message.encryption_info().is_none() {
         return more;
     }
-    if let Ok(Some(place)) = message.raw().get_field::<Value>(PLACE) {
-        more.insert(BELONGS_TO.to_owned(), place);
+    // An own message that went out more than once has a name for each time.
+    let name = |field: &str| message.raw().get_field::<Value>(field).ok().flatten();
+    if let Some(name) = name(PLACE).or_else(|| name(PLACES)) {
+        more.insert(BELONGS_TO.to_owned(), name);
     }
     if how == "m.replace"
         && let Some(end) = disappearing::expires_at(message.raw())

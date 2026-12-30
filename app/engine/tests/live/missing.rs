@@ -146,6 +146,8 @@ async fn a_message_that_was_sent_twice_isnt_missed() {
     bob.sees(&room, "One").await;
     let lost = Arc::new(Mutex::new(0));
     let many = lost.clone();
+    // Alice's app can't see which of them the server took, either.
+    line.set(|path| path.contains("/sync").then(|| (502, json!({}))));
     line.lose_answers(move |path| {
         let mut many = many.lock().unwrap();
         let is_message = path.contains("/send/m.room.encrypted/");
@@ -163,6 +165,17 @@ async fn a_message_that_was_sent_twice_isnt_missed() {
         assert!(tries < 300, "sent only {} times", lost.lock().unwrap());
         sleep(Duration::from_millis(100)).await;
     }
+    // And still a change of it is taken for one of it, whichever the others got.
+    let two = alice
+        .messages(&room, "that it was sent", |items| {
+            super::find(items, "Two").is_some_and(|one| one["state"] == "sent")
+        })
+        .await;
+    let two = super::find(&two, "Two").unwrap()["event"].clone();
+    let edit = json!({ "room": room, "event": two, "text": "Two, as I meant it" });
+    alice.run("timeline.edit", edit).await;
+    bob.sees(&room, "Two, as I meant it").await;
+    line.set(|_| None);
     for text in ["Three", "Four"] {
         says(&alice, &room, text).await;
         bob.sees(&room, text).await;

@@ -2899,17 +2899,19 @@ impl OlmMachine {
         Ok(())
     }
 
-    /// A message is about to go to the server for the first time, or once more.
+    /// A message is about to go to the server, for the first time or once more.
     /// Its answer can have got lost, and the server may have taken it before.
+    /// Each time it's encrypted anew, and has another name.
     ///
-    /// Returns whether it's the first time.
+    /// Returns the names of all tries so far. The others can have any of them.
     #[cfg(feature = "post-quantum")]
-    pub async fn is_first_try(
+    pub async fn note_try(
         &self,
         room_id: &RoomId,
         transaction_id: &TransactionId,
-    ) -> StoreResult<bool> {
-        self.store().is_first_try(room_id, transaction_id).await
+        place: &str,
+    ) -> StoreResult<Vec<String>> {
+        self.store().note_try(room_id, transaction_id, place).await
     }
 
     /// The server took this message of ours, and the next one says so. That can't
