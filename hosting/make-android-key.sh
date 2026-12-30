@@ -25,7 +25,7 @@ password=$(openssl rand -base64 30 | tr -d '/+=\n' | cut -c1-32)
 export password
 openssl req -x509 -newkey rsa:4096 -sha256 -days 10950 -subj "/CN=Nacre Chat" -keyout "$work/key.pem" -out "$work/cert.pem" -passout env:password 2> /dev/null
 openssl pkcs12 -export -inkey "$work/key.pem" -in "$work/cert.pem" -name nacre -out "$work/nacre-android.p12" -passin env:password -passout env:password
-openssl pkcs12 -in "$work/nacre-android.p12" -passin env:password -nokeys 2> /dev/null | grep -q 'BEGIN CERTIFICATE' || fail "The key file can't be read back."
+openssl pkcs12 -in "$work/nacre-android.p12" -passin env:password -nokeys 2> /dev/null | grep 'BEGIN CERTIFICATE' > /dev/null || fail "The key file can't be read back."
 fingerprint=$(openssl x509 -in "$work/cert.pem" -noout -fingerprint -sha256 | cut -d= -f2)
 
 mkdir -p "$folder"
@@ -45,7 +45,7 @@ id=$(gh api user --jq .id)
 gh api -X PUT "repos/$repo/environments/release" --input - > /dev/null <<JSON
 {"reviewers": [{"type": "User", "id": $id}], "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
 JSON
-gh api "repos/$repo/environments/release/deployment-branch-policies" --jq '.branch_policies[].name' | grep -qx main ||
+gh api "repos/$repo/environments/release/deployment-branch-policies" --jq '.branch_policies[].name' | grep -x main > /dev/null ||
   gh api -X POST "repos/$repo/environments/release/deployment-branch-policies" -f name=main > /dev/null
 base64 < "$file" | gh secret set ANDROID_KEY --repo "$repo" --env release
 printf %s "$password" | gh secret set ANDROID_KEY_PASSWORD --repo "$repo" --env release
