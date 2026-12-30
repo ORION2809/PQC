@@ -89,7 +89,11 @@ async function chat(from, to) {
   await to.button('Accept').click()
   await to.sees('Hello')
 }
-const shows = (one, chat) => one.page.locator('.chat-list .chat-row', { hasText: chat }).first().click()
+/** By the chat's own name: the line below it can name the same person, for as long as they spoke last there. */
+async function shows(one, chat) {
+  await one.page.locator('.chat-list .chat-row').filter({ has: one.page.locator('b').getByText(chat, { exact: true }) }).first().click()
+  await one.page.locator('.conversation-title', { hasText: chat }).waitFor()
+}
 async function call(from, ...others) {
   await from.button('Video call').click()
   for (const one of others) await one.button('Answer').click()
