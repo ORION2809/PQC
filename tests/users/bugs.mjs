@@ -3486,6 +3486,27 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: before.day !== 'Today' ? null : after.day !== 'Yesterday' || after.list !== 'Yesterday', seen: { before, after } }
     },
   },
+  B158: {
+    words: 'A double click on a word doesn’t mark the word, to copy it, but begins an answer',
+    async run({ ann, ben, pair }) {
+      await ben.enter(pair); await ben.move('say', { room: pair, text: 'the number is 4711 today' }); await ann.enter(pair)
+      const bubble = ann.page.locator('.bubble', { hasText: '4711' }).last(); await bubble.waitFor({ timeout: 15_000 }); await wait(500)
+      const place = await bubble.evaluate((one) => {
+        const walk = document.createTreeWalker(one, NodeFilter.SHOW_TEXT); let node
+        while ((node = walk.nextNode()) && !node.data.includes('4711'));
+        const range = document.createRange(), at = node.data.indexOf('4711'); range.setStart(node, at); range.setEnd(node, at + 4)
+        const { x, y, width, height } = range.getBoundingClientRect(); return { x: x + width / 2, y: y + height / 2 }
+      })
+      await ann.page.mouse.dblclick(place.x, place.y); await wait(400)
+      const seen = await ann.page.evaluate(() => ({ marked: getSelection().toString().trim(), answers: Boolean(document.querySelector('.editing')) }))
+      await ann.page.keyboard.press('Escape'); await ann.page.mouse.click(5, 400); await wait(400)
+      // Beside the words it still answers.
+      const at = await bubble.locator('.meta').boundingBox(); await ann.page.mouse.dblclick(at.x + at.width / 2, at.y + at.height / 2); await wait(400)
+      seen.beside = await ann.page.evaluate(() => Boolean(document.querySelector('.editing')))
+      await ann.page.keyboard.press('Escape')
+      return { there: seen.answers || seen.marked !== '4711' || !seen.beside, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

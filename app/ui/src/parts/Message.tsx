@@ -109,7 +109,8 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
             onTouchMove={() => clearTimeout(hold.current)}
             onTouchEnd={() => clearTimeout(hold.current)}
             onTouchCancel={() => clearTimeout(hold.current)}
-            onDoubleClick={() => canAct && onReply(item)}
+            // On a word it marks that word, to copy it.
+            onDoubleClick={({ clientX, clientY }) => canAct && !onWord(clientX, clientY) && onReply(item)}
           >
             {item.forwarded && isMessage && <span className="forwarded"><Forward size={13} aria-hidden /> Forwarded</span>}
             {item.reply && <Quoted quote={item.reply} over={quoteOver} me={me} nameOf={nameOf} onJump={onJump} />}
@@ -183,6 +184,13 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
     </div>
   )
 })
+
+/** Whether a word that is marked lies under this point. Beside the words the browser marks the nearest one. */
+function onWord(x: number, y: number) {
+  const marked = getSelection()
+  if (!marked?.rangeCount || marked.isCollapsed) return false
+  return [...marked.getRangeAt(0).getClientRects()].some((box) => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom)
+}
 
 function Delivery({ item, read }: { item: Item; read: boolean }) {
   if (item.state === 'failed') return <TriangleAlert size={13} aria-label="Not sent" />

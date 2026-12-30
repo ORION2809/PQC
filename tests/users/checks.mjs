@@ -175,7 +175,8 @@ export async function check({ world, book, people, note, shots }) {
       server: (truth.get(one.room) ?? []).filter((event) => event.sender === one.user && Math.abs(event.at - one.at) < 40_000).slice(-12).map(({ id, type, at }) => ({ id, type, after: at - one.at, shown: devices.filter((g) => shown.get(g).get(one.room).some((message) => message.event === id)).map((g) => g.name) })),
       log: author.about?.(one.at) } })
     // Whoever leaves takes along what still waited for a connection.
-    const wentAway = one.edited && wentOut(one.room, one.user, one.edited)
+    // So does a device that was signed out before it had sent the change.
+    const wentAway = one.edited && (wentOut(one.room, one.user, one.edited) || author?.owner.gadgets.some((g) => g.name === one.changedOn && g.approved > one.edited))
     for (const g of devices) {
       for (const message of shown.get(g).get(one.room)) {
         if (!mine.includes(message.event) || message.quiet) continue
