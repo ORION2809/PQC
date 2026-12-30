@@ -146,7 +146,7 @@ sequenceDiagram
 - **Every change of direction.** Whenever the other side answers, both keys are renewed, now with ML-KEM-768. A key that leaks once doesn't open what comes later.
 - **Groups.** Messages use AES-256. Each sender's key goes to every approved device over the protected path above, and changes at least daily, after at most 100 messages, and when someone leaves.
 - **Calls.** Sound and picture are encrypted on the device with 256-bit keys, which change when someone joins or leaves. The media server passes on data that it can't play.
-- **No way back.** If a server hides, swaps or withholds keys, the app says that the message wasn't sent. It never uses weaker encryption instead.
+- **No way back.** If a server hides, swaps or holds back keys, something may not get through, but it never goes out with a weaker lock.
 
 People, their devices and the keys that start a chat are signed twice, with Ed25519 and ML-DSA-65 (FIPS 204), and both
 must be right. Each message in a group is still signed with Ed25519 alone: writing in another member's name would take the
