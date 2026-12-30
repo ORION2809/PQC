@@ -60,6 +60,9 @@ with link, link.cursor() as at:
             at.execute("UPDATE event_json SET json = %s WHERE event_id = %s", (json.dumps(full, separators=(",", ":")), event))
             shells += 1
 
+# On its own, so that the rest counts whatever happens here.
+with link, link.cursor() as at:
+    at.execute("SET LOCAL statement_timeout = '10min'")
     # What still holds stays, and so does what a list of an old moment names: Synapse lets go of those
     # lists itself, some minutes after the messages. Nothing else in a chat rests on these four, unlike
     # on who was in it and who could do what.
@@ -69,7 +72,7 @@ with link, link.cursor() as at:
         " WHERE type IN %s AND state_key IS NOT NULL AND outlier AND received_ts < %s"
         " AND NOT EXISTS (SELECT 1 FROM current_state_events c WHERE c.event_id = e.event_id)"
         " AND NOT EXISTS (SELECT 1 FROM event_forward_extremities f WHERE f.event_id = e.event_id)"
-        " AND event_id NOT IN (SELECT event_id FROM state_groups_state WHERE type IN %s)",
+        " AND NOT EXISTS (SELECT 1 FROM state_groups_state s WHERE s.event_id = e.event_id AND s.type IN %s)",
         (kinds, old, kinds),
     )
     at.execute("SELECT count(*) FROM over")
