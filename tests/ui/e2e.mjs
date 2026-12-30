@@ -1271,8 +1271,8 @@ await step(['P5', 'C2'], 'Someone whom the server slips into a chat for two is s
   await tomas.sees('Only for Tomás, again')
   await tomas.button('Back to chats').click()
   // Very many things that no app shows, sent by anybody in the chat, don't make it look empty.
-  // A server with its limits on lets nobody send that many, and then it's about fewer.
-  let left = 500
+  // A server with its limits on lets nobody send that many, and Mira still has a lot to say after this.
+  let left = process.env.NACRE_TEST_REAL_SERVER ? 90 : 500
   await Promise.all(Array.from({ length: 10 }, async () => {
     while (left-- > 0) {
       const sent = await fetch(`${FRONT}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/send/example.unseen/${id}-${left}`, { method: 'PUT', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: '{}' })
