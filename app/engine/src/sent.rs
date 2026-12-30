@@ -110,7 +110,7 @@ impl Engine {
                             RoomSendQueueUpdate::SendError { error, .. }
                                 if error.to_string().contains(NEWCOMERS) =>
                             {
-                                engine.send_refused(&active).await;
+                                engine.send_refused(&active, None).await;
                             }
                             _ => (),
                         }
