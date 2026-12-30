@@ -446,6 +446,12 @@ impl Engine {
             return Err(keys.error(user.as_str()));
         }
         let devices = encryption.get_user_devices(user).await?;
+        if devices.keys().next().is_none() {
+            return Err(Error::new(
+                "not_protected",
+                format!("{user} isn’t signed in anywhere, or has deleted their account."),
+            ));
+        }
         if !devices
             .devices()
             .any(|device| device.is_cross_signed_by_owner())
