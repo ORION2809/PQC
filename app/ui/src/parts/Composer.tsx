@@ -6,22 +6,8 @@ import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { fileName, folded, mentionedIn } from '../names'
 import { app, attempt, draftOf, handOver, keepDraft, keepVoice, say, sendVoice, unsentVoices, useStore } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
-import { Avatar, Button, composing, Dialog, IconButton, onEnter } from './basics'
+import { Avatar, Button, composing, Dialog, IconButton, measured, onEnter } from './basics'
 import { EmojiPicker } from './Emoji'
-
-/** How tall the text box is by now. What floats over the messages stays above it. */
-function measured(footer: HTMLElement | null) {
-  if (!footer) return
-  const { style } = document.documentElement
-  const tell = () => style.setProperty('--composer', `${footer.offsetHeight}px`)
-  const observer = new ResizeObserver(tell)
-  observer.observe(footer)
-  tell()
-  return () => {
-    observer.disconnect()
-    style.removeProperty('--composer')
-  }
-}
 
 export type Editing = { kind: 'reply' | 'edit'; item: Item } | null
 

@@ -1,7 +1,7 @@
 // Gives everyone an account and devices, in a world of their own.
 import { join } from 'node:path'
 import { Book } from './book.mjs'
-import { Dice, until } from './dice.mjs'
+import { Dice, until, wait } from './dice.mjs'
 import { Gadget } from './gadget.mjs'
 import { Phone } from './phone.mjs'
 import { MOVES } from './moves.mjs'
@@ -16,7 +16,7 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
   const world = await stack(join(out, 'world'), { offset, many })
   const book = new Book(world)
   const people = {}
-  const context = { world, book, people, lose, signIn, password: (owner) => owner.password ?? PASSWORD }
+  const context = { world, book, people, lose, signIn, quiet, password: (owner) => owner.password ?? PASSWORD }
   const hear = (g, one) => { book.heard(g, one); heard(g, one) }
   async function gadget(owner, size, name) {
     const one = ['android', 'ios'].includes(size)
@@ -60,11 +60,23 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     return owner
   }
   /** Shows the recovery key, checks it like the app asks, and says it. */
+  /** A call can come in at any moment, and stands over everything. */
+  async function quiet(g) {
+    if ((await g.look()).incoming) await g.page.getByTestId('incoming').last().getByRole('button', { name: 'Decline' }).click({ timeout: 3000 }).catch(() => {})
+  }
+  /** Making a key again takes the password. */
+  async function proves(g) {
+    const field = g.page.getByLabel('Your password')
+    if (!(await field.count())) return
+    await quiet(g); await field.fill(g.owner.password ?? PASSWORD); await g.button('Go on').click(); await wait(1000)
+  }
   async function keep(g) {
     await g.page.getByTestId('recovery-key').waitFor({ timeout: 60_000 })
+    await quiet(g)
     const key = (await g.page.getByTestId('recovery-key').locator('span').allTextContents()).join(' ')
     await g.page.getByRole('button', { name: 'I kept it' }).click()
     await g.page.getByLabel('Last group').fill(key.split(' ').at(-1))
+    await quiet(g)
     await g.button('Done').click()
     await g.page.getByRole('heading', { name: 'Chats' }).waitFor({ timeout: 30_000 })
     return key
@@ -100,7 +112,7 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     if (['signed_out', 'needs_approval'].includes(state) && g.owner.key) return signIn(g).then(() => 'signed in again')
     if (state !== 'needs_recovery' || !g.owner.key) return null
     const create = g.button('Create recovery key'), shown = g.page.getByTestId('recovery-key')
-    await until(async () => { if (await create.count() && await create.isEnabled()) await create.click({ timeout: 2000 }).catch(() => {}); return shown.count() }, 60_000, 2000)
+    await until(async () => { await proves(g); if (await create.count() && await create.isEnabled()) await create.click({ timeout: 2000 }).catch(() => {}); return shown.count() }, 60_000, 2000)
     g.owner.key = await keep(g)
     return 'kept a new recovery key'
   }
@@ -140,5 +152,5 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     return room
   }
   const close = async () => { await Promise.all(Object.values(people).flatMap((one) => one.gadgets).map((g) => g.close())); await world.close() }
-  return { world, book, people, context, register, blank, another, signIn, resume, keep, lose, move, add, together, close }
+  return { world, book, people, context, register, blank, another, signIn, resume, quiet, keep, lose, move, add, together, close }
 }

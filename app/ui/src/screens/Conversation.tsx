@@ -1,6 +1,6 @@
 import { ArrowDown, ArrowLeft, Info, Phone, ShieldAlert, ShieldCheck, Shield, Video, WifiOff } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Avatar, Button, Dots, Empty, IconButton, Mark } from '../parts/basics'
+import { Avatar, Button, Dots, Empty, IconButton, Mark, measured } from '../parts/basics'
 import { Boundary } from '../parts/Boundary'
 import { Composer, type Editing } from '../parts/Composer'
 import { MessageRow, Note } from '../parts/Message'
@@ -103,15 +103,15 @@ export function Conversation({ room }: { room: RoomSummary }) {
           <Timeline room={room} items={chat.items} atStart={chat.atStart} me={me} nameOf={nameOf} same={same} onEdit={setEditing} />
         )}
         {room.over ? (
-          <p className="blocked">{OVER} You can read it until you delete it.</p>
+          <p ref={measured} className="blocked">{OVER} You can read it until you delete it.</p>
         ) : room.left && room.contact ? (
           <Left room={room} contact={room.contact} />
         ) : changed.length > 0 ? (
           <Changed people={changed} nameOf={nameOf} />
         ) : !room.encrypted ? (
-          <p className="blocked">This chat isn’t encrypted, so Nacre doesn’t send anything to it.</p>
+          <p ref={measured} className="blocked">This chat isn’t encrypted, so Nacre doesn’t send anything to it.</p>
         ) : keys.nobody ? (
-          <p className="blocked" role="alert" data-testid="keys-missing">{keys.lines.join(' ')}</p>
+          <p ref={measured} className="blocked" role="alert" data-testid="keys-missing">{keys.lines.join(' ')}</p>
         ) : (
           chat && !chat.loading && (
             <>
@@ -130,7 +130,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
 function Left({ room, contact }: { room: RoomSummary; contact: string }) {
   const [busy, setBusy] = useState(false)
   return (
-    <div className="blocked">
+    <div ref={measured} className="blocked">
       <span>{room.name} left this chat.</span>
       <Button busy={busy} onClick={async () => {
         setBusy(true)
@@ -169,7 +169,7 @@ function Changed({ people, nameOf }: { people: ChangedPerson[]; nameOf: (user: s
   const names = people.map(({ user }) => `${nameOf(user)} (${user})`).join(', ')
   const again = people.some((one) => one.again)
   return (
-    <section className="changed" role="alert" data-testid="identity-changed">
+    <section ref={measured} className="changed" role="alert" data-testid="identity-changed">
       <ShieldAlert size={22} aria-hidden />
       <div>
         <b>The security identity of {names} changed{again && ' again'}.</b>

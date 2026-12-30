@@ -3289,6 +3289,27 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: before.points < 1000 || !close || close.width < Math.min(close.points, close.window) * 0.9 || back?.width !== before.width, seen: { before, close, back } }
     },
   },
+  B149: {
+    words: 'During a call, on a phone, the small call lies over what stands in place of the text box, like “Start a new one” or a warning with its buttons',
+    async run({ ben, cleo, pair }, c) {
+      const left = await c.together(ben.owner, [cleo.owner])
+      await ben.enter(left); await cleo.page.evaluate((room) => window.ear.run('rooms.leave', { room }), left)
+      const button = ben.button('Start a new one')
+      await button.waitFor({ timeout: 20_000 })
+      await ben.enter(pair); await ben.button('Voice call').first().click()
+      await ben.page.locator('section.call').waitFor({ timeout: 20_000 }); await wait(1500)
+      await ben.button('Make the call small').click(); await ben.page.getByTestId('small-call').waitFor({ timeout: 5000 })
+      await ben.enter(left); await button.waitFor({ timeout: 10_000 }); await wait(800)
+      const seen = await ben.page.evaluate(() => {
+        const box = (one) => { const { top, bottom } = one.getBoundingClientRect(); return [Math.round(top), Math.round(bottom)] }
+        const small = document.querySelector('[data-testid=small-call]'), text = document.querySelector('.blocked')
+        const button = [...text.querySelectorAll('button')].at(-1), { x, y, width, height } = button.getBoundingClientRect()
+        return { small: box(small), text: box(text), reached: button.contains(document.elementFromPoint(x + width / 2, y + height / 2)) }
+      })
+      await ben.page.getByTestId('small-call').getByRole('button', { name: 'Leave the call' }).click(); await ben.home()
+      return { there: !seen.reached || seen.small[1] > seen.text[0], seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

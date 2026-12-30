@@ -315,3 +315,17 @@ export function Empty({ icon: Icon, title, children, action }: { icon?: LucideIc
     </div>
   )
 }
+
+/** How tall the text box is by now, or what stands in its place. What floats over the messages, like a small call, stays above it. */
+export function measured(footer: HTMLElement | null) {
+  if (!footer) return
+  const { style } = document.documentElement
+  const tell = () => style.setProperty('--composer', `${footer.offsetHeight + parseFloat(getComputedStyle(footer).marginBottom)}px`)
+  const observer = new ResizeObserver(tell)
+  observer.observe(footer)
+  tell()
+  return () => {
+    observer.disconnect()
+    style.removeProperty('--composer')
+  }
+}

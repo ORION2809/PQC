@@ -484,10 +484,10 @@ export const MOVES = {
       await shown.waitFor({ timeout: 5000 })
       const key = (await shown.locator('span').allTextContents()).join(' ')
       if (key === g.owner.key) return { finding: 'key-stays', words: 'The new recovery key is the old one', private: true }
-      await g.page.getByRole('button', { name: 'I kept it' }).click()
+      await c.quiet(g); await g.page.getByRole('button', { name: 'I kept it' }).click()
       await g.page.getByLabel('Last group').fill(key.split(' ').at(-1))
       g.owner.key = key
-      await g.button('Done').click()
+      await c.quiet(g); await g.button('Done').click()
       await shut(g)
     },
   },
