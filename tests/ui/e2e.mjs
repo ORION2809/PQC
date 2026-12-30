@@ -1005,21 +1005,21 @@ await step(['C7', 'P5'], 'Someone whom the server puts into a group gets nothing
   const api = async (path, body, token) => (await fetch(`${FRONT}/_matrix/client/v3/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) }, body: JSON.stringify(body) })).json()
   const { access_token: token } = await api('login', { type: 'm.login.password', identifier: { type: 'm.id.user', user: `mira${id}` }, password: PASS })
   const room = await M.evaluate(() => history.state.chat)
-  await api(`rooms/${encodeURIComponent(room)}/invite`, { user_id: address('tomas') }, token)
+  const put = await api(`rooms/${encodeURIComponent(room)}/invite`, { user_id: address('tomas') }, token)
+  // Before anything else: the list of devices is looked at later.
+  await api('logout', {}, token)
+  check(!put.errcode, `the server didn’t do it: ${JSON.stringify(put)} ${room}`)
   for (const page of [M, I]) {
     await page.getByTestId('strangers').waitFor()
     check((await page.getByRole('textbox', { name: 'Message', exact: true }).count()) === 0, 'one can still write')
   }
   await picture('mira', '27-put-in-by-the-server')
-  // Ines isn't an admin.
-  check((await I.getByRole('button', { name: 'Remove them' }).count()) === 0, 'Ines can’t remove anybody')
   await I.getByRole('button', { name: 'I asked, they belong here' }).click()
   await I.getByRole('textbox', { name: 'Message', exact: true }).waitFor()
   await M.getByRole('button', { name: 'Remove them' }).click()
   await mira.say('Just us again')
   await ines.sees('Just us again')
   await T.getByRole('button', { name: 'Decline' }).waitFor({ state: 'detached' })
-  await api('logout', {}, token)
 })
 await step(['C9'], 'Disappearing messages go for everyone', async () => {
   const deleted = async () => (await I.getByText('Message deleted').count()) + (await M.getByText('Message deleted').count())

@@ -953,8 +953,8 @@ impl Engine {
         room: &Room,
         members: Vec<RoomMember>,
     ) -> Result<Vec<OwnedUserId>> {
-        let users = members.iter().map(|member| member.user_id());
-        let mut changed = crate::let_in::known_otherwise(room, users).await?;
+        let users = members.iter().map(|member| member.user_id().to_owned());
+        let mut changed = crate::let_in::known_otherwise(room, users.collect()).await?;
         for member in members {
             if member.user_id() != room.own_user_id()
                 && !changed.iter().any(|user| user == member.user_id())

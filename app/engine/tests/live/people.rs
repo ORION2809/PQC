@@ -113,10 +113,7 @@ async fn nobody_gets_into_a_group_on_the_servers_word_alone() {
     alice
         .run("rooms.remove", json!({ "room": room, "user": carol_id }))
         .await;
-    are_there(&[&alice, &bob], &room, 2).await;
-    // Bob's app has to have seen it, too, or for him she was never away.
-    assert_eq!(says(&bob, &room, "Without Carol").await, "fine");
-    alice.sees(&room, "Without Carol").await;
+    // At once, so that nobody's app gets to look at the chat without her.
     let invite = json!({ "user_id": carol_id });
     forged
         .ask("POST", &format!("rooms/{room}/invite"), invite)

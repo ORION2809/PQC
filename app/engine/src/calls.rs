@@ -804,7 +804,7 @@ impl Engine {
         if strangers.map_or(true, |all| all.iter().any(|one| one == user)) {
             return true;
         }
-        let otherwise = crate::let_in::known_otherwise(room, [user]).await;
+        let otherwise = crate::let_in::known_otherwise(room, vec![user.to_owned()]).await;
         let changed = self.identity_changed(&room.client(), user).await;
         changed.unwrap_or(true) || otherwise.map_or(true, |all| !all.is_empty())
     }

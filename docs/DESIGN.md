@@ -198,6 +198,7 @@ So whoever lets somebody in signs that:
 ```text
 type:      "io.github.orion2809.people", state key: the user who says it
 words:     { "in": { user: how often they were let in }, "out": { user: the same },
+             "at": { user: when that was the last time, in milliseconds since 1970 },
              "who": { user: the fingerprint of their identity (8a), base64 } }     as text
 signature: base64(0x01 || master ML-DSA key || self-signing ML-DSA key || identity: both signatures
                   || words: both signatures)
@@ -212,7 +213,8 @@ Each device keeps a book of who belongs in each group:
 - Whoever makes a group believes themselves. Whoever accepts an invitation believes the person it came from.
 - From there on, everyone whom somebody in the book let in goes into the book, whatever the order is.
 - Whoever leaves or is taken out is out. Letting them in again counts one higher, so the words from
-  before don't bring them back. Who is out is taken only from the person whose invitation was
+  before don't bring them back. The news that they left counts if it's from after the time in `at`, as both
+  can reach a device in any order. Who is out is taken only from the person whose invitation was
   accepted, and from one's own devices. Otherwise any member could shut out all others.
 - The book stands in the account too, signed in the same way, for one's other devices.
 - The groups that a device had before this began with everyone who was in them.
