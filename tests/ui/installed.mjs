@@ -143,6 +143,15 @@ async function open(use = words, launch = true) {
   return me
 }
 
+/** With the first chat the app asks whether it may show notifications. Before Android 13 nobody has to. */
+async function mayNotify(phone) {
+  if (Number(shell('getprop', 'ro.build.version.sdk')) < 33) return
+  await allowing(until(() => /POST_NOTIFICATIONS: granted=true/.test(shell('dumpsys', 'package', APP)), 'the app doesn’t ask whether it may show notifications', 30_000).catch(async (problem) => {
+    throw new Error(`${problem.message}: ${await phone.page.evaluate(() => JSON.stringify([localStorage.getItem('notifications-asked'), Notification.permission, document.visibilityState, localStorage.getItem('notifications')]))}`)
+  }))
+  say('The app may show notifications')
+}
+
 const playing = (one) => one.page.evaluate(() => [...document.querySelectorAll('.tile video')].filter((video) => video.videoWidth > 0 && video.currentTime > 0.3).length)
 const hears = (one) => one.page.evaluate(() => [...document.querySelectorAll('audio')].filter((audio) => audio.srcObject?.active && !audio.paused).length)
 async function call(phone, friend, name) {
@@ -203,8 +212,7 @@ try {
   await friend.say('Is the boat dry?')
   await phone.page.getByTestId('invite').waitFor()
   await phone.button('Accept').click()
-  // With the first chat the app asks whether it may show notifications.
-  await allowing(wait(5000))
+  if (!OLDER) await mayNotify(phone)
   await phone.sees('Is the boat dry?')
   await phone.say('Dry as a bone')
   await friend.sees('Dry as a bone')
@@ -218,7 +226,7 @@ try {
     const second = install(APK)
     check(second !== first, `both files say that they are version ${first}`)
     phone = await open()
-    await allowing(wait(5000))
+    await mayNotify(phone)
     await phone.page.getByRole('heading', { name: 'Chats' }).waitFor()
     await phone.chat('Mira').click()
     await phone.sees('Is the boat dry?')
@@ -253,9 +261,10 @@ try {
   // While another app is open, a message still arrives and shows.
   shell('input', 'keyevent', 'HOME')
   await wait(3000)
-  await friend.say('Shall we row out?')
   const notices = () => shell('dumpsys', 'notification', '--noredact').split('NotificationRecord(').slice(1).filter((one) => one.includes(`pkg=${APP}`)).map((one) => /android\.text=\w+ \((.*)\)/.exec(one)?.[1])
-  await until(() => notices().includes('Shall we row out?'), `the message doesn’t show while another app is open, only: ${notices().join(' | ')}`)
+  await friend.say('Shall we row out?')
+  // It doesn't say from whom, or what, until someone chooses that.
+  await until(() => notices().includes('New message'), 'a message doesn’t show while another app is open').catch((problem) => { throw new Error(`${problem.message}, only: ${notices().join(' | ')}`) })
   shell('monkey', '-p', APP, '-c', 'android.intent.category.LAUNCHER', '1')
   await phone.sees('Shall we row out?')
   say('A message shows as a notification while another app is open')
