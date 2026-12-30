@@ -108,7 +108,7 @@ export const MOVES = {
       await at(g, room)
       await g.menu(event, 'Edit')
       await g.field.fill(text)
-      c.book.mayChange(event, text)
+      c.book.mayChange(room, event, text)
       await g.button('Save').click()
       await g.sendItToo()
     },
