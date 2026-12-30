@@ -166,6 +166,14 @@ impl Active {
                 room.leave().await?;
             }
         }
+        // If it was muted, the account would go on saying that there was such a chat.
+        let settings = self.client.notification_settings().await;
+        let unmuted = settings
+            .delete_user_defined_room_rules(room.room_id())
+            .await;
+        if let Err(error) = unmuted {
+            tracing::info!("The account still has the rule of a deleted chat: {error}");
+        }
         self.clear(room).await?;
         self.gone_now(room).await
     }

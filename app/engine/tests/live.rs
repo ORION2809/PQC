@@ -2878,6 +2878,8 @@ async fn a_deleted_chat_goes_from_all_own_devices_with_its_files() {
         assert!(words(one, &gone) && words(one, &stays));
     }
 
+    let mute = json!({ "room": gone, "on": true });
+    phone.run("rooms.mute", mute).await;
     phone.run("rooms.leave", json!({ "room": gone })).await;
     for one in [&phone, &laptop] {
         one.until("one chat", "rooms.list", json!({}), |list| {
@@ -2897,8 +2899,15 @@ async fn a_deleted_chat_goes_from_all_own_devices_with_its_files() {
         assert_eq!(list["rooms"].as_array().unwrap().len(), 1);
     }
 
-    // With its keys someone could still open what the server may have kept.
+    // Nor does the account say on the server that there was one.
     let token = token_of(&server, &bob_id).await;
+    let direct = format!("/user/{bob_id}/account_data/m.direct");
+    for about in ["/pushrules/", direct.as_str()] {
+        let (_, about) = ask(&server, &token, about).await;
+        assert!(!about.to_string().contains(&gone), "{about}");
+    }
+
+    // With its keys someone could still open what the server may have kept.
     let (_, backup) = ask(&server, &token, "/room_keys/version").await;
     let version = backup["version"].as_str().unwrap();
     let all = format!("/room_keys/keys?version={version}");
