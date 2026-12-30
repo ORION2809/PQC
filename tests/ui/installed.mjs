@@ -134,7 +134,7 @@ async function open(use = words, launch = true) {
     return (view = now && device.webViews().find((one) => one.pid() === Number(now)))
   }, 'the app shows no page', 90_000)
   const page = await view.page()
-  page.setDefaultTimeout(45_000)
+  page.setDefaultTimeout(120_000) // the file for phones is translated here, and slow at times
   const problems = []
   page.on('pageerror', (error) => problems.push(`error: ${error.message}`))
   const me = use({ page, problems, server: FRONT, back: async () => shell('input', 'keyevent', 'BACK') })
@@ -211,8 +211,9 @@ try {
   await friend.page.locator('.person', { hasText: address('tomas') }).click()
   await friend.say('Is the boat dry?')
   await phone.page.getByTestId('invite').waitFor()
-  await phone.button('Accept').click()
+  // The question comes with the invitation already.
   if (!OLDER) await mayNotify(phone)
+  await phone.button('Accept').click()
   await phone.sees('Is the boat dry?')
   await phone.say('Dry as a bone')
   await friend.sees('Dry as a bone')
@@ -258,7 +259,9 @@ try {
   await phone.chat('Mira').click()
   await phone.sees('Dry as a bone')
   say('Closed and opened again, everything is there')
-  // While another app is open, a message still arrives and shows.
+  // While another app is open, a message still arrives and shows. From the list of chats, because what
+  // drives this test lets the page believe that somebody still looks at it.
+  await phone.back()
   shell('input', 'keyevent', 'HOME')
   await wait(3000)
   const notices = () => shell('dumpsys', 'notification', '--noredact').split('NotificationRecord(').slice(1).filter((one) => one.includes(`pkg=${APP}`)).map((one) => /android\.text=\w+ \((.*)\)/.exec(one)?.[1])
