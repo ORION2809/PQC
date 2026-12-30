@@ -107,8 +107,8 @@ async function installByHand(file) {
   }
   await tap('Nacre-android.apk')
   if (await tap('Install', 'Settings') === 'Settings') {
+    // Android asks again by itself after that.
     await tap('Allow from this source')
-    shell('input', 'keyevent', 'BACK')
     await tap('Install')
   }
   await until(() => shell('pm', 'list', 'packages', APP).includes(APP), 'the app isn’t installed after all these presses', 90_000)
