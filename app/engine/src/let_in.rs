@@ -740,6 +740,7 @@ pub(crate) async fn tell_who_was_taken_out(room: &Room, user: &UserId) {
             at,
             often: None,
         }),
+        Vec::new(),
         &AtomicBool::default(),
     )
     .await;
@@ -752,7 +753,9 @@ pub(crate) async fn tell_that_we_go(room: &Room, heard: &AtomicBool) {
     let user = room.own_user_id().to_owned();
     let at = about_now(room, &user).await;
     let often = None;
-    tell_who_is_out(room, Out { user, at, often }, heard).await;
+    // Nobody listens any more to somebody who is gone, and the news about these can come after that.
+    let others = who_is_out(room).await;
+    tell_who_is_out(room, Out { user, at, often }, others, heard).await;
 }
 
 /// Tell the others, encrypted, that somebody is out of the group. The server could keep it to itself
@@ -762,12 +765,16 @@ pub(crate) async fn tell_that_we_go(room: &Room, heard: &AtomicBool) {
 ///
 /// If the server shows them to this device too, nothing is sent to the chat, because they'd get the key.
 /// So it also goes to each device of the others.
-async fn tell_who_is_out(room: &Room, out: Out, heard: &AtomicBool) {
+async fn tell_who_is_out(room: &Room, out: Out, others: Vec<Out>, heard: &AtomicBool) {
     if rooms::other_person(room).await.is_some() {
         return;
     }
     let to_the_chat = async {
-        let told = room.send_raw(OUT, json!(out));
+        let mut content = json!(out);
+        if !others.is_empty() {
+            content["others"] = json!(others);
+        }
+        let told = room.send_raw(OUT, content);
         match crate::error::soon(told).await {
             Ok(_) => heard.store(true, Ordering::Relaxed),
             Err(error) => tracing::warn!("The chat doesn't say that someone is out: {error}"),
@@ -784,6 +791,7 @@ async fn tell_who_is_out(room: &Room, out: Out, heard: &AtomicBool) {
         let direct = Direct {
             room: room.room_id().to_owned(),
             out: out.clone(),
+            others: others.clone(),
         };
         let Ok(content) = Raw::new(&direct) else {
             return;
@@ -811,6 +819,8 @@ struct Direct {
     room: OwnedRoomId,
     #[serde(flatten)]
     out: Out,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    others: Vec<Out>,
 }
 
 /// The approved devices of those who belong in the group, without this person.
@@ -850,11 +860,16 @@ pub(crate) async fn read_who_is_out(
     let kind = event.get_field::<String>("type").ok().flatten();
     let content = event.get_field::<Value>("content").ok().flatten();
     let content = content.unwrap_or_default();
-    let mut all: Vec<Out> = match kind.as_deref() {
-        Some(OUT) => Out::deserialize(&content).into_iter().collect(),
+    let all: Vec<Out> = match kind.as_deref() {
+        Some(OUT) => {
+            let others = Vec::deserialize(&content["others"]).unwrap_or_default();
+            Out::deserialize(&content)
+                .into_iter()
+                .chain(others)
+                .collect()
+        }
         _ => Vec::deserialize(&content[OUT]).unwrap_or_default(),
     };
-    all.truncate(MOST_OUT);
     let Some(info) = info.filter(|_| !all.is_empty()) else {
         return Ok(false);
     };
@@ -865,10 +880,11 @@ pub(crate) async fn read_who_is_out(
 
 async fn note_who_is_out(
     room: &Room,
-    all: Vec<Out>,
+    mut all: Vec<Out>,
     info: &EncryptionInfo,
     until: u64,
 ) -> Result<bool> {
+    all.truncate(MOST_OUT + 1);
     if !crate::names::is_from_them(&room.client(), info).await {
         return Ok(false);
     }
@@ -1583,7 +1599,8 @@ impl Engine {
                 let Some(active) = account.upgrade() else {
                     return;
                 };
-                let Ok(Some(Direct { room, out })) = message.raw.get_field("content") else {
+                let Ok(Some(Direct { room, out, others })) = message.raw.get_field("content")
+                else {
                     continue;
                 };
                 let room = active.client.get_room(&room);
@@ -1593,7 +1610,8 @@ impl Engine {
                 if room.state() != RoomState::Joined {
                     continue;
                 }
-                match note_who_is_out(&room, vec![out], &info, there()).await {
+                let all = std::iter::once(out).chain(others).collect();
+                match note_who_is_out(&room, all, &info, there()).await {
                     Ok(false) => (),
                     Ok(true) => drop(tell.send(room.room_id().to_owned())),
                     Err(error) => tracing::warn!("It isn't noted who is out: {error}"),
