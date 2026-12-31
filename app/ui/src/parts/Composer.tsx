@@ -450,6 +450,7 @@ export function Composer({ room, info, editing, asItIs, onEditing, nameOf, calle
         // The voice message that waits below it isn't an answer any more either.
         if (unsent && editing.kind === 'reply') unsent.reply_to = null
         onEditing(null)
+        if (!matchMedia('(pointer: coarse)').matches) box.current?.focus()
       }} />
     </div>
   )
@@ -532,6 +533,9 @@ function Recording({ voice, onStop, onEnd }: { voice: VoiceRecorder; onStop: () 
     return () => clearInterval(timer)
   }, [])
   const elapsed = voice.elapsed()
+  // The button that was pressed went with the text box. Not on one of these, or the next space would send it.
+  const line = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (document.activeElement === document.body || !document.activeElement) line.current?.focus({ preventScroll: true }) }, [])
   // Two quick taps are one.
   const ending = useRef(false)
   const end = (work: () => Promise<Ready | null>, thrown = false) => async () => {
@@ -544,7 +548,7 @@ function Recording({ voice, onStop, onEnd }: { voice: VoiceRecorder; onStop: () 
   const gone = voice.stopped() && !ending.current
   return (
     <footer className="composer" ref={measured}>
-      <div className="composer-line recording">
+      <div className="composer-line recording" ref={line} tabIndex={-1} aria-label="Recording">
         <IconButton icon={Trash2} label="Throw away" onClick={end(async () => { await voice.cancel(); return null }, true)} />
         {!gone && <span className="recording-dot" aria-hidden />}
         <span className="recording-time" role="timer">{length(elapsed)}</span>

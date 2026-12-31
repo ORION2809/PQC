@@ -8807,7 +8807,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       desk.engine.line.set('cut')
       try {
         const link = desk.page.getByRole('button', { name: /Look at your chats/ }); seen.offers = Boolean(await until(() => link.count(), 15_000)); if (!seen.offers) return { there: true, seen }
-        await link.click(); await desk.enter(room); seen.reads = (await texts(desk)).includes('still here')
+        await link.click(); await desk.enter(room); seen.reads = Boolean(await until(async () => (await texts(desk)).includes('still here'), 15_000)); seen.says = (await desk.page.locator('.timeline').innerText().catch(() => '')).slice(-200)
       } finally { desk.engine.line.set('good') }
       seen.again = Boolean(await until(async () => await desk.button('Create recovery key').count(), 30_000))
       return { there: !seen.reads || !seen.again, seen }
@@ -8837,8 +8837,8 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B650: {
     words: 'Signing out throws away a voice message or files that wait in a chat, and doesn’t say so',
     async run({ ann, pair, second }, c) {
-      const seen = {}, { page } = ann; await ann.enter(second); await ann.button('Record a voice message').click(); await wait(1800); await ann.enter(pair); await wait(1200)
-      seen.waits = (await ann.look()).toasts.some((one) => /waits in its chat/.test(one.text)); if (!seen.waits) return { there: null, seen }
+      const seen = {}, { page } = ann; await ann.enter(second); await ann.button('Record a voice message').click(); await ann.page.locator('.recording').waitFor({ timeout: 20_000 }); await wait(2200); await page.locator(`[data-room="${pair}"]`).click()
+      seen.waits = Boolean(await until(async () => (await ann.look()).toasts.some((one) => /waits in its chat/.test(one.text)), 10_000)); if (!seen.waits) return { there: null, seen }
       await ann.home(); await ann.button('Settings').last().click(); await page.locator('.settings .row', { hasText: 'Sign out' }).click(); const asks = page.getByRole('dialog', { name: 'Sign out?' }).or(page.getByRole('alertdialog', { name: 'Sign out?' })).last(); await asks.waitFor(); await wait(600)
       seen.text = await asks.innerText(); await asks.getByRole('button', { name: 'Cancel' }).click(); await ann.home(); await ann.enter(second); await page.getByRole('button', { name: /^(Delete|Throw|Discard)/ }).last().click({ timeout: 3000 }).catch(() => {})
       return { there: !/hasn’t been sent yet/.test(seen.text), seen }
@@ -8847,11 +8847,12 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B651: {
     words: 'On a phone the first emoji brings up the keyboard, and the next press lands on that. And the keyboard closes after every message',
     async run({ ben, pair }) {
-      const seen = {}, { page } = ben; await ben.enter(pair); const box = ben.field; await box.fill('so good'); await box.evaluate((one) => one.setSelectionRange(2, 2)); await box.blur()
-      await ben.button('Emoji').click(); await page.locator('.emoji-picker button').filter({ hasText: /^\p{Emoji_Presentation}$/u }).first().waitFor()
-      for (let n = 0; n < 2; n++) { await page.locator('.emoji-picker button').filter({ hasText: /^\p{Emoji_Presentation}$/u }).nth(3 + n).click(); await wait(150) }
+      const seen = {}, { page } = ben; await page.evaluate(() => { const media = window.matchMedia.bind(window); window.matchMedia = (what) => (what.includes('coarse') ? { matches: true } : media(what)) }); await ben.enter(pair); const box = ben.field; await box.fill('so good'); await box.evaluate((one) => one.setSelectionRange(2, 2)); await box.blur()
+      await ben.button('Emoji').click(); await page.locator('.emoji-grid button').filter({ hasText: /^\p{Emoji_Presentation}$/u }).first().waitFor()
+      for (let n = 0; n < 2; n++) { await page.locator('.emoji-grid button').filter({ hasText: /^\p{Emoji_Presentation}$/u }).nth(3 + n).click(); await wait(150) }
       seen.keyboard = await box.evaluate((one) => document.activeElement === one); seen.text = await box.inputValue(); if (await page.locator('.emoji-picker').count()) await ben.button('Emoji').click()
       await box.fill('and on'); await box.focus(); await ben.button('Send').click(); await wait(400); seen.stays = await box.evaluate((one) => document.activeElement === one)
+      await ben.reload()
       return { there: seen.keyboard || !/^so\p{Emoji_Presentation}{2} good$/u.test(seen.text) || !seen.stays, seen }
     },
   },
@@ -8869,21 +8870,69 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     words: 'Someone speaks to a contact who leaves the chat meanwhile: “It waits in its chat”, but nobody can get to it there',
     async run(_, c) {
       const olga = await c.add('olga', ['desktop']), rudi = await c.add('rudi', ['phone']), [desk] = olga.gadgets, [phone] = rudi.gadgets, seen = {}, room = await c.together(olga, [rudi]); await desk.enter(room); await wait(500)
-      await desk.button('Record a voice message').click(); await wait(1500); await ask(phone, 'rooms.leave', { room }); const anew = desk.button('Start a new one'); if (!await until(() => anew.count(), 15_000)) return { there: null, seen: 'nobody hears of it' }
-      await wait(1000); await anew.click(); seen.waits = Boolean(await until(async () => await desk.button('Send voice message').count(), 10_000))
+      await desk.button('Record a voice message').click(); await desk.page.locator('.recording').waitFor({ timeout: 20_000 }); await wait(2200); await ask(phone, 'rooms.leave', { room }); const anew = desk.button('Start a new one'); if (!await until(() => anew.count(), 15_000)) return { there: null, seen: 'nobody hears of it' }
+      await wait(1000); seen.toasts = (await desk.look()).toasts.map((one) => one.text); await anew.click(); seen.waits = Boolean(await until(async () => await desk.button('Send voice message').count(), 10_000))
+      seen.shows = (await desk.page.locator('.conversation').innerText().catch(() => '')).slice(-200)
       return { there: !seen.waits, seen }
     },
   },
   B654: {
     words: 'A call comes while someone looks whether they know a new device: afterwards nobody asks them any more',
     async run(_, c) {
-      const { phone, desk, uma, room } = await samTwice(c), seen = {}, ask1 = phone.page.getByRole('dialog', { name: /Did you add/ }); await c.another(phone.owner, 'desktop', `${phone.owner.id}-third`)
+      const gwen = await c.add('gwen', ['phone', 'desktop', 'tablet']), [phone, , tablet] = gwen.gadgets, uma = (await c.add('uma', ['phone'])).gadgets[0], room = await c.together(gwen, [uma.owner]), seen = {}, ask1 = phone.page.getByRole('dialog', { name: /^Did you add / })
+      // Right after one was removed it asks about the others. Otherwise only after an hour.
+      const known = async (g) => (await ask(g, 'trust.devices')).devices ?? []; await until(async () => (await known(phone)).filter((one) => one.approved).length === 3, 30_000)
+      seen.removed = (await ask(phone, 'trust.remove_device', { device: (await known(tablet)).find((one) => one.this)?.id, password: PASSWORD })).error ?? true
       if (!await until(() => ask1.count(), 30_000)) return { there: null, seen: 'nobody asked' }
       await ask1.getByRole('button', { name: /^No/ }).click(); await wait(600); seen.page = (await phone.look()).dialogs
       await uma.enter(room); await uma.button('Voice call').first().click(); const call = phone.page.getByTestId('incoming'); if (!await until(() => call.count(), 25_000)) return { there: null, seen: { ...seen, call: false } }
       await call.getByRole('button', { name: 'Answer', exact: true }).first().click(); await wait(2500); await uma.button('Leave the call').first().click(); await until(async () => !(await phone.look()).call, 15_000)
-      seen.asks = Boolean(await until(() => ask1.count(), 8000)); void desk
+      seen.asks = Boolean(await until(() => ask1.count(), 8000))
       return { there: !seen.asks, seen }
+    },
+  },
+  B655: {
+    words: 'Someone leaves a chat right after it was made, and “Start a new one” there does nothing for 20 seconds',
+    async run(_, c) {
+      const nora = await c.add('nora', ['desktop']), paul = await c.add('paul', ['phone']), [desk] = nora.gadgets, [phone] = paul.gadgets, room = await c.together(nora, [paul])
+      const first = (await ask(desk, 'rooms.start_chat', { user: paul.user })).room; await ask(phone, 'rooms.leave', { room: first }); await until(async () => (await desk.rooms())?.find((one) => one.id === first)?.left, 10_000)
+      const next = (await ask(desk, 'rooms.start_chat', { user: paul.user })).room
+      return { there: !next || next === first, seen: { room, first, next } }
+    },
+  },
+  B656: {
+    words: 'Someone reads a chat on a line that hangs, and the app ends before the server has answered: afterwards it counts as unread again',
+    async run({ ann, ben, pair, second }) {
+      const count = async () => (await ann.rooms())?.find((one) => one.id === pair)?.unread, seen = {}; await ann.enter(second); await wait(500); await ask(ben, 'timeline.send', { room: pair, text: 'read, and gone', mentions: [] })
+      if (!await until(async () => (await count()) > 0, 15_000)) return { there: null, seen: 'it didn’t come' }
+      ann.engine.line.set('hang')
+      try { await ann.enter(pair); await wait(1500); seen.read = await count(); await ann.crash(); await until(async () => (await ann.look()).heading === 'home', 30_000); await wait(2500); seen.after = await count() } finally { ann.engine.line.set('good') }
+      return { there: seen.read !== 0 ? null : seen.after !== 0, seen }
+    },
+  },
+  B657: {
+    words: 'A keyboard loses its place: after “Clear search”, after “Stop” beside an answer, while a voice message is recorded, and after going back to the list on a small window',
+    async run({ ann, ben, pair }) {
+      const seen = {}, { page } = ann, at = (g = ann) => g.page.evaluate(() => { const one = document.activeElement; return one === document.body ? 'nowhere' : one?.getAttribute('aria-label') ?? one?.dataset.room ?? one?.tagName })
+      await ann.home(); const search = page.getByLabel('Search chats and messages'); await search.fill('zzz'); await page.getByLabel('Clear search').click(); await wait(200); seen.search = await at()
+      await ann.enter(pair); await ask(ben, 'timeline.send', { room: pair, text: 'which one?', mentions: [] }); const row = page.locator('.message', { hasText: 'which one?' }).last(); await row.waitFor({ timeout: 15_000 }); await wait(500)
+      await row.locator('.bubble').click({ button: 'right' }); await page.getByRole('menuitem', { name: 'Reply' }).click(); await page.locator('.editing button').last().click(); await wait(200); seen.stop = await at()
+      await ann.button('Record a voice message').focus(); await page.keyboard.press('Enter'); await page.locator('.recording').waitFor({ timeout: 20_000 }); await wait(300); seen.records = await at(); await ann.button('Throw away').click(); await wait(300)
+      await ben.enter(pair); await ben.button('Back to chats').focus(); await ben.page.keyboard.press('Enter'); await wait(600); seen.back = await at(ben)
+      return { there: seen.search !== 'Search chats and messages' || seen.stop !== 'Message' || seen.records !== 'Recording' || seen.back !== pair, seen }
+    },
+  },
+  B658: {
+    words: 'Someone who can’t see the screen hears nothing of the pictures that are compared, nor of the same words said twice, nor how many hits a search has',
+    async run({ ann, ben, pair }, c) {
+      const seen = {}, vic = await c.add('vic', ['desktop']), wanda = await c.add('wanda', ['phone']), [one] = vic.gadgets, [two] = wanda.gadgets, room = await c.together(vic, [wanda]), says = (g) => g.page.locator('[role=status]').allInnerTexts().then((all) => all.join(' | '))
+      await one.enter(room); await wait(800); await one.page.locator('.conversation-title').click(); await one.button('Verify').click(); await wait(500); seen.waits = /Accept the request/.test(await one.page.locator('dialog [role=status]').first().innerText()); await pressing(two, 'Start', 20_000); await until(() => one.page.getByTestId('emoji').count(), 30_000); await wait(300)
+      const names = (await one.page.getByTestId('emoji').locator('small').allInnerTexts()).join(', '); seen.pictures = (await says(one)).includes(names) && names.length > 10
+      await ann.enter(pair); await ann.page.evaluate(() => { window.said = 0; new MutationObserver(() => window.said++).observe(document.querySelector('.conversation > .unseen[role=status], .unseen[role=status]').parentElement, { childList: true, subtree: true }) })
+      const heard = () => ann.page.locator('span[role=status] > span').first().evaluate((one) => (one.mine ??= Math.random())).catch(() => null)
+      await ask(ben, 'timeline.send', { room: pair, text: 'ok', mentions: [] }); await wait(2500); const first = await heard(); await ask(ben, 'timeline.send', { room: pair, text: 'ok', mentions: [] }); await wait(2500); const next = await heard(); seen.again = Boolean(first && next && first !== next)
+      await ann.home(); await ann.page.getByLabel('Search chats and messages').fill('ok'); seen.hits = Boolean(await until(async () => /\d+ messages?/.test(await says(ann)), 10_000)); await ann.page.getByLabel('Clear search').click()
+      return { there: !seen.waits || !seen.pictures || !seen.again || !seen.hits, seen }
     },
   },
 }

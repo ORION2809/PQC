@@ -772,7 +772,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
   const jump = useCallback((event: string) => {
     // Only the last one that was pressed counts.
     wantedEvent.set(null)
-    if (!show(event, 'smooth')) return wantedEvent.set(event)
+    if (!show(event, matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth')) return wantedEvent.set(event)
     // What comes on the way, a message or a picture, ends the scrolling, and the place at the end would be kept.
     const view = box.current!
     const own = new AbortController()
@@ -911,7 +911,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
   const came = shown.filter((item) => item.kind === 'membership' && item.person === me && ['Invited', 'Joined', 'InvitationAccepted'].includes(item.change ?? '')).map((item) => item.at)
   return (
     <>
-      <span className="unseen" role="status">{says && `${called(says.sender, says.name)}: ${gist(says, me)}`}</span>
+      <span className="unseen" role="status">{says && <span key={heard.id}>{`${called(says.sender, says.name)}: ${gist(says, me)}`}</span>}</span>
       <Busy.Provider value={busy}><div className="timeline" ref={box} onScroll={onScroll} tabIndex={0} role="log" aria-live="off" aria-label="Messages">
         <div className="timeline-inner">
           {/* It turns only while someone can see it: an animation costs battery, also out of sight. */}
@@ -966,6 +966,8 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
           const further = !row || row.getBoundingClientRect().top > box.current!.getBoundingClientRect().bottom
           if (further && line > placeOf(shown, gotTo.current) && shown[line].event && waiting(line - 1) > 1) return jump(shown[line].event)
           setAtEnd(true)
+          // The button goes, and the keyboard would start again at the top.
+          box.current?.focus({ preventScroll: true })
         }} aria-label={missed ? `${missed === 1 ? '1 new message' : `${missed} new messages`}, go to the end` : 'Go to the end'}>
           <ArrowDown size={18} aria-hidden />{missed > 0 && <span className="badge">{missed}</span>}
         </button>

@@ -1996,10 +1996,15 @@ async fn what_it_belongs_to(room: &Room, message: &EventId, how: &str) -> Map<St
         more.insert(BELONGS_TO.to_owned(), name);
     }
     if how == "m.replace"
-        && let Some(end) = disappearing::expires_at(message.raw())
+        && let Some((end, end_there)) = disappearing::ends(message.raw())
     {
+        // By the server's clock if that is known: with a date set by hand every change would go at once.
+        let left = match crate::clock::there_for_sure() {
+            Some(there) => end_there.saturating_sub(there),
+            None => end.saturating_sub(disappearing::now()),
+        };
         // One second more, or it could be gone while the message still shows.
-        let left = end.saturating_sub(disappearing::now()) / 1000 + 1;
+        let left = (left / 1000 + 1).min(disappearing::LONGEST);
         more.insert(EXPIRES_IN.to_owned(), left.into());
     }
     // The list of chats, the notices and the search only see the change.

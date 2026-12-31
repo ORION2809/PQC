@@ -46,8 +46,20 @@ export function VerificationDialog() {
   const newHere = flow.own_device && flow.incoming && protection?.device_approved === false
   const title = newHere ? 'Approve this device' : flow.own_device ? (flow.incoming && me ? 'New device' : 'Approve with another device') : `Check it’s really ${other}`
 
+  /** The same for whoever hears it. The steps take each other's place, and nothing else would say so. */
+  const step = compared.current === flow.flow && flow.step === 'cancelled' ? 'Not confirmed. The check was stopped. If the pictures were different, someone may be in between.' : {
+    asked: '',
+    waiting: `Accept the request on ${flow.own_device ? 'your other device' : `${other}’s device`}.`,
+    starting: 'Getting the pictures ready.',
+    compare: `Look at both screens. Are these the same pictures, in the same order? ${(flow.emoji?.map(([, label]) => label) ?? flow.numbers ?? []).join(', ')}`,
+    confirmed: `Waiting for ${other} to confirm.`,
+    done: flow.own_device ? 'Device approved.' : `This is ${other}.`,
+    unsigned: 'Not saved. The pictures were the same, but it couldn’t be signed.',
+    cancelled: 'The check was stopped. Nothing has changed.',
+  }[flow.step as string]
   return (
     <Dialog title={title} onClose={close}>
+      <span className="unseen" role="status">{step}</span>
       <div className="verify">
         {!flow.own_device && <p className="mono">{flow.user}</p>}
         {flow.step === 'asked' && (

@@ -62,6 +62,14 @@ impl Active {
         let mut given = self.reacting.lock().await;
         if is_mine(timeline, id, key).await {
             let before = given.get(&what).copied();
+            // Given on two devices at once there are two, and one of them can be gone from here before the
+            // server's answer to that is.
+            let several = match id {
+                TimelineEventItemId::EventId(event) => {
+                    all_mine(timeline.room(), event, key).await?.len() > 1
+                }
+                TimelineEventItemId::TransactionId(_) => false,
+            };
             // From then on it's the next tap that says whether there is one.
             let gone = Mutex::new(false);
             // The server's answer can take long, and the next tap only waits until it shows here.
@@ -111,7 +119,7 @@ impl Active {
                 }
                 let left = all_mine(timeline.room(), event, key).await?;
                 drop(given);
-                take_back_all(timeline.room(), left).await?;
+                take_back_all(timeline.room(), left, several).await?;
             }
             return Ok(());
         }
@@ -158,11 +166,16 @@ async fn all_mine(room: &Room, event: &EventId, key: &str) -> Result<Vec<OwnedEv
     Ok(left)
 }
 
-async fn take_back_all(room: &Room, left: Vec<OwnedEventId>) -> Result<()> {
+async fn take_back_all(room: &Room, left: Vec<OwnedEventId>, several: bool) -> Result<()> {
     // Usually the only one is the one that is going already.
-    if left.len() > 1 {
+    if several || left.len() > 1 {
         for id in &left {
-            room.redact(id, None, None).await.map_err(Error::from)?;
+            match room.redact(id, None, None).await {
+                Err(error) if !error.to_string().contains("M_NOT_FOUND") => {
+                    return Err(Error::from(error));
+                }
+                _ => (),
+            }
         }
     }
     for id in &left {

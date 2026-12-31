@@ -225,9 +225,8 @@ impl Engine {
         let counted = read.unread > 0 || read.mentions > 0 || read.marked;
         active.reads.all().insert(room.room_id().to_owned(), read);
         let online = matches!(active.sync.state().get(), State::Running);
-        if !online {
-            active.reads.save(&active.client).await;
-        }
+        // Also with a connection: the answer can take half a minute, and the app can lock or end before it's there.
+        active.reads.save(&active.client).await;
         if !counted {
             return;
         }

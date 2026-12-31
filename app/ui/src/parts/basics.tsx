@@ -454,8 +454,19 @@ export function Toasts() {
     if (box.current.matches(':popover-open')) box.current.hidePopover()
     box.current.showPopover()
   }, [layer, inside])
+  // One that comes just as its window closes stands in a new box, and a screen reader says nothing of
+  // what was in there from the start. So the words are said a moment later, next to it.
+  const [said, setSaid] = useState('')
+  const newest = all.at(-1)
+  useEffect(() => {
+    setSaid('')
+    if (!newest) return
+    const timer = setTimeout(() => setSaid(newest.text), 150)
+    return () => clearTimeout(timer)
+  }, [newest?.id, inside])
   return createPortal(
-    <div ref={box} className="toasts" popover="manual" role="status" aria-live="polite">
+    <div ref={box} className="toasts" popover="manual">
+      <span className="unseen" role="status">{said}</span>
       {all.map((toast) => (
         <div key={toast.id} className={`toast ${toast.tone}`}>{toast.text}</div>
       ))}

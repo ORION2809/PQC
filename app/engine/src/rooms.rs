@@ -155,6 +155,12 @@ impl Engine {
                 let mut existing = just_made
                     .and_then(|(_, room, _)| client.get_room(room))
                     .filter(|room| room.state() == RoomState::Joined);
+                // They can have left it within those seconds.
+                if let Some(room) = &existing
+                    && has_left(room, &user).await
+                {
+                    existing = None;
+                }
                 for room in client.joined_rooms() {
                     if existing.is_some() {
                         break;

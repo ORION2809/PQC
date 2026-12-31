@@ -340,7 +340,12 @@ impl Active {
                 one.sender().as_deref() == Some(own)
                     && one.encryption_info().is_some_and(|info| info.sender == own)
             };
-            if mine(event) && mine(&first) {
+            let own = mine(event) && mine(&first);
+            // Over by this device's clock, which can be wrong. It isn't emptied for good at once then.
+            if !is_deleted(first.raw()) {
+                return self.end_with(room, id, first.raw(), own).await;
+            }
+            if own {
                 self.take_back_late_change(room, id).await;
             }
             if let Err(error) = self.empty_copies(room, &[id.to_owned()]).await {

@@ -35,6 +35,11 @@ pub(crate) fn there() -> u64 {
     now().saturating_add_signed(ahead())
 }
 
+/// Whether this device's clock is wrong by days. Nothing that is worked out from it then holds.
+pub(crate) fn is_far_off() -> bool {
+    server_clock::ahead().is_some_and(|ahead| ahead.abs() > TOO_FAR)
+}
+
 /// The time by the server's clock, whatever this device's clock shows. Nothing if the server hasn't
 /// told it since the start, or if this device slept or its clock was set after that. And nothing if the
 /// server's clock is ahead by days: what is signed with such a time could never be taken back.
