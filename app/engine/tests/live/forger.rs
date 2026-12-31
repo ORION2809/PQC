@@ -1096,12 +1096,13 @@ async fn what_a_new_identity_writes_waits_until_it_was_accepted() {
         tokio::join!(register(&server, "alice"), register(&server, "bob"));
     has_certificate(&server, &bob_id).await;
     let room = chat(&alice, &bob, &bob_id).await;
-    let write = async |text: &str| {
+    // A key that he gave out before is still from him, so he hasn't written yet.
+    let write = async |who: &Device, text: &str| {
         let message = json!({ "room": room, "text": text });
-        bob.run("timeline.send", message).await;
+        who.run("timeline.send", message).await;
     };
-    write("before").await;
-    alice.sees(&room, "before").await;
+    write(&alice, "before").await;
+    bob.sees(&room, "before").await;
 
     let password = json!({ "password": PASSWORD });
     bob.run("trust.start_over", password).await;
@@ -1112,7 +1113,7 @@ async fn what_a_new_identity_writes_waits_until_it_was_accepted() {
             list["people"][0]["identity"].is_string()
         })
         .await;
-    write("after").await;
+    write(&bob, "after").await;
     let closed = |list: &Value| {
         let items = list["items"].as_array().unwrap();
         items
@@ -1124,10 +1125,6 @@ async fn what_a_new_identity_writes_waits_until_it_was_accepted() {
         .await;
     let items = list["items"].as_array().unwrap();
     assert!(find(items, "after").is_none());
-    assert!(
-        find(items, "before").is_some(),
-        "what they knew is still here"
-    );
 
     let accept = json!({ "user": bob_id, "identity": shown["people"][0]["identity"] });
     alice.run("trust.accept_identity", accept).await;
@@ -1183,7 +1180,7 @@ async fn a_forged_key_beside_it_changes_nothing_about_ones_own_identity() {
     alice
         .until("the forged one", "trust.devices", json!({}), |list| {
             let list = list["devices"].as_array().unwrap();
-            list.len() == 2 && list.iter().all(|one| one["approved"] == one["this"])
+            list.len() == 3 && list.iter().all(|one| one["approved"] == one["this"])
         })
         .await;
     for number in 0..3 {

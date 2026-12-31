@@ -440,7 +440,7 @@ async fn no_old_key_takes_the_backup_over() {
 async fn nothing_is_taken_from_a_backup_that_a_removed_device_can_write_to() {
     let Some(server) = server() else { return };
     let to_phone = Liar::new(&server).await;
-    let ((phone, alice_id, recovery), (bob, bob_id, _)) = tokio::join!(
+    let ((phone, alice_id, recovery), (bob, _, _)) = tokio::join!(
         register(&to_phone.address, "alice"),
         register(&server, "bob")
     );
