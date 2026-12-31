@@ -9115,7 +9115,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       // The ringing is over after 45 seconds, and by then nobody has got through to the media server.
       c.world.freezeMedia()
       try { await ben.button('Answer').first().click(); await wait(14_000); seen.says = (await ann.look()).toasts.map((one) => one.text); seen.goes = Boolean((await ann.look()).call) } finally { c.world.wakeMedia() }
-      seen.talk = Boolean(await until(async () => await ann.page.evaluate(() => document.querySelectorAll('section.call .seat').length > 1), 40_000)); await ann.button('Leave the call').first().click({ timeout: 3000 }).catch(() => {}); await wait(1500); await ben.button('Leave the call').first().click({ timeout: 2000 }).catch(() => {})
+      seen.talk = Boolean(await until(async () => await ann.page.evaluate(() => document.querySelectorAll('section.call .tile').length > 1 && !/Not connected|Waiting for/.test(document.querySelector('section.call').innerText)), 40_000)); await ann.button('Leave the call').first().click({ timeout: 3000 }).catch(() => {}); await wait(1500); await ben.button('Leave the call').first().click({ timeout: 2000 }).catch(() => {})
       return { there: !seen.goes, seen }
     },
   },
