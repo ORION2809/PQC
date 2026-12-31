@@ -1903,7 +1903,8 @@ async fn a_session_that_ends_for_now_keeps_what_the_device_holds() {
         .event("app.state", |state| state["phase"] == "needs_password")
         .await;
     // Now it's sure.
-    between.set(|_| ended(false));
+    // The file that would say that the server was put back from a copy is simply not there.
+    between.set(|request| ended(false).filter(|_| !request.contains("/nacre/restored")));
     alice.run("app.start", json!({})).await;
     alice.event("account.signed_out_by_server", |_| true).await;
     alice
@@ -2430,6 +2431,14 @@ async fn call_keys_go_to_the_people_in_the_call_and_change() {
         })
         .await;
     assert_eq!(fresh_key(&used, alices).unwrap().1, key);
+    // Which of its own keys is the newer one, a device has to know when it connects anew.
+    assert!(used["made"].as_u64().unwrap() > started["made"].as_u64().unwrap());
+    assert!(got["made"].is_null());
+    let ticket = alice.run("calls.ticket", json!({})).await;
+    assert_eq!(
+        (&ticket["key"], &ticket["made"]),
+        (&used["key"], &used["made"])
+    );
     // And Alice has Bob's.
     let mut alice_again = alice;
     alice_again.events = alice_again.engine.events();

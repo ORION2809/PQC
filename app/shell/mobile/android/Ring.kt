@@ -6,6 +6,8 @@ import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.os.Handler
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.util.Log
@@ -27,6 +29,11 @@ object Ring {
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(how).build()
     private var plays: AudioTrack? = null
 
+    /** A ring is over after 45 seconds. A page that hangs, or that the phone has put to sleep, doesn't say so. */
+    private const val LONGEST = 50_000L
+    private val clock = Handler(Looper.getMainLooper())
+    private var end: Runnable? = null
+
     /** The same three notes as in the page, and then a pause. */
     private val notes: ShortArray by lazy {
         ShortArray(RATE * 22 / 10) { at ->
@@ -43,6 +50,8 @@ object Ring {
     fun set(context: Context, on: Boolean) {
         val audio = context.getSystemService(AudioManager::class.java)
         val shaker = context.getSystemService(Vibrator::class.java)
+        end?.let(clock::removeCallbacks)
+        end = null
         try {
             plays?.run { stop(); release() }
             plays = null
@@ -54,6 +63,7 @@ object Ring {
             // Somebody has the phone at their ear, in a call of the phone's own or of another app. The notice says who calls.
             if (audio.mode == AudioManager.MODE_IN_CALL || audio.mode == AudioManager.MODE_IN_COMMUNICATION) return
             audio.requestAudioFocus(focus)
+            end = Runnable { set(context.applicationContext, false) }.also { clock.postDelayed(it, LONGEST) }
             // The phone itself leaves this out when it's set to silent, or never to shake for calls.
             shaker.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 400, 250, 400, 1150), 0), how)
             plays = AudioTrack.Builder()

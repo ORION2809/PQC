@@ -400,7 +400,9 @@ function Picture({ track, mirror, contain }: { track: Track; mirror?: boolean; c
 function SmallCall({ now }: { now: Call }) {
   const clock = useClock(now.since)
   const others = now.seats.filter((seat) => !seat.me)
-  const only = !now.direct && others.length === 1 ? ` · ${nameIn(now, others[0])}` : ''
+  // What goes out is said first. The buttons for it aren't here.
+  const sends = now.screen ? ' · Screen shared' : now.camera ? ' · Camera on' : ''
+  const only = now.direct || !others.length ? '' : others.length === 1 ? ` · ${nameIn(now, others[0])}` : ` · ${others.length} others`
   const picture = others.find((seat) => seat.open && (seat.screen || seat.camera))
   // Lists leave room for it at their end.
   useEffect(() => {
@@ -411,7 +413,7 @@ function SmallCall({ now }: { now: Call }) {
     <div className="small-call" data-testid="small-call">
       <button type="button" className="small-call-main" onClick={() => call.set({ ...now, small: false })}><span className="unseen">Open the call</span>
         {picture ? <Picture track={(picture.screen ?? picture.camera)!} /> : <Avatar name={now.name} seed={now.contact ?? now.room} url={now.avatar} size={38} />}
-        <span><b>{now.name}</b><small>{statusWords(now) || clock}{only}</small></span>
+        <span><b>{now.name}</b><small>{statusWords(now) || clock}{sends || only}</small></span>
         <Maximize2 size={16} aria-hidden />
       </button>
       <Round icon={now.mic ? <Mic size={18} /> : <MicOff size={18} />} label={now.mic ? 'Mute' : 'Unmute'} on={!now.mic} onClick={() => setMic(!now.mic)} />
