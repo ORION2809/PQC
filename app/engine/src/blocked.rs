@@ -160,6 +160,9 @@ async fn change(client: &Client, change: impl FnOnce(&mut Book)) -> Result<Book>
     let _turn = TURN.lock().await;
     let before = load(client).await?.unwrap_or_default();
     let mut book = before.clone();
+    if let Some(now) = clock::there_for_sure() {
+        book.heard.settle_clock(now);
+    }
     change(&mut book);
     if book != before {
         let saved = serde_json::to_vec(&book)?;
@@ -284,10 +287,11 @@ async fn settle(client: &Client) -> Result<Done> {
     // Whoever has a device that was removed can go on signing such lists. The others say it encrypted then.
     let is_any_out = crate::devices::is_any_out(client).await?
         || !crate::devices::on_their_way_out(client).await?.is_empty();
-    // The others say by themselves what they know.
-    let is_new = crate::own::is_new(client).await?;
+    // The others say by themselves what they know, if there are any.
+    let is_new = crate::own::is_new(client).await?
+        && !crate::trust::devices_to_tell(client).await?.is_empty();
     let is_unclear = there.signed.is_none() || is_any_out;
-    let heard_at = clock::there();
+    let heard_at = clock::there_at_least();
     let book = change(client, |book| {
         if let Some(signed) = there.signed.as_ref().filter(|_| !is_any_out) {
             book.heard.see(signed, heard_at);
@@ -345,13 +349,17 @@ pub(crate) async fn all(client: &Client) -> Result<(List, Hearsay)> {
 pub(crate) async fn hear(active: &Active, by: &str, said: &List, hearsay: &Hearsay) -> Result<()> {
     let client = &active.client;
     let doubts = crate::devices::doubts(client).await?;
-    let before = load(client).await?.unwrap_or_default().list();
-    let now = clock::there();
+    let before = load(client).await?.unwrap_or_default();
+    let before = (before.list(), before.said_by_server);
+    let now = clock::there_at_least();
     let book = change(client, |book| {
-        book.heard.hear(by, said, hearsay, &doubts, now)
+        book.heard.hear(by, said, hearsay, &doubts, now);
+        let known = book.heard.knows();
+        book.said_by_server
+            .retain(|user| !known.contains(user.as_str()));
     })
     .await?;
-    if book.list() != before {
+    if (book.list(), book.said_by_server) != before {
         active.blocked.notify_one();
     }
     Ok(())

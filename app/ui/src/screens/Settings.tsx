@@ -145,7 +145,7 @@ function ProfilePage() {
         <p className="mono selectable">{user}</p>
         {profile?.avatar && <button type="button" className="link" disabled={busy} onClick={() => save({ picture: '' })}>Remove the picture</button>}
       </div>
-      <Field label="Name" hint="Your name and picture aren’t encrypted. The server can see them, and everyone who has an account there.">
+      <Field label="Name" hint="Your name and picture aren’t encrypted. The server and the people you share a chat with can see them.">
         {(id) => <input id={id} value={name} onChange={(event) => { typed.current++; setName(event.target.value) }} maxLength={60} />}
       </Field>
       <Button look="main" busy={busy} disabled={!name.trim() || name === profile?.name} onClick={() => save({ name })}>Save</Button>
