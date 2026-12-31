@@ -180,6 +180,9 @@ names, times and passwords on the way to the server from being read later.
 Start from [tests/synapse-extra.yaml](../tests/synapse-extra.yaml) and change this:
 
 - Remove every `rc_...` line. Those switch the limits off for the tests.
+- Keep the module `nacre_events.Events`, and start Synapse with `PYTHONPATH` set to the folder that
+  [nacre_events.py](../hosting/server/nacre_events.py) is in. Without it one member can make a chat too
+  large for all the others.
 - Replace `enable_registration_without_verification` with e-mail, tokens or a single sign-on.
 - Keep `max_event_delay_duration`. Without it a phone that loses its connection stays in the call.
 - Keep `federation_domain_whitelist: []` for a closed server. Other Matrix servers only help when

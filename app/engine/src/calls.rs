@@ -1432,6 +1432,13 @@ impl Engine {
                     raw.get_field("content").ok().flatten().ok_or(malformed)?;
                 {
                     let mut over = OVER.lock().expect("not poisoned");
+                    // Nobody pushes out what the others said.
+                    let theirs = |(_, user): &(OwnedEventId, OwnedUserId)| *user == sender.user;
+                    if over.iter().filter(|one| theirs(one)).count() >= OVER_EACH
+                        && let Some(oldest) = over.iter().position(theirs)
+                    {
+                        over.remove(oldest);
+                    }
                     if over.len() == MOST_OVER {
                         over.pop_front();
                     }
@@ -1792,6 +1799,7 @@ async fn everyone_in_calls(room: &Room) -> Result<Vec<InCall>> {
 static OVER: std::sync::Mutex<VecDeque<(OwnedEventId, OwnedUserId)>> =
     std::sync::Mutex::new(VecDeque::new());
 const MOST_OVER: usize = 50;
+const OVER_EACH: usize = 5;
 
 /// What the server said about someone who rang, before the chat did, by chat and state key.
 static SAID: LazyLock<std::sync::Mutex<HashMap<(OwnedRoomId, String), (Instant, Value)>>> =

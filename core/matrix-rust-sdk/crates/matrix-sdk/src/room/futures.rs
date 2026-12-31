@@ -521,7 +521,10 @@ async fn prepare_message_like_event<'a>(
                 if let Some(belongs_to) = &belongs_to {
                     let before = olm.who_has_room_key(room.room_id()).await;
                     room.ask_send_guard(Some(belongs_to.clone())).await?;
-                    if olm.who_has_room_key(room.room_id()).await != before {
+                    // Or they were shown there for just as long as it took to share the key.
+                    if !room.nobody_else_has_the_key().await?
+                        || olm.who_has_room_key(room.room_id()).await != before
+                    {
                         tries += 1;
                         if tries < 4 {
                             continue;

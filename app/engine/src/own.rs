@@ -11,7 +11,8 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     pin::pin,
-    sync::Arc,
+    sync::{Arc, LazyLock},
+    time::Duration,
 };
 
 use futures_util::StreamExt;
@@ -296,8 +297,8 @@ async fn all(client: &Client) -> Result<Vec<Known>> {
         if let Some(said) = timer::said(&room).await? {
             timers.insert(id.clone(), said);
         }
-        match let_in::known(&room).await {
-            Ok(group) => parts.extend(about(&id, group)),
+        match let_in::known(&room, true).await {
+            Ok((group, _)) => parts.extend(about(&id, group)),
             // This one waits. The rest doesn't.
             Err(error) => {
                 tracing::info!("A new device hears later who belongs in a group: {error}");
@@ -725,11 +726,11 @@ pub(crate) async fn tell_about_group(client: &Client, room: &RoomId) -> Result<(
 
 /// The same about all of them.
 pub(crate) async fn tell_about_all_groups(client: &Client) -> Result<()> {
-    let groups = client.joined_rooms();
-    let groups: Vec<_> = groups
-        .iter()
-        .map(|room| room.room_id().to_owned())
-        .collect();
+    let mut groups = Vec::new();
+    for room in client.joined_rooms() {
+        let_in::tell_all_again(&room).await?;
+        groups.push(room.room_id().to_owned());
+    }
     change_unheard(client, |all| {
         all.groups
             .extend(groups.into_iter().map(|room| (room, now())));
@@ -740,9 +741,18 @@ pub(crate) async fn tell_about_all_groups(client: &Client) -> Result<()> {
     Ok(())
 }
 
+/// Whatever else is new in the next two seconds goes with it.
 fn tell_soon(client: &Client) {
+    static WAITING: LazyLock<std::sync::Mutex<BTreeSet<OwnedUserId>>> =
+        LazyLock::new(Default::default);
+    let own = client.user_id().expect("signed in").to_owned();
+    if !WAITING.lock().expect("not poisoned").insert(own.clone()) {
+        return;
+    }
     let client = client.clone();
     tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        WAITING.lock().expect("not poisoned").remove(&own);
         if let Err(error) = tell_what_is_unheard(&client).await {
             tracing::info!("The other devices hear later who belongs in a group: {error}");
         }
@@ -782,6 +792,9 @@ async fn change_unheard(client: &Client, change: impl FnOnce(&mut Unheard)) -> R
 
 /// Until all of them have it, also if the app is closed before that. Without it they'd ask the user once more.
 pub(crate) async fn tell_what_is_unheard(client: &Client) -> Result<()> {
+    // Two at once would each say all of it.
+    static TURN: Mutex<()> = Mutex::const_new(());
+    let _turn = TURN.lock().await;
     // One that never comes back isn't told for ever.
     let lately = |at: u64| now().abs_diff(at) < 30 * DAY;
     let all = change_unheard(client, |all| {
@@ -806,14 +819,17 @@ pub(crate) async fn tell_what_is_unheard(client: &Client) -> Result<()> {
         });
     }
     let mut devices = trust::devices_to_tell(client).await?;
-    let mut later = BTreeSet::new();
+    let (mut later, mut told) = (BTreeSet::new(), Vec::new());
     for id in all.groups.keys().filter(|_| !devices.is_empty()) {
         let room = client.get_room(id);
         let Some(room) = room.filter(|room| room.state() == RoomState::Joined) else {
             continue;
         };
-        match let_in::known(&room).await {
-            Ok(group) => parts.extend(about(id, group)),
+        match let_in::known(&room, false).await {
+            Ok((group, now)) => {
+                parts.extend(about(id, group));
+                told.push((room, now));
+            }
             Err(error) => {
                 tracing::info!("The other devices hear later who belongs in a group: {error}");
                 later.insert(id.clone());
@@ -827,6 +843,11 @@ pub(crate) async fn tell_what_is_unheard(client: &Client) -> Result<()> {
     if !devices.is_empty() {
         for known in parts {
             missed.extend(send(client, devices.iter().collect(), &known).await?);
+        }
+    }
+    if missed.is_empty() {
+        for (room, told) in told {
+            let_in::was_told(&room, told).await?;
         }
     }
     change_unheard(client, |now| {

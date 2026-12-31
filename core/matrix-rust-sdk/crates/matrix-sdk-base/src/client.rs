@@ -1142,6 +1142,17 @@ impl BaseClient {
     /// Get a to-device request that will share a room key with users in a room.
     #[cfg(feature = "e2e-encryption")]
     pub async fn share_room_key(&self, room_id: &RoomId) -> Result<Vec<Arc<ToDeviceRequest>>> {
+        self.share_room_key_among(room_id, None).await
+    }
+
+    /// Not part of the upstream SDK: the same, only with those of `only` who
+    /// are in the room.
+    #[cfg(feature = "e2e-encryption")]
+    pub async fn share_room_key_among(
+        &self,
+        room_id: &RoomId,
+        only: Option<&BTreeSet<OwnedUserId>>,
+    ) -> Result<Vec<Arc<ToDeviceRequest>>> {
         match self.olm_machine().await.as_ref() {
             Some(o) => {
                 let Some(room) = self.get_room(room_id) else {
@@ -1161,7 +1172,10 @@ impl BaseClient {
                     RoomMemberships::ACTIVE
                 };
 
-                let members = self.state_store.get_user_ids(room_id, filter).await?;
+                let mut members = self.state_store.get_user_ids(room_id, filter).await?;
+                if let Some(only) = only {
+                    members.retain(|member| only.contains(member));
+                }
 
                 let Some(settings) = EncryptionSettings::from_possibly_redacted(
                     room_encryption_event,

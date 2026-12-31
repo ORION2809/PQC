@@ -104,8 +104,10 @@ write(
             "rc_invites": {
                 # A group can begin with so many people.
                 "per_room": {"per_second": 0.3, "burst_count": 200},
-                "per_user": {"per_second": 0.05, "burst_count": 20},
-                "per_issuer": {"per_second": 0.3, "burst_count": 200},
+                # Everybody uses this one up together. If it were tight, one person could see to it that nobody
+                # else can invite somebody. So it's the next one that holds people back.
+                "per_user": {"per_second": 10, "burst_count": 1000},
+                "per_issuer": {"per_second": 0.1, "burst_count": 200},
             },
             # A phone that loses its connection leaves the call by itself.
             "max_event_delay_duration": "24h",
@@ -139,6 +141,8 @@ write(
             # The app never asks for small versions of pictures, and to make them Synapse would have to
             # open what people upload.
             "thumbnail_sizes": [],
+            # In nacre_events.py, beside this file.
+            "modules": [{"module": "nacre_events.Events", "config": {}}],
             "experimental_features": {"msc3266_enabled": True, "msc4222_enabled": True},
         },
         sort_keys=False,

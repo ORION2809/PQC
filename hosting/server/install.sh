@@ -246,6 +246,9 @@ if [ ! "$(sql -c "select 1 from pg_database where datname = 'synapse'")" ]; then
 fi
 
 say "Settings"
+# Before the settings that name it.
+install -d /etc/nacre/synapse
+install -m 644 "$here/nacre_events.py" /etc/nacre/synapse/
 python3 "$here/settings.py" "$name" "$turn" "$ip" "$memory"
 install -m 755 "$here/nacre-invite" "$here/nacre-network" "$here/nacre-backup" "$here/nacre-restore" \
   "$here/nacre-check" "$here/nacre-update" "$here/nacre-forget" "$here/nacre-guard" \

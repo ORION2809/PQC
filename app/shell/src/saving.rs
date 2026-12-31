@@ -2,6 +2,7 @@
 //! plugin for files would open any address that the page names, the app's own files too.
 
 use std::{
+    collections::HashMap,
     fs::File,
     io::Write,
     sync::{
@@ -15,23 +16,20 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 use tauri_plugin_fs::{FsExt, OpenOptions};
 
 struct Open {
-    number: u32,
     file: File,
     place: FilePath,
 }
 
-/// Only one at a time: the system asks where each one goes.
 #[derive(Default)]
-pub struct Saving(Mutex<Option<Open>>);
+pub struct Saving(Mutex<HashMap<u32, Open>>);
 
 impl Saving {
     fn take(&self, number: u32) -> Option<Open> {
-        let mut now = self.0.lock().expect("not poisoned");
-        now.take_if(|open| open.number == number)
+        self.0.lock().expect("not poisoned").remove(&number)
     }
 
-    fn set(&self, open: Open) -> Option<Open> {
-        self.0.lock().expect("not poisoned").replace(open)
+    fn set(&self, number: u32, open: Open) {
+        self.0.lock().expect("not poisoned").insert(number, open);
     }
 }
 
@@ -58,14 +56,9 @@ pub async fn save_begin(
     let file = app.fs().open(place.clone(), how);
     let file = file.map_err(|error| error.to_string())?;
     let number = NUMBER.fetch_add(1, Ordering::Relaxed);
-    let before = saving.set(Open {
-        number,
-        file,
-        place,
-    });
-    if let Some(before) = before {
-        close(&app, before);
-    }
+    // Now already: the app can end before the last part.
+    mark(&place);
+    saving.set(number, Open { file, place });
     Ok(Some(number))
 }
 
@@ -93,9 +86,7 @@ pub async fn save_part(
         close(&app, open);
         return Err(error.to_string());
     }
-    if let Some(newer) = saving.set(open) {
-        close(&app, newer);
-    }
+    saving.set(number, open);
     Ok(())
 }
 
@@ -115,15 +106,22 @@ pub async fn save_end(
 }
 
 /// Whoever opens it is asked before it starts as a program, also if only a part of it is there.
-fn close(app: &AppHandle, open: Open) {
-    let Open { file, place, .. } = open;
-    drop(file);
+fn mark(place: &FilePath) {
     #[cfg(any(windows, target_os = "macos"))]
     if let Ok(path) = place.clone().into_path()
         && let Err(error) = crate::outside::mark(&path)
     {
         tracing::warn!("A saved file doesn't say that it came from elsewhere: {error}");
     }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = place;
+}
+
+fn close(app: &AppHandle, open: Open) {
+    let Open { file, place } = open;
+    drop(file);
+    // Some systems take the mark away with what is written after it.
+    mark(&place);
     #[cfg(target_os = "ios")]
     let _ = app.fs().stop_accessing_security_scoped_resource(place);
     #[cfg(not(target_os = "ios"))]

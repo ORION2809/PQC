@@ -16,7 +16,7 @@
 
 use std::{
     borrow::Borrow,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     future::Future,
     ops::Deref,
     sync::Arc,
@@ -2658,7 +2658,7 @@ impl Room {
                 };
 
                 #[cfg(not(feature = "post-quantum"))]
-                let response = self.share_room_key().await;
+                let response = self.share_room_key(None).await;
                 // Look again afterwards: someone may have come in between.
                 #[cfg(feature = "post-quantum")]
                 let response = async {
@@ -2666,7 +2666,20 @@ impl Room {
                     // The connection can have broken in between, and then this was the wait for
                     // the news. The same goes for the guard after the key was shared.
                     let mut has_it_right = false;
-                    for _ in 0..3 {
+                    // In a large group, two or three people who come and go all the time could keep
+                    // everybody from writing. So the last tries are among those who were there from
+                    // the beginning.
+                    let mut were_there = BTreeSet::new();
+                    for number in 0..5 {
+                        let there = self.client.state_store();
+                        let there =
+                            there.get_user_ids(self.room_id(), RoomMemberships::ACTIVE).await?;
+                        if number == 0 {
+                            were_there.extend(there);
+                        } else {
+                            were_there.retain(|user| there.contains(user));
+                        }
+                        let only = (number > 1).then_some(&were_there);
                         if self.query_keys_for_untracked_or_dirty_users(&mut no_answer).await? {
                             self.ask_send_guard(None).await?;
                             let members = self.client.state_store();
@@ -2676,7 +2689,7 @@ impl Room {
                             let members = members.iter().map(Deref::deref);
                             self.client.claim_one_time_keys(members).await?;
                         }
-                        self.share_room_key().await?;
+                        self.share_room_key(only).await?;
                         self.ask_send_guard(None).await?;
                         has_it_right = self.nobody_else_has_the_key().await?;
                         if !has_it_right {
@@ -2718,10 +2731,11 @@ impl Room {
     /// Panics if the client isn't logged in.
     #[cfg(feature = "e2e-encryption")]
     #[instrument(skip_all)]
-    async fn share_room_key(&self) -> Result<()> {
+    async fn share_room_key(&self, only: Option<&BTreeSet<OwnedUserId>>) -> Result<()> {
         self.ensure_room_joined()?;
 
-        let requests = self.client.base_client().share_room_key(self.room_id()).await?;
+        let base = self.client.base_client();
+        let requests = base.share_room_key_among(self.room_id(), only).await?;
 
         for request in requests {
             let response = self.client.send_to_device(&request).await?;
@@ -2753,7 +2767,7 @@ impl Room {
     /// a moment, and the user could remove a device of their own. If so, the
     /// key is thrown away.
     #[cfg(feature = "post-quantum")]
-    async fn nobody_else_has_the_key(&self) -> Result<bool> {
+    pub(crate) async fn nobody_else_has_the_key(&self) -> Result<bool> {
         let there =
             self.client.state_store().get_user_ids(self.room_id(), RoomMemberships::ACTIVE).await?;
         let there: HashSet<_> = there.into_iter().collect();
@@ -5483,6 +5497,7 @@ mod tests {
 
         let server = MatrixMockServer::new().await;
         server.mock_crypto_endpoints_preset().await;
+        server.mock_send_to_device().expect_any_access_token().ok().mount().await;
         let (alice, bob) = server.set_up_alice_and_bob_for_encryption().await;
         let (own, bob) = (alice.user_id().unwrap(), bob.user_id().unwrap());
         let room_id = room_id!("!a:example.org");
@@ -5493,7 +5508,7 @@ mod tests {
             .add_state_event(f.member(bob).membership(MembershipState::Join));
         let room = server.sync_room(&alice, room).await;
 
-        room.share_room_key().await.unwrap();
+        room.share_room_key(None).await.unwrap();
         assert!(room.nobody_else_has_the_key().await.unwrap());
         let who_has_it = async || {
             let olm = alice.olm_machine().await;

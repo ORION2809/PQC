@@ -368,8 +368,12 @@ pub(crate) async fn remove(
         && !error.may_have_worked()
     {
         // An earlier try can still wait for its answer, and may have worked.
-        let ids = now.end(ids);
-        not_removing(&active.client, &ids).await?;
+        drop(now);
+        change_removing(&active.client, |all| {
+            let tries = active.tries.lock().expect("not poisoned");
+            all.retain(|id| !ids.contains(id) || tries.contains_key(id));
+        })
+        .await?;
         crate::calls::look_again(active).await;
         return done;
     }
@@ -417,15 +421,6 @@ impl Now {
             tries: active.tries.clone(),
             ids: ids.to_vec(),
         }
-    }
-
-    /// Those that nobody else is removing.
-    fn end(self, ids: &[OwnedDeviceId]) -> Vec<OwnedDeviceId> {
-        let tries = self.tries.clone();
-        drop(self);
-        let tries = tries.lock().expect("not poisoned");
-        let last = ids.iter().filter(|id| !tries.contains_key(*id));
-        last.cloned().collect()
     }
 }
 

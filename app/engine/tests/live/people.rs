@@ -1010,3 +1010,43 @@ async fn what_waited_because_of_a_stranger_goes_when_they_have_gone() {
     alice.sees(&room, "Not for Eve").await;
     never_reads(&eve, &room, "Not for Eve").await;
 }
+
+/// One member could leave entry after entry in a group, and every new device would have to fetch all of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_leaves_entries_without_end() {
+    const CALL: &str = "org.matrix.msc3401.call.member";
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    let hand = ByHand::new(&server, &bob_id).await;
+    let leave = async |kind: &str, key: String, content: Value| {
+        let answer = matrix_sdk::reqwest::Client::new()
+            .put(format!(
+                "{server}/_matrix/client/v3/rooms/{room}/state/{kind}/{key}"
+            ))
+            .bearer_auth(&hand.token)
+            .body(content.to_string())
+            .send()
+            .await
+            .unwrap();
+        answer.status().as_u16()
+    };
+    for number in 0..3 {
+        let key = format!("_{bob_id}_{number}_m.call");
+        assert_eq!(
+            leave(CALL, key, json!({ "application": "m.call" })).await,
+            403
+        );
+        assert_eq!(leave(CALL, format!("x{number}"), json!({})).await, 403);
+        let kind = "io.github.orion2809.people";
+        assert_eq!(leave(kind, format!("x{number}"), json!({})).await, 403);
+    }
+    // What the app itself needs goes on.
+    let device = hand.ask("GET", "account/whoami", Value::Null).await["device_id"].clone();
+    let mine = || format!("_{bob_id}_{}_m.call", device.as_str().unwrap());
+    let long = json!({ "application": "a".repeat(5000) });
+    assert_eq!(leave(CALL, mine(), long).await, 403);
+    assert_eq!(leave(CALL, mine(), json!({})).await, 200);
+    assert_eq!(says(&alice, &room, "Hello").await, "fine");
+}

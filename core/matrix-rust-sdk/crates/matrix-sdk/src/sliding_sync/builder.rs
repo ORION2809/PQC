@@ -96,6 +96,11 @@ impl SlidingSyncBuilder {
         {
             let cfg = self.extensions.get_or_insert_with(Default::default);
             cfg.to_device.enabled = true;
+            // Not part of the upstream SDK: a hundred long ones can take longer on a slow line than
+            // the answer may take, and then the same ones come again.
+            if cfg!(feature = "post-quantum") {
+                cfg.to_device.limit.get_or_insert(ruma::uint!(50));
+            }
             cfg.e2ee.enabled = true;
 
             if cfg.account_data.enabled.is_none() {

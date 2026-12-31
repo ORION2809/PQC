@@ -405,6 +405,7 @@ impl Engine {
                 must_not_be_blocked(client, &user).await?;
                 self.must_be_reachable(&active, &user).await?;
                 let room = self.room(&active, &room)?;
+                may_be_so_many(room.active_members_count())?;
                 // First, or the others would hear of someone whom nobody let in.
                 if other_person(&room).await.is_none() {
                     let_in::let_in(&room, std::slice::from_ref(&user)).await?;
@@ -1236,12 +1237,25 @@ fn too_many_at_once(error: Error, people: usize) -> Error {
     )
 }
 
+/// Everybody says in one piece whom they let in, and the server takes no more than 64 KB. Beyond that nobody
+/// new would get a key any more.
+const MOST_PEOPLE: u64 = 400;
+
+fn may_be_so_many(others: u64) -> Result<()> {
+    if others < MOST_PEOPLE {
+        return Ok(());
+    }
+    let words = format!("A group can have up to {MOST_PEOPLE} people.");
+    Err(Error::new("bad_request", words))
+}
+
 async fn create(
     client: &Client,
     name: Option<String>,
     topic: Option<String>,
     people: Vec<OwnedUserId>,
 ) -> Result<Room> {
+    may_be_so_many(people.len() as u64)?;
     let user = client.user_id().map(ToOwned::to_owned);
     let same = |lost: &Lost| lost.user == user && lost.name == name && lost.people == people;
     let lost = LOST

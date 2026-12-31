@@ -140,7 +140,9 @@ impl HttpClient {
                     // attempts. So it's necessary to only override the
                     // `backon_suggested_timeout` if it's `Some`.
                     let wait = backon_suggested_timeout?;
-                    let wait = retry_after.unwrap_or(wait);
+                    // Not in the upstream SDK: "at once" doesn't make us ask without a break.
+                    let least = wait.min(Duration::from_secs(1));
+                    let wait = retry_after.map_or(wait, |after| after.max(least));
                     // Not in the upstream SDK either: a server in trouble, or one that wants
                     // fewer requests, says so to whoever waits for the answer.
                     // And it doesn't decide how long a request with a limit takes.

@@ -3152,6 +3152,7 @@ mod tests {
 
         let server = MatrixMockServer::new().await;
         server.mock_crypto_endpoints_preset().await;
+        server.mock_send_to_device().expect_any_access_token().ok().mount().await;
         let (alice, bob) = server.set_up_alice_and_bob_for_encryption().await;
         let id = device_id!("LAPTOP");
         let _laptop = server.set_up_new_device_for_encryption(&alice, id, vec![&bob]).await;

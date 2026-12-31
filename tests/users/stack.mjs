@@ -83,7 +83,7 @@ export async function stack(dir, { offset = 0, bin = process.env.NACRE_BIN, pyth
     // The real server has PostgreSQL. This names an empty database there, as in user=synapse,host=127.0.0.1,port=5432,database=round.
     + (process.env.NACRE_DATABASE ? `database: {name: psycopg2, args: {${process.env.NACRE_DATABASE.replace(/=/g, ': ').replace(/,/g, ', ')}}}\n` : ''))
   const startSynapse = async () => {
-    start('synapse', python, ['-m', 'synapse.app.homeserver', '-c', 'homeserver.yaml', '-c', join(REPO, 'tests/synapse-extra.yaml'), '-c', 'more.yaml'], { cwd: synapse, env: world })
+    start('synapse', python, ['-m', 'synapse.app.homeserver', '-c', 'homeserver.yaml', '-c', join(REPO, 'tests/synapse-extra.yaml'), '-c', 'more.yaml'], { cwd: synapse, env: { ...world, PYTHONPATH: join(REPO, 'hosting/server') } })
     await answers(`http://127.0.0.1:${ports.synapse}/_matrix/client/versions`, 'synapse')
   }
   writeFileSync(join(dir, 'livekit.yaml'), `port: ${ports.livekit}
