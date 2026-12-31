@@ -883,6 +883,7 @@ await step(['C2', 'C7'], 'A group: name, two invitations, roles, a new name', as
   await mira.button('Chat details').click()
   await M.locator('.details .person', { hasText: 'Ines' }).click()
   await M.getByRole('menuitem', { name: 'Make admin' }).click()
+  await M.getByRole('dialog').getByRole('button', { name: 'Make admin' }).click()
   await M.locator('.details .person', { hasText: 'Ines' }).getByText('Admin').waitFor()
   await mira.button('Rename').click()
   await M.getByLabel('Group name').fill('Boat weekend, May')

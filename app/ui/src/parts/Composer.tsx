@@ -380,7 +380,7 @@ export function Composer({ room, info, editing, asItIs, onEditing, nameOf, calle
   }
   // Over everything in here: a photo can be dropped on the chat while someone speaks. A call covers it.
   const chosen = files.length > 0 && !covered && (
-    <SendFiles files={files} onLeft={setFiles} room={room} disappearing={disappearing} replyTo={editing?.kind === 'reply' ? editing.item.event : null} onClose={(sent) => { unsentFiles.delete(room.id); setFiles([]); if (sent && editing?.kind === 'reply') onEditing(null) }} />
+    <SendFiles files={files} onPaste={onPaste} mentionsOf={mentionsOf} onLeft={setFiles} room={room} disappearing={disappearing} replyTo={editing?.kind === 'reply' ? editing.item.event : null} onClose={(sent) => { unsentFiles.delete(room.id); setFiles([]); if (sent && editing?.kind === 'reply') onEditing(null) }} />
   )
   if (voice) {
     return <><Recording voice={voice} onStop={() => (recording.current = null)} onEnd={(ready, thrown) => {
@@ -514,7 +514,7 @@ function Recording({ voice, onStop, onEnd }: { voice: VoiceRecorder; onStop: () 
 const MOST_FILES = 20
 
 /** `onLeft` gets the files that didn't go, so that trying again sends only those. `onClose` hears whether any did. */
-function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { files: File[]; onLeft: (files: File[]) => void; room: RoomSummary; disappearing?: number; replyTo?: string | null; onClose: (sent: boolean) => void }) {
+function SendFiles({ files, onPaste, mentionsOf, onLeft, room, disappearing, replyTo, onClose }: { files: File[]; onPaste: (event: ClipboardEvent) => void; mentionsOf: (words: string) => string[]; onLeft: (files: File[]) => void; room: RoomSummary; disappearing?: number; replyTo?: string | null; onClose: (sent: boolean) => void }) {
   const [caption, setCaption] = useState(() => unsentFiles.get(room.id)?.caption ?? '')
   const [original, setOriginal] = useState(() => unsentFiles.get(room.id)?.original ?? false)
   const [busy, setBusy] = useState(false)
@@ -539,15 +539,15 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
   const went = useRef(false)
   const open = useRef(true)
   useEffect(() => { open.current = true; return () => void (open.current = false) }, [])
-  /** A call or a notification can take the window away while they go out. Nobody has stopped them. */
-  const goesOn = useRef(false)
+  /** Only the person stops them. The window can also go because of a call, a notification, another chat or a warning. */
+  const closed = useRef(false)
   const close = () => {
     // They stay with their chat, and stand there again after the call.
     if (closedByApp() && !sending.current) return void unsentFiles.set(room.id, { files: now.current, caption, original, reply_to: answers.current })
-    goesOn.current ||= closedByApp()
-    onClose(went.current || goesOn.current)
+    closed.current ||= !closedByApp()
+    onClose(went.current || !closed.current)
   }
-  const stopped = () => !open.current && !goesOn.current
+  const stopped = () => closed.current || app.get().phase !== 'ready'
   const byLock = (count: number) => { if (app.get().phase === 'locked') leftBehind(count) }
   async function send(these = files, anyway = original) {
     if (sending.current) return
@@ -567,7 +567,7 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
           continue
         }
         if (stopped()) return byLock(these.length - index)
-        await run('timeline.send_file', { room: room.id, ...ready, disappearing, caption: words || undefined, reply_to: answers.current ?? undefined })
+        await run('timeline.send_file', { room: room.id, ...ready, disappearing, caption: words || undefined, mentions: mentionsOf(words), reply_to: answers.current ?? undefined })
         went.current = true
         words = ''
         answers.current = null
@@ -629,7 +629,7 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
           </figure>
         ))}
       </div>
-      <textarea dir="auto" rows={Math.min(4, caption.split('\n').length)} value={caption} onChange={(event) => setCaption(event.target.value)} placeholder="Add a caption" aria-label="Caption" enterKeyHint="send" onKeyDown={(event) => event.shiftKey || onEnter(send)(event)} autoFocus />
+      <textarea dir="auto" rows={Math.min(4, caption.split('\n').length)} value={caption} onChange={(event) => setCaption(event.target.value)} onPaste={onPaste} placeholder="Add a caption" aria-label="Caption" enterKeyHint="send" onKeyDown={(event) => event.shiftKey || onEnter(send)(event)} autoFocus />
       {pictures && (
         <label className="check"><input type="checkbox" checked={original} onChange={(event) => setOriginal(event.target.checked)} />
           <span>Send the original<small>It keeps what the camera wrote into it, like the place and the device.</small></span></label>

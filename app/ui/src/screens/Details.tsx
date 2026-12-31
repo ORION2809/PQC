@@ -1,7 +1,7 @@
 import { Ban, Camera, Crown, Hourglass, LogOut, MessageCircle, Pencil, ShieldAlert, ShieldCheck, ShieldQuestion, UserPlus, UserMinus, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Avatar, Button, Confirm, Dialog, Empty, Field, IconButton, Menu, onEnter, Row } from '../parts/basics'
-import { run } from '../engine'
+import { code, run } from '../engine'
 import { people, disappearChoices, keysMissing, disappearWords, shortName } from '../format'
 import { portrait } from '../media'
 import { byName, pieces } from '../names'
@@ -24,7 +24,7 @@ export function useContact(user: string | undefined) {
 
 export function Details({ room, info, onChange, onClose }: { room: RoomSummary; info: RoomInfo | null; onChange: () => Promise<void>; onClose: () => void }) {
   const [asked, setAsked] = useState(false)
-  const [asking, show] = useState<null | 'leave' | Person | { blocks: Person } | 'block' | 'rename' | 'invite' | 'timer'>(null)
+  const [asking, show] = useState<null | 'leave' | Person | { blocks: Person } | { steps: Person } | 'block' | 'rename' | 'invite' | 'timer'>(null)
   /** Counts the windows, because the same one can be opened twice. */
   const opened = useRef(0)
   const setAsking = (window: typeof asking) => {
@@ -64,13 +64,22 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
   const mine = opened.current
   const over = () => void (opened.current === mine && setAsking(null))
   const heir = info.people.find((one) => one.user_id === info.heir)
-  const leave = async () => {
+  const leave = async (blocked = false) => {
     leaving.add(room.id)
-    const left = await attempt(run('rooms.leave', { room: room.id }).then(() => true))
+    const left = await attempt(run('rooms.leave', { room: room.id }).then(() => true, (error) => {
+      if (!blocked || code(error) !== 'offline') throw error
+      // The engine deletes it as soon as it can.
+      say(`${info.name} is blocked. This chat goes as soon as there’s a connection.`)
+      return false
+    }))
     setTimeout(() => leaving.delete(room.id), 5000)
     // On a bad line they can be in another chat by now.
     if (left && openRoom.get() === room.id) openRoom.set(null)
     over()
+  }
+  const setRole = async (person: Person, admin: boolean) => {
+    await attempt(run('rooms.set_role', { room: room.id, user: person.user_id, admin }))
+    await onChange()
   }
 
   return (
@@ -116,7 +125,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
                 key={person.user_id}
                 person={person}
                 end={<span className="person-tags">{person.verified && <ShieldCheck size={15} aria-label="Verified" />}{person.blocked ? <small>Blocked</small> : person.invited ? <small>Invited</small> : person.admin ? <small>Admin</small> : null}</span>}
-                onClick={person.me ? undefined : (event) => {
+                onClick={person.me && !(person.admin && !person.role_stays && info.people.some((one) => one.admin && !one.me && !one.invited)) ? undefined : (event) => {
                   // Not the one that has the focus: a click gives it to nobody on a Mac.
                   const box = event.currentTarget.getBoundingClientRect()
                   setMenu({ person, x: box.right - 40, y: box.bottom })
@@ -132,7 +141,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
       </div>
 
       {menu && (
-        <Menu at={menu} onClose={() => setMenu(null)} entries={[
+        <Menu at={menu} onClose={() => setMenu(null)} entries={menu.person.me ? [{ icon: Crown, label: 'No longer be admin', run: () => setAsking({ steps: menu.person }) }] : [
           { icon: MessageCircle, label: 'Send a message', run: async () => {
             // On a bad line they can be in another chat by the time there is one.
             const waits = stillWaits()
@@ -140,7 +149,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
             if (made && waits()) void openChat(made.room)
           } },
           { icon: ShieldCheck, label: 'Verify', run: () => void attempt(run('trust.verify', { user: menu.person.user_id })) },
-          info.can.set_roles && !menu.person.role_stays ? { icon: Crown, label: menu.person.admin ? 'No longer admin' : 'Make admin', run: async () => { await attempt(run('rooms.set_role', { room: room.id, user: menu.person.user_id, admin: !menu.person.admin })); await onChange() } } : null,
+          info.can.set_roles && !menu.person.role_stays ? { icon: Crown, label: menu.person.admin ? 'No longer admin' : 'Make admin', run: () => (menu.person.admin ? setRole(menu.person, false) : setAsking({ steps: menu.person })) } : null,
           info.can.remove && !menu.person.admin ? { icon: UserMinus, label: 'Remove from group', danger: true, run: () => setAsking(menu.person) } : null,
           menu.person.blocked
             ? { icon: Ban, label: 'Unblock', run: async () => { await attempt(run('people.block', { user: menu.person.user_id, on: false })); await onChange() } }
@@ -156,11 +165,19 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
         <Confirm title={`Block ${other.name ?? shortName(other.user_id)}?`} action="Block" danger onDone={async (yes) => {
           if (!yes) return setAsking(null)
           // The chat goes only when they are blocked. Or they'd write again, and nobody expects it.
-          if (await attempt(run('people.block', { user: other.user_id, on: true }).then(() => true))) await leave()
+          if (await attempt(run('people.block', { user: other.user_id, on: true }).then(() => true))) await leave(true)
           else over()
         }}>
           <p>You won’t see messages, invitations or calls from them. This chat goes from your devices, and it doesn’t come back when you unblock them in Settings.</p>
           <p>They aren’t told that you blocked them, but they see that you left this chat. In groups that you’re both in, they still see what you write.</p>
+        </Confirm>
+      )}
+      {asking && typeof asking === 'object' && 'steps' in asking && (
+        <Confirm title={asking.steps.me ? 'No longer be admin?' : `Make ${asking.steps.name ?? shortName(asking.steps.user_id)} an admin?`} action={asking.steps.me ? 'Give it up' : 'Make admin'} onDone={async (yes) => {
+          if (yes) await setRole(asking.steps, !asking.steps.me)
+          over()
+        }}>
+          <p>{asking.steps.me ? 'Only another admin can make you one again.' : 'They can add and remove people, and change everything about this group. An admin can’t always take that back.'}</p>
         </Confirm>
       )}
       {asking && typeof asking === 'object' && 'blocks' in asking && (

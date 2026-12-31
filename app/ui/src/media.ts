@@ -224,6 +224,10 @@ export async function portrait(file: File): Promise<{ picture: string; mime: str
  */
 export async function prepare(file: File, original = false): Promise<{ ready: Ready; clean: boolean }> {
   const mime = file.type || 'application/octet-stream'
+  // Before it's read: a long film fills the memory of a phone, and the page would be gone without a word.
+  const limit = (await run<number | null>('media.limit').catch(() => null)) ?? 380 * 1024 * 1024
+  // A photo gets smaller on its way.
+  if (file.size > (mime.startsWith('image/') && !original ? 4 * limit : limit)) throw { code: 'too_big', message: `Files can be up to ${Math.floor(limit / 1024 / 1024)} MB.` }
   const bytes = new Uint8Array(await file.arrayBuffer().catch(() => { throw { code: 'file', message: 'That file can’t be read.' } }))
   const kind = kindOf(bytes)
   const video = mime.startsWith('video/') || ((kind === 'mp4' || kind === 'webm') && !mime.startsWith('audio/'))

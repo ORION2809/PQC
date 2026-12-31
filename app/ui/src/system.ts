@@ -124,7 +124,8 @@ const KINDS: Record<string, string> = {
 export function watchDrops(take: (files: File[], unread: number) => void) {
   if (!inApp || PHONE || !/Linux/.test(navigator.userAgent)) return () => {}
   const stop = import('@tauri-apps/api/event').then(({ listen }) => listen<string[]>('dropped', async ({ payload: names }) => {
-    if (!names.length || document.querySelector(OPEN_WINDOWS)) return
+    // Whoever drops a second photo while the first one still stands there wants to send both.
+    if (!names.length || [...document.querySelectorAll(OPEN_WINDOWS)].some((one) => !one.querySelector('.file-previews'))) return
     const { invoke } = await import('@tauri-apps/api/core')
     const read = await Promise.all(names.map((name, index) =>
       invoke<ArrayBuffer>('read_dropped', { index }).then((bytes) => [new File([bytes], name, { type: KINDS[name.slice(name.lastIndexOf('.') + 1).toLowerCase()] ?? '' })], () => []),
@@ -140,6 +141,8 @@ export const inView = () => (PHONE ? document.visibilityState === 'visible' : do
 
 /** Windows that lie over everything else, like the settings or a picture. */
 export const OPEN_WINDOWS = 'dialog[open]:not(.incoming)'
+/** Whether one of them covers the chat that is open, or its details do on a phone. Nobody reads it then. */
+export const isCovered = () => Boolean(document.querySelector('.viewer[open], .dialog.wide[open]') || (matchMedia('(max-width: 760px)').matches && document.querySelector('.details')))
 /** Before something that the person asked for would show behind them. As if they had pressed Escape. */
 export const closeWindows = () => {
   closing = true

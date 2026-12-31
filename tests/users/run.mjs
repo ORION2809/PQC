@@ -51,7 +51,15 @@ function finding(one) {
   say(one.private ? `!! held back: something for the security review` : `!! ${one.check}: ${one.words}${one.device ? ` [${one.device}]` : ''}`)
 }
 
-hooks.strange = (g, room, text) => finding({ check: 'stranger', words: 'The app says that nobody let somebody into the group', device: g.name, room: names.get(room), seen: { text: text.split('\n')[0], log: g.said?.(/Nobody let/) } })
+hooks.strange = (g, room, text) => finding({ check: 'stranger', words: 'The app says that nobody let somebody into the group', device: g.name, room: names.get(room), seen: { text: text.split('\n')[0], log: g.said?.(/Nobody let/), ...whoCame(room, g.owner.user) } })
+/** Who came into a chat, who asked them and when, and what this person's devices know of it. */
+function whoCame(room, user) {
+  try {
+    const members = world.ask(`select e.sender who, e.state_key whom, e.origin_server_ts at, j.json json from events e join event_json j using (event_id) where e.room_id = '${room}' and e.type = 'm.room.member' and e.rejection_reason is null order by e.stream_ordering`)
+    const people = world.ask(`select content from room_account_data where room_id = '${room}' and user_id = '${user}' and account_data_type = 'io.github.orion2809.people'`)[0]?.content
+    return { members: members.map((one) => `${new Date(one.at).toISOString().slice(11, 23)} ${one.who} ${JSON.parse(one.json).content.membership} ${one.whom}`), people: people && JSON.parse(people) }
+  } catch (error) { return { members: String(error).slice(0, 100) } }
+}
 // ------------------------------------------------- names that also hold when a round is played again
 const names = new Map()
 const made = new Map()

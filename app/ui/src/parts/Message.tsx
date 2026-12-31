@@ -368,7 +368,7 @@ export async function save(file: FileInfo) {
   if (beingSaved.has(key)) return say(words)
   beingSaved.add(key)
   const slow = setTimeout(() => say(words), 1500)
-  const url = await attempt(mediaUrl(file.source, 'application/octet-stream', file.info?.size))
+  const url = await attempt(mediaUrl(file.source, file.info?.mimetype, file.info?.size))
   clearTimeout(slow)
   if (url) await attempt(fetch(url).then((answer) => answer.blob()).then((bytes) => saveFile(file.name, bytes)))
   beingSaved.delete(key)

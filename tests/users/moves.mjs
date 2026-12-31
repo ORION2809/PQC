@@ -307,7 +307,11 @@ export const MOVES = {
   },
   role: {
     often: 0.3, async plan(g, c) { const room = c.dice.pick((await chats(g)).filter((one) => !one.direct && one.people > 1)); return room && { room: room.id, nth: c.dice.between(0, 5), to: c.dice.pick(['Make admin', 'No longer admin']) } },
-    async go(g, { room, nth, to }) { await person(g, room, nth, to) },
+    async go(g, { room, nth, to }) {
+      await person(g, room, nth, to)
+      const question = g.page.getByRole('dialog').getByRole('button', { name: 'Make admin' })
+      if (to === 'Make admin' && await until(() => question.count(), 2000)) await question.click()
+    },
   },
   rename: {
     often: 0.3, async plan(g, c) { const room = c.dice.pick((await chats(g)).filter((one) => !one.direct)); return room && { room: room.id, name: `${c.dice.pick(GROUPS)} ${c.dice.between(10, 99)}` } },

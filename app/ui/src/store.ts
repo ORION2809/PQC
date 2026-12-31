@@ -627,6 +627,7 @@ function forget() {
   answers.clear()
   if (app.get().phase === 'locked') for (const waiting of unsentVoices.values()) voicesLeft += waiting.length
   unsentVoices.clear()
+  if (app.get().phase === 'locked') for (const { files } of unsentFiles.values()) leftBehind(files.length)
   unsentFiles.clear()
   if (app.get().phase === 'locked') changesLeft += halfChanged.size
   halfChanged.clear()

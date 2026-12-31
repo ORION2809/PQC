@@ -566,11 +566,14 @@ impl Active {
             }
             let joined = there.joined_rooms.iter().any(|one| one == id);
             match (before, gone.contains_key(id)) {
-                // It was left, and the server never heard of it, but the others did.
+                // It was left, and the server never heard of it, but the others did. Or it's the chat with
+                // someone who was blocked without a connection.
                 (RoomState::Joined, true)
-                    if joined && gone[id].announced && gone[id].next == NOT_YET =>
+                    if joined
+                        && gone[id].next == NOT_YET
+                        && (gone[id].announced || rooms::is_with_blocked(&room).await) =>
                 {
-                    match self.delete_chat(&room, true).await {
+                    match self.delete_chat(&room, gone[id].announced).await {
                         Ok(()) => changed = true,
                         Err(error) => tracing::info!("A chat is left later: {error}"),
                     }
