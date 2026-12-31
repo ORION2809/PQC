@@ -6869,6 +6869,27 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { line.late = null; for (const g of [ann, ben]) await ask(g, 'calls.leave').catch(() => {}); await until(async () => !(await ben.look()).incoming, 20_000) }
     },
   },
+  B476: {
+    words: 'A message arrives while the phone’s disk is full, and the server goes away right after that: the message never shows on the phone',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], `Full ${Date.now() % 1000}`), seen = { missing: [] }
+      const say = (text) => ask(ann, 'timeline.send', { room, text, mentions: [] })
+      await ask(ann, 'timeline.open', { room }); await say('Begin')
+      const has = async (text) => (await ask(ben, 'timeline.open', { room })).items?.some((one) => one.text === text)
+      if (!(await until(() => has('Begin'), 20_000))) return { there: null, seen }
+      const sent = []
+      for (let round = 1; round <= Number(process.env.NACRE_ROUNDS ?? 4); round++) {
+        ben.engine.fullDisk(true); await wait(500 * round)
+        for (const n of [1, 2]) { sent.push(`Round ${round}, ${n}`); await say(sent.at(-1)); await wait(1200) }
+        await c.world.stopServer(); await wait(1500)
+        ben.engine.fullDisk(false); await wait(1000); await c.world.startServer()
+        sent.push(`Round ${round}, after`); await until(() => say(sent.at(-1)).then(() => true, () => false), 20_000)
+        await until(() => has(sent.at(-1)), 40_000)
+      }
+      await until(async () => { seen.missing = []; for (const text of sent) if (!(await has(text))) seen.missing.push(text); return !seen.missing.length }, 15_000)
+      return { there: seen.missing.length > 0, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

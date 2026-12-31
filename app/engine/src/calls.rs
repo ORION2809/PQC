@@ -81,6 +81,8 @@ const RING_WAITS: Duration = Duration::from_secs(20);
 /// Meanwhile the server is asked for it, and what it says holds until the chat says more.
 const RING_ASKS_EVERY: Duration = Duration::from_secs(2);
 const HOLDS_FOR: Duration = Duration::from_secs(2 * 60);
+/// Nothing that another device says about a call keeps the next word waiting for longer.
+const MESSAGE_TAKES: Duration = Duration::from_secs(45);
 /// So many calls of one person ring within a minute.
 const RINGS_A_MINUTE: usize = 5;
 const MINUTE: Duration = Duration::from_secs(60);
@@ -1167,10 +1169,11 @@ impl Engine {
                     continue;
                 };
                 let kind = message.raw.get_field::<String>("type").ok().flatten();
-                if let Err(reason) = engine
-                    .receive(&active, kind.as_deref(), &message.raw, &info)
-                    .await
-                {
+                // Whatever holds one of them up, the next one can be a ring.
+                let work = engine.receive(&active, kind.as_deref(), &message.raw, &info);
+                let done =
+                    tokio::time::timeout(MESSAGE_TAKES, crate::long("a word on a call", work));
+                if let Err(reason) = done.await.unwrap_or(Err("it took too long")) {
                     tracing::warn!("Ignored a call message: {reason}");
                 }
             }
@@ -1294,17 +1297,19 @@ impl Engine {
                 () = asks => (),
             }
         };
+        let is_there = crate::long("who rings", is_there);
         if tokio::time::timeout(RING_WAITS, is_there).await.is_err() {
             tracing::warn!("Someone rang without a call");
             return;
         }
         // Don't trust a far-off end.
         let latest = now() + RING_FOR.as_millis() as u64;
+        let name = crate::long("the name of a chat", crate::rooms::name(room)).await;
         self.emit(
             "calls.ringing",
             json!({
                 "room": room.room_id(),
-                "room_name": crate::rooms::name(room).await,
+                "room_name": name,
                 "event": ring.event,
                 "call": ring.call,
                 "from": caller.user,
