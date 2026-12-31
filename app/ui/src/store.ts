@@ -585,11 +585,15 @@ async function loadRooms() {
   run<Absence[]>('account.absences').then((all) => mine === life && absences.set(all), () => {})
 }
 
+/** Until the engine has heard that this page is new. It locks then, if there is a passcode. */
+let newPage = true
+
 export async function refresh() {
   // Now, and not when the answer comes: news can show the chats before that, and someone opens one.
   openedNow.clear()
-  const answer = await attempt(run<AppState>('app.start'))
-  if (!answer) {
+  const answer = await attempt(run<AppState>('app.start', { new_page: newPage }))
+  if (answer) newPage = false
+  else {
     // Nothing is lost: the account is still there. Perhaps the connection is back in a moment.
     if (app.get().phase === 'starting') setTimeout(() => void refresh(), 5000)
     return

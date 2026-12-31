@@ -24,7 +24,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{Active, Engine, Result, clock::there};
+use crate::{
+    Active, Engine, Result,
+    clock::{there, to_sign},
+};
 
 const NAME: &str = "io.github.orion2809.name";
 /// An event with nothing else in it, for when somebody gave themselves a new name.
@@ -167,7 +170,7 @@ pub(crate) async fn call_oneself(client: &Client, name: &str, is_new: bool) -> R
 
 /// Later than what was said last, also if the clock went back since.
 fn now_or_later(own: &UserId) -> u64 {
-    there().max(said_by(own, own).map_or(0, |last| last.at + 1))
+    to_sign().max(said_by(own, own).map_or(0, |last| last.at + 1))
 }
 
 /// This user has a new picture, or none any more.

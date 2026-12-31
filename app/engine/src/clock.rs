@@ -38,6 +38,21 @@ pub(crate) fn there_for_sure() -> Option<u64> {
     Some(now().saturating_add_signed(ahead))
 }
 
+/// The time for something that this user signs. What seems to be from tomorrow counts for nobody, and this
+/// device would take everyone else's words for older until then. So if the clock here is ahead of the
+/// server's by days, the server's counts: the earlier one can only make the words count for less.
+pub(crate) fn to_sign() -> u64 {
+    signed_at(now(), server_clock::ahead())
+}
+
+fn signed_at(now: u64, ahead: Option<i64>) -> u64 {
+    let ahead = match ahead {
+        Some(days_behind) if days_behind < -TOO_FAR => days_behind,
+        ahead => believed(ahead),
+    };
+    now.saturating_add_signed(ahead)
+}
+
 /// A time by the server's clock as the clock here shows it at that moment.
 pub(crate) fn here(there: u64) -> u64 {
     there.saturating_add_signed(-ahead())
@@ -94,5 +109,15 @@ mod tests {
         assert_eq!(believed(Some(6 * 3_600_000)), 6 * 3_600_000);
         assert_eq!(believed(Some(i64::MAX)), 0);
         assert_eq!(believed(Some(-40 * 24 * 3_600_000)), 0);
+    }
+
+    #[test]
+    fn nothing_is_signed_for_next_month() {
+        const DAY: i64 = 24 * 3_600_000;
+        let now = 100 * DAY as u64;
+        assert_eq!(signed_at(now, Some(-30 * DAY)), 70 * DAY as u64);
+        assert_eq!(signed_at(now, Some(30 * DAY)), now);
+        assert_eq!(signed_at(now, Some(DAY)), 101 * DAY as u64);
+        assert_eq!(signed_at(now, None), now);
     }
 }

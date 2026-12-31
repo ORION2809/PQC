@@ -55,7 +55,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     Active, Engine, Error, Result,
-    clock::{there, there_for_sure},
+    clock::{there, there_for_sure, to_sign},
     names::Picture,
     rooms,
 };
@@ -550,7 +550,7 @@ pub(crate) async fn call_it(room: &Room, name: &str) -> Result<()> {
         let last = book.named.as_ref().map_or(0, |named| named.at);
         book.named = Some(Named {
             name: name.trim().to_owned(),
-            at: there().max(last + 1),
+            at: to_sign().max(last + 1),
         });
         book.named_here = true;
     })
@@ -568,7 +568,7 @@ pub(crate) async fn name(room: &Room) -> Option<String> {
 pub(crate) async fn picture_it(room: &Room, picture: Picture) -> Result<()> {
     change(room, |book| {
         let last = book.pictured.as_ref().map_or(0, |known| known.at);
-        let at = there().max(last + 1);
+        let at = to_sign().max(last + 1);
         book.pictured = Some(Pictured { picture, at });
         book.pictured_here = true;
     })

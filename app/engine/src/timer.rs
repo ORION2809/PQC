@@ -17,7 +17,12 @@ use matrix_sdk::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Result, clock::there, disappearing::LONGEST, rooms::DISAPPEARING};
+use crate::{
+    Result,
+    clock::{there, to_sign},
+    disappearing::LONGEST,
+    rooms::DISAPPEARING,
+};
 
 /// In the content of each message in a chat where somebody has set it.
 pub(crate) const TIMER: &str = "io.github.orion2809.timer";
@@ -81,7 +86,7 @@ pub(crate) async fn set(room: &Room, seconds: u64) -> Result<()> {
     let last = said(room).await?.map_or(0, |last| last.at);
     let said = Said {
         seconds,
-        at: there().max(last + 1),
+        at: to_sign().max(last + 1),
     };
     let told = room.send_raw(NEW_TIMER, json!({ TIMER: &said }));
     match crate::error::soon(told).await {

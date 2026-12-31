@@ -357,6 +357,59 @@ async fn an_admin_who_was_away_can_invite_somebody_again() {
     carol.sees(&room, "Welcome back").await;
 }
 
+/// An admin says whom they let in before that person is there. Once the admin is out, that word brings
+/// nobody in any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_is_out_lets_nobody_in_who_comes_later() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let ((alice, alice_id, _), (bob, bob_id, _), (carol, carol_id, _), (eve, eve_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&line.address, "carol"),
+        register(&server, "eve")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    let admin = json!({ "room": room, "user": carol_id, "admin": true });
+    alice.run("rooms.set_role", admin).await;
+    let there = json!({ "room": room });
+    carol
+        .until("her role", "rooms.info", there, |info| {
+            let all = info["people"].as_array().unwrap();
+            all.iter()
+                .any(|one| one["user_id"] == *carol_id && one["admin"] == true)
+        })
+        .await;
+
+    // The invitation never gets to the server, but her word does.
+    line.set(|request| request.contains("/invite").then(|| (502, json!({}))));
+    let who = json!({ "room": room, "user": eve_id });
+    assert_ne!(code(&carol, "rooms.invite", who).await, "fine");
+    let forged = ByHand::new(&server, &alice_id).await;
+    let place = format!("rooms/{room}/state/io.github.orion2809.people/{carol_id}");
+    let said = forged.ask("GET", &place, Value::Null).await;
+    assert!(said["words"].as_str().unwrap().contains(&eve_id));
+    // They have read it.
+    for one in [&alice, &bob] {
+        assert_eq!(says(one, &room, "Is anybody coming?").await, "fine");
+    }
+
+    let carol_is_out = json!({ "room": room, "user": carol_id });
+    alice.run("rooms.remove", carol_is_out).await;
+    are_there(&[&alice, &bob], &room, 2).await;
+    let invite = json!({ "user_id": eve_id });
+    forged
+        .ask("POST", &format!("rooms/{room}/invite"), invite)
+        .await;
+    comes(&eve, &room).await;
+    are_there(&[&alice, &bob], &room, 3).await;
+    for one in [&alice, &bob] {
+        assert_eq!(strangers(one, &room).await, json!([eve_id]));
+        assert_eq!(says(one, &room, "Not for Eve").await, "not_let_in");
+    }
+    never_reads(&eve, &room, "Not for Eve").await;
+}
+
 /// The other devices of someone who accepted an invitation didn't see it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_device_knows_who_belongs_in_a_group() {
