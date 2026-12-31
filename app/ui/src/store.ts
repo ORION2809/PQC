@@ -258,7 +258,7 @@ export function shorten(room: string) {
 
 /** Whoever comes back to a chat goes on where they stopped, so what is new is loaded before the chat
  *  shows. For very much, or when it takes long, it begins at the end. */
-const NEW_AT_MOST = 300
+export const NEW_AT_MOST = 300
 const NEW_WAITS = 1500
 async function loadNew(room: string) {
   const { unread = 0 } = rooms.get()?.find((one) => one.id === room) ?? {}

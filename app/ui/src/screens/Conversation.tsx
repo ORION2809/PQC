@@ -10,7 +10,7 @@ import { countsAsUnread, gist, isBubble, people, day, keysOf, withDays, OVER, sh
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
 import { inView } from '../system'
-import { type Absence, absences, app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, markRead, openChat, openRoom, say, shorten, stillWaits, today, typing, useStore, wantedEvent } from '../store'
+import { type Absence, absences, app, attempt, chats, connection, draftOf, identities, keepDraft, loadOlder, markRead, NEW_AT_MOST, openChat, openRoom, say, shorten, stillWaits, today, typing, useStore, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -628,10 +628,13 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
   )
 }
 
-/** Where the messages begin that nobody has read here, or -1. The oldest can be missing on this device. */
+/** Where the messages begin that nobody has read here, or -1. The oldest can be missing on this device, or
+ *  still be loading on a slow one. Then it's the first one that's there: at the end, all would count as read. */
 function firstNew(shown: Item[], unread: number) {
+  if (!unread || unread > NEW_AT_MOST) return -1
   let left = unread
-  return left ? shown.findLastIndex((item) => countsAsUnread(item) && !--left) : -1
+  const first = shown.findLastIndex((item) => countsAsUnread(item) && !--left)
+  return first < 0 ? shown.findIndex(countsAsUnread) : first
 }
 
 type Place = { height: number; top: number; row: HTMLElement | null; rowAt: number; first?: string }
