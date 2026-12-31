@@ -673,7 +673,14 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
         return Ok(());
     }
     for room in client.joined_rooms() {
-        change(&room, |book| book.from_before = true).await?;
+        // This can have failed at the first start, for example because the disk was full. What is known of a
+        // group since then isn't from before.
+        change(&room, |book| {
+            if *book == Book::default() {
+                book.from_before = true;
+            }
+        })
+        .await?;
     }
     save(client, STARTED, &true).await
 }
