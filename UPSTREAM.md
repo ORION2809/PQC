@@ -62,6 +62,7 @@ Changed:
 
 - `Cargo.lock`
 - `Cargo.toml`
+- `bindings/matrix-sdk-crypto-ffi/src/lib.rs`
 - `bindings/matrix-sdk-ffi/src/qr_code.rs`
 - `crates/matrix-sdk-base/Cargo.toml`
 - `crates/matrix-sdk-base/src/client.rs`

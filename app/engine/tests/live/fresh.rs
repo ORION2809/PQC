@@ -184,6 +184,10 @@ async fn a_new_backup_isnt_for_a_device_that_nobody_speaks_of() {
         })
         .await;
     tablet.run("app.unlock", passcode).await;
+    // With a new key to keep it sees that the backup from before isn't there any more.
+    let own = group(&tablet, &[]).await;
+    let send = json!({ "room": own, "text": "Something new" });
+    tablet.run("timeline.send", send).await;
     sleep(Duration::from_secs(6)).await;
     let now = tablet.run("trust.protection", json!({})).await;
     assert_eq!(now["backup"], false, "the tablet has it: {now:#}");

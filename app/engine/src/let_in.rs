@@ -279,7 +279,7 @@ struct Book {
     /// for this device, but not for saying it to the others.
     #[serde(default)]
     late: BTreeSet<OwnedUserId>,
-    /// Those who are only known to belong here because these said so.
+    /// Those who are only known to belong here because these said so first.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     through: BTreeMap<OwnedUserId, BTreeSet<OwnedUserId>>,
     /// Who went, while nobody has looked yet at whom they let in before that.
@@ -333,18 +333,21 @@ impl Book {
             .any(|all| all.contains(user))
     }
 
-    /// Take in what somebody says, and note who said it.
-    fn take_in(&mut self, by: &UserId, own: &UserId, words: &Words) {
+    /// Take in what somebody says, and note by whose word that is. A note of the user's own devices can
+    /// rest on what others said as well, and this device's own one comes back to it.
+    fn take_in(&mut self, by: &UserId, own: &UserId, words: &Words, heard: &Who) {
         let before = self.words.clone();
         self.words.take_in(words);
+        let by: BTreeSet<OwnedUserId> = if by == own {
+            heard.keys().cloned().collect()
+        } else {
+            BTreeSet::from([by.to_owned()])
+        };
         for user in words.inside.keys() {
-            if by == own {
+            if by.is_empty() {
                 self.through.remove(user);
             } else if self.words.has(user) && !before.has(user) {
-                let by = BTreeSet::from([by.to_owned()]);
-                self.through.insert(user.clone(), by);
-            } else if let Some(others) = self.through.get_mut(user) {
-                others.insert(by.to_owned());
+                self.through.insert(user.clone(), by.clone());
             }
         }
     }
@@ -360,9 +363,8 @@ impl Book {
         }
         loop {
             let mut out = Vec::new();
-            for (user, by) in &mut self.through {
-                by.retain(|one| !wrong.contains(one));
-                if by.is_empty() {
+            for (user, by) in &self.through {
+                if !by.is_disjoint(&wrong) {
                     out.push(user.clone());
                 }
             }
@@ -1463,7 +1465,7 @@ async fn learn_from(
                 book.pictured = Some(pictured);
                 book.pictured_here = false;
             }
-            book.take_in(&user, own, &said.words);
+            book.take_in(&user, own, &said.words, &said.heard);
             if user == own {
                 book.settle();
             }
