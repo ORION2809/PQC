@@ -836,17 +836,21 @@ mod tests {
             let all = index.index.searchable_segment_metas().unwrap();
             // The new ones don't pile up, since each has files of its own.
             assert!(all.len() < 5, "{}", all.len());
-            all.iter().filter(|one| one.num_docs() > 400).map(|one| one.id()).collect()
+            // Up to about 430 messages count as few, see `min_layer_size`.
+            all.iter().filter(|one| one.num_docs() > 600).map(|one| one.id()).collect()
         };
-        let before = long(&index);
-        assert!(!before.is_empty());
+        let mut last = long(&index);
+        assert!(!last.is_empty());
+        // How the threads shared the old ones is chance, so a part or two may still be put
+        // together with another. But not again with each message.
+        let mut changes = 0;
         for at in 0..100 {
             index.execute(add(format!("new{at}"))).unwrap();
+            let now = long(&index);
+            changes += usize::from(now != last);
+            last = now;
         }
-        // How the threads shared the old ones is chance. A part that was just short
-        // of being a long one may have grown by the new ones.
-        let after = long(&index);
-        assert!(before.iter().all(|one| after.contains(one)), "{before:?} {after:?}");
+        assert!(changes < 5, "the long ones were written {changes} times");
         assert_eq!(index.search("wordnew99", 5, None).unwrap().events.len(), 1);
     }
 
