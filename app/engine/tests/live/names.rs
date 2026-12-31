@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{Between, ByHand, Device, chat, forger::Liar, group, register, server};
+use super::{Between, ByHand, Device, ask, chat, forger::Liar, group, register, server, token_of};
 
 /// Wherever the server says what somebody is called.
 fn swap(answer: &mut Value, one: &str, other: &str) {
@@ -277,6 +277,41 @@ async fn the_name_of_a_group_doesnt_get_lost() {
     says_the_name(&alices, &room, "The boat").await;
 }
 
+/// The only admin leaves. Whoever is admin then gives the group another name.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_admin_can_give_a_group_another_name() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&carol, &carol_id), (&bob, &bob_id)]).await;
+    alice.run("rooms.leave", json!({ "room": room })).await;
+    let there = json!({ "room": room });
+    carol
+        .until("that she's admin", "rooms.info", there, |info| {
+            let people = info["people"].as_array().unwrap();
+            people.len() == 2
+                && people
+                    .iter()
+                    .any(|one| one["user_id"] == *carol_id && one["admin"] == true)
+        })
+        .await;
+    carol
+        .run("rooms.change", json!({ "room": room, "name": "Not alone" }))
+        .await;
+    for one in [&carol, &bob] {
+        one.until(
+            "the new name",
+            "rooms.info",
+            json!({ "room": room }),
+            |info| info["name"] == "Not alone",
+        )
+        .await;
+    }
+}
+
 /// Bob is no admin, and his server lets him give the group another name all the same.
 #[tokio::test(flavor = "multi_thread")]
 async fn whoever_may_not_name_a_group_doesnt_name_it_for_others() {
@@ -290,10 +325,10 @@ async fn whoever_may_not_name_a_group_doesnt_name_it_for_others() {
     let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
     says(&bob, &room, "Hello").await;
     alice.sees(&room, "Hello").await;
-    let hand = ByHand::new(&server, &bob_id).await;
+    let token = token_of(&server, &bob_id).await;
     let signed = async || {
-        let words = format!("rooms/{room}/state/io.github.orion2809.people/{bob_id}");
-        hand.ask("GET", &words, json!({})).await.to_string()
+        let words = format!("/rooms/{room}/state/io.github.orion2809.people/{bob_id}");
+        ask(&server, &token, &words).await.1.to_string()
     };
     let before = signed().await;
 

@@ -6,14 +6,16 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use matrix_sdk::{SqliteStateStore, StateStore};
 use nacre_engine::vault::Vault;
 use serde_json::{Value, json};
 
-use super::{ByHand, Device, PASSWORD, find, forger::Liar, group, register, server};
+use super::{
+    Anyone, Between, ByHand, Device, PASSWORD, find, forger::Liar, group, register, server,
+};
 
 async fn code(device: &Device, command: &str, args: Value) -> &'static str {
     match device.engine.dispatch(command, args).await {
@@ -280,6 +282,79 @@ async fn the_server_cant_hide_that_somebody_is_out() {
     })
     .await;
     assert_eq!(says(&bob, &room, "Not for them").await, "not_let_in");
+}
+
+/// Mallory is no admin, and tells everybody that Bob is out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_cant_say_that_somebody_is_out() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, _), mallory) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        Anyone::new(&server)
+    );
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    let invite = json!({ "room": room, "user": mallory.user });
+    alice.run("rooms.invite", invite).await;
+    mallory.join(&room).await;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let out = json!({ "user": bob_id, "at": now.as_millis() as u64 });
+    mallory.send(&room, "io.github.orion2809.out", out).await;
+    let words = json!({ "msgtype": "m.text", "body": "Bob is out" });
+    mallory.send(&room, "m.room.message", words).await;
+    alice.sees(&room, "Bob is out").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    all_belong(&alice, &room).await;
+    assert_eq!(says(&alice, &room, "No, he isn't").await, "fine");
+    bob.sees(&room, "No, he isn't").await;
+}
+
+/// Somebody came and went twice, and the admin who invites them now has heard of it only once.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admin_who_was_away_can_invite_somebody_again() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&line.address, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    let admin = json!({ "room": room, "user": bob_id, "admin": true });
+    alice.run("rooms.set_role", admin).await;
+    let there = json!({ "room": room });
+    bob.until("his role", "rooms.info", there, |info| {
+        let all = info["people"].as_array().unwrap();
+        all.iter()
+            .any(|one| one["user_id"] == *bob_id && one["admin"] == true)
+    })
+    .await;
+
+    // He's away, and so much is said meanwhile that he gets only the end of it.
+    line.set(|_| Some((502, json!({}))));
+    let who = json!({ "room": room, "user": carol_id });
+    for _ in 0..2 {
+        alice.run("rooms.remove", who.clone()).await;
+        alice.run("rooms.invite", who.clone()).await;
+        comes(&carol, &room).await;
+    }
+    alice.run("rooms.remove", who.clone()).await;
+    for number in 0..30 {
+        assert_eq!(
+            says(&alice, &room, &format!("Number {number}")).await,
+            "fine"
+        );
+    }
+    line.set(|_| None);
+    are_there(&[&bob], &room, 2).await;
+
+    bob.run("rooms.invite", who).await;
+    comes(&carol, &room).await;
+    are_there(&[&alice, &bob], &room, 3).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    all_belong(&alice, &room).await;
+    assert_eq!(says(&alice, &room, "Welcome back").await, "fine");
+    carol.sees(&room, "Welcome back").await;
 }
 
 /// The other devices of someone who accepted an invitation didn't see it.

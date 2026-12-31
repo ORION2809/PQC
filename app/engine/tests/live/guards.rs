@@ -278,6 +278,72 @@ async fn plain_text_from_the_server_is_neither_quoted_nor_found() {
         .run("timeline.search", json!({ "query": "Transfer" }))
         .await;
     assert_eq!(found["results"], json!([]));
+    // In the chat stands that somebody wrote without protection, and not what.
+    let shown = alice.run("timeline.open", json!({ "room": room })).await;
+    let shown = shown["items"].as_array().unwrap();
+    let one = shown.iter().find(|one| one["event"] == *plain).unwrap();
+    assert_eq!(one["kind"], "unprotected", "{one:#}");
+    let list = alice.run("rooms.list", json!({})).await;
+    for all in [&json!(shown), &list] {
+        assert!(!all.to_string().contains("Transfer everything"), "{all:#}");
+    }
+}
+
+/// Bob says yes to one of two questions, and the server shows Carol the other one in its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_stays_with_its_question() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let liar = Liar::new(&line.address).await;
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&liar.address, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    line.set(|_| Some((502, json!({}))));
+    let hand = ByHand::new(&server, &bob_id).await;
+    let mut asked = Vec::new();
+    for text in ["Do you like cake?", "Shall we sell the house?"] {
+        let send = json!({ "room": room, "text": text });
+        alice.run("timeline.send", send).await;
+        alice.sees(&room, text).await;
+        let id = bob.sees(&room, text).await["event"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let place = format!("rooms/{room}/event/{id}");
+        let event = hand.ask("GET", &place, Value::Null).await;
+        let sealed = event["content"].clone();
+        asked.push((id, sealed));
+    }
+    let answer = json!({ "room": room, "text": "Yes!", "reply_to": asked[0].0 });
+    bob.run("timeline.send", answer).await;
+    bob.sees(&room, "Yes!").await;
+
+    let (one, other) = (asked[0].clone(), asked[1].clone());
+    liar.tell(move |_, answer| {
+        fn swap(answer: &mut Value, all: &[(&str, &Value)]) {
+            match answer {
+                Value::Array(list) => list.iter_mut().for_each(|one| swap(one, all)),
+                Value::Object(map) => {
+                    let id = map.get("event_id").and_then(Value::as_str);
+                    let new = all.iter().find(|(name, _)| Some(*name) == id);
+                    match new.filter(|_| map.contains_key("content")) {
+                        Some((_, sealed)) => drop(map.insert("content".into(), (*sealed).clone())),
+                        None => map.values_mut().for_each(|one| swap(one, all)),
+                    }
+                }
+                _ => (),
+            }
+        }
+        swap(answer, &[(&one.0, &other.1), (&other.0, &one.1)]);
+    });
+    line.set(|_| None);
+    let shown = carol.sees(&room, "Yes!").await;
+    assert_eq!(shown["reply"]["content"]["kind"], "another", "{shown:#}");
+    let shown = shown.to_string();
+    assert!(!shown.contains("house"), "{shown}");
 }
 
 /// Without encryption on the way, anyone in between could read the password.
