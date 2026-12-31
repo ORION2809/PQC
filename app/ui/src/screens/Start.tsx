@@ -3,7 +3,7 @@ import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } fr
 import { Button, Cancel, Confirm, Dialog, Field, Mark, useHeld } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { unlock } from '../lock'
-import { app, attempt, kept, newRecovery, recoveryInSettings, recoveryKept, refresh, say, signOut, useSecretOnScreen, useStore } from '../store'
+import { app, attempt, connection, kept, newRecovery, recoveryInSettings, recoveryKept, recoveryLater, refresh, rooms, say, signOut, usePart, useSecretOnScreen, useStore } from '../store'
 import { shortName } from '../format'
 import type { AppState } from '../types'
 import { clearCopy, clearOnReturn, copySecret, saveFile } from '../system'
@@ -195,6 +195,9 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
   const keeps = useKeeps()
   const [waits, setWaits] = useState(false)
   const [has, setHas] = useState(false)
+  /** It needs the server, and what is on this device doesn't. */
+  const offline = useStore(connection) === 'offline'
+  const hasChats = usePart(rooms, (all) => Boolean(all?.length))
   const parts = key?.split(' ') ?? []
   const last = parts.slice(-1)[0] ?? ''
 
@@ -207,8 +210,8 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
     try {
       made = (await run<{ recovery_key: string }>('trust.create_recovery', { without_old: withoutOld })).recovery_key
     } catch (error) {
-      // Once it began, the old key may be gone, so a new one has to be made. So it does when the app locked meanwhile.
-      if (!['recovery', 'locked'].includes(code(error))) recoveryKept.set(before)
+      // Once it began, the old key may be gone, so a new one has to be made. When the app locked meanwhile, the engine knows whether it had begun.
+      if (code(error) !== 'recovery') recoveryKept.set(before)
       if (code(error) === 'needs_proof') setAsking(true)
       else if (code(error) === 'old_backup') setOldBackup(true)
       else say(words(error), 'error')
@@ -227,6 +230,7 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
         </ul>
         <Button look="main" wide busy={busy} onClick={() => create()}>Create recovery key</Button>
         {app.get().recovery_made && !busy && <button type="button" className="link" onClick={() => setHas(true)}>I already kept the one from before</button>}
+        {offline && hasChats && !busy && <button type="button" className="link" onClick={() => { recoveryLater.set(true); onDone?.(false) }}>Look at your chats until there’s a connection</button>}
         {has && <KeptBefore onClose={() => setHas(false)} onKept={(state) => { setHas(false); recoveryKept.set(true); app.set(state); onDone?.(true) }} />}
         {asking && <Prove title="Make a new recovery key" action="Go on" onDone={(proven) => { setAsking(false); if (proven) void create() }} />}
         {oldBackup && <OldBackup onClose={() => setOldBackup(false)} onOpened={() => setOldBackup(false)} onLost={() => { setOldBackup(false); void create(true) }} />}
@@ -525,7 +529,7 @@ export function StartOver({ seen, lost, onClose }: { seen?: boolean; lost?: bool
             recoveryKept.set(false)
           } catch (error) {
             recoveryKept.set(true)
-            setProblem(words(error))
+            setProblem(code(error) === 'wrong_password' ? 'That isn’t your password.' : words(error))
             setBusy(false)
             // Whoever has closed this would take the old keys for worthless.
             if (!here.current) say(`${seen ? 'You don’t have new keys.' : 'Nothing has started over.'} ${words(error)}`, 'error')
@@ -614,6 +618,7 @@ export function SignInAgain() {
           setLeaving(false)
         }}>
           <p>Your chats go from this device. What only this device has is lost.</p>
+          <p>What this device was until now can stay in your list under Devices. Sign it out there afterwards.</p>
         </Confirm>
       )}
     </Frame>

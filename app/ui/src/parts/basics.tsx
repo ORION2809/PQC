@@ -150,10 +150,11 @@ export function modal(dialog: HTMLDialogElement) {
 }
 
 /** A dialog that keeps the keyboard inside, closes with Escape and gives the focus back. */
-export function Dialog({ title, onClose, children, wide, footer }: { title: string; onClose?: () => void; children: ReactNode; wide?: boolean; footer?: ReactNode }) {
+/** `onAside`: what Escape, “Back” and a press beside the window do, when that isn't the same as “Close”. */
+export function Dialog({ title, onClose, onAside, children, wide, footer }: { title: string; onClose?: () => void; onAside?: () => void; children: ReactNode; wide?: boolean; footer?: ReactNode }) {
   const box = useRef<HTMLDialogElement>(null)
   const close = useRef(onClose)
-  close.current = onClose
+  close.current = onAside ?? onClose
   // When the page moves what it stands in, it stays open but doesn't lie over the rest any more.
   useLayoutEffect(() => {
     if (!box.current?.open || box.current.matches(':modal')) return

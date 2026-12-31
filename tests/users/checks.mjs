@@ -178,7 +178,7 @@ export async function check({ world, book, people, note, shots }) {
       const line = list.get(room)
       const last = messages.filter((one) => one.event && !one.quiet).at(-1)
       if (line && last) {
-        if (line.unread > 0) add('unread-stays', 'A chat still counts unread messages after everything was read', { ...where, seen: { unread: line.unread, last: events.slice(-5).map(({ id, type, sender, relation, redacted, at }) => [id.slice(0, 6), type, sender === user ? 'own' : sender, relation, Boolean(redacted), at, ids.includes(id), messages.find((message) => message.event === id)?.text.slice(-24)]) } })
+        if (line.unread > 0) add('unread-stays', 'A chat still counts unread messages after everything was read', { ...where, seen: { unread: line.unread, last: events.slice(-5).map(({ id, type, sender, relation, redacted, at }) => [id.slice(0, 6), type, sender === user ? 'own' : sender, relation, Boolean(redacted), at, ids.includes(id), messages.find((message) => message.event === id)?.text.slice(-24), { may: may.get(id), blocked: g.owner.everBlocked.has(sender) }]) } })
         const preview = line.preview?.content
         const token = TOKEN.exec(preview?.text ?? preview?.file?.name ?? '')?.[1]
         const lastToken = TOKEN.exec(last.text || last.file || '')?.[1]

@@ -484,8 +484,6 @@ impl Engine {
                 let client = self.active().await?.client.clone();
                 let account = client.account();
                 let mut is_news = false;
-                // From here on it's the server that knows.
-                let _ = client.state_store().remove_custom_value(OWN_PROFILE).await;
                 if let Some(name) = name {
                     let wish = Wish {
                         name: Some(name.trim().to_owned()),
@@ -526,6 +524,8 @@ impl Engine {
                     None => (),
                 }
                 if is_news {
+                    // From here on it's the server that knows. If this failed, what was there before still holds.
+                    let _ = client.state_store().remove_custom_value(OWN_PROFILE).await;
                     crate::names::tell(&client);
                 }
                 done()

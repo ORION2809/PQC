@@ -7,9 +7,9 @@ import { lockNow } from '../lock'
 import { portrait } from '../media'
 import { DOWNLOAD, newer, RELEASES, version } from '../newest'
 import { allowNotifications, askSystem, permitted, SYSTEM_KEEPS_THEM } from '../notifications'
-import { app, attempt, chooseReceipts, connection, identities, lockAfter, notify, passwordStays, readReceipts, say, shieldScreen, signOut, stayConnected, textSize, theme, type Theme, usePart, useStore } from '../store'
+import { app, attempt, chooseReceipts, unsentFiles, unsentVoices, connection, identities, lockAfter, notify, passwordStays, readReceipts, say, shieldScreen, signOut, stayConnected, textSize, theme, type Theme, usePart, useStore } from '../store'
 import { call } from '../call'
-import { ENDS_WITH_WINDOW, openLink, PHONE, shieldScreenHere } from '../system'
+import { closedByApp, ENDS_WITH_WINDOW, openLink, PHONE, shieldScreenHere } from '../system'
 import type { Person } from '../types'
 import { PersonRow } from './NewChat'
 import { Prove, Recovery, StartOver } from './Start'
@@ -37,7 +37,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
   /** What waits for a connection goes with the account, and nobody would know. */
   const leave = async () => {
     const waiting = await run<{ unsent: number }>('account.unsent').catch(() => ({ unsent: 0 }))
-    setUnsent(waiting.unsent > 0)
+    setUnsent(waiting.unsent > 0 || unsentFiles.size > 0 || Object.keys(unsentVoices.get()).length > 0)
     setLeaving(true)
   }
   const pages: Record<Page, () => ReactNode> = {
@@ -219,7 +219,7 @@ export function NewDevices() {
   if (phase !== 'ready') return null
   if (page) {
     return (
-      <Dialog key={page} title={TITLES[page]} onClose={() => { setPage(null); setLater(which) }} wide>
+      <Dialog key={page} title={TITLES[page]} onClose={() => { setPage(null); if (!closedByApp()) setLater(which) }} wide>
         {page === 'devices' ? <DevicesPage onAccount={() => setPage('account')} /> : <AccountPage />}
       </Dialog>
     )
@@ -281,7 +281,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
       </OneField>}
       {removing && <OneField title={`Remove ${removing.name || 'this device'}?`} label="Your password" action="Remove" secret danger onDone={async (password) => {
         if (password !== null) {
-          if (!(await attempt(run('trust.remove_device', { device: removing.id, password }).then(() => true)))) return
+          if (!(await attempt(run('trust.remove_device', { device: removing.id, password }).then(() => true, notTheirs)))) return
           say('Removed')
         }
         setRemoving((now) => (now === removing ? null : now))
@@ -292,6 +292,11 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
       </OneField>}
     </div>
   )
+}
+
+/** Nobody was asked for a username here. */
+const notTheirs = (error: unknown) => {
+  throw code(error) === 'wrong_password' ? { code: 'wrong_password', message: 'That isn’t your password.' } : error
 }
 
 function OneField({ title, label, now = '', most, action, secret, danger, onDone, children }: { title: string; label: string; now?: string; most?: number; action: string; secret?: boolean; danger?: boolean; onDone: (value: string | null) => Promise<void>; children?: ReactNode }) {
@@ -495,9 +500,10 @@ function AccountPage() {
           setAgain('')
           setProblem(null)
         } catch (error) {
-          setProblem({ code: code(error), text: words(error) })
+          const unknown = ['offline', 'locked'].includes(code(error)) && 'The server didn’t say whether your password is changed. Try both at the next sign-in, or change it once more.'
+          setProblem({ code: code(error), text: unknown || words(error) })
           // Whoever has left this page would take the new one for theirs.
-          if (!here.current) passwordStays(['offline', 'locked'].includes(code(error)) ? 'The server didn’t say whether your password is changed. Try both at the next sign-in, or change it once more.' : `Your password isn’t changed. ${words(error)}`, code(error) === 'locked')
+          if (!here.current) passwordStays(unknown || `Your password isn’t changed. ${words(error)}`, code(error) === 'locked')
         }
         setBusy(false)
       }}>
@@ -516,7 +522,7 @@ function AccountPage() {
       {asking === 'seen' && <StartOver seen onClose={() => setAsking(null)} />}
       {asking === 'delete' && (
         <OneField title="Delete your account?" label="Your password" action="Delete for good" secret danger onDone={async (password) => {
-          if (password === null || (await attempt(run('account.delete', { password }).then(() => true)))) setAsking(null)
+          if (password === null || (await attempt(run('account.delete', { password }).then(() => true, notTheirs)))) setAsking(null)
         }}>
           <p>Your account, your backup and your chats on this device go. Others keep what you sent them. This can’t be undone, and nobody can use the address again.</p>
         </OneField>

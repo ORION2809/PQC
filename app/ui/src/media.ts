@@ -261,7 +261,8 @@ export async function prepare(file: File, original = false): Promise<{ ready: Re
     return { ready: { name: file.name, mime: 'application/octet-stream', data: await toBase64(new Blob([bytes])) }, clean }
   }
   // Without a small one everybody would see a grey box until they press it.
-  const small = still ?? (picture ? await stillOf(new Blob([bytes], { type: mime.startsWith('image/') ? mime : `image/${kind}` })) : {})
+  const sound = mime.startsWith('audio/') ? { duration: await lengthOf(file) } : null
+  const small = still ?? sound ?? (picture ? await stillOf(new Blob([bytes], { type: mime.startsWith('image/') ? mime : `image/${kind}` })) : {})
   return { ready: { name: clean ? name : file.name, mime, data: await toBase64(new Blob([bytes])), ...small }, clean }
 }
 
@@ -281,6 +282,23 @@ export async function stillOf(file: Blob): Promise<Partial<Ready>> {
     return { width: picture.width, height: picture.height, thumbnail: await toBase64(small.blob), thumbnail_width: small.width, thumbnail_height: small.height }
   } finally {
     picture.close()
+  }
+}
+
+/** How long a sound is, in milliseconds. Whoever gets it sees that before they play it. */
+async function lengthOf(file: Blob): Promise<number | undefined> {
+  const audio = document.createElement('audio')
+  const url = URL.createObjectURL(file)
+  try {
+    audio.preload = 'metadata'
+    audio.src = url
+    await new Promise((resolve) => {
+      audio.onloadedmetadata = audio.onerror = resolve
+      setTimeout(resolve, 3000)
+    })
+    return Number.isFinite(audio.duration) && audio.duration > 0 ? Math.round(audio.duration * 1000) : undefined
+  } finally {
+    URL.revokeObjectURL(url)
   }
 }
 
