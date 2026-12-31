@@ -443,9 +443,10 @@ export class VoiceRecorder {
     context.createMediaStreamSource(stream).connect(meter)
     const samples = new Float32Array(meter.fftSize)
     voice.recorder.ondataavailable = ({ data }) => voice.chunks.push(data)
-    voice.recorder.addEventListener('stop', () => { VoiceRecorder.running--; stayAwake('voice', VoiceRecorder.running > 0); voice.over = performance.now(); clearInterval(voice.timer) })
+    voice.recorder.addEventListener('stop', () => { VoiceRecorder.running--; if (!VoiceRecorder.running) window.NacreScreen?.records?.(false); stayAwake('voice', VoiceRecorder.running > 0); voice.over = performance.now(); clearInterval(voice.timer) })
     voice.recorder.start(250)
     VoiceRecorder.running++
+    window.NacreScreen?.records?.(true)
     stayAwake('voice', true)
     voice.timer = window.setInterval(() => {
       meter.getFloatTimeDomainData(samples)

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Avatar, Button, Dialog, Empty, Field, onEnter, Row } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { shortName } from '../format'
-import { folded, asWritten } from '../names'
+import { asWritten, isCalled } from '../names'
 import { app, connection, openChat, rooms, say, useStore } from '../store'
 import type { Person } from '../types'
 
@@ -43,7 +43,7 @@ export function usePeople(query: string, without: Person[] = []) {
     let current = true
     // The answer can take long, or never come. Until then nobody stands here who wasn't looked for,
     // or they'd be written to by mistake.
-    const sought = friends().filter(({ user_id, name }) => folded(name ?? '').includes(folded(wanted)) || user_id.includes(wanted.toLowerCase()))
+    const sought = friends().filter(({ user_id, name }) => (name && isCalled(wanted, name)) || user_id.includes(wanted.toLowerCase()))
     const meanwhile = sought.length ? sought : null
     setPeople(meanwhile)
     const wait = setTimeout(async () => {

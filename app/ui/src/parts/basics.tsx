@@ -1,5 +1,5 @@
 import { X, type LucideIcon } from 'lucide-react'
-import { type ButtonHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, type TouchEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { type ButtonHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, type TouchEvent, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { initials } from '../format'
 import { useFace } from '../media'
@@ -42,6 +42,12 @@ const near = new WeakMap<Element, (near: boolean) => void>()
 const around = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver((all) => {
   for (const { isIntersecting, target } of all) near.get(target)?.(isIntersecting)
 }, { rootMargin: '2500px' })
+/** Whether the window is that small, or whatever else is asked, also after it has changed. */
+export function useMatches(query: string): boolean {
+  const asked = useMemo(() => matchMedia(query), [query])
+  return useSyncExternalStore((then) => { asked.addEventListener('change', then); return () => asked.removeEventListener('change', then) }, () => asked.matches)
+}
+
 export function useNear(place: RefObject<Element | null>): boolean {
   const [is, set] = useState(!around)
   useEffect(() => {

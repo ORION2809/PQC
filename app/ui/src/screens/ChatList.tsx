@@ -3,7 +3,7 @@ import { type KeyboardEvent, memo, useCallback, useDeferredValue, useEffect, use
 import { Avatar, Button, composing, Confirm, Dots, Empty, IconButton, Mark, Menu, spot, useHold } from '../parts/basics'
 import { run } from '../engine'
 import { gist, OVER, shortName, when } from '../format'
-import { around, direction, folded } from '../names'
+import { around, direction, folded, isCalled } from '../names'
 import { missedCall } from '../notes'
 import { searched, app, attempt, connection, leftOver, ofAccount, openChat, openRoom, readReceipts, rooms, stillWaits, today, typing, useOne, useStore } from '../store'
 import type { Content, RoomSummary } from '../types'
@@ -45,7 +45,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const [blocking, setBlocking] = useState<{ user_id: string; name?: string } | null>(null)
   const hidden = list?.filter((room) => room.archived && !room.muted && isUnread(room)).length ?? 0
   const isWanted = ({ name, contact, inviter }: RoomSummary) =>
-    [name, inviter?.name].some((one) => folded(one ?? '').includes(folded(wanted))) || [contact, inviter?.user_id].some((one) => one?.includes(wanted))
+    [name, inviter?.name].some((one) => one && isCalled(wanted, one)) || [contact, inviter?.user_id].some((one) => one?.includes(wanted))
   /** What “Unread” showed last. */
   const stood = useRef(new Set<string>())
   const shown = useMemo(() => {

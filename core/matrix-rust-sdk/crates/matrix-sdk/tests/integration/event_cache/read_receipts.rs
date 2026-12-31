@@ -1260,3 +1260,84 @@ async fn test_a_deleted_message_is_taken_off_those_that_were_counted_before() {
     delete(event_id!("$6")).await;
     becomes(2, 8).await;
 }
+
+/// Somebody read a room last so long ago that this event isn't looked for any
+/// further. Each new event mustn't load all that again, and what was counted on
+/// the way isn't forgotten.
+#[async_test]
+async fn test_what_was_read_very_long_ago_is_looked_for_once() {
+    let room_id = TestRoom::Default;
+    let f = EventFactory::new().room(room_id).sender(User::Bob);
+
+    // Thirty chunks of two messages each.
+    let mut chunks = Vec::new();
+    for nth in 0..30 {
+        chunks.push(Update::NewItemsChunk {
+            previous: (nth > 0).then(|| ChunkIdentifier::new(nth - 1)),
+            new: ChunkIdentifier::new(nth),
+            next: None,
+        });
+        let message = |of: &str| {
+            f.text_msg("hello").event_id(&EventId::parse(format!("${nth}{of}")).unwrap()).into_event()
+        };
+        chunks.push(Update::PushItems {
+            at: Position::new(ChunkIdentifier::new(nth), 0),
+            items: vec![message("a"), message("b")],
+        });
+    }
+    let event_cache_store = MemoryStore::new();
+    event_cache_store
+        .handle_linked_chunk_updates(LinkedChunkId::Room(room_id.into()), chunks)
+        .await
+        .unwrap();
+
+    let server = MatrixMockServer::new().await;
+    let client = server
+        .client_builder()
+        .on_builder(|builder| {
+            builder.with_enable_automatic_back_pagination(true).store_config(
+                StoreConfig::new(CrossProcessLockConfig::MultiProcess {
+                    holder_name: "foo".to_owned(),
+                })
+                .event_cache_store(event_cache_store),
+            )
+        })
+        .build()
+        .await;
+    let own_user_id = client.user_id().unwrap();
+
+    let room = server.sync_joined_room(&client, room_id).await;
+    let (room_event_cache, _drop_handles) =
+        client.event_cache().unwrap().room(room_id.into()).await.unwrap();
+    let in_memory = async || room_event_cache.events().await.unwrap().len();
+
+    let receipt = f
+        .read_receipts()
+        .add(event_id!("$0a"), own_user_id, ReceiptType::Read, ReceiptThread::Unthreaded)
+        .into_event();
+    let (_, subscriber) = room_event_cache.subscribe().await.unwrap();
+    server.sync_room(&client, JoinedRoomBuilder::new(room_id).add_receipt(receipt)).await;
+    for _ in 0..100 {
+        if in_memory().await >= 40 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let counted = room.num_unread_messages();
+    assert!(counted >= 40, "{counted}");
+    drop(subscriber);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(in_memory().await, 2);
+
+    // Nobody has it open, and more comes.
+    for nth in 1..=3 {
+        let message = f.text_msg("one more").event_id(&EventId::parse(format!("$new{nth}")).unwrap());
+        server
+            .sync_room(&client, JoinedRoomBuilder::new(room_id).add_timeline_event(message))
+            .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(room.num_unread_messages(), counted + nth);
+        assert!(in_memory().await < 10, "all of it was loaded once more");
+    }
+}

@@ -982,7 +982,13 @@ impl SlidingSync {
         {
             // Clear all room subscriptions: we don't want to resend all room
             // subscriptions when the session will restart.
-            self.inner.room_subscriptions.write().unwrap().clear();
+            //
+            // Not as in the upstream SDK: our app only ever subscribes to the room on
+            // the screen. Nothing would tell it that this is gone, after a computer
+            // slept for a week for example.
+            if !cfg!(feature = "post-quantum") {
+                self.inner.room_subscriptions.write().unwrap().clear();
+            }
         }
     }
 }

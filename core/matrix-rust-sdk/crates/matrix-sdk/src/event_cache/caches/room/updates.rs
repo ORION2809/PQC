@@ -231,6 +231,24 @@ impl LinkedChunkUpdateSender {
         self.are_done(room_id, Batches { app: 1, index: 0 }).await;
     }
 
+    /// The rooms that whoever subscribed isn't done with, and with how many
+    /// batches of each. For when they couldn't keep up, and some got lost.
+    #[cfg(feature = "experimental-search")]
+    pub async fn not_seen_yet(&self) -> Vec<(OwnedRoomId, usize)> {
+        let rooms = self.unseen.rooms.lock().await;
+        rooms
+            .iter()
+            .filter(|(_, batches)| batches.app > 0)
+            .map(|(room, batches)| (room.clone(), batches.app))
+            .collect()
+    }
+
+    /// The same as [`Self::has_seen`] for several batches.
+    #[cfg(feature = "experimental-search")]
+    pub async fn has_seen_all(&self, room_id: &RoomId, batches: usize) {
+        self.are_done(room_id, Batches { app: batches, index: 0 }).await;
+    }
+
     /// The search index has so many batches of events of this room.
     #[cfg(feature = "experimental-search")]
     pub async fn has_indexed(&self, room_id: &RoomId, batches: usize) {

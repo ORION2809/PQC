@@ -51,7 +51,9 @@ function finding(one) {
   say(one.private ? `!! held back: something for the security review` : `!! ${one.check}: ${one.words}${one.device ? ` [${one.device}]` : ''}`)
 }
 
-hooks.strange = (g, room, text) => finding({ check: 'stranger', words: 'The app says that nobody let somebody into the group', device: g.name, room: names.get(room), seen: { text: text.split('\n')[0], log: g.said?.(/Nobody let/), ...whoCame(room, g.owner.user) } })
+// Whoever was taken out, or left, without a connection is out for that app and still in for the server until it's back.
+const halfOut = new Map()
+hooks.strange = (g, room, text) => clock() - (halfOut.get(room) ?? -Infinity) > 300 && finding({ check: 'stranger', words: 'The app says that nobody let somebody into the group', device: g.name, room: names.get(room), seen: { text: text.split('\n')[0], log: g.said?.(/Nobody let/), ...whoCame(room, g.owner.user) } })
 /** Who came into a chat, who asked them and when, and what this person's devices know of it. */
 function whoCame(room, user) {
   try {
@@ -69,6 +71,7 @@ function heard(gadget, one) {
     made.set(gadget.name, nth)
     names.set(one.room, `${gadget.name}/${nth}`)
   }
+  if (one.error?.code === 'offline' && ['rooms.remove', 'rooms.leave'].includes(one.command) && one.args?.room) halfOut.set(one.args.room, clock())
   if (one.error) {
     const key = `${one.command}: ${one.error.code} ${one.error.message}`.slice(0, 200)
     ;(complaints[key] ??= { times: 0, calm: 0, first: clock(), device: gadget.name }).times++

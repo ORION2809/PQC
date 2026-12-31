@@ -11,6 +11,11 @@ import { clearCopy, clearOnReturn, copySecret, saveFile } from '../system'
 const server = kept('server', '', true)
 
 function Frame({ title, lead, children }: { title: ReactNode; lead?: ReactNode; children: ReactNode }) {
+  const heading = useRef<HTMLHeadingElement>(null)
+  // The button that led here is gone, and nobody who listens to the screen would know that something new is on it.
+  useEffect(() => {
+    if (document.activeElement === document.body) heading.current?.focus({ preventScroll: true })
+  }, [typeof title === 'string' ? title : null])
   return (
     <main className="start">
       <div className="start-art" aria-hidden>
@@ -25,7 +30,7 @@ function Frame({ title, lead, children }: { title: ReactNode; lead?: ReactNode; 
       <section className="start-panel">
         <div className="start-inner">
           <div className="wordmark"><Mark size={34} /><span>Nacre</span></div>
-          <h1>{title}</h1>
+          <h1 ref={heading} tabIndex={-1} style={{ outline: 'none' }}>{title}</h1>
           {lead && <p className="lead">{lead}</p>}
           {children}
         </div>

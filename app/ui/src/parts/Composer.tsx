@@ -6,8 +6,9 @@ import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { asWritten, askedFor, byName, calledThen, direction, fileName, folded, mentionedIn } from '../names'
-import { app, attempt, draftOf, dropVoice, goingOut, halfChanged, handOver, keepAnswer, keepChange, keepDraft, keepVoice, leftBehind, putBack, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore } from '../store'
-import { closedByApp, watchDrops } from '../system'
+import { app, attempt, draftOf, dropVoice, goingOut, halfChanged, handOver, inHand, keepAnswer, keepChange, keepDraft, keepVoice, leftBehind, leftChoosing, putBack, say, sendVoice, unsentFiles, unsentVoices, useOne, usePart, useStore } from '../store'
+import { CLOSED } from '../phase'
+import { closedByApp, watchDrops, whenHidden } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
 import { Avatar, Button, composing, Confirm, Dialog, endOfWriting, IconButton, measured, onEnter, useQuiet } from './basics'
 import { EmojiPicker } from './Emoji'
@@ -25,7 +26,7 @@ let written = 0
 
 const CHANGED_ELSEWHERE = 'You changed this message on another device meanwhile. Look at it there above. If you save again, your words here replace it.'
 
-export function Composer({ room, info, editing, asItIs, onEditing, nameOf, called }: { room: RoomSummary; info: RoomInfo | null; editing: Editing; asItIs?: Item; onEditing: (editing: Editing) => void; nameOf: (user: string) => string; called: (user: string, name?: string | null) => string }) {
+export function Composer({ room, info, editing, asItIs, cut, onEditing, nameOf, called }: { room: RoomSummary; /** When the message that somebody was changing went away. */ cut: number; info: RoomInfo | null; editing: Editing; asItIs?: Item; onEditing: (editing: Editing) => void; nameOf: (user: string) => string; called: (user: string, name?: string | null) => string }) {
   const me = useStore(app).user_id
   const [text, setText] = useState(() => draftOf(room.id))
   const [files, setFiles] = useState<File[]>(() => unsentFiles.get(room.id)?.files ?? [])
@@ -56,6 +57,26 @@ export function Composer({ room, info, editing, asItIs, onEditing, nameOf, calle
   const box = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const typed = useRef(0)
+  /** The system's window for choosing files is open, as far as one can tell. A press on the page says that it isn't. */
+  const choosing = useRef(false)
+  useEffect(() => {
+    const over = () => { choosing.current = false }
+    addEventListener('pointerdown', over, true)
+    return () => {
+      removeEventListener('pointerdown', over, true)
+      if (choosing.current && CLOSED.includes(app.get().phase)) leftChoosing()
+    }
+  }, [])
+  /** The message that somebody was changing went away under their fingers. What they type on isn't a new message until they stop for a moment. */
+  const cutOff = useRef({ cut, last: 0 })
+  const goesOn = () => {
+    const now = Date.now()
+    const { cut: known, last } = cutOff.current
+    if (known === cut) return false
+    if (now - Math.max(cut, last) > 1200) return (cutOff.current = { cut, last: 0 }), false
+    cutOff.current.last = now
+    return true
+  }
   /** What was half written when a message was picked to be changed. */
   const kept = useRef('')
   /** What that answered, and whom it named. */
@@ -91,6 +112,13 @@ export function Composer({ room, info, editing, asItIs, onEditing, nameOf, calle
   }
   // Whoever goes into a call speaks to the people there. What they said until then waits here.
   const speaks = usePart(call, (now) => now !== null)
+  const busy = Boolean(voice) || files.length > 0
+  useEffect(() => {
+    if (!busy) return
+    const here = {}
+    inHand.add(here)
+    return () => void inHand.delete(here)
+  }, [busy])
   const waits = () => {
     const voice = recording.current
     if (!voice) return
@@ -100,6 +128,8 @@ export function Composer({ room, info, editing, asItIs, onEditing, nameOf, calle
   }
   useEffect(() => { if (speaks) waits() }, [speaks])
   // Android gives an app that isn't in front only silence. The rest of the message would be empty.
+  // On a Mac the app goes on when its window is closed, and nobody would see that it still listens.
+  useEffect(() => whenHidden(() => waits()), [])
   useEffect(() => {
     if (!window.NacreScreen) return
     const look = () => { if (document.visibilityState === 'hidden') waits() }
@@ -361,6 +391,7 @@ export function Composer({ room, info, editing, asItIs, onEditing, nameOf, calle
   }
 
   function onKeyDown(event: KeyboardEvent) {
+    if (goesOn() && event.key === 'Enter') return event.preventDefault()
     if (composing(event)) return
     if (suggestions.length) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -491,8 +522,12 @@ export function Composer({ room, info, editing, asItIs, onEditing, nameOf, calle
       <span className="unseen" role="status">{suggestions.length > 0 && `${suggestions.length === 1 ? '1 person' : `${suggestions.length} people`} to mention, ${called(suggestions[choice]?.user_id ?? '', suggestions[choice]?.name)} is chosen. Enter puts the name in.`}</span>
       {Boolean(info?.disappearing) && <p className="disappears"><Hourglass size={12} aria-hidden /> Messages disappear after {disappearWords(info!.disappearing)}</p>}
       <div className="composer-line">
-        <IconButton icon={Paperclip} label="Attach files" onClick={() => picker.current?.click()} disabled={editing?.kind === 'edit'} />
-        <input ref={picker} type="file" multiple hidden data-testid="files" onChange={(event) => { add(event.target.files); event.target.value = '' }} />
+        <IconButton icon={Paperclip} label="Attach files" onClick={() => {
+          choosing.current = true
+          picker.current?.addEventListener('cancel', () => { choosing.current = false }, { once: true })
+          picker.current?.click()
+        }} disabled={editing?.kind === 'edit'} />
+        <input ref={picker} type="file" multiple hidden data-testid="files" onChange={(event) => { choosing.current = false; add(event.target.files); event.target.value = '' }} />
         <div className="composer-field">
           <textarea
             dir="auto"

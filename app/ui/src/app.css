@@ -336,7 +336,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .dialog-content { padding: 0.375rem 1.5rem 1.5rem; overflow-y: auto; display: flex; flex-direction: column; gap: 1rem; min-height: 0; }
 .dialog-content > p, .changed, .blocked, .details { overflow-wrap: anywhere; }
 .dialog-content > p { color: var(--soft); }
-.dialog-body > footer { display: flex; justify-content: flex-end; gap: 0.5rem; padding: 0.875rem 1.5rem 1.5rem; flex: none; }
+.dialog-body > footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; padding: 0.875rem 1.5rem 1.5rem; flex: none; }
 .dialog-back { position: absolute; top: 0.75rem; left: 0.625rem; }
 .dialog-body:has(.dialog-back) > header { padding-left: 3.5rem; }
 
@@ -546,7 +546,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .bubble.picture:not(:has(> .body)):not(:has(> .quoted)) .meta { position: absolute; right: 0.625rem; bottom: 0.625rem; padding: 0.125rem 0.5rem; border-radius: 0.75rem; background: rgb(4 22 23 / 0.62); color: #fff; backdrop-filter: blur(6px); }
 .body { white-space: pre-wrap; }
 /* In Arabic or Hebrew a sentence begins on the right, whatever else stands in it, and each line for itself. */
-.body, .mention, .quoted > *, .editing small, .preview, .message-name, .chat-top b, .conversation-title b, .person b, .file b, .details-head h3, .call-name, .call > header b, .incoming b, .small-call b { unicode-bidi: plaintext; }
+.body, .mention, .quoted > *, .editing small, .message-name, .chat-top b, .conversation-title b, .person b, .file b, .details-head h3, .call-name, .call > header b, .incoming b, .small-call b { unicode-bidi: plaintext; }
 .bubble:has(> .body[dir='rtl']) { text-align: right; }
 .preview[dir='rtl'] { unicode-bidi: isolate; }
 .preview[dir='rtl'], .quoted > *, .chat-top b, .conversation-title b, .person b { text-align: left; }
@@ -807,7 +807,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
 .call:focus { outline: none; }
 .small-call { position: fixed; right: 1.25rem; bottom: calc(var(--composer, 1rem + var(--bottom)) + 0.625rem); z-index: 30; display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.625rem 0.5rem 0.5rem; border-radius: 1.5rem; color: #eef6f4; background: rgb(13 59 62 / 0.92); backdrop-filter: blur(16px); box-shadow: var(--shadow-float), inset 0 0 0 1px rgb(255 255 255 / 0.1); max-width: calc(100vw - 1.5rem); animation: rise var(--normal) var(--ease); }
 /* The newest messages, the last chats and the last people don't hide below it. */
-:root[data-small-call] :is(.timeline-inner, .list-scroll, .details-scroll)::after { content: ''; display: block; flex: none; height: 4.75rem; }
+:root[data-small-call] :is(.timeline-inner, .list-scroll, .details-scroll, .start-inner)::after { content: ''; display: block; flex: none; height: 4.75rem; }
 :root[data-small-call] .to-end { bottom: calc(var(--composer, 4.625rem) + 5.375rem); }
 .small-call .round { width: 2.625rem; height: 2.625rem; }
 .small-call-main { display: flex; align-items: center; gap: 0.6875rem; min-width: 0; padding-right: 0.375rem; border-radius: 1rem; }
@@ -884,10 +884,19 @@ button.row:hover:not(:disabled) { background: var(--hover); }
   .hero-keys { display: none; }
 }
 @media (max-width: 760px) and (orientation: portrait) { .call-grid { --columns: 1 !important; } .call-grid[data-seats='3'] > :last-child { width: 100%; } .call-grid[data-many='true'] { --columns: 2 !important; } }
+/* Enlarged four times, a small window has room for a few lines. What doesn't fit has to be reachable all the same. */
+@media (max-height: 20rem) {
+  .conversation { overflow-y: auto; }
+  .conversation > .timeline { flex: none; height: 8rem; }
+  .dialog-body { overflow-y: auto; }
+  .dialog-content { flex: none; overflow: visible; }
+}
 @media (max-height: 500px) { .start { grid-template-rows: 0 minmax(0, 1fr); } .call-voice { height: 11rem; } .rings { display: none; } }
 
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { animation-duration: 0.01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+  /* The message somebody was taken to. Without the movement nothing else shows which one it is. */
+  .found .bubble { box-shadow: 0 0 0 3px var(--accent) !important; }
 }
 @media (prefers-contrast: more) { :root { --line: rgb(12 58 61 / 0.4); --faint: var(--soft); --glass: var(--panel); } :root[data-theme='dark'] { --line: rgb(190 230 224 / 0.4); } }
 
@@ -898,6 +907,7 @@ button.row:hover:not(:disabled) { background: var(--hover); }
   .call::before, .call::after, .call-voice::before, .call-voice::after { display: none; }
   .small-call, .incoming, .menu, .toast, .suggestions, .emoji-picker, .to-end, .bubble, .tile, .card, .avatar, .badge, .round, .button, .choices button, .composer-field, .reactions button { outline: 1px solid CanvasText; outline-offset: -1px; }
   .bubble.bare, .bubble.quiet { outline: 0; }
+  .found .bubble, .tile[data-speaking='true'] { outline: 3px solid Highlight; }
   .dialog { outline: 1px solid CanvasText; border-radius: var(--r-xl); }
   .chip::after { forced-color-adjust: none; background: Highlight; }
   .chat-row[aria-current], .choices button[aria-checked='true'], .reactions button[aria-pressed='true'], .emoji-tabs button[aria-selected='true'], .suggestions [aria-selected='true'] button, .menu-entry:hover, .menu-entry:focus-visible, .round[data-on='true'], .icon-button[aria-pressed='true'] { outline: 2px solid Highlight; outline-offset: -2px; }

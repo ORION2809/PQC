@@ -611,3 +611,9 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 801 | Photos in a chat are read from the disk two screens or so before they come into view, and let go when they're far away again | The oldest of a hundred came first, and the ones on the screen last |
 | 802 | A group's call that rang and that others are in is said to go on, and isn't called missed. “Answer” takes part in it, also after whoever rang has left | Nobody has missed what they can still join |
 | 803 | Whoever is in a call with another device of their own reads that, and comes in muted with this one | Two microphones and two speakers of one call in the same room howl |
+| 804 | On Windows and Linux, closing the window asks first while files or a voice message haven’t gone out yet, as it does in a call | The app ends with its window, and they’re nowhere else |
+| 805 | When the server ends a session while the app is behind another one, a notification without names says to sign in again | Messages and calls stopped, and nothing said so until somebody opened the app by chance |
+| 806 | On Android the app also has the permission to see whether there’s a network | Without it, the page isn’t told that one is back, and a call in the next seconds rang late or not at all. Nobody is asked for it, and it says nothing about places or other devices |
+| 807 | Voice messages without words aren’t found by their name | The app itself calls each of them “Voice message”, and they hid what people wrote |
+| 808 | F6 goes to “Answer” while it rings, and to the small window of a call | The window leaves the keyboard where it is, so that nobody answers by typing. From the list of chats it was a hundred presses away |
+| 809 | On a Mac the app’s own keys are only those with Command | Ctrl and Option move within a text there, and they opened other chats |

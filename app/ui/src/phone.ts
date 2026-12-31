@@ -7,7 +7,7 @@ import { APPLE_TOUCH, shieldScreenHere, OPEN_WINDOWS } from './system'
 declare global {
   interface Window {
     /** Made by MainActivity.kt. */
-    NacreScreen?: { ready(): void; pressed(): string; shows?(kind: string): boolean; dark(on: boolean): void; keep(call: boolean, connected: boolean, offline: boolean): void; expects(on: boolean): void; ring(on: boolean): void; awake?(on: boolean): void; fills?(on: boolean): void; headset?(): boolean; shield(on: boolean): void; guard?(on: boolean): void; copySecret(text: string): void }
+    NacreScreen?: { ready(): void; pressed(): string; shows?(kind: string): boolean; records?(on: boolean): void; dark(on: boolean): void; keep(call: boolean, connected: boolean, offline: boolean): void; expects(on: boolean): void; ring(on: boolean): void; awake?(on: boolean): void; fills?(on: boolean): void; headset?(): boolean; shield(on: boolean): void; guard?(on: boolean): void; copySecret(text: string): void }
     nacreBars?: (top: number, bottom: number) => void
     nacreBack?: () => boolean
     nacreHeadset?: () => void
@@ -119,7 +119,7 @@ if (window.NacreScreen) {
   // Locked or not: whoever is signed in expects to hear of messages, and has to know when the app is closed.
   const expect = () => {
     const { phase } = app.get()
-    if (phase !== 'starting') screen.expects(stayConnected.get() && notify.get().on && ['ready', 'locked'].includes(phase))
+    if (phase !== 'starting') screen.expects(stayConnected.get() && notify.get().on && ['ready', 'locked', 'needs_password'].includes(phase))
   }
   for (const store of [app, notify, stayConnected]) store.subscribe(expect)
   expect()

@@ -795,6 +795,29 @@ impl<'a, 'o> TimelineEventHandler<'a, 'o> {
         }
     }
 
+    /// If this is one of our own messages, with the words from before it was
+    /// rewritten, it shows the new ones: the edit is about to be sent.
+    fn as_rewritten(&self, content: TimelineItemContent) -> TimelineItemContent {
+        let Flow::Remote { txn_id: Some(txn_id), .. } = &self.ctx.flow else { return content };
+        if self.ctx.sender != self.meta.own_user_id {
+            return content;
+        }
+        // It can come more than once until then, from the store and with the next sync.
+        let Some(new) = self.meta.rewritten.get(txn_id) else { return content };
+        // The server says which one it is. It can't have the new words shown with
+        // another message.
+        if !content.as_message().is_some_and(|it| new.before.iter().any(|one| one == it.body())) {
+            return content;
+        }
+        TimelineItemContent::message(
+            new.msgtype.clone(),
+            new.mentions.clone(),
+            content.thread_root(),
+            content.in_reply_to(),
+            content.thread_summary(),
+        )
+    }
+
     /// Whoever shows the timeline asks for the details of the replied-to event
     /// again.
     fn forget_in_responses(
@@ -1078,6 +1101,7 @@ impl<'a, 'o> TimelineEventHandler<'a, 'o> {
         content: TimelineItemContent,
         recycled_timeline_id: Option<TimelineUniqueId>,
     ) {
+        let content = self.as_rewritten(content);
         let sender = self.ctx.sender.to_owned();
         let sender_profile = TimelineDetails::from_initial_value(self.ctx.sender_profile.clone());
 

@@ -1,6 +1,6 @@
 import { ArrowDown, ArrowLeft, Info, Phone, ShieldAlert, ShieldCheck, Shield, Video, WifiOff } from 'lucide-react'
 import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Avatar, Button, Dots, Empty, IconButton, layers, Mark, measured } from '../parts/basics'
+import { Avatar, Button, Dots, Empty, IconButton, layers, Mark, measured, useMatches } from '../parts/basics'
 import { Boundary } from '../parts/Boundary'
 import { Composer, type Editing } from '../parts/Composer'
 import { Busy, type Called, MessageRow, Note } from '../parts/Message'
@@ -117,6 +117,9 @@ function OpenChat({ room }: { room: RoomSummary }) {
   const [details, setDetails] = useState(false)
   // Someone pressed the notification of this chat, and on a phone its details cover it.
   useEffect(() => followed.subscribe(() => { if (isCovered()) setDetails(false) }), [])
+  // On a narrow screen the details lie over the whole chat, and the keyboard would go on in what nobody sees.
+  const narrow = useMatches('(max-width: 760px)')
+  const covering = details && narrow
   const [editing, setEditing] = useState<Editing>(null)
   // One that waited gets another name on its way, and it's known by both only for a moment.
   const sentAs = useRef<Item | undefined>(undefined)
@@ -124,7 +127,13 @@ function OpenChat({ room }: { room: RoomSummary }) {
   const asItIs = itemNow(its && !its.event && sentAs.current?.transaction === its.transaction ? sentAs.current : its, chat?.items)
   if (its && !its.event && asItIs?.event && asItIs.transaction === its.transaction) sentAs.current = asItIs
   useEffect(() => notToBeSent.subscribe(() => setEditing((now) => (now && !now.item.event && now.item.transaction === notToBeSent.get() ? null : now))), [])
-  useWhenGone(editing?.item, asItIs, () => setEditing(null))
+  const [cut, setCut] = useState(0)
+  useWhenGone(editing?.item, asItIs, () => {
+    if (editing!.kind === 'edit') setCut(Date.now())
+    setEditing(null)
+    if (editing!.kind === 'edit') say('The message that you were changing isn’t here any more, so there’s nothing to change.')
+    else if (!editing!.quiet || draftOf(room.id).trim()) say('The message that you answer isn’t here any more. Your words go without it.')
+  })
   // A half-written answer is still one when its writer comes back.
   const answers = editing?.kind === 'reply' ? editing.item.event : null
   const changing = editing?.kind === 'edit'
@@ -181,7 +190,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
 
   return (
     <>
-      <main className="conversation" aria-label={`Chat with ${room.name}`}>
+      <main className="conversation" inert={covering} aria-label={`Chat with ${room.name}`}>
         <header>
           <IconButton icon={ArrowLeft} label="Back to chats" look="back" onClick={() => (history.state?.chat ? history.back() : openRoom.set(null))} />
           <h1><button type="button" className="conversation-title" onClick={() => setDetails(!details)}>
@@ -227,7 +236,7 @@ function OpenChat({ room }: { room: RoomSummary }) {
           chat && !chat.loading && !chat.problem && (
             <>
               {keys.lines.map((line) => <p key={line} className="keys-line">{line}</p>)}
-              <Composer key={room.id} room={room} info={info} editing={editing} asItIs={asItIs} onEditing={setEditing} nameOf={nameOf} called={called} />
+              <Composer cut={cut} key={room.id} room={room} info={info} editing={editing} asItIs={asItIs} onEditing={setEditing} nameOf={nameOf} called={called} />
             </>
           )
         )}
@@ -673,6 +682,22 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
     const timer = setInterval(() => { if (!wantedEvent.get() && !document.querySelector(`${OPEN_WINDOWS}, .menu`)) shorten(room.id) }, 4000)
     return () => clearInterval(timer)
   }, [atEnd, room.id])
+
+  // A chat that's left open further up draws everything that comes, for days. Far below, nobody sees it. It's
+  // drawn when somebody scrolls there, as after a jump to an old message.
+  const below = useRef(() => {})
+  below.current = () => {
+    const view = box.current
+    if (atEnd || !view || until - start < 500) return
+    const end = view.getBoundingClientRect().bottom
+    const row = [...view.querySelectorAll<HTMLElement>('.message[data-event]')].findLast((one) => one.getBoundingClientRect().top < end)
+    const at = shown.findIndex((item) => item.event && item.event === row?.dataset.event)
+    if (at >= start && until - at > 400) setBottom(keyOf(shown[at + 200]))
+  }
+  useEffect(() => {
+    const timer = setInterval(() => below.current(), 10_000)
+    return () => clearInterval(timer)
+  }, [])
 
   // Whoever reads further up and leaves goes on from there the next time.
   const saidRead = useRef<string | undefined>(undefined)

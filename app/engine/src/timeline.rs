@@ -1394,6 +1394,10 @@ impl Engine {
                 if content["kind"] != "message" {
                     continue;
                 }
+                // Nobody gave it the name “Voice message”, and each one would be found by it.
+                if content["type"] == "voice" && content["text"] == "" {
+                    continue;
+                }
                 content["forwarded"] = json!(is_passed_on(event.raw()));
                 if sender
                     .as_ref()

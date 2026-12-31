@@ -1001,6 +1001,8 @@ mod tests {
             "यार, पानी लाओ",
             "बहुत प्यार, क्या बात है",
             "alarm ⏰ ‼️ 1️⃣",
+            // “Large” and “home”, once with a letter and its dot as one character, once as two.
+            "\u{92C}\u{95C}\u{93E} \u{9AC}\u{9BE}\u{9A1}\u{9BC}\u{9BF}",
         ];
         let ids: Vec<_> = (0..texts.len())
             .map(|n| ruma::OwnedEventId::try_from(format!("$event_{n}:localhost")).unwrap())
@@ -1078,6 +1080,12 @@ mod tests {
         assert_eq!(found("सम्बन्ध"), Vec::<usize>::new());
         for typed in ["⏰", "‼️", "‼", "1"] {
             assert_eq!(found(typed), [13], "{typed}");
+        }
+        for typed in ["\u{92C}\u{95C}\u{93E}", "\u{92C}\u{921}\u{93C}\u{93E}"] {
+            assert_eq!(found(typed), [14], "{typed}");
+        }
+        for typed in ["\u{9AC}\u{9BE}\u{9DC}\u{9BF}", "\u{9AC}\u{9BE}\u{9A1}\u{9BC}\u{9BF}"] {
+            assert_eq!(found(typed), [14], "{typed}");
         }
         Ok(())
     }

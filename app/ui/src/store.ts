@@ -5,7 +5,7 @@ import { type Change, changed } from './changes'
 import { code, listen, run, words } from './engine'
 import { forgetMedia, type Ready, type VoiceRecorder } from './media'
 import { inOrder, type Order } from './order'
-import { PHONE } from './system'
+import { PHONE, whenLinkFails } from './system'
 import { CLOSED } from './phase'
 import type { AppState, Item, MediaSource, Ringing, RoomSummary, Verification } from './types'
 import { Store } from './value'
@@ -46,6 +46,7 @@ export function kept<T>(name: string, initial: T, account = false): Store<T> {
   return store
 }
 
+whenLinkFails(() => say('That link couldn’t be opened. You can copy it and open it yourself.', 'error'))
 export const app = new Store<AppState>({ phase: 'starting', has_passcode: false })
 export const connection = new Store<'online' | 'connecting' | 'offline'>('connecting')
 export const rooms = new Store<RoomSummary[] | null>(null)
@@ -239,6 +240,10 @@ const letWait = (room: string, voice: Voice) => voicesOf(room, [...(unsentVoices
 export const unsentFiles = new Map<string, { files: File[]; caption: string; original: boolean } & Answers>()
 /** Files that are on their way to the engine. */
 export const goingOut = new Set<unknown>()
+/** Chats in whose text box somebody has picked files or speaks right now. */
+export const inHand = new Set<unknown>()
+/** What only this page knows, and what is gone when the app ends. */
+export const wouldLose = () => inHand.size > 0 || goingOut.size > 0 || unsentFiles.size > 0 || Object.keys(unsentVoices.get()).length > 0
 export async function sendVoice(room: string, voice: Voice, about: Answers & { disappearing?: number }) {
   const now = life
   dropVoice(room, voice)
@@ -270,6 +275,9 @@ function sayTried() {
   triedWords = ''
 }
 let forwardsLeft = 0
+let choosing = false
+/** The app locked while somebody looked for files in the system's own window. What they choose there reaches nobody any more. */
+export const leftChoosing = () => { choosing = true }
 export const forwardLeft = () => void forwardsLeft++
 export const leftBehind = (count: number) => void (leftByLock += count)
 let phaseBefore = app.get().phase
@@ -283,11 +291,13 @@ app.subscribe(() => {
   if (phase === 'ready' && voicesLeft) say(voicesLeft === 1 ? `A voice message wasn’t sent, because ${shutBy}.` : `${voicesLeft} voice messages weren’t sent, because ${shutBy}.`, 'error')
   if (phase === 'ready' && changesLeft) say(`A message still says what it said before: ${shutBy} before your change was saved.`, 'error')
   if (phase === 'ready' && forwardsLeft) say(`${forwardsLeft === 1 ? 'A message wasn’t' : `${forwardsLeft} messages weren’t`} forwarded, because ${shutBy}.`, 'error')
+  if (phase === 'ready' && choosing) say(`Files that you chose weren’t taken over, because ${shutBy}. Choose them again.`, 'error')
   if (phase === 'ready' && passwordWords) say(passwordWords, 'error')
   if (phase === 'ready') sayTried()
   if (phase === 'ready' || phase === 'signed_out') {
     leftByLock = voicesLeft = changesLeft = forwardsLeft = 0
     passwordWords = ''
+    choosing = false
   }
 })
 /** Signing out. Without a connection the server doesn't hear of it, and the person has to know. */
@@ -349,6 +359,15 @@ export function keepDraft(room: string, text: string, wait = 600) {
   else save()
 }
 
+// Who leaves the page with the mouse may be about to close the window, and then the app ends at once.
+if (typeof document !== 'undefined') document.documentElement.addEventListener('mouseleave', () => {
+  if (!saving) return
+  const { room, timer } = saving
+  clearTimeout(timer)
+  saving = null
+  saveDraft(room)
+})
+
 let typed = 0
 if (typeof addEventListener === 'function') addEventListener('input', () => void typed++, { capture: true, passive: true })
 /** Ask before something that can take long on a bad line. The answer says whether the person still
@@ -398,14 +417,15 @@ function tooLong(items: Item[]) {
   let letters = 0
   // Those that have disappeared are empty, and to begin anew because of them would never end.
   const now = Date.now()
-  return items.filter((item) => !(item.expires_at && item.expires_at <= now)).length > 1500 || items.some((item) => (letters += item.text?.length ?? 0) > 5_000_000)
+  // Many days of them are too much all the same.
+  return items.length > 6000 || items.filter((item) => !(item.expires_at && item.expires_at <= now)).length > 1500 || items.some((item) => (letters += item.text?.length ?? 0) > 5_000_000)
 }
 const shortened = new Map<string, number>()
 /** Goes on with the newest messages only. The others are on the device and load as someone scrolls up.
  *  A chat that isn't on the screen is closed, and opens like any other the next time. */
 export function shorten(room: string) {
   const items = chats.get()[room]?.items ?? []
-  if (!tooLong(items) || items.some((item) => item.state && item.state !== 'sent') || Date.now() - (shortened.get(room) ?? 0) < 30_000) return
+  if (!tooLong(items) || items.some((item) => item.state === 'sending' || item.state === 'waiting') || Date.now() - (shortened.get(room) ?? 0) < 30_000) return
   shortened.set(room, Date.now())
   if (room === openRoom.get()) return void load(room, true)
   sessions.delete(room)

@@ -21,13 +21,16 @@ use eyeball::SharedObservable;
 use imbl::Vector;
 use matrix_sdk::{deserialized_responses::EncryptionInfo, event_cache::EventCache};
 use ruma::{
-    EventId, OwnedEventId, OwnedUserId, UserId,
+    EventId, OwnedEventId, OwnedTransactionId, OwnedUserId, UserId,
     events::{
         AnyMessageLikeEventContent, AnySyncMessageLikeEvent, AnySyncTimelineEvent,
-        BundledMessageLikeRelations,
+        BundledMessageLikeRelations, Mentions,
         poll::unstable_start::UnstablePollStartEventContent,
         relation::Replacement,
-        room::{encrypted::Relation, message::RelationWithoutReplacement},
+        room::{
+            encrypted::Relation,
+            message::{MessageType, RelationWithoutReplacement},
+        },
     },
     room_version_rules::RoomVersionRules,
     serde::Raw,
@@ -58,6 +61,15 @@ pub(crate) struct RemoteEventContext<'a> {
     pub raw_event: &'a Raw<AnySyncTimelineEvent>,
     pub relations: BundledMessageLikeRelations<AnySyncMessageLikeEvent>,
     pub bundled_edit_encryption_info: Option<Arc<EncryptionInfo>>,
+}
+
+/// What became of one of our own messages before it was sent.
+#[derive(Clone, Debug)]
+pub(in crate::timeline) struct Rewritten {
+    /// The words that it had before.
+    pub before: Vec<String>,
+    pub msgtype: MessageType,
+    pub mentions: Option<Mentions>,
 }
 
 #[derive(Clone, Debug)]
@@ -115,6 +127,12 @@ pub(in crate::timeline) struct TimelineMetadata {
 
     /// Aggregation metadata and pending aggregations.
     pub aggregations: Aggregations,
+
+    /// Our own messages that were rewritten before the server had them. If the
+    /// words from before were on their way already, the event comes back with
+    /// those, and the edit that follows it takes a moment longer. Not part of
+    /// the upstream SDK.
+    pub rewritten: HashMap<OwnedTransactionId, Rewritten>,
 
     /// Given an event, what are all the events that are replies to it?
     ///
@@ -177,6 +195,7 @@ impl TimelineMetadata {
             own_user_id,
             next_internal_id: Default::default(),
             aggregations: Default::default(),
+            rewritten: Default::default(),
             replies: Default::default(),
             raw_fully_read_event: Default::default(),
             fully_read_event_id: SharedObservable::new(None),

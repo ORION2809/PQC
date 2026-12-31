@@ -7,6 +7,8 @@ export const APPLE_TOUCH = /iPhone|iPad/.test(navigator.userAgent) || (/Macintos
 export const PHONE = /Android/.test(navigator.userAgent) || APPLE_TOUCH
 const WINDOWS = /Windows/.test(navigator.userAgent)
 const COMPUTER = inApp && !PHONE
+/** Its keyboard: Ctrl moves within a text there, and Command is for the app. */
+export const MAC = /Macintosh/.test(navigator.userAgent)
 /** Closing the window ends the app. On a Mac only the window goes. */
 export const ENDS_WITH_WINDOW = COMPUTER && !/Macintosh/.test(navigator.userAgent)
 
@@ -109,14 +111,20 @@ export async function openLink(url: string) {
 
 /** In the app a link would do nothing by itself. It opens in the browser. */
 if (inApp) {
-  addEventListener('click', (event) => {
+  const opens = (event: MouseEvent) => {
     const link = (event.target as HTMLElement).closest?.('a[href^="http"]') as HTMLAnchorElement | null
     // The plugin may have opened it already.
     if (!link || event.defaultPrevented) return
     event.preventDefault()
-    void openLink(link.href)
-  })
+    openLink(link.href).catch(() => tell())
+  }
+  addEventListener('click', opens)
+  // The wheel of a mouse asks for a new window, and there is none.
+  addEventListener('auxclick', (event) => event.button === 1 && opens(event))
 }
+let tell = () => {}
+/** Nothing else shows that a link couldn't be opened. */
+export const whenLinkFails = (then: () => void) => { tell = then }
 
 /** What a browser says a file is, by its name. Only for those that are shown as more than a file. */
 const KINDS: Record<string, string> = {

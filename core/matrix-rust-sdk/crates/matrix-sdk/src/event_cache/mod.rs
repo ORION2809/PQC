@@ -718,6 +718,21 @@ impl EventCache {
         self.inner.linked_chunk_update_sender.unseen_from_before().await
     }
 
+    /// Not part of the upstream SDK: the rooms with events that whoever subscribed
+    /// isn't done with, and how many batches of each. For when they couldn't keep
+    /// up. To be asked after subscribing once more.
+    #[cfg(feature = "experimental-search")]
+    pub async fn rooms_not_seen_yet(&self) -> Vec<(OwnedRoomId, usize)> {
+        self.inner.linked_chunk_update_sender.not_seen_yet().await
+    }
+
+    /// Not part of the upstream SDK: all that [`Self::rooms_not_seen_yet`] said of
+    /// this room has been looked at.
+    #[cfg(feature = "experimental-search")]
+    pub async fn has_seen_batches(&self, room_id: &RoomId, batches: usize) {
+        self.inner.linked_chunk_update_sender.has_seen_all(room_id, batches).await
+    }
+
     /// Not part of the upstream SDK: whether a search can miss something that is
     /// stored already.
     #[cfg(feature = "experimental-search")]

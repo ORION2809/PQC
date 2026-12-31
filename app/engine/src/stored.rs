@@ -179,9 +179,21 @@ impl Engine {
                         }
                         cache.has_seen_stored_events(&id).await;
                     }
+                    // Too much came at once, and some of it got lost on the way here. It's stored, and
+                    // the chats that it belongs to are known.
                     Err(RecvError::Lagged(_)) => {
-                        engine.look_at_everything(&active).await;
-                        active.save_endings().await;
+                        stored = cache.subscribe_to_stored_events();
+                        let rooms = cache.rooms_not_seen_yet().await;
+                        for (id, _) in &rooms {
+                            if let Some(room) = active.client.get_room(id) {
+                                engine.look_at_all_of(&active, &room).await;
+                            }
+                        }
+                        if active.save_endings().await {
+                            for (id, batches) in rooms {
+                                cache.has_seen_batches(&id, batches).await;
+                            }
+                        }
                     }
                     Err(RecvError::Closed) => return,
                 }

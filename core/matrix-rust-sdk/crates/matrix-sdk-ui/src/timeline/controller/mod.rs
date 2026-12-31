@@ -59,7 +59,7 @@ use tracing::{
 };
 
 pub(super) use self::{
-    metadata::{RelativePosition, TimelineMetadata},
+    metadata::{RelativePosition, Rewritten, TimelineMetadata},
     observable_items::{
         AllRemoteEvents, ObservableItems, ObservableItemsEntry, ObservableItemsTransaction,
     },
@@ -1169,6 +1169,20 @@ impl<P: RoomDataProvider> TimelineController<P> {
             .flatten();
             prev_local_item.with_send_state(EventSendState::NotSentYet { progress })
         };
+
+        // Its first words can be on their way already.
+        if let Some(message) = prev_item.content().as_message() {
+            let before = message.body().to_owned();
+            let rewritten =
+                txn.meta.rewritten.entry(txn_id.to_owned()).or_insert_with(|| Rewritten {
+                    before: vec![],
+                    msgtype: content.msgtype.clone(),
+                    mentions: None,
+                });
+            rewritten.before.push(before);
+            rewritten.msgtype = content.msgtype.clone();
+            rewritten.mentions = content.mentions.clone();
+        }
 
         // Replace the local-related state (kind) and the content state.
         let new_item = TimelineItem::new(

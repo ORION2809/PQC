@@ -6,7 +6,7 @@ import { sameNames, whose, wrote } from './whose'
 import { inApp } from './engine'
 import { unmarked } from './names'
 import { hasPassed } from './shown'
-import { app, awoke, connection, followed, notify, openOrShow, openRoom, recoveryKept, ringing, rooms, Store } from './store'
+import { app, awoke, connection, followed, notify, openOrShow, openRoom, recoveryKept, ringing, rooms, signedOutByServer, Store } from './store'
 import { APPLE_TOUCH, closeWindows, inView, isCovered, PHONE } from './system'
 import type { AppState, RoomSummary } from './types'
 
@@ -129,6 +129,15 @@ export function useNotifications(state: AppState) {
     }
   }, [me])
   useEffect(() => {
+    // What is read on another device meanwhile doesn't get here, and the old number would stand there for days.
+    if (['locked', 'needs_password'].includes(state.phase)) showUnread(0)
+    // Nothing arrives any more, and whoever looks at something else wouldn't know.
+    if (['signed_out', 'needs_password'].includes(state.phase)) setTimeout(() => {
+      const { phase } = app.get()
+      if (inView() || !(phase === 'needs_password' || (phase === 'signed_out' && signedOutByServer.get()))) return
+      post({ id: SIGN_IN, name: 'Nacre' } as RoomSummary, 'Sign in again to get messages and calls.', SIGN_IN)
+    }, 1500)
+    if (state.phase === 'ready' && inApp) void remove([SIGN_IN])
     // Whoever has the device could read there what the lock hides in the app.
     if (!['signed_out', 'needs_password'].includes(state.phase) && !(state.phase === 'locked' && notify.get().show_content)) return
     for (const room of [...shown.keys()]) takeBack(room)
@@ -142,8 +151,23 @@ export function useNotifications(state: AppState) {
   }, [state.phase])
 }
 
+const SIGN_IN = 'sign in'
+// Who doesn't want them any more, or not with names, means those that stand there too.
+let before = notify.get()
+notify.subscribe(() => {
+  const now = notify.get()
+  const less = (before.on && !now.on) || (before.show_content && !now.show_content)
+  before = now
+  if (!less) return
+  for (const room of [...shown.keys()]) takeBack(room)
+  if (ringing.get().length) return
+  for (const room of [...calls.keys()]) endCall(room)
+  if (PHONE && inApp) void remove([])
+})
+
 /** Someone pressed a notification. The chat isn't to open behind the settings, or behind a call. */
 function follow(room: string) {
+  if (room === SIGN_IN) return
   // Another app on the phone can say that one was pressed. Nothing closes for a chat that isn't here.
   if (rooms.get()?.every(({ id }) => id !== room)) return
   closeWindows()

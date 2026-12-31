@@ -68,7 +68,8 @@ use super::{
         event_linked_chunk::EventLinkedChunk,
         pagination::SharedPaginationStatus,
         read_receipts::{
-            MaybeReceiptEventContent, RoomReadReceiptEventFilter, UnreadBefore,
+            MaybeReceiptEventContent, READ_RECEIPT_MAX_BATCHES, RoomReadReceiptEventFilter,
+            UnreadBefore,
             compute_unread_counts,
         },
         subscriber::SubscribersHandle,
@@ -271,12 +272,18 @@ impl RoomEventCacheState {
         .await;
 
         (UnreadBefore::is_needless(&self.room_linked_chunk, &read_receipts)
-            || self.unread_before.as_ref()?.add_to(
-                &self.own_user_id,
-                &self.room_linked_chunk,
-                &event_filter,
-                &mut read_receipts,
-            ))
+            || self.unread_before.as_ref().is_some_and(|before| {
+                before.add_to(
+                    &self.own_user_id,
+                    &self.room_linked_chunk,
+                    &event_filter,
+                    &mut read_receipts,
+                )
+            })
+            // The last one that was read is so far back that it isn't looked for
+            // any further. As many as these are unread at least. To forget that
+            // would mean to load all of them once more with every new event.
+            || self.room_linked_chunk.chunks().count() >= READ_RECEIPT_MAX_BATCHES)
         .then_some(read_receipts)
     }
 

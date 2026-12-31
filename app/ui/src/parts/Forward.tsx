@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { people } from '../format'
 import { code, run } from '../engine'
 import { mediaUrl, sentOn, stillOf, toBase64 } from '../media'
-import { folded } from '../names'
+import { isCalled } from '../names'
 import { app, attempt, forwardLeft, rooms, say, useStore } from '../store'
 import type { Item } from '../types'
 import { Avatar, Dialog, Empty } from './basics'
@@ -26,7 +26,7 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
     say('That message isn’t here any more.')
     onClose()
   }, [stands])
-  const shown = list.filter((room) => !room.invited && !room.over && !room.left && room.encrypted && folded(`${room.name} ${room.contact ?? ''}`).includes(folded(query.trim())))
+  const shown = list.filter((room) => !room.invited && !room.over && !room.left && room.encrypted && isCalled(query, room.name, room.contact))
 
   async function send(room: string, name: string) {
     setBusy(room)

@@ -137,7 +137,7 @@ use crate::{Client, event_cache::caches::pagination::BackPaginationOutcome};
 
 /// Number of paginations allowed per read-receipt request: the safety net for a
 /// receipt target that never surfaces.
-const READ_RECEIPT_MAX_BATCHES: usize = 20;
+pub(super) const READ_RECEIPT_MAX_BATCHES: usize = 20;
 
 /// Enqueue a fire-and-forget, batch-capped back-pagination for a room whose
 /// read receipt points at an event that isn't loaded yet. It stops as soon as a
