@@ -7091,7 +7091,8 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     words: 'Without a connection since the start, a message that is over still stands in the list of chats. And once everything has disappeared, a chat that was used today goes down the list with “You joined”',
     async run({ ann, ben }, c) {
       const room = await c.together(ann.owner, [ben.owner], `Short words ${Date.now() % 1000}`)
-      await wait(3000); await ask(ann, 'rooms.change', { room, disappearing: 30 }); await wait(1500)
+      // On a slow machine the app alone needs half a minute to start again.
+      await wait(3000); await ask(ann, 'rooms.change', { room, disappearing: 70 }); await wait(1500)
       await ask(ann, 'timeline.send', { room, text: 'gone in a moment', mentions: [] }); const sent = Date.now()
       const row = async () => (await ben.rooms())?.find((one) => one.id === room)
       if (!await until(async () => (await row())?.preview?.content.text === 'gone in a moment', 20_000)) return { there: null, seen: 'it didn’t come' }
@@ -7100,11 +7101,11 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       try {
         await ben.engine.kill(); await ben.engine.up(); await ben.reload(); await until(async () => (await ben.look()).heading === 'home', 60_000)
         const before = (await row())?.preview?.content
-        await wait(Math.max(0, sent + 36_000 - Date.now())); away = [before?.text, (await row())?.preview?.content]
+        await wait(Math.max(0, sent + 76_000 - Date.now())); away = [before?.text, (await row())?.preview?.content]
       } finally { ben.engine.line.set('good') }
       await wait(12_000); back = await row()
       const seen = { away, back: back?.preview?.content, age: back && Math.round((Date.now() - back.at) / 1000) }
-      return { there: away[0] !== 'gone in a moment' ? null : away[1]?.kind !== 'disappeared' || back?.preview?.content.kind !== 'disappeared' || seen.age > 120, seen }
+      return { there: away[0] !== 'gone in a moment' ? null : away[1]?.kind !== 'disappeared' || back?.preview?.content.kind !== 'disappeared' || seen.age > 160, seen }
     },
   },
   B493: {
@@ -7219,10 +7220,10 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       seen.sent = await until(async () => { const said = await ask(finn, 'timeline.send', { room, text: 'it is still me', mentions: [] }); seen.refused = said.error; return !said.error }, 20_000, 1000)
       // B501: finn’s own identity is new, not Ann’s.
       if (/identity changed/.test(seen.refused)) return { there: true, seen }
-      const row = ann.page.locator('.message').last(); seen.says = await until(async () => { const text = await row.innerText({ timeout: 1000 }).catch(() => ''); return /key for this|say that it’s them/.test(text) && text }, 30_000)
+      const row = ann.page.locator('.message').last(); seen.says = await until(async () => { const text = await row.innerText({ timeout: 1000 }).catch(() => ''); seen.last = text; return /key for this|its key|it’s them/.test(text) && text }, 70_000)
       if (!seen.says) return { there: null, seen: { ...seen, engine: (await ask(ann, 'timeline.open', { room })).items?.slice(-4).map((one) => [one.kind, one.type, one.change, one.why, one.text]) } }
       await ann.page.getByRole('button', { name: 'I asked them' }).click(); seen.opens = Boolean(await until(async () => (await ann.messages()).some((one) => one.text === 'it is still me'), 30_000))
-      return { there: /key for this/.test(seen.says) || !seen.opens, seen }
+      return { there: !/it’s them/.test(seen.says) || !seen.opens, seen }
     },
   },
   B500: {
@@ -7367,12 +7368,18 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B512: {
     words: 'Both admins of a group leave at the same moment, and nobody who is left can let anyone in or change anything',
     async run({ ann, ben, cleo }, c) {
-      const room = await c.together(ann.owner, [ben.owner, cleo.owner], 'Two of them go'), seen = {}
-      const admins = async () => ((await ask(cleo, 'rooms.info', { room })).people ?? []).filter((one) => one.admin && !one.invited).map((one) => one.user_id)
-      await ask(ann, 'rooms.set_role', { room, user: ben.owner.user, admin: true }); if (!await until(async () => (await admins()).length === 2, 20_000)) return { there: null, seen: 'no second admin' }
-      await wait(2500); seen.left = await Promise.all([ask(ann, 'rooms.leave', { room }), ask(ben, 'rooms.leave', { room })]).then((all) => all.map((one) => one.error ?? true))
-      const alone = await until(async () => ((await ask(cleo, 'rooms.info', { room })).people ?? []).length === 1, 20_000); await wait(1500); seen.admins = await admins()
-      return { there: !alone ? null : !seen.admins.includes(cleo.owner.user), seen }
+      const seen = []
+      // The second and third time everything takes longer, so each one looks before the other is gone.
+      for (const slow of [0, 300, 700]) {
+        const room = await c.together(ann.owner, [ben.owner, cleo.owner], `Two of them go ${slow}`), one = {}
+        const admins = async () => ((await ask(cleo, 'rooms.info', { room })).people ?? []).filter((one) => one.admin && !one.invited).map((one) => one.user_id)
+        await ask(ann, 'rooms.set_role', { room, user: ben.owner.user, admin: true }); if (!await until(async () => (await admins()).length === 2, 20_000)) return { there: null, seen: 'no second admin' }
+        await wait(2500); for (const g of [ann, ben]) g.engine.line.far = slow
+        one.left = await Promise.all([ask(ann, 'rooms.leave', { room }), ask(ben, 'rooms.leave', { room })]).then((all) => all.map((one) => one.error ?? true)); for (const g of [ann, ben]) g.engine.line.far = 0
+        const alone = await until(async () => ((await ask(cleo, 'rooms.info', { room })).people ?? []).length === 1, 20_000); await wait(1500); one.admins = await admins(); seen.push(one)
+        if (!alone) return { there: null, seen }
+      }
+      return { there: seen.some((one) => !one.admins.includes(cleo.owner.user)), seen }
     },
   },
   B513: {
@@ -7858,8 +7865,8 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   },
   B569: {
     words: 'The first new message is longer than the screen: the arrow to the end never goes there',
-    async run({ ann, ben }, c) {
-      const room = await longChat(c, ann, ben, 'Long one', 20), seen = {}; await ask(ben, 'timeline.open', { room })
+    async run({ ann, ben, pair }, c) {
+      const room = await longChat(c, ann, ben, 'Long one', 20), seen = {}; await ann.enter(pair); await ask(ben, 'timeline.open', { room })
       await ask(ben, 'timeline.send', { room, text: `Very long\n${'and on it goes\n'.repeat(90)}`, mentions: [] }); await sayMany(ben, room, 'After it', 12)
       await until(async () => ((await ann.rooms())?.find((one) => one.id === room)?.unread ?? 0) >= 13, 20_000); await ann.enter(room); await wait(1200)
       const arrow = ann.page.locator('.to-end'); if (!await arrow.count()) return { there: null, seen: { ...await reading(ann), unread: (await ann.rooms())?.find((one) => one.id === room)?.unread, ...await ann.page.evaluate(() => { const view = document.querySelector('.timeline'); return { left: view.scrollHeight - view.scrollTop - view.clientHeight, line: document.querySelectorAll('.new-line').length } }) } }
@@ -7869,18 +7876,33 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   },
   B570: {
     words: 'The disk is full for a moment while a photo is on its way: whoever sent it never sees it any more',
-    async run({ ann, pair }, c) {
-      await ann.enter(pair); const seen = []
-      for (const [n, after] of [0, 60, 150, 300, 500, 800, 1200].entries()) {
-        await ann.page.getByTestId('files').setInputFiles(file(c, 'photo', `full${n}`)); await ann.page.getByRole('dialog').getByLabel('Caption').fill(`shore ${n}`)
+    async run({ ann, pair, second }, c) {
+      const seen = [], look = () => ann.page.evaluate(() => [...document.querySelectorAll('.message')].filter((one) => /shore \d/.test(one.innerText)).map((one) => `${one.innerText.match(/shore \d+/)[0]} ${one.querySelector('img') ? 'shown' : one.querySelector('.picture-gone')?.dataset.why ?? 'waits'} ${one.dataset.state ?? ''}`))
+      for (let n = 0; n < 12; n++) {
+        await ann.enter(pair); await ann.page.getByTestId('files').setInputFiles(file(c, 'photo', `full${n}`)); await ann.page.getByRole('dialog').getByLabel('Caption').fill(`shore ${n}`)
         await ann.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click()
-        await wait(after); ann.engine.fullDisk(true); await wait(2500); ann.engine.fullDisk(false); await wait(1500)
+        await wait([200, 300, 400, 500, 600, 700, 900, 1100, 1300, 1600, 2000, 3000][n]); ann.engine.fullDisk(true); if (n % 3 === 1) { await ann.enter(second); await wait(300); await ann.enter(pair) }
+        await wait(2000); seen.push((await look()).at(-1)); ann.engine.fullDisk(false); await wait(500); await ann.tidy()
       }
-      const look = () => ann.page.evaluate(() => [...document.querySelectorAll('.message')].filter((one) => /shore \d/.test(one.innerText)).map((one) => `${one.innerText.match(/shore \d/)[0]} ${one.querySelector('img') ? 'shown' : one.querySelector('.picture-gone')?.innerText ?? 'waits'} ${one.dataset.state ?? ''}`))
       await until(async () => { const now = await look(); return now.length && now.every((one) => /shown/.test(one)) }, 15_000)
-      seen.push(await look()); await ann.home(); await ann.enter(pair); await wait(1500); seen.push(await look())
-      await ann.reload?.(); await ann.enter(pair); await wait(2500); seen.push(await look())
-      return { there: seen.at(-1).some((one) => !/shown/.test(one)), seen }
+      const after = await look(); await ann.enter(second); await ann.enter(pair); await wait(2500); const again = await look()
+      return { there: again.some((one) => !/shown/.test(one)), seen: { seen, after, again } }
+    },
+  },
+  B571: {
+    words: 'As long as the disk is full no picture opens, neither one that is on the device nor one that comes',
+    async run({ ann, ben, pair }, c) {
+      const send = async (name) => {
+        await ann.enter(pair); await ann.page.getByTestId('files').setInputFiles(file(c, 'photo', name)); await ann.page.getByRole('dialog').getByLabel('Caption').fill(name)
+        await ann.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click(); return until(async () => (await texts(ben)).includes(name), 20_000)
+      }
+      const shown = (name) => ben.page.locator('.message', { hasText: name }).locator('.picture-button img').count()
+      await ben.enter(pair); await send('lighthouse'); if (!(await until(() => shown('lighthouse'), 15_000))) return { there: null, seen: 'it never came' }
+      await ben.home(); await wait(1500); ben.engine.fullDisk(true)
+      try {
+        await ben.reload(); await until(async () => (await ben.look()).heading === 'home'); await ben.enter(pair)
+        const old = Boolean(await until(() => shown('lighthouse'), 8000)); return { there: !old, seen: { old, problems: (await ben.look()).problems } }
+      } finally { ben.engine.fullDisk(false) }
     },
   },
 }

@@ -30,7 +30,7 @@ deleted or the person signs out. On Linux and on phones the app takes them back,
 Encrypted: messages, files, reactions, who answers what, the history backup and the keys of a call.
 
 Readable: account names, display names and profile pictures, a hash of the password, who is in which
-chat with which role and who let them in, chat names, descriptions and pictures, how long messages last in a chat, read marks
+chat with which role and who let them in, that an admin is about to leave, chat names, descriptions and pictures, how long messages last in a chat, read marks
 (with read receipts turned off, the server still has them and the people in the chat don't),
 who is writing in which chat at the moment, about how large each file is,
 when, how much and from which of their devices someone sends, who deleted something and when, who calls whom and when, who compared emoji

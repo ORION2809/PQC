@@ -91,7 +91,7 @@ READABLE = {
         "m.room.create", "m.room.member", "m.room.power_levels", "m.room.join_rules", "m.room.guest_access",
         "m.room.history_visibility", "m.room.encryption", "m.room.name", "m.room.topic", "m.room.avatar",
         "org.matrix.msc3401.call.member", "io.github.orion2809.disappearing",
-        "io.github.orion2809.people",
+        "io.github.orion2809.people", "io.github.orion2809.goes",
     },
     "account data": {
         "m.direct", "m.ignored_user_list", "m.cross_signing.master", "m.cross_signing.self_signing",
