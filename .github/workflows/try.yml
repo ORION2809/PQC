@@ -11,5 +11,5 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: for one in checks server bugs android; do gh workflow run $one.yml --repo ${{ github.repository }} --ref "$GITHUB_REF_NAME"; done
+      - run: for one in iphone; do gh workflow run $one.yml --repo ${{ github.repository }} --ref "$GITHUB_REF_NAME"; done
         env: { GH_TOKEN: "${{ github.token }}" }
