@@ -17,7 +17,7 @@ export function inOrder() {
 }
 
 /** What someone does in a chat arrives there in the order in which they did it. */
-const SAID = new Set(['timeline.send', 'timeline.send_file', 'timeline.edit', 'timeline.react'])
+const SAID = new Set(['timeline.send', 'timeline.send_file', 'timeline.edit'])
 /** What switches something on and off. The engine tries these again when an answer gets lost, and an old
  *  “on” that comes after the “off” would undo it. */
 const SET = new Set(['rooms.pin', 'rooms.mute', 'rooms.archive', 'rooms.mark_unread', 'rooms.change', 'rooms.set_role', 'people.block'])
@@ -27,6 +27,8 @@ export function queueOf(command: string, args: { room?: string; user?: string })
   if (SET.has(command)) return [command, args.room ?? '', args.user ?? ''].join(' ')
   if (!args.room) return null
   if (SAID.has(command)) return args.room
+  // Taking a reaction back waits for the server, and the engine gives one by itself. Messages don't wait for that.
+  if (command === 'timeline.react') return `react ${args.room}`
   // Drafts have a queue of their own: they're saved while a message is still on its way.
   return command === 'timeline.save_draft' ? `draft ${args.room}` : null
 }

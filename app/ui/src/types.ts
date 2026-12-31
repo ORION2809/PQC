@@ -11,7 +11,7 @@ export type Protection = {
 
 export type AppState = {
   order?: Order
-  phase: 'starting' | 'damaged' | 'locked' | 'signed_out' | 'needs_password' | 'needs_approval' | 'needs_recovery' | 'ready'
+  phase: 'starting' | 'closed' | 'damaged' | 'locked' | 'signed_out' | 'needs_password' | 'needs_approval' | 'needs_recovery' | 'ready'
   has_passcode: boolean
   short_passcode?: boolean
   user_id?: string
@@ -20,6 +20,10 @@ export type AppState = {
   device_id?: string
   server?: string
   protection?: Protection
+  /** What the system says, with `closed`. */
+  problem?: string
+  /** With `damaged`: only the key is missing here. */
+  key_gone?: boolean
   connection?: 'online' | 'connecting' | 'offline'
   /** Approved an hour ago or earlier, and the user hasn't said yet that they know them. */
   new_devices?: { id: string; name: string | null; at: number }[]

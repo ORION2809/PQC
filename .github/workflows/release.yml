@@ -325,15 +325,18 @@ jobs:
         run: gh release edit "v$VERSION" --draft=false --latest
 
   desktop:
+    needs: ready
     if: inputs.desktop
     strategy:
       fail-fast: false
-      matrix: { os: [ubuntu-24.04, windows-2025] }
+      # What is built on Linux runs on systems of the same age and newer ones.
+      matrix: { os: [ubuntu-22.04, windows-2025] }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ needs.ready.outputs.commit }}" }
       - run: |
           "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
       - if: runner.os == 'Linux'
@@ -342,10 +345,17 @@ jobs:
       - run: npm ci && python3 ../licences.py && npm run build
         working-directory: app/ui
       - run: |
-          ../ui/node_modules/.bin/tauri build --ci
+          ../ui/node_modules/.bin/tauri build --ci --config '{"version":"${{ needs.ready.outputs.version }}"}'
           shopt -s nullglob globstar
           ../../tests/release_is_clean.sh ../target/release/bundle/**/*.{deb,AppImage,msi} ../target/release/bundle/**/*-setup.exe
         working-directory: app/shell
+      # Debian 12 has 2.36 and Ubuntu 22.04 has 2.35. What is only used if it's there (w) doesn't count.
+      - name: It starts on older systems too
+        if: runner.os == 'Linux'
+        run: |
+          newest=$(objdump -T app/target/release/nacre | grep -v ' w ' | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+          echo "It needs $newest"
+          [ "$(printf '%s\n' "$newest" GLIBC_2.35 | sort -V | tail -1)" = GLIBC_2.35 ]
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nacre-${{ matrix.os }}-unsigned

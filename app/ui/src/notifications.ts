@@ -60,7 +60,7 @@ export function useNotifications(state: AppState) {
         else if ((one.counted || !room) && !ringing.get().some((ring) => ring.room === id)) endCall(id)
       }
       const unread = list.reduce((sum, room) => sum + (room.muted ? 0 : room.unread), 0)
-      document.title = unread ? `(${unread}) Nacre` : 'Nacre'
+      showUnread(unread)
       // One person’s invitations make themselves heard once, until they’re answered.
       const waiting = (user?: string) => !!user && [...before!.values()].some((room) => room.invited && room.inviter?.user_id === user)
       for (const room of before ? list : []) {
@@ -77,7 +77,7 @@ export function useNotifications(state: AppState) {
     return () => {
       stop()
       for (const one of asking) one()
-      document.title = 'Nacre'
+      showUnread(0)
     }
   }, [me])
   useEffect(() => {
@@ -169,12 +169,23 @@ export function endCall(room: string) {
   calls.delete(room)
 }
 
+let unreadShown = 0
+/** Beside the name of the app in the taskbar too, for whoever doesn't see the window. */
+function showUnread(count: number) {
+  document.title = count ? `(${count}) Nacre` : 'Nacre'
+  if (!inApp || PHONE || count === unreadShown) return
+  unreadShown = count
+  void import('@tauri-apps/api/core').then(({ invoke }) => invoke('show_unread', { count })).catch(() => {})
+}
+
 /** Shows it, and gives back what takes it away again. */
 function post(room: RoomSummary, body: string, tag: string): (() => void) | undefined {
   const { on, show_content } = notify.get()
   if (!on || !('Notification' in window) || Notification.permission !== 'granted') return
   const title = show_content ? room.name : 'Nacre'
-  const words = { body: LINUX ? unmarked(body) : body, tag, silent: false }
+  // Without a name for the sound, Windows and a Mac show it in silence.
+  const sound = inApp && !PHONE && !LINUX && { sound: /Windows/.test(navigator.userAgent) ? 'Default' : 'NSUserNotificationDefaultSoundName' }
+  const words = { body: LINUX ? unmarked(body) : body, tag, silent: false, ...sound }
   if (!inApp) {
     const note = new Notification(title, { ...words, icon: './icon.svg' })
     note.onclick = () => {

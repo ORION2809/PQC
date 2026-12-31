@@ -37,6 +37,20 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - working-directory: app/ui
         run: npm ci && npm test && npm run build
+  window:
+    name: The app in its own window
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: |
+          "$GITHUB_WORKSPACE"/tests/ci/fetch.sh 300 rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+          "$GITHUB_WORKSPACE"/tests/ci/apt.sh libwebkit2gtk-4.1-dev librsvg2-dev xvfb x11-utils xdotool dbus
+      - working-directory: app/ui
+        run: npm ci && npm run build
+      - working-directory: app
+        run: cargo test --locked -p nacre-app --lib && cargo build --locked -p nacre-app --features test-driver,tauri/custom-protocol
+      - run: NACRE_APP=$PWD/app/target/debug/nacre LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 dbus-run-session -- xvfb-run -a -s "-screen 0 1280x672x24" node tests/ui/desktop.mjs
   libraries:
     name: Known weaknesses in libraries
     runs-on: ubuntu-24.04

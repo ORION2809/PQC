@@ -3,7 +3,7 @@ import { leaveCall } from './call'
 import { travelled } from './format'
 import { CallLayer } from './screens/Call'
 import { Home } from './screens/Home'
-import { Approve, Damaged, Lock, Recovery, SignInAgain, Welcome } from './screens/Start'
+import { Approve, Closed, Damaged, Lock, Recovery, SignInAgain, Welcome } from './screens/Start'
 import { NewDevices } from './screens/Settings'
 import { VerificationDialog } from './screens/Verify'
 import { Mark, Toasts } from './parts/basics'
@@ -84,6 +84,8 @@ function Screen({ phase, trips }: { phase: string; trips: number }) {
           <Mark size={72} />
         </main>
       )
+    case 'closed':
+      return <Closed />
     case 'damaged':
       return <Damaged />
     case 'locked':

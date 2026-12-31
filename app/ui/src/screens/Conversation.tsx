@@ -98,6 +98,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
   useWhenGone(editing?.item, chat?.items, () => setEditing(null))
   // A half-written answer is still one when its writer comes back.
   const answers = editing?.kind === 'reply' ? editing.item.event : null
+  const changing = editing?.kind === 'edit'
   const cameBack = useRef(false)
   const loaded = Boolean(chat && !chat.loading)
   useEffect(() => {
@@ -109,8 +110,9 @@ export function Conversation({ room }: { room: RoomSummary }) {
       const item = was && (chat!.items.find((one) => one.event === was) ?? { id: was, event: was, kind: 'text', text: '', sender: '' } as unknown as Item)
       if (item) return setEditing((now) => now ?? { kind: 'reply', item, quiet: true })
     }
-    keepAnswer(room.id, answers)
-  }, [loaded, answers])
+    // While a message is being changed, what was half written before waits, and so does what it answers.
+    if (!changing) keepAnswer(room.id, answers)
+  }, [loaded, answers, changing])
   const itsMessage = editing && !editing.item.sender ? chat?.items.find((one) => one.event === answers) : undefined
   useEffect(() => { if (itsMessage) setEditing((now) => now && { ...now, item: itsMessage }) }, [itsMessage])
   // The same map for as long as the names are the same, or every message would be drawn again.
@@ -189,7 +191,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
           chat && !chat.loading && (
             <>
               {keys.lines.map((line) => <p key={line} className="keys-line">{line}</p>)}
-              <Composer key={room.id} room={room} info={info} editing={editing} onEditing={setEditing} nameOf={nameOf} />
+              <Composer key={room.id} room={room} info={info} editing={editing} onEditing={setEditing} nameOf={nameOf} called={called} />
             </>
           )
         )}
@@ -611,7 +613,22 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
 
   // Whoever has read a message, or written one, has read those before it. Without the second,
   // the marks would go away as soon as someone answers: a mark stands at one message only.
-  const readTo = shown.findLastIndex((item) => item.read_by?.length || (item.own === false && !!item.event && !NOTES.includes(item.kind)))
+  // It can be one that isn't shown any more: its time was over, or it's from someone who is blocked.
+  // Its readers stand at the one before it then.
+  const places = new Map(shown.map((item, index) => [item.id, index]))
+  const readers = new Map<number, string[]>()
+  let [place, readTo] = [-1, -1]
+  for (const item of items) {
+    const at = places.get(item.id)
+    if (at !== undefined && isBubble(item)) place = at
+    // What someone wrote who is blocked says nothing about what they have read.
+    if (item.read_by?.length || (item.own === false && !!item.event && !NOTES.includes(item.kind) && item.kind !== 'hidden')) readTo = Math.max(place, at ?? -1)
+    if (!item.read_by?.length || place < 0) continue
+    const others = readers.get(place)
+    // The same list as before, or each row would be drawn again. Nobody counts as a reader of their own words.
+    const its = at === place ? item.read_by : item.read_by.filter((user) => user !== shown[place].sender)
+    readers.set(place, others ? [...new Set([...others, ...its])] : its)
+  }
 
   const absent = useStore(absences)
   const { missing, late } = useWithheld(room.id, items)
@@ -661,7 +678,7 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
                 lastOfGroup={!together(after)}
                 twin={same.has(item.sender)}
                 early={item.kind === 'undecryptable' && came.some((at) => item.at > at - 3000 && item.at < at + 30_000)}
-                readBy={item.read_by?.length ? item.read_by : NOBODY}
+                readBy={readers.get(index) ?? NOBODY}
                 read={index <= readTo}
                 ended={calls.get(item.id)}
                 quoteOver={Boolean(item.reply?.expires_at && item.reply.expires_at <= now)}

@@ -10,9 +10,24 @@ use tauri::{AppHandle, Runtime, plugin::TauriPlugin};
 
 type Problem = Box<dyn std::error::Error + Send + Sync>;
 
-pub async fn device_secret(app: &AppHandle) -> Result<Secret, Problem> {
+/// The app has files here, and the key storage has no key for them. A new one would open nothing, and
+/// with the storage that the person used before, everything is there.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+#[derive(Debug)]
+pub struct Gone;
+
+impl std::fmt::Display for Gone {
+    fn fmt(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        to.write_str("the key storage doesn't have the key of what is here")
+    }
+}
+
+impl std::error::Error for Gone {}
+
+/// With `anew`, one is made in any case.
+pub async fn device_secret(app: &AppHandle, anew: bool) -> Result<Secret, Problem> {
     let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || platform::load(&app)).await?
+    tauri::async_runtime::spawn_blocking(move || platform::load(&app, anew)).await?
 }
 
 pub fn plugin<R: Runtime>() -> TauriPlugin<R> {
@@ -48,7 +63,7 @@ mod platform {
     /// Ordinary Keychain items move to a new iPhone with an encrypted backup.
     /// This one stays: "this device only". It can be read after the first
     /// unlock, so that a call can still come in on a locked phone.
-    pub fn load(app: &AppHandle) -> Result<Secret, Problem> {
+    pub fn load(app: &AppHandle, _anew: bool) -> Result<Secret, Problem> {
         let item =
             || PasswordOptions::new_generic_password(&app.config().identifier, "device secret");
         match generic_password(item()) {
@@ -73,14 +88,24 @@ mod platform {
 mod platform {
     use super::*;
 
-    pub fn load(app: &AppHandle) -> Result<Secret, Problem> {
+    /// Whether a new secret may be made. An app that was used here had one.
+    fn may_make(app: &AppHandle, anew: bool) -> Result<(), Problem> {
+        use tauri::Manager;
+        let vault = app.path().app_local_data_dir()?.join("engine/vault.json");
+        if !anew && vault.try_exists()? {
+            return Err(Box::new(Gone));
+        }
+        Ok(())
+    }
+
+    pub fn load(app: &AppHandle, anew: bool) -> Result<Secret, Problem> {
         // Test machines have no key storage. A release never looks at this.
         #[cfg(debug_assertions)]
         if let Some(file) = std::env::var_os("NACRE_TEST_SECRET_FILE") {
-            let _ = app;
             return match std::fs::read(&file) {
                 Ok(bytes) => into_secret(&bytes),
                 Err(_) => {
+                    may_make(app, anew)?;
                     let secret = random_secret();
                     std::fs::write(file, &secret[..])?;
                     Ok(secret)
@@ -89,6 +114,7 @@ mod platform {
         }
         let name = &app.config().identifier;
         if get(name)?.is_none() {
+            may_make(app, anew)?;
             set(name, &random_secret()[..])?;
         }
         #[cfg(windows)]
@@ -152,7 +178,7 @@ mod platform {
         Ok(())
     }
 
-    pub fn load(app: &AppHandle) -> Result<Secret, Problem> {
+    pub fn load(app: &AppHandle, _anew: bool) -> Result<Secret, Problem> {
         let keystore = &app.state::<Keystore<tauri::Wry>>().0;
         let stored: Stored = keystore.run_mobile_plugin("load", ())?;
         if let Some(secret) = stored.secret {
