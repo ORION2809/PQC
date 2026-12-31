@@ -7675,8 +7675,9 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
     async run({ ann, cleo }, c) {
       const hal = (await c.add('hal', ['desktop'])).gadgets[0], room = await c.together(ann.owner, [cleo.owner], `Call ${Date.now() % 1000}`), seen = {}
       await ann.enter(room); await ann.button('Voice call').first().click(); await cleo.button('Answer').first().click({ timeout: 30_000 }); await ann.page.locator('section.call[data-status=on]').waitFor({ timeout: 40_000 })
-      await ask(ann, 'rooms.invite', { room, user: hal.owner.user }); await until(async () => (await ask(hal, 'rooms.list')).rooms?.some((one) => one.id === room), 20_000); await ask(hal, 'rooms.accept', { room })
-      await hal.enter(room); await wait(1500); await hal.page.getByRole('button', { name: /^(Join|Voice call)/ }).first().click()
+      await ask(ann, 'rooms.invite', { room, user: hal.owner.user }); await until(async () => (await ask(hal, 'rooms.list')).rooms?.some((one) => one.id === room), 20_000); seen.accepted = await ask(hal, 'rooms.accept', { room })
+      if (!await until(async () => (await hal.rooms())?.some((one) => one.id === room && !one.invited), 20_000)) return { there: null, seen: { ...seen, row: (await hal.rooms())?.find((one) => one.id === room) } }
+      await wait(1000); await hal.enter(room); await wait(1500); await hal.page.getByRole('button', { name: /^(Join|Voice call)/ }).first().click()
       const names = () => ann.page.locator('section.call').innerText(); const short = hal.owner.user.slice(1).split(':')[0]
       seen.there = Boolean(await until(async () => (await names()).toLowerCase().includes(short.slice(0, 3)), 30_000)); await wait(3000); seen.names = await names()
       for (const g of [hal, cleo, ann]) await g.button('Leave the call').first().click().catch(() => {})
