@@ -174,7 +174,7 @@ async fn whoever_starts_over_is_asked_whom_they_had_blocked() {
             answer["on"] == false
         })
         .await;
-    let keep = json!({ "people": [bob_id] });
+    let keep = json!({ "shown": [bob_id], "people": [bob_id] });
     phone.run("people.keep_blocked", keep).await;
     has_blocked(&phone, &[&bob_id]).await;
     let state = phone.run("app.state", json!({})).await;

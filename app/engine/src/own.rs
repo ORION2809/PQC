@@ -153,6 +153,11 @@ struct Known {
     /// What is muted or archived.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     aside: aside::Said,
+    /// The same, as only the signed lists in the account say it. Whoever knows of a removed device doesn't take it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    blocked_seen: blocked::People,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    aside_seen: aside::Said,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     groups: BTreeMap<OwnedRoomId, let_in::Known>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -298,18 +303,7 @@ async fn all(client: &Client) -> Result<Vec<Known>> {
             ..Known::default()
         });
     }
-    for blocked in in_parts(blocked::all(client).await?) {
-        parts.push(Known {
-            blocked,
-            ..Known::default()
-        });
-    }
-    for aside in in_parts(aside::all(client).await?) {
-        parts.push(Known {
-            aside,
-            ..Known::default()
-        });
-    }
+    parts.extend(lists(client).await?);
     let (mut timers, mut with) = (BTreeMap::new(), BTreeMap::new());
     for room in client.joined_rooms() {
         let id = room.room_id().to_owned();
@@ -617,6 +611,38 @@ async fn gone_since(client: &Client, since: u64) -> Result<Vec<Known>> {
     Ok(parts)
 }
 
+/// Whom the user blocked, and what they muted or archived.
+async fn lists(client: &Client) -> Result<Vec<Known>> {
+    let mut parts = Vec::new();
+    let (people, seen) = blocked::all(client).await?;
+    for blocked in in_parts(people) {
+        parts.push(Known {
+            blocked,
+            ..Known::default()
+        });
+    }
+    for blocked_seen in in_parts(seen) {
+        parts.push(Known {
+            blocked_seen,
+            ..Known::default()
+        });
+    }
+    let (marks, seen) = aside::all(client).await?;
+    for aside in in_parts(marks) {
+        parts.push(Known {
+            aside,
+            ..Known::default()
+        });
+    }
+    for aside_seen in in_parts(seen) {
+        parts.push(Known {
+            aside_seen,
+            ..Known::default()
+        });
+    }
+    Ok(parts)
+}
+
 async fn said_about_receipts(client: &Client) -> Result<Option<Receipts>> {
     let said = client.state_store().get_custom_value(RECEIPTS).await?;
     Ok(said.map(|said| serde_json::from_slice(&said)).transpose()?)
@@ -759,16 +785,18 @@ pub(crate) async fn tell_about_group(client: &Client, room: &RoomId) -> Result<(
 /// The user blocked somebody, or muted or archived a chat. Once a device of theirs was removed, the others don't
 /// believe what is signed about that in the account.
 pub(crate) async fn tell_about_lists(client: &Client) -> Result<()> {
-    if !devices::is_any_out(client).await? {
-        return Ok(());
-    }
-    change_unheard(client, |all| {
-        all.lists = Some(now());
-        all.only = None;
-    })
-    .await?;
+    note_lists(client).await?;
     tell_soon(client);
     Ok(())
+}
+
+/// The others hear it when the app starts, if not before.
+pub(crate) async fn note_lists(client: &Client) -> Result<()> {
+    let note = |all: &mut Unheard| {
+        all.lists = Some(now());
+        all.only = None;
+    };
+    change_unheard(client, note).await.map(drop)
 }
 
 /// The same about all of them.
@@ -871,18 +899,7 @@ pub(crate) async fn tell_what_is_unheard(client: &Client) -> Result<()> {
         });
     }
     if all.lists.is_some() {
-        for blocked in in_parts(blocked::all(client).await?) {
-            parts.push(Known {
-                blocked,
-                ..Known::default()
-            });
-        }
-        for aside in in_parts(aside::all(client).await?) {
-            parts.push(Known {
-                aside,
-                ..Known::default()
-            });
-        }
+        parts.extend(lists(client).await?);
     }
     let mut devices = trust::devices_to_tell(client).await?;
     let (mut later, mut told) = (BTreeSet::new(), Vec::new());
@@ -1049,11 +1066,11 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
     if !known.devices.is_empty() {
         devices::heard(active, devices::mark(&by), known.devices).await?;
     }
-    if !known.blocked.is_empty() {
-        blocked::hear(active, &known.blocked).await?;
+    if !known.blocked.is_empty() || !known.blocked_seen.is_empty() {
+        blocked::hear(active, &known.blocked, &known.blocked_seen).await?;
     }
-    if !known.aside.is_empty() {
-        aside::hear(active, known.aside).await?;
+    if !known.aside.is_empty() || !known.aside_seen.is_empty() {
+        aside::hear(active, known.aside, known.aside_seen).await?;
     }
     for (room, with) in known.with {
         rooms::hear_with(client, &room, &with).await?;
@@ -1072,6 +1089,7 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
         && hear_receipts(client, said.on, said.at).await?
     {
         news.receipts = Some(said.on);
+        active.aside.notify_one();
     }
     // Also of those that aren't here: the server could show one a little later.
     if !known.gone.is_empty() {

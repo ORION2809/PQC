@@ -324,8 +324,9 @@ impl Engine {
                 }
                 let Choice { on } = parse(args)?;
                 let active = self.active().await?;
-                crate::aside::set_receipts(&active, on).await?;
-                crate::own::set_receipts(&active.client, on).await?;
+                let set = crate::own::set_receipts(&active.client, on).await;
+                active.aside.notify_one();
+                set?;
                 done()
             }
             "account.absences" => {

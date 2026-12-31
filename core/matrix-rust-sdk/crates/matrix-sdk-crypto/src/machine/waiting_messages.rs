@@ -60,7 +60,6 @@ const DAYS: u64 = 30;
 /// Somebody who shares no chat with us can have invited us, weeks ago, and has a key for each day
 /// since then. Of those the first ones wait and later ones don't push them out, so that nobody
 /// keeps us writing.
-
 fn take_in(rest: &mut Vec<WaitingMessage>, mut message: WaitingMessage) -> bool {
     let of_sender = |other: &WaitingMessage| other.sender == message.sender;
     let theirs = rest.iter().filter(|other| of_sender(other));

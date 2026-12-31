@@ -647,6 +647,17 @@ pub(super) mod waiting {
             let mut all = Vec::new();
             for event in &events {
                 let mut deletion = Deletion::of(event);
+                // The user's own from before they started over: nobody takes that signature
+                // any more, so it gets a new one, under the same conditions.
+                if let Some(one) = &deletion
+                    && one.by == room.own_user_id()
+                    && let Some(machine) = machine.as_ref()
+                    && !machine
+                        .is_deletion_signed(&one.by, room.room_id(), &one.event, &one.reason)
+                        .await
+                {
+                    deletion = None;
+                }
                 if deletion.is_none()
                     && let Some(own) = Deletion::unsigned_of(event, room.own_user_id())
                     && let Some(machine) = machine.as_ref()

@@ -647,10 +647,12 @@ impl Engine {
             "people.keep_blocked" => {
                 #[derive(Deserialize)]
                 struct Keep {
+                    /// Whom the user was asked about.
+                    shown: Vec<OwnedUserId>,
                     people: Vec<OwnedUserId>,
                 }
-                let Keep { people } = parse(args)?;
-                crate::blocked::answer(&active, &people).await?;
+                let Keep { shown, people } = parse(args)?;
+                crate::blocked::answer(&active, &shown, &people).await?;
                 self.emit("app.state", self.state().await?);
                 done()
             }

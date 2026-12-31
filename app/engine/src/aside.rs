@@ -4,7 +4,10 @@
 //! a call would come in, and nobody would hear of it. So the user signs which ones they are, as with
 //! those whom they blocked. Each device keeps its own copy, and only the user's own word changes that.
 //!
-//! Whether others see what the user has read is kept here too, for somebody who has lost their only device.
+//! They also tell each other the same encrypted, and what only the account said is kept apart, as there.
+//!
+//! Whether others see what the user has read is written into the account too, for somebody who has lost their only
+//! device.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -28,12 +31,14 @@ use tokio::sync::{Mutex, Notify};
 use crate::{Active, Engine, Result, let_in::right_now, own, rooms};
 
 const KEY: &[u8] = b"nacre.aside";
+const SEEN: &[u8] = b"nacre.aside.seen";
 /// In the account, signed.
 const KIND: &str = "io.github.orion2809.aside";
 /// People sign what they say about a room. This is about many.
 const NOWHERE: &str = "!aside:nacre";
 /// Not again and again, if the server doesn't take it.
 const SEND_AGAIN: Duration = Duration::from_secs(20);
+const LONGEST: Duration = Duration::from_secs(60 * 60);
 /// When there was no connection, or this device can't sign yet.
 const TRY_AGAIN: Duration = Duration::from_secs(60);
 /// Clocks differ so much at most.
@@ -62,7 +67,51 @@ pub(crate) type Said = BTreeMap<String, Since>;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Marks(Said);
 
-/// On, once the user doesn't want others to see what they have read.
+/// What only the account said.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Seen {
+    marks: Marks,
+    /// Whether another device has said all that it knows.
+    told: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Book {
+    /// What the user said here, or another device encrypted.
+    marks: Marks,
+    seen: Seen,
+}
+
+impl Book {
+    /// What counts now.
+    fn all(&self) -> Marks {
+        let mut all = self.marks.clone();
+        all.take_in(&self.seen.marks, right_now());
+        all.0.remove(RECEIPTS_OFF);
+        all
+    }
+
+    /// What the account says, or a device that only knows it from there.
+    fn see(&mut self, signed: &Marks, now: u64) {
+        self.seen.marks.take_in(signed, now);
+        let (all, marks) = (self.all(), &self.marks);
+        let counts = |name: &String, one: &Since| {
+            all.0.get(name) == Some(one) && marks.0.get(name) != Some(one)
+        };
+        self.seen.marks.0.retain(|name, one| counts(name, one));
+    }
+
+    /// The user removed a device from here. What this one has seen by then stays, unless another one knows
+    /// better.
+    fn confirm(&mut self) {
+        if !self.seen.told {
+            self.marks = self.all();
+        }
+        self.seen.marks = Marks::default();
+    }
+}
+
+/// On, once the user doesn't want others to see what they have read. That's only in the account.
 const RECEIPTS_OFF: &str = "receipts off";
 
 fn name(room: &RoomId, what: What) -> String {
@@ -129,22 +178,40 @@ pub(crate) fn is(room: &Room, what: What) -> bool {
     marks.is_some_and(|marks| marks.is(room.room_id(), what))
 }
 
-async fn load(client: &Client) -> Result<Option<Marks>> {
-    let saved = client.state_store().get_custom_value(KEY).await?;
-    let saved = saved.map(|saved| serde_json::from_slice(&saved));
-    Ok(saved.transpose()?)
+async fn load(client: &Client) -> Result<Option<Book>> {
+    let store = client.state_store();
+    let Some(marks) = store.get_custom_value(KEY).await? else {
+        return Ok(None);
+    };
+    let seen = store.get_custom_value(SEEN).await?;
+    let seen = seen.map(|seen| serde_json::from_slice(&seen)).transpose()?;
+    Ok(Some(Book {
+        marks: serde_json::from_slice(&marks)?,
+        seen: seen.unwrap_or_default(),
+    }))
 }
 
-async fn change(client: &Client, change: impl FnOnce(&mut Marks)) -> Result<Marks> {
+/// Returns what counts now.
+async fn change(client: &Client, change: impl FnOnce(&mut Book)) -> Result<Marks> {
     static TURN: Mutex<()> = Mutex::const_new(());
     let _turn = TURN.lock().await;
     let before = load(client).await?;
-    let mut marks = before.clone().unwrap_or_default();
-    change(&mut marks);
-    if before.as_ref() != Some(&marks) {
-        let saved = serde_json::to_vec(&marks)?;
-        client.state_store().set_custom_value(KEY, saved).await?;
+    let mut book = before.clone().unwrap_or_default();
+    change(&mut book);
+    let store = client.state_store();
+    // Should the app be closed in between, something is only there twice.
+    if before
+        .as_ref()
+        .is_none_or(|before| before.marks != book.marks)
+    {
+        let saved = serde_json::to_vec(&book.marks)?;
+        store.set_custom_value(KEY, saved).await?;
     }
+    if before.unwrap_or_default().seen != book.seen {
+        let saved = serde_json::to_vec(&book.seen)?;
+        store.set_custom_value(SEEN, saved).await?;
+    }
+    let marks = book.all();
     if let Some(account) = account(client) {
         let mut held = HELD.write().expect("not poisoned");
         held.insert(account, marks.clone());
@@ -167,27 +234,22 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
             before.say(room.room_id(), What::Archived, archived, LONG_AGO);
         }
     }
-    if let Some((on, at)) = own::receipts(client).await? {
-        before.say_it(RECEIPTS_OFF.to_owned(), !on, at);
-    }
-    change(client, |marks| marks.take_in(&before, right_now())).await?;
-    Ok(())
-}
-
-/// The user chose whether others see what they have read.
-pub(crate) async fn set_receipts(active: &Active, on: bool) -> Result<()> {
-    change(&active.client, |marks| {
-        marks.say_it(RECEIPTS_OFF.to_owned(), !on, right_now())
-    })
-    .await?;
-    active.aside.notify_one();
+    change(client, |book| book.marks.take_in(&before, right_now())).await?;
     Ok(())
 }
 
 /// The user says so. Their other devices hear of it as soon as the server does.
 pub(crate) async fn set(active: &Active, room: &RoomId, what: What, on: bool) -> Result<()> {
-    change(&active.client, |marks| {
-        marks.say(room, what, on, right_now())
+    // Before it as well, should the app be closed in between.
+    own::note_lists(&active.client).await?;
+    change(&active.client, |book| {
+        // What counts can be what the account said.
+        let mut all = book.all();
+        all.say(room, what, on, right_now());
+        let name = name(room, what);
+        if let Some(one) = all.0.get(&name) {
+            book.marks.0.insert(name, *one);
+        }
     })
     .await?;
     own::tell_about_lists(&active.client).await?;
@@ -234,16 +296,32 @@ async fn there(client: &Client) -> Result<There> {
     )
 }
 
-/// All of it, for another device of this user.
-pub(crate) async fn all(client: &Client) -> Result<Said> {
-    Ok(load(client).await?.unwrap_or_default().0)
+/// All of it, for another device of this user. First what the user said, then what only the account said.
+pub(crate) async fn all(client: &Client) -> Result<(Said, Said)> {
+    let book = load(client).await?.unwrap_or_default();
+    Ok((book.marks.0, book.seen.marks.0))
 }
 
-/// Another device of this user knows this.
-pub(crate) async fn hear(active: &Active, said: Said) -> Result<()> {
-    let before = load(&active.client).await?.unwrap_or_default();
-    let said = Marks(said);
-    let marks = change(&active.client, |marks| marks.take_in(&said, right_now())).await?;
+/// The user has just removed a device from here.
+pub(crate) async fn confirm(active: &Active) -> Result<()> {
+    change(&active.client, Book::confirm).await?;
+    active.aside_is_new.store(true, Ordering::Relaxed);
+    active.aside.notify_one();
+    Ok(())
+}
+
+/// Another device of this user knows this, and some of it only from the account.
+pub(crate) async fn hear(active: &Active, said: Said, seen: Said) -> Result<()> {
+    let is_any_out = crate::devices::is_any_out(&active.client).await?;
+    let before = load(&active.client).await?.unwrap_or_default().all();
+    let marks = change(&active.client, |book| {
+        book.marks.take_in(&Marks(said), right_now());
+        if !is_any_out {
+            book.see(&Marks(seen), right_now());
+        }
+        book.seen.told = true;
+    })
+    .await?;
     if marks != before {
         active.aside_is_new.store(true, Ordering::Relaxed);
         active.aside.notify_one();
@@ -267,22 +345,16 @@ enum Done {
 /// Take what the user's other devices said, and see that the server has the same.
 async fn settle(client: &Client) -> Result<(Done, News)> {
     let There { signed, unsigned } = there(client).await?;
-    let before = load(client).await?.unwrap_or_default();
+    let before = load(client).await?.unwrap_or_default().all();
     // Whoever has a device that was removed can go on signing this. The others say it encrypted then.
     let is_any_out = crate::devices::is_any_out(client).await?;
     let device = client.encryption().get_own_device().await?;
     let is_approved = device.is_some_and(|device| device.is_cross_signed_by_owner());
-    // The old identity is gone, and with it whoever could say that this was the user's choice. The server can
-    // only make others see less with it.
-    let sees_nothing = unsigned
-        .and_then(|marks| marks.0.get(RECEIPTS_OFF).copied())
-        .is_some_and(|off| off.on);
-    let marks = change(client, |marks| {
+    let mut marks = change(client, |book| {
         if let Some(there) = signed.as_ref().filter(|_| !is_any_out) {
-            marks.take_in(there, right_now());
-        }
-        if sees_nothing && is_approved && !marks.0.contains_key(RECEIPTS_OFF) {
-            marks.say_it(RECEIPTS_OFF.to_owned(), true, LONG_AGO);
+            book.see(there, right_now());
+        } else if is_any_out && book.seen.told {
+            book.seen.marks = Marks::default();
         }
     })
     .await?;
@@ -290,13 +362,33 @@ async fn settle(client: &Client) -> Result<(Done, News)> {
         chats: marks != before,
         receipts: None,
     };
-    if let Some(off) = marks.0.get(RECEIPTS_OFF)
-        && own::hear_receipts(client, !off.on, off.at).await?
+    // The devices tell each other that encrypted. From the account it's only for whoever has none that could, also
+    // if nobody can tell any more that it was the user's choice: with it others can only see less.
+    let sees_nothing = signed
+        .as_ref()
+        .or(unsigned.as_ref())
+        .and_then(|marks| marks.0.get(RECEIPTS_OFF))
+        .is_some_and(|off| off.on);
+    let is_unknown = own::receipts(client).await?.is_none();
+    if sees_nothing
+        && is_unknown
+        && is_approved
+        && own::hear_receipts(client, false, LONG_AGO).await?
     {
-        is_news.receipts = Some(!off.on);
+        is_news.receipts = Some(false);
+    }
+    if let Some((on, at)) = own::receipts(client).await? {
+        marks
+            .0
+            .insert(RECEIPTS_OFF.to_owned(), Since { on: !on, at });
     }
     if signed.as_ref() == Some(&marks) || signed.is_none() && marks.0.is_empty() {
         return Ok((Done::Same, is_news));
+    }
+    // Another device signed something else, so it may have missed what this one said, and won't believe the
+    // account either.
+    if is_any_out && signed.is_some() {
+        own::tell_about_lists(client).await?;
     }
     let words = serde_json::to_string(&marks)?;
     let place = RoomId::parse(NOWHERE).expect("this is one");
@@ -325,6 +417,7 @@ impl Engine {
         let (engine, weak) = (self.clone(), Arc::downgrade(active));
         let said = active.aside.clone();
         active.spawn(async move {
+            let mut pause = SEND_AGAIN;
             loop {
                 let Some(active) = weak.upgrade() else { return };
                 let settled = settle(&active.client).await;
@@ -341,10 +434,15 @@ impl Engine {
                 }
                 drop(active);
                 let wait = match settled {
-                    Ok((Done::Same, _)) => Duration::MAX,
+                    Ok((Done::Same, _)) => {
+                        pause = SEND_AGAIN;
+                        Duration::MAX
+                    }
                     Ok((Done::Sent, _)) => {
-                        // Not again at once, whatever the server answers to that.
-                        let _ = tokio::time::timeout(SEND_AGAIN, said.notified()).await;
+                        // Not again at once, whatever the server answers to that. Whoever has a removed
+                        // device, or an older app, could go on writing something else.
+                        let _ = tokio::time::timeout(pause, said.notified()).await;
+                        pause = LONGEST.min(pause * 2);
                         continue;
                     }
                     Ok((Done::Later, _)) => TRY_AGAIN,
@@ -391,5 +489,30 @@ mod tests {
         let mut nothing = Marks::default();
         nothing.say(one, What::Archived, false, now);
         assert_eq!(nothing, Marks::default());
+    }
+
+    #[test]
+    fn what_only_the_account_said_ends_with_a_removal() {
+        let one = room_id!("!one:x");
+        let mut phone = Marks::default();
+        phone.say(one, What::Muted, false, 90);
+        phone.say(one, What::Archived, true, 100);
+        let mut forged = phone.clone();
+        forged.say(one, What::Muted, true, 200);
+        forged.say(one, What::Archived, false, 200);
+        let mut laptop = Book::default();
+        laptop.marks.take_in(&phone, 150);
+        laptop.seen.told = true;
+        laptop.see(&forged, 300);
+        assert!(laptop.all().is(one, What::Muted) && !laptop.all().is(one, What::Archived));
+        assert_eq!(laptop.marks, phone, "the others are told only this");
+        laptop.confirm();
+        assert_eq!(laptop.all(), phone);
+        // Nobody else can say it to whoever has only this one left.
+        let mut only = Book::default();
+        only.see(&phone, 300);
+        assert!(only.marks == Marks::default() && only.all() == phone);
+        only.confirm();
+        assert_eq!(only.marks, phone);
     }
 }

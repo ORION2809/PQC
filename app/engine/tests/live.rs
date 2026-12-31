@@ -3616,7 +3616,7 @@ async fn a_deletion_that_was_cut_short_is_finished_at_the_next_start() {
     panic!("the edit is still on the server, or the message still shows");
 }
 
-/// Everyone in a chat may write call entries, and could write over someone else's twice, so that the
+/// Without our own rules on the server, everyone in a chat could write over someone else's call entry twice, so that the
 /// server no longer says what stood there. Whoever comes later would never see that person.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_entry_in_a_call_that_was_written_over_comes_back() {
@@ -3637,7 +3637,8 @@ async fn an_entry_in_a_call_that_was_written_over_comes_back() {
         "rooms/{room}/state/org.matrix.msc3401.call.member/_{bob_id}_{}_m.call",
         phone.as_str().unwrap()
     );
-    let hand = ByHand::new(&server, &carol_id).await;
+    // The server refuses it to anybody else.
+    let hand = ByHand::new(&server, &bob_id).await;
     for number in [1, 2] {
         hand.ask("PUT", &entry, json!({ "x": number })).await;
     }
@@ -4222,8 +4223,18 @@ fn a_sign_out_that_is_cut_short_counts() {
             assert!(cut.is_err(), "it was done too quickly for this test");
             (alice._dir, alice.secret)
         });
-        // The app is closed, and all of it ends at once.
         first.shutdown_timeout(Duration::from_secs(10));
+        // When the app is closed, all of it ends at once. Here something holds on to the folder, so it goes on
+        // with a copy of it.
+        let copy = tempfile::tempdir().unwrap();
+        let done = std::process::Command::new("cp")
+            .arg("-r")
+            .arg(dir.path().join("."))
+            .arg(copy.path())
+            .status();
+        assert!(done.unwrap().success());
+        assert!(copy.path().join("leaving").exists());
+        let dir = copy;
         run().block_on(async {
             let engine = Engine::new(dir.path(), secret).unwrap();
             let state = engine.dispatch("app.start", json!({})).await.unwrap();

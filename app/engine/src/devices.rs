@@ -614,6 +614,14 @@ async fn shut_out(active: &Active, new: &Removed) -> Result<()> {
     if let Some(known) = &known {
         say_who_gets_keys(client, known).await?;
     }
+    let here: Removed = load(client, REMOVED_HERE).await?.unwrap_or_default();
+    if new.keys().any(|id| here.contains_key(id)) {
+        crate::blocked::confirm(active).await?;
+        crate::aside::confirm(active).await?;
+    } else {
+        active.blocked.notify_one();
+        active.aside.notify_one();
+    }
     // What the user's devices said to each other signed until now doesn't count any more, and one of them may
     // not have read it yet.
     crate::own::tell_about_all_groups(client).await?;

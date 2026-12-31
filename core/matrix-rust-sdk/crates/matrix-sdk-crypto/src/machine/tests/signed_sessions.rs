@@ -830,7 +830,8 @@ async fn test_only_so_many_messages_wait() {
     bob.show_to(&alice, true).await;
     let events = alice.machine.receive_waiting_messages(&settings()).await.unwrap();
     assert_eq!(events.len(), 100);
-    assert_eq!(opened(events[0].clone()).unwrap()["content"]["number"], 20);
+    // She had nothing to do with him, so the first ones wait and no later one takes their place.
+    assert_eq!(opened(events[0].clone()).unwrap()["content"]["number"], 0);
 }
 
 /// Alice and Bob with older apps, and a session in each direction.

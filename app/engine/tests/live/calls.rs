@@ -233,9 +233,8 @@ async fn a_call_that_is_over_rings_nobody() {
     let room = group(&alice, &[(&bob, &bob_id)]).await;
     let mut heard = bob.engine.events();
     let join = json!({ "room": room, "call": "over", "rings": false });
-    let joined = alice.run("calls.join", join).await;
-    assert_eq!(joined["started"], false);
-    assert_eq!(joined["ring"], Value::Null);
+    let joined = alice.engine.dispatch("calls.join", join).await;
+    assert_eq!(joined.unwrap_err().code, "call_over");
     tokio::time::sleep(Duration::from_secs(5)).await;
     let mut all = std::iter::from_fn(|| heard.try_recv().ok());
     assert!(all.all(|event| event.event != "calls.ringing"));

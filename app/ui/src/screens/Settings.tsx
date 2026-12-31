@@ -278,7 +278,7 @@ export function BlockedBefore() {
   const calling = usePart(call, (now) => now?.small === false)
   if (phase !== 'ready' || !people.length || !quiet || calling) return null
   const one = people.length === 1
-  const answer = (keep: string[]) => attempt(run('people.keep_blocked', { people: keep }))
+  const answer = (keep: string[]) => attempt(run('people.keep_blocked', { shown: people, people: keep }))
   return (
     <Dialog title={one ? 'Keep this person blocked?' : 'Keep these people blocked?'} footer={
       <>
