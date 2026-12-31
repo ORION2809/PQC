@@ -54,7 +54,7 @@ use tokio::sync::{
     broadcast::{Receiver, Sender, channel},
     mpsc,
 };
-use tracing::{debug, info, instrument, trace};
+use tracing::{debug, error, info, instrument, trace};
 
 use crate::{
     Client,
@@ -828,6 +828,22 @@ struct EventCacheInner {
     back_pagination_queue: OnceLock<BackPaginationQueue>,
 }
 
+/// Whether the same thing can go well a moment later. What is damaged or can't
+/// be read stays like that.
+fn can_go_well_later(error: &EventCacheError) -> bool {
+    !matches!(
+        error,
+        EventCacheError::RoomNotFound { .. }
+            | EventCacheError::LinkedChunkLoader(_)
+            | EventCacheError::Storage(
+                EventCacheStoreError::InvalidData { .. }
+                    | EventCacheStoreError::Encryption(_)
+                    | EventCacheStoreError::Codec(_)
+                    | EventCacheStoreError::Serialization(_)
+            )
+    )
+}
+
 impl EventCacheInner {
     fn client(&self) -> Result<Client> {
         self.client.get().ok_or(EventCacheError::ClientDropped)
@@ -894,35 +910,42 @@ impl EventCacheInner {
         // Lacking time to investigate, this code remains sequential for now.
         // See also https://github.com/matrix-org/matrix-rust-sdk/pull/5426.
 
-        // Not part of the upstream SDK, which stops at the first room with an error: one
-        // room that can't be handled doesn't keep the news of the others back. The error
-        // still says that not everything of this is stored.
-        let mut result = Ok(());
+        // Not part of the upstream SDK: what goes wrong in one room doesn't keep
+        // the others from their news. If it can go well the next time, like on a
+        // disk that is full for a moment, the answer counts as not received, so
+        // that the server sends it again. If it can't, because what is stored of
+        // the room is damaged, nothing would ever arrive any more.
+        let mut to_try_again = None;
+        let keep_going = |room_id: &RoomId, handled: Result<()>, to_try_again: &mut Option<_>| {
+            let Err(error) = handled else { return };
+            error!(?room_id, "Couldn't take in what is new in a room: {error}");
+            if can_go_well_later(&error) {
+                to_try_again.get_or_insert(error);
+            }
+        };
 
         // Left rooms.
         for (room_id, left_room_update) in updates.left {
             trace!(?room_id, "Handling a `LeftRoomUpdate`");
 
-            let handled = async {
-                match self.caches_if_known(&room_id).await? {
-                    Some(caches) => caches.handle_left_room_update(left_room_update).await,
-                    None => Ok(()),
-                }
+            let handled = match self.caches_if_known(&room_id).await {
+                Ok(Some(caches)) => caches.handle_left_room_update(left_room_update).await,
+                Ok(None) => Ok(()),
+                Err(error) => Err(error),
             };
-            result = result.and(handled.await);
+            keep_going(&room_id, handled, &mut to_try_again);
         }
 
         // Joined rooms.
         for (room_id, joined_room_update) in updates.joined {
             trace!(?room_id, "Handling a `JoinedRoomUpdate`");
 
-            let handled = async {
-                match self.caches_if_known(&room_id).await? {
-                    Some(caches) => caches.handle_joined_room_update(joined_room_update).await,
-                    None => Ok(()),
-                }
+            let handled = match self.caches_if_known(&room_id).await {
+                Ok(Some(caches)) => caches.handle_joined_room_update(joined_room_update).await,
+                Ok(None) => Ok(()),
+                Err(error) => Err(error),
             };
-            result = result.and(handled.await);
+            keep_going(&room_id, handled, &mut to_try_again);
         }
 
         // Invited rooms.
@@ -930,7 +953,7 @@ impl EventCacheInner {
         // We don't handle `updates.invite` because they contain stripped-state
         // events, which is not handled by the Event Cache for the moment.
 
-        result
+        to_try_again.map_or(Ok(()), Err)
     }
 
     /// Not part of the upstream SDK: the caches of a room, or nothing if the

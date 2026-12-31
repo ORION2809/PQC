@@ -2385,9 +2385,12 @@ impl Room {
                 );
                 request.thread = thread;
 
+                // Not part of the upstream SDK: this can take until the connection is
+                // back. A flag that another device has set meanwhile stays.
+                let was_marked = self.is_marked_unread();
                 self.client.send(request).await?;
 
-                if is_unthreaded {
+                if is_unthreaded && was_marked {
                     self.set_unread_flag(false).await?;
                 }
 

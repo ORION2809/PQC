@@ -220,6 +220,19 @@ impl SqliteCryptoStore {
         Ok(InboundGroupSession::from_pickle(pickle)?)
     }
 
+    /// Not part of the upstream SDK: the room key, or nothing if what is stored
+    /// can't be read. Then it counts as missing, and is asked for again. An error
+    /// would keep everything else from being received, exported or backed up.
+    fn readable_inbound_group_session(
+        &self,
+        value: Vec<u8>,
+        backed_up: bool,
+    ) -> Option<InboundGroupSession> {
+        self.deserialize_and_unpickle_inbound_group_session(value, backed_up)
+            .inspect_err(|error| warn!("A stored room key can't be read: {error}"))
+            .ok()
+    }
+
     fn deserialize_key_request(&self, value: &[u8], sent_out: bool) -> Result<GossipRequest> {
         let mut request: GossipRequest = self.deserialize_value(value)?;
         // sent_out SQL column is source of truth, sent_out field in serialized
@@ -1442,19 +1455,18 @@ impl CryptoStore for SqliteCryptoStore {
             return Ok(None);
         }
 
-        Ok(Some(self.deserialize_and_unpickle_inbound_group_session(value, backed_up)?))
+        Ok(self.readable_inbound_group_session(value, backed_up))
     }
 
     async fn get_inbound_group_sessions(&self) -> Result<Vec<InboundGroupSession>> {
-        self.read()
+        Ok(self
+            .read()
             .await?
             .get_inbound_group_sessions()
             .await?
             .into_iter()
-            .map(|(value, backed_up)| {
-                self.deserialize_and_unpickle_inbound_group_session(value, backed_up)
-            })
-            .collect()
+            .filter_map(|(value, backed_up)| self.readable_inbound_group_session(value, backed_up))
+            .collect())
     }
 
     async fn get_inbound_group_sessions_by_room_id(
@@ -1462,15 +1474,14 @@ impl CryptoStore for SqliteCryptoStore {
         room_id: &RoomId,
     ) -> Result<Vec<InboundGroupSession>> {
         let room_id = self.encode_key("inbound_group_session", room_id.as_bytes());
-        self.read()
+        Ok(self
+            .read()
             .await?
             .get_inbound_group_sessions_by_room_id(room_id)
             .await?
             .into_iter()
-            .map(|(value, backed_up)| {
-                self.deserialize_and_unpickle_inbound_group_session(value, backed_up)
-            })
-            .collect()
+            .filter_map(|(value, backed_up)| self.readable_inbound_group_session(value, backed_up))
+            .collect())
     }
 
     async fn get_inbound_group_sessions_for_device_batch(
@@ -1484,7 +1495,8 @@ impl CryptoStore for SqliteCryptoStore {
             after_session_id.map(|session_id| self.encode_key("inbound_group_session", session_id));
         let sender_key = self.encode_key("inbound_group_session", sender_key.to_base64());
 
-        self.read()
+        Ok(self
+            .read()
             .await?
             .get_inbound_group_sessions_for_device_batch(
                 sender_key,
@@ -1494,10 +1506,8 @@ impl CryptoStore for SqliteCryptoStore {
             )
             .await?
             .into_iter()
-            .map(|(value, backed_up)| {
-                self.deserialize_and_unpickle_inbound_group_session(value, backed_up)
-            })
-            .collect()
+            .filter_map(|(value, backed_up)| self.readable_inbound_group_session(value, backed_up))
+            .collect())
     }
 
     async fn inbound_group_session_counts(
@@ -1512,13 +1522,14 @@ impl CryptoStore for SqliteCryptoStore {
         _backup_version: &str,
         limit: usize,
     ) -> Result<Vec<InboundGroupSession>> {
-        self.read()
+        Ok(self
+            .read()
             .await?
             .get_inbound_group_sessions_for_backup(limit)
             .await?
             .into_iter()
-            .map(|value| self.deserialize_and_unpickle_inbound_group_session(value, false))
-            .collect()
+            .filter_map(|value| self.readable_inbound_group_session(value, false))
+            .collect())
     }
 
     async fn mark_inbound_group_sessions_as_backed_up(

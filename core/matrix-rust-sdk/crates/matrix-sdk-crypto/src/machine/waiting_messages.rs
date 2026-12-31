@@ -153,7 +153,11 @@ impl OlmMachine {
 
     async fn stored_messages(&self) -> StoreResult<Vec<WaitingMessage>> {
         Ok(match self.store().get_custom_value(MESSAGES).await? {
-            Some(value) => serde_json::from_slice(&value)?,
+            // An error here would keep every answer of the server from being received.
+            Some(value) => serde_json::from_slice(&value).unwrap_or_else(|error| {
+                error!(?error, "The messages that wait for a device can't be read");
+                vec![]
+            }),
             None => vec![],
         })
     }

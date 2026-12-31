@@ -832,7 +832,7 @@ mod tests {
         for at in 0..3 {
             index.execute(add(format!("first{at}"))).unwrap();
         }
-        let long = |index: &RoomIndex| -> Vec<_> {
+        let longest = |index: &RoomIndex| {
             let all = index.index.searchable_segment_metas().unwrap();
             // The new ones don't pile up, since each has files of its own.
             assert!(all.len() < 5, "{}", all.len());

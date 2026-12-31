@@ -552,6 +552,9 @@ impl Active {
                 continue;
             }
             let id = room.room_id();
+            if self.leaving.lock().unwrap().contains(id) {
+                continue;
+            }
             // The person was blocked without a connection, and the server heard it later. Or the two
             // have another chat, and nobody is in this one any more.
             if rooms::is_from_blocked(&room).await || rooms::is_left_over(&room).await {

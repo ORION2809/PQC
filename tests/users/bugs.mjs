@@ -7463,6 +7463,27 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: seen.strangers?.length > 0 || !seen.came, seen }
     },
   },
+  B536: {
+    words: 'Somebody leaves a group, and on a slow line the news of all other chats wait for up to 45 seconds until the app knows whom they had let in',
+    async run({ ann, ben, cleo }, c) {
+      const seen = {}, uma = (await c.add('uma', ['phone'])).gadgets[0], pair = await c.together(ben.owner, [cleo.owner]), room = await c.together(ann.owner, [ben.owner, cleo.owner], 'Slow goodbye')
+      await cleo.enter(pair); await cleo.home(); await cleo.engine.kill()
+      const again = async () => { await cleo.engine.up(); await cleo.reload(); await until(async () => (await cleo.look()).heading === 'home', 60_000) }
+      await ask(ann, 'people.search', { query: uma.owner.user }); seen.invited = (await ask(ann, 'rooms.invite', { room, user: uma.owner.user })).error ?? true
+      if (!await until(async () => (await uma.rooms())?.some((one) => one.id === room && one.invited), 20_000)) { await again(); return { there: null, seen: { ...seen, step: 'not invited' } } }
+      await ask(uma, 'rooms.accept', { room }); await wait(2500); for (let at = 0; at < 25; at++) await ask(ben, 'timeline.send', { room, text: `meanwhile ${at}`, mentions: [] })
+      seen.left = (await ask(ann, 'rooms.leave', { room })).error ?? true; await wait(1500)
+      cleo.engine.line.hangs = /\/rooms\/[^/]+\/(members|state\/)/
+      try {
+        await again(); const word = `news ${Date.now() % 100_000}`, began = Date.now(); await wait(3000)
+        await ask(ben, 'timeline.send', { room: pair, text: word, mentions: [] })
+        seen.came = Boolean(await until(async () => (await cleo.rooms())?.find((one) => one.id === pair)?.preview?.content.text === word, 45_000, 300)); seen.after = Math.round((Date.now() - began) / 1000)
+      } finally { cleo.engine.line.hangs = null }
+      // Afterwards the one who was let in still belongs there.
+      seen.strangers = await until(async () => { const all = (await ask(cleo, 'rooms.strangers', { room })).people; return all && !all.length && (await ask(cleo, 'rooms.info', { room })).people?.some((one) => one.user_id === uma.owner.user) }, 60_000) ? 0 : (await ask(cleo, 'rooms.strangers', { room })).people
+      return { there: !seen.came || seen.after > 15 || seen.strangers !== 0, seen }
+    },
+  },
   B528: {
     words: 'Someone is blocked without a connection, and their invitation stands there for good',
     async run(_, c) {

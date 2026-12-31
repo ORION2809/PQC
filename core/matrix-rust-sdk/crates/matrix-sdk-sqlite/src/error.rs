@@ -195,6 +195,7 @@ impl From<Error> for EventCacheStoreError {
         match e {
             Error::Encryption(e) => EventCacheStoreError::Encryption(Arc::new(e)),
             Error::InvalidData { details } => EventCacheStoreError::InvalidData { details },
+            Error::Json(e) => EventCacheStoreError::Serialization(Arc::new(e)),
             e => EventCacheStoreError::backend(e),
         }
     }

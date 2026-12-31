@@ -1215,6 +1215,7 @@ impl Engine {
             client: client.clone(),
             sync,
             timelines: Default::default(),
+            leaving: Default::default(),
             on_screen: Default::default(),
             verifications: Default::default(),
             call: Default::default(),
@@ -1442,7 +1443,7 @@ impl Engine {
         let client = active.client.clone();
         let held = weak.clone();
         let mut failures = client.send_queue().subscribe_errors();
-        let line = active.sync.state();
+        let mut line = active.sync.state();
         active.spawn(async move {
             // Short at first: most breaks are over in a moment.
             let (shortest, longest) = (Duration::from_secs(1), Duration::from_secs(5));
@@ -1469,12 +1470,24 @@ impl Engine {
                         if last.elapsed() > 4 * longest {
                             pause = shortest;
                         }
-                        tokio::time::sleep(pause).await;
-                        let most = match line.get() {
-                            SyncState::Running => longest,
-                            _ => without_line,
+                        let runs = matches!(line.next_now(), SyncState::Running);
+                        if runs {
+                            pause = pause.min(longest);
+                        }
+                        let back = async {
+                            if runs {
+                                return std::future::pending().await;
+                            }
+                            while !matches!(line.next().await, Some(SyncState::Running) | None) {}
                         };
-                        (pause, last) = (most.min(2 * pause), Instant::now());
+                        // What fails right after a break has nothing to do with how long that was.
+                        let is_back = tokio::time::timeout(pause, back).await.is_ok();
+                        let next = match line.next_now() {
+                            _ if is_back => shortest,
+                            SyncState::Running => longest.min(2 * pause),
+                            _ => without_line.min(2 * pause),
+                        };
+                        (pause, last) = (next, Instant::now());
                     }
                     Err(_) => (),
                 }
@@ -1495,11 +1508,24 @@ impl Engine {
                 if matches!(now, SyncState::Running) {
                     client.send_queue().set_enabled(true).await;
                     if let Some(active) = weak.upgrade() {
+                        let (there, account) = (engine.clone(), weak.clone());
+                        active.spawn(async move {
+                            // It runs again a moment before the server's first answer, and only that
+                            // says what time it is after a long sleep.
+                            for _ in 0..120 {
+                                if crate::clock::there_for_sure().is_some() {
+                                    break;
+                                }
+                                tokio::time::sleep(Duration::from_millis(500)).await;
+                            }
+                            if let Some(active) = account.upgrade() {
+                                there.note_online(&active).await;
+                            }
+                        });
                         let (engine, account) = (engine.clone(), weak.clone());
                         active.spawn(async move {
                             if let Some(active) = account.upgrade() {
                                 engine.tell_what_was_read(&active).await;
-                                engine.note_online(&active).await;
                                 let wish = Wish::load(&active.client).await;
                                 if wish.is_ok_and(|wish| !wish.is_none()) {
                                     let _ = own_profile(&active.client).await;

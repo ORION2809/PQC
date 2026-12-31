@@ -108,6 +108,8 @@ pub(crate) struct Active {
     pub client: Client,
     pub sync: SyncService,
     pub timelines: Mutex<HashMap<String, Arc<timeline::OpenTimeline>>>,
+    /// Chats that are being left right now.
+    pub leaving: std::sync::Mutex<std::collections::BTreeSet<matrix_sdk::ruma::OwnedRoomId>>,
     /// The chat that was opened last to be looked at. It stays open.
     pub on_screen: std::sync::Mutex<Option<OwnedRoomId>>,
     pub verifications: Mutex<HashMap<String, trust::Flow>>,
