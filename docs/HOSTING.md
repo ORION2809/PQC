@@ -228,7 +228,8 @@ copy, make the folder and write the line before the first setup, since that star
 
 What people sent after the copy was made stays on the devices that got it. New accounts and new chats
 since then are gone, and those people have to start again. A password that was changed since then is the
-old one again. A device that was removed since then is back, perhaps with its sign-in: remove it again.
+old one again. A device that was removed since then is back, perhaps with its sign-in: remove it again. Whoever started
+over since then has to do it once more, or their contacts go on with the identity from before.
 
 ### Moving to another machine
 

@@ -658,7 +658,8 @@ listen('trust.identities', ({ people }: { people?: string[] }) => {
   identities.set((n) => n + 1)
 })
 listen('calls.ringing', (ring: Ringing) => ringing.set((all) => [...all.filter((one) => one.room !== ring.room), ring]))
-listen('account.signed_out_by_server', () => say('The server signed this device out. Sign in again.', 'error'))
+listen('account.signed_out_by_server', ({ had_lock }: { had_lock?: boolean }) =>
+  say(`The server signed this device out. Sign in again${had_lock ? ', and turn the app lock on again in Settings' : ''}.`, 'error'))
 
 /** Goes up then, so that an answer to an earlier question isn't kept. */
 let life = 0

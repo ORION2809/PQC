@@ -55,6 +55,8 @@ const PASSWORD_BEGUN: &[u8] = b"nacre.password_begun";
 const CALL_ENDS: Duration = Duration::from_secs(5);
 /// How long the server may take to hear of a sign-out that nobody waits for any more.
 const LEAVES_IN: Duration = Duration::from_secs(8);
+/// The copies of a server are made at night, and the one before last can be the one that is put back.
+const COPY_IS_FROM: u64 = 2 * 24 * 60 * 60 * 1000;
 /// How long signing out waits for keys that are on their way.
 const KEYS_ON_THE_WAY: Duration = Duration::from_secs(5);
 
@@ -1119,6 +1121,7 @@ impl Engine {
                 "The server answered for another account or device.",
             ));
         }
+        let seen = saved.seen;
         saved.session.tokens.access_token = answer.access_token;
         saved.session.tokens.refresh_token = answer.refresh_token;
         saved.ended = false;
@@ -1127,6 +1130,9 @@ impl Engine {
         // Before the new session is saved. If the app ends in between, it asks for the password
         // once more. The other way round nobody would do this any more.
         encryption.write_with_new_keys().await?;
+        // If the server was put back to a copy, what others said and deleted since then is gone from there.
+        // The user's other devices may have it.
+        crate::own::note_absence(&client, seen.saturating_sub(COPY_IS_FROM)).await?;
         self.save_session(&client, &saved.server).await?;
         if let Err(error) = patiently!(encryption.continue_after_login()) {
             tracing::warn!("The server may not know this device's keys: {error}");
@@ -1361,6 +1367,7 @@ impl Engine {
             people_changed: Default::default(),
             blocked: Default::default(),
             aside: Default::default(),
+            aside_is_new: Default::default(),
             files: Default::default(),
             gone: Default::default(),
             missing: Default::default(),
@@ -1574,7 +1581,12 @@ impl Engine {
         if !self.is_still(ended).await {
             return Ok(());
         }
-        self.emit("account.signed_out_by_server", ());
+        // Whoever signs in again here goes on without it, and wouldn't notice.
+        let had_lock = self.0.vault.has_passcode().unwrap_or(false);
+        self.emit(
+            "account.signed_out_by_server",
+            json!({ "had_lock": had_lock }),
+        );
         self.wipe().await
     }
 

@@ -388,6 +388,7 @@ struct ByHand {
     server: String,
     user: String,
     token: String,
+    device: String,
 }
 
 impl ByHand {
@@ -396,6 +397,7 @@ impl ByHand {
             server: server.to_owned(),
             user: user.to_owned(),
             token: String::new(),
+            device: String::new(),
         };
         let login = json!({
             "type": "m.login.password", "password": PASSWORD,
@@ -403,6 +405,7 @@ impl ByHand {
         });
         let answer = one.ask("POST", "login", login).await;
         one.token = answer["access_token"].as_str().unwrap().to_owned();
+        one.device = answer["device_id"].as_str().unwrap().to_owned();
         one
     }
 
@@ -2626,9 +2629,12 @@ async fn a_call_that_starts_later_calls_nobody_away() {
     let mut events = alice.engine.events();
     hand.ask(
         "PUT",
-        &format!("rooms/{room}/state/org.matrix.msc3401.call.member/_{bob_id}_OTHER_m.call"),
+        &format!(
+            "rooms/{room}/state/org.matrix.msc3401.call.member/_{bob_id}_{}_m.call",
+            hand.device
+        ),
         json!({
-            "device_id": "OTHER", "created_ts": hour_ago, "io.github.orion2809.call": "another",
+            "device_id": hand.device, "created_ts": hour_ago, "io.github.orion2809.call": "another",
         }),
     )
     .await;

@@ -1582,6 +1582,7 @@ impl Engine {
         if let Ok(active) = self.active().await {
             // And what the user had muted couldn't be read before.
             active.aside.notify_one();
+            active.blocked.notify_one();
             if let Some(changed) = active.people_changed.get() {
                 for room in client.joined_rooms() {
                     let _ = changed.send(room.room_id().to_owned());

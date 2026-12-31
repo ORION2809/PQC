@@ -160,6 +160,7 @@ async fn whoever_was_being_taken_out_is_out_after_the_next_start() {
         |info| info["people"].as_array().unwrap().len() == 2,
     )
     .await;
+    alice.run("timeline.open", json!({ "room": room })).await;
     let send = json!({ "room": room, "text": "Without her" });
     alice.run("timeline.send", send).await;
     bob.sees(&room, "Without her").await;

@@ -48,7 +48,7 @@ const MESSAGES: &str = "messages-from-unknown-devices";
 const MESSAGES_PER_USER: usize = 100;
 const MESSAGES_IN_ALL: usize = 1000;
 /// The same in bytes. All of them are written down anew with each one that comes.
-const BYTES_PER_USER: usize = 512 * 1024;
+const BYTES_PER_USER: usize = 1280 * 1024;
 const BYTES_IN_ALL: usize = 4 * 1024 * 1024;
 /// A room key takes about a quarter of this. Only our own devices have more to say.
 const LONGEST: usize = 32 * 1024;

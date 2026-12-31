@@ -8,7 +8,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::{Arc, LazyLock, RwLock},
+    sync::{Arc, LazyLock, RwLock, atomic::Ordering},
     time::Duration,
 };
 
@@ -50,14 +50,17 @@ pub(crate) enum What {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-struct Since {
+pub(crate) struct Since {
     on: bool,
     at: u64,
 }
 
+/// What the user's devices tell each other.
+pub(crate) type Said = BTreeMap<String, Since>;
+
 /// By what it is and the chat. What was ever set stays, so that every device knows what was said last.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-struct Marks(BTreeMap<String, Since>);
+struct Marks(Said);
 
 /// On, once the user doesn't want others to see what they have read.
 const RECEIPTS_OFF: &str = "receipts off";
@@ -187,15 +190,24 @@ pub(crate) async fn set(active: &Active, room: &RoomId, what: What, on: bool) ->
         marks.say(room, what, on, right_now())
     })
     .await?;
+    own::tell_about_lists(&active.client).await?;
     active.aside.notify_one();
     Ok(())
 }
 
-/// What the account has, if this user signed it.
-async fn there(client: &Client) -> Result<Option<Marks>> {
+/// What the account has.
+#[derive(Default)]
+struct There {
+    /// If this user signed it.
+    signed: Option<Marks>,
+    /// Nobody can tell whose it is, for example because the user has started over since.
+    unsigned: Option<Marks>,
+}
+
+async fn there(client: &Client) -> Result<There> {
     let kind = GlobalAccountDataEventType::from(KIND);
     let Some(content) = client.account().fetch_account_data(kind).await? else {
-        return Ok(None);
+        return Ok(There::default());
     };
     let content: Value = content.deserialize_as_unchecked()?;
     let (Some(words), Some(signature), Some(own)) = (
@@ -203,14 +215,40 @@ async fn there(client: &Client) -> Result<Option<Marks>> {
         content["signature"].as_str(),
         client.user_id(),
     ) else {
-        return Ok(None);
+        return Ok(There::default());
     };
     let place = RoomId::parse(NOWHERE).expect("this is one");
     let encryption = client.encryption();
-    if !encryption.are_words_of(own, &place, words, signature).await {
-        return Ok(None);
+    let marks = serde_json::from_str(words).ok();
+    Ok(
+        match encryption.are_words_of(own, &place, words, signature).await {
+            true => There {
+                signed: marks,
+                unsigned: None,
+            },
+            false => There {
+                signed: None,
+                unsigned: marks,
+            },
+        },
+    )
+}
+
+/// All of it, for another device of this user.
+pub(crate) async fn all(client: &Client) -> Result<Said> {
+    Ok(load(client).await?.unwrap_or_default().0)
+}
+
+/// Another device of this user knows this.
+pub(crate) async fn hear(active: &Active, said: Said) -> Result<()> {
+    let before = load(&active.client).await?.unwrap_or_default();
+    let said = Marks(said);
+    let marks = change(&active.client, |marks| marks.take_in(&said, right_now())).await?;
+    if marks != before {
+        active.aside_is_new.store(true, Ordering::Relaxed);
+        active.aside.notify_one();
     }
-    Ok(serde_json::from_str(words).ok())
+    Ok(())
 }
 
 /// What the page has to hear about.
@@ -228,11 +266,23 @@ enum Done {
 
 /// Take what the user's other devices said, and see that the server has the same.
 async fn settle(client: &Client) -> Result<(Done, News)> {
-    let there = there(client).await?;
+    let There { signed, unsigned } = there(client).await?;
     let before = load(client).await?.unwrap_or_default();
+    // Whoever has a device that was removed can go on signing this. The others say it encrypted then.
+    let is_any_out = crate::devices::is_any_out(client).await?;
+    let device = client.encryption().get_own_device().await?;
+    let is_approved = device.is_some_and(|device| device.is_cross_signed_by_owner());
+    // The old identity is gone, and with it whoever could say that this was the user's choice. The server can
+    // only make others see less with it.
+    let sees_nothing = unsigned
+        .and_then(|marks| marks.0.get(RECEIPTS_OFF).copied())
+        .is_some_and(|off| off.on);
     let marks = change(client, |marks| {
-        if let Some(there) = &there {
+        if let Some(there) = signed.as_ref().filter(|_| !is_any_out) {
             marks.take_in(there, right_now());
+        }
+        if sees_nothing && is_approved && !marks.0.contains_key(RECEIPTS_OFF) {
+            marks.say_it(RECEIPTS_OFF.to_owned(), true, LONG_AGO);
         }
     })
     .await?;
@@ -245,7 +295,7 @@ async fn settle(client: &Client) -> Result<(Done, News)> {
     {
         is_news.receipts = Some(!off.on);
     }
-    if there.as_ref() == Some(&marks) || there.is_none() && marks.0.is_empty() {
+    if signed.as_ref() == Some(&marks) || signed.is_none() && marks.0.is_empty() {
         return Ok((Done::Same, is_news));
     }
     let words = serde_json::to_string(&marks)?;
@@ -283,7 +333,8 @@ impl Engine {
                 {
                     engine.emit("account.receipts", json!({ "on": on }));
                 }
-                if settled.as_ref().is_ok_and(|(_, news)| news.chats)
+                let is_heard = active.aside_is_new.swap(false, Ordering::Relaxed);
+                if (is_heard || settled.as_ref().is_ok_and(|(_, news)| news.chats))
                     && let Ok(list) = rooms::room_list(&active).await
                 {
                     engine.emit("rooms.list", list);

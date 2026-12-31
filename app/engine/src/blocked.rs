@@ -88,10 +88,11 @@ impl Book {
     }
 
     fn answer(&mut self, keep: &[OwnedUserId], now: u64) {
-        for user in keep {
-            self.say(user, true, now);
+        for user in std::mem::take(&mut self.said_by_server) {
+            // Also the no, or an older device that is approved later would block them again.
+            let on = keep.contains(&user);
+            self.people.insert(user, Since { on, at: now });
         }
-        self.said_by_server.clear();
         self.answered = true;
     }
 
@@ -268,8 +269,16 @@ async fn settle(client: &Client) -> Result<Done> {
     if there.signed.is_none() && encryption.get_user_identity(own).await?.is_none() {
         return Ok(Done::Later);
     }
+    // Before this device is approved it doesn't believe them either, and would ask about people whom the user
+    // surely blocked.
+    let device = encryption.get_own_device().await?;
+    if !device.is_some_and(|device| device.is_cross_signed_by_owner()) {
+        return Ok(Done::Later);
+    }
+    // Whoever has a device that was removed can go on signing such lists. The others say it encrypted then.
+    let is_any_out = crate::devices::is_any_out(client).await?;
     let book = change(client, |book| {
-        if let Some(signed) = &there.signed {
+        if let Some(signed) = there.signed.as_ref().filter(|_| !is_any_out) {
             book.take_in(signed, right_now());
         }
         book.ask_about(&there);
@@ -293,6 +302,7 @@ async fn settle(client: &Client) -> Result<Done> {
 /// This user blocks somebody, or lets them write again. The server hears of it as soon as it can.
 pub(crate) async fn block(active: &Active, user: &UserId, on: bool) -> Result<()> {
     change(&active.client, |book| book.say(user, on, right_now())).await?;
+    crate::own::tell_about_lists(&active.client).await?;
     active.blocked.notify_one();
     Ok(())
 }
@@ -323,6 +333,7 @@ pub(crate) async fn unclear(client: &Client) -> Result<Vec<OwnedUserId>> {
 /// The user looked at them, and these stay blocked.
 pub(crate) async fn answer(active: &Active, keep: &[OwnedUserId]) -> Result<()> {
     change(&active.client, |book| book.answer(keep, right_now())).await?;
+    crate::own::tell_about_lists(&active.client).await?;
     active.blocked.notify_one();
     Ok(())
 }
@@ -339,11 +350,14 @@ impl Engine {
         let (engine, weak) = (self.clone(), Arc::downgrade(active));
         let said = active.blocked.clone();
         active.spawn(async move {
+            let mut asked = false;
             loop {
                 let Some(active) = weak.upgrade() else { return };
                 let settled = settle(&active.client).await;
                 drop(active);
-                if let Ok(Done::Asks) = settled
+                let asks = matches!(settled, Ok(Done::Asks));
+                // Also once another device has said it.
+                if (asks || std::mem::replace(&mut asked, asks))
                     && let Ok(state) = engine.state().await
                 {
                     engine.emit("app.state", state);

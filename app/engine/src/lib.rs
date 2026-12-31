@@ -146,6 +146,8 @@ pub(crate) struct Active {
     pub blocked: Arc<tokio::sync::Notify>,
     /// Something was muted or archived here.
     pub aside: Arc<tokio::sync::Notify>,
+    /// Or on another device.
+    pub aside_is_new: AtomicBool,
     pub files: files::Files,
     pub gone: gone::GoneChats,
     pub missing: Arc<keys::Missing>,

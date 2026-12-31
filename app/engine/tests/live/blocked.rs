@@ -23,6 +23,13 @@ async fn on_the_server(hand: &ByHand, blocked: &[&str]) -> Value {
     }
 }
 
+/// It says nothing to the others any more.
+async fn is_gone(device: &Device) {
+    let passcode = json!({ "passcode": "2718281" });
+    device.run("app.set_passcode", passcode).await;
+    device.run("app.lock", json!({})).await;
+}
+
 async fn put(hand: &ByHand, list: &Value) {
     let place = format!("user/{}/account_data/m.ignored_user_list", hand.user);
     hand.ask("PUT", &place, list.clone()).await;
@@ -120,13 +127,33 @@ async fn a_new_device_signs_nothing_that_only_the_server_says() {
 #[tokio::test(flavor = "multi_thread")]
 async fn whoever_starts_over_is_asked_whom_they_had_blocked() {
     let Some(server) = server() else { return };
-    let ((alice, alice_id, _), (_bob, bob_id, _)) =
+    let ((alice, alice_id, recovery), (_bob, bob_id, _)) =
         tokio::join!(register(&server, "alice"), register(&server, "bob"));
     let hand = ByHand::new(&server, &alice_id).await;
     let block = json!({ "user": bob_id, "on": true });
     alice.run("people.block", block).await;
+    let off = json!({ "on": false });
+    alice.run("account.set_receipts", off).await;
+    on_the_server(&hand, &[&bob_id]).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    is_gone(&alice).await;
+
+    // With the recovery key a new device can check it, and asks nothing.
+    let tablet = Device::new().await;
+    let sign_in = json!({ "server": server, "username": alice_id, "password": PASSWORD });
+    tablet.run("account.login", sign_in).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let unlock = json!({ "recovery_key": recovery });
+    tablet.run("trust.unlock_recovery", unlock).await;
+    tablet
+        .until("the list", "people.blocked", json!({}), |said| {
+            said["people"] == json!([bob_id])
+        })
+        .await;
+    let state = tablet.run("app.state", json!({})).await;
+    assert_eq!(state["blocked_before"], json!([]));
     let before = on_the_server(&hand, &[&bob_id]).await;
-    drop(alice);
+    is_gone(&tablet).await;
 
     let phone = Device::new().await;
     let sign_in = json!({ "server": server, "username": alice_id, "password": PASSWORD });
@@ -141,6 +168,12 @@ async fn whoever_starts_over_is_asked_whom_they_had_blocked() {
         })
         .await;
     assert_eq!(on_the_server(&hand, &[&bob_id]).await, before);
+    // Nobody can check either whether she wanted others to see what she has read. Then rather not.
+    phone
+        .until("her choice", "account.receipts", json!({}), |answer| {
+            answer["on"] == false
+        })
+        .await;
     let keep = json!({ "people": [bob_id] });
     phone.run("people.keep_blocked", keep).await;
     has_blocked(&phone, &[&bob_id]).await;
