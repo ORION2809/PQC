@@ -122,6 +122,61 @@ async fn a_new_device_signs_nothing_that_only_the_server_says() {
     has_blocked(&alice, &[]).await;
 }
 
+/// One of Alice's devices is removed, and could go on signing. The server shows her laptop only an old list.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_removal_the_devices_say_it_to_each_other() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let ((phone, alice_id, recovery), (_bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let carol = "@carol:pqc.localhost";
+    let hand = ByHand::new(&server, &alice_id).await;
+    let block = |user: &str, on: bool| json!({ "user": user, "on": on });
+    phone.run("people.block", block(carol, true)).await;
+    let old = on_the_server(&hand, &[carol]).await;
+    let signs_in = async |server: &str| {
+        let device = Device::new().await;
+        let sign_in = json!({ "server": server, "username": alice_id, "password": PASSWORD });
+        device.run("account.login", sign_in).await;
+        let key = json!({ "recovery_key": recovery });
+        device.run("trust.unlock_recovery", key).await;
+        has_blocked(&device, &[carol]).await;
+        device
+    };
+    let laptop = signs_in(&line.address).await;
+    let lost = signs_in(&server).await;
+    let id = lost.run("app.state", json!({})).await["device_id"].clone();
+    let is_there = |list: &Value| {
+        let all = list["devices"].as_array().unwrap();
+        all.iter().any(|one| one["id"] == id)
+    };
+    for one in [&phone, &laptop] {
+        one.until("the lost one", "trust.devices", json!({}), is_there)
+            .await;
+    }
+    let remove = json!({ "device": id, "password": PASSWORD });
+    phone.run("trust.remove_device", remove).await;
+    laptop
+        .until("that it's out", "trust.devices", json!({}), |list| {
+            !is_there(list)
+        })
+        .await;
+
+    line.set(move |request| {
+        let asks =
+            request.starts_with("GET") && request.contains("/account_data/m.ignored_user_list");
+        asks.then(|| (200, old.clone()))
+    });
+    phone.run("people.block", block(&bob_id, true)).await;
+    phone.run("people.block", block(carol, false)).await;
+    has_blocked(&laptop, &[&bob_id]).await;
+    // The old list was signed, but it's older.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    has_blocked(&laptop, &[&bob_id]).await;
+    laptop.run("people.block", block(&bob_id, false)).await;
+    has_blocked(&phone, &[]).await;
+}
+
 /// Alice had blocked Bob, lost everything and starts over. Nobody can check her old words any more, so she's
 /// asked, and until then the server's list stays as it is.
 #[tokio::test(flavor = "multi_thread")]
