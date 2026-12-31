@@ -19,7 +19,7 @@ jobs:
           - { name: Matrix encryption, folder: core/matrix-rust-sdk, run: "cargo test -p matrix-sdk-crypto --lib --features post-quantum && python3 -m venv /tmp/v && /tmp/v/bin/pip install -q cryptography==50.0.1 && /tmp/v/bin/python crates/matrix-sdk-crypto/contrib/check_certificate.py" }
           - { name: "Matrix encryption, original mode", folder: core/matrix-rust-sdk, run: "cargo test -p matrix-sdk-crypto --lib && cargo test -p matrix-sdk-search --lib" }
           - { name: Chats as they are stored, folder: core/matrix-rust-sdk, run: "cargo test -p matrix-sdk --features testing,experimental-search --lib --test integration -- event_cache cross_signing && cargo test -p matrix-sdk-base --features testing --lib" }
-          - { name: "Chats as they are stored, as the app does it", folder: core/matrix-rust-sdk, run: "cargo test -p matrix-sdk --features post-quantum,testing,experimental-search --lib -- event_cache" }
+          - { name: "Chats as they are stored, as the app does it", folder: core/matrix-rust-sdk, run: "cargo test -p matrix-sdk --features post-quantum,testing,experimental-search --lib --test integration -- event_cache" }
           - { name: Engine, folder: app, run: "cargo test --locked -p nacre-engine --lib && cargo build --locked -p nacre-call-token -p nacre-bridge" }
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04

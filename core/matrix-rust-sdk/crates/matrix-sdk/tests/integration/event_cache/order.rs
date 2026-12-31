@@ -86,6 +86,7 @@ fn event(index: usize, all: &Written) -> Value {
 
 /// What happened, and the order in the end.
 async fn one_round(seed: u64) -> (Vec<String>, Vec<String>, usize, bool) {
+    matrix_sdk::server_clock::is_the_same_for_tests();
     let dice = Arc::new(Dice(AtomicU64::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)));
     let mut said = Vec::new();
     let server = MatrixMockServer::new().await;
@@ -355,6 +356,7 @@ async fn test_events_end_up_in_the_order_of_the_server() {
 /// The sync that the app has: a position that the server gives out, answers
 /// that get lost, and a disk that is full for a moment.
 async fn one_busy_day(seed: u64) -> (Vec<String>, Vec<String>, Vec<String>) {
+    matrix_sdk::server_clock::is_the_same_for_tests();
     let dice = Arc::new(Dice(AtomicU64::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)));
     let mut said = Vec::new();
     let server = MatrixMockServer::new().await;
