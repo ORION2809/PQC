@@ -9,7 +9,7 @@ use std::{
 };
 
 use matrix_sdk::{
-    Room,
+    Room, RoomState,
     deserialized_responses::TimelineEvent,
     ruma::{
         EventId, OwnedEventId,
@@ -137,6 +137,7 @@ impl Engine {
         }
         active.look_for_key_of(room, event);
         active.look_at_stored(room, event).await;
+        self.hear_words(active, room, event).await;
         if event.encryption_info().is_some()
             && !is_over(raw)
             && let Ok(message) = raw.deserialize_as_unchecked::<OriginalSyncRoomMessageEvent>()
@@ -145,6 +146,31 @@ impl Engine {
             self.keep_files_of(active, &message, room).await;
         }
         None
+    }
+
+    /// What people say about themselves, about how long messages stay and about who is out also counts
+    /// when it comes later than the newest message: this device was away, and only then got the rest.
+    async fn hear_words(&self, active: &Arc<Active>, room: &Room, event: &TimelineEvent) {
+        let info = event.encryption_info().map(|info| &**info);
+        if info.is_none() || room.state() != RoomState::Joined {
+            return;
+        }
+        let raw = event.raw();
+        let heard = [
+            crate::names::read(&active.client, raw, info).await,
+            crate::timer::read(room, [(raw, info)]).await,
+            crate::let_in::read_who_is_out(room, raw, info).await,
+        ];
+        let mut is_news = false;
+        for one in heard {
+            match one {
+                Ok(news) => is_news |= news,
+                Err(error) => tracing::warn!("A word couldn't be kept: {error}"),
+            }
+        }
+        if is_news {
+            self.somebody_has_a_name(active).await;
+        }
     }
 
     async fn look_at_all_of(&self, active: &Arc<Active>, room: &Room) -> bool {

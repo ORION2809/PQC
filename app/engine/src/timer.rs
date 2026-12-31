@@ -9,7 +9,7 @@ use matrix_sdk::{
     Client, Room,
     deserialized_responses::EncryptionInfo,
     ruma::{
-        RoomId, UserId,
+        EventId, RoomId, UserId,
         events::{AnySyncTimelineEvent, StateEventType},
         serde::Raw,
     },
@@ -151,6 +151,32 @@ pub(crate) fn what_counts(server: Option<AtTheServer>, said: Option<Said>) -> Op
     let said = said.map(|said| said.seconds.min(LONGEST));
     let said = said.filter(|seconds| *seconds > 0);
     [server, said].into_iter().flatten().min()
+}
+
+/// The server has a newer setting than what people said here, as far as this device knows. Whoever set
+/// it said so right before that, and this device may have been away then. Without it messages would go
+/// too early for as long as nobody writes who may set it.
+pub(crate) async fn catch_up(room: &Room, setting: &EventId) -> Result<bool> {
+    let around = room.event_with_context(setting, false, 10u32.into(), None);
+    let around = crate::error::soon(around).await?;
+    let events: Vec<_> = around
+        .events_before
+        .into_iter()
+        .chain(around.events_after)
+        .collect();
+    let events = events
+        .iter()
+        .map(|event| (event.raw(), event.encryption_info().map(|info| &**info)));
+    read(room, events).await
+}
+
+/// Whether that's worth a look.
+pub(crate) async fn is_behind(room: &Room, setting: &AtTheServer) -> Result<bool> {
+    let Some(said) = said(room).await? else {
+        return Ok(false);
+    };
+    let is_newer = setting.at.is_some_and(|at| at > said.at);
+    Ok(is_newer && setting.seconds.unwrap_or(0) != said.seconds)
 }
 
 /// Nothing is left of a chat that was deleted.

@@ -12,7 +12,7 @@ use matrix_sdk::{
     notification_settings::RoomNotificationMode,
     room::RoomMember,
     ruma::{
-        Int, OwnedRoomId, OwnedUserId, UserId,
+        EventId, Int, OwnedRoomId, OwnedUserId, UserId,
         api::client::{
             membership::{joined_members, joined_rooms},
             room::create_room::v3::{Request as CreateRoom, RoomPreset},
@@ -21,7 +21,7 @@ use matrix_sdk::{
         api::error::ErrorKind,
         assign,
         events::{
-            StateEventType,
+            AnySyncStateEvent, StateEventType,
             room::{avatar::ImageInfo, member::MembershipState, power_levels::UserPowerLevel},
             tag::{TagInfo, TagName},
         },
@@ -277,6 +277,7 @@ impl Engine {
                         let_in::call_it(&room, &name).await?;
                         if let Err(error) = let_in::tell(&room).await {
                             tracing::warn!("The others hear of the new name later: {error}");
+                            let_in::tell_later(&active, &room);
                         }
                     }
                 }
@@ -307,6 +308,7 @@ impl Engine {
                         let_in::picture_it(&room, said).await?;
                         if let Err(error) = let_in::tell(&room).await {
                             tracing::warn!("The others hear of the new picture later: {error}");
+                            let_in::tell_later(&active, &room);
                         }
                     }
                 }
@@ -614,8 +616,56 @@ impl Engine {
         });
     }
 
+    /// Somebody set how long messages stay.
+    fn watch_timers(&self, active: &Arc<Active>) {
+        let (engine, account) = (self.clone(), Arc::downgrade(active));
+        active
+            .client
+            .add_event_handler(move |event: Raw<AnySyncStateEvent>, room: Room| {
+                let (engine, account) = (engine.clone(), account.clone());
+                async move {
+                    let kind = event.get_field::<String>("type").ok().flatten();
+                    if kind.as_deref() != Some(DISAPPEARING) {
+                        return;
+                    }
+                    let Ok(event) = event.deserialize_as_unchecked::<Value>() else {
+                        return;
+                    };
+                    let id = event["event_id"]
+                        .as_str()
+                        .and_then(|id| EventId::parse(id).ok());
+                    let (Some(id), Some(active)) = (id, account.upgrade()) else {
+                        return;
+                    };
+                    let setting = setting(&event);
+                    let weak = account.clone();
+                    active.spawn(async move {
+                        // Mostly the word comes with it.
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        if !matches!(timer::is_behind(&room, &setting).await, Ok(true)) {
+                            return;
+                        }
+                        match timer::catch_up(&room, &id).await {
+                            Ok(true) => (),
+                            Ok(false) => return,
+                            Err(error) => {
+                                tracing::info!(
+                                    "Who set how long messages stay isn't here: {error}"
+                                );
+                                return;
+                            }
+                        }
+                        if let Some(active) = weak.upgrade() {
+                            engine.somebody_has_a_name(&active).await;
+                        }
+                    });
+                }
+            });
+    }
+
     pub(crate) fn watch_rooms(&self, active: &Arc<Active>) {
         self.watch_muted(active);
+        self.watch_timers(active);
         self.watch_deleted(active);
         let engine = self.clone();
         let mut changes = active.client.room_info_notable_update_receiver();
@@ -1736,12 +1786,16 @@ async fn disappearing_at_the_server(room: &Room) -> Option<timer::AtTheServer> {
             raw.deserialize_as_unchecked().ok()?
         }
     };
+    Some(setting(&event))
+}
+
+fn setting(event: &Value) -> timer::AtTheServer {
     let seconds = event["content"]["seconds"].as_u64();
     let seconds = seconds.filter(|seconds| *seconds > 0);
-    Some(timer::AtTheServer {
+    timer::AtTheServer {
         seconds: seconds.map(|seconds| seconds.min(crate::disappearing::LONGEST)),
         at: event["origin_server_ts"].as_u64(),
-    })
+    }
 }
 
 #[cfg(test)]
