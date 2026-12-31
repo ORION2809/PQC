@@ -363,6 +363,7 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
   // is the end. Otherwise it's the first of the new ones, and the chat counts as read at its end.
   const [begin] = useState(() => (wantedEvent.get() ? -1 : firstNew(shown, room.unread)))
   const [atEnd, setAtEnd] = useState(begin < 0)
+  const wanted = useStore(wantedEvent)
   const [newFrom, setNewFrom] = useState<string | undefined>(shown[begin]?.id)
   // Everything that was loaded stays loaded, but only a part of a long chat is drawn: the newest
   // messages, or for someone who scrolled back, all from `top` on. Each new message would take
@@ -468,6 +469,8 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
       // Nobody reads a chat under a call that covers it.
       if (covered) return
       if (!inView()) return
+      // They want to see an older message, and are about to be taken there.
+      if (wanted) return
       away.current = false
       if (!atEnd) return readHere.current()
       gotTo.current = arrived?.id
@@ -480,7 +483,7 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
       removeEventListener('focus', read)
       document.removeEventListener('visibilitychange', read)
     }
-  }, [arrived?.event, atEnd, room.id, covered])
+  }, [arrived?.event, atEnd, room.id, covered, Boolean(wanted)])
 
   // Messages that disappear go when their time comes, also without news.
   const nextEnd = Math.min(...shown.flatMap((item) => [item.expires_at, item.reply?.expires_at]).filter((at): at is number => !!at && at > now))
@@ -513,7 +516,19 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
     return true
   }
   // An answer can point to a message that isn't drawn, or one that isn't loaded yet.
-  const jump = useCallback((event: string) => void (show(event, 'smooth') || wantedEvent.set(event)), [])
+  const jump = useCallback((event: string) => {
+    if (!show(event, 'smooth')) return wantedEvent.set(event)
+    // What comes on the way, a message or a picture, ends the scrolling, and the place at the end would be kept.
+    const view = box.current!
+    const own = new AbortController()
+    for (const kind of ['wheel', 'touchstart', 'pointerdown', 'keydown']) view.addEventListener(kind, () => own.abort(), { signal: own.signal, passive: true })
+    setTimeout(() => {
+      if (own.signal.aborted) return
+      own.abort()
+      const [row, screen] = [view.querySelector(`[data-event="${CSS.escape(event)}"]`)?.getBoundingClientRect(), view.getBoundingClientRect()]
+      if (view.isConnected && !(row && row.bottom > screen.top && row.top < screen.bottom)) wantedEvent.set(event)
+    }, 1000)
+  }, [])
   // As soon as it's drawn, before the browser tells of a place at the end of the chat.
   const goTo = useRef<string | null>(null)
   useLayoutEffect(() => {
@@ -522,7 +537,6 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
     // The browser tells of the new place only later. More messages above can come before that.
     Object.assign(anchor.current, placeIn(box.current!))
   })
-  const wanted = useStore(wantedEvent)
   const [looked, setLooked] = useState(0)
   useEffect(() => {
     if (!wanted) return

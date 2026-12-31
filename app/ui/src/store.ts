@@ -239,8 +239,20 @@ app.subscribe(() => {
   const room = tapped
   if (!room || !canOpen()) return
   tapped = null
-  void openChat(room)
+  const still = stillWaits()
+  const follow = () => {
+    if (!rooms.get()) return false
+    if (still()) openOrShow(room)
+    return true
+  }
+  if (follow()) return
+  const stop = rooms.subscribe(() => { if (follow()) stop() })
 })
+/** Whoever was asked to a chat finds the question in the list. There's nothing in the chat yet. */
+export function openOrShow(room: string) {
+  if (canOpen() && rooms.get()?.find((one) => one.id === room)?.invited) return openRoom.set(null)
+  void openChat(room)
+}
 
 export async function openChat(room: string, event: string | null = null) {
   if (!canOpen()) return void (tapped = room)
@@ -265,6 +277,7 @@ export function shorten(room: string) {
   shortened.set(room, Date.now())
   if (room === openRoom.get()) return void load(room, true)
   sessions.delete(room)
+  nobodyTypes(room)
   chats.set(({ [room]: _, ...others }) => others)
   void run('timeline.close', { room }).catch(() => {})
 }
@@ -472,6 +485,7 @@ listen('rooms.list', listOf)
 listen('timeline.closed', ({ room }: { room: string }) => {
   if (room === openRoom.get()) return
   sessions.delete(room)
+  nobodyTypes(room)
   chats.set(({ [room]: _, ...others }) => others)
 })
 listen('timeline.changes', (changes: Changes) => {
@@ -481,6 +495,11 @@ listen('timeline.changes', (changes: Changes) => {
 })
 listen('media.waiting', notHere.set)
 listen('timeline.typing', ({ room, people }) => typing.set((all) => ({ ...all, [room]: people })))
+/** Nothing tells of the end while the line is broken, or when the engine has closed a chat. */
+function nobodyTypes(room?: string) {
+  typing.set(room ? ({ [room]: _, ...others }) => others : {})
+}
+connection.subscribe(() => { if (connection.get() === 'offline') nobodyTypes() })
 let asksNext: Verification | null = null
 listen('trust.verification', (next: Verification) => {
   const now = verification.get()

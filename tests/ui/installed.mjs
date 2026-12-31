@@ -247,10 +247,20 @@ try {
   await phone.chat('Mira').click()
   await phone.sees('Dry as a bone')
   say('Closed and opened again, everything is there')
+  // Whoever presses a notification while the app is closed gets to its chat. Android starts it with what the
+  // notification's maker wrote into it.
+  const inChat = () => phone.page.locator('.conversation-title').isVisible()
+  for (let press = 0; press < 3 && await inChat(); press++) { await phone.back(); await wait(2500) }
+  const room = await phone.chat('Mira').getAttribute('data-room')
+  check(room, 'the list doesn’t say which chat it is')
+  shell('am', 'force-stop', APP)
+  shell(`am start -n ${APP}/.MainActivity -a android.intent.action.MAIN -c android.intent.category.LAUNCHER --es LocalNotficationObject '${JSON.stringify({ id: 1, extra: { room } })}'`)
+  phone = await open(words, false)
+  await until(inChat, 'the chat of the notification doesn’t open', 30_000)
+  say('A notification opens its chat when the app was closed')
   // While another app is open, a message still arrives and shows. From the list of chats, because what
   // drives this test lets the page believe that somebody still looks at it. The first press of Back may
   // only close the keyboard.
-  const inChat = () => phone.page.locator('.conversation-title').isVisible()
   for (let press = 0; press < 3 && await inChat(); press++) { await phone.back(); await wait(2500) }
   check(!(await inChat()), 'Back doesn’t lead to the list of chats')
   shell('input', 'keyevent', 'HOME')

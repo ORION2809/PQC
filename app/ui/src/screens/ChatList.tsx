@@ -10,7 +10,7 @@ import type { Content, RoomSummary } from '../types'
 import type { Sheet } from './Home'
 
 type Filter = 'all' | 'unread' | 'groups' | 'archived'
-type Found = { room: string; room_name: string; event: string; sender: string; at: number; content: Content }
+type Found = { room: string; room_name: string; event: string; sender: string; at: number; expires_at?: number | null; content: Content }
 
 export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const list = useStore(rooms)
@@ -29,7 +29,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const by = new Map<string | undefined, number>()
   const invites = allInvites.filter(({ inviter }) => by.set(inviter?.user_id, (by.get(inviter?.user_id) ?? 0) + 1).get(inviter?.user_id)! <= 3)
   const [blocking, setBlocking] = useState<{ user_id: string; name?: string } | null>(null)
-  const hidden = list?.filter((room) => room.archived && !room.muted && room.unread > 0).length ?? 0
+  const hidden = list?.filter((room) => room.archived && !room.muted && (room.unread > 0 || missedCall(room))).length ?? 0
   /** What “Unread” showed last. */
   const stood = useRef(new Set<string>())
   const shown = useMemo(() => {
@@ -40,7 +40,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
           if (filter === 'archived') return room.archived
           if (room.archived) return false
           // Whoever opens one reads it. It stays until they go on, so that nothing moves under their finger.
-          if (filter === 'unread') return room.unread > 0 || room.marked_unread || (room.id === open && stood.current.has(room.id))
+          if (filter === 'unread') return isUnread(room) || (room.id === open && stood.current.has(room.id))
           return filter === 'groups' ? !room.direct : true
         })
     return matching.sort((a, b) => Number(b.pinned) - Number(a.pinned))
@@ -153,24 +153,41 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   )
 }
 
+const isUnread = (room: RoomSummary) => room.unread > 0 || room.marked_unread || missedCall(room) !== null
+
 /** `null` as long as nobody knows. Then nobody can say that nothing was found. */
 function useSearch(query: string): { found: Found[] | null; more: boolean } {
   const [answer, setAnswer] = useState<{ query: string; results: Found[]; more?: boolean }>({ query: '', results: [] })
+  const [tick, again] = useState(0)
+  const list = useStore(rooms)
+  /** The newest words, and when the engine was asked last for them. */
+  const words = useRef({ query, asked: 0, taken: 0 })
+  if (words.current.query !== query) words.current = { query, asked: 0, taken: 0 }
   // One letter finds everything, but one Chinese character is a word, and so is an emoji.
   const short = query.length < 2 && query < '\u0900'
   useEffect(() => {
     if (short) return
-    let current = true
+    const mine = words.current
+    // Messages come, are changed and deleted while the words still stand in the field.
     const wait = setTimeout(async () => {
+      const asked = (mine.asked = Date.now())
       const found = await attempt(run<{ results: Found[]; more?: boolean }>('timeline.search', { query }))
-      if (current) setAnswer({ query, results: found?.results ?? [], more: found?.more })
-    }, 220)
-    return () => {
-      current = false
-      clearTimeout(wait)
-    }
-  }, [query])
-  return useMemo(() => ({ found: short ? [] : answer.query === query ? answer.results : null, more: Boolean(!short && answer.more) }), [query, answer])
+      if (words.current !== mine || asked < mine.taken) return
+      mine.taken = asked
+      setAnswer({ query, results: found?.results ?? [], more: found?.more })
+    }, mine.asked ? Math.max(0, mine.asked + 1500 - Date.now()) : 220)
+    return () => clearTimeout(wait)
+  }, [query, short ? null : list])
+  // Those that disappear go at their time, also when nothing else happens.
+  const now = Date.now()
+  const results = useMemo(() => answer.results.filter(({ expires_at }) => !expires_at || expires_at > now), [answer, tick])
+  const next = Math.min(...results.map(({ expires_at }) => expires_at || Infinity))
+  useEffect(() => {
+    if (next === Infinity) return
+    const wait = setTimeout(() => again((n) => n + 1), Math.min(next - Date.now() + 50, 2 ** 31 - 1))
+    return () => clearTimeout(wait)
+  }, [next, tick])
+  return useMemo(() => ({ found: short ? [] : answer.query === query ? results : null, more: Boolean(!short && answer.more) }), [query, answer, results])
 }
 
 function moveInList(event: KeyboardEvent<HTMLUListElement>) {
@@ -189,7 +206,7 @@ function ChatRow({ room, twin, me, index, onMenu }: { room: RoomSummary; twin: b
   const writing = useStore(typing)[room.id]?.length
   const { preview } = room
   const draft = useStore(leftOver)[room.id]?.trim()
-  const unread = room.unread > 0 || room.marked_unread
+  const unread = isUnread(room)
   const hold = useHold(({ x, y }) => !room.over && onMenu(x, y))
   const who = preview?.own ? 'You: ' : !room.direct && preview?.content.kind === 'message' ? `${preview.name ?? shortName(preview.sender ?? '')}: ` : ''
   return (
@@ -273,7 +290,7 @@ function Invite({ room, onDecline }: { room: RoomSummary; onDecline: () => void 
 
 function RoomMenu({ room, x, y, onClose }: { room: RoomSummary; x: number; y: number; onClose: () => void }) {
   const flip = (command: string, on: boolean) => () => void attempt(run(command, { room: room.id, on }))
-  const unread = room.unread > 0 || room.marked_unread
+  const unread = isUnread(room)
   return (
     <Menu
       at={{ x, y }}
