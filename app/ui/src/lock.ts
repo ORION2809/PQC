@@ -4,6 +4,7 @@ import { inCall, leaveCall } from './call'
 import { inUse } from './media'
 import { canLock } from './phase'
 import { app, lockAfter, refresh, unsaved } from './store'
+import { whenHidden } from './system'
 import type { AppState } from './types'
 
 let locking: Promise<unknown> = Promise.resolve()
@@ -73,11 +74,14 @@ export function useAutoLock(state: AppState) {
     const events = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const
     events.forEach((name) => addEventListener(name, used, { passive: true, capture: true }))
     document.addEventListener('visibilitychange', check)
+    // It can be opened again from the Dock at any time, by whoever sits there then.
+    const shown = whenHidden(() => { if (!inCall()) void lockNow().catch(() => {}) })
     const timer = setInterval(check, 1_000)
     return () => {
       events.forEach((name) => removeEventListener(name, used, { capture: true }))
       document.removeEventListener('visibilitychange', check)
       clearInterval(timer)
+      shown()
     }
   }, [on])
 }

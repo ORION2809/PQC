@@ -31,6 +31,7 @@ mod dropped;
 mod memory;
 #[cfg(any(windows, target_os = "macos", test))]
 mod outside;
+mod saving;
 mod secret;
 
 use nacre_engine::Engine;
@@ -122,20 +123,6 @@ async fn engine(
         .await?
         .dispatch(&command, args)
         .await
-}
-
-/// What the page has just saved came from somebody else. Only for a file that the person chose a
-/// place for.
-#[tauri::command]
-fn came_from_elsewhere(app: AppHandle, path: std::path::PathBuf) {
-    #[cfg(any(windows, target_os = "macos"))]
-    if tauri_plugin_fs::FsExt::fs_scope(&app).is_allowed(&path)
-        && let Err(error) = outside::mark(&path)
-    {
-        tracing::warn!("A saved file doesn't say that it came from elsewhere: {error}");
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let _ = (app, path);
 }
 
 /// Copies the recovery key so that the system neither keeps it nor passes it on. False where it can't be told, and the
@@ -238,7 +225,7 @@ fn allow_test_servers<R: tauri::Runtime>(mut context: tauri::Context<R>) -> taur
     context
 }
 
-#[cfg(all(desktop, not(target_os = "macos")))]
+#[cfg(desktop)]
 fn to_front(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
@@ -304,7 +291,9 @@ pub fn run() {
         .on_page_load(|_, load| driver::loaded(load.event()))
         .invoke_handler(tauri::generate_handler![
             engine,
-            came_from_elsewhere,
+            saving::save_begin,
+            saving::save_part,
+            saving::save_end,
             copy_secret,
             show_unread,
             #[cfg(desktop)]
@@ -318,7 +307,9 @@ pub fn run() {
     #[cfg(not(feature = "test-driver"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         engine,
-        came_from_elsewhere,
+        saving::save_begin,
+        saving::save_part,
+        saving::save_end,
         copy_secret,
         show_unread,
         #[cfg(desktop)]
@@ -344,6 +335,7 @@ pub fn run() {
         .plugin(secret::plugin())
         .plugin(own_pages_only())
         .manage(Shell::default())
+        .manage(saving::Saving::default())
         .build(context)
         .expect("the window can be opened")
         .run(|_app, _event| {
@@ -355,6 +347,11 @@ pub fn run() {
                 use tauri_plugin_notification::NotificationExt;
                 let app = _app.clone();
                 let _ = _app.notification().on_action(move |_| to_front(&app));
+            }
+            // Nobody comes back here to have it taken away.
+            #[cfg(any(windows, target_os = "macos"))]
+            if matches!(_event, tauri::RunEvent::Exit) {
+                clipboard::clear_secret();
             }
             // Its window was closed, and someone clicks it in the Dock.
             #[cfg(target_os = "macos")]

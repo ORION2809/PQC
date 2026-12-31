@@ -370,6 +370,7 @@ async fn the_laptop_hears_who_is_in_a_group(is_one_removed: bool) {
     sleep(Duration::from_secs(4)).await;
     strangers(&laptop, &room, json!([])).await;
     let send = |text: &str| json!({ "room": room, "text": text });
+    laptop.run("timeline.open", json!({ "room": room })).await;
     laptop.run("timeline.send", send("From my laptop")).await;
     carol.sees(&room, "From my laptop").await;
 
@@ -390,4 +391,56 @@ async fn the_laptop_hears_who_is_in_a_group(is_one_removed: bool) {
     }
     laptop.run("timeline.send", send("Hello Dora")).await;
     dora.sees(&room, "Hello Dora").await;
+}
+
+/// Alice's phone made a group while her laptop was away, and then removed a lost device. What the phone had
+/// signed for the laptop doesn't count any more by the time that the laptop reads it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_that_was_away_hears_of_a_group_from_before_a_removal() {
+    let Some(server) = server() else { return };
+    let ((phone, alice_id, recovery), (carol, carol_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "carol"));
+    let line = Between::new(&server).await;
+    let laptop = signs_in(&line.address, &alice_id, &recovery).await;
+    let lost = signs_in(&server, &alice_id, &recovery).await;
+    let id = lost.run("app.state", json!({})).await["device_id"].clone();
+    let is_there = |list: &Value| {
+        let all = list["devices"].as_array().unwrap();
+        all.iter().any(|one| one["id"] == id)
+    };
+    for one in [&phone, &laptop] {
+        one.until("the lost one", "trust.devices", json!({}), is_there)
+            .await;
+    }
+
+    line.set(|request| request.contains("/sync").then(|| (502, json!({}))));
+    let room = group(&phone, &[(&carol, &carol_id)]).await;
+    sleep(Duration::from_secs(4)).await;
+    let remove = json!({ "device": id, "password": PASSWORD });
+    phone.run("trust.remove_device", remove).await;
+    sleep(Duration::from_secs(3)).await;
+    line.set(|_| None);
+
+    let known = "that nobody is a stranger";
+    laptop
+        .until("that it's out", "trust.devices", json!({}), |list| {
+            !is_there(list)
+        })
+        .await;
+    laptop
+        .until("the group", "rooms.list", json!({}), |list| {
+            list.to_string().contains(&room)
+        })
+        .await;
+    laptop
+        .until(known, "rooms.info", json!({ "room": room }), |info| {
+            info["people"].as_array().is_some_and(|all| all.len() == 2)
+        })
+        .await;
+    sleep(Duration::from_secs(5)).await;
+    strangers(&laptop, &room, json!([])).await;
+    laptop.run("timeline.open", json!({ "room": room })).await;
+    let args = json!({ "room": room, "text": "From my laptop" });
+    laptop.run("timeline.send", args).await;
+    carol.sees(&room, "From my laptop").await;
 }

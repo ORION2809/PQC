@@ -480,6 +480,9 @@ async fn shut_out(active: &Active, new: &Removed) -> Result<()> {
     if let Some(known) = &known {
         say_who_gets_keys(client, known).await?;
     }
+    // What the user's devices said to each other signed until now doesn't count any more, and one of them may
+    // not have read it yet.
+    crate::own::tell_about_all_groups(client).await?;
     distrust_what_they_have(client).await?;
     doubt_what_they_wrote(client).await
 }

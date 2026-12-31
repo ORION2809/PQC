@@ -1,0 +1,131 @@
+//! Saves a file where the person says. The page hears neither where that is nor writes anywhere else: on a phone the
+//! plugin for files would open any address that the page names, the app's own files too.
+
+use std::{
+    fs::File,
+    io::Write,
+    sync::{
+        Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
+};
+
+use tauri::{AppHandle, State, Window, ipc::InvokeBody};
+use tauri_plugin_dialog::{DialogExt, FilePath};
+use tauri_plugin_fs::{FsExt, OpenOptions};
+
+struct Open {
+    number: u32,
+    file: File,
+    place: FilePath,
+}
+
+/// Only one at a time: the system asks where each one goes.
+#[derive(Default)]
+pub struct Saving(Mutex<Option<Open>>);
+
+impl Saving {
+    fn take(&self, number: u32) -> Option<Open> {
+        let mut now = self.0.lock().expect("not poisoned");
+        now.take_if(|open| open.number == number)
+    }
+
+    fn set(&self, open: Open) -> Option<Open> {
+        self.0.lock().expect("not poisoned").replace(open)
+    }
+}
+
+/// Asks where it should go. Nothing if the person changed their mind.
+#[tauri::command]
+pub async fn save_begin(
+    app: AppHandle,
+    window: Window,
+    saving: State<'_, Saving>,
+    name: String,
+) -> Result<Option<u32>, String> {
+    static NUMBER: AtomicU32 = AtomicU32::new(0);
+    let asks = app.dialog().file().set_file_name(name);
+    #[cfg(desktop)]
+    let asks = asks.set_parent(&window);
+    let _ = window;
+    let (say, answer) = tokio::sync::oneshot::channel();
+    asks.save_file(move |place| drop(say.send(place)));
+    let Some(place) = answer.await.ok().flatten() else {
+        return Ok(None);
+    };
+    let mut how = OpenOptions::new();
+    how.write(true).create(true).truncate(true);
+    let file = app.fs().open(place.clone(), how);
+    let file = file.map_err(|error| error.to_string())?;
+    let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+    let before = saving.set(Open {
+        number,
+        file,
+        place,
+    });
+    if let Some(before) = before {
+        close(&app, before);
+    }
+    Ok(Some(number))
+}
+
+/// The next part of it. Android hands everything over as text, and a film at once would need too much memory.
+#[tauri::command]
+pub async fn save_part(
+    app: AppHandle,
+    saving: State<'_, Saving>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    let number = request.headers().get("number");
+    let number = number.and_then(|number| number.to_str().ok()?.parse().ok());
+    let bytes = match request.body() {
+        InvokeBody::Raw(bytes) => Some(bytes.clone()),
+        InvokeBody::Json(bytes) => serde_json::from_value(bytes.clone()).ok(),
+    };
+    let (Some(number), Some(bytes)) = (number, bytes) else {
+        return Err("That isn't a part of a file".to_owned());
+    };
+    let Some(mut open) = saving.take(number) else {
+        return Err("Nothing is being saved".to_owned());
+    };
+    let written = open.file.write_all(&bytes);
+    if let Err(error) = written {
+        close(&app, open);
+        return Err(error.to_string());
+    }
+    if let Some(newer) = saving.set(open) {
+        close(&app, newer);
+    }
+    Ok(())
+}
+
+/// That was all.
+#[tauri::command]
+pub async fn save_end(
+    app: AppHandle,
+    saving: State<'_, Saving>,
+    number: u32,
+) -> Result<(), String> {
+    let Some(mut open) = saving.take(number) else {
+        return Err("Nothing is being saved".to_owned());
+    };
+    let done = open.file.flush();
+    close(&app, open);
+    done.map_err(|error| error.to_string())
+}
+
+/// Whoever opens it is asked before it starts as a program, also if only a part of it is there.
+fn close(app: &AppHandle, open: Open) {
+    let Open { file, place, .. } = open;
+    drop(file);
+    #[cfg(any(windows, target_os = "macos"))]
+    if let Ok(path) = place.clone().into_path()
+        && let Err(error) = crate::outside::mark(&path)
+    {
+        tracing::warn!("A saved file doesn't say that it came from elsewhere: {error}");
+    }
+    #[cfg(target_os = "ios")]
+    let _ = app.fs().stop_accessing_security_scoped_resource(place);
+    #[cfg(not(target_os = "ios"))]
+    let _ = (app, place);
+}

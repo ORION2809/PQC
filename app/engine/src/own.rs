@@ -16,7 +16,7 @@ use std::{
 
 use futures_util::StreamExt;
 use matrix_sdk::{
-    Client, RoomMemberships, ToDeviceMessage,
+    Client, RoomMemberships, RoomState, ToDeviceMessage,
     encryption::identities::Device,
     event_cache::Deletion,
     ruma::{
@@ -245,6 +245,13 @@ pub(crate) async fn tell_who_is_out(client: &Client) -> Result<()> {
     Ok(())
 }
 
+fn about(room: &RoomId, group: Vec<let_in::Known>) -> impl Iterator<Item = Known> {
+    group.into_iter().map(move |part| Known {
+        groups: BTreeMap::from([(room.to_owned(), part)]),
+        ..Known::default()
+    })
+}
+
 /// Everything that a new device should know, in parts that fit into a message.
 async fn all(client: &Client) -> Result<Vec<Known>> {
     let mut parts = Vec::new();
@@ -289,11 +296,17 @@ async fn all(client: &Client) -> Result<Vec<Known>> {
         if let Some(said) = timer::said(&room).await? {
             timers.insert(id.clone(), said);
         }
-        if let Some(group) = let_in::known(&room).await? {
-            parts.push(Known {
-                groups: BTreeMap::from([(id, group)]),
-                ..Known::default()
-            });
+        match let_in::known(&room).await {
+            Ok(group) => parts.extend(about(&id, group)),
+            // This one waits. The rest doesn't.
+            Err(error) => {
+                tracing::info!("A new device hears later who belongs in a group: {error}");
+                change_unheard(client, |all| {
+                    all.groups.insert(id, now());
+                    all.only = None;
+                })
+                .await?;
+            }
         }
     }
     for with in in_parts(with) {
@@ -707,13 +720,34 @@ pub(crate) async fn tell_about_group(client: &Client, room: &RoomId) -> Result<(
         all.only = None;
     })
     .await?;
+    tell_soon(client);
+    Ok(())
+}
+
+/// The same about all of them.
+pub(crate) async fn tell_about_all_groups(client: &Client) -> Result<()> {
+    let groups = client.joined_rooms();
+    let groups: Vec<_> = groups
+        .iter()
+        .map(|room| room.room_id().to_owned())
+        .collect();
+    change_unheard(client, |all| {
+        all.groups
+            .extend(groups.into_iter().map(|room| (room, now())));
+        all.only = None;
+    })
+    .await?;
+    tell_soon(client);
+    Ok(())
+}
+
+fn tell_soon(client: &Client) {
     let client = client.clone();
     tokio::spawn(async move {
         if let Err(error) = tell_what_is_unheard(&client).await {
             tracing::info!("The other devices hear later who belongs in a group: {error}");
         }
     });
-    Ok(())
 }
 
 /// What not all of the user's devices have heard yet, and since when.
@@ -772,22 +806,31 @@ pub(crate) async fn tell_what_is_unheard(client: &Client) -> Result<()> {
             ..Known::default()
         });
     }
-    for id in all.groups.keys() {
-        let Some(room) = client.get_room(id) else {
+    let mut devices = trust::devices_to_tell(client).await?;
+    let mut later = BTreeSet::new();
+    for id in all.groups.keys().filter(|_| !devices.is_empty()) {
+        let room = client.get_room(id);
+        let Some(room) = room.filter(|room| room.state() == RoomState::Joined) else {
             continue;
         };
-        if let Some(group) = let_in::known(&room).await? {
-            parts.push(Known {
-                groups: BTreeMap::from([(id.clone(), group)]),
-                ..Known::default()
-            });
+        match let_in::known(&room).await {
+            Ok(group) => parts.extend(about(id, group)),
+            Err(error) => {
+                tracing::info!("The other devices hear later who belongs in a group: {error}");
+                later.insert(id.clone());
+            }
         }
     }
-    let mut devices = trust::devices_to_tell(client).await?;
     if let Some(only) = &all.only {
         devices.retain(|device| only.contains(device.device_id()));
     }
-    let mut missed = BTreeSet::new();
+    // One that is being removed right now hears it only if that fails.
+    let leaving = devices::on_their_way_out(client).await?;
+    let (leaving, devices): (Vec<_>, Vec<_>) = devices
+        .into_iter()
+        .partition(|device| leaving.iter().any(|id| id == device.device_id()));
+    let leaving = leaving.iter().map(|device| device.device_id().to_owned());
+    let mut missed: BTreeSet<_> = leaving.collect();
     if !devices.is_empty() {
         for known in parts {
             missed.extend(send(client, devices.iter().collect(), &known).await?);
@@ -798,8 +841,8 @@ pub(crate) async fn tell_what_is_unheard(client: &Client) -> Result<()> {
             now.people
                 .retain(|user, at| all.people.get(user) != Some(at));
             now.groups
-                .retain(|room, at| all.groups.get(room) != Some(at));
-        } else if *now == all {
+                .retain(|room, at| later.contains(room) || all.groups.get(room) != Some(at));
+        } else if *now == all && later.is_empty() {
             now.only = Some(missed);
         }
     })
@@ -924,6 +967,10 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
     }
     for (room, group) in known.groups {
         let_in::hear(client, &room, group).await?;
+        // Somebody may not be a stranger any more.
+        if let Some(changed) = active.people_changed.get() {
+            let _ = changed.send(room);
+        }
     }
     for (room, said) in known.timers {
         timer::hear(client, &room, said).await?;

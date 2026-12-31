@@ -3,15 +3,21 @@
 //! of both, and out of programs that keep such a list and respect them.
 //! <https://learn.microsoft.com/windows/win32/dataxchg/clipboard-formats#cloud-clipboard-and-clipboard-history-formats>
 
-use std::{io, thread::sleep, time::Duration};
+use std::{
+    io,
+    ptr::null_mut,
+    sync::atomic::{AtomicU32, Ordering},
+    thread::sleep,
+    time::Duration,
+};
 
 use windows_sys::{
     Win32::{
         Foundation::{GlobalFree, HWND},
         System::{
             DataExchange::{
-                CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW,
-                SetClipboardData,
+                CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard,
+                RegisterClipboardFormatW, SetClipboardData,
             },
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
         },
@@ -20,6 +26,8 @@ use windows_sys::{
 };
 
 const UNICODE_TEXT: u32 = 13;
+/// The number of what was on the clipboard when the key was. Another one means that something else was copied.
+static SECRET: AtomicU32 = AtomicU32::new(0);
 
 struct Open;
 
@@ -32,6 +40,26 @@ impl Drop for Open {
 
 /// The marks go in first, so that nobody ever sees the text without them.
 pub fn copy_secret(window: HWND, text: &str) -> io::Result<()> {
+    copy_with_marks(window, text)?;
+    // Safety: it only asks for a number.
+    SECRET.store(unsafe { GetClipboardSequenceNumber() }, Ordering::Relaxed);
+    Ok(())
+}
+
+/// The app ends. The key goes, if it's still there.
+pub fn clear_secret() {
+    let number = SECRET.swap(0, Ordering::Relaxed);
+    // Safety: as above.
+    if number == 0 || number != unsafe { GetClipboardSequenceNumber() } {
+        return;
+    }
+    if let Ok(_open) = open(null_mut()) {
+        // Safety: the clipboard is open.
+        unsafe { EmptyClipboard() };
+    }
+}
+
+fn copy_with_marks(window: HWND, text: &str) -> io::Result<()> {
     let _open = open(window)?;
     // Safety: the clipboard is open, and the names end with a zero.
     let marks = unsafe {
@@ -61,7 +89,7 @@ pub fn copy_secret(window: HWND, text: &str) -> io::Result<()> {
 /// Another program can have it open for a moment.
 fn open(window: HWND) -> io::Result<Open> {
     for _ in 0..20 {
-        // Safety: the window is the app's own.
+        // Safety: the window is the app's own, or none.
         if unsafe { OpenClipboard(window) } != 0 {
             return Ok(Open);
         }

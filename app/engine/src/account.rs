@@ -1243,6 +1243,7 @@ impl Engine {
             own_devices: Default::default(),
             removing: Default::default(),
             telling: Default::default(),
+            people_changed: Default::default(),
             blocked: Default::default(),
             aside: Default::default(),
             files: Default::default(),

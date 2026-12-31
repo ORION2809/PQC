@@ -102,6 +102,8 @@ export function useNotifications(state: AppState) {
 
 /** Someone pressed a notification. The chat isn't to open behind the settings, or behind a call. */
 function follow(room: string) {
+  // Another app on the phone can say that one was pressed. Nothing closes for a chat that isn't here.
+  if (rooms.get()?.every(({ id }) => id !== room)) return
   closeWindows()
   call.set((now) => now && { ...now, small: true })
   followed.set((n) => n + 1)

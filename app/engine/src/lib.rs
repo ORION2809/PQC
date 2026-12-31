@@ -134,6 +134,8 @@ pub(crate) struct Active {
     pub removing: Arc<std::sync::atomic::AtomicUsize>,
     /// The other devices are being told what this one knows.
     pub telling: Mutex<()>,
+    /// The chats in which somebody has to look at who belongs there.
+    pub people_changed: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<OwnedRoomId>>,
     /// The user blocked somebody, or the server has another list of blocked people.
     pub blocked: Arc<tokio::sync::Notify>,
     /// Something was muted or archived here.

@@ -69,7 +69,7 @@ export function App() {
 function Closing() {
   const on = usePart(call, Boolean)
   const [asked, setAsked] = useState(false)
-  useEffect(() => void inShell('in_call', { on: on && !asked }), [on, asked])
+  useEffect(() => void inShell('in_call', { on, asked }), [on, asked])
   useEffect(() => whenClosed(() => setAsked(true)), [])
   if (!asked || !on) return null
   return (

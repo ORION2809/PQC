@@ -256,7 +256,9 @@ Each device keeps a book of who belongs in each group:
   those by whose word somebody is in it (`heard`). A new device could have taken somebody else for one of them, so another device
   that knows them better leaves such a note out and writes its own. Once a device of the user was removed, neither
   this note nor the user's own words in the group count any more, because that device can sign them too. The others then tell each
-  other what is in their books encrypted, each time that something is new there, until all have it.
+  other what is in their books encrypted, all of it when they hear of the removal and after that each time that something is new
+  there, until all have it. With it goes who is in there only by others' word, and as whom the device knows those: another
+  one that knows them as somebody else leaves that part out.
 - When a device hears from an older one that somebody is another person than the one it saw, whom that one brought in goes out
   of its book again, and everybody's words are read once more.
 - The groups that a device had before this began with everyone who was in them.
