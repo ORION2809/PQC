@@ -611,4 +611,36 @@ mod tests {
 
         assert!(answer.expect("it gives up").unwrap_err().is_from_the_gate());
     }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[async_test]
+    async fn test_a_server_in_trouble_is_not_asked_for_ever() {
+        use ruma::api::client::account::whoami;
+        use wiremock::{Mock, matchers::path_regex};
+
+        for (status, body, within) in [
+            (500, r#"{ "errcode": "M_UNKNOWN", "error": "Internal server error" }"#, 12),
+            (429, r#"{ "errcode": "M_LIMIT_EXCEEDED", "error": "", "retry_after_ms": 20000 }"#, 2),
+        ] {
+            let server = MatrixMockServer::new().await;
+            let client = server
+                .client_builder()
+                .on_builder(|builder| builder.request_config(RequestConfig::default()))
+                .build()
+                .await;
+            Mock::given(path_regex("/account/whoami$"))
+                .respond_with(
+                    ResponseTemplate::new(status).set_body_raw(body, "application/json"),
+                )
+                .mount(server.server())
+                .await;
+
+            let asked = client.send(whoami::v3::Request::new()).into_future();
+            let answer = tokio::time::timeout(Duration::from_secs(within), asked).await;
+
+            let error = answer.expect("it gives up").unwrap_err();
+            let status_code = error.as_client_api_error().map(|error| error.status_code.as_u16());
+            assert_eq!(status_code, Some(status));
+        }
+    }
 }

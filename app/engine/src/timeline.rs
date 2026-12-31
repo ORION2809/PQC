@@ -307,6 +307,13 @@ impl MessageArg {
     }
 }
 
+fn not_noted(error: &(dyn std::error::Error + 'static)) -> Error {
+    crate::error::of_a_full_disk(error).unwrap_or_else(|| {
+        tracing::warn!("What waits to be sent couldn't be changed: {error}");
+        Error::new("internal", "That didn’t work. Try again.")
+    })
+}
+
 impl Engine {
     pub(crate) async fn timeline_command(
         &self,
@@ -495,7 +502,7 @@ impl Engine {
                     .await?
                     .unwedge()
                     .await
-                    .map_err(|error| Error::new("internal", error.to_string()))?;
+                    .map_err(|error| not_noted(&error))?;
                 done()
             }
             "timeline.cancel" => {
@@ -507,10 +514,7 @@ impl Engine {
                     return Ok(Some(json!({ "cancelled": true })));
                 }
                 let handle = self.send_handle(&timeline, &args).await?;
-                let cancelled = handle
-                    .abort()
-                    .await
-                    .map_err(|error| Error::new("internal", error.to_string()))?;
+                let cancelled = handle.abort().await.map_err(|error| not_noted(&error))?;
                 Some(json!({ "cancelled": cancelled }))
             }
             "timeline.hush_reads" => {

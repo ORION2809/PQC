@@ -101,7 +101,7 @@ const safeType = (mime = 'image/jpeg') =>
 
 /** Something to show for as long as it's on the screen. A picture that claims an absurd size isn't drawn. */
 function useKept(key: string | null, get: () => Kept, picture: boolean) {
-  const [state, setState] = useState<{ url: string | null; failed: boolean }>({ url: null, failed: false })
+  const [state, setState] = useState<{ url: string | null; failed: boolean; why?: string }>({ url: null, failed: false })
   useEffect(() => {
     let current = true
     let again = 0
@@ -121,7 +121,7 @@ function useKept(key: string | null, get: () => Kept, picture: boolean) {
         },
         (problem) => {
           if (!current) return
-          setState({ url: null, failed: true })
+          setState({ url: null, failed: true, why: problem?.code })
           if (['not_found', 'forbidden', 'too_big', 'later', 'locked'].includes(problem?.code)) return
           again = window.setTimeout(() => {
             mine.uses--

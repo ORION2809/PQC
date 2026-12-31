@@ -461,10 +461,10 @@ function Timeline({ room, items, atStart, me, nameOf, called, same, onEdit }: { 
 
   const connected = useStore(connection) === 'online'
   // When most of what is loaded doesn't show, like who came and went, there's nothing to scroll, and scrolling
-  // is what asks for older messages.
+  // is what asks for older messages. Nor does somebody scroll who waits at the top until the line is back.
   useEffect(() => {
     const view = box.current!
-    if (!atStart && start === 0 && connected && view.clientHeight && view.scrollHeight <= view.clientHeight + 1) void loadOlder(room.id)
+    if (!atStart && start === 0 && connected && view.clientHeight && (view.scrollHeight <= view.clientHeight + 1 || (view.scrollTop < 700 && !stays.current))) void loadOlder(room.id)
   }, [items, atStart, start, connected, room.id])
 
   useEffect(() => {

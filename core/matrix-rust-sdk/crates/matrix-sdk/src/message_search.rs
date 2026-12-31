@@ -427,11 +427,18 @@ mod tests {
         }
 
         std::fs::remove_file(&path).unwrap();
-        sleep(Duration::from_secs(3)).await;
-
-        let results: Vec<SearchResult> =
-            room.search_messages("world".to_owned()).try_collect().await.unwrap();
-        assert_eq!(results[0].events.len(), 2);
+        // It's tried 2, 6 and 14 seconds after the first time. A slow computer gets here late.
+        let mut found = 0;
+        for _ in 0..40 {
+            sleep(Duration::from_millis(500)).await;
+            let results: Vec<SearchResult> =
+                room.search_messages("world".to_owned()).try_collect().await.unwrap();
+            found = results.first().map_or(0, |result| result.events.len());
+            if found == 2 {
+                break;
+            }
+        }
+        assert_eq!(found, 2);
     }
 
     // Not part of the upstream SDK: the pauses are long by then.

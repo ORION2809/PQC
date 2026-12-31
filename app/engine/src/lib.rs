@@ -348,6 +348,27 @@ pub(crate) fn order() -> [u64; 2] {
     ]
 }
 
+/// Does the work, and writes down what it is when it doesn't come to its end. Otherwise nobody
+/// could tell why nothing new shows.
+pub(crate) async fn long<T>(what: &'static str, work: impl Future<Output = T>) -> T {
+    let mut work = std::pin::pin!(work);
+    let mut takes = 0;
+    loop {
+        match tokio::time::timeout(std::time::Duration::from_secs(10), &mut work).await {
+            Ok(done) => {
+                if takes > 0 {
+                    tracing::warn!("Done after more than {takes} s: {what}");
+                }
+                return done;
+            }
+            Err(_) => {
+                takes += 10;
+                tracing::warn!("Takes more than {takes} s: {what}");
+            }
+        }
+    }
+}
+
 pub(crate) fn parse<T: DeserializeOwned>(args: Value) -> Result<T> {
     Ok(serde_json::from_value(args)?)
 }

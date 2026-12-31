@@ -120,6 +120,7 @@ impl HttpClient {
             backon_suggested_timeout: Option<Duration>,
             has_retry_limit: bool,
             num_attempts: u64,
+            takes: Duration,
         ) -> Option<Duration> {
             // Not in the upstream SDK, which asks on for a quarter of an hour: a
             // server that is started again behind its gate is as far away as one
@@ -138,11 +139,11 @@ impl HttpClient {
                     // limit; if it returned `None`, that means we ran out of
                     // attempts. So it's necessary to only override the
                     // `backon_suggested_timeout` if it's `Some`.
-                    if backon_suggested_timeout.is_some() {
-                        retry_after.or(backon_suggested_timeout)
-                    } else {
-                        None
-                    }
+                    let wait = backon_suggested_timeout?;
+                    let wait = retry_after.unwrap_or(wait);
+                    // Not in the upstream SDK either: a server in trouble, or one that wants
+                    // fewer requests, says so to whoever waits for the answer.
+                    (has_retry_limit || takes + wait <= PATIENCE).then_some(wait)
                 }
                 RetryKind::Permanent => None,
                 RetryKind::NetworkFailure => {
@@ -175,12 +176,14 @@ impl HttpClient {
         };
 
         let has_retry_limit = config.retry_limit.is_some();
+        let began = ruma::time::Instant::now();
 
         send_request
             .retry(make_backoff(&config))
             .adjust(|err, backon_suggested_timeout| {
                 let num_attempts = retry_count.load(Ordering::SeqCst) - 1;
-                adjust_backoff(err, backon_suggested_timeout, has_retry_limit, num_attempts)
+                let takes = began.elapsed();
+                adjust_backoff(err, backon_suggested_timeout, has_retry_limit, num_attempts, takes)
             })
             .notify(|error, duration| {
                 warn!("Error {error:?} received, will retry in {duration:?}");
@@ -207,6 +210,11 @@ impl HttpClient {
 /// answers.
 #[cfg(not(target_family = "wasm"))]
 const GATE_ATTEMPTS: u64 = 2;
+
+/// For how long a request without a limit is sent again while the server
+/// answers that it can't do it now.
+#[cfg(not(target_family = "wasm"))]
+const PATIENCE: Duration = Duration::from_secs(10);
 
 /// Interval between two HTTP/2 PING frames sent on a connection, used to
 /// detect connections which became dead, for instance after a network change.

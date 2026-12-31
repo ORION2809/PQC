@@ -372,8 +372,18 @@ function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boo
   )
 }
 
+/** In some cases there's nothing to save either. It goes on trying while there's no connection. */
+const NOT_SHOWN: Record<string, string> = {
+  offline: 'This opens as soon as there’s a connection.',
+  server: 'The server has a problem right now. This opens as soon as it answers.',
+  slow_down: 'The server has a problem right now. This opens as soon as it answers.',
+  not_found: 'The server has deleted this file, and it isn’t on this device.',
+}
+
 function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose: () => void }) {
-  const { url, failed } = useMedia(file.source, file.info?.mimetype, kind === 'image', file.info?.size)
+  const { url, failed, why } = useMedia(file.source, file.info?.mimetype, kind === 'image', file.info?.size)
+  /** Not every system knows every kind of film. */
+  const [unknown, setUnknown] = useState(false)
   const box = useRef<HTMLDialogElement>(null)
   useEffect(() => modal(box.current!), [])
   const stage = useRef<HTMLDivElement>(null)
@@ -398,7 +408,7 @@ function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose
         <button type="button" onClick={() => save(file)}>Save</button>
         <button type="button" onClick={onClose}>Close</button>
       </header>
-      {url ? kind === 'image' ? <div ref={stage} className="viewer-stage" data-large={Boolean(wide)} tabIndex={wide ? 0 : undefined}><img src={url} alt={file.name} onClick={closer} style={wide ? { width: wide } : undefined} /></div> : <video src={url} controls autoPlay playsInline onPlay={silence} /> : failed ? <p>Nacre can’t show this file. You can still save it.</p> : <span className="spinner" />}
+      {url && !unknown ? kind === 'image' ? <div ref={stage} className="viewer-stage" data-large={Boolean(wide)} tabIndex={wide ? 0 : undefined}><img src={url} alt={file.name} onClick={closer} style={wide ? { width: wide } : undefined} /></div> : <video src={url} controls autoPlay playsInline onPlay={silence} onError={() => setUnknown(true)} /> : failed || unknown ? <p role="status">{NOT_SHOWN[why ?? ''] ?? 'Nacre can’t show this file. You can still save it.'}</p> : <span className="spinner" />}
     </dialog>
   )
 }

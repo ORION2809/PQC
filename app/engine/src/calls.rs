@@ -26,7 +26,9 @@ use matrix_sdk::{
     ruma::{
         MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
         UInt, UserId,
-        api::client::delayed_events::update_delayed_event::UpdateAction,
+        api::client::{
+            delayed_events::update_delayed_event::UpdateAction, state::get_state_event_for_key,
+        },
         events::{
             AnyToDeviceEvent, AnyToDeviceEventContent, Mentions, StateEventType,
             room::member::MembershipState,
@@ -75,7 +77,12 @@ const GONE_AFTER: Duration = Duration::from_secs(30);
 const LEAVE_WITHIN: Duration = Duration::from_secs(5);
 const RING_FOR: Duration = Duration::from_secs(45);
 /// The ring can arrive before the chat says that there is a call.
-const RING_WAITS: Duration = Duration::from_secs(8);
+const RING_WAITS: Duration = Duration::from_secs(20);
+/// Meanwhile the server is asked for it, and what it says holds until the chat says more.
+const RING_ASKS_EVERY: Duration = Duration::from_secs(2);
+const HOLDS_FOR: Duration = Duration::from_secs(2 * 60);
+/// Nothing that another device says about a call keeps the next word waiting for longer.
+const MESSAGE_TAKES: Duration = Duration::from_secs(45);
 /// So many calls of one person ring within a minute.
 const RINGS_A_MINUTE: usize = 5;
 const MINUTE: Duration = Duration::from_secs(60);
@@ -450,7 +457,7 @@ impl Engine {
             false => Err(Error::new("left", "You hung up.")),
         };
         let _turn = active.joining.turn.lock().await;
-        self.may_send(&room).await?;
+        self.may_send(&room).await.map_err(as_of_a_call)?;
         self.leave_open_call(active).await?;
 
         let me = Member {
@@ -1162,10 +1169,11 @@ impl Engine {
                     continue;
                 };
                 let kind = message.raw.get_field::<String>("type").ok().flatten();
-                if let Err(reason) = engine
-                    .receive(&active, kind.as_deref(), &message.raw, &info)
-                    .await
-                {
+                // Whatever holds one of them up, the next one can be a ring.
+                let work = engine.receive(&active, kind.as_deref(), &message.raw, &info);
+                let done =
+                    tokio::time::timeout(MESSAGE_TAKES, crate::long("a word on a call", work));
+                if let Err(reason) = done.await.unwrap_or(Err("it took too long")) {
                     tracing::warn!("Ignored a call message: {reason}");
                 }
             }
@@ -1266,23 +1274,42 @@ impl Engine {
 
     /// Ring for a call that its caller is really in.
     async fn ring_here(&self, room: &Room, ring: Ring, caller: &Member) {
-        let start = Instant::now();
         let is_there = |one: &InCall| one.member == *caller && one.call == ring.call;
-        let is_in = |all: Vec<InCall>| all.iter().any(is_there);
-        while !everyone_in_calls(room).await.is_ok_and(is_in) {
-            if start.elapsed() > RING_WAITS {
-                tracing::warn!("Someone rang without a call");
-                return;
+        let is_there = async {
+            while !everyone_in_calls(room)
+                .await
+                .is_ok_and(|all| all.iter().any(is_there))
+            {
+                tokio::time::sleep(Duration::from_millis(250)).await;
             }
-            tokio::time::sleep(Duration::from_millis(250)).await;
+        };
+        // The news of the chat can be far behind the ring, as on a slow device. They come over
+        // different connections.
+        let asks = async {
+            loop {
+                tokio::time::sleep(RING_ASKS_EVERY).await;
+                ask_about(room, caller).await;
+            }
+        };
+        let is_there = async {
+            tokio::select! {
+                () = is_there => (),
+                () = asks => (),
+            }
+        };
+        let is_there = crate::long("who rings", is_there);
+        if tokio::time::timeout(RING_WAITS, is_there).await.is_err() {
+            tracing::warn!("Someone rang without a call");
+            return;
         }
         // Don't trust a far-off end.
         let latest = now() + RING_FOR.as_millis() as u64;
+        let name = crate::long("the name of a chat", crate::rooms::name(room)).await;
         self.emit(
             "calls.ringing",
             json!({
                 "room": room.room_id(),
-                "room_name": crate::rooms::name(room).await,
+                "room_name": name,
                 "event": ring.event,
                 "call": ring.call,
                 "from": caller.user,
@@ -1493,14 +1520,13 @@ async fn everyone_in_calls(room: &Room) -> Result<Vec<InCall>> {
     let events = room
         .get_state_events(StateEventType::from(CALL_MEMBER))
         .await?;
-    let mut all: Vec<_> = events
-        .into_iter()
-        .filter_map(|event| match event {
-            RawAnySyncOrStrippedState::Sync(event) => {
-                last_word(room.room_id(), &event.deserialize_as_unchecked().ok()?)
-            }
-            _ => None,
-        })
+    let events = events.into_iter().filter_map(|event| match event {
+        RawAnySyncOrStrippedState::Sync(event) => event.deserialize_as_unchecked().ok(),
+        _ => None,
+    });
+    let mut all: Vec<_> = with_what_the_server_said(room.room_id(), events.collect())
+        .iter()
+        .filter_map(|event| last_word(room.room_id(), event))
         .filter(|one| one.since.saturating_add(stale_after()) >= now())
         .collect();
     // As in nearly every chat.
@@ -1519,6 +1545,47 @@ async fn everyone_in_calls(room: &Room) -> Result<Vec<InCall>> {
     });
     all.sort_by(|a, b| (a.since, &a.member).cmp(&(b.since, &b.member)));
     Ok(all)
+}
+
+/// What the server said about someone who rang, before the chat did, by chat and state key.
+static SAID: LazyLock<std::sync::Mutex<HashMap<(OwnedRoomId, String), (Instant, Value)>>> =
+    LazyLock::new(Default::default);
+
+async fn ask_about(room: &Room, caller: &Member) {
+    let key = state_key(caller);
+    let kind = StateEventType::from(CALL_MEMBER);
+    let mut ask =
+        get_state_event_for_key::v3::Request::new(room.room_id().to_owned(), kind, key.clone());
+    ask.format = get_state_event_for_key::v3::StateEventFormat::Event;
+    let event = match room.client().send(ask).await {
+        Ok(answer) => serde_json::from_str::<Value>(answer.event_or_content.get()),
+        Err(error) => return tracing::info!("Couldn't ask who calls: {error}"),
+    };
+    let Ok(event) = event else { return };
+    if event["state_key"].as_str() != Some(&*key) || event["type"].as_str() != Some(CALL_MEMBER) {
+        return;
+    }
+    let mut said = SAID.lock().expect("not poisoned");
+    said.retain(|_, (since, _)| since.elapsed() < HOLDS_FOR);
+    said.insert((room.room_id().to_owned(), key), (Instant::now(), event));
+}
+
+/// The newer one of both holds. Only for a while, since nothing would take it back if the chat
+/// never got any further.
+fn with_what_the_server_said(room: &RoomId, mut events: Vec<Value>) -> Vec<Value> {
+    let said = SAID.lock().expect("not poisoned");
+    for ((_, key), (since, event)) in said.iter().filter(|((chat, _), _)| *chat == *room) {
+        if since.elapsed() >= HOLDS_FOR {
+            continue;
+        }
+        let time = |event: &Value| event["origin_server_ts"].as_u64();
+        match events.iter_mut().find(|one| one["state_key"] == **key) {
+            Some(one) if time(one) < time(event) => *one = event.clone(),
+            Some(_) => (),
+            None => events.push(event.clone()),
+        }
+    }
+    events
 }
 
 /// What each device in a call last said about itself, by chat and state key.
@@ -1615,6 +1682,17 @@ fn unknown_to_the_server(error: &matrix_sdk::Error) -> bool {
 
 fn state_key(member: &Member) -> String {
     format!("_{}_{}_m.call", member.user, member.device)
+}
+
+/// Whether somebody may be called is the same question as whether they may be written to, but
+/// nothing was sent.
+fn as_of_a_call(mut error: Error) -> Error {
+    if error.code == "no_keys" {
+        error.message = "They have no device right now that could take a call. They may have signed out everywhere. Try again later.".into();
+    } else if let Some(why) = error.message.strip_prefix("Not sent: ") {
+        error.message = format!("No call: {why}");
+    }
+    error
 }
 
 /// The LiveKit room. It can't be guessed from outside of the chat, and

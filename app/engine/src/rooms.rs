@@ -37,7 +37,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    Active, Engine, Error, Result, done, ended, let_in,
+    Active, Engine, Error, Result, done, ended, let_in, long,
     names::{self, Picture},
     parse,
     timeline::{self, Reader},
@@ -267,7 +267,17 @@ impl Engine {
                     let told = let_in::tell_that_we_go(&room);
                     let _ = tokio::time::timeout(Duration::from_secs(3), told).await;
                 }
-                active.delete_chat(&room).await?;
+                // The others have heard it, and write no more until somebody who has said this is
+                // out. So a break in the middle must not leave this person in.
+                let mut left = active.delete_chat(&room).await;
+                for _ in 0..8 {
+                    if !left.as_ref().is_err_and(Error::is_for_now) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_secs(4)).await;
+                    left = active.delete_chat(&room).await;
+                }
+                left?;
                 self.emit("rooms.list", room_list(&active).await?);
                 let (engine, account) = (self.clone(), Arc::downgrade(&active));
                 active.spawn(async move {
@@ -466,7 +476,7 @@ impl Engine {
                                 });
                             }
                             // Without an answer nobody can say that there's no such person.
-                            error if error.code == "offline" => return Err(error),
+                            error if error.is_for_now() => return Err(error),
                             _ => (),
                         },
                     }
@@ -757,6 +767,7 @@ impl Engine {
                     Ok(list) => engine.emit("rooms.list", list),
                     Err(error) => tracing::warn!("Couldn't list the chats: {error}"),
                 }
+                only_some |= BEHIND.swap(false, std::sync::atomic::Ordering::Relaxed);
             }
         });
     }
@@ -1053,6 +1064,18 @@ async fn create(
     topic: Option<String>,
     people: Vec<OwnedUserId>,
 ) -> Result<Room> {
+    let user = client.user_id().map(ToOwned::to_owned);
+    let same = |lost: &Lost| lost.user == user && lost.name == name && lost.people == people;
+    let lost = LOST
+        .lock()
+        .expect("not poisoned")
+        .take_if(|lost| same(lost));
+    if let Some(lost) = lost {
+        let found = lost_group(client, &lost).await;
+        if let Some(room) = found.inspect_err(|_| keep_lost(lost.clone()))? {
+            return Ok(room);
+        }
+    }
     let before: BTreeSet<_> = client
         .rooms()
         .iter()
@@ -1073,24 +1096,72 @@ async fn create(
     if error.code != "offline" {
         return Err(error);
     }
-    let ours = |room: &Room| {
-        !before.contains(room.room_id())
-            && room
-                .creators()
-                .is_some_and(|all| all.iter().any(|one| one == room.own_user_id()))
-            && room.name().filter(|name| !name.is_empty()) == name
+    let lost = Lost {
+        user,
+        name,
+        people,
+        before,
     };
     for _ in 0..40 {
         tokio::time::sleep(Duration::from_millis(250)).await;
-        let Some(room) = client.joined_rooms().into_iter().find(ours) else {
+        let Some(room) = lost.is_here(client) else {
             continue;
         };
-        if name.is_none() {
-            client.account().mark_as_dm(room.room_id(), &people).await?;
+        if lost.name.is_none() {
+            let people = &lost.people;
+            client.account().mark_as_dm(room.room_id(), people).await?;
         }
         return Ok(room);
     }
+    // Chats for two have a memory of their own, which also lasts when the app is closed.
+    if lost.name.is_some() {
+        keep_lost(lost);
+    }
     Err(error)
+}
+
+/// A group whose making got no answer. Whoever presses the button again means the same one.
+#[derive(Clone)]
+struct Lost {
+    user: Option<OwnedUserId>,
+    name: Option<String>,
+    people: Vec<OwnedUserId>,
+    /// The chats that were there before.
+    before: BTreeSet<OwnedRoomId>,
+}
+
+static LOST: std::sync::Mutex<Option<Lost>> = std::sync::Mutex::new(None);
+
+fn keep_lost(lost: Lost) {
+    *LOST.lock().expect("not poisoned") = Some(lost);
+}
+
+impl Lost {
+    fn is_here(&self, client: &Client) -> Option<Room> {
+        client.joined_rooms().into_iter().find(|room| {
+            !self.before.contains(room.room_id())
+                && room
+                    .creators()
+                    .is_some_and(|all| all.iter().any(|one| one == room.own_user_id()))
+                && room.name().filter(|name| !name.is_empty()) == self.name
+        })
+    }
+}
+
+/// The group that was made after all. It may still be on its way here.
+async fn lost_group(client: &Client, lost: &Lost) -> Result<Option<Room>> {
+    let there = client.send(joined_rooms::v3::Request::new()).await?;
+    let known = |id: &OwnedRoomId| client.get_room(id).is_some();
+    for _ in 0..40 {
+        if let Some(room) = lost.is_here(client) {
+            return Ok(Some(room));
+        }
+        if there.joined_rooms.iter().all(known) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    Ok(None)
 }
 
 fn new_room(
@@ -1144,6 +1215,9 @@ pub(crate) async fn room_list(active: &Active) -> Result<Value> {
 /// How often all chats are looked at while something happens in some. Now and then one looks different
 /// without news of its own.
 const ALL_AGAIN: Duration = Duration::from_secs(20);
+/// After this long a chat stands in the list as it did before, and is looked at again soon.
+const LOOKS_FOR: Duration = Duration::from_secs(20);
+static BEHIND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// How each chat stood in the list last, with the number of the look at it. Nothing stands there for
 /// one that the list leaves out.
@@ -1157,14 +1231,15 @@ async fn list(active: &Active, changed: Option<&BTreeSet<OwnedRoomId>>) -> Resul
     rooms.retain(|room| !room.is_space());
     // An answer that was on its way when a chat was deleted brings it back until it's cleared again.
     let gone = active.deleted_chats().await;
-    let before = {
+    let (before, last) = {
         let mut listed = active.listed.lock().expect("not poisoned");
         // Whoever begins after this looks at all of them, too. What was changed here just now, like
         // “Mute”, would otherwise come back for a while, out of an entry from before.
+        let last = listed.clone();
         if changed.is_none() {
             listed.clear();
         }
-        listed.clone()
+        (listed.clone(), last)
     };
     let looks = rooms.iter().map(async |room| {
         let id = room.room_id();
@@ -1177,10 +1252,24 @@ async fn list(active: &Active, changed: Option<&BTreeSet<OwnedRoomId>>) -> Resul
         {
             return chat.clone();
         }
-        if !is_in && !is_over(room).await {
-            return Value::Null;
+        let look = async {
+            if !is_in && !is_over(room).await {
+                return Value::Null;
+            }
+            summary(room).await
+        };
+        // One chat that can't be looked at must not keep the news of all others back. It's looked at
+        // again with all of them.
+        match last.get(id) {
+            Some((_, chat)) => match tokio::time::timeout(LOOKS_FOR, look).await {
+                Ok(chat) => chat,
+                Err(_) => {
+                    BEHIND.store(true, std::sync::atomic::Ordering::Relaxed);
+                    chat.clone()
+                }
+            },
+            None => look.await,
         }
-        summary(room).await
     });
     let mut chats = join_all(looks).await;
     {
@@ -1273,12 +1362,16 @@ async fn must_not_be_blocked(client: &Client, user: &UserId) -> Result<()> {
 async fn summary(room: &Room) -> Value {
     let invited = room.state() == RoomState::Invited;
     let over = !invited && room.state() != RoomState::Joined;
-    let (preview, at) = preview(room).await;
+    let (preview, at) = long("the last words of a chat", preview(room)).await;
     let quiet = preview.is_null() && room.latest_event_timestamp().is_none();
-    let tags = room.tags().await.ok().flatten().unwrap_or_default();
-    let is_dm = is_direct(room).await;
+    let tags = long("the tags of a chat", room.tags())
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let is_dm = long("whether a chat is for two", is_direct(room)).await;
     let contact = if is_dm {
-        other_person(room).await
+        long("the other person", other_person(room)).await
     } else {
         None
     };
@@ -1302,18 +1395,25 @@ async fn summary(room: &Room) -> Value {
     let muted = room.cached_user_defined_notification_mode() == Some(RoomNotificationMode::Mute);
 
     let blocked = match &contact {
-        Some(contact) => room.client().is_user_ignored(contact).await,
+        Some(contact) => {
+            long("whether someone is blocked", async {
+                room.client().is_user_ignored(contact).await
+            })
+            .await
+        }
         None => false,
     };
     let left = match &contact {
-        Some(contact) if !invited && !over => has_left(room, contact).await,
+        Some(contact) if !invited && !over => {
+            long("whether someone has left", has_left(room, contact)).await
+        }
         _ => false,
     };
 
     json!({
         "id": room.room_id(),
-        "name": name(room).await,
-        "avatar": avatar(room, contact.as_deref()).await,
+        "name": long("the name of a chat", name(room)).await,
+        "avatar": long("the picture of a chat", avatar(room, contact.as_deref())).await,
         "left": left,
         "blocked": blocked,
         "direct": is_dm,
@@ -1329,7 +1429,7 @@ async fn summary(room: &Room) -> Value {
         "pinned": tags.contains_key(&TagName::Favorite),
         "archived": tags.contains_key(&archived()),
         "muted": muted,
-        "in_call": !over && crate::calls::goes_on(room).await,
+        "in_call": !over && long("who is in a call", crate::calls::goes_on(room)).await,
         "people": room.active_members_count(),
         "preview": preview,
         "at": at.map(crate::disappearing::sane),

@@ -194,6 +194,13 @@ async function line(ports, seed, port = 0) {
     if (me.mode === 'cut' || (me.mode === 'unsent' && /\/send\/m\.room\./.test(request.url)) || (me.mode === 'noticket' && request.url.startsWith('/_nacre/call/')) || (['nonews', 'halfway'].includes(me.mode) && /\/sync(\?|$)/.test(request.url))) return request.destroy()
     // 'nokeys': the server says that it took a key for someone, and throws it away.
     if (me.mode === 'nokeys' && request.url.includes('/sendToDevice/')) { me.counts.lost++; request.resume(); return void answer.writeHead(200, { 'content-type': 'application/json' }).end('{}') }
+    // Only what a test names never arrives.
+    if (me.refuse?.test(request.url)) { me.counts.lost++; return request.destroy() }
+    // 'ill': the server's database is away. 'toofast': the server wants fewer requests.
+    if (['ill', 'toofast'].includes(me.mode) && !/\/sync(\?|$)/.test(request.url)) {
+      request.resume()
+      return void answer.writeHead(me.mode === 'ill' ? 500 : 429, { 'content-type': 'application/json' }).end(me.mode === 'ill' ? '{"errcode":"M_UNKNOWN","error":"Internal server error"}' : '{"errcode":"M_LIMIT_EXCEEDED","error":"Too Many Requests","retry_after_ms":20000}')
+    }
     // 'nohistory': everything but what was said before.
     if (me.mode === 'busy' && /\/register(\?|$)/.test(request.url)) { request.resume(); return void answer.writeHead(429, { 'content-type': 'application/json' }).end('{"errcode":"M_LIMIT_EXCEEDED","error":"Too Many Requests","retry_after_ms":200}') }
     if (me.mode === 'nohistory' && /\/messages(\?|$)/.test(request.url)) return request.destroy()
