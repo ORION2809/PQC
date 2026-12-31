@@ -997,7 +997,7 @@ await step(['U4'], 'Notifications hide what was written, unless they’re allowe
   // Deleted words leave the notification, too.
   await menu(mira, 'Bring the long rope', 'Delete for everyone')
   await mira.button('Delete').click()
-  await until(() => I.evaluate(() => window.gone.includes('Bring the long rope')), 'the notification still shows a deleted message')
+  await until(() => I.evaluate(() => window.gone.some((note) => note.includes('Bring the long rope'))), 'the notification still shows a deleted message')
   await I.evaluate(() => { delete document.hasFocus })
 })
 await step(['C7', 'P5'], 'Someone removed from the group gets nothing that is written later', async () => {
