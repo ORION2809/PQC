@@ -1313,67 +1313,99 @@ pub(crate) async fn came_after(
     let Some(message) = crate::disappearing::on_this_device(room, message).await else {
         return Ok(vec![]);
     };
-    let sent = message.timestamp();
+    // By the clock of this device until the server has given the message back.
+    // By the clock of this device until the server has given the message back.
+    let sent: u64 = message.timestamp().map_or(0, |at| at.get().into());
     let people = members(room).await?.into_iter();
-    let mut newer: BTreeSet<_> = people
-        .filter(|member| member.event().origin_server_ts() > sent)
-        .map(|member| member.user_id().to_owned())
-        .filter(|user| user != room.own_user_id())
+    let newer: BTreeMap<OwnedUserId, u64> = people
+        .filter(|member| member.user_id() != room.own_user_id())
+        .filter_map(|member| {
+            let came: u64 = member.event().origin_server_ts()?.get().into();
+            Some((member.user_id().to_owned(), came))
+        })
+        .filter(|(_, came)| came.saturating_add(CLOCKS_DIFFER) > sent)
         .collect();
     let client = room.client();
     let Some(cache) = client.event_cache().filter(|_| !newer.is_empty()) else {
         return Ok(vec![]);
     };
-    // They could just as well have changed their name since. The first thing that happened after the
-    // message says what they were before.
-    let mut first: BTreeMap<String, (_, Option<String>)> = BTreeMap::new();
-    // An invitation counts only if it's here too: it can have come after the message, and then be
-    // missing here together with what else came in that time.
-    let mut invited: BTreeSet<String> = BTreeSet::new();
+    let mut came = Vec::new();
     // The list of people is newer than the chat for a moment, when both just came.
     for wait in [0, 300, 1000] {
         tokio::time::sleep(Duration::from_millis(wait)).await;
-        first.clear();
-        invited.clear();
         let events = cache.stored_events(room.room_id()).await;
-        for event in events.map_err(crate::disappearing::internal)? {
-            let (at, json) = (event.timestamp(), event.raw());
-            let json: Value = json.deserialize_as_unchecked().unwrap_or_default();
-            let Some(user) = json["state_key"].as_str() else {
-                continue;
-            };
-            if json["type"] == "m.room.member"
-                && at <= sent
-                && json["content"]["membership"] == "invite"
-            {
-                invited.insert(user.to_owned());
-            }
-            let is_earlier = |(known, _): &(_, _)| at < *known;
-            if json["type"] == "m.room.member"
-                && at > sent
-                && first.get(user).is_none_or(is_earlier)
-            {
-                let was = json["unsigned"]["prev_content"]["membership"].as_str();
-                first.insert(user.to_owned(), (at, was.map(ToOwned::to_owned)));
-            }
-        }
-        if newer.iter().all(|user| first.contains_key(user.as_str())) {
+        let events = events.map_err(crate::disappearing::internal)?;
+        let place = events
+            .iter()
+            .position(|event| event.event_id() == message.event_id());
+        let events = events.iter().map(|event| {
+            let at = event.timestamp().map_or(0, |at| at.get().into());
+            let json = event.raw().deserialize_as_unchecked();
+            (at, json.unwrap_or_default())
+        });
+        let is_settled;
+        (came, is_settled) = who_came(&newer, sent, place, events);
+        if is_settled {
             break;
         }
     }
-    newer.retain(|user| {
-        !first
-            .get(user.as_str())
-            .is_some_and(|(_, was)| match was.as_deref() {
-                Some("join") => true,
-                Some("invite") => invited.contains(user.as_str()),
-                _ => false,
-            })
-    });
-    if !newer.is_empty() {
-        tracing::info!("{newer:?} came after a message from {sent:?}: {first:?}, {invited:?}");
+    Ok(came)
+}
+
+/// More than this isn't between the clock of this device and the server's, in milliseconds. It's known
+/// to about a second.
+const CLOCKS_DIFFER: u64 = 5_000;
+
+/// Which of these people came after a message. `newer` says when the server gives as the time of the
+/// last news about them, `sent` when it was sent, and `place` where it stands among the events of the
+/// chat. Also whether all the news are here.
+///
+/// The order in the chat counts, because clocks differ a little.
+fn who_came(
+    newer: &BTreeMap<OwnedUserId, u64>,
+    sent: u64,
+    place: Option<usize>,
+    events: impl Iterator<Item = (u64, Value)>,
+) -> (Vec<OwnedUserId>, bool) {
+    // They could just as well have changed their name since. The first thing that happened after the
+    // message says what they were before.
+    let mut first: BTreeMap<String, Option<String>> = BTreeMap::new();
+    // Who was there or invited before the message, as far as that's here. What came in the time of a gap
+    // is missing here together with everything else.
+    let mut before: BTreeMap<String, String> = BTreeMap::new();
+    for (index, (at, event)) in events.enumerate() {
+        let (Some(user), true) = (
+            event["state_key"].as_str(),
+            event["type"] == "m.room.member",
+        ) else {
+            continue;
+        };
+        if place.map_or(at > sent, |place| index > place) {
+            let was = event["unsigned"]["prev_content"]["membership"].as_str();
+            let was = was.map(ToOwned::to_owned);
+            first.entry(user.to_owned()).or_insert(was);
+        } else if let Some(membership) = event["content"]["membership"].as_str() {
+            before.insert(user.to_owned(), membership.to_owned());
+        }
     }
-    Ok(newer.into_iter().collect())
+    let soon = sent.saturating_add(CLOCKS_DIFFER);
+    let is_settled = newer.iter().all(|(user, came)| {
+        first.contains_key(user.as_str()) || before.contains_key(user.as_str()) && *came <= soon
+    });
+    let came = newer.iter().filter(|(user, came)| {
+        let was_here = before.get(user.as_str()).map(String::as_str);
+        match first.get(user.as_str()) {
+            Some(was) => match was.as_deref().or(was_here) {
+                Some("join") => false,
+                Some("invite") => was_here != Some("invite"),
+                _ => true,
+            },
+            // Nothing happened to them since, unless the news of it isn't here yet.
+            None if matches!(was_here, Some("join" | "invite")) => **came > soon,
+            None => **came > sent,
+        }
+    });
+    (came.map(|(user, _)| user.clone()).collect(), is_settled)
 }
 
 /// Whether this is a chat for two, and only two are in it. The server's word on it counts until
@@ -1713,6 +1745,65 @@ async fn disappearing_at_the_server(room: &Room) -> Option<u64> {
 mod tests {
     use matrix_sdk::ruma::user_id;
     use serde_json::json;
+
+    /// The clock of this device is a second behind the server's, or before it.
+    #[test]
+    fn who_came_after_a_message_goes_by_the_order_in_the_chat() {
+        let ann = user_id!("@ann:x");
+        let member = |at: u64, now: &str, was: Option<&str>| {
+            let was = was.map(|was| json!({ "membership": was }));
+            let event = json!({
+                "type": "m.room.member", "state_key": ann, "content": { "membership": now },
+                "unsigned": { "prev_content": was },
+            });
+            (at, event)
+        };
+        let message = |at: u64| (at, json!({ "type": "m.room.message", "content": {} }));
+        let came = |last: u64, sent: u64, events: Vec<(u64, serde_json::Value)>| {
+            let place = events
+                .iter()
+                .position(|(_, one)| one["type"] == "m.room.message");
+            let newer = [(ann.to_owned(), last)].into();
+            let (came, is_settled) = super::who_came(&newer, sent, place, events.into_iter());
+            assert!(is_settled);
+            !came.is_empty()
+        };
+        let there = [
+            member(9_000, "invite", None),
+            member(10_000, "join", Some("invite")),
+        ];
+        for sent in [9_500, 10_500, 11_500] {
+            // She was there, whatever the clocks say.
+            let mut all = there.to_vec();
+            all.push(message(sent));
+            assert!(!came(10_000, sent, all), "{sent}");
+            // She wasn't.
+            let mut all = there.to_vec();
+            all.insert(0, message(sent));
+            assert!(came(10_000, sent, all), "{sent}");
+        }
+        // She was invited before, and she has a new name since.
+        let [invited, joined] = there;
+        assert!(!came(
+            10_000,
+            9_900,
+            vec![invited, message(9_900), joined.clone()]
+        ));
+        let renamed = member(20_000, "join", Some("join"));
+        assert!(!came(
+            20_000,
+            11_000,
+            vec![joined.clone(), message(11_000), renamed]
+        ));
+        // She left, and came back since.
+        let back = member(20_000, "join", Some("leave"));
+        let left = member(10_500, "leave", Some("join"));
+        assert!(came(
+            20_000,
+            11_000,
+            vec![joined, left, message(11_000), back]
+        ));
+    }
 
     use super::{address, may_change_roles, with_level};
 
