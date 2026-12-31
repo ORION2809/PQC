@@ -40,6 +40,8 @@ const BEFORE_KEY: &[u8] = b"nacre.gone_before";
 const LATE: u64 = 60 * 60 * 1000;
 /// No word waits longer than this, whether it could be passed on or not.
 const LONGEST: u64 = 90 * 24 * 60 * 60 * 1000;
+/// For so long the person's other devices can still ask what was deleted while they were away.
+const REMEMBERED: u64 = 400 * 24 * 60 * 60 * 1000;
 
 /// The server hasn't taken this person out yet.
 const NOT_YET: u64 = u64::MAX;
@@ -123,7 +125,7 @@ async fn all_before(client: &Client) -> Result<BTreeMap<OwnedRoomId, u64>> {
         .and_then(|saved| serde_json::from_slice(&saved).ok())
         .unwrap_or_default();
     let now = now();
-    before.retain(|_, at: &mut u64| now < at.saturating_add(LONGEST));
+    before.retain(|_, at: &mut u64| now < at.saturating_add(REMEMBERED));
     Ok(before)
 }
 
@@ -152,6 +154,19 @@ pub(crate) async fn has_messages(room: &Room) -> bool {
 fn is_message(event: &TimelineEvent) -> bool {
     let state = event.raw().get_field::<Value>("state_key");
     state.ok().flatten().is_none()
+}
+
+/// The chats that this person deleted since then, and when.
+pub(crate) async fn since(client: &Client, since: u64) -> Result<BTreeMap<OwnedRoomId, u64>> {
+    let mut gone = all_before(client).await?;
+    gone.extend(
+        for_sure(client)
+            .await?
+            .into_iter()
+            .map(|(id, one)| (id, one.at)),
+    );
+    gone.retain(|_, at| *at >= since);
+    Ok(gone)
 }
 
 impl Active {
@@ -446,18 +461,27 @@ impl Active {
             .raw
             .get_field("content")?
             .ok_or_else(|| Error::bad_request("It’s empty."))?;
-        let word = Gone {
-            // A clock that is ahead doesn't reach into the future.
-            at: at.min(there()),
-            tell: None,
-            told: 0,
-            next: 0,
-            done: None,
-            unlocked: false,
-            emptied: false,
-        };
+        self.note_what_is_gone([(room, at)]).await
+    }
+
+    /// To be called with what another device of this person said, and `look_for_deleted` after it.
+    pub(crate) async fn note_what_is_gone(
+        &self,
+        all: impl IntoIterator<Item = (OwnedRoomId, u64)>,
+    ) -> Result<()> {
         self.change_gone(|gone| {
-            gone.entry(room).or_insert(word);
+            for (room, at) in all {
+                gone.entry(room).or_insert(Gone {
+                    // A clock that is ahead doesn't reach into the future.
+                    at: at.min(there()),
+                    tell: None,
+                    told: 0,
+                    next: 0,
+                    done: None,
+                    unlocked: false,
+                    emptied: false,
+                });
+            }
         })
         .await
     }

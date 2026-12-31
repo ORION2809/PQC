@@ -29,7 +29,7 @@ const ARRIVED: Duration = Duration::from_secs(3);
 
 impl Anyone {
     /// An encrypted note to all devices of someone, as devices send them to each other.
-    async fn note(&self, to: &str, kind: &str, content: Value) {
+    pub(crate) async fn note(&self, to: &str, kind: &str, content: Value) {
         let to = UserId::parse(to).unwrap();
         let encryption = self.client.encryption();
         encryption.request_user_identity(&to).await.unwrap();

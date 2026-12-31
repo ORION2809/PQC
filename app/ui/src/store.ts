@@ -84,6 +84,7 @@ export const notify = kept<{ on: boolean; show_content: boolean }>('notification
 export const stayConnected = kept<boolean>('stay-connected', true)
 /** Android: no pictures of the screen. Until someone chooses, it goes with the app lock. */
 export const shieldScreen = kept<boolean | null>('shield-screen', null)
+/** The same on all devices of the person: the engine tells the others. */
 export const readReceipts = kept<boolean>('read-receipts', true)
 export const lockAfter = kept<number>('lock-after', 5)
 /** False from the moment a recovery key is made until the person showed that they kept it. */
@@ -438,12 +439,23 @@ listen('app.state', (state: AppState) => {
 })
 listen('app.connection', connection.set)
 listen('account.absences', absences.set)
+listen('account.receipts', ({ on }: { on: boolean }) => receiptsAre(on))
 /** One was made here that nobody has kept yet, and another device has made a newer one since. */
 listen('trust.recovery_elsewhere', () => {
   if (newRecovery.get().key) say('Another of your devices made a newer recovery key. Only that one works, so throw this one away.', 'error')
   newRecovery.set({ busy: false, key: null })
   recoveryKept.set(true)
 })
+
+function receiptsAre(on: boolean) {
+  readReceipts.set(on)
+  // What was read without a connection hasn't been told yet, and now it isn't for others.
+  if (!on) run('timeline.hush_reads').catch(() => {})
+}
+export function chooseReceipts(on: boolean) {
+  receiptsAre(on)
+  run('account.set_receipts', { on }).catch((error) => console.warn('The other devices don’t know yet', words(error)))
+}
 
 /** Without a connection the engine keeps it, and the server hears of it as soon as there's one again. */
 /** `upTo`: someone hasn't scrolled any further, and so many are still `left`. */
@@ -592,6 +604,12 @@ async function loadRooms() {
   // What someone began to write shows in the list, also after a start or a lock.
   run<Record<string, string>>('timeline.drafts').then((kept) => mine === life && leftOver.set((all) => ({ ...kept, ...all })), () => {})
   run<Absence[]>('account.absences').then((all) => mine === life && absences.set(all), () => {})
+  // Whoever switched them off here before the devices told each other means all of them.
+  run<{ on: boolean | null }>('account.receipts').then(({ on }) => {
+    if (mine !== life) return
+    if (on !== null) readReceipts.set(on)
+    else if (!readReceipts.get()) return run('account.set_receipts', { on: false })
+  }).catch(() => {})
 }
 
 /** Until the engine has heard that this page is new. It locks then, if there is a passcode. */

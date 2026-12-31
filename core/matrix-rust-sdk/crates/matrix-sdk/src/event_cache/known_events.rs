@@ -306,7 +306,7 @@ pub(super) mod waiting {
     use serde_json::json;
     use tracing::warn;
 
-    use super::{is_signed, may_redact, reason_of, redacted_by};
+    use super::{is_signed, may_redact, reason_in, reason_of, redacted_by, redaction_of};
     use crate::{Client, Room, event_cache::EventCache};
 
     const STORE_KEY: &[u8] = b"io.github.orion2809.waiting_deletions";
@@ -396,6 +396,35 @@ pub(super) mod waiting {
         }
     }
 
+    /// The deletion of a message by whoever wrote it, for another device.
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    pub struct Deletion {
+        /// The message.
+        pub event: OwnedEventId,
+        /// The event that deleted it.
+        pub redaction: OwnedEventId,
+        /// Who did.
+        pub by: OwnedUserId,
+        /// With their signature.
+        pub reason: String,
+        /// When, as the server says.
+        pub at: MilliSecondsSinceUnixEpoch,
+    }
+
+    impl Deletion {
+        fn of(event: &Event) -> Option<Self> {
+            let redaction = redaction_of(event)?;
+            let field = |name: &str| redaction.get(name).cloned();
+            Some(Self {
+                event: event.event_id()?.to_owned(),
+                redaction: serde_json::from_value(field("event_id")?).ok()?,
+                by: redacted_by(event)??,
+                reason: reason_in(&redaction).filter(|reason| has_signature(reason))?,
+                at: serde_json::from_value(field("origin_server_ts")?).ok()?,
+            })
+        }
+    }
+
     #[derive(Deserialize)]
     struct Content {
         event_id: OwnedEventId,
@@ -475,6 +504,46 @@ pub(super) mod waiting {
                     add(&client, [told]).await;
                 }
             }
+        }
+
+        /// Another device of this user knows of a deletion that this one can't
+        /// have heard of. It only counts with the signature of whoever deleted
+        /// the message, and only if the message is here.
+        pub async fn hear_of_deletion(&self, room: &Room, deletion: Deletion) -> super::Result<()> {
+            let Deletion { event, redaction, by, reason, at } = deletion;
+            if !has_signature(&reason) {
+                return Ok(());
+            }
+            let (cache, _drop_handles) = self.room(room.room_id()).await?;
+            if cache.find_event(&event).await?.is_none() {
+                return Ok(());
+            }
+            let told = Waiting {
+                room: room.room_id().to_owned(),
+                redaction,
+                sender: by,
+                target: event,
+                reason: Some(reason),
+                told: true,
+                sent: at,
+                since: now(),
+            };
+            let client = room.client();
+            if self.redact_now(&client, &told).await? {
+                add(&client, [told]).await;
+            }
+            Ok(())
+        }
+
+        /// The signed deletions of a room's messages since then.
+        #[cfg(feature = "experimental-search")]
+        pub async fn deletions_since(
+            &self,
+            room: &Room,
+            since: MilliSecondsSinceUnixEpoch,
+        ) -> super::Result<Vec<Deletion>> {
+            let events = self.stored_events(room.room_id()).await?;
+            Ok(events.iter().filter_map(Deletion::of).filter(|one| one.at >= since).collect())
         }
 
         /// Look again at the redactions that couldn't be checked when they

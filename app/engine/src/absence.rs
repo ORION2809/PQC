@@ -1,7 +1,8 @@
 //! When this device was away for longer than the server keeps messages.
 //!
 //! What was written in the first part of such a time is gone from the server and never gets here.
-//! The app can't know whether there was anything, but it can say where something may be missing.
+//! The app can't know whether there was anything, but it can say where something may be missing. And the
+//! user's other devices know what was deleted meanwhile, see `own.rs`.
 
 use std::sync::Arc;
 
@@ -81,7 +82,13 @@ impl Engine {
                     return tracing::warn!("Couldn't keep how long this device was away: {error}");
                 }
                 self.emit("account.absences", json!(self.absences(active).await));
+                if let Err(error) = crate::own::note_absence(&active.client, last).await {
+                    tracing::warn!("Nobody is asked what happened meanwhile: {error}");
+                }
             }
+        }
+        if let Err(error) = crate::own::ask_what_happened(&active.client).await {
+            tracing::warn!("Couldn't ask what happened meanwhile, it's tried again: {error}");
         }
         if last.is_none_or(|last| now.saturating_sub(last) > DAY / 24) {
             let now = serde_json::to_vec(&now).expect("a number");

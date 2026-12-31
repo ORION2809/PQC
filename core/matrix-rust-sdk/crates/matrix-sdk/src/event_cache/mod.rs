@@ -80,7 +80,7 @@ mod tasks;
 
 #[cfg(feature = "e2e-encryption")]
 #[cfg(feature = "post-quantum")]
-pub use known_events::TOLD_DELETION;
+pub use known_events::{TOLD_DELETION, waiting::Deletion};
 pub use redecryptor::{DecryptionRetryRequest, RedecryptorReport};
 
 pub(crate) use self::caches::room::RFindMapOutcome;

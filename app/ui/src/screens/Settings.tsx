@@ -7,7 +7,7 @@ import { lockNow } from '../lock'
 import { portrait } from '../media'
 import { DOWNLOAD, newer, RELEASES, version } from '../newest'
 import { allowNotifications, askSystem, permitted, SYSTEM_KEEPS_THEM } from '../notifications'
-import { app, attempt, connection, identities, lockAfter, notify, readReceipts, say, shieldScreen, signOut, stayConnected, textSize, theme, type Theme, useStore } from '../store'
+import { app, attempt, chooseReceipts, connection, identities, lockAfter, notify, readReceipts, say, shieldScreen, signOut, stayConnected, textSize, theme, type Theme, useStore } from '../store'
 import { openLink, PHONE, shieldScreenHere } from '../system'
 import type { Person } from '../types'
 import { PersonRow } from './NewChat'
@@ -410,11 +410,7 @@ function NotificationsPage() {
         {window.NacreScreen && <Switch label="Stay connected" hint="Messages and calls reach you while another app is open. Android shows a small notice for it." on={now.on && connected} disabled={!now.on} onChange={stayConnected.set} />}
       </section>
       <section className="card">
-        <Switch label="Read receipts" hint="Others see when you’ve read their messages. An answer shows it too." on={receipts} onChange={(on) => {
-          readReceipts.set(on)
-          // What was read without a connection hasn't been told yet, and now it isn't for others.
-          if (!on) run('timeline.hush_reads').catch(() => {})
-        }} />
+        <Switch label="Read receipts" hint="Others see when you’ve read their messages. An answer shows it too. This holds on all your devices." on={receipts} onChange={chooseReceipts} />
       </section>
     </div>
   )

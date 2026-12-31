@@ -4051,6 +4051,8 @@ async fn a_new_chat_isnt_one_that_was_there_before() {
     }
 }
 
+#[path = "live/away.rs"]
+mod away;
 #[path = "live/back.rs"]
 mod back;
 #[path = "live/blocked.rs"]

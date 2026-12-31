@@ -243,7 +243,7 @@ function Day({ at, away }: { at: number; away?: Absence }) {
   useStore(today)
   return (
     <>
-      {away && <div className="note">Messages may be missing here. This device was away since {day(away.from)}, and the server deletes messages after {away.days} days.</div>}
+      {away && <div className="note">Messages may be missing here, and some above may have been changed or deleted since. This device was away since {day(away.from)}, and the server deletes messages after {away.days} days.</div>}
       <div className="day"><span>{day(at)}</span></div>
     </>
   )
