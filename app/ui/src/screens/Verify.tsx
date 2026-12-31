@@ -86,7 +86,7 @@ export function VerificationDialog() {
           <div className="verdict good" role="alert">
             <ShieldCheck size={44} strokeWidth={1.6} aria-hidden />
             <h3>{flow.own_device ? 'Device approved' : `This is ${other}`}</h3>
-            <p>{flow.own_device ? 'It can read and send messages now.' : 'If their security identity ever changes, sending stops and you’re told.'}</p>
+            <p>{flow.own_device ? (protection?.device_approved === false ? 'Keep Nacre open on your other device for a moment, until this one shows your chats.' : 'It can read and send messages now.') : 'If their security identity ever changes, sending stops and you’re told.'}</p>
             <Button look="main" onClick={close}>Done</Button>
           </div>
         )}
@@ -105,7 +105,14 @@ export function VerificationDialog() {
             <Button look="main" onClick={close}>Close</Button>
           </div>
         )}
-        {flow.step === 'cancelled' && compared.current === flow.flow && (
+        {flow.step === 'cancelled' && compared.current === flow.flow && flow.late && (
+          <div className="verdict" role="alert">
+            <h3>It took too long</h3>
+            <p>Nobody said within five minutes that the pictures match, so nothing has changed. You can start again at any time.</p>
+            <Button look="main" onClick={close}>Close</Button>
+          </div>
+        )}
+        {flow.step === 'cancelled' && compared.current === flow.flow && !flow.late && (
           <div className="verdict bad" role="alert">
             <ShieldX size={44} strokeWidth={1.6} aria-hidden />
             <h3>Not confirmed</h3>

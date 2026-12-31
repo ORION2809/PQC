@@ -122,6 +122,14 @@ test('Two people who call each other at the same moment had one call', () => {
   assert.ok(![...howCallsEnded(both(true, false), me, false).values()].includes('met'))
 })
 
+test('Whoever is taken out of the call before hasn’t answered the next one', () => {
+  const minute = 60_000, me = '@me:x', ben = '@ben:x'
+  const call = (own) => ({ id: 'one', kind: 'call', own, at: 0 }), out = (sender) => ({ id: 'out', kind: 'state', type: 'org.matrix.msc3401.call.member', sender, at: 5000, empty: true })
+  assert.equal(howCallsEnded([call(true), out(ben), { ...out(me), at: minute }], me, false, true).get('one'), 'unanswered')
+  assert.equal(howCallsEnded([call(false), out(me)], me, false, true).get('one'), 'missed')
+  assert.equal(howCallsEnded([call(true), { ...out(ben), empty: false }, { ...out(ben), at: 3 * minute }], me, false, true).get('one'), '3')
+})
+
 test('Emoji alone are large, flags and keys too', () => {
   for (const text of ['😀', '❤️', '🇮🇳', '1️⃣', '🇮🇳❤️', '🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}', '👨‍👩‍👧 👍🏽', '😀😀😀']) assert.ok(format.isOnlyEmoji(text), text)
   for (const text of ['', '1', '©', '12', 'ok 😀', '😀😀😀😀', '🇮']) assert.ok(!format.isOnlyEmoji(text), text)

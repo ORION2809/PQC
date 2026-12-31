@@ -1987,7 +1987,8 @@ impl Engine {
         others.extend(crate::devices::seen(client).await?);
         others.retain(|device| Some(&**device) != own);
         if others.is_empty() {
-            return Ok(());
+            // Nothing else would say now that this isn't the password.
+            return check_password(client, password).await;
         }
         let others: Vec<_> = others.into_iter().collect();
         let remove = async {

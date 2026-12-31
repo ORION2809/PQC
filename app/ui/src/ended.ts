@@ -1,5 +1,6 @@
 import type { Item } from './types'
 
+const goesIn = (item: Item) => !item.empty
 export const goesInOrOut = (item: Item) => item.kind === 'state' && Boolean(item.type?.endsWith('call.member'))
 
 /**
@@ -35,11 +36,12 @@ export function howCallsEnded(items: Item[], me: string, goingOn: boolean, direc
     if (last && goingOn) continue
     if (other >= 0) {
       // They talked from when the second one was in it.
-      const [mine, theirs] = [moves.find((move) => move.sender === me), moves.find((move) => move.sender !== me)]
+      const [mine, theirs] = [moves.find((move) => goesIn(move) && move.sender === me), moves.find((move) => goesIn(move) && move.sender !== me)]
       if (mine && theirs) ended.set(call.id, String(Math.max(0, Math.round((moves.at(-1)!.at - Math.max(mine.at, theirs.at)) / 60_000))))
       continue
     }
-    const answered = moves.find((move) => (call.own ? move.sender !== me : move.sender === me))
+    // Their app can have been closed in the call before. The server takes them out of that one later, and nobody has answered this one.
+    const answered = moves.find((move) => goesIn(move) && (call.own ? move.sender !== me : move.sender === me))
     if (answered) ended.set(call.id, String(Math.max(0, Math.round((moves.at(-1)!.at - answered.at) / 60_000))))
     else if (!call.declined_by?.length) ended.set(call.id, call.own ? 'unanswered' : 'missed')
   }

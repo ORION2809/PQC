@@ -112,6 +112,8 @@ const pressing = (one, name, ms) => until(async () => (await one.button(name).co
 const compared = async (first, other, room) => {
   await first.enter(room); await wait(800); await first.page.locator('.conversation-title').click(); await first.button('Verify').click(); const started = await pressing(other, 'Start', 20_000)
   const shown = await until(async () => (await first.page.getByTestId('emoji').count()) && (await other.page.getByTestId('emoji').count()), 30_000)
+  // “Start” was at the same place, and a second press there right after the first doesn't count.
+  await wait(700)
   const pressed = await Promise.all([pressing(first, 'They match', 5000), pressing(other, 'They match', 5000)])
   const good = await until(async () => (await ask(first, 'trust.contact', { user: other.owner.user })).verified, 30_000)
   if (!good) console.log('     not compared', JSON.stringify({ started, shown, pressed, looks: await Promise.all([first, other].map(async (g) => { const { dialogs, toasts, status } = await g.look(), shows = (await g.page.locator('[role=dialog]').last().innerText().catch(() => '')).slice(0, 300); return { dialogs, toasts, status, shows } })) }))
@@ -7847,7 +7849,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       try {
         await settings(ann, 'App lock'); await page.getByLabel('Passcode', { exact: true }).fill(one); await page.getByLabel('Again').fill(one); await ann.button('Turn on').click(); await ann.button('Lock now').waitFor(); code = one
         const change = async (now, next) => { await page.getByLabel('Passcode now').fill(now); await page.getByLabel('New passcode').fill(next); await page.getByLabel('Again').fill(next); await page.getByRole('button', { name: 'Change', exact: true }).click() }
-        await ann.button('Change passcode').click(); await change('000000', two); seen.wrong = await until(async () => (await page.locator('.field', { hasText: 'Passcode now' }).innerText()).split('\n').slice(1).join(' '), 8000)
+        await wait(700); await ann.button('Change passcode').click(); await change('000000', two); seen.wrong = await until(async () => (await page.locator('.field', { hasText: 'Passcode now' }).innerText()).split('\n').slice(1).join(' '), 8000)
         await wait(1500); await change(one, two); seen.changed = Boolean(await until(async () => await ann.button('Change passcode').count(), 30_000)); if (seen.changed) code = two
         await ann.button('Lock now').click(); await until(async () => (await ann.look()).heading === 'Locked.', 15_000)
         await page.getByLabel('Passcode').fill(one); await ann.button('Unlock').click(); await wait(2500); seen.old = (await ann.look()).heading === 'Locked.' ? 'refused' : 'opens'; await wait(1500)
@@ -7895,7 +7897,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         await ann.enter(pair); await ann.page.getByTestId('files').setInputFiles(file(c, 'photo', `full${n}`)); await ann.page.getByRole('dialog').getByLabel('Caption').fill(`shore ${n}`)
         await ann.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click()
         await wait([200, 300, 400, 500, 600, 700, 900, 1100, 1300, 1600, 2000, 3000][n]); ann.engine.fullDisk(true); if (n % 3 === 1) { await ann.enter(second); await wait(300); await ann.enter(pair) }
-        await wait(2000); seen.push((await look()).at(-1)); ann.engine.fullDisk(false); await wait(500); await ann.tidy()
+        await wait(2000); seen.push((await look()).at(-1)); ann.engine.fullDisk(false); await wait(500); await until(async () => !await ann.page.getByRole('dialog').count(), 20_000); await ann.tidy()
       }
       await until(async () => { const now = await look(); return now.length && now.every((one) => /shown/.test(one)) }, 15_000)
       const after = await look(); await ann.enter(second); await ann.enter(pair); await wait(2500); const again = await look()
@@ -8783,7 +8785,8 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       seen.caption = await page.getByLabel('Caption').inputValue({ timeout: 1000 }).catch(() => null); if (seen.caption !== null) await dialog.getByRole('button', { name: 'Cancel' }).click(); await wait(300); seen.gone = !await dialog.count()
       await page.getByTestId('files').setInputFiles([file(c, 'big', `s3${tag}`), file(c, 'big', `s4${tag}`), file(c, 'text', `s5${tag}`)]); await send(); await wait(200); await page.evaluate(() => window.nacreBack()); await wait(400); seen.hidden = !await dialog.count()
       await until(async () => (await there()) >= 3, 40_000); seen.came = await there()
-      await page.getByTestId('files').setInputFiles([file(c, 'big', `s6${tag}`), file(c, 'big', `s7${tag}`), file(c, 'big', `s8${tag}`)]); await send(); await wait(150); await dialog.getByRole('button', { name: 'Cancel' }).click().catch(() => {}); seen.says = Boolean(await until(async () => (await ann.look()).toasts.some((one) => /sent\.$/.test(one.text)), 15_000, 200))
+      // The first one takes a while.
+      const engine = await tamper(ann, { 'timeline.send_file': { hold: true } }); await page.getByTestId('files').setInputFiles([file(c, 'big', `s6${tag}`), file(c, 'big', `s7${tag}`), file(c, 'big', `s8${tag}`)]); await send(); await until(() => engine.held(), 10_000); await wait(700); await dialog.getByRole('button', { name: 'Cancel' }).click().catch(() => {}); await wait(300); await engine.honest(); seen.says = Boolean(await until(async () => (await ann.look()).toasts.some((one) => /sent\.$/.test(one.text)), 15_000, 200))
       return { there: seen.caption !== 'from the pier' || !seen.gone || seen.came < 3 || !seen.says, seen }
     },
   },
@@ -9075,6 +9078,54 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       engine = await tamper(ann, { 'media.get': { hold: true } }); await film.click(); await wait(400); await ben.button('Voice call').first().click(); await ann.page.getByTestId('incoming').waitFor({ timeout: 20_000 }); await engine.honest(); await until(() => ann.page.locator('.viewer video').count(), 8000); await wait(1000)
       seen.film = await ann.page.locator('.viewer video').evaluateAll((all) => all.map((one) => one.paused)); await ben.button('Leave the call').first().click(); await wait(1500); await ann.page.keyboard.press('Escape'); await wait(300)
       return { there: seen.pause.length !== 2 || seen.film.length !== 1 ? null : !seen.pause[1] || seen.pause[0] || !seen.film[0], seen }
+    },
+  },
+  B672: {
+    words: 'With one device only, a wrong password under “Change password” with “Sign out my other devices” on: the next start asks “Is your password changed?”',
+    async run(_, c) {
+      const seen = {}, [g] = (await c.add('petra', ['desktop'])).gadgets; seen.said = (await ask(g, 'account.change_password', { old: 'not this one', new: 'something quite long', sign_out_others: true })).code
+      await wait(500); await g.crash(); await until(async () => (await g.look()).heading === 'home', 30_000); await wait(1500); seen.asks = (await g.look()).dialogs; seen.waits = (await ask(g, 'app.state')).password_waits ?? false
+      return { there: seen.said !== 'wrong_password' ? null : seen.waits || seen.asks.length > 0, seen }
+    },
+  },
+  B673: {
+    words: 'Someone signs in, the line breaks, and they open the app again without a connection: “The server says that you have no security identity”, with a button that makes a new one',
+    async run(_, c) {
+      const seen = {}, owner = await c.add('quinn', ['phone']), [g] = (await c.blank('nils')).gadgets, line = g.engine.line, { page } = g; line.refuse = /\/keys\/query/
+      try {
+        await g.button('I already have an account').click(); await wait(500); await page.getByLabel('Server').fill(line.url); await page.getByLabel('Username').fill(owner.id); await page.getByLabel('Password').fill(owner.password ?? PASSWORD); await g.button('Sign in').last().click()
+        seen.first = await until(async () => { const text = await page.locator('main').first().innerText(); return (/can’t be reached|doesn’t answer|Approve this device|No security identity/.exec(text) || [])[0] }, 60_000)
+        await g.engine.kill(); line.set('cut'); await g.engine.up(); await g.reload(); await wait(6000); seen.then = (await page.locator('main').first().innerText()).slice(0, 160)
+      } finally { line.refuse = null; line.set('good') }
+      seen.later = Boolean(await until(async () => /Approve this device/.test(await page.locator('main').first().innerText()), 30_000)); return { there: !seen.first ? null : /No security identity/.test(seen.then) || !seen.later, seen }
+    },
+  },
+  B674: {
+    words: 'The server is slow, and each request takes four seconds: nobody can approve a device with their recovery key',
+    async run(_, c) {
+      const seen = {}, owner = await c.add('ruth', ['phone']), g = await c.another(owner, 'desktop', 'second', false), at = Date.now(); g.engine.line.far = 4000
+      try { seen.said = (await ask(g, 'trust.unlock_recovery', { recovery_key: owner.key })).error ?? 'done' } finally { g.engine.line.far = 0 }
+      seen.took = Math.round((Date.now() - at) / 1000); seen.state = (await ask(g, 'app.state')).phase; return { there: seen.said !== 'done' || seen.state !== 'ready', seen }
+    },
+  },
+  B675: {
+    words: 'Somebody answers late and is still connecting: the caller reads “didn’t answer” and the call ends for both',
+    async run({ ann, ben, pair }, c) {
+      const seen = {}; await ben.home(); await ann.enter(pair); await ann.button('Voice call').first().click(); await ben.page.getByTestId('incoming').waitFor({ timeout: 20_000 }); await wait(3000)
+      c.world.freezeMedia()
+      try { await ben.button('Answer').first().click(); await wait(53_000); seen.says = (await ann.look()).toasts.map((one) => one.text); seen.goes = Boolean((await ann.look()).call) } finally { c.world.wakeMedia() }
+      seen.talk = Boolean(await until(async () => await ann.page.evaluate(() => document.querySelectorAll('section.call .seat').length > 1), 40_000)); await ann.button('Leave the call').first().click({ timeout: 3000 }).catch(() => {}); await wait(1500); await ben.button('Leave the call').first().click({ timeout: 2000 }).catch(() => {})
+      return { there: !seen.goes, seen }
+    },
+  },
+  B676: {
+    words: 'Two people take more than a minute to compare the pictures: “Not confirmed. Someone may be in between”',
+    async run(_, c) {
+      const seen = {}, sina = await c.add('sina', ['desktop']), theo = await c.add('theo', ['phone']), room = await c.together(sina, [theo]), [one] = sina.gadgets, [two] = theo.gadgets
+      await one.enter(room); await wait(800); await one.page.locator('.conversation-title').click(); await one.button('Verify').click(); await pressing(two, 'Start', 20_000); if (!await until(async () => (await one.page.getByTestId('emoji').count()) && (await two.page.getByTestId('emoji').count()), 30_000)) return { there: null, seen: 'no pictures' }
+      for (let n = 0; n < 8; n++) { await wait(10_000); await ask(two, 'timeline.open', { room }); await ask(two, 'timeline.send', { room, text: `still looking ${n}`, mentions: [] }) }
+      seen.stands = await one.page.getByTestId('emoji').count(); seen.says = (await one.page.locator('.verdict').innerText().catch(() => '')).slice(0, 80); await pressing(one, 'They match', 3000); await pressing(two, 'They match', 3000)
+      seen.good = Boolean(await until(async () => (await ask(one, 'trust.contact', { user: theo.user })).verified, 20_000)); return { there: !seen.good, seen }
     },
   },
 }

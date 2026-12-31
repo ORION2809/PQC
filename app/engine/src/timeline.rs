@@ -1704,6 +1704,13 @@ fn item_json(item: &TimelineItem, reader: &Reader) -> Value {
 
 fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
     let mut value = content(event.content(), reader);
+    // Whoever goes out of a call leaves an entry with nothing in it.
+    if value["kind"] == "state"
+        && let Some(raw) = event.original_json()
+    {
+        let content = raw.get_field::<Value>("content").ok().flatten();
+        value["empty"] = json!(content.is_none_or(|content| content == json!({})));
+    }
     let shield = event.get_shield(true);
     let in_clear = event.is_remote_event() && event.encryption_info().is_none();
     if in_clear && (value["kind"] == "message" || value["kind"] == "call") {

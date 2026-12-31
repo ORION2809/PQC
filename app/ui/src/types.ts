@@ -44,6 +44,8 @@ export type AppState = {
 export type Content = {
   kind: string
   type?: string
+  /** Somebody went out of a call. */
+  empty?: boolean
   text?: string
   edited?: boolean
   /** What keeps an undecryptable message closed, if it isn’t the key. */
@@ -180,6 +182,7 @@ export type Verification = {
   elsewhere?: boolean
   /** It was cancelled because one of the two apps doesn't know this way to compare. */
   update?: boolean
+  late?: boolean
 }
 
 export type Ringing = {
