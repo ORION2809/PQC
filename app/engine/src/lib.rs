@@ -13,6 +13,7 @@ const _: () = assert!(
 
 mod absence;
 mod account;
+mod blocked;
 mod calls;
 mod clock;
 mod devices;
@@ -123,6 +124,8 @@ pub(crate) struct Active {
     /// Something of the backup didn't work out, and `watch_trust` goes on with it.
     pub backup_behind: Arc<tokio::sync::Notify>,
     pub own_devices: Mutex<()>,
+    /// The user blocked somebody, or the server has another list of blocked people.
+    pub blocked: Arc<tokio::sync::Notify>,
     pub files: files::Files,
     pub gone: gone::GoneChats,
     pub missing: keys::Missing,

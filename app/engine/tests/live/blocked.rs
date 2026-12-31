@@ -1,0 +1,90 @@
+//! Whom somebody blocked is kept by the server, which could write anything there.
+
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use super::{ByHand, Device, PASSWORD, chat, register, server};
+
+async fn on_the_server(hand: &ByHand, blocked: &[&str]) -> Value {
+    let place = format!("user/{}/account_data/m.ignored_user_list", hand.user);
+    let start = Instant::now();
+    loop {
+        let list = hand.ask("GET", &place, Value::Null).await;
+        let people: Vec<&str> = match list["ignored_users"].as_object() {
+            Some(all) => all.keys().map(String::as_str).collect(),
+            None => Vec::new(),
+        };
+        if people == blocked && list["io.github.orion2809.signed"].is_object() {
+            return list;
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "{list:#}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+async fn put(hand: &ByHand, list: &Value) {
+    let place = format!("user/{}/account_data/m.ignored_user_list", hand.user);
+    hand.ask("PUT", &place, list.clone()).await;
+}
+
+async fn has_blocked(who: &Device, people: &[&str]) {
+    who.until("who is blocked", "people.blocked", json!({}), |list| {
+        list["people"] == json!(people)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_blocks_nobody_and_lets_nobody_through() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, recovery), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let carol = "@carol:pqc.localhost";
+    let room = chat(&alice, &bob, &bob_id).await;
+    let hand = ByHand::new(&server, &alice_id).await;
+    // Also that nobody is blocked is signed.
+    on_the_server(&hand, &[]).await;
+    let block = |user: &str, on: bool| json!({ "user": user, "on": on });
+    alice.run("people.block", block(carol, true)).await;
+    has_blocked(&alice, &[carol]).await;
+    let old = on_the_server(&hand, &[carol]).await;
+
+    // Bob is blocked in her name.
+    put(&hand, &json!({ "ignored_users": { &bob_id: {} } })).await;
+    bob.run("timeline.send", json!({ "room": room, "text": "Hello" }))
+        .await;
+    on_the_server(&hand, &[carol]).await;
+    has_blocked(&alice, &[carol]).await;
+    bob.run("timeline.send", json!({ "room": room, "text": "Here" }))
+        .await;
+    alice.sees(&room, "Here").await;
+    // The same with what she signed for somebody else.
+    let mut forged = old.clone();
+    forged["ignored_users"] = json!({ &bob_id: {}, carol: {} });
+    let words = forged["io.github.orion2809.signed"]["words"].as_str();
+    let words = words.unwrap().replace(carol, &bob_id);
+    forged["io.github.orion2809.signed"]["words"] = words.into();
+    put(&hand, &forged).await;
+    on_the_server(&hand, &[carol]).await;
+    has_blocked(&alice, &[carol]).await;
+
+    // An older list, which she did sign, doesn't bring back what she undid.
+    alice.run("people.block", block(carol, false)).await;
+    on_the_server(&hand, &[]).await;
+    put(&hand, &old).await;
+    on_the_server(&hand, &[]).await;
+    has_blocked(&alice, &[]).await;
+
+    // Her other device goes by what she says, and she by what she says there.
+    let laptop = Device::new().await;
+    let sign_in = json!({ "server": server, "username": alice_id, "password": PASSWORD });
+    laptop.run("account.login", sign_in).await;
+    laptop
+        .run("trust.unlock_recovery", json!({ "recovery_key": recovery }))
+        .await;
+    alice.run("people.block", block(&bob_id, true)).await;
+    has_blocked(&laptop, &[&bob_id]).await;
+    laptop.run("people.block", block(&bob_id, false)).await;
+    has_blocked(&alice, &[]).await;
+}

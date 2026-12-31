@@ -196,7 +196,7 @@ impl Book {
 }
 
 /// By the server's clock.
-fn right_now() -> u64 {
+pub(crate) fn right_now() -> u64 {
     there_for_sure().unwrap_or_else(there)
 }
 

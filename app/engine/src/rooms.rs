@@ -22,7 +22,6 @@ use matrix_sdk::{
         assign,
         events::{
             StateEventType,
-            ignored_user_list::IgnoredUserListEventContent,
             room::{avatar::ImageInfo, member::MembershipState, power_levels::UserPowerLevel},
             tag::{TagInfo, TagName},
         },
@@ -470,8 +469,8 @@ impl Engine {
                     on: bool,
                 }
                 let Block { user, on } = parse(args)?;
+                crate::blocked::block(&active, &user, on).await?;
                 if on {
-                    client.account().ignore_user(&user).await?;
                     // The server only holds back what comes from now on.
                     let (engine, account) = (self.clone(), Arc::downgrade(&active));
                     active.spawn(async move {
@@ -491,19 +490,12 @@ impl Engine {
                             engine.emit("rooms.list", list);
                         }
                     });
-                } else {
-                    client.account().unignore_user(&user).await?;
                 }
                 done()
             }
             "people.blocked" => {
-                let list = client
-                    .account()
-                    .account_data::<IgnoredUserListEventContent>()
-                    .await?;
-                let list = list.and_then(|list| list.deserialize().ok());
-                let people = list.map(|list| list.ignored_users.into_keys().collect::<Vec<_>>());
-                Some(json!({ "people": people.unwrap_or_default() }))
+                let people = crate::blocked::people(client).await?;
+                Some(json!({ "people": people }))
             }
             _ => None,
         })
@@ -1728,10 +1720,10 @@ pub(crate) async fn disappearing(room: &Room) -> Option<u64> {
         tracing::warn!("How long messages stay is only the server's word now: {error}");
         None
     });
-    timer::shorter(disappearing_at_the_server(room).await, said)
+    timer::what_counts(disappearing_at_the_server(room).await, said)
 }
 
-async fn disappearing_at_the_server(room: &Room) -> Option<u64> {
+async fn disappearing_at_the_server(room: &Room) -> Option<timer::AtTheServer> {
     let event = room
         .get_state_event(StateEventType::from(DISAPPEARING), "")
         .await
@@ -1744,10 +1736,12 @@ async fn disappearing_at_the_server(room: &Room) -> Option<u64> {
             raw.deserialize_as_unchecked().ok()?
         }
     };
-    event["content"]["seconds"]
-        .as_u64()
-        .filter(|seconds| *seconds > 0)
-        .map(|seconds| seconds.min(crate::disappearing::LONGEST))
+    let seconds = event["content"]["seconds"].as_u64();
+    let seconds = seconds.filter(|seconds| *seconds > 0);
+    Some(timer::AtTheServer {
+        seconds: seconds.map(|seconds| seconds.min(crate::disappearing::LONGEST)),
+        at: event["origin_server_ts"].as_u64(),
+    })
 }
 
 #[cfg(test)]

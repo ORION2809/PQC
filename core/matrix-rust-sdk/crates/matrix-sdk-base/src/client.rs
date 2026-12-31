@@ -1257,6 +1257,32 @@ impl BaseClient {
         self.ignore_user_list_changes.subscribe()
     }
 
+    /// Not part of the upstream SDK: from now on only
+    /// [`Self::set_ignored_users`] says whom the user ignores. What the
+    /// server says about it is for the application to look at.
+    pub fn hold_ignored_users(&self) {
+        self.state_store.holds_ignored_users.store(true, Ordering::Relaxed);
+    }
+
+    /// Not part of the upstream SDK: whom the user ignores, on this device.
+    pub async fn set_ignored_users(&self, users: Vec<OwnedUserId>) -> Result<()> {
+        let guard = self.state_store_lock().lock().await;
+        let before = self.get_ignore_user_list().await.unwrap_or_default();
+        let content = IgnoredUserListEventContent::users(users.iter().cloned());
+        let event = serde_json::json!({ "type": "m.ignored_user_list", "content": content });
+        let mut changes = StateChanges::default();
+        changes.account_data.insert(
+            ruma::events::GlobalAccountDataEventType::IgnoredUserList,
+            ruma::serde::Raw::new(&event)?.cast_unchecked(),
+        );
+        self.state_store.save_changes_with_guard(&guard, &changes).await?;
+        drop(guard);
+        if users != before {
+            self.ignore_user_list_changes.set(users);
+        }
+        Ok(())
+    }
+
     /// Returns a new receiver that gets future room info notable updates.
     ///
     /// Learn more by reading the [`RoomInfoNotableUpdate`] type.

@@ -197,6 +197,10 @@ pub(crate) struct BaseStateStore {
     /// Which rooms have already logged a log line about missing room info, in
     /// the context of response processors?
     pub(crate) already_logged_missing_room: Arc<SyncMutex<HashSet<OwnedRoomId>>>,
+
+    /// Not part of the upstream SDK: whether the application says whom the
+    /// user ignores, whatever the server says about that.
+    pub(crate) holds_ignored_users: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl BaseStateStore {
@@ -222,6 +226,7 @@ impl BaseStateStore {
             sync_token: Default::default(),
             rooms: Arc::new(StdRwLock::new(ObservableMap::new())),
             already_logged_missing_room: Default::default(),
+            holds_ignored_users: Default::default(),
         }
     }
 

@@ -252,7 +252,8 @@ like, it's the server's word. The address stands on the page about each person.
 How long messages stay is a setting on the server, which could write “off” there, and nothing would go any more. So
 whoever sets it says it encrypted first, and each message in the chat says it again: `"io.github.orion2809.timer":
 {"seconds", "at"}` in its content. The newest from somebody who may set it counts. If the server says something shorter, that
-counts: it can make messages go earlier, and everyone sees that above the text box, but not later.
+counts, unless people said it after the server wrote that: it can make messages go earlier, and everyone sees that above
+the text box, but not later.
 
 Whoever takes somebody out says so in the chat as well, encrypted, and so does whoever leaves
 (`io.github.orion2809.out`). It counts from the person whose invitation was accepted, from admins, from one's own devices, and from
@@ -526,6 +527,21 @@ in milliseconds, by the server's clock as the device knows it. If the server's o
 from that, the chat shows above the message when it was written. A device that isn't sure of its clock, because it was
 set or hasn't heard from the server since the start, leaves the time out, and then nothing is said.
 
+## 8d. Whom somebody blocked
+
+The list `m.ignored_user_list` lies on the server, because the server holds back what these people write, and because
+the person's other devices need it. The server could write anything there. So next to it stands
+`"io.github.orion2809.signed": {"words", "signature"}`: for each person who is blocked, or was once, since when that's
+so, signed with both keys of the identity (6b) for the place `!blocked:nacre`, which is no chat.
+
+Each device keeps its own copy, and the app goes by that alone. From a signed list it takes what is newer about each
+person, so an older one that the server shows again changes nothing, and two devices can write at the same time. If the
+server's list isn't what the device has, the device writes the right one, at most every 20 seconds. That nobody is
+blocked is signed too, right after the account is made.
+
+What stays: a new device has only what the server shows it at first. That can be an older signed list, or one without a
+signature, which it takes once, because lists from before this version have none. The settings show whom it blocks.
+
 ## 9. No silent downgrade
 
 The app speaks v3 only. There is no negotiation to attack.
@@ -545,6 +561,7 @@ The app speaks v3 only. There is no negotiation to attack.
 | Server shows someone who joins a group a false identity of a member | The person who let them in signed as whom they know the member. The app asks before it sends anything (6c) |
 | Server hides that somebody left a group or was taken out | It's said in the chat, encrypted, too. Nothing goes there until the user decides (6c) |
 | Server gives two people, or two groups, each other's names | Each message says what its sender is called, and whoever names a group signs that (6c) |
+| Server blocks or unblocks somebody in a person's name | The person signs the list, the device keeps its own (8d) |
 | Server keeps a message to itself, or passes it on hours later | The next message names it, and each says when it was written. The chat shows both (8c) |
 | Server says that someone isn't in a chat any more | The chat stays on the device, read only. It goes only when its owner deletes it there, or another approved device of theirs says, encrypted, that it was deleted |
 | Server answers with another message when the app asks for a quoted one | Refused if it has another ID. An encrypted reply also carries a fingerprint of the message it answers, and one that doesn't fit isn't shown. Every message has 16 random bytes inside that go into it, so nobody finds the words of a message that is gone, or from before their time, by trying them |

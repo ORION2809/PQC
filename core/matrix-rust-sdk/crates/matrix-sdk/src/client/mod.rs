@@ -735,6 +735,16 @@ impl Client {
         self.inner.base_client.subscribe_to_ignore_user_list_changes()
     }
 
+    /// Not part of the upstream SDK: see [`BaseClient::hold_ignored_users`].
+    pub fn hold_ignored_users(&self) {
+        self.inner.base_client.hold_ignored_users();
+    }
+
+    /// Not part of the upstream SDK: whom the user ignores, on this device.
+    pub async fn set_ignored_users(&self, users: Vec<OwnedUserId>) -> Result<()> {
+        Ok(self.inner.base_client.set_ignored_users(users).await?)
+    }
+
     /// Create a new [`ClientBuilder`].
     pub fn builder() -> ClientBuilder {
         ClientBuilder::new()

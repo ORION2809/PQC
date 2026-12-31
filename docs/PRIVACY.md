@@ -22,7 +22,7 @@ chat with which role and who let them in, chat names, descriptions and pictures,
 who is writing in which chat at the moment, about how large each file is,
 when and how much someone sends, who deleted something and when, who calls whom and when, who compared emoji
 with whom, and IP addresses for as long as the server's settings say. Also each person's own lists: whom they
-blocked, which chats they muted, pinned, archived or marked unread, and what they type to find a person.
+blocked, or had blocked once, and when, which chats they muted, pinned, archived or marked unread, and what they type to find a person.
 
 The names of someone's devices can be read by everyone with an account on the same server.
 

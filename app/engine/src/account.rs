@@ -1135,6 +1135,9 @@ impl Engine {
         if let Err(error) = crate::let_in::start(&client).await {
             tracing::warn!("Couldn't note which groups were here before: {error}");
         }
+        if let Err(error) = crate::blocked::start(&client).await {
+            tracing::warn!("Couldn't read who is blocked: {error}");
+        }
         let sync = SyncService::builder(client.clone())
             .with_offline_mode()
             .build()
@@ -1156,6 +1159,7 @@ impl Engine {
             backup: Default::default(),
             backup_behind: Default::default(),
             own_devices: Default::default(),
+            blocked: Default::default(),
             files: Default::default(),
             gone: Default::default(),
             missing: Default::default(),
@@ -1180,6 +1184,7 @@ impl Engine {
         self.watch_spent_keys(&active);
         self.watch_trust(&active);
         self.watch_people(&active);
+        self.watch_blocked(&active);
         self.watch_own_devices(&active);
         self.watch_calls(&active);
         self.watch_disappearing(&active);
