@@ -69,8 +69,11 @@ async fn a_removed_device_is_out_whatever_the_server_answers() {
     let state = phone.run("app.state", json!({})).await;
     assert_eq!(state["protection"]["backup"], true);
     assert_eq!(state["protection"]["backup_shared"], true);
-    phone.run("trust.create_recovery", json!({})).await;
-    let state = phone.run("app.state", json!({})).await;
+    let password = json!({ "password": PASSWORD });
+    phone.run("account.prove", password).await;
+    let made = phone.run("trust.create_recovery", json!({})).await;
+    let kept = json!({ "recovery_key": made["recovery_key"] });
+    let state = phone.run("trust.recovery_kept", kept).await;
     assert_eq!(state["protection"]["backup_shared"], false);
 }
 
