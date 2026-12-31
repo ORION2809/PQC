@@ -192,7 +192,7 @@ export const halfChanged = new Map<string, { room: string; text: string; from: s
 export function keepChange(item: string, room: string, text: string, from: string) {
   // The text box goes a moment after everything else.
   if (gone.has(room)) return
-  if (CLOSED.includes(app.get().phase)) changesLeft++
+  if (CLOSED.includes(app.get().phase)) changesLeft += Number(app.get().phase === 'locked')
   else halfChanged.set(item, { room, text, from })
 }
 /** Changes that nobody saved before the app locked. They aren't written down, since the message can disappear. */
@@ -242,7 +242,7 @@ export async function signOut() {
 export async function keepVoice(room: string, voice: VoiceRecorder, reply_to?: string | null) {
   const now = life
   if (CLOSED.includes(app.get().phase) || voice.elapsed() < 1000) {
-    if (CLOSED.includes(app.get().phase) && voice.elapsed() >= 1000) voicesLeft++
+    if (app.get().phase === 'locked' && voice.elapsed() >= 1000) voicesLeft++
     return void voice.cancel()
   }
   const ready = await voice.finish().catch(() => null)
@@ -475,7 +475,10 @@ listen('trust.recovery_elsewhere', () => {
   recoveryKept.set(true)
 })
 
+/** Who chose that. On a device that somebody else signs in to it doesn't count for them. */
+const receiptsOf = kept<string | null>('read-receipts-of', null)
 function receiptsAre(on: boolean) {
+  receiptsOf.set(app.get().user_id ?? null)
   readReceipts.set(on)
   // What was read without a connection hasn't been told yet, and now it isn't for others.
   if (!on) run('timeline.hush_reads').catch(() => {})
@@ -493,7 +496,13 @@ export const markRead = (room: string, upTo: { event?: string; left?: number } =
 /** After a sleep or in another network the old connection can be dead, and nobody would notice for a while. */
 const LONG = 20_000
 let awake = Date.now()
+let slept = { from: 0, to: 0 }
+/** Whether a message is from the time that this device has just slept through. Nobody has seen it come. */
+export const cameAsleep = (at: number) => at > slept.from && at <= slept.to && Date.now() - slept.to < 120_000
+/** When the last sleep was over. */
+export const lastSleep = () => slept.to
 function wake() {
+  if (Date.now() - awake > LONG) slept = { from: awake, to: Date.now() }
   awake = Date.now()
   if (app.get().phase === 'ready') void run('app.wake').catch(() => {})
 }
@@ -604,10 +613,10 @@ function forget() {
   saving = null
   drafts.clear()
   answers.clear()
-  for (const waiting of unsentVoices.values()) voicesLeft += waiting.length
+  if (app.get().phase === 'locked') for (const waiting of unsentVoices.values()) voicesLeft += waiting.length
   unsentVoices.clear()
   unsentFiles.clear()
-  changesLeft += halfChanged.size
+  if (app.get().phase === 'locked') changesLeft += halfChanged.size
   halfChanged.clear()
   onItsWay.clear()
   beingSaved.clear()
@@ -638,8 +647,9 @@ async function loadRooms() {
   // Whoever switched them off here before the devices told each other means all of them.
   run<{ on: boolean | null }>('account.receipts').then(({ on }) => {
     if (mine !== life) return
-    if (on !== null) readReceipts.set(on)
-    else if (!readReceipts.get()) return run('account.set_receipts', { on: false })
+    if (on !== null) return receiptsAre(on)
+    if (receiptsOf.get() && receiptsOf.get() !== app.get().user_id) return readReceipts.set(true)
+    if (!readReceipts.get()) return run('account.set_receipts', { on: false })
   }).catch(() => {})
 }
 

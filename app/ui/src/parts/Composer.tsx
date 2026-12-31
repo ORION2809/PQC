@@ -390,12 +390,31 @@ export function Composer({ room, info, editing, asItIs, onEditing, nameOf, calle
       else if (thrown && editing?.kind === 'reply') onEditing(null)
     }} />{chosen}</>
   }
+  const about = editing && (
+    <div className="editing">
+      <span>
+        <b>{editing.kind === 'edit' ? 'Edit message' : `Reply to ${!editing.item.sender ? 'an earlier message' : editing.item.own ? 'yourself' : (editing.item.name ?? nameOf(editing.item.sender))}`}</b>
+        {editing.item.sender && <small dir={direction(editing.item.text)}>{gist(editing.item, me)}</small>}
+      </span>
+      <IconButton icon={X} label="Stop" size={17} onClick={() => {
+        // The voice message that waits below it isn't an answer any more either.
+        if (unsent && editing.kind === 'reply') unsent.reply_to = null
+        onEditing(null)
+      }} />
+    </div>
+  )
   // Whoever spoke for three minutes doesn't want to say it all again.
   if (unsent && editing?.kind !== 'edit') {
     return <>
       <footer className="composer" ref={measured}>
+        {/* The voice message answers it, or what is written after that one is thrown away. */}
+        {about}
         <div className="composer-line recording" role="status">
-          <IconButton icon={Trash2} label="Throw away" onClick={() => { dropVoice(room.id, unsent); setUnsent(waitingVoice(room.id)); onEditing(null) }} />
+          <IconButton icon={Trash2} label="Throw away" onClick={() => {
+            dropVoice(room.id, unsent)
+            setUnsent(waitingVoice(room.id))
+            if (editing?.kind === 'reply' && editing.item.event === unsent.reply_to) onEditing(null)
+          }} />
           <span className="recording-time">{length(unsent.duration ?? 0)}</span>
           <span className="recording-words">Not sent</span>
           <IconButton icon={ArrowUp} label="Send voice message" look="send" onClick={() => sendSound(unsent)} />
@@ -416,15 +435,7 @@ export function Composer({ room, info, editing, asItIs, onEditing, nameOf, calle
           ))}
         </ul>
       )}
-      {editing && (
-        <div className="editing">
-          <span>
-            <b>{editing.kind === 'edit' ? 'Edit message' : `Reply to ${!editing.item.sender ? 'an earlier message' : editing.item.own ? 'yourself' : (editing.item.name ?? nameOf(editing.item.sender))}`}</b>
-            {editing.item.sender && <small dir={direction(editing.item.text)}>{gist(editing.item, me)}</small>}
-          </span>
-          <IconButton icon={X} label="Stop" size={17} onClick={() => onEditing(null)} />
-        </div>
-      )}
+      {about}
       <span className="unseen" role="status">{suggestions.length > 0 && `${suggestions.length === 1 ? '1 person' : `${suggestions.length} people`} to mention, ${called(suggestions[choice]?.user_id ?? '', suggestions[choice]?.name)} is chosen. Enter puts the name in.`}</span>
       {Boolean(info?.disappearing) && <p className="disappears"><Hourglass size={12} aria-hidden /> Messages disappear after {disappearWords(info!.disappearing)}</p>}
       <div className="composer-line">

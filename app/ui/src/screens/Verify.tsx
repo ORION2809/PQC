@@ -1,9 +1,9 @@
 import { ShieldCheck, ShieldX } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button, Dialog, useQuiet } from '../parts/basics'
 import { run } from '../engine'
 import { call } from '../call'
-import { app, attempt, rooms, usePart, useStore, verification } from '../store'
+import { app, attempt, rooms, say, usePart, useStore, verification } from '../store'
 import { closedByApp } from '../system'
 import { shortName } from '../format'
 
@@ -18,6 +18,11 @@ export function VerificationDialog() {
   if (flow?.step === 'compare') compared.current = flow.flow
   const [quiet, seen] = useQuiet(flow?.step === 'asked' ? flow.flow : null)
   const covered = usePart(call, (now) => now?.small === false)
+  const name = flow && !flow.own_device ? (known?.find((room) => room.direct && room.contact === flow.user)?.name ?? shortName(flow.user)) : null
+  const asks = covered && quiet && flow?.step === 'asked'
+  useEffect(() => {
+    if (asks) say(`${name ?? 'Another device of yours'} wants to compare pictures. Make the call small to see it.`)
+  }, [asks, name])
   // The person looks at the call, and goes on with the pictures afterwards.
   if (covered) return null
   // Taken back before anyone saw it.

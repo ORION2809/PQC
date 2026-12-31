@@ -7,7 +7,8 @@ import { lockNow } from '../lock'
 import { portrait } from '../media'
 import { DOWNLOAD, newer, RELEASES, version } from '../newest'
 import { allowNotifications, askSystem, permitted, SYSTEM_KEEPS_THEM } from '../notifications'
-import { app, attempt, chooseReceipts, connection, identities, lockAfter, notify, readReceipts, say, shieldScreen, signOut, stayConnected, textSize, theme, type Theme, useStore } from '../store'
+import { app, attempt, chooseReceipts, connection, identities, lockAfter, notify, readReceipts, say, shieldScreen, signOut, stayConnected, textSize, theme, type Theme, usePart, useStore } from '../store'
+import { call } from '../call'
 import { openLink, PHONE, shieldScreenHere } from '../system'
 import type { Person } from '../types'
 import { PersonRow } from './NewChat'
@@ -214,6 +215,7 @@ export function NewDevices() {
   /** Looked at, but not answered. The next start asks again, and another device does at once. */
   const [later, setLater] = useState('')
   const [quiet] = useQuiet(phase === 'ready' && which ? which : null)
+  const calling = usePart(call, (now) => now?.small === false)
   if (phase !== 'ready') return null
   if (page) {
     return (
@@ -222,7 +224,8 @@ export function NewDevices() {
       </Dialog>
     )
   }
-  if (!which || !quiet || later === which) return null
+  // Over a call nobody could hang up or mute any more. It's asked afterwards.
+  if (!which || !quiet || later === which || calling) return null
   const one = added.length === 1
   const there = added.filter((device) => !device.gone)
   return (
