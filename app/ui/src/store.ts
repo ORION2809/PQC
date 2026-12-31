@@ -180,6 +180,19 @@ export async function sendVoice(room: string, ready: Ready, about: { reply_to?: 
   if (!sent && life === now) unsentVoices.set(room, ready)
   return sent
 }
+/** Files that were still going out when the app locked. How many, and nothing more: it's locked. */
+let leftByLock = 0
+export const leftBehind = (count: number) => void (leftByLock += count)
+app.subscribe(() => {
+  const { phase } = app.get()
+  if (phase === 'ready' && leftByLock) say(`${leftByLock === 1 ? 'One file wasn’t' : `${leftByLock} files weren’t`} sent, because the app locked. Choose ${leftByLock === 1 ? 'it' : 'them'} again.`, 'error')
+  if (phase === 'ready' || phase === 'signed_out') leftByLock = 0
+})
+/** Signing out. Without a connection the server doesn't hear of it, and the person has to know. */
+export async function signOut() {
+  const answer = await attempt(run<{ still_listed?: boolean } | null>('account.logout'))
+  if (answer?.still_listed) say('The server can’t be reached, so this device is still in your list. Remove it under Devices on another one.', 'error')
+}
 /** Someone went to another chat, or answered a call, while they spoke. What they said waits in its chat. */
 export async function keepVoice(room: string, voice: VoiceRecorder) {
   const now = life
@@ -468,10 +481,20 @@ listen('timeline.changes', (changes: Changes) => {
 })
 listen('media.waiting', notHere.set)
 listen('timeline.typing', ({ room, people }) => typing.set((all) => ({ ...all, [room]: people })))
+let asksNext: Verification | null = null
 listen('trust.verification', (next: Verification) => {
   const now = verification.get()
-  // A second request doesn't push away the one on the screen.
-  if (now && now.flow !== next.flow && !['done', 'unsigned', 'cancelled'].includes(now.step)) return
+  const over = (one: Verification) => ['done', 'unsigned', 'cancelled'].includes(one.step)
+  // A second request doesn't push away the one on the screen. But it takes its place when that one is
+  // taken back: a device whose app was closed asks once more, and either can be heard of first.
+  if (now && now.flow !== next.flow && !over(now)) {
+    if (next.step === 'asked') asksNext = next
+    else if (asksNext?.flow === next.flow) asksNext = null
+    return
+  }
+  const waiting = asksNext
+  if (over(next)) asksNext = null
+  if (next.step === 'cancelled' && waiting && waiting.flow !== next.flow) return verification.set(waiting)
   // Someone pressed “Start” on another device of theirs. It goes on there, so nothing has stopped.
   if (next.step === 'cancelled' && next.elsewhere) {
     if (now?.flow !== next.flow) return
@@ -509,6 +532,7 @@ function forget() {
   wantedEvent.set(null)
   typing.set({})
   verification.set(null)
+  asksNext = null
   ringing.set([])
   newRecovery.set({ busy: false, key: null })
 }

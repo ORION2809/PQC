@@ -5645,6 +5645,38 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: sent !== 'Message' || typed !== ' and more' || records > 0 || declined !== 'Message' || answers !== 1 || open > 0, seen: { sent, typed, records, declined, answers, open } }
     },
   },
+  B374: {
+    words: 'Someone with two devices signs in on a third: “Approve” asks the wrong one. Asking again after the app was closed is refused, a call stops the pictures, and “Sign out” there deletes everything without a question',
+    async run({ ann }, c) {
+      const tova = c.people.tova ?? await c.add('tova', ['desktop', 'phone']), [desk, phone] = tova.gadgets, room = await c.together(ann.owner, [tova])
+      const third = await c.another(tova, 'small', `tova-new-${Date.now() % 1000}`, false), seen = {}
+      const asks = (g) => g.page.locator('dialog.dialog[open]').last().getByRole('button', { name: 'Start', exact: true }).count()
+      const compares = (g) => g.page.getByTestId('emoji').count(), pictures = (g) => g.page.getByTestId('emoji').innerText()
+      try {
+        await third.button('Sign out').click(); await wait(600)
+        seen.question = await third.page.getByText('Your chats go from this device').count(); if (!seen.question) return { there: true, seen }
+        await third.button('Cancel').last().click()
+        // The new one asks, its app is closed, and it asks once more.
+        await third.button('Use another device').click(); seen.asked = Boolean(await until(() => asks(desk), 15_000))
+        await third.crash(); await third.page.getByRole('heading', { name: 'Approve this device.' }).waitFor({ timeout: 30_000 })
+        await third.button('Use another device').click(); await wait(4000)
+        if (seen.again = await asks(desk)) { await desk.button('Start').click(); seen.compares = Boolean(await until(async () => (await compares(desk)) && compares(third), 15_000)) }
+        if (await third.page.locator('dialog.dialog[open]').count()) await third.button('Close').last().click()
+        for (const g of [desk, phone, third]) for (let n = 0; n < 3 && await g.page.locator('dialog.dialog[open]').count(); n++) { await g.page.locator('dialog.dialog[open]').last().getByRole('button', { name: 'Close' }).first().click().catch(() => {}); await wait(400) }
+        // One that is approved asks the new one.
+        await settings(desk, 'Devices'); await desk.button('Approve').click(); seen.right = Boolean(await until(() => asks(third), 10_000)); seen.wrong = await asks(phone)
+        if (!seen.right) return { there: true, seen }
+        await third.button('Start').click(); await until(async () => (await compares(desk)) && compares(third), 15_000)
+        await ask(ann, 'timeline.open', { room }); await ann.enter(room); await ann.button('Voice call').first().click(); const call = desk.page.getByTestId('incoming')
+        if (!(await until(() => call.count(), 15_000, 50))) return { there: null, seen }
+        await call.getByRole('button', { name: 'Answer', exact: true }).first().click(); await until(async () => (await desk.look()).call === 'on', 20_000); await wait(1000)
+        await ann.button('Leave the call').first().click(); await until(async () => !(await desk.look()).call, 15_000); await wait(1000)
+        seen.after = Boolean(await compares(desk)) && Boolean(await compares(third)) && (await pictures(desk)) === (await pictures(third))
+        if (seen.after) { await desk.button('They match').click(); await third.button('They match').click(); seen.approved = Boolean(await until(async () => (await ask(desk, 'trust.devices')).devices?.every((one) => one.approved), 20_000)) }
+        return { there: !seen.asked || !seen.compares || seen.wrong > 0 || !seen.after || !seen.approved, seen }
+      } finally { await desk.home().catch(() => {}); await phone.home().catch(() => {}) }
+    },
+  },
   B332: {
     words: 'Someone starts over without their recovery key and presses “Create recovery key” while the server is still slow: they’re asked for the password again, or read that the device isn’t approved',
     async run(_, c) {

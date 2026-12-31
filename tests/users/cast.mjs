@@ -83,7 +83,7 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     await g.page.getByRole('heading', { name: 'Chats' }).waitFor({ timeout: 30_000 })
     return key
   }
-  async function signIn(g) {
+  async function signIn(g, approve = true) {
     const { owner, page } = g
     // The page that asks for a new account has the same fields, and a slow machine shows it late.
     const begun = g.button('I already have an account').or(g.button('Sign in')).or(page.getByRole('heading', { name: 'Approve this device.' }))
@@ -97,15 +97,16 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
       await g.button('Sign in').click()
     }
     await page.getByRole('heading', { name: 'Approve this device.' }).waitFor({ timeout: 40_000 })
+    if (!approve) return
     await page.getByLabel('Recovery key').fill(owner.key)
     await g.button('Approve with the key').click()
     await page.getByRole('heading', { name: 'Chats' }).waitFor({ timeout: 60_000 })
     g.since = Date.now()
     g.approved = book.now()
   }
-  async function another(owner, size, name) {
+  async function another(owner, size, name, approve = true) {
     const one = await gadget(owner, size, name)
-    await signIn(one)
+    await signIn(one, approve)
     return one
   }
   /** Goes on where someone was interrupted: at the sign-in, or before a new recovery key was kept. */

@@ -3,7 +3,7 @@ import { type FormEvent, type ReactNode, useEffect, useId, useState } from 'reac
 import { Button, Confirm, Dialog, Field, Mark } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { unlock } from '../lock'
-import { app, attempt, kept, newRecovery, recoveryInSettings, recoveryKept, say, useStore } from '../store'
+import { app, attempt, kept, newRecovery, recoveryInSettings, recoveryKept, say, signOut, useStore } from '../store'
 import { shortName } from '../format'
 import type { AppState } from '../types'
 import { copySecret, inView, saveFile } from '../system'
@@ -375,12 +375,23 @@ export function Approve() {
 /** It can take a while: the last keys go to the server first. */
 function SignOut() {
   const [busy, setBusy] = useState(false)
+  const [leaving, setLeaving] = useState(false)
   return (
-    <button type="button" className="link" disabled={busy} aria-busy={busy} onClick={async () => {
-      setBusy(true)
-      await attempt(run('account.logout'))
-      setBusy(false)
-    }}>{busy ? 'Signing out…' : 'Sign out'}</button>
+    <>
+      <button type="button" className="link" disabled={busy} aria-busy={busy} onClick={() => setLeaving(true)}>{busy ? 'Signing out…' : 'Sign out'}</button>
+      {leaving && (
+        <Confirm title="Sign out?" action="Sign out" danger onDone={async (yes) => {
+          if (yes) {
+            setBusy(true)
+            await signOut()
+            setBusy(false)
+          }
+          setLeaving(false)
+        }}>
+          <p>Your chats go from this device, if it has any. When you sign in again, your recovery key or another device opens the messages that the server still has. Older ones don’t come back.</p>
+        </Confirm>
+      )}
+    </>
   )
 }
 
@@ -531,7 +542,7 @@ export function SignInAgain() {
       <button type="button" className="link" onClick={() => setLeaving(true)}>Sign out</button>
       {leaving && (
         <Confirm title="Sign out?" action="Sign out" danger onDone={async (yes) => {
-          if (yes) await attempt(run('account.logout'))
+          if (yes) await signOut()
           setLeaving(false)
         }}>
           <p>Your chats go from this device. What only this device has is lost.</p>

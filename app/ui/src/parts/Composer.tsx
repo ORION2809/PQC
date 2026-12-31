@@ -6,7 +6,7 @@ import { code, run, words as problem } from '../engine'
 import { disappearWords, FILE_WORDS, gist, length, shortName, size } from '../format'
 import { hush, prepare, type Ready, VoiceRecorder } from '../media'
 import { askedFor, byName, direction, fileName, folded, mentionedIn } from '../names'
-import { app, attempt, draftOf, halfChanged, handOver, keepChange, keepDraft, keepVoice, say, sendVoice, unsentFiles, unsentVoices, useStore } from '../store'
+import { app, attempt, draftOf, halfChanged, handOver, keepChange, keepDraft, keepVoice, leftBehind, say, sendVoice, unsentFiles, unsentVoices, useStore } from '../store'
 import { closedByApp, watchDrops } from '../system'
 import type { Item, Person, RoomInfo, RoomSummary } from '../types'
 import { Avatar, Button, composing, Confirm, Dialog, endOfWriting, IconButton, measured, onEnter, useQuiet } from './basics'
@@ -465,6 +465,7 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
     onClose()
   }
   const stopped = () => !open.current && !goesOn.current
+  const byLock = (count: number) => { if (app.get().phase === 'locked') leftBehind(count) }
   async function send(these = files, anyway = original) {
     if (sending.current) return
     sending.current = true
@@ -473,15 +474,15 @@ function SendFiles({ files, onLeft, room, disappearing, replyTo, onClose }: { fi
     const unclear: File[] = []
     let words = caption
     for (const [index, file] of these.entries()) {
-      // Closing the window stops before the next file.
-      if (stopped()) return
+      // Closing the window stops before the next file. So does the lock, and nobody has pressed that.
+      if (stopped()) return byLock(these.length - index)
       try {
         const { ready, clean } = await prepare(file, anyway)
         if (!clean) {
           unclear.push(file)
           continue
         }
-        if (stopped()) return
+        if (stopped()) return byLock(these.length - index)
         await run('timeline.send_file', { room: room.id, ...ready, disappearing, caption: words || undefined, reply_to: answers.current ?? undefined })
         went.current = true
         words = ''

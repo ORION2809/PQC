@@ -2,19 +2,24 @@ import { ShieldCheck, ShieldX } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { Button, Dialog, useQuiet } from '../parts/basics'
 import { run } from '../engine'
+import { call } from '../call'
 import { app, attempt, rooms, useStore, verification } from '../store'
+import { closedByApp } from '../system'
 import { shortName } from '../format'
 
 /** Two people, or two devices of one person, compare seven pictures. */
 export function VerificationDialog() {
   const flow = useStore(verification)
-  const me = useStore(app).user_id
+  const { user_id: me, protection } = useStore(app)
   const known = useStore(rooms)
   const [busy, setBusy] = useState(false)
   // Only then can the pictures have been different.
   const compared = useRef<string | null>(null)
   if (flow?.step === 'compare') compared.current = flow.flow
   const [quiet, seen] = useQuiet(flow?.step === 'asked' ? flow.flow : null)
+  const covered = useStore(call)?.small === false
+  // The person looks at the call, and goes on with the pictures afterwards.
+  if (covered) return null
   // Taken back before anyone saw it.
   if (!flow || !quiet || (flow.incoming && flow.step === 'cancelled' && seen !== flow.flow)) return null
   const other = flow.own_device ? 'your other device' : (known?.find((room) => room.direct && room.contact === flow.user)?.name ?? shortName(flow.user))
@@ -25,10 +30,14 @@ export function VerificationDialog() {
   }
   const over = ['done', 'unsigned', 'cancelled'].includes(flow.step)
   const close = () => {
+    // A call or a notification closes the windows. That isn't a no to the pictures.
+    if (closedByApp() && !over) return
     if (!over) void run('trust.verify_cancel', { flow: flow.flow }).catch(() => {})
     verification.set(null)
   }
-  const title = flow.own_device ? (flow.incoming && me ? 'New device' : 'Approve with another device') : `Check it’s really ${other}`
+  // The one that waits for it can be asked, too.
+  const newHere = flow.own_device && flow.incoming && protection?.device_approved === false
+  const title = newHere ? 'Approve this device' : flow.own_device ? (flow.incoming && me ? 'New device' : 'Approve with another device') : `Check it’s really ${other}`
 
   return (
     <Dialog title={title} onClose={close}>
@@ -36,7 +45,7 @@ export function VerificationDialog() {
         {!flow.own_device && <p className="mono">{flow.user}</p>}
         {flow.step === 'asked' && (
           <>
-            <p>{flow.own_device ? 'A device that just signed in to your account asks to be approved. If that wasn’t you, decline and change your password.' : `${other} wants to compare pictures with you. Do it together, in person or on a call.`}</p>
+            <p>{newHere ? 'Another device of yours wants to approve this one. Start, and compare the pictures on both.' : flow.own_device ? 'A device that just signed in to your account asks to be approved. If that wasn’t you, decline and change your password.' : `${other} wants to compare pictures with you. Do it together, in person or on a call.`}</p>
             <div className="pair">
               <Button onClick={close}>Decline</Button>
               <Button look="main" busy={busy} onClick={() => act('trust.verify_accept')}>Start</Button>

@@ -320,6 +320,22 @@ impl VerificationMachine {
         // have for this user if someone tries to have two verifications going
         // on at once.
         for old_verification in user_requests.values_mut() {
+            // Not part of the upstream SDK: the device that asks once more was closed in between, and
+            // knows nothing of its first question. Only the newer one counts.
+            let asks_again = !old_verification.we_started()
+                && !request.we_started()
+                && old_verification.other_device_id().is_some()
+                && old_verification.other_device_id() == request.other_device_id();
+            if asks_again {
+                if !old_verification.is_cancelled()
+                    && !old_verification.is_done()
+                    && let Some(r) = old_verification.cancel()
+                {
+                    self.verifications.add_request(r.into())
+                }
+                continue;
+            }
+
             if !old_verification.is_cancelled() {
                 warn!(
                     user_id = ?request.other_user(),
@@ -1039,8 +1055,15 @@ mod tests {
         // Make sure we fetched the new one.
         assert_eq!(second_request.flow_id().as_str(), second_transaction_id);
 
-        // Make sure both of them are cancelled.
+        // Not part of the upstream SDK, which cancels both: the same device asks once
+        // more, because it was closed in between, so only the newer one counts.
         assert!(alice_request.is_cancelled());
+        assert!(!second_request.is_cancelled());
+
+        // Another one of ours that goes on at the same time still cancels both.
+        let (ours, _) =
+            machine.request_to_device_verification(bob_request.own_user_id(), vec![], None);
+        assert!(ours.is_cancelled());
         assert!(second_request.is_cancelled());
     }
 

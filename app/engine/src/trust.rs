@@ -142,6 +142,39 @@ pub(crate) enum Flow {
     Sas(SasVerification),
 }
 
+/// Take back what this device asked, and what it was in the middle of. Nobody can answer here any more.
+/// A question from someone else that nobody has answered stays: another device can do that.
+pub(crate) async fn stop_checks(active: &Active) {
+    let flows: Vec<_> = active
+        .verifications
+        .lock()
+        .await
+        .values()
+        .cloned()
+        .collect();
+    for flow in flows {
+        let stopped = match flow {
+            Flow::Request(request)
+                if request.is_done()
+                    || request.is_cancelled()
+                    || !request.we_started()
+                        && matches!(
+                            request.state(),
+                            VerificationRequestState::Requested { .. }
+                        ) =>
+            {
+                continue;
+            }
+            Flow::Request(request) => request.cancel().await,
+            Flow::Sas(sas) if sas.is_done() || sas.is_cancelled() => continue,
+            Flow::Sas(sas) => sas.cancel().await,
+        };
+        if let Err(error) = stopped {
+            tracing::info!("A check may go on for the other side: {error}");
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Unlock {
     recovery_key: String,
@@ -170,6 +203,8 @@ struct DeviceArg {
 struct Start {
     /// Someone else, or nobody for one of the user's own devices.
     user: Option<OwnedUserId>,
+    /// One of the user's own that waits to be approved. Without it all that are approved are asked.
+    device: Option<OwnedDeviceId>,
 }
 
 #[derive(Deserialize)]
@@ -678,7 +713,7 @@ impl Engine {
                 done()
             }
             "trust.verify" => {
-                let Start { user } = parse(args)?;
+                let Start { user, device } = parse(args)?;
                 let methods = vec![VerificationMethod::SasV1];
                 let own = client.user_id().expect("signed in").to_owned();
                 let user = user.unwrap_or_else(|| own.clone());
@@ -690,7 +725,14 @@ impl Engine {
                         "Update both apps first, then compare.",
                     ));
                 }
-                let request = identity.request_verification_to_devices(methods).await?;
+                let request = match device.filter(|_| user == own) {
+                    Some(device) => {
+                        let device = encryption.get_device(&own, &device).await?;
+                        let device = device.ok_or_else(|| Error::not_found("device"))?;
+                        device.request_verification_with_methods(methods).await?
+                    }
+                    None => identity.request_verification_to_devices(methods).await?,
+                };
                 Some(json!({ "flow": self.follow_request(&active, request).await }))
             }
             "trust.verify_accept" => {

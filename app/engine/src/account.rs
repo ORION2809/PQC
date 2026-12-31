@@ -47,6 +47,8 @@ use crate::{
     vault::{Secret, VaultError},
 };
 
+/// How long the lock waits until the other side knows that a check with pictures is over.
+const CHECKS_END: Duration = Duration::from_secs(2);
 /// How long signing out waits for keys that are on their way.
 const KEYS_ON_THE_WAY: Duration = Duration::from_secs(5);
 
@@ -308,7 +310,7 @@ impl Engine {
                     // The server ended the session before. What's left goes.
                     self.key().await?;
                     self.wipe().await?;
-                    return Ok(Some(json!({ "reached_server": false })));
+                    return Ok(Some(json!({ "still_listed": false })));
                 };
                 let _ = self.leave_call(&active).await;
                 active.sync.stop().await;
@@ -329,10 +331,15 @@ impl Engine {
                     active.client.matrix_auth().logout(),
                 )
                 .await;
-                let reached = last.is_ok_and(|answer| answer.is_ok());
+                // It's in the list of devices until the server hears of it.
+                let still_listed = match last {
+                    Ok(Ok(_)) => false,
+                    Ok(Err(error)) => Error::from(error).is_for_now(),
+                    Err(_) => true,
+                };
                 drop(active);
                 self.wipe().await?;
-                Some(json!({ "reached_server": reached }))
+                Some(json!({ "still_listed": still_listed }))
             }
             // What someone wrote and what hasn't been sent goes with the account.
             "account.unsent" => {
@@ -1222,6 +1229,8 @@ impl Engine {
         let active = self.0.active.write().await.take();
         self.0.closed.fetch_add(1, Ordering::SeqCst);
         if let Some(active) = active {
+            // Else the question stays on the other device, and the next one would be refused.
+            let _ = tokio::time::timeout(CHECKS_END, crate::trust::stop_checks(&active)).await;
             let _ = self.leave_call(&active).await;
             active.sync.stop().await;
             active.stop();
