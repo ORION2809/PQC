@@ -1107,6 +1107,7 @@ mod tests {
             no_space: false,
             small: false,
             from: Some(from.clone()),
+            gone: false,
             since: 0,
         };
         let mut all = vec![waiting(&ben, 0)];
