@@ -91,7 +91,9 @@ const sayMany = async (g, room, word, many, more = '') => {
 const longChat = async (c, reader, writer, name, many, first = 'Hello', more = '') => {
   const room = await c.together(writer.owner, [reader.owner], `${name} ${Date.now() % 1000}`)
   await ask(writer, 'timeline.open', { room }); await ask(writer, 'timeline.send', { room, text: first, mentions: [] }); await sayMany(writer, room, 'Idea', many, more)
-  await until(async () => /^Idea/.test((await reader.rooms())?.find((one) => one.id === room)?.preview?.content.text ?? '') && (await reader.rooms()).find((one) => one.id === room).unread >= many, 60_000)
+  const began = Date.now()
+  if (!await until(async () => /^Idea/.test((await reader.rooms())?.find((one) => one.id === room)?.preview?.content.text ?? '') && (await reader.rooms()).find((one) => one.id === room).unread >= many, 100_000)) console.log(`     only ${(await reader.rooms())?.find((one) => one.id === room)?.unread} of ${many} came`)
+  if (many > 300) console.log(`     ${many} messages in ${Math.round((Date.now() - began) / 1000)} s`)
   await reader.enter(room); await wait(800); if (await reader.page.locator('.to-end').count()) await reader.page.locator('.to-end').click().catch(() => {})
   await until(async () => !(await reader.rooms())?.find((one) => one.id === room)?.unread, 15_000); await reader.home()
   return room
@@ -7794,6 +7796,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       // Everything is still there for whoever scrolls down.
       for (let n = 0; n < 60 && await ann.page.locator('.to-end').count(); n++) { await ann.page.locator('.timeline').hover(); await ann.page.mouse.wheel(0, 2500); await wait(60) }
       seen.end = (await ann.messages()).at(-1)?.text; seen.arrow = await ann.page.locator('.to-end').count()
+      seen.engine = (await lastOf(room, ann, ben)).map((one) => one.at(-1)); seen.view = await ann.page.evaluate(() => { const view = document.querySelector('.timeline'); return [view.scrollHeight - view.scrollTop - view.clientHeight, view.querySelectorAll('.message').length] })
       return { there: seen.rows > 350 || seen.arrow > 0 || !/5[12]\d$/.test(seen.end ?? ''), seen }
     },
   },
