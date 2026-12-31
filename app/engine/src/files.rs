@@ -371,7 +371,8 @@ fn name(source: &MediaSource) -> String {
 }
 
 fn is(one: &MediaSource, other: &MediaSource) -> bool {
-    name(one) == name(other)
+    // Comparing whole descriptions takes time, and the list of those that aren't here can be long.
+    uri(one) == uri(other) && name(one) == name(other)
 }
 
 /// How much to take in for a file whose message says this size.
@@ -485,7 +486,7 @@ impl Engine {
                         .await;
                     engine.emit("media.waiting", active.files_for_later().await);
                 }
-                for file in active.waiting().await {
+                for file in active.waiting().await.iter().filter(|one| !one.gone) {
                     engine.keep(&active, &file.source).await;
                 }
                 active.forget_what_is_still_here().await;

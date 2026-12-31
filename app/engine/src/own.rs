@@ -34,7 +34,7 @@ use crate::{
     Active, Engine, Result, aside, blocked, devices,
     disappearing::{internal, now},
     let_in,
-    lists::{Hearsay, List},
+    lists::{self, Hearsay, List},
     rooms, timer, trust,
 };
 
@@ -157,6 +157,9 @@ struct Known {
     blocked_heard: Hearsay,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     aside_heard: Hearsay,
+    /// Those of the devices named there that the user knows, or knew before they signed out.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    vouched: BTreeSet<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     groups: BTreeMap<OwnedRoomId, let_in::Known>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -164,6 +167,9 @@ struct Known {
     /// The devices of this user that were removed, and when.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     out: BTreeMap<OwnedDeviceId, u64>,
+    /// Since when what they said counts no more, if that's earlier.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    out_since: BTreeMap<OwnedDeviceId, u64>,
     /// The name of the key of the backup, if one of these knows it.
     #[serde(skip_serializing_if = "Option::is_none")]
     distrusted: Option<String>,
@@ -252,7 +258,7 @@ async fn known_here(client: &Client, user: &UserId) -> Result<Option<AsWhom>> {
 /// Tell the user's other devices which ones were removed. The server could keep that to itself, and
 /// then they would go on giving them everything.
 pub(crate) async fn tell_who_is_out(client: &Client) -> Result<()> {
-    let out = devices::who_is_out(client).await?;
+    let (out, since) = devices::who_is_out(client).await?;
     let devices = trust::devices_to_tell(client).await?;
     if out.is_empty() || devices.is_empty() {
         return Ok(());
@@ -261,6 +267,7 @@ pub(crate) async fn tell_who_is_out(client: &Client) -> Result<()> {
     let distrusted = backup.distrusted_key().await?;
     for out in in_parts(out) {
         let known = Known {
+            out_since: of_these(&since, &out),
             out,
             distrusted: distrusted.clone(),
             ..Known::default()
@@ -268,6 +275,14 @@ pub(crate) async fn tell_who_is_out(client: &Client) -> Result<()> {
         send(client, devices.iter().collect(), &known).await?;
     }
     Ok(())
+}
+
+fn of_these(
+    since: &BTreeMap<OwnedDeviceId, u64>,
+    out: &BTreeMap<OwnedDeviceId, u64>,
+) -> BTreeMap<OwnedDeviceId, u64> {
+    let since = since.iter().filter(|(id, _)| out.contains_key(*id));
+    since.map(|(id, at)| (id.clone(), *at)).collect()
 }
 
 fn about(room: &RoomId, group: Vec<let_in::Known>) -> impl Iterator<Item = Known> {
@@ -280,16 +295,19 @@ fn about(room: &RoomId, group: Vec<let_in::Known>) -> impl Iterator<Item = Known
 /// Everything that a new device should know, in parts that fit into a message.
 async fn all(client: &Client) -> Result<Vec<Known>> {
     let mut parts = Vec::new();
-    let mut out = in_parts(devices::who_is_out(client).await?).into_iter();
+    let (out, since) = devices::who_is_out(client).await?;
+    let mut out = in_parts(out).into_iter();
     // Those that are left go together with those that were removed, so that nobody hears only the one.
     let some = out.next().unwrap_or_default();
     for out in out {
         parts.push(Known {
+            out_since: of_these(&since, &out),
             out,
             ..Known::default()
         });
     }
     parts.push(Known {
+        out_since: of_these(&since, &some),
         out: some,
         devices: devices::seen_here(client).await?,
         distrusted: client
@@ -622,6 +640,9 @@ async fn gone_since(client: &Client, since: u64) -> Result<Vec<Known>> {
 async fn lists(client: &Client) -> Result<Vec<Known>> {
     let mut parts = Vec::new();
     let (people, heard) = blocked::all(client).await?;
+    let (marks, aside_heard) = aside::all(client).await?;
+    let tellers = &lists::tellers(&heard) | &lists::tellers(&aside_heard);
+    let vouched = devices::vouch_for(client, tellers).await?;
     for blocked in in_parts(people) {
         parts.push(Known {
             blocked,
@@ -630,11 +651,11 @@ async fn lists(client: &Client) -> Result<Vec<Known>> {
     }
     for blocked_heard in in_parts_of(HEARSAY_AT_ONCE, heard) {
         parts.push(Known {
+            vouched: &lists::tellers(&blocked_heard) & &vouched,
             blocked_heard,
             ..Known::default()
         });
     }
-    let (marks, heard) = aside::all(client).await?;
     if let Some((on, at)) = aside::receipts_said_here(&marks) {
         parts.push(Known {
             receipts: Some(Receipts { on, at }),
@@ -647,8 +668,9 @@ async fn lists(client: &Client) -> Result<Vec<Known>> {
             ..Known::default()
         });
     }
-    for aside_heard in in_parts_of(HEARSAY_AT_ONCE, heard) {
+    for aside_heard in in_parts_of(HEARSAY_AT_ONCE, aside_heard) {
         parts.push(Known {
+            vouched: &lists::tellers(&aside_heard) & &vouched,
             aside_heard,
             ..Known::default()
         });
@@ -1008,7 +1030,7 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
     // Whoever has it could say that it's out only since now. No device says that about itself.
     out.remove(by.device_id());
     if !out.is_empty() {
-        devices::are_out(active, out).await?;
+        devices::are_out(active, out, known.out_since).await?;
     }
     if let Some(name) = &known.distrusted {
         devices::distrust_key(client, name).await?;
@@ -1017,6 +1039,9 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
         devices::heard(active, devices::mark(&by), known.devices).await?;
     }
     let by_whom = devices::mark(&by);
+    if !known.vouched.is_empty() {
+        devices::are_vouched_for(active, &by_whom, known.vouched).await?;
+    }
     if !known.blocked.is_empty() || !known.blocked_heard.is_empty() {
         blocked::hear(active, &by_whom, &known.blocked, &known.blocked_heard).await?;
     }

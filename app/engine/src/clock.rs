@@ -60,6 +60,12 @@ pub(crate) fn there_at_least() -> u64 {
     at_least(*LATEST.lock().expect("not poisoned")).max(there())
 }
 
+/// The time by the server's clock for when something came here, and up to when what others said isn't from days to
+/// come. Not the clock here alone, if that is wrong by days.
+pub(crate) fn heard_at() -> u64 {
+    at_least(*LATEST.lock().expect("not poisoned")).max(to_sign())
+}
+
 fn at_least(latest: Option<(u64, Instant)>) -> u64 {
     // A device that sleeps may not count that time. Then this is a little too early.
     latest.map_or(0, |(latest, at)| {

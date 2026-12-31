@@ -9199,6 +9199,40 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: !seen.sees ? null : seen.errors.some((one) => /removeChild/.test(one)) || seen.after === 'broken' || seen.problems.length > 0, seen }
     },
   },
+  B683: {
+    words: '“Sign out” says nothing about half-written messages, and they’re lost',
+    async run({ ann, pair }) {
+      const seen = {}, { page } = ann; await ann.enter(pair); await page.getByLabel('Message', { exact: true }).fill('half a sentence'); await wait(300); await ann.home()
+      const asks = async () => { await ann.button('Settings').last().click(); await page.locator('.settings .row', { hasText: 'Sign out' }).click(); const says = page.locator('[role=dialog], [role=alertdialog]').last(); await wait(1200); const text = await says.innerText(); await page.keyboard.press('Escape'); await wait(300); await ann.home(); return /hasn’t been sent yet/.test(text) }
+      seen.asks = await asks(); await ann.enter(pair); await page.getByLabel('Message', { exact: true }).fill(''); await wait(900); await ann.home(); seen.quiet = !await asks()
+      return { there: !seen.asks || !seen.quiet, seen }
+    },
+  },
+  B684: {
+    words: 'A voice message goes out at the moment when the app locks: it’s gone, and nobody says so',
+    async run({ ann, pair }) {
+      const seen = {}, code = '271828'; await settings(ann, 'App lock'); await ann.page.getByLabel('Passcode', { exact: true }).fill(code); await ann.page.getByLabel('Again').fill(code); await ann.button('Turn on').click(); await ann.button('Lock now').waitFor()
+      try {
+        await ann.enter(pair); await ann.button('Record a voice message').click(); await ann.page.locator('.recording').waitFor({ timeout: 20_000 }); await wait(2200)
+        const engine = await tamper(ann, { 'timeline.send_file': { hold: true, error: { code: 'locked', message: 'Unlock the app first.' } } }); await ann.page.locator('.recording').getByRole('button', { name: /^Send/ }).click(); await until(() => engine.held(), 10_000)
+        await ask(ann, 'app.lock'); await until(async () => (await ann.look()).heading === 'Locked.', 10_000); await engine.honest(); await wait(600); seen.locked = (await ann.look()).toasts.map((one) => one.text)
+        await unlock(ann, code); seen.says = Boolean(await until(async () => (await ann.look()).toasts.some((one) => /voice message wasn’t sent/.test(one.text)), 15_000))
+      } finally {
+        if ((await ann.look()).heading === 'Locked.') await unlock(ann, code)
+        await settings(ann, 'App lock'); await wait(700); await ann.button('Turn app lock off').click(); await ann.page.getByLabel('Your passcode').fill(code); await wait(700); await ann.button('Turn off').click(); await until(async () => !(await ask(ann, 'app.state')).has_passcode, 15_000); await wait(700)
+      }
+      return { there: !seen.says || seen.locked.length > 0, seen }
+    },
+  },
+  B685: {
+    words: 'Whoever writes on in the search waits for all that they wrote before, and a common word loads hundreds of messages of every chat',
+    async run({ ann, ben, pair, group }) {
+      const word = `zest${Date.now() % 100_000}`, seen = {}; for (let n = 0; n < 5; n++) { await ask(ben, 'timeline.send', { room: pair, text: `${word} ${2 * n}`, mentions: [] }); await wait(60); await ask(ann, 'timeline.send', { room: group, text: `${word} ${2 * n + 1}`, mentions: [] }); await wait(60) }
+      const find = async (more) => (await ask(ann, 'timeline.search', { query: word, ...more })); await until(async () => (await find()).results?.length === 10, 20_000)
+      const [first, last] = await Promise.all([find({ typed: true }), find({ typed: true })]); seen.first = first.code ?? first.results?.length; seen.last = last.results?.map((one) => Number(one.content.text.split(' ')[1])).join(' '); seen.at = last.results?.every((one, index, all) => !index || all[index - 1].at >= one.at)
+      return { there: seen.first !== 'newer_search' || last.results?.length !== 10 || !seen.at, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

@@ -117,8 +117,22 @@ fn stale_after() -> u64 {
 struct Answers {
     /// Of the ring.
     call: Option<String>,
+    /// Who rang. They can have changed for another call since, if two began at the same moment.
+    from: Option<OwnedUserId>,
     /// Without this, a new call begins if nobody is there.
     only: bool,
+}
+
+impl Answers {
+    /// Whoever answers a ring goes to whoever rang, whatever else the server shows there. Everybody else
+    /// goes to the oldest one.
+    fn lead_to(&self, all: &[InCall]) -> Option<String> {
+        let named = |one: &&InCall| self.call.as_ref() == Some(&one.call);
+        let caller = |one: &&InCall| self.from.as_ref() == Some(&one.member.user);
+        let first = || all.first().filter(|_| self.from.is_none());
+        let there = all.iter().find(named).or_else(|| all.iter().find(caller));
+        there.or_else(first).map(|one| one.call.clone())
+    }
 }
 
 fn yes() -> bool {
@@ -387,6 +401,7 @@ impl Engine {
                     video: bool,
                     /// Of a ring that is answered, or the one that everyone goes to.
                     call: Option<String>,
+                    from: Option<OwnedUserId>,
                     /// Not for someone who answers: if nobody is there any more, nobody is called.
                     #[serde(default = "yes")]
                     rings: bool,
@@ -394,6 +409,7 @@ impl Engine {
                 let join: Join = parse(args)?;
                 let answers = Answers {
                     call: join.call,
+                    from: join.from,
                     only: !join.rings,
                 };
                 Some(
@@ -435,6 +451,7 @@ impl Engine {
                     "identity": open.me.identity(),
                     "index": own.index,
                     "key": STANDARD.encode(*own.key),
+                    "made": own.made,
                 }))
             }
             // Something arrives from this device that no key here opens.
@@ -483,11 +500,15 @@ impl Engine {
                 });
                 // Where somebody who joins now would come to.
                 let running = others.clone().next().map(|one| one.call.clone());
+                let there = others
+                    .clone()
+                    .filter(|one| Some(&one.call) == running.as_ref());
+                let there: BTreeSet<_> = there.map(|one| one.member.user.clone()).collect();
                 let here = others
                     .by_ref()
                     .filter(|one| Some(&one.call) == call.as_ref());
                 Some(json!({
-                    "call": call, "running": running, "others": here.count(),
+                    "call": call, "running": running, "there": there, "others": here.count(),
                     "members": members.collect::<Vec<_>>(),
                 }))
             }
@@ -560,7 +581,7 @@ impl Engine {
         all.retain(|one| one.member != me);
         // Word of who is in it can come a moment after the ring.
         let until = Instant::now() + ANSWERS_WITHIN;
-        while answers.only && all.is_empty() {
+        while answers.only && answers.lead_to(&all).is_none() {
             if Instant::now() > until {
                 return Err(Error::new("call_over", "The call is over."));
             }
@@ -569,11 +590,7 @@ impl Engine {
             all = everyone_in_calls(&room).await?;
             all.retain(|one| one.member != me);
         }
-        // Whoever answers a ring goes to whoever rang, whatever else the server shows there.
-        let answered = answers
-            .call
-            .filter(|call| all.iter().any(|one| one.call == *call));
-        let running = answered.or_else(|| all.first().map(|one| one.call.clone()));
+        let running = answers.lead_to(&all);
         let others = running.as_deref().map(|call| of_call(&all, call));
         let starts = running.is_none();
         let call = running.unwrap_or_else(random_name);
@@ -623,6 +640,7 @@ impl Engine {
             "identity": me.identity(),
             "index": own.index,
             "key": STANDARD.encode(*own.key),
+            "made": own.made,
             "started": starts,
             "ring": ring,
         }))
@@ -974,7 +992,14 @@ impl Engine {
             };
             if open.used.fetch_max(own.made, Ordering::SeqCst) < own.made {
                 let key = STANDARD.encode(*own.key);
-                engine.emit_key(&open.room, &open.call, &open.me, own.index, &key);
+                engine.emit_key(
+                    &open.room,
+                    &open.call,
+                    &open.me,
+                    own.index,
+                    &key,
+                    Some(own.made),
+                );
             }
         });
         keep(open, task.abort_handle());
@@ -1002,7 +1027,16 @@ impl Engine {
         }
     }
 
-    fn emit_key(&self, room: &Room, call: &str, member: &Member, index: u8, key: &str) {
+    /// With when it was made, if it's this device's own.
+    fn emit_key(
+        &self,
+        room: &Room,
+        call: &str,
+        member: &Member,
+        index: u8,
+        key: &str,
+        made: Option<u64>,
+    ) {
         self.emit(
             "calls.key",
             json!({
@@ -1011,6 +1045,7 @@ impl Engine {
                 "identity": member.identity(),
                 "index": index,
                 "key": key,
+                "made": made,
             }),
         );
     }
@@ -1580,7 +1615,14 @@ impl Engine {
         if !open.is_newest(sender, message.made) {
             return Err("there is a newer key already");
         }
-        self.emit_key(room, &message.call, sender, message.index, &message.key);
+        self.emit_key(
+            room,
+            &message.call,
+            sender,
+            message.index,
+            &message.key,
+            None,
+        );
         Ok(())
     }
 }
@@ -2028,6 +2070,44 @@ mod tests {
         assert_eq!([502, 503, 504].map(code), ["offline"; 3]);
         assert_eq!(code(429), "slow_down");
         assert_eq!([401, 404].map(code), ["calls_unavailable"; 2]);
+    }
+
+    #[test]
+    fn whoever_answers_goes_to_the_caller_and_nowhere_else() {
+        let is_in = |user: &UserId, call: &str| InCall {
+            since: 1,
+            member: Member {
+                user: user.to_owned(),
+                device: "PHONE".into(),
+            },
+            call: call.to_owned(),
+            visit: None,
+        };
+        let [ann, ben, max] = [
+            user_id!("@ann:x.org"),
+            user_id!("@ben:x.org"),
+            user_id!("@max:x.org"),
+        ];
+        let rang = |call: &str| Answers {
+            call: Some(call.to_owned()),
+            from: Some(ann.to_owned()),
+            only: true,
+        };
+        let all = [is_in(max, "theirs"), is_in(ben, "first")];
+        assert_eq!(rang("first").lead_to(&all).as_deref(), Some("first"));
+        // Ann has given up, and Max stands in a call of their own.
+        assert_eq!(rang("second").lead_to(&all), None);
+        // Two called at the same moment, and Ann went over to the other call.
+        let all = [is_in(ben, "older"), is_in(ann, "older")];
+        assert_eq!(rang("second").lead_to(&all).as_deref(), Some("older"));
+        // Nobody rang: whoever joins comes to the one that is on.
+        let joins = Answers {
+            call: None,
+            from: None,
+            only: false,
+        };
+        assert_eq!(joins.lead_to(&all).as_deref(), Some("older"));
+        assert_eq!(joins.lead_to(&[]), None);
     }
 
     /// With `stream::select` in place of `Signals`, the last line never gets its turn.

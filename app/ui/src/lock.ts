@@ -45,18 +45,19 @@ export function useAutoLock(state: AppState) {
     let ran = performance.now()
     let touched = last
     let looked = last
-    let due = false
     const check = () => {
       // A computer that slept in the middle of a call counts from before that.
-      const slept = Date.now() - looked > 10_000
+      const gap = Date.now() - looked
+      const slept = gap > 10_000
       looked = Date.now()
       const after = lockAfter.get() * 60_000
       const late = Date.now() - last > after || performance.now() - ran > after || Date.now() < last - 60_000
-      // The call comes back or ends a moment after waking up. It locks as soon as it's over then.
-      if (slept && late) due = true
       // Whoever calls would hear it ring on, and nothing here would. It's over after 45 seconds. But one
       // call after the other keeps nothing open.
-      const over = !inCall() && (due || (late && (!ringing.get().length || Date.now() - last > after + 90_000)))
+      // A computer that wakes up after that long doesn't go on with a call: somebody else may have opened it, and
+      // the call would hold everything open and the microphone on.
+      // A timer behind another app can wait for a minute, too.
+      const over = late && (gap > 90_000 || (!inCall() && (!ringing.get().length || Date.now() - last > after + 90_000)))
       if (over) void lockNow().catch(() => {})
       // Whoever speaks into a voice message or listens to one touches nothing meanwhile. A computer
       // that slept in the middle of that has locked by now.

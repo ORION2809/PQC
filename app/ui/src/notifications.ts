@@ -102,12 +102,12 @@ export function useNotifications(state: AppState) {
         if (!room.unread || room.unread > (known ?? Infinity)) opened.delete(room.id)
         // A call that came while this device was out of reach, or slept. It never rang here.
         if (missedCall(room) && !(old && missedCall(old))) missedOne(room.id, me)
-        const quiet = isNew && inView() && Date.now() - online < CATCHES_UP
+        const quiet = isNew && inView() && performance.now() - online < CATCHES_UP
         if (quiet) words.told = !room.invited
         // What else was missed comes in parts, and makes the number higher.
         if (quiet || (words.told && !room.invited)) continue
         // More are unread, and the newest words are the old ones: there's one that can't be opened, or not yet.
-        const closed = isNew && !room.invited && old?.at === room.at && Date.now() - words.seen > 3000
+        const closed = isNew && !room.invited && old?.at === room.at && Math.abs(Date.now() - words.seen) > 3000
         if (closed && at === undefined) lookAgain(room.id, me, room.at)
         else if (isNew && (room.invited || at !== (room.at ?? 0)) && isForNow(room)) announce(room, me)
         else if (isNew && room.preview?.own && room.unread > (old?.unread ?? 0)) lookAgain(room.id, me)
@@ -160,8 +160,9 @@ const since = new Map<string, { at?: number | null; seen: number; told: boolean 
 
 /** After a break it takes a moment until everything is here that came meanwhile. */
 const CATCHES_UP = 4000
-let online = 0
-const back = () => { online = Date.now() }
+/** Not by the clock, which can be set back. */
+let online = -Infinity
+const back = () => { online = performance.now() }
 connection.subscribe(() => { if (connection.get() === 'online') back() })
 awoke.subscribe(back)
 let phase = app.get().phase

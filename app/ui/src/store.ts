@@ -128,7 +128,8 @@ export async function attempt<T>(work: Promise<T>): Promise<T | undefined> {
   try {
     return await work
   } catch (error) {
-    say(words(error), 'error')
+    // On the lock screen nobody asked for anything. What got lost is said afterwards.
+    if (!(code(error) === 'locked' && app.get().phase === 'locked')) say(words(error), 'error')
     return undefined
   }
 }
@@ -214,11 +215,15 @@ export const halfChanged = new Map<string, { room: string; text: string; from: s
 export function keepChange(item: string, room: string, text: string, from: string) {
   // The text box goes a moment after everything else.
   if (gone.has(room)) return
-  if (CLOSED.includes(app.get().phase)) changesLeft += Number(app.get().phase === 'locked')
+  if (CLOSED.includes(app.get().phase)) changesLeft += Number(shut())
   else halfChanged.set(item, { room, text, from })
 }
 /** Changes that nobody saved before the app locked. They aren't written down, since the message can disappear. */
 let changesLeft = 0
+/** The chats are closed for now, and come back: with the passcode, or when somebody signs in again. */
+const shut = () => ['locked', 'needs_password'].includes(app.get().phase)
+/** Why, in the words of what is said afterwards. */
+let shutBy = 'the app locked'
 type Answers = { reply_to?: string | null }
 type Voice = Ready & Answers
 /** Those that couldn't be sent, or that were interrupted, the oldest first. Each waits until it's sent or thrown away. */
@@ -231,12 +236,17 @@ export function dropVoice(room: string, voice: Voice) {
 const letWait = (room: string, voice: Voice) => voicesOf(room, [...(unsentVoices.get()[room] ?? []), voice])
 /** Files that someone chose, and hadn't sent yet when a call or a notification took them away from it. */
 export const unsentFiles = new Map<string, { files: File[]; caption: string; original: boolean } & Answers>()
+/** Files that are on their way to the engine. */
+export const goingOut = new Set<unknown>()
 export async function sendVoice(room: string, voice: Voice, about: Answers & { disappearing?: number }) {
   const now = life
   dropVoice(room, voice)
   const ready = { ...voice, reply_to: about.reply_to ?? voice.reply_to }
   const sent = await attempt(run('timeline.send_file', { room, ...about, ...ready }).then(() => true))
   if (!sent && life === now) letWait(room, ready)
+  // The app locked at that moment, and may be open again by now.
+  else if (!sent && shut()) voicesLeft++
+  else if (!sent && app.get().phase === 'ready') say('A voice message wasn’t sent, because the app locked.', 'error')
   return sent
 }
 /** Files that were still going out when the app locked. How many, and nothing more: it's locked. */
@@ -256,11 +266,12 @@ app.subscribe(() => {
   const { phase } = app.get()
   // They name people, and stay for some seconds.
   if (phase === 'locked' && phaseBefore !== 'locked') toasts.set([])
+  if (shut()) shutBy = phase === 'locked' ? 'the app locked' : 'the server ended your session'
   phaseBefore = phase
-  if (phase === 'ready' && leftByLock) say(`${leftByLock === 1 ? 'One file wasn’t' : `${leftByLock} files weren’t`} sent, because the app locked. Choose ${leftByLock === 1 ? 'it' : 'them'} again.`, 'error')
-  if (phase === 'ready' && voicesLeft) say(voicesLeft === 1 ? 'A voice message wasn’t sent, because the app locked.' : `${voicesLeft} voice messages weren’t sent, because the app locked.`, 'error')
-  if (phase === 'ready' && changesLeft) say('A message still says what it said before: the app locked before your change was saved.', 'error')
-  if (phase === 'ready' && forwardsLeft) say(`${forwardsLeft === 1 ? 'A message wasn’t' : `${forwardsLeft} messages weren’t`} forwarded, because the app locked.`, 'error')
+  if (phase === 'ready' && leftByLock) say(`${leftByLock === 1 ? 'One file wasn’t' : `${leftByLock} files weren’t`} sent, because ${shutBy}. Choose ${leftByLock === 1 ? 'it' : 'them'} again.`, 'error')
+  if (phase === 'ready' && voicesLeft) say(voicesLeft === 1 ? `A voice message wasn’t sent, because ${shutBy}.` : `${voicesLeft} voice messages weren’t sent, because ${shutBy}.`, 'error')
+  if (phase === 'ready' && changesLeft) say(`A message still says what it said before: ${shutBy} before your change was saved.`, 'error')
+  if (phase === 'ready' && forwardsLeft) say(`${forwardsLeft === 1 ? 'A message wasn’t' : `${forwardsLeft} messages weren’t`} forwarded, because ${shutBy}.`, 'error')
   if (phase === 'ready' && passwordWords) say(passwordWords, 'error')
   if (phase === 'ready' || phase === 'signed_out') {
     leftByLock = voicesLeft = changesLeft = forwardsLeft = 0
@@ -286,7 +297,7 @@ export function waitsThere(from: string, to: string) {
 export async function keepVoice(room: string, voice: VoiceRecorder, reply_to?: string | null) {
   const now = life
   if (CLOSED.includes(app.get().phase) || voice.elapsed() < 1000) {
-    if (app.get().phase === 'locked' && voice.elapsed() >= 1000) voicesLeft++
+    if (shut() && voice.elapsed() >= 1000) voicesLeft++
     return void voice.cancel()
   }
   const ready = await voice.finish().catch(() => null)
@@ -472,7 +483,7 @@ async function getOlder(room: string) {
     // to scroll, so then it goes on for much longer.
     const empty = () => messages() < 15 && openRoom.get() === room
     for (let page = 0; page < 10 || (page < 1000 && empty()); page++) {
-      const { at_start } = await run<{ at_start: boolean }>('timeline.older', { room })
+      const { at_start } = await run<{ at_start: boolean }>('timeline.older', { room, ...(wantedEvent.get() && openRoom.get() === room && { far: true }) })
       if (!chats.get()[room]) return true
       // Opened again meanwhile: the answer is about what was loaded before, and that is gone.
       if (sessions.get(room) !== opened) {
@@ -706,11 +717,11 @@ function forget() {
   drafts.clear()
   answers.clear()
   refused.clear()
-  if (app.get().phase === 'locked') for (const waiting of Object.values(unsentVoices.get())) voicesLeft += waiting.length
+  if (shut()) for (const waiting of Object.values(unsentVoices.get())) voicesLeft += waiting.length
   unsentVoices.set({})
-  if (app.get().phase === 'locked') for (const { files } of unsentFiles.values()) leftBehind(files.length)
+  if (shut()) for (const { files } of unsentFiles.values()) leftBehind(files.length)
   unsentFiles.clear()
-  if (app.get().phase === 'locked') changesLeft += halfChanged.size
+  if (shut()) changesLeft += halfChanged.size
   halfChanged.clear()
   onItsWay.clear()
   beingSaved.clear()

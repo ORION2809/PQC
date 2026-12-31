@@ -91,7 +91,7 @@ impl Default for Book {
 impl Book {
     /// Whoever was blocked once stays in it, so that every device knows what was said last.
     fn list(&self) -> List {
-        self.heard.list(right_now())
+        self.heard.list(clock::heard_at())
     }
 
     fn blocked(&self) -> BTreeSet<OwnedUserId> {
@@ -115,7 +115,7 @@ impl Book {
 
     /// Whoever was blocked, and nobody is left who says so, is asked about, too.
     fn doubt(&mut self, doubts: &Doubts) {
-        let unclear = self.heard.doubt(doubts, right_now()).into_iter();
+        let unclear = self.heard.doubt(doubts, clock::heard_at()).into_iter();
         let unclear = unclear.filter_map(|user| UserId::parse(user).ok());
         self.said_by_server.extend(unclear);
     }
@@ -291,7 +291,7 @@ async fn settle(client: &Client) -> Result<Done> {
     let is_new = crate::own::is_new(client).await?
         && !crate::trust::devices_to_tell(client).await?.is_empty();
     let is_unclear = there.signed.is_none() || is_any_out;
-    let heard_at = clock::there_at_least();
+    let heard_at = clock::heard_at();
     let book = change(client, |book| {
         if let Some(signed) = there.signed.as_ref().filter(|_| !is_any_out) {
             book.heard.see(signed, heard_at);
@@ -331,7 +331,8 @@ pub(crate) async fn block(active: &Active, user: &UserId, on: bool) -> Result<()
     crate::own::note_lists(&active.client).await?;
     change(&active.client, |book| {
         book.said_by_server.remove(user);
-        book.heard.say(user.as_str(), on, right_now());
+        book.heard
+            .say(user.as_str(), on, right_now(), clock::heard_at());
     })
     .await?;
     crate::own::tell_about_lists(&active.client).await?;
@@ -342,7 +343,7 @@ pub(crate) async fn block(active: &Active, user: &UserId, on: bool) -> Result<()
 /// Also whoever isn't blocked any more. First what the user said here, then what this device only heard.
 pub(crate) async fn all(client: &Client) -> Result<(List, Hearsay)> {
     let book = load(client).await?.unwrap_or_default();
-    Ok(book.heard.to_tell(right_now()))
+    Ok(book.heard.to_tell(clock::heard_at()))
 }
 
 /// Another device of this user says this.
@@ -351,7 +352,7 @@ pub(crate) async fn hear(active: &Active, by: &str, said: &List, hearsay: &Hears
     let doubts = crate::devices::doubts(client).await?;
     let before = load(client).await?.unwrap_or_default();
     let before = (before.list(), before.said_by_server);
-    let now = clock::there_at_least();
+    let now = clock::heard_at();
     let book = change(client, |book| {
         book.heard.hear(by, said, hearsay, &doubts, now);
         let known = book.heard.knows();
@@ -370,7 +371,7 @@ pub(crate) async fn doubt(active: &Active, doubts: &Doubts, is_here: bool) -> Re
     change(&active.client, |book| {
         book.doubt(doubts);
         if is_here {
-            book.heard.confirm(right_now());
+            book.heard.confirm(clock::heard_at());
         }
     })
     .await?;
@@ -485,7 +486,7 @@ mod tests {
         assert_eq!(half.said_by_server, [ben.to_owned()].into());
         // This device knows it itself.
         let mut known = Book::default();
-        known.heard.say(ben.as_str(), true, 50);
+        known.heard.say(ben.as_str(), true, 50, 50);
         known.ask_about(&there);
         assert_eq!(known.said_by_server, [ann.to_owned()].into());
     }

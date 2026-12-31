@@ -126,7 +126,7 @@ async fn change(client: &Client, change: impl FnOnce(&mut Book)) -> Result<List>
         let saved = serde_json::to_vec(&book)?;
         client.state_store().set_custom_value(HEARD, saved).await?;
     }
-    let marks = book.list(right_now());
+    let marks = book.list(clock::heard_at());
     if let Some(account) = account(client) {
         let mut held = HELD.write().expect("not poisoned");
         held.insert(account, marks.clone());
@@ -160,7 +160,7 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
     let receipts = receipts.and_then(|said| serde_json::from_slice::<Receipts>(&said).ok());
     change(client, |book| {
         for name in &before {
-            book.say(name, true, LONG_AGO);
+            book.say(name, true, LONG_AGO, clock::heard_at());
         }
         if let Some(Receipts { on, at }) = receipts
             && !book.knows().contains(RECEIPTS_OFF)
@@ -185,7 +185,7 @@ pub(crate) async fn set_receipts(active: &Active, on: bool) -> Result<()> {
 /// Nothing if nobody has said it on any device yet.
 pub(crate) async fn receipts(client: &Client) -> Result<Option<bool>> {
     let book = load(client).await?.unwrap_or_else(nothing);
-    Ok(receipts_in(&book.list(right_now())))
+    Ok(receipts_in(&book.list(clock::heard_at())))
 }
 
 fn receipts_in(marks: &List) -> Option<bool> {
@@ -206,7 +206,10 @@ pub(crate) async fn hear_receipts(active: &Active, by: &str, on: bool, at: u64) 
 async fn set_it(active: &Active, name: String, on: bool) -> Result<()> {
     // Before it as well, should the app be closed in between.
     own::note_lists(&active.client).await?;
-    change(&active.client, |book| book.say(&name, on, right_now())).await?;
+    change(&active.client, |book| {
+        book.say(&name, on, right_now(), clock::heard_at())
+    })
+    .await?;
     own::tell_about_lists(&active.client).await?;
     active.aside.notify_one();
     Ok(())
@@ -254,13 +257,13 @@ async fn there(client: &Client) -> Result<There> {
 /// For another device of this user. First what the user said here, then what this device only heard.
 pub(crate) async fn all(client: &Client) -> Result<(List, Hearsay)> {
     let book = load(client).await?.unwrap_or_else(nothing);
-    Ok(book.to_tell(right_now()))
+    Ok(book.to_tell(clock::heard_at()))
 }
 
 /// Another device of this user says this.
 pub(crate) async fn hear(active: &Active, by: &str, said: &List, hearsay: &Hearsay) -> Result<()> {
     let doubts = crate::devices::doubts(&active.client).await?;
-    let now = clock::there_at_least();
+    let now = clock::heard_at();
     change_and_say(active, |book| book.hear(by, said, hearsay, &doubts, now)).await
 }
 
@@ -268,12 +271,12 @@ pub(crate) async fn hear(active: &Active, by: &str, said: &List, hearsay: &Hears
 pub(crate) async fn doubt(active: &Active, doubts: &Doubts, is_here: bool) -> Result<()> {
     change_and_say(active, |book| {
         // Rather heard than muted, if nobody is left who says so. And rather nothing said about what was read.
-        let unclear = book.doubt(doubts, right_now());
+        let unclear = book.doubt(doubts, clock::heard_at());
         if unclear.iter().any(|what| what == RECEIPTS_OFF) {
-            book.say(RECEIPTS_OFF, true, right_now());
+            book.say(RECEIPTS_OFF, true, right_now(), clock::heard_at());
         }
         if is_here {
-            book.confirm(right_now());
+            book.confirm(clock::heard_at());
         }
     })
     .await?;
@@ -286,7 +289,7 @@ async fn change_and_say(active: &Active, how: impl FnOnce(&mut Book)) -> Result<
     let before = load(client)
         .await?
         .unwrap_or_else(nothing)
-        .list(right_now());
+        .list(clock::heard_at());
     if change(client, how).await? != before {
         active.aside_is_new.store(true, Ordering::Relaxed);
         active.aside.notify_one();
@@ -311,13 +314,13 @@ enum Done {
 async fn settle(client: &Client) -> Result<(Done, News)> {
     let There { signed, unsigned } = there(client).await?;
     let before = load(client).await?.unwrap_or_else(nothing);
-    let before = before.list(right_now());
+    let before = before.list(clock::heard_at());
     // Whoever has a device that was removed can go on signing this. The others say it encrypted then.
     let is_any_out = crate::devices::is_any_out(client).await?
         || !crate::devices::on_their_way_out(client).await?.is_empty();
     let device = client.encryption().get_own_device().await?;
     let is_approved = device.is_some_and(|device| device.is_cross_signed_by_owner());
-    let heard_at = clock::there_at_least();
+    let heard_at = clock::heard_at();
     // The old identity is gone, and with it whoever could say that this was the user's choice. The server can
     // only make others see less with it.
     let unsigned = signed.as_ref().or(unsigned.as_ref());
@@ -328,7 +331,7 @@ async fn settle(client: &Client) -> Result<(Done, News)> {
             book.see(there, heard_at);
         }
         if sees_nothing && !book.knows().contains(RECEIPTS_OFF) {
-            book.say(RECEIPTS_OFF, true, LONG_AGO);
+            book.say(RECEIPTS_OFF, true, LONG_AGO, clock::heard_at());
         }
     })
     .await?;
