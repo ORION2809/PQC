@@ -6,7 +6,7 @@
 //! app was locked or closed in between.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -58,7 +58,9 @@ type All = BTreeMap<OwnedRoomId, Read>;
 pub(crate) struct Reads {
     all: Mutex<All>,
     /// What was last said about each chat's mark. It counts here only once the server repeats it.
-    flags: tokio::sync::Mutex<BTreeMap<OwnedRoomId, bool>>,
+    flags: Mutex<BTreeMap<OwnedRoomId, bool>>,
+    /// Whose mark is on its way. One chat doesn't wait for another.
+    turns: Mutex<BTreeMap<OwnedRoomId, Arc<tokio::sync::Mutex<()>>>>,
     /// Whether there's something in the store.
     kept: AtomicBool,
 }
@@ -69,16 +71,24 @@ fn known(room: &Room) -> Option<OwnedEventId> {
 
 impl Reads {
     /// Also when the server's word on it isn't here yet.
-    pub(crate) async fn is_marked(&self, room: &Room) -> bool {
-        self.flags.lock().await.get(room.room_id()) == Some(&true) || room.is_marked_unread()
+    pub(crate) fn is_marked(&self, room: &Room) -> bool {
+        let flags = self.flags.lock().expect("not poisoned");
+        flags.get(room.room_id()) == Some(&true) || room.is_marked_unread()
     }
 
     /// Marks a chat as unread, or takes the mark off again, also when it was only just set.
     pub(crate) async fn flag(&self, room: &Room, unread: bool) -> matrix_sdk::Result<()> {
         let id = room.room_id().to_owned();
         // The second of two waits until the server has heard of the first.
-        let mut flags = self.flags.lock().await;
-        let last = flags.insert(id.clone(), unread);
+        let turn = {
+            let mut turns = self.turns.lock().expect("not poisoned");
+            turns.entry(id.clone()).or_default().clone()
+        };
+        let _turn = turn.lock().await;
+        let last = {
+            let mut flags = self.flags.lock().expect("not poisoned");
+            flags.insert(id.clone(), unread)
+        };
         if last == Some(!unread) && room.is_marked_unread() == unread {
             let request = set_room_account_data::v3::Request::new(
                 room.own_user_id().to_owned(),
@@ -98,6 +108,7 @@ impl Reads {
         Self {
             kept: saved.is_some().into(),
             flags: Default::default(),
+            turns: Default::default(),
             all: Mutex::new(
                 saved
                     .and_then(|saved| serde_json::from_slice(&saved).ok())
@@ -221,6 +232,7 @@ impl Engine {
             return;
         }
         let (engine, account) = (self.clone(), Arc::downgrade(active));
+        let only = BTreeSet::from([room.room_id().to_owned()]);
         active.spawn(async move {
             // Most of the time the server's word is there by then, and the list with it.
             if online {
@@ -232,7 +244,8 @@ impl Engine {
             if active.reads.all().is_empty() {
                 return;
             }
-            if let Ok(list) = rooms::room_list(&active).await {
+            // Not all chats once more: this happens with every message that is read.
+            if let Ok(list) = rooms::list(&active, Some(&only)).await {
                 engine.emit("rooms.list", list);
             }
         });
@@ -284,6 +297,7 @@ impl Engine {
         if waiting.is_empty() {
             return;
         }
+        let only: BTreeSet<_> = waiting.keys().cloned().collect();
         for (id, read) in waiting {
             let Read {
                 event,
@@ -319,7 +333,7 @@ impl Engine {
                 return;
             }
         }
-        if let Ok(list) = rooms::room_list(active).await {
+        if let Ok(list) = rooms::list(active, Some(&only)).await {
             self.emit("rooms.list", list);
         }
     }

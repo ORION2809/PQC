@@ -14,7 +14,9 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use matrix_sdk::{
     Client, Room, RoomState,
     room::MessagesOptions,
-    ruma::{OwnedRoomId, events::ignored_user_list::IgnoredUserListEventContent, uint},
+    ruma::{
+        OwnedEventId, OwnedRoomId, events::ignored_user_list::IgnoredUserListEventContent, uint,
+    },
 };
 use matrix_sdk_ui::sync_service::State;
 use serde::{Deserialize, Serialize};
@@ -34,7 +36,12 @@ struct Spent {
     looked: u64,
     /// Since when a key wasn't needed.
     keys: BTreeMap<OwnedRoomId, BTreeMap<String, u64>>,
+    /// A message for each key that still needs it. As long as that one is there, nothing else has to be looked at.
+    #[serde(default)]
+    needed_by: Needs,
 }
+
+type Needs = BTreeMap<OwnedRoomId, BTreeMap<String, OwnedEventId>>;
 
 /// How long a key stays, and how long to wait before the first look and between two of them.
 fn times() -> (u64, Duration, Duration) {
@@ -60,7 +67,7 @@ async fn saved(client: &Client) -> Spent {
 
 /// The keys of a chat that no message on this device needs. Nothing if that can't be said, because
 /// messages may be missing here.
-async fn unneeded(room: &Room) -> Result<Vec<String>> {
+async fn unneeded(room: &Room, before: &Needs, needed_by: &mut Needs) -> Result<Vec<String>> {
     let client = room.client();
     let keys = client.encryption().room_keys_here(room.room_id()).await?;
     let Some(cache) = client.event_cache().filter(|_| !keys.is_empty()) else {
@@ -72,14 +79,33 @@ async fn unneeded(room: &Room) -> Result<Vec<String>> {
     }
     let mut unneeded = Vec::new();
     for key in keys {
-        let events = cache.stored_events_of_session(room.room_id(), &key).await;
-        let events = events.map_err(disappearing::internal)?;
-        if events
-            .iter()
-            .all(|event| disappearing::is_deleted(event.raw()))
+        let id = room.room_id();
+        if let Some(needs) = before.get(id).and_then(|keys| keys.get(&key))
+            && let Some(event) = disappearing::on_this_device(room, needs).await
+            && !disappearing::is_deleted(event.raw())
         {
-            unneeded.push(key);
+            let all = needed_by.entry(id.to_owned()).or_default();
+            all.insert(key, needs.clone());
+            continue;
         }
+        let events = cache.stored_events_of_session(id, &key).await;
+        let events = events.map_err(disappearing::internal)?;
+        // The newest one stays the longest.
+        let needs = events
+            .iter()
+            .filter(|event| !disappearing::is_deleted(event.raw()))
+            .max_by_key(|event| event.timestamp());
+        match needs {
+            Some(event) => {
+                if let Some(event) = event.event_id() {
+                    let all = needed_by.entry(id.to_owned()).or_default();
+                    all.insert(key, event.to_owned());
+                }
+            }
+            None => unneeded.push(key),
+        }
+        // It's in no hurry, and a phone has other things to do.
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
     Ok(unneeded)
 }
@@ -134,7 +160,7 @@ impl Active {
                 continue;
             }
             let id = room.room_id();
-            let unneeded = match unneeded(&room).await {
+            let unneeded = match unneeded(&room, &before.needed_by, &mut spent.needed_by).await {
                 Ok(unneeded) => unneeded,
                 Err(error) => {
                     tracing::warn!("Couldn't look for keys that open nothing: {error}");

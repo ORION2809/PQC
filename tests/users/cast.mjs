@@ -80,7 +80,7 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     await g.page.getByLabel('Last group').fill(key.split(' ').at(-1))
     await quiet(g)
     await g.button('Done').click()
-    await g.page.getByRole('heading', { name: 'Chats' }).waitFor({ timeout: 30_000 })
+    await g.page.getByRole('heading', { name: 'Chats', exact: true }).waitFor({ timeout: 30_000 })
     return key
   }
   async function signIn(g, approve = true) {
@@ -103,7 +103,7 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     if (!approve) return
     await page.getByLabel('Recovery key').fill(owner.key)
     await g.button('Approve with the key').click()
-    await page.getByRole('heading', { name: 'Chats' }).waitFor({ timeout: 60_000 })
+    await page.getByRole('heading', { name: 'Chats', exact: true }).waitFor({ timeout: 60_000 })
     g.since = Date.now()
     g.approved = book.now()
     ;(g.signedIn ??= []).push(g.approved)

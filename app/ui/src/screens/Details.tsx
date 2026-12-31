@@ -275,15 +275,14 @@ function Rename({ now, onDone }: { now: string; onDone: (name: string | null) =>
 function Invite({ room, already, onClose }: { room: string; already: Person[]; onClose: () => void }) {
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
-  const { people: found, lost } = usePeople(query, already)
+  const { people: found, lost, more } = usePeople(query, already)
   const people = found?.filter((person) => !already.some((one) => one.user_id === person.user_id))
   return (
     <Dialog title="Add people" onClose={onClose}>
       <p>They see what is written from now on, not what was said before.</p>
       <div className="search"><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Name or @name:server" aria-label="Find people" autoFocus autoCapitalize="none" /></div>
-      <Said people={people ?? null} lost={lost} query={query} />
+      <Said people={people ?? null} lost={lost} query={query} more={more} />
       <div className="people">
-        <NobodyYet people={found} lost={lost} />
         {people?.map((person) => (
           <PersonRow key={person.user_id} person={person} end={busy === person.user_id && <span className="spinner" />} onClick={async () => {
             if (busy) return
@@ -295,6 +294,8 @@ function Invite({ room, already, onClose }: { room: string; already: Person[]; o
             setBusy(null)
           }} />
         ))}
+        {more && !!people?.length && <p className="small-print">There are more. Type more of the name to see them.</p>}
+        <NobodyYet people={found} lost={lost} />
         {people?.length === 0 && !lost && query.trim() && <Empty title="Nobody found">Check the spelling, or paste the full address. Whoever is in the group already doesn’t show here.</Empty>}
         {people?.length === 0 && !query.trim() && <Empty title="Whom do you want to add?">Type a name, or paste an address. It looks like @name:server.</Empty>}
       </div>

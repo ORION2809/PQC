@@ -1555,6 +1555,7 @@ impl Engine {
         }
         let engine = self.clone();
         tokio::spawn(async move {
+            let mut wait = Duration::from_secs(30);
             while engine.is_still(&saved).await {
                 match device_is_gone(&saved).await {
                     Some(true) => {
@@ -1564,7 +1565,10 @@ impl Engine {
                         break;
                     }
                     Some(false) => break,
-                    None => tokio::time::sleep(Duration::from_secs(30)).await,
+                    None => {
+                        tokio::time::sleep(wait).await;
+                        wait = (wait * 2).min(Duration::from_secs(15 * 60));
+                    }
                 }
             }
             engine.0.asking.store(false, Ordering::SeqCst);

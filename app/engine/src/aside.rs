@@ -382,8 +382,13 @@ async fn settle(client: &Client) -> Result<(Done, News)> {
             .0
             .insert(RECEIPTS_OFF.to_owned(), Since { on: !on, at });
     }
-    if signed.as_ref() == Some(&marks) || signed.is_none() && marks.0.is_empty() {
+    if signed.as_ref() == Some(&marks) {
         return Ok((Done::Same, is_news));
+    }
+    if signed.is_none() && marks.0.is_empty() {
+        // Until this device is approved it can't tell whose words the server has.
+        let done = if is_approved { Done::Same } else { Done::Later };
+        return Ok((done, is_news));
     }
     // Another device signed something else, so it may have missed what this one said, and won't believe the
     // account either.
@@ -416,6 +421,7 @@ impl Engine {
         active.client.add_event_handler(on_news);
         let (engine, weak) = (self.clone(), Arc::downgrade(active));
         let said = active.aside.clone();
+        let mut approved = active.client.encryption().verification_state();
         active.spawn(async move {
             let mut pause = SEND_AGAIN;
             loop {
@@ -452,7 +458,12 @@ impl Engine {
                     }
                 };
                 let anything = async {
-                    tokio::select! { _ = said.notified() => {}, _ = news.notified() => {} }
+                    tokio::select! {
+                        _ = said.notified() => {},
+                        _ = news.notified() => {},
+                        // Somebody has just approved this device.
+                        Some(_) = approved.next() => {},
+                    }
                 };
                 let _ = tokio::time::timeout(wait, anything).await;
             }

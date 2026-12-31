@@ -23,6 +23,8 @@ type Refused = { words: string; number: number; named: Map<string, string>; edit
 const boxes = new Map<string, { current: (refused: Refused) => void }>()
 let written = 0
 
+const CHANGED_ELSEWHERE = 'You changed this message on another device meanwhile. Look at it there above. If you save again, your words here replace it.'
+
 export function Composer({ room, info, editing, asItIs, onEditing, nameOf, called }: { room: RoomSummary; info: RoomInfo | null; editing: Editing; asItIs?: Item; onEditing: (editing: Editing) => void; nameOf: (user: string) => string; called: (user: string, name?: string | null) => string }) {
   const me = useStore(app).user_id
   const [text, setText] = useState(() => draftOf(room.id))
@@ -226,13 +228,20 @@ export function Composer({ room, info, editing, asItIs, onEditing, nameOf, calle
       const since = asItIs?.text
       if (since !== undefined && ![editing.item.text, words].includes(since) && words !== editing.item.text) {
         keepChange(nameOfItem(editing.item), room.id, words, since)
-        say('You changed this message on another device meanwhile. Look at it there above. If you save again, your words here replace it.')
+        say(CHANGED_ELSEWHERE)
         return onEditing({ kind: 'edit', item: asItIs! })
       }
       onEditing(null)
       if (words === editing.item.text) return
-      const change = { room: room.id, event, transaction, text: words, mentions: mentionsOf(words) }
-      const answer = await attempt(run<{ newcomers?: string[] } | null>('timeline.edit', change).then((answer) => answer ?? {}))
+      // After a break only the newest messages are loaded, and this one can be further up. The engine knows it.
+      const change = { room: room.id, event, transaction, text: words, mentions: mentionsOf(words), ...(!asItIs && { began: editing.item.text }) }
+      const answer = await attempt(run<{ newcomers?: string[]; changed?: string } | null>('timeline.edit', change).then((answer) => answer ?? {}))
+      if (answer?.changed !== undefined) {
+        keepChange(nameOfItem(editing.item), room.id, words, answer.changed)
+        say(CHANGED_ELSEWHERE)
+        if (latest.current.here && !latest.current.editing && !latest.current.text) onEditing({ kind: 'edit', item: { ...editing.item, text: answer.changed } })
+        return
+      }
       if (answer?.newcomers?.length) {
         const { newcomers } = answer
         // The words wait for the next “Edit”.

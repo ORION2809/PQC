@@ -31,10 +31,25 @@ export function Dots() {
 /** The hue comes from the name, so that people keep their color everywhere. */
 const hue = (seed: string) => [...seed].reduce((sum, letter) => (sum * 31 + letter.codePointAt(0)!) % 360, 7)
 
+/** With hundreds of chats all their pictures would be opened and made small at each start, long before anybody scrolls there. */
+const comesNear = new WeakMap<Element, () => void>()
+const nearby = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver((all) => {
+  for (const { isIntersecting, target } of all) if (isIntersecting) comesNear.get(target)?.()
+}, { rootMargin: '600px' })
+
 export function Avatar({ name, seed, url, size = 44 }: { name: string; seed: string; url?: string | null; size?: number }) {
-  const picture = useFace(url, seed)
+  const place = useRef<HTMLSpanElement>(null)
+  const [near, setNear] = useState(!nearby)
+  useEffect(() => {
+    if (near || !url) return
+    const here = place.current!
+    comesNear.set(here, () => setNear(true))
+    nearby!.observe(here)
+    return () => nearby!.unobserve(here)
+  }, [near, Boolean(url)])
+  const picture = useFace(near ? url : null, seed)
   return (
-    <span className="avatar" style={{ width: size, height: size, fontSize: size * 0.38, ['--hue' as string]: hue(seed) }} aria-hidden>
+    <span ref={place} className="avatar" style={{ width: size, height: size, fontSize: size * 0.38, ['--hue' as string]: hue(seed) }} aria-hidden>
       {picture.url ? <img src={picture.url} alt="" draggable={false} /> : initials(name)}
     </span>
   )

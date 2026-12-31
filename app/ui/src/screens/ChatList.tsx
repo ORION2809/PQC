@@ -38,7 +38,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const by = new Map<string | undefined, number>()
   const invites = allInvites.filter(({ inviter }) => by.set(inviter?.user_id, (by.get(inviter?.user_id) ?? 0) + 1).get(inviter?.user_id)! <= 3)
   const [blocking, setBlocking] = useState<{ user_id: string; name?: string } | null>(null)
-  const hidden = list?.filter((room) => room.archived && !room.muted && (room.unread > 0 || missedCall(room))).length ?? 0
+  const hidden = list?.filter((room) => room.archived && !room.muted && isUnread(room)).length ?? 0
   const isWanted = ({ name, contact, inviter }: RoomSummary) =>
     [name, inviter?.name].some((one) => folded(one ?? '').includes(folded(wanted))) || [contact, inviter?.user_id].some((one) => one?.includes(wanted))
   /** What “Unread” showed last. */
@@ -155,7 +155,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
                 </li>
               ))}
             </ul>
-            {more && <p className="note">These are the newest 20 of each chat. Add a word to find older ones.</p>}
+            {more && <p className="note">These are the newest ones. Add a word to find older ones.</p>}
           </>
         )}
         {list && !shown.length && !(wanted ? allInvites.some(isWanted) : invites.length) && found?.length === 0 && (
@@ -194,7 +194,8 @@ function useSearch(query: string): { found: Found[] | null; more: boolean; faile
       mine.busy = true
       const found = await run<{ results: Found[]; more?: boolean }>('timeline.search', { query }).catch(() => null)
       mine.busy = false
-      mine.due = Date.now() + 1500
+      // Not at each message: whoever leaves a word standing in the field would keep the device at work.
+      mine.due = Date.now() + 5000
       if (words.current !== mine) return
       setAnswer((before) => (found ? { query, ...found } : { ...(before.query === query ? before : { query, results: [] }), failed: true }))
       if (!found) mine.due = Date.now() + 5000
@@ -294,7 +295,7 @@ function Invite({ room, onDecline }: { room: RoomSummary; onDecline: () => void 
       <Avatar name={room.direct ? from : room.name} seed={room.inviter?.user_id ?? room.id} />
       <div>
         <b>{room.direct ? from : room.name}</b>
-        <small>{room.direct ? `${room.inviter?.user_id} wants to chat` : `${from} (${room.inviter?.user_id}) invited you`}</small>
+        <small>{!room.inviter ? 'Someone invited you' : room.direct ? `${room.inviter.user_id} wants to chat` : `${from} (${room.inviter.user_id}) invited you`}</small>
         <div className="pair">
           <Button busy={busy === 'no'} disabled={busy !== null} onClick={async () => {
             setBusy('no')
@@ -327,7 +328,7 @@ function RoomMenu({ room, x, y, onClose }: { room: RoomSummary; x: number; y: nu
         room.over ? null : unread
           ? { icon: MailOpen, label: 'Mark as read', run: async () => {
               // A missed call isn't counted, and goes only when it was read.
-              if (!room.unread && !missedCall(room)) return void attempt(run('rooms.mark_unread', { room: room.id, on: false }))
+              if (!room.unread && !isNamed(room) && !missedCall(room)) return void attempt(run('rooms.mark_unread', { room: room.id, on: false }))
               // The list stays on the screen: nobody asked to see the chat.
               await attempt(run('timeline.need', { room: room.id }).then(() => run('timeline.read', { room: room.id, quietly: !readReceipts.get() })))
             } }

@@ -299,6 +299,8 @@ struct MessageArg {
     /// Whom the user agreed to: they get it now and didn't get it then.
     #[serde(default)]
     also_to: Vec<OwnedUserId>,
+    /// What the message said when its writer began to change it, if the page doesn't have it any more.
+    began: Option<String>,
 }
 
 impl MessageArg {
@@ -449,6 +451,14 @@ impl Engine {
                 must_fit(text, LONGEST / 2)?;
                 let id = args.id()?;
                 if let TimelineEventItemId::EventId(event) = active.names.newest(id.clone()) {
+                    // Another device of this person's changed it meanwhile. That would be undone without a word.
+                    if let Some(began) = &args.began
+                        && let Some(now) = words_now(timeline.room(), &event).await
+                        && now.trim_end() != began.trim_end()
+                        && now.trim_end() != text
+                    {
+                        return Ok(Some(json!({ "changed": now })));
+                    }
                     let mut newcomers = rooms::came_after(timeline.room(), &event, true).await?;
                     // One more can have come while the question stood there.
                     newcomers.retain(|user| !args.also_to.contains(user));
@@ -575,7 +585,7 @@ impl Engine {
                 };
                 // The receipt can take until the connection is back. A mark that another device set
                 // meanwhile stays.
-                let marked = active.reads.is_marked(room).await;
+                let marked = active.reads.is_marked(room);
                 self.read(&active, room, event.clone(), left, quietly).await;
                 let told = match up_to {
                     Some(event) => timeline.send_single_receipt(kind, event).await,
@@ -1299,8 +1309,6 @@ impl Engine {
                 })
             }));
             let mut found = 0;
-            // In a large group it takes a while to see who else is called that.
-            let mut called = HashMap::new();
             while let Some(hit) = hits.next().await {
                 let (at, event) = match hit {
                     Ok(hit) => hit,
@@ -1341,17 +1349,6 @@ impl Engine {
                     break;
                 }
                 found += 1;
-                let (name, twin) = match &sender {
-                    Some(sender) => match called.get(sender) {
-                        Some(known) => Clone::clone(known),
-                        None => {
-                            let known = rooms::called(&room, sender).await;
-                            called.insert(sender.clone(), known.clone());
-                            known
-                        }
-                    },
-                    None => (None, false),
-                };
                 // It stands in the chat where the first one was written, also in time.
                 let mut at = at.get().into();
                 if let Some(first) = changes(event.raw())
@@ -1360,17 +1357,15 @@ impl Engine {
                 {
                     at = written.get().into();
                 }
-                results.push(json!({
+                let hit = json!({
                     "room": room.room_id(),
-                    "room_name": rooms::name(&room).await,
                     "event": id,
                     "sender": sender,
-                    "name": name,
-                    "twin": twin,
                     "at": disappearing::sane(at),
                     "expires_at": ends,
                     "content": content,
-                }));
+                });
+                results.push((room.clone(), sender, hit));
             }
             more |= pages.load(Ordering::Relaxed) == PAGES;
         }
@@ -1378,11 +1373,34 @@ impl Engine {
         if failed && results.is_empty() {
             return Err(Error::new("search", "The search doesn’t work right now."));
         }
-        results.sort_by_key(|result| std::cmp::Reverse(result["at"].as_u64()));
-        Ok(json!({ "results": results, "more": more }))
+        results.sort_by_key(|(_, _, hit)| std::cmp::Reverse(hit["at"].as_u64()));
+        // With hundreds of chats a common word is in thousands of messages. Nobody reads all of them.
+        more |= results.len() > MOST_HITS;
+        results.truncate(MOST_HITS);
+        // In a large group it takes a while to see who else is called that.
+        let mut called = HashMap::new();
+        let mut hits = Vec::new();
+        for (room, sender, mut hit) in results {
+            let id = (room.room_id().to_owned(), sender);
+            if !called.contains_key(&id) {
+                let of_sender = match &id.1 {
+                    Some(sender) => rooms::called(&room, sender).await,
+                    None => (None, false),
+                };
+                called.insert(id.clone(), (of_sender, rooms::name(&room).await));
+            }
+            let ((name, twin), room_name) = &called[&id];
+            hit["name"] = json!(name);
+            hit["twin"] = json!(twin);
+            hit["room_name"] = json!(room_name);
+            hits.push(hit);
+        }
+        Ok(json!({ "results": hits, "more": more }))
     }
 }
 
+/// How many messages one search finds, at most.
+const MOST_HITS: usize = 200;
 /// How much of a chat one search looks at, at most.
 const PAGES: usize = 10;
 
@@ -1873,6 +1891,25 @@ pub(crate) fn changes<T>(event: &Raw<T>) -> Option<OwnedEventId> {
 
 fn expires_at(event: &EventTimelineItem) -> Option<u64> {
     disappearing::expires_at(event.original_json()?)
+}
+
+/// What a message of this person's says after all changes that are here.
+async fn words_now(room: &Room, message: &EventId) -> Option<String> {
+    let mut newest = disappearing::on_this_device(room, message).await?;
+    let mut words = newest.raw().get_field::<Value>("content").ok().flatten()?["body"].clone();
+    let mut first = true;
+    for edit in disappearing::edits_of(room, message).await.ok()? {
+        let Some(edit) = disappearing::on_this_device(room, &edit).await else {
+            continue;
+        };
+        if !first && edit.timestamp() < newest.timestamp() {
+            continue;
+        }
+        let content = edit.raw().get_field::<Value>("content").ok().flatten()?;
+        words = content["m.new_content"]["body"].clone();
+        (newest, first) = (edit, false);
+    }
+    words.as_str().map(ToOwned::to_owned)
 }
 
 /// A change can wait for the line for days. If this person changed the message again meanwhile, on

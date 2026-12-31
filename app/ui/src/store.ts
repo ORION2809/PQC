@@ -353,7 +353,9 @@ export async function openChat(room: string, event: string | null = null) {
 function tooLong(items: Item[]) {
   if (items.length < 200) return false
   let letters = 0
-  return items.length > 1500 || items.some((item) => (letters += item.text?.length ?? 0) > 5_000_000)
+  // Those that have disappeared are empty, and to begin anew because of them would never end.
+  const now = Date.now()
+  return items.filter((item) => !(item.expires_at && item.expires_at <= now)).length > 1500 || items.some((item) => (letters += item.text?.length ?? 0) > 5_000_000)
 }
 const shortened = new Map<string, number>()
 /** Goes on with the newest messages only. The others are on the device and load as someone scrolls up.
