@@ -197,9 +197,9 @@ So whoever lets somebody in signs that:
 
 ```text
 type:      "io.github.orion2809.people", state key: the user who says it
-words:     { "in": { user: how often they were let in }, "out": { user: the same },
-             "at": { user: when that was the last time, in milliseconds since 1970 },
-             "who": { user: the fingerprint of their identity (8a), base64 } }     as text
+words:     { "people": { user: [how often they were let in, how often they went,
+                                when they were let in last, in milliseconds since 1970,
+                                the fingerprint of their identity (8a), base64] } }     as text
 signature: base64(0x01 || master ML-DSA key || self-signing ML-DSA key || identity: both signatures
                   || words: both signatures)
 signed:    M("words about a room"; user, hash of the identity statement (8a), room, words)
@@ -207,6 +207,8 @@ signed:    M("words about a room"; user, hash of the identity statement (8a), ro
 
 The identity part is the one of a certificate (8a), so whoever knows the person's identity can check the words
 without having seen the device that signed them, also years later. An identity that changed and wasn't looked at doesn't count.
+The server takes 64 KB of it, which is enough for groups of more than 400 people. Everyone passes on what the others say,
+but nothing about people who were never seen in the group: a member could make up so many that no one's words would fit.
 
 Each device keeps a book of who belongs in each group:
 
