@@ -43,7 +43,7 @@ What goes into the repository's settings, under *Secrets and variables → Actio
 | Variable | |
 |---|---|
 | `NACRE_LETSENCRYPT_TERMS` | `yes`, once you accept [the terms of Let's Encrypt](https://letsencrypt.org/repository/). Without it no machine is made |
-| `NACRE_SSH_KEY` | Your public SSH key, to log in as `ubuntu` for `sudo nacre-invite`. Without it port 22 stays shut |
+| `NACRE_SSH_KEY` | Your public SSH key, to log in as `ubuntu` for `sudo nacre-invite`. Without it port 22 stays shut. It counts when the machine is made. A new one doesn't lock the old one out: change `/home/ubuntu/.ssh/authorized_keys` on the machine for that |
 | `NACRE_NAME`, `NACRE_TURN_NAME` | Names of your own, once their DNS points at the address. Without them names from sslip.io, which can never change |
 | `NACRE_DISK_GB`, `NACRE_DISK_VPUS` | 150 and 10 unless set. `NACRE_DISK_VPUS=0` is the slower disk tier, see below |
 | `NACRE_SMALL_MACHINE` | `yes`: when a run's wait for an Arm machine is over, it makes one of the small AMD machines instead, see above |
@@ -80,7 +80,7 @@ starts `nacre-update`, which does the first setup the same way as every later up
   launch, set `NACRE_NAME` and `NACRE_TURN_NAME` to names of your own first.
 - **Secrets:** made on the machine at the first run, in `/etc/nacre`. None is in this repository.
 - **Accounts:** only with an invite code. `sudo nacre-invite` makes one for one person and one day,
-  `sudo nacre-invite 10 48` one for ten people and two days.
+  `sudo nacre-invite 10 48` one for ten people and two days. `sudo nacre-invite none` ends all that are open.
 - **People:** `sudo nacre-person` shows who has an account. `sudo nacre-person password NAME` gives someone who forgot
   theirs a new one; it doesn't open older messages, for that they need their recovery key or another device.
   `sudo nacre-person remove NAME` closes the account of someone who has left: they're taken out of all chats, and
@@ -236,7 +236,8 @@ copy, make the folder and write the line before the first setup, since that star
 
 What people sent after the copy was made stays on the devices that got it. New accounts and new chats
 since then are gone, and those people have to start again. A password that was changed since then is the
-old one again. A device that was removed since then is back, perhaps with its sign-in: remove it again. Whoever started
+old one again. A device that was removed since then is back, but its sign-in isn't: remove it again. An account that `nacre-person` closed since then
+is closed again at once, and invite codes from before don't count any more. Whoever started
 over since then has to do it once more, or their contacts go on with the identity from before.
 
 ### Moving to another machine
@@ -249,7 +250,8 @@ sslip.io belongs to the old address.
    [above](#going-back-to-a-copy).
 2. Let both names (`/etc/nacre/name` and `/etc/nacre/turn-name`) lead to the new address, and do the first setup.
 3. Stop the old one, bring over a last copy of its database, and run `sudo nacre-restore` with it. Files that people
-   sent lie in `/var/lib/synapse`; bring them over as well.
+   sent lie in `/var/lib/synapse`; bring them over as well. Bring `/var/lib/nacre/removed` before that: it says
+   which accounts were closed.
 
 When only the address of a machine changed, `NACRE_IP` is enough. `nacre-check` says when calls look for the server at
 another address than the one it has.

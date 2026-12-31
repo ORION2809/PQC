@@ -35,7 +35,19 @@ sql -c "create database synapse_copy owner synapse encoding 'UTF8' locale 'C' te
 runuser -u synapse -- pg_restore --exit-on-error --no-owner --no-privileges -d synapse_copy <&8
 # Everyone has to sign in again anyway. Someone else can have a copy of this one, and with the sign-ins
 # in it they would be those people again.
-runuser -u synapse -- psql -qX -v ON_ERROR_STOP=1 -d synapse_copy -c 'truncate access_tokens, refresh_tokens, open_id_tokens'
+runuser -u synapse -- psql -qX -v ON_ERROR_STOP=1 -d synapse_copy -c 'truncate access_tokens, refresh_tokens, open_id_tokens' \
+  -c 'delete from registration_tokens'
+# Nor would whoever was removed since then stay out. No password fits for them, until nacre-person has closed their
+# accounts again below.
+gone=/var/lib/nacre/removed
+if [ -s "$gone" ]; then
+  {
+    echo 'create temp table gone (ts bigint, name text); copy gone from stdin;'
+    tr ' ' '\t' < "$gone"
+    echo '\.'
+    echo 'update users set password_hash = null from gone where users.name = gone.name and creation_ts <= gone.ts;'
+  } | runuser -u synapse -- psql -qX -v ON_ERROR_STOP=1 -d synapse_copy
+fi
 
 # Whatever happens from here on, it starts again.
 trap 'systemctl start synapse' EXIT
@@ -59,6 +71,8 @@ mv "$about/part" "$about/restored"
 # Both names change at once, or a power cut in between would leave no database at all.
 sql -c 'drop database if exists synapse_failed'
 sql -1 ${there:+-c 'alter database synapse rename to synapse_failed'} -c 'alter database synapse_copy rename to synapse'
-trap 'systemctl start synapse' EXIT
+trap - EXIT
 rm -f "$about/before"
-echo "Synapse starts with $copy. Everyone has to enter their password again."
+echo "Synapse starts with $copy. Everyone has to enter their password again, and earlier invite codes don't count any more."
+systemctl start synapse
+[ ! -s "$gone" ] || nacre-person again
