@@ -6,6 +6,7 @@ https://orion2809.github.io/PQC/is-matrix-quantum-safe/
 https://orion2809.github.io/PQC/post-quantum-group-chats/
 https://orion2809.github.io/PQC/quantum-safe-video-calls/
 https://orion2809.github.io/PQC/self-hosted-post-quantum-messenger/
+https://orion2809.github.io/PQC/self-hosted-signal-alternative/
 https://orion2809.github.io/PQC/post-quantum-team-chat/
 https://orion2809.github.io/PQC/check-what-your-matrix-server-can-read/
 https://orion2809.github.io/PQC/harvest-now-decrypt-later/
