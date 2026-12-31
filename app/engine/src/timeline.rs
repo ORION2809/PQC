@@ -861,6 +861,12 @@ impl Engine {
                     let Some((how, message)) = belongs_to else {
                         return Ok(Default::default());
                     };
+                    // It can have waited here while somebody deleted the message.
+                    if ["m.replace", "m.annotation"].contains(&&*how)
+                        && disappearing::is_deleted_here(&room, &message).await
+                    {
+                        return Err(Error::new(sent::NEWER, "That message was deleted."));
+                    }
                     if how == "m.replace" {
                         nothing_newer_elsewhere(&room, &message).await?;
                         engine.nobody_came_since(&room, &message).await?;

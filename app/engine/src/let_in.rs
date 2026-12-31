@@ -79,6 +79,8 @@ const ON_ITS_WAY: Duration = Duration::from_secs(5);
 const ABOUT_TO_COME: u64 = 60_000;
 /// More than this isn't believed, in milliseconds.
 const CLOCKS_DIFFER: u64 = 10_000;
+/// The server tells its time in whole seconds.
+const UNSURE: u64 = 2_000;
 /// So many people are asked for their words at once.
 const MOST_ASKED: usize = 20;
 /// Before the same words are sent once more, because they haven't come back from the server.
@@ -194,7 +196,7 @@ impl Book {
 }
 
 /// By the server's clock.
-pub(crate) fn right_now() -> u64 {
+fn right_now() -> u64 {
     there_for_sure().unwrap_or_else(there)
 }
 
@@ -397,6 +399,23 @@ async fn newest(room: &Room, user: &UserId) -> Option<u64> {
     let answer = crate::error::soon(room.client().send(ask)).await.ok()?;
     let event: Value = serde_json::from_str(answer.event_or_content.get()).ok()?;
     event["origin_server_ts"].as_u64()
+}
+
+/// Not later than now, though this device knows the server's time only to about a second. Otherwise
+/// somebody who is let in again right away would seem to have left after that.
+pub(crate) async fn about_now(room: &Room, user: &UserId) -> u64 {
+    let let_in = load::<Book>(&room.client(), &key(room)).await;
+    let let_in = let_in.map_or(0, |book| book.words.at.get(user).copied().unwrap_or(0));
+    right_now().saturating_sub(UNSURE).max(let_in)
+}
+
+/// When this user took them out. The server has just written it down, and whoever lets them in again
+/// goes by that too.
+pub(crate) async fn when_they_went(room: &Room, user: &UserId) -> u64 {
+    match newest(room, user).await {
+        Some(time) => time,
+        None => about_now(room, user).await,
+    }
 }
 
 /// This user wants these people in the chat.

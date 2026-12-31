@@ -247,8 +247,9 @@ impl Engine {
                 hand_over(&room).await;
                 if room.state() == RoomState::Joined {
                     // Nobody waits long for that.
-                    let told =
-                        let_in::tell_who_is_out(&room, room.own_user_id(), let_in::right_now());
+                    let user = room.own_user_id();
+                    let since = let_in::about_now(&room, user).await;
+                    let told = let_in::tell_who_is_out(&room, user, since);
                     let _ = tokio::time::timeout(Duration::from_secs(3), told).await;
                 }
                 active.delete_chat(&room).await?;
@@ -359,7 +360,7 @@ impl Engine {
                 let RoomUser { room, user } = parse(args)?;
                 let room = self.room(&active, &room)?;
                 room.kick_user(&user, None).await?;
-                let gone = let_in::right_now();
+                let gone = let_in::when_they_went(&room, &user).await;
                 let_in::put_out(&room, &user).await?;
                 // The news of it takes a moment. A message that is sent meanwhile would still have a
                 // key that this person has, so the server is asked who is left before the next one.
@@ -1314,7 +1315,6 @@ pub(crate) async fn came_after(
         return Ok(vec![]);
     };
     // By the clock of this device until the server has given the message back.
-    // By the clock of this device until the server has given the message back.
     let sent: u64 = message.timestamp().map_or(0, |at| at.get().into());
     let people = members(room).await?.into_iter();
     let newer: BTreeMap<OwnedUserId, u64> = people
@@ -1333,11 +1333,18 @@ pub(crate) async fn came_after(
     // The list of people is newer than the chat for a moment, when both just came.
     for wait in [0, 300, 1000] {
         tokio::time::sleep(Duration::from_millis(wait)).await;
-        let events = cache.stored_events(room.room_id()).await;
-        let events = events.map_err(crate::disappearing::internal)?;
+        // These are in the order of the chat.
+        let events = cache.newest_events(room.room_id(), NEWEST).await;
+        let mut events = events.map_err(crate::disappearing::internal)?;
         let place = events
             .iter()
             .position(|event| event.event_id() == message.event_id());
+        if place.is_none() {
+            // And these aren't. A message this old didn't come at the same moment as somebody.
+            let all = cache.stored_events(room.room_id()).await;
+            events = all.map_err(crate::disappearing::internal)?;
+            events.sort_by_key(|event| event.timestamp());
+        }
         let events = events.iter().map(|event| {
             let at = event.timestamp().map_or(0, |at| at.get().into());
             let json = event.raw().deserialize_as_unchecked();
@@ -1355,6 +1362,8 @@ pub(crate) async fn came_after(
 /// More than this isn't between the clock of this device and the server's, in milliseconds. It's known
 /// to about a second.
 const CLOCKS_DIFFER: u64 = 5_000;
+/// Among so many of the newest events a message is looked for.
+const NEWEST: usize = 500;
 
 /// Which of these people came after a message. `newer` says when the server gives as the time of the
 /// last news about them, `sent` when it was sent, and `place` where it stands among the events of the
