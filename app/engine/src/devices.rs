@@ -63,6 +63,9 @@ const CUT: &[u8] = b"nacre.own_devices.cut";
 const HALF: &[u8] = b"nacre.own_devices.half";
 /// By each other device of this user that said so: the ones that it knows.
 const HEARD: &[u8] = b"nacre.own_devices.heard";
+/// By each other device of this user that said so: those who told it something about people and chats, and whom the
+/// user knew. This device may never have seen them, because they signed out before it came.
+const VOUCHED: &[u8] = b"nacre.own_devices.vouched";
 
 /// The approved devices that were seen so far. Those the user doesn't know about yet have the time
 /// when they were first seen here.
@@ -121,6 +124,12 @@ impl Known {
 
     fn added(&self, device: &str) -> Option<u64> {
         self.0.get(device).copied().flatten()
+    }
+
+    /// The same by its name, whatever its key.
+    fn asked_since(&self, id: &OwnedDeviceId) -> Option<u64> {
+        let these = self.0.iter().filter(|(mark, _)| id == id_in(mark));
+        these.filter_map(|(_, since)| *since).min()
     }
 }
 
@@ -318,6 +327,10 @@ pub(crate) async fn are_known(active: &Active, marks: &Marks) -> Result<()> {
     let mut since: Removed = load(client, SINCE).await?.unwrap_or_default();
     since.retain(|id, _| !ids.contains(id));
     put(client, SINCE, &since).await?;
+    // If one is removed once more, it's out since then.
+    let mut here: Removed = load(client, REMOVED_HERE).await?.unwrap_or_default();
+    here.retain(|id, _| !ids.contains(id));
+    put(client, REMOVED_HERE, &here).await?;
     // What these said until now wasn't believed, and they don't say it again by themselves.
     crate::own::ask_for_all(client).await?;
     look_at_backup(client).await?;
@@ -373,6 +386,33 @@ pub(crate) async fn heard(active: &Active, by: String, these: Marks) -> Result<(
     put(client, HEARD, &all).await?;
     drop(turn);
     look(active).await.map(drop)
+}
+
+/// Those of these devices that the user knows, or knew before they signed out. For another device, that hears what
+/// these said and may never see them.
+pub(crate) async fn vouch_for(client: &Client, these: Marks) -> Result<Marks> {
+    let doubts = doubts(client).await?;
+    let is_fine =
+        |mark: &String| doubts.clear.contains(mark) && !doubts.out.contains_key(id_in(mark));
+    Ok(these.into_iter().filter(is_fine).collect())
+}
+
+/// Another device of this user vouches for these.
+pub(crate) async fn are_vouched_for(active: &Active, by: &str, these: Marks) -> Result<()> {
+    let _turn = active.own_devices.lock().await;
+    let client = &active.client;
+    let mut all: BTreeMap<String, Marks> = load(client, VOUCHED).await?.unwrap_or_default();
+    let before = all.clone();
+    let known = all.entry(by.to_owned()).or_default();
+    for one in these.into_iter().filter(|one| one.len() <= 400) {
+        if known.len() < MOST_OUT {
+            known.insert(one);
+        }
+    }
+    if all != before {
+        put(client, VOUCHED, &all).await?;
+    }
+    Ok(())
 }
 
 /// Takes note that these aren't there any more, neither in the list nor among the keys.
@@ -476,14 +516,18 @@ impl Drop for Now {
 /// server is asked, see [`see_what_was_cut`].
 async fn finish_removing(active: &Active, these: &Begun, unclear: bool) -> Result<()> {
     let ids: Vec<_> = these.keys().cloned().collect();
+    // One that the user never said yes to was somebody else's from the beginning.
+    let known = saved(&active.client).await?.unwrap_or_default();
     let mut here: Removed = load(&active.client, REMOVED_HERE)
         .await?
         .unwrap_or_default();
-    here.extend(
-        these
-            .iter()
-            .filter_map(|(id, began)| Some((id.clone(), (*began)?))),
-    );
+    for (id, began) in these {
+        let since = known.asked_since(id).into_iter().chain(*began).min();
+        if let Some(since) = since {
+            let first = here.entry(id.clone()).or_insert(since);
+            *first = since.min(*first);
+        }
+    }
     put(&active.client, REMOVED_HERE, &here).await?;
     let mut to_confirm: BTreeSet<OwnedDeviceId> =
         load(&active.client, TO_CONFIRM).await?.unwrap_or_default();
@@ -510,7 +554,9 @@ async fn finish_removing(active: &Active, these: &Begun, unclear: bool) -> Resul
         let began = began.map(crate::clock::at_the_server);
         (id.clone(), began.unwrap_or(u64::MAX).min(to_sign()))
     });
-    shut_out(active, &since.collect()).await?;
+    let first = here.iter().filter(|(id, _)| these.contains_key(*id));
+    let first = first.map(|(id, since)| (id.clone(), crate::clock::at_the_server(*since)));
+    shut_out(active, &since.collect(), &first.collect()).await?;
     change_removing(&active.client, |all| {
         all.retain(|id, _| !these.contains_key(id));
     })
@@ -584,7 +630,7 @@ async fn finish_what_was_begun(active: &Active) -> Result<()> {
     }
     let shutting: Removed = load(client, HALF).await?.unwrap_or_default();
     if !shutting.is_empty() {
-        shut_out(active, &shutting).await?;
+        shut_out(active, &shutting, &Removed::new()).await?;
     }
     let noted = removed(client).await?;
     let mut half = kept_out(client).await?;
@@ -599,7 +645,8 @@ async fn finish_what_was_begun(active: &Active) -> Result<()> {
                 .note_who_has(&SymmetricBackup::name(&key), ids)
                 .await?;
         }
-        shut_out(active, &half.into_iter().map(|id| (id, at)).collect()).await?;
+        let half = half.into_iter().map(|id| (id, at)).collect();
+        shut_out(active, &half, &Removed::new()).await?;
     }
     Ok(())
 }
@@ -618,7 +665,9 @@ async fn removed(client: &Client) -> Result<Removed> {
     Ok(saved.transpose()?.unwrap_or_default())
 }
 
-async fn shut_out(active: &Active, new: &Removed) -> Result<()> {
+/// These are out, as the last word about it. What they said before that can count no more either: `first` is since
+/// when.
+async fn shut_out(active: &Active, new: &Removed, first: &Removed) -> Result<()> {
     let client = &active.client;
     let mut half: Removed = load(client, HALF).await?.unwrap_or_default();
     half.extend(new.clone());
@@ -634,6 +683,7 @@ async fn shut_out(active: &Active, new: &Removed) -> Result<()> {
     all.extend(new.clone());
     put(client, REMOVED, &all).await?;
     note_since(client, new).await?;
+    note_since(client, first).await?;
     if let Some(known) = &known {
         say_who_gets_keys(client, known).await?;
     }
@@ -694,12 +744,28 @@ pub(crate) async fn doubts(client: &Client) -> Result<Doubts> {
     });
     let mut clear: Marks = load(client, EVER_CLEAR).await?.unwrap_or_default();
     let known = saved(client).await?.unwrap_or_default();
-    for (mark, since) in known.0 {
-        match since {
-            Some(_) => clear.remove(&mark),
-            None => clear.insert(mark),
-        };
-    }
+    clear.extend(
+        known
+            .0
+            .iter()
+            .filter(|(_, since)| since.is_none())
+            .map(|(mark, _)| mark.clone()),
+    );
+    let asks: Marks = known
+        .0
+        .into_iter()
+        .filter_map(|(mark, since)| since.map(|_| mark))
+        .collect();
+    clear.retain(|mark| !asks.contains(mark));
+    // What one of them says of others counts as long as itself does.
+    let vouched: BTreeMap<String, Marks> = load(client, VOUCHED).await?.unwrap_or_default();
+    let mut vouched: Marks = vouched
+        .into_iter()
+        .filter(|(by, _)| clear.contains(by) && !out.contains(<&DeviceId>::from(id_in(by))))
+        .flat_map(|(_, these)| these)
+        .collect();
+    vouched.retain(|mark| !asks.contains(mark));
+    clear.extend(vouched);
     let own = client
         .encryption()
         .get_own_device()
@@ -721,11 +787,15 @@ pub(crate) async fn doubts(client: &Client) -> Result<Doubts> {
 async fn note_since(client: &Client, all: &Removed) -> Result<bool> {
     let before: Removed = load(client, SINCE).await?.unwrap_or_default();
     let known = removed(client).await?;
+    let out = kept_out(client).await?;
     let mut since = before.clone();
-    for (id, at) in all
-        .iter()
-        .filter(|(id, at)| **at > 1 && known.contains_key(*id))
-    {
+    // One that the user has taken back is out again only by a later word.
+    let is_news = |id: &OwnedDeviceId, at: u64| {
+        known
+            .get(id)
+            .is_some_and(|last| out.contains(id) || at > *last)
+    };
+    for (id, at) in all.iter().filter(|(id, at)| **at > 1 && is_news(id, **at)) {
         let first = since.entry(id.clone()).or_insert(*at);
         *first = (*first).min(*at);
     }
@@ -801,19 +871,22 @@ fn names_of(ids: BTreeSet<OwnedDeviceId>) -> BTreeSet<String> {
     ids.into_iter().map(|id| id.to_string()).collect()
 }
 
-/// The devices that get nothing from here, and since when.
-pub(crate) async fn who_is_out(client: &Client) -> Result<Removed> {
+/// The devices that get nothing from here and when that was said last, and since when what they said counts no more.
+pub(crate) async fn who_is_out(client: &Client) -> Result<(Removed, Removed)> {
     let ids = client.encryption().who_is_kept_out().await;
     let removed = removed(client).await?;
-    let since: Removed = load(client, SINCE).await?.unwrap_or_default();
-    let ids = ids.map_err(internal)?.into_iter();
+    let mut since: Removed = load(client, SINCE).await?.unwrap_or_default();
     // Those without a time are from before it was noted.
-    Ok(ids
+    let out: Removed = ids
+        .map_err(internal)?
+        .into_iter()
         .map(|id| {
-            let at = since.get(&id).or(removed.get(&id)).copied().unwrap_or(1);
+            let at = removed.get(&id).copied().unwrap_or(1);
             (id, at)
         })
-        .collect())
+        .collect();
+    since.retain(|id, at| out.get(id).is_some_and(|last| *at < *last));
+    Ok((out, since))
 }
 
 /// What counts of it: only news, and nothing from days to come. Of too many names, only those of devices
@@ -834,7 +907,7 @@ fn believed(all: Removed, known: &Removed, seen: Option<&[OwnedDeviceId]>, lates
 ///
 /// The one that says so can be the one that is to be removed. So it doesn't fill this one with names, and no
 /// time that is still to come makes its word the last one.
-pub(crate) async fn are_out(active: &Active, all: Removed) -> Result<()> {
+pub(crate) async fn are_out(active: &Active, all: Removed, since: Removed) -> Result<()> {
     let _turn = active.own_devices.lock().await;
     let client = &active.client;
     let known = removed(client).await?;
@@ -845,7 +918,7 @@ pub(crate) async fn are_out(active: &Active, all: Removed) -> Result<()> {
         seen.extend(there.iter().map(|device| device.device_id().to_owned()));
     }
     let seen = is_full.then_some(&*seen);
-    let is_first = note_since(client, &all).await?;
+    let is_first = note_since(client, &all).await? | note_since(client, &since).await?;
     let mut all = believed(all, &known, seen, to_sign());
     all.retain(|id, _| Some(&**id) != client.device_id());
     if all.is_empty() {
@@ -854,7 +927,7 @@ pub(crate) async fn are_out(active: &Active, all: Removed) -> Result<()> {
             false => Ok(()),
         };
     }
-    shut_out(active, &all).await
+    shut_out(active, &all, &since).await
 }
 
 /// The names of the approved devices that were ever seen here and not signed out since.
@@ -864,14 +937,17 @@ pub(crate) async fn seen(client: &Client) -> Result<Vec<OwnedDeviceId>> {
 }
 
 async fn save(client: &Client, known: &Known) -> Result<()> {
-    put(client, KNOWN, known).await?;
     let before: Marks = load(client, EVER_CLEAR).await?.unwrap_or_default();
-    let clear = known.0.iter().filter(|(_, since)| since.is_none());
+    // Also those that go with this change: an app from before didn't note them.
+    let last = saved(client).await?.unwrap_or_default();
+    let clear = last.0.iter().chain(&known.0);
+    let clear = clear.filter(|(_, since)| since.is_none());
     let mut ever = before.clone();
     ever.extend(clear.map(|(mark, _)| mark.clone()));
     if ever != before && ever.len() <= MOST_CLEAR {
         put(client, EVER_CLEAR, &ever).await?;
     }
+    put(client, KNOWN, known).await?;
     say_who_gets_keys(client, known).await
 }
 
@@ -923,6 +999,8 @@ async fn look(active: &Active) -> Result<Option<Duration>> {
             put(client, DOUBTED, &doubted).await?;
             save(client, &known).await?;
             put(client, FIRST, &first).await?;
+            // They may have said something here already, when nobody knew better.
+            doubt_lists(active, &doubts(client).await?, false).await?;
         }
     }
     if first || had.as_ref() != Some(&known.0) {

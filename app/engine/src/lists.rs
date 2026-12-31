@@ -81,6 +81,14 @@ impl Doubts {
 
 pub(crate) type Hearsay = BTreeMap<String, Heard>;
 
+/// The devices that these came from.
+pub(crate) fn tellers(hearsay: &Hearsay) -> BTreeSet<String> {
+    let all = hearsay.values().flat_map(|one| &one.by);
+    all.map(|(who, _)| who.clone())
+        .filter(|who| who != ACCOUNT)
+        .collect()
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Book {
     /// By what it's about, and then by who told this device.
@@ -142,9 +150,9 @@ impl Book {
         (list, hearsay)
     }
 
-    /// The user says so.
-    pub(crate) fn say(&mut self, what: &str, on: bool, now: u64) {
-        let known = self.newest(what, now).map(|(_, one)| one.since);
+    /// The user says so `now`. If the clock here is behind by days, that can be before `latest`.
+    pub(crate) fn say(&mut self, what: &str, on: bool, now: u64, latest: u64) {
+        let known = self.newest(what, now.max(latest)).map(|(_, one)| one.since);
         if known.is_none() && !on {
             return;
         }
@@ -290,12 +298,12 @@ mod tests {
     fn what_was_said_last_counts_in_whatever_order_it_comes() {
         let new = || Book::new(true, 100);
         let mut phone = new();
-        phone.say("ann", true, NOW);
+        phone.say("ann", true, NOW, NOW);
         let mut laptop = new();
         tells(&phone, "phone", &mut laptop, NOW + 1);
-        laptop.say("ann", false, NOW + 2);
-        laptop.say("ben", true, NOW + 3);
-        phone.say("ann", true, NOW + 4);
+        laptop.say("ann", false, NOW + 2, NOW + 2);
+        laptop.say("ben", true, NOW + 3, NOW + 3);
+        phone.say("ann", true, NOW + 4, NOW + 4);
         assert_eq!(phone.list(NOW + 5)["ann"].at, NOW, "nothing new was said");
         tells(&laptop, "laptop", &mut phone, NOW + 5);
         tells(&phone, "phone", &mut laptop, NOW + 6);
@@ -303,7 +311,7 @@ mod tests {
         assert!(phone.is("ben", NOW + 7) && !phone.is("ann", NOW + 7));
         // That nothing was ever set is no word.
         let mut none = new();
-        none.say("ann", false, NOW);
+        none.say("ann", false, NOW, NOW);
         assert_eq!(none, new());
     }
 
@@ -321,19 +329,19 @@ mod tests {
         );
         assert_eq!(book, Book::new(true, 100));
         // The clock here was ahead by days when the user said it.
-        book.say("ann", true, 50 * NOW);
+        book.say("ann", true, 50 * NOW, 50 * NOW);
         assert!(book.is("ann", NOW));
         book.settle_clock(NOW);
         assert_eq!(book.list(NOW)["ann"].at, NOW);
-        book.say("ann", false, NOW + 1);
+        book.say("ann", false, NOW + 1, NOW + 1);
         assert!(!book.is("ann", NOW + 2));
     }
 
     #[test]
     fn a_clock_that_is_behind_doesnt_undo_what_the_user_says_now() {
         let mut book = Book::new(true, 100);
-        book.say("ann", true, NOW);
-        book.say("ann", false, NOW - 200);
+        book.say("ann", true, NOW, NOW);
+        book.say("ann", false, NOW - 200, NOW - 200);
         assert!(!book.is("ann", NOW));
         assert_eq!(book.list(NOW)["ann"].at, NOW + 1);
     }
@@ -344,15 +352,15 @@ mod tests {
     fn what_a_removed_device_says_goes_with_the_news_of_it() {
         for in_the_account in [false, true] {
             let mut phone = Book::new(true, 100);
-            phone.say("ann", true, NOW);
+            phone.say("ann", true, NOW, NOW);
             let mut laptop = Book::new(true, 100);
             tells(&phone, "phone", &mut laptop, NOW + 1);
             let gone_at = NOW + 1000;
 
             let mut tablet = Book::new(true, 100);
-            tablet.say("ann", true, NOW);
-            tablet.say("ann", false, NOW + 2000);
-            tablet.say("ben", true, NOW + 2000);
+            tablet.say("ann", true, NOW, NOW);
+            tablet.say("ann", false, NOW + 2000, NOW + 2000);
+            tablet.say("ben", true, NOW + 2000, NOW + 2000);
             let said = tablet.list(NOW + 2000);
             if in_the_account {
                 laptop.see(&said, NOW + 3000);
@@ -396,7 +404,7 @@ mod tests {
     #[test]
     fn a_device_that_nobody_knows_has_no_say_either() {
         let mut laptop = Book::new(true, 100);
-        laptop.say("ann", true, NOW);
+        laptop.say("ann", true, NOW, NOW);
         let off = Since {
             on: false,
             at: NOW + 50,
@@ -423,7 +431,7 @@ mod tests {
     #[test]
     fn what_was_said_before_the_removal_stays() {
         let mut lost = Book::new(true, 100);
-        lost.say("ann", true, NOW);
+        lost.say("ann", true, NOW, NOW);
         let mut laptop = Book::new(true, 100);
         laptop.see(&lost.list(NOW), NOW + 10);
         let mut new = Book::new(true, 100);

@@ -1408,7 +1408,8 @@ impl Engine {
         // before it was removed, and gave it to another one. So it takes no other's place.
         // An app from before doesn't say that it made it.
         if !one.made && known.is_some() {
-            if !crate::devices::who_is_out(client).await?.is_empty() || known.as_ref() == Some(&key)
+            if !crate::devices::who_is_out(client).await?.0.is_empty()
+                || known.as_ref() == Some(&key)
             {
                 return Ok(false);
             }
