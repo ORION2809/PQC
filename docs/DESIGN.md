@@ -137,7 +137,8 @@ Within one Megolm session there is no healing; rotation is what limits a leaked 
 The Ed25519 key that signs group messages is classical and needed only at receipt.
 The device from which somebody removes a member asks the server who is left before it sends anything more.
 
-People see messages from their invitation on, so whoever is invited gets keys before accepting.
+People see messages from their invitation on, so whoever is invited gets keys before accepting. With an app of their own
+making they can read along without ever saying yes, and stand in the list of people as “Invited” meanwhile.
 Only devices that a known identity has approved get keys, and only those of people who belong in the chat (6c).
 A chat for two in which someone else turns up is
 shown with everyone in it, and nothing is sent to it. With whom a chat for two is, a device writes down when
@@ -248,6 +249,9 @@ Each device keeps a book of who belongs in each group:
 - Whoever went can have said a moment before whom they let in, and that counts, for those who were in the group or invited
   when this device heard that they went. Who that was is settled once. It brings in nobody who comes later, and is looked for
   a day at most.
+- Each message of whoever took somebody out names them for a month. If it's written ten minutes or more after the time at which
+  somebody else is said to have let them in again, they're out: whoever took them out would have heard of it. Without this two
+  members and the server could keep the first of them in the group, for some of it, after both were taken out.
 - Whoever was in the group before and is named again counts once they're there. Whoever isn't there, and was named only by
   people who are out by now, is out as well. Nobody passes on a name before that person is there, except whom they let in
   themselves.
@@ -640,6 +644,11 @@ deletions are signed with Ed25519 alone. Whoever breaks that and also controls t
 still read nothing.
 
 ## 8c. Messages that the server leaves out
+
+A member with an app of their own making can encrypt two texts for the same place, and a server that helps them can hand one to
+some and the other to the rest. Nobody notices that by itself. But a reply and a reaction hold a fingerprint of what they're
+about: `"io.github.orion2809.answers.salted"`, SHA-256 of the sender, the kind, the words, the file and the salt of that message.
+A reaction doesn't show with words that its sender didn't see, and a reply says that it answered something else.
 
 Nobody can make a server pass a message on, but it shouldn't go unnoticed. Next to the content of each event, inside the
 encryption, stands `"io.github.orion2809.after"`: the session and the number of the last message that this device sent

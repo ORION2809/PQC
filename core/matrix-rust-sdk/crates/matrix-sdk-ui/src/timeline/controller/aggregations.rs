@@ -191,6 +191,10 @@ pub(crate) struct Aggregation {
     /// change. If it went out more than once, any of its names.
     #[cfg(feature = "post-quantum")]
     pub belongs_to: Option<Vec<String>>,
+    /// A fingerprint of what its sender saw there. Two messages can have one name,
+    /// if whoever wrote them helps the server.
+    #[cfg(feature = "post-quantum")]
+    pub answers: Vec<(&'static str, String)>,
 }
 
 impl Aggregation {
@@ -199,10 +203,12 @@ impl Aggregation {
     /// never saw or wrote.
     #[cfg(feature = "post-quantum")]
     fn is_meant_for(&self, event: &EventTimelineItem) -> bool {
-        let Some(belongs_to) = &self.belongs_to else { return true };
+        use matrix_sdk_base::crypto::olm::{is_about, is_one_of};
+
         let message = event.encryption_info().and(event.original_json());
         message.is_none_or(|message| {
-            matrix_sdk_base::crypto::olm::is_one_of(message, belongs_to)
+            self.belongs_to.as_ref().is_none_or(|names| is_one_of(message, names))
+                && is_about(&self.answers, message)
         })
     }
 
@@ -215,6 +221,7 @@ impl Aggregation {
     #[cfg(feature = "post-quantum")]
     pub fn read_belongs_to(&mut self, event: Option<&Raw<AnySyncTimelineEvent>>) {
         self.belongs_to = event.and_then(matrix_sdk_base::crypto::olm::belongs_to);
+        self.answers = event.map(matrix_sdk_base::crypto::olm::answers).unwrap_or_default();
     }
 }
 
@@ -297,6 +304,8 @@ impl Aggregation {
             send_handle: None,
             #[cfg(feature = "post-quantum")]
             belongs_to: None,
+            #[cfg(feature = "post-quantum")]
+            answers: Vec::new(),
         };
         #[cfg(feature = "post-quantum")]
         if let AggregationKind::Edit(edit) = &new.kind {
@@ -319,6 +328,8 @@ impl Aggregation {
             send_handle,
             #[cfg(feature = "post-quantum")]
             belongs_to: None,
+            #[cfg(feature = "post-quantum")]
+            answers: Vec::new(),
         }
     }
 

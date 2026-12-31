@@ -4922,7 +4922,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await ask(ann, 'people.block', { user: cleo.owner.user, on: true })
       try {
         await wait(1500); const { results, more } = await search()
-        return { there: full ? !results.length || !all.more : null, seen: { full: full?.results.length, moreBefore: all.more, results: results.length, more } }
+        return { there: full ? results.length !== 1 : null, seen: { full: full?.results.length, before: all.results.length, moreBefore: all.more, results: results.length, more } }
       } finally { await ask(ann, 'people.block', { user: cleo.owner.user, on: false }) }
     },
   },
@@ -8762,10 +8762,10 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       // A new start: what is still loaded in the engine isn't asked for.
       await ann.crash(); await until(async () => (await ann.look()).heading === 'home', 30_000)
       await ann.page.evaluate(() => { const { send } = WebSocket.prototype; window.asked = 0; WebSocket.prototype.send = function (text) { if (String(text).includes('"timeline.older"')) window.asked++; return send.call(this, text) } })
-      await ann.enter(room); await wait(9000); seen.asked = await ann.page.evaluate(() => window.asked); seen.stays = (await ann.messages()).length; seen.some = (await ask(ann, 'timeline.open', { room })).items.slice(-3).map(({ text, at, expires_at, kind }) => [kind, text, expires_at - at, Date.now() - at]); seen.heading = (await ann.look()).title
+      await ann.enter(room); await wait(9000); seen.asked = await ann.page.evaluate(() => window.asked); seen.stays = (await ann.messages()).length; seen.start = (await ask(ann, 'timeline.open', { room })).items.some((one) => one.kind === 'start'); seen.some = (await ask(ann, 'timeline.open', { room })).items.slice(-3).map(({ text, at, expires_at, kind }) => [kind, text, expires_at - at, Date.now() - at]); seen.heading = (await ann.look()).title
       const view = await ann.page.locator('.timeline').boundingBox(); await ann.page.mouse.move(view.x + 200, view.y + 200); for (let turn = 0; turn < 12; turn++) { await ann.page.mouse.wheel(0, -300); await wait(500) } seen.pulled = await ann.page.evaluate(() => window.asked)
       if (!seen.asked) return { there: null, seen }
-      return { there: seen.asked > 12 || seen.pulled <= seen.asked, seen }
+      return { there: seen.asked > 12 || (!seen.start && seen.pulled <= seen.asked), seen }
     },
   },
   B644: {

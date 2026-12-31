@@ -132,6 +132,23 @@ fits(ask("POST", f"{CLIENT}/knock/{room['room_id'].replace('!', '%21')}", {}, be
 fits(ask("POST", f"{CLIENT}/pushers/set", {}, ann["access_token"])[0] == 404, "the server calls no other computer")
 fits(ask("GET", CLIENT.replace("/v3", "/api/v1") + "/joined_rooms", None, ann["access_token"])[0] == 404, "the addresses of old apps lead nowhere")
 
+for old in ("notifications", "initialSync", "events?timeout=0", "sync"):
+    fits(ask("GET", f"{CLIENT}/{old}", None, ben["access_token"])[0] == 404, f"no app asks for {old.split('?')[0]}")
+fits(ask("POST", f"{CLIENT}/logout/all", {}, ann["access_token"])[0] == 404, "without the password nobody signs out all devices")
+
+# What the server sends later goes out also when the device that asked for it has been removed by then.
+def later(kind, content, delay=30_000, who=ben):
+    key = "" if kind.startswith("send") else f"/_{who['user_id']}_{who['device_id']}_m.call"
+    return ask("PUT", f"{here}/{kind}{key}?org.matrix.msc4140.delay={delay}", content, ben["access_token"])[0]
+goodbye = "state/org.matrix.msc3401.call.member"
+fits(later(goodbye, {}) == 200, "the server says goodbye to a call for a phone that has lost its line")
+fits(later(goodbye, {}, 120_000) == 400, "but not hours later")
+fits(later(goodbye, {"call": "x"}) == 403, "it says nothing else in anybody's name")
+fits(later(goodbye, {}, who=ann | {"user_id": ben["user_id"]}) == 403, "not for another device either")
+fits(later("send/m.room.encrypted/later1", {"text": "x"}) == 403, "no message goes out later")
+fits(ask("PUT", f"{here}/state/m.room.member/{ben['user_id']}?org.matrix.msc4140.delay=1000", {"membership": "leave"}, ben["access_token"])[0] == 403, "and nobody leaves later")
+fits(often(20, lambda _: (later(goodbye, {}), 0))[429] > 0, "one device has only a few of these")
+
 device = f"{CLIENT}/sendToDevice/m.room.encrypted/"
 text = base64.b64encode(os.urandom(20_000)).decode()
 to_ben = lambda i: ask("PUT", f"{device}{i}", {"messages": {ben["user_id"]: {ben["device_id"]: {"text": f"{i}{text}"}}}}, ann["access_token"])
@@ -270,6 +287,9 @@ for one in ("synapse", "livekit", "caddy", "nacre-ticket"):
     fits("infinity" not in shown and "RestrictNamespaces=no" not in shown, f"{one} has its own corner", shown)
 
 # Nothing of this is to be left for the tests after it.
+_, proof = ask("POST", f"{CLIENT}/user/{ben['user_id']}/openid/request_token", {}, ben["access_token"])
 for one in (ann, ben):
-    ask("POST", f"{CLIENT}/logout/all", {}, one["access_token"])
+    ask("POST", f"{CLIENT}/logout", {}, one["access_token"])
+found = ticket(ben, proof["access_token"])
+fits(found[0] in (401, 403), "a device that was signed out gets into no call with an older proof", found)
 subprocess.run(["nacre-check"], check=True)

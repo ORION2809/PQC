@@ -28,7 +28,7 @@ use matrix_sdk::{
         api::error::ErrorKind,
         assign,
         events::{
-            AnySyncStateEvent, StateEventType, TimelineEventType,
+            AnySyncStateEvent, StateEventType,
             room::{avatar::ImageInfo, member::MembershipState, power_levels::UserPowerLevel},
             tag::{TagInfo, TagName},
         },
@@ -2966,7 +2966,7 @@ const EVENTS: [(&str, &[i64]); 14] = [
 /// `mine` is the level of this user, or nothing if there's no limit. The server refuses a list that changes more.
 fn as_it_should_be(mut list: Value, mine: Option<i64>, gone: &[OwnedUserId]) -> Value {
     let may = |level: i64| mine.is_none_or(|mine| level <= mine);
-    let mut put_right = |of: &mut serde_json::Map<String, Value>, what: &str, good: &[i64]| {
+    let put_right = |of: &mut serde_json::Map<String, Value>, what: &str, good: &[i64]| {
         let Some(now) = of.get(what) else { return };
         let level = now.as_i64();
         if !level.is_some_and(|level| good.contains(&level))

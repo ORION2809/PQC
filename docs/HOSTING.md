@@ -193,7 +193,8 @@ settings for the tests: they switch the limits off. What matters most:
   [nacre_events.py](../hosting/server/nacre_events.py) is in. Without it one member can make a chat too
   large for all the others.
 - Replace `enable_registration_without_verification` with e-mail, tokens or a single sign-on.
-- Keep `max_event_delay_duration`. Without it a phone that loses its connection stays in the call.
+- Keep `max_event_delay_duration`, and at a minute. Without it a phone that loses its connection stays in the call, and
+  with more a device that was removed can go on for that long.
 - Keep `federation_domain_whitelist: []` for a closed server. Other Matrix servers only help when
   their users have this app, since it speaks to no other.
 - Set `redaction_retention_period: 1d`. The default keeps the unreadable remains of deleted messages

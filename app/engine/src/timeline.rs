@@ -42,7 +42,7 @@ use matrix_sdk::{
 };
 use matrix_sdk_base::{
     crypto::{
-        olm::{BELONGS_TO, PLACE, PLACES},
+        olm::{BELONGS_TO, PLACE, PLACES, SALT, answers, fingerprint, is_about},
         types::events::UtdCause,
     },
     store::{ComposerDraft, ComposerDraftType},
@@ -55,7 +55,6 @@ use matrix_sdk_ui::timeline::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use tokio::{sync::broadcast::error::RecvError, task::AbortHandle};
 
 use crate::{
@@ -1561,50 +1560,10 @@ async fn extra_content(
     Ok(Some(extra))
 }
 
-/// Inside the encrypted reply: a fingerprint of the message that it answers.
-///
-/// Whoever doesn't have that message gets it from the server, and the server could pick another one.
-const ANSWERS: &str = "io.github.orion2809.answers";
-/// The same with the salt of that message. The answer can be there for longer than the message, and
-/// people can have it who came after the message. A code of four digits, or a "Yes", they'd find by
-/// trying all of them.
-const ANSWERS_SALTED: &str = "io.github.orion2809.answers.salted";
-/// Inside every encrypted message: something random, which goes with it.
-const SALT: &str = "io.github.orion2809.salt";
-
-/// Who wrote a message and what it says, before any edit, and under which name an answer has it.
-fn fingerprint<T>(event: &Raw<T>) -> Option<(&'static str, String)> {
-    let salted = fingerprint_as(ANSWERS_SALTED, event).map(|print| (ANSWERS_SALTED, print));
-    // From an earlier version.
-    salted.or_else(|| Some((ANSWERS, fingerprint_as(ANSWERS, event)?)))
-}
-
-fn fingerprint_as<T>(name: &str, event: &Raw<T>) -> Option<String> {
-    let event: Value = event.deserialize_as_unchecked().ok()?;
-    let content = &event["content"];
-    let kind = content["msgtype"].as_str()?;
-    let file = &content["file"]["hashes"]["sha256"];
-    let mut message = vec![
-        event["sender"].clone(),
-        kind.into(),
-        content["body"].clone(),
-    ];
-    message.push(file.clone());
-    if name == ANSWERS_SALTED {
-        message.push(content[SALT].as_str()?.into());
-    }
-    let message = Value::from(message).to_string();
-    Some(STANDARD.encode(Sha256::digest(message)))
-}
-
 /// Whether the message that is shown with a reply is the one that it answers. Replies from before
 /// this was sent along don't say.
 fn is_answered_by<T, U>(quoted: &Raw<T>, reply: &Raw<U>) -> bool {
-    let reply: Value = reply.deserialize_as_unchecked().unwrap_or_default();
-    let mut said = [ANSWERS_SALTED, ANSWERS]
-        .into_iter()
-        .filter_map(|name| Some((name, reply["content"][name].as_str()?)));
-    said.all(|(name, expected)| fingerprint_as(name, quoted).as_deref() == Some(expected))
+    is_about(&answers(reply), quoted)
 }
 
 async fn remember_endings(
@@ -2154,6 +2113,12 @@ async fn what_it_belongs_to(
     if let Some(name) = name(PLACE).or_else(|| name(PLACES)) {
         more.insert(BELONGS_TO.to_owned(), name);
     }
+    // Whoever wrote it can have given another one the same name.
+    if how != "m.replace"
+        && let Some((name, fingerprint)) = fingerprint(message.raw())
+    {
+        more.insert(name.to_owned(), fingerprint.into());
+    }
     if how == "m.replace"
         && let Some((end, end_there)) = disappearing::ends(message.raw())
     {
@@ -2441,7 +2406,7 @@ mod tests {
         let reply = |content: Value| raw(&json!({ "content": content }));
         let (name, print) = fingerprint(&raw(&text)).unwrap();
         // As in earlier versions, which read it too.
-        assert_eq!(name, ANSWERS);
+        assert_eq!(name, "io.github.orion2809.answers");
         let good = reply(json!({ "body": "Yes", name: print }));
 
         assert!(is_answered_by(&raw(&text), &good));
@@ -2468,7 +2433,7 @@ mod tests {
         let mut salted = text.clone();
         salted["content"][SALT] = json!("one");
         let (name, print) = fingerprint(&raw(&salted)).unwrap();
-        assert_eq!(name, ANSWERS_SALTED);
+        assert_eq!(name, "io.github.orion2809.answers.salted");
         let answer = reply(json!({ "body": "Yes", name: print }));
         assert!(is_answered_by(&raw(&salted), &answer));
         assert!(!is_answered_by(&raw(&text), &answer));

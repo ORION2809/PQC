@@ -4,7 +4,7 @@ enable_registration_without_verification: true
 suppress_key_server_warning: true
 trusted_key_servers: []
 federation_domain_whitelist: []
-max_event_delay_duration: 24h
+max_event_delay_duration: 1m
 allow_public_rooms_without_auth: false
 require_auth_for_profile_requests: true
 limit_profile_requests_to_users_who_share_rooms: true

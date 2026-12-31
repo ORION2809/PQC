@@ -114,7 +114,8 @@ write(
                 "per_issuer": {"per_second": 0.1, "burst_count": 200},
             },
             # A phone that loses its connection leaves the call by itself.
-            "max_event_delay_duration": "24h",
+            # The app asks for half a minute. Nothing else is sent later, see nacre_events.py.
+            "max_event_delay_duration": "1m",
             # Messages and files are here only until everyone has them. The history lives on the phones.
             "redaction_retention_period": "1d",
             "retention": {

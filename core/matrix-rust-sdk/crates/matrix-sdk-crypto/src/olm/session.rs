@@ -297,7 +297,7 @@ impl Session {
         // over it.
         #[cfg(feature = "post-quantum")]
         if !self.inner.lock().await.is_post_quantum() {
-            return Err(crate::EventError::UnsupportedAlgorithm.into());
+            return Err(EventError::UnsupportedAlgorithm.into());
         }
 
         let content = match self.algorithm().await {

@@ -133,6 +133,9 @@ type By = BTreeMap<OwnedUserId, Who>;
 /// they're known now.
 type Fine = BTreeMap<(OwnedUserId, String), String>;
 
+/// After so long everybody who is online has heard that somebody was let in, in milliseconds.
+const HEARD_BY_THEN: u64 = 10 * 60 * 1000;
+
 /// So many are kept for each. If one of them turns out to be somebody else, the word of the next one counts.
 const MOST_WORDS: usize = 3;
 
@@ -626,6 +629,16 @@ impl Book {
         says_so(&mut words);
         if !words.has(user) {
             self.taking_out.insert(user.to_owned(), (*before, true));
+        }
+    }
+
+    /// Somebody who may take people out goes on saying that this one is out, long after somebody else let them in
+    /// again. Whoever says so would have heard of that. Two who were taken out one after the other could do it with
+    /// the server: the second one lets the first one in just before they go, and only some of the group hear of it.
+    fn is_still_out(&mut self, user: &UserId, said: u64) {
+        let at = self.words.at.get(user).copied().unwrap_or(0);
+        if !self.by_themselves(user) && at.saturating_add(HEARD_BY_THEN) <= said {
+            self.words.put_out(user);
         }
     }
 
@@ -1784,6 +1797,9 @@ async fn note_who_is_out(
                 book.words.went(user, (*at).min(until));
                 book.is_out_anyway(user, says_so);
                 book.is_sure_if(user, says_so);
+                if user != sender {
+                    book.is_still_out(user, until);
+                }
             } else {
                 book.is_unsure(user, before);
             }
@@ -2264,7 +2280,6 @@ async fn learn_from(
         }
         let again = again || too_late || not_yet;
         said.words = said.words.said_by(&user, right_now());
-        let words = &mut said.words;
         let mut took_out = Vec::new();
         for out in said.words.outside.keys().cloned().collect::<Vec<_>>() {
             // Of those of whom the user said that they belong here it's known that they say themselves
@@ -2787,8 +2802,14 @@ async fn known_otherwise_in(
         let Some(now) = identity.fingerprint() else {
             continue;
         };
+        // All of them have to agree. One who helps the server could say that it's right, against those who know
+        // better. Somebody may not have heard yet that they have a new one: this device saw the earlier ones.
         if names.contains(&&now) {
-            continue;
+            let earlier = identity.earlier();
+            let mut others = names.iter().filter(|name| **name != &now);
+            if others.all(|name| earlier.contains(*name)) {
+                continue;
+            }
         }
         if accepted_as(&client, &user).await? != Some(now) {
             otherwise.push(user);
@@ -4191,6 +4212,38 @@ mod tests {
         let (parts, _) = book.clone().in_parts(&nobody, Some(&told)).unwrap();
         assert_eq!(parts.len(), 1);
         assert!(parts[0].said.words.inside.keys().eq([eve]));
+    }
+
+    /// Mia and Max were taken out. Max let Mia in again just before that, and only some have heard of it.
+    #[test]
+    fn whoever_is_said_to_be_out_long_after_they_came_back_is_out() {
+        let [max, mia] = ["@max:x", "@mia:x"].map(|id| UserId::parse(id).unwrap());
+        let now = 1_000_000_000;
+        let mut book = Book::default();
+        book.words.inside.insert(mia.clone(), 2);
+        book.words.outside.insert(mia.clone(), 1);
+        book.words.at.insert(mia.clone(), now);
+        let by_max = Who::from([(max, "his".to_owned())]);
+        book.through.insert(mia.clone(), by_max);
+
+        // Whoever says it may not have heard yet that they're back.
+        let soon = now + super::HEARD_BY_THEN - 1;
+        book.is_still_out(&mia, soon);
+        assert!(book.words.has(&mia));
+        // The user has let them in.
+        let mut own = book.clone();
+        own.mine.insert(mia.clone());
+        own.is_still_out(&mia, soon + 1);
+        assert!(own.words.has(&mia));
+
+        book.is_still_out(&mia, soon + 1);
+        assert!(!book.words.has(&mia));
+        // Said once more, the same word of Max doesn't bring them back.
+        let mut again = Words::default();
+        again.inside.insert(mia.clone(), 2);
+        again.at.insert(mia.clone(), now);
+        book.words.take_in(&again);
+        assert!(!book.words.has(&mia));
     }
 
     /// The laptop believed somebody whom this device has never seen, and can't pass on who that was.

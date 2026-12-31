@@ -11,7 +11,7 @@ with which the app makes it, or none are taken.
 
 import json
 
-from synapse.module_api.errors import Codes
+from synapse.module_api.errors import Codes, SynapseError
 
 CALL = "org.matrix.msc3401.call.member"
 # Everything that the app keeps in a chat. Whoever may write more than others, or is one of two, could
@@ -66,6 +66,8 @@ EVENTS = {
 LONGEST_CALL = 4 * 1024
 # Each device has one that it uses again. The app keeps no more of one person either.
 MOST_CALLS = 100
+# Of the goodbyes that Synapse sends when a phone has lost its line. The app needs one for each call.
+MOST_GOODBYES = 10
 # Of what isn't encrypted the app only sends deletions, with a signature.
 LONGEST_OPEN = 32 * 1024
 
@@ -121,6 +123,28 @@ class Events:
     def __init__(self, config, api):
         self.api = api
         api.register_spam_checker_callbacks(check_event_for_spam=self.is_bad, user_may_create_room=self.may_make)
+        # Synapse has no other place for these two. tests/server_limits.py notices when a new version does it otherwise.
+        self.later = api._hs.get_delayed_events_handler()
+        self.add_later, self.later.add = self.later.add, self.only_goodbyes
+        self.devices = api._hs.get_device_handler()
+        self.delete_devices, self.devices.delete_devices = self.devices.delete_devices, self.with_proofs
+
+    async def only_goodbyes(self, requester, *, event_type, state_key, content, **others):
+        """Synapse sends these later in somebody's name, also when the device that asked for it was removed since.
+        So nothing goes out like this but that this very device isn't in a call any more."""
+        mine = f"_{requester.user}_{requester.device_id}_m.call"
+        if event_type != CALL or state_key != mine or content:
+            raise SynapseError(403, "Only a goodbye to a call can be sent later", Codes.FORBIDDEN)
+        waiting = await self.api._store.get_all_delayed_events_for_user(requester.user.localpart)
+        if sum(one.state_key == mine for one in waiting) >= MOST_GOODBYES:
+            raise SynapseError(429, "Too many of them are waiting", Codes.LIMIT_EXCEEDED)
+        return await self.add_later(requester, event_type=event_type, state_key=state_key, content=content, **others)
+
+    async def with_proofs(self, user, devices):
+        """With a proof of who somebody is they get a ticket for a call. It lasts an hour, whatever becomes of the
+        device that asked for it."""
+        await self.delete_devices(user, devices)
+        await self.api._store.db_pool.simple_delete("open_id_tokens", {"user_id": user}, "nacre_proofs")
 
     async def may_make(self, user, room):
         """Synapse doesn't show the events of a chat that is being made to `is_bad`."""
