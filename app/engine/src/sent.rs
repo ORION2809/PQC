@@ -144,9 +144,9 @@ impl Engine {
     /// that waited for the line, and was refused then, can't say it anywhere: here it looked sent,
     /// and nobody else ever got it. So it goes by itself as soon as it may.
     ///
-    /// The person said just now that the changed identity of `accepted` is fine, or that they belong
-    /// in a group. The chats with them told that nothing is sent until then, so what waited there for
-    /// that word goes now, messages too.
+    /// The person said just now that the changed identity of `accepted` is fine. The chats with them
+    /// told that nothing is sent until then, so what waited there for that word goes now, messages
+    /// too. What waited because of a stranger in a group goes as soon as there's none.
     pub(crate) async fn send_refused(&self, active: &Active, accepted: Option<&UserId>) {
         let store = active.client.state_store();
         for id in store
@@ -206,10 +206,11 @@ impl Engine {
                     } if crate::timeline::REFUSED.contains(&msg.as_str()) => {
                         let (content, kind) = serialized_event.raw();
                         let content = content.deserialize_as_unchecked::<Value>().ok()?;
-                        let small = belongs_to_another(kind, &content);
-                        let waits = accepted.is_some()
-                            && ["identity_changed", "not_let_in"].contains(&msg.as_str());
-                        (small || waits).then_some((small, send_handle))
+                        // Nobody has to say a word when a stranger has gone, or when it only now
+                        // turns out who let them in. No other look at the chat may have seen them.
+                        let by_itself = belongs_to_another(kind, &content) || msg == "not_let_in";
+                        let waits = accepted.is_some() && msg == "identity_changed";
+                        (by_itself || waits).then_some((by_itself, send_handle))
                     }
                     _ => None,
                 })
@@ -233,7 +234,9 @@ impl Engine {
             if self.is_as_it_should_be(&room, members).await.is_err() {
                 continue;
             }
-            let refused = refused.into_iter().filter(|(small, _)| *small || theirs);
+            let refused = refused
+                .into_iter()
+                .filter(|(by_itself, _)| *by_itself || theirs);
             for (_, one) in refused {
                 if let Err(error) = one.unwedge().await {
                     tracing::warn!("Couldn't send what was refused before: {error}");

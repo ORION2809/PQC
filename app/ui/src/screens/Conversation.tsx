@@ -486,6 +486,7 @@ function Timeline({ room, items, atStart, writable, me, nameOf, called, same, on
   }, [items, atEnd, room.id])
 
   // Whoever reads further up and leaves goes on from there the next time.
+  const saidRead = useRef<string | undefined>(undefined)
   const gotTo = useRef(begin < 0 ? arrived?.id : shown[begin - 1]?.id)
   const readHere = useRef(() => {})
   readHere.current = () => {
@@ -542,14 +543,20 @@ function Timeline({ room, items, atStart, writable, me, nameOf, called, same, on
       away.current = false
       if (!atEnd) return readHere.current()
       gotTo.current = arrived?.id
+      saidRead.current = arrived?.id
       void markRead(room.id)
     }
     read()
-    addEventListener('focus', read)
-    document.addEventListener('visibilitychange', read)
+    // Whoever marks the open chat as unread and comes back to the window later hasn't read it once more.
+    const back = () => {
+      if (!(atEnd && !covered && !wanted && inView() && arrived && saidRead.current === arrived.id)) return read()
+      away.current = false
+    }
+    addEventListener('focus', back)
+    document.addEventListener('visibilitychange', back)
     return () => {
-      removeEventListener('focus', read)
-      document.removeEventListener('visibilitychange', read)
+      removeEventListener('focus', back)
+      document.removeEventListener('visibilitychange', back)
     }
   }, [arrived?.event, atEnd, room.id, covered, Boolean(wanted)])
 

@@ -1,4 +1,5 @@
 // After a while of use everyone stops, the trouble ends, and everything has to be right again.
+import { DatabaseSync } from 'node:sqlite'
 import { until, wait } from './dice.mjs'
 import { rights, TOKEN } from './book.mjs'
 
@@ -6,6 +7,18 @@ import { rights, TOKEN } from './book.mjs'
 const calls = (events) => [...new Map(events.filter((one) => one.type === 'org.matrix.msc3401.call.member').map((one) => [one.key, one])).values()].filter((one) => Object.keys(one.content).length).map((one) => `${one.key} since ${new Date(one.at).toISOString().slice(11, 19)}`)
 /** Changes that the app itself shows as a line of their own. */
 const plain = (text) => text.replace(/\s+/g, ' ').trim()
+
+/** In which of a person's backups a key is, and which backups they have had. */
+function inBackup(world, user, session) {
+  let db
+  try {
+    db = new DatabaseSync(world.db, { readOnly: true })
+    return {
+      in: db.prepare('SELECT version FROM e2e_room_keys WHERE user_id = ? AND session_id = ?').all(user, session ?? '').map((one) => one.version),
+      all: db.prepare('SELECT version, deleted, (SELECT count(*) FROM e2e_room_keys k WHERE k.user_id = v.user_id AND k.version = v.version) AS keys FROM e2e_room_keys_versions v WHERE user_id = ?').all(user).map((one) => `${one.version}: ${one.keys}${one.deleted ? ' deleted' : ''}`),
+    }
+  } catch (error) { return String(error).slice(0, 80) } finally { db?.close() }
+}
 
 /**
  * @returns findings: { check, words, seen, room, device, private }
@@ -136,7 +149,7 @@ export async function check({ world, book, people, note, shots }) {
           if (before && g.approved - sent.at < 30_000) continue
           // The app leaves those out from before the chat was deleted. Another device of theirs can have been told later.
           if (!before && sent && wentOut(room, user, sent.at + 5000)) { add('unreadable-again', 'After a new invitation, messages stand there that were deleted with the chat', { ...where, seen: { event: one.event, at: sent.at, sender: sender?.id, ways: events.filter((other) => other.type === 'm.room.member' && other.key === user).slice(-8).map((other) => [other.at, other.content.membership, other.sender === user ? 'own' : 'others']), key: g.keyStory?.(sent.content.session_id, user) } }); continue }
-          add(before ? 'unreadable-history' : right?.since < 15_000 ? 'unreadable-new-member' : 'unreadable', `A message can’t be opened: “This device doesn’t have the key for this message”${before ? ' (sent before this device was signed in)' : right?.since < 15_000 ? ' (sent just after this person was invited)' : ''}`, { ...where, seen: { event: one.event, at: sent?.at, afterJoining: right?.since, sender: sender?.id, senderDevices: sender?.gadgets.length, mine: g.approved, fullDisk: g.diskFull ?? null, from: sent?.content.device_id ?? null, session: sent?.content.session_id?.slice(0, 8), before: events.filter((other) => other.content.session_id === sent?.content.session_id && other.at < sent.at).length, key: { theirs: (sender?.gadgets ?? []).map((other) => other.keyStory?.(sent?.content.session_id, user)), mine: g.keyStory?.(sent?.content.session_id, user) }, theirs: (sender?.gadgets ?? []).map((other) => [other.name, other.approved ?? null, other.aboutKeys?.(sent?.at)]), log: g.aboutKeys?.(sent?.at) } })
+          add(before ? 'unreadable-history' : right?.since < 15_000 ? 'unreadable-new-member' : 'unreadable', `A message can’t be opened: “This device doesn’t have the key for this message”${before ? ' (sent before this device was signed in)' : right?.since < 15_000 ? ' (sent just after this person was invited)' : ''}`, { ...where, seen: { event: one.event, at: sent?.at, afterJoining: right?.since, sender: sender?.id, senderDevices: sender?.gadgets.length, mine: g.approved, fullDisk: g.diskFull ?? null, from: sent?.content.device_id ?? null, session: sent?.content.session_id?.slice(0, 8), before: events.filter((other) => other.content.session_id === sent?.content.session_id && other.at < sent.at).length, key: { theirs: (sender?.gadgets ?? []).map((other) => other.keyStory?.(sent?.content.session_id, user)), mine: g.keyStory?.(sent?.content.session_id, user), saved: inBackup(world, user, sent?.content.session_id) }, signedIn: g.signedIn, theirs: (sender?.gadgets ?? []).map((other) => [other.name, other.approved ?? null, other.aboutKeys?.(sent?.at)]), log: g.aboutKeys?.(sent?.at) } })
         }
         if (one.warning) add('warning', `A message carries a warning: ${one.warning}`, { ...where, seen: { event: one.event, sender: sent?.sender } })
       }
@@ -211,7 +224,9 @@ export async function check({ world, book, people, note, shots }) {
         const outside = left(one.room, g.owner.user, one.edited) || (one.edited && wentOut(one.room, g.owner.user, one.edited))
         // Words that a full disk gave back stand in the box, and go out with what is written next.
         const together = (message.text.match(/#[0-9a-z]{6}\b/g) ?? []).length > 1
-        if (!outside && !wentAway && !together && alive.includes(message.event) && !one.file && one.sent === 1 && !right.some((text) => plain(text) === plain(message.text))) add('text-differs', 'A message doesn’t say what its writer wrote last', { room: one.room, device: g.name, whose: one.changedOn, seen: { shows: message.text.slice(0, 90), wrote: one.text.slice(0, 90), edited: one.edited ?? null } })
+        // As with a message: written in the last moments of a phone that is gone, and its keys with it.
+        const phoneWent = g.approved > one.edited && g.approved - one.edited < 30_000
+        if (!outside && !wentAway && !phoneWent && !together && alive.includes(message.event) && !one.file && one.sent === 1 && !right.some((text) => plain(text) === plain(message.text))) add('text-differs', 'A message doesn’t say what its writer wrote last', { room: one.room, device: g.name, whose: one.changedOn, seen: { shows: message.text.slice(0, 90), wrote: one.text.slice(0, 90), edited: one.edited ?? null, signedIn: g.signedIn, edits: events.filter((other) => other.relation === 'm.replace' && Math.abs(other.at - one.edited) < 5000).map((other) => ({ event: other.id, by: other.sender, from: other.content.device_id, mine: g.keyStory?.(other.content.session_id, g.owner.user), saved: inBackup(world, g.owner.user, other.content.session_id) })) } })
       }
       // Nor in a quote.
       if (one.gone?.size && alive.length === 0 && !shown.get(g).get(one.room).undecided) for (const message of shown.get(g).get(one.room)) if (message.quote?.includes(`#${one.token}`) && !left(one.room, g.owner.user, one.deleted?.at)) add('deleted-in-quote', 'A deleted message can still be read in the answer to it', { room: one.room, device: g.name, seen: { token: one.token, quote: message.quote.slice(0, 60), reply: message.event, went: truth.get(one.room)?.filter((event) => event.type === 'm.room.member' && event.key === g.owner.user).map((event) => [event.at, event.content.membership]), deleted: one.deleted } })

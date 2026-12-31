@@ -169,6 +169,8 @@ pub(crate) struct OpenCall {
     rings: Mutex<Option<OwnedEventId>>,
     /// To look at once who is still in it.
     look: Arc<Notify>,
+    /// To see at once whether the server still has this device in it.
+    back: Arc<Notify>,
 }
 
 /// Which visit each device in the call is there for, as the chat says. The server could write something
@@ -346,6 +348,8 @@ impl Engine {
             "calls.ticket" => {
                 let open = active.call.lock().await.clone();
                 let open = open.ok_or_else(|| Error::not_found("call"))?;
+                // After a long break the server has taken this device out, and nobody gives it a key.
+                open.back.notify_one();
                 let ticket = self
                     .ticket(&active, &open.room, &open.call, &open.me)
                     .await?;
@@ -488,6 +492,7 @@ impl Engine {
             goodbye: Default::default(),
             rings: Default::default(),
             look: Default::default(),
+            back: Default::default(),
         });
         still()?;
         *active.call.lock().await = Some(open.clone());
@@ -629,11 +634,11 @@ impl Engine {
         let kept = open.goodbye.clone();
         let keep = move |id: &str| *kept.lock().expect("not poisoned") = Some(id.to_owned());
         let (room, me) = (open.room.clone(), open.me.clone());
-        let call = Arc::downgrade(open);
+        let (call, back) = (Arc::downgrade(open), open.back.clone());
         let mut said = Instant::now();
         let task = tokio::spawn(async move {
             loop {
-                tokio::time::sleep(GONE_AFTER / 3).await;
+                let _ = tokio::time::timeout(GONE_AFTER / 3, back.notified()).await;
                 let refreshed = match &delay_id {
                     Some(id) => {
                         let id = id.clone();

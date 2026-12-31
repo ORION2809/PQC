@@ -1322,8 +1322,20 @@ impl<P: RoomDataProvider> TimelineController<P> {
                     }
                 };
 
-                self.handle_local_event(echo.transaction_id.clone(), content, Some(send_handle))
+                // It can have been among the echoes at the start already, when it was
+                // written at the same moment.
+                let is_there = self.state.read().await.items.iter().any(|item| {
+                    item.as_event()
+                        .is_some_and(|item| item.transaction_id() == Some(&echo.transaction_id))
+                });
+                if !is_there {
+                    self.handle_local_event(
+                        echo.transaction_id.clone(),
+                        content,
+                        Some(send_handle),
+                    )
                     .await;
+                }
 
                 if let Some(send_error) = send_error {
                     self.update_event_send_state(

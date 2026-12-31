@@ -103,6 +103,7 @@ export async function cast(out, { seed = 1, offset = 0, skews = {}, heard = () =
     await page.getByRole('heading', { name: 'Chats' }).waitFor({ timeout: 60_000 })
     g.since = Date.now()
     g.approved = book.now()
+    ;(g.signedIn ??= []).push(g.approved)
   }
   async function another(owner, size, name, approve = true) {
     const one = await gadget(owner, size, name)

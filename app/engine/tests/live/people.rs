@@ -765,3 +765,48 @@ async fn the_server_is_asked_about_a_stranger_once() {
     // Once for each of the two who may let people in.
     assert!(asked.load(Ordering::Relaxed) <= 2, "{asked:?}");
 }
+
+/// It was written without a line, and refused once the line was back. When the stranger has gone, nobody
+/// has to press “Try again”.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waited_because_of_a_stranger_goes_when_they_have_gone() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let ((alice, alice_id, _), (bob, bob_id, _), (eve, eve_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&line.address, "bob"),
+        register(&server, "eve")
+    );
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    assert_eq!(says(&bob, &room, "Hello Alice").await, "fine");
+    alice.sees(&room, "Hello Alice").await;
+
+    line.set(|path| path.contains("/send/").then(|| (502, json!({}))));
+    assert_eq!(says(&bob, &room, "Not for Eve").await, "fine");
+    let forged = ByHand::new(&server, &alice_id).await;
+    let invite = json!({ "user_id": eve_id });
+    forged
+        .ask("POST", &format!("rooms/{room}/invite"), invite)
+        .await;
+    comes(&eve, &room).await;
+    are_there(&[&alice, &bob], &room, 3).await;
+    line.set(|_| None);
+    bob.until(
+        "that it isn't sent",
+        "timeline.open",
+        json!({ "room": room }),
+        |chat| {
+            let all = chat["items"].as_array().unwrap();
+            all.iter().any(|item| item["problem"] == "not_let_in")
+        },
+    )
+    .await;
+    never_reads(&eve, &room, "Not for Eve").await;
+    never_reads(&alice, &room, "Not for Eve").await;
+
+    alice
+        .run("rooms.remove", json!({ "room": room, "user": eve_id }))
+        .await;
+    alice.sees(&room, "Not for Eve").await;
+    never_reads(&eve, &room, "Not for Eve").await;
+}

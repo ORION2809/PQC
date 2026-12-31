@@ -187,7 +187,16 @@ impl Engine {
                     existing = accept_from(&active, &user).await;
                 }
                 let room = match existing {
-                    Some(room) => room,
+                    Some(room) => {
+                        // Whoever begins it again looks for it in the list from now on.
+                        let tags = room.tags().await.ok().flatten().unwrap_or_default();
+                        if tags.contains_key(&archived())
+                            && let Err(error) = room.remove_tag(archived()).await
+                        {
+                            tracing::info!("A chat stays in the archive: {error}");
+                        }
+                        room
+                    }
                     None => {
                         change_begun(client, |all| all.push(user.clone())).await;
                         let made = create(client, None, None, vec![user.clone()]).await;
@@ -1575,6 +1584,16 @@ async fn summary(room: &Room) -> Value {
         _ => false,
     };
 
+    // A muted chat names nobody, so a call that nobody answered has to be found another way.
+    let missed = muted && !over && preview["content"]["kind"] == "call" && preview["own"] != true;
+    let mentions = if over {
+        0
+    } else if missed && is_after_what_was_read(room, at).await {
+        1
+    } else {
+        room.num_unread_mentions()
+    };
+
     json!({
         "id": room.room_id(),
         "name": long("the name of a chat", name(room)).await,
@@ -1589,7 +1608,7 @@ async fn summary(room: &Room) -> Value {
         "encrypted": room.encryption_state().is_encrypted(),
         // The server takes no word any more on what was read in a chat that is over.
         "unread": if over { 0 } else { room.num_unread_messages() },
-        "mentions": if over { 0 } else { room.num_unread_mentions() },
+        "mentions": mentions,
         "marked_unread": !over && room.is_marked_unread(),
         "pinned": tags.contains_key(&TagName::Favorite),
         "archived": tags.contains_key(&archived()),
@@ -1600,6 +1619,15 @@ async fn summary(room: &Room) -> Value {
         "at": at.map(crate::disappearing::sane),
         "quiet": quiet,
     })
+}
+
+async fn is_after_what_was_read(room: &Room, at: Option<u64>) -> bool {
+    let Some(last) = room.read_receipts().latest_active else {
+        return true;
+    };
+    let read = crate::disappearing::on_this_device(room, &last.event_id).await;
+    let read = read.and_then(|event| event.timestamp().map(|at| at.get().into()));
+    read.zip(at).is_none_or(|(read, at): (u64, u64)| read < at)
 }
 
 pub(crate) async fn name(room: &Room) -> String {

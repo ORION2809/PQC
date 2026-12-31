@@ -173,7 +173,7 @@ export function demo(deliver: Deliver, scene: string) {
       const group = params.has('group')
       call.set({
         room: group ? '!club' : '!tomas', name: group ? 'Boat club' : 'Tomás Reyes', avatar: null, direct: !group, contact: group ? null : who('tomas').user_id,
-        names: Object.fromEntries(Object.values(PEOPLE).map((person) => [person.user_id, person.name!])), call: 'demo', status: 'on', since: now - 129_000, mic: true, camera: false, screen: false, small: params.has('small'),
+        names: Object.fromEntries(Object.values(PEOPLE).map((person) => [person.user_id, person.name!])), calls: false, call: 'demo', status: 'on', since: now - 129_000, mic: true, camera: false, screen: false, small: params.has('small'),
         seats: group ? [seat('mira'), seat('ines', { speaking: true }), seat('tomas'), seat('olaf', { muted: true }), seat('amara', { weak: true })] : [seat('mira'), seat('tomas', { speaking: true })],
       })
     }

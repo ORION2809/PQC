@@ -929,8 +929,19 @@ impl RoomSendQueue {
         &self,
     ) -> Result<(Vec<LocalEcho>, broadcast::Receiver<RoomSendQueueUpdate>), RoomSendQueueError>
     {
-        let local_echoes = self.inner.queue.local_echoes(self).await?;
+        // An update that comes while the echoes are read would be in neither of the
+        // two, and a message would seem to be on its way for ever. So listen first, and
+        // read once more if something came meanwhile.
+        for _ in 0..5 {
+            let updates = self.inner.update_sender.subscribe();
+            let local_echoes = self.inner.queue.local_echoes(self).await?;
+            if updates.is_empty() {
+                return Ok((local_echoes, updates));
+            }
+        }
 
+        // It's very busy. What comes during this look is rather lost than told twice.
+        let local_echoes = self.inner.queue.local_echoes(self).await?;
         Ok((local_echoes, self.inner.update_sender.subscribe()))
     }
 

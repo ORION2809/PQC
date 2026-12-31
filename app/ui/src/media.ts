@@ -339,7 +339,7 @@ export const inUse = () =>
 /** What helps when the system doesn't give a microphone or a camera. Allowing it only does if it was that. */
 export function whyNot(what: 'microphone' | 'camera', error: unknown, allow = `Allow the ${what} for Nacre in your system’s settings.`): string {
   const name = (error as Error | undefined)?.name ?? ''
-  if (name === 'NotFoundError') return `No ${what} was found. Connect one and try again.`
+  if (['NotFoundError', 'OverconstrainedError'].includes(name)) return `No ${what} was found. Connect one and try again.`
   if (['NotReadableError', 'AbortError'].includes(name)) return `The ${what} doesn’t answer. Another app may be using it.`
   return allow
 }
