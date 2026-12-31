@@ -409,6 +409,13 @@ async function switchOn(room: Room) {
   return without
 }
 
+/** What the person switches off at this moment. The news of it can come after they pressed once more. */
+const muting = new Set<Track.Source>()
+const mute = <T>(source: Track.Source, work: Promise<T>) => {
+  muting.add(source)
+  return work.finally(() => muting.delete(source))
+}
+
 /** What the camera of one connection is doing. One step after the other, or it would be opened twice. */
 let cameraWork: { room: Room; work: Promise<unknown> } | null = null
 /**
@@ -420,7 +427,8 @@ function turnCamera(room: Room, on: boolean) {
   const step = async () => {
     // Pressed once more meanwhile.
     if (on !== wanted.camera) return
-    if (!on || me.getTrackPublication(Track.Source.Camera)) return void (await me.setCameraEnabled(on))
+    if (!on) return void (await mute(Track.Source.Camera, me.setCameraEnabled(false)))
+    if (me.getTrackPublication(Track.Source.Camera)) return void (await me.setCameraEnabled(true))
     const tracks = await me.createTracks({ video: true })
     const off = () => tracks.forEach((track) => track.stop())
     if (live?.room !== room || !wanted.camera) return off()
@@ -513,7 +521,8 @@ async function connect(ticket: Ticket) {
   changes.forEach((event) => room.on(event, look))
   // The media server can mute us, and LiveKit lets it take that back. Here only the person can.
   room.on(RoomEvent.TrackMuted, (track, person) => {
-    if (!person.isLocal) return
+    // The person did it, and can want it back on by now.
+    if (!person.isLocal || muting.has(track.source)) return
     const { mic, camera } = wanted
     if (track.source === Track.Source.Microphone) wanted.mic = false
     if (track.source === Track.Source.Camera) wanted.camera = false
@@ -753,7 +762,8 @@ export async function setMic(on: boolean) {
   switched++
   wanted.mic = on
   if (later({ mic: on }) && (on || !live)) return
-  await attempt(whileSwitching(live!.room.localParticipant.setMicrophoneEnabled(on)).catch((error) => {
+  const work = live!.room.localParticipant.setMicrophoneEnabled(on)
+  await attempt(whileSwitching(on ? work : mute(Track.Source.Microphone, work)).catch((error) => {
     throw { message: whyNot('microphone', error) }
   }))
   look()
