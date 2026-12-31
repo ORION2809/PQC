@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{Between, ByHand, Device, chat, forger::Liar, group, register, server};
+use super::{Between, ByHand, Device, ask, chat, forger::Liar, group, register, server, token_of};
 
 /// Wherever the server says what somebody is called.
 fn swap(answer: &mut Value, one: &str, other: &str) {
@@ -275,4 +275,104 @@ async fn the_name_of_a_group_doesnt_get_lost() {
         .await;
     bob.run("rooms.leave", json!({ "room": room })).await;
     says_the_name(&alices, &room, "The boat").await;
+}
+
+/// Bob hasn't looked at the group yet when its only admin leaves. Whoever is admin then gives it another
+/// name.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_admin_can_give_a_group_another_name() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let made = json!({ "name": "Crew", "people": [bob_id, carol_id] });
+    let made = alice.run("rooms.start_group", made).await;
+    let room = made["room"].as_str().unwrap().to_owned();
+    let there = json!({ "room": room });
+    super::people::comes(&carol, &room).await;
+    bob.until("the invitation", "rooms.list", json!({}), |list| {
+        let all = list["rooms"].as_array().unwrap();
+        all.iter().any(|one| one["id"] == *room)
+    })
+    .await;
+    bob.run("rooms.accept", there.clone()).await;
+    let are_there = |many: usize| {
+        move |info: &Value| {
+            let all = info["people"].as_array().unwrap();
+            all.iter().filter(|one| one["invited"] == false).count() == many
+        }
+    };
+    alice
+        .until("everyone", "rooms.info", there.clone(), are_there(3))
+        .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    alice.run("rooms.leave", there.clone()).await;
+    carol
+        .until(
+            "that Alice is gone",
+            "rooms.info",
+            there.clone(),
+            are_there(2),
+        )
+        .await;
+    carol
+        .run("rooms.change", json!({ "room": room, "name": "Not alone" }))
+        .await;
+    for one in [&carol, &bob] {
+        one.until("the new name", "rooms.info", there.clone(), |info| {
+            info["name"] == "Not alone"
+        })
+        .await;
+        let strangers = one.run("rooms.strangers", there.clone()).await;
+        assert_eq!(strangers["people"], json!([]));
+    }
+}
+
+/// Bob is no admin, and his server lets him give the group another name all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_may_not_name_a_group_doesnt_name_it_for_others() {
+    let Some(server) = server() else { return };
+    let to_bob = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&to_bob.address, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    says(&bob, &room, "Hello").await;
+    alice.sees(&room, "Hello").await;
+    let token = token_of(&server, &bob_id).await;
+    let signed = async || {
+        let words = format!("/rooms/{room}/state/io.github.orion2809.people/{bob_id}");
+        ask(&server, &token, &words).await.1.to_string()
+    };
+    let before = signed().await;
+
+    to_bob.set(|request| {
+        let is_name = request.contains("/state/m.room.name");
+        is_name.then(|| (200, json!({ "event_id": "$somewhere" })))
+    });
+    bob.run("rooms.change", json!({ "room": room, "name": "Board" }))
+        .await;
+    // He signed it.
+    let since = Instant::now();
+    loop {
+        let now = signed().await;
+        if now != before && now.contains("Board") {
+            break;
+        }
+        assert!(since.elapsed() < Duration::from_secs(20), "{now}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    says(&bob, &room, "Welcome to the board").await;
+    for one in [&alice, &carol] {
+        one.sees(&room, "Welcome to the board").await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    for one in [&alice, &carol] {
+        let info = one.run("rooms.info", json!({ "room": room })).await;
+        assert_eq!(info["name"], "Crew", "{info:#}");
+    }
 }

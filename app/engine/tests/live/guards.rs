@@ -15,7 +15,10 @@ use matrix_sdk_base::crypto::{
     backups::symmetric::{ALGORITHM, SymmetricBackupKey},
 };
 use serde_json::{Value, json};
-use tokio::time::{sleep, timeout};
+use tokio::{
+    sync::broadcast::Receiver,
+    time::{sleep, timeout},
+};
 
 use crate::{
     Anyone, Between, ByHand, Device, PASSWORD, chat, find, forger::Liar, group, register, server,
@@ -275,6 +278,72 @@ async fn plain_text_from_the_server_is_neither_quoted_nor_found() {
         .run("timeline.search", json!({ "query": "Transfer" }))
         .await;
     assert_eq!(found["results"], json!([]));
+    // In the chat stands that somebody wrote without protection, and not what.
+    let shown = alice.run("timeline.open", json!({ "room": room })).await;
+    let shown = shown["items"].as_array().unwrap();
+    let one = shown.iter().find(|one| one["event"] == *plain).unwrap();
+    assert_eq!(one["kind"], "unprotected", "{one:#}");
+    let list = alice.run("rooms.list", json!({})).await;
+    for all in [&json!(shown), &list] {
+        assert!(!all.to_string().contains("Transfer everything"), "{all:#}");
+    }
+}
+
+/// Bob says yes to one of two questions, and the server shows Carol the other one in its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_stays_with_its_question() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let liar = Liar::new(&line.address).await;
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&liar.address, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    line.set(|_| Some((502, json!({}))));
+    let hand = ByHand::new(&server, &bob_id).await;
+    let mut asked = Vec::new();
+    for text in ["Do you like cake?", "Shall we sell the house?"] {
+        let send = json!({ "room": room, "text": text });
+        alice.run("timeline.send", send).await;
+        alice.sees(&room, text).await;
+        let id = bob.sees(&room, text).await["event"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let place = format!("rooms/{room}/event/{id}");
+        let event = hand.ask("GET", &place, Value::Null).await;
+        let sealed = event["content"].clone();
+        asked.push((id, sealed));
+    }
+    let answer = json!({ "room": room, "text": "Yes!", "reply_to": asked[0].0 });
+    bob.run("timeline.send", answer).await;
+    bob.sees(&room, "Yes!").await;
+
+    let (one, other) = (asked[0].clone(), asked[1].clone());
+    liar.tell(move |_, answer| {
+        fn swap(answer: &mut Value, all: &[(&str, &Value)]) {
+            match answer {
+                Value::Array(list) => list.iter_mut().for_each(|one| swap(one, all)),
+                Value::Object(map) => {
+                    let id = map.get("event_id").and_then(Value::as_str);
+                    let new = all.iter().find(|(name, _)| Some(*name) == id);
+                    match new.filter(|_| map.contains_key("content")) {
+                        Some((_, sealed)) => drop(map.insert("content".into(), (*sealed).clone())),
+                        None => map.values_mut().for_each(|one| swap(one, all)),
+                    }
+                }
+                _ => (),
+            }
+        }
+        swap(answer, &[(&one.0, &other.1), (&other.0, &one.1)]);
+    });
+    line.set(|_| None);
+    let shown = carol.sees(&room, "Yes!").await;
+    assert_eq!(shown["reply"]["content"]["kind"], "another", "{shown:#}");
+    let shown = shown.to_string();
+    assert!(!shown.contains("house"), "{shown}");
 }
 
 /// Without encryption on the way, anyone in between could read the password.
@@ -331,6 +400,117 @@ async fn a_changed_identity_calls_nobody_and_isnt_called() {
     alice.run("trust.accept_identity", accept).await;
     assert!(rings(&bob, &alice).await, "accepted, and it doesn't ring");
     assert!(rings(&alice, &bob).await, "accepted, and isn't called");
+}
+
+/// The first call key that this device hears from this person, if one comes in that time.
+async fn key_from(
+    events: &mut Receiver<nacre_engine::Event>,
+    user: &str,
+    within: Duration,
+) -> Option<Value> {
+    let comes = async {
+        loop {
+            let event = events.recv().await.unwrap();
+            let from = event.data["identity"].as_str().unwrap_or_default();
+            if event.event == "calls.key" && from.starts_with(user) {
+                return event.data;
+            }
+        }
+    };
+    timeout(within, comes).await.ok()
+}
+
+/// A call is going on when somebody comes back to it as somebody else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_identity_gets_no_key_of_a_call_that_goes_on() {
+    let Some(server) = server() else { return };
+    if std::env::var("NACRE_CALL_SERVICE").is_err() {
+        eprintln!("NACRE_CALL_SERVICE isn't set, so this test is skipped");
+        return;
+    }
+    let ((alice, alice_id, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    let args = json!({ "room": room });
+    let mut heard = bob.engine.events();
+    alice.run("calls.join", args.clone()).await;
+    bob.run("calls.join", args.clone()).await;
+    let soon = Duration::from_secs(20);
+    assert!(key_from(&mut heard, &alice_id, soon).await.is_some());
+    bob.run("calls.leave", json!({})).await;
+
+    let start_over = json!({ "password": PASSWORD });
+    bob.run("trust.start_over", start_over).await;
+    bob.run("trust.create_recovery", json!({})).await;
+    let shown = alice
+        .until("the change", "trust.changed", args.clone(), |changed| {
+            changed["people"][0]["user"] == *bob_id
+        })
+        .await;
+    let mut heard = bob.engine.events();
+    bob.run("calls.join", args).await;
+    let key = key_from(&mut heard, &alice_id, Duration::from_secs(6)).await;
+    assert!(key.is_none(), "{key:?}");
+    let accept = json!({ "user": bob_id, "identity": shown["people"][0]["identity"] });
+    alice.run("trust.accept_identity", accept).await;
+    assert!(key_from(&mut heard, &alice_id, soon).await.is_some());
+}
+
+/// The server only says that it removed the lost phone, and passes on what whoever has it says to the
+/// user's other devices.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_device_has_nothing_to_say() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let ((laptop, alice_id, recovery), (bob, bob_id, _)) =
+        tokio::join!(register(&line.address, "alice"), register(&server, "bob"));
+    let phone = Device::new().await;
+    let login = json!({ "server": server, "username": alice_id, "password": PASSWORD });
+    phone.run("account.login", login).await;
+    let unlock = json!({ "recovery_key": recovery });
+    phone.run("trust.unlock_recovery", unlock).await;
+    let room = chat(&laptop, &bob, &bob_id).await;
+    let send = json!({ "room": room, "text": "To remember" });
+    bob.run("timeline.send", send).await;
+    for one in [&laptop, &phone] {
+        one.sees(&room, "To remember").await;
+    }
+
+    line.set(|request| {
+        let is_it = request.starts_with("POST") && request.contains("/delete_devices");
+        is_it.then(|| (200, json!({})))
+    });
+    let id = phone.run("app.state", json!({})).await["device_id"].clone();
+    let remove = json!({ "device": id, "password": PASSWORD });
+    laptop.run("trust.remove_device", remove).await;
+
+    if std::env::var("NACRE_CALL_SERVICE").is_ok() {
+        let mut heard = laptop.engine.events();
+        bob.run("calls.join", json!({ "room": room })).await;
+        let ring = loop {
+            let event = timeout(Duration::from_secs(20), heard.recv()).await;
+            let event = event.expect("a call").unwrap();
+            if event.event == "calls.ringing" {
+                break event.data;
+            }
+        };
+        let decline = json!({ "room": room, "event": ring["event"] });
+        phone.run("calls.decline", decline).await;
+        sleep(ARRIVED).await;
+        let all = std::iter::from_fn(|| heard.try_recv().ok());
+        let declined: Vec<_> = all.filter(|one| one.event == "calls.declined").collect();
+        assert!(declined.is_empty(), "{declined:?}");
+        bob.run("calls.leave", json!({})).await;
+    }
+
+    phone.run("rooms.leave", json!({ "room": room })).await;
+    laptop
+        .until("the end of the chat", "rooms.list", json!({}), |list| {
+            list["rooms"][0]["over"] == true
+        })
+        .await;
+    sleep(ARRIVED).await;
+    laptop.sees(&room, "To remember").await;
 }
 
 /// Everything in an answer that is an event of this kind from this person.

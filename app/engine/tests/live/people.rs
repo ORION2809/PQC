@@ -6,14 +6,16 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use matrix_sdk::{SqliteStateStore, StateStore};
 use nacre_engine::vault::Vault;
 use serde_json::{Value, json};
 
-use super::{ByHand, Device, PASSWORD, find, forger::Liar, group, register, server};
+use super::{
+    Anyone, Between, ByHand, Device, PASSWORD, find, forger::Liar, group, register, server,
+};
 
 async fn code(device: &Device, command: &str, args: Value) -> &'static str {
     match device.engine.dispatch(command, args).await {
@@ -282,6 +284,79 @@ async fn the_server_cant_hide_that_somebody_is_out() {
     assert_eq!(says(&bob, &room, "Not for them").await, "not_let_in");
 }
 
+/// Mallory is no admin, and tells everybody that Bob is out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_cant_say_that_somebody_is_out() {
+    let Some(server) = server() else { return };
+    let ((alice, _, _), (bob, bob_id, _), mallory) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        Anyone::new(&server)
+    );
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    let invite = json!({ "room": room, "user": mallory.user });
+    alice.run("rooms.invite", invite).await;
+    mallory.join(&room).await;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let out = json!({ "user": bob_id, "at": now.as_millis() as u64 });
+    mallory.send(&room, "io.github.orion2809.out", out).await;
+    let words = json!({ "msgtype": "m.text", "body": "Bob is out" });
+    mallory.send(&room, "m.room.message", words).await;
+    alice.sees(&room, "Bob is out").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    all_belong(&alice, &room).await;
+    assert_eq!(says(&alice, &room, "No, he isn't").await, "fine");
+    bob.sees(&room, "No, he isn't").await;
+}
+
+/// Somebody came and went twice, and the admin who invites them now has heard of it only once.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admin_who_was_away_can_invite_somebody_again() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&line.address, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    let admin = json!({ "room": room, "user": bob_id, "admin": true });
+    alice.run("rooms.set_role", admin).await;
+    let there = json!({ "room": room });
+    bob.until("his role", "rooms.info", there, |info| {
+        let all = info["people"].as_array().unwrap();
+        all.iter()
+            .any(|one| one["user_id"] == *bob_id && one["admin"] == true)
+    })
+    .await;
+
+    // He's away, and so much is said meanwhile that he gets only the end of it.
+    line.set(|_| Some((502, json!({}))));
+    let who = json!({ "room": room, "user": carol_id });
+    for _ in 0..2 {
+        alice.run("rooms.remove", who.clone()).await;
+        alice.run("rooms.invite", who.clone()).await;
+        comes(&carol, &room).await;
+    }
+    alice.run("rooms.remove", who.clone()).await;
+    for number in 0..30 {
+        assert_eq!(
+            says(&alice, &room, &format!("Number {number}")).await,
+            "fine"
+        );
+    }
+    line.set(|_| None);
+    are_there(&[&bob], &room, 2).await;
+
+    bob.run("rooms.invite", who).await;
+    comes(&carol, &room).await;
+    are_there(&[&alice, &bob], &room, 3).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    all_belong(&alice, &room).await;
+    assert_eq!(says(&alice, &room, "Welcome back").await, "fine");
+    carol.sees(&room, "Welcome back").await;
+}
+
 /// The other devices of someone who accepted an invitation didn't see it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_device_knows_who_belongs_in_a_group() {
@@ -462,6 +537,57 @@ async fn whoever_joins_hears_from_the_others_who_somebody_is() {
     assert_eq!(changed["people"], json!([]));
     assert_eq!(says(&bob, &room, "I asked you").await, "fine");
     carol.sees(&room, "I asked you").await;
+}
+
+/// Carol has other keys, and Bob hasn't looked at that yet. So he doesn't tell the others that it's her.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_vouches_for_a_change_they_havent_looked_at() {
+    let Some(server) = server() else { return };
+    let ((bob, bob_id, _), (carol, carol_id, _), (dave, dave_id, _), (_, eve_id, _)) = tokio::join!(
+        register(&server, "bob"),
+        register(&server, "carol"),
+        register(&server, "dave"),
+        register(&server, "eve")
+    );
+    let room = group(&bob, &[(&carol, &carol_id)]).await;
+    let hand = ByHand::new(&server, &bob_id).await;
+    // As whom Bob knows Carol, once he has let in this person.
+    let carols = async |somebody: &str| {
+        let words = format!("rooms/{room}/state/io.github.orion2809.people/{bob_id}");
+        let since = Instant::now();
+        loop {
+            let said = hand.ask("GET", &words, json!({})).await;
+            let said: Value = serde_json::from_str(said["words"].as_str().unwrap()).unwrap();
+            if said["people"][somebody].is_array() {
+                return said["people"][&carol_id][3].clone();
+            }
+            assert!(since.elapsed() < Duration::from_secs(20), "{said:#}");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    let first = carols(&carol_id).await;
+    assert!(first != "", "{first}");
+
+    let start_over = json!({ "password": PASSWORD });
+    carol.run("trust.start_over", start_over).await;
+    carol.run("trust.create_recovery", json!({})).await;
+    let args = json!({ "room": room });
+    let shown = bob
+        .until("the other Carol", "trust.changed", args, |changed| {
+            changed["people"][0]["user"] == *carol_id
+        })
+        .await;
+    let invite = |user: &str| json!({ "room": room, "user": user });
+    bob.run("rooms.invite", invite(&dave_id)).await;
+    let now = carols(&dave_id).await;
+    assert!(now == "" || now == first, "{now}");
+    comes(&dave, &room).await;
+
+    let accept = json!({ "user": carol_id, "identity": shown["people"][0]["identity"] });
+    bob.run("trust.accept_identity", accept).await;
+    bob.run("rooms.invite", invite(&eve_id)).await;
+    let now = carols(&eve_id).await;
+    assert!(now != "" && now != first, "{now}");
 }
 
 /// Looking at a group with somebody whom nobody let in must not ask the server the same again and again.

@@ -511,7 +511,22 @@ pub(crate) async fn when_they_went(room: &Room, user: &UserId) -> u64 {
 }
 
 /// This user wants these people in the chat.
+///
+/// First the server is asked what the others said. If somebody came and went more often than this device
+/// has heard so far, its word would be an old one for everybody else.
 pub(crate) async fn let_in(room: &Room, people: &[OwnedUserId]) -> Result<()> {
+    let known: Book = load(&room.client(), &key(room)).await?;
+    // A group that's just being made has nobody who could have said anything.
+    if known != Book::default() {
+        let heard = async { learn_from(room, ask_for_words(room, people).await?).await };
+        if let Err(error) = heard.await {
+            tracing::warn!("What the others said about a chat can't be read now: {error}");
+        }
+    }
+    note_let_in(room, people).await
+}
+
+async fn note_let_in(room: &Room, people: &[OwnedUserId]) -> Result<()> {
     let known: Book = load(&room.client(), &key(room)).await?;
     let mut left = BTreeMap::new();
     for user in people.iter().filter(|user| known.words.most(user) > 0) {
@@ -752,8 +767,8 @@ async fn learn_from(room: &Room, words: BTreeMap<OwnedUserId, Signed>) -> Result
     }
     all.retain(|(place, _, signed)| book.read.get(place) != Some(&signed.name()));
 
-    let seen = room.members_no_sync(RoomMemberships::all()).await?;
-    let seen: BTreeSet<_> = seen.iter().map(|one| one.user_id().to_owned()).collect();
+    let mut seen = everyone_seen(room).await?;
+    let mut are_all_here = room.are_members_synced();
     // Each one can bring others in who have something to say.
     loop {
         let next = all.iter().position(|(place, user, signed)| {
@@ -765,6 +780,15 @@ async fn learn_from(room: &Room, words: BTreeMap<OwnedUserId, Signed>) -> Result
             tracing::warn!("Nobody knows whether {user} said who is in a chat");
             continue;
         };
+        // Whoever has just come into a group has seen only some of the others. These words may not count
+        // any more later on, when the person who said them is gone.
+        if user != own && !are_all_here && said.clone().only_about(&seen) {
+            are_all_here = true;
+            match crate::error::soon(room.sync_members()).await {
+                Ok(_) => seen = everyone_seen(room).await?,
+                Err(error) => tracing::info!("Who is in a group isn't known yet: {error}"),
+            }
+        }
         // Somebody can be let in a moment before they're seen. Then these words are read once more.
         let again = user != own && said.only_about(&seen);
         said.words = said.words.said_by(&user, right_now());
@@ -840,6 +864,12 @@ async fn learn_from(room: &Room, words: BTreeMap<OwnedUserId, Signed>) -> Result
     Ok(book)
 }
 
+/// Also those who went.
+async fn everyone_seen(room: &Room) -> Result<BTreeSet<OwnedUserId>> {
+    let seen = room.members_no_sync(RoomMemberships::all()).await?;
+    Ok(seen.iter().map(|one| one.user_id().to_owned()).collect())
+}
+
 /// The app ended while it made this group, before it could note who is in it.
 async fn adopt(room: &Room) -> Result<Book> {
     let own = room.own_user_id();
@@ -862,7 +892,7 @@ async fn adopt(room: &Room) -> Result<Book> {
     let Some(people) = ours.filter(|_| !others.is_empty()) else {
         return Ok(Book::default());
     };
-    let_in(room, &people).await?;
+    note_let_in(room, &people).await?;
     load(&room.client(), &key(room)).await
 }
 

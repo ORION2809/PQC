@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{ByHand, Device, PASSWORD, chat, register, server};
+use super::{Between, ByHand, Device, PASSWORD, chat, register, server};
 
 async fn on_the_server(hand: &ByHand, blocked: &[&str]) -> Value {
     let place = format!("user/{}/account_data/m.ignored_user_list", hand.user);
@@ -87,4 +87,26 @@ async fn the_server_blocks_nobody_and_lets_nobody_through() {
     has_blocked(&laptop, &[&bob_id]).await;
     laptop.run("people.block", block(&bob_id, false)).await;
     has_blocked(&alice, &[]).await;
+}
+
+/// The app can't look at what she signed right now, and the server's own list says something else.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_servers_list_counts_at_no_time() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let ((alice, alice_id, _), (bob, bob_id, _)) =
+        tokio::join!(register(&line.address, "alice"), register(&server, "bob"));
+    let room = chat(&alice, &bob, &bob_id).await;
+    let hand = ByHand::new(&server, &alice_id).await;
+    on_the_server(&hand, &[]).await;
+    line.set(|request| {
+        let is_list = request.contains("/account_data/m.ignored_user_list");
+        is_list.then(|| (502, json!({})))
+    });
+    put(&hand, &json!({ "ignored_users": { &bob_id: {} } })).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    has_blocked(&alice, &[]).await;
+    let send = json!({ "room": room, "text": "I didn't block you" });
+    alice.run("timeline.send", send).await;
+    bob.sees(&room, "I didn't block you").await;
 }
