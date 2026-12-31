@@ -4199,39 +4199,32 @@ async fn whoever_is_blocked_takes_their_invitations_along() {
 }
 
 /// Somebody signs out on a computer that others use as well, and closes the app at once.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_sign_out_that_is_cut_short_counts() {
+#[test]
+fn a_sign_out_that_is_cut_short_counts() {
     let Some(server) = server() else { return };
+    let run = || tokio::runtime::Runtime::new().unwrap();
     for has_passcode in [false, true] {
-        let (alice, _, _) = register(&server, "alice").await;
-        if has_passcode {
-            let passcode = json!({ "passcode": "2718281" });
-            alice.run("app.set_passcode", passcode).await;
-        }
-        let leaves = alice.engine.dispatch("account.logout", json!({}));
-        let cut = tokio::time::timeout(Duration::from_millis(1), leaves).await;
-        assert!(cut.is_err(), "it was done too quickly for this test");
-        let Device {
-            engine,
-            secret,
-            _dir,
-            ..
-        } = alice;
-        drop(engine);
-        // What was begun ends a moment later. When a real app is closed, all of it ends at once.
-        let mut again = Engine::new(_dir.path(), secret.clone());
-        for _ in 0..100 {
-            if again.is_ok() {
-                break;
+        let first = run();
+        let (dir, secret) = first.block_on(async {
+            let (alice, _, _) = register(&server, "alice").await;
+            if has_passcode {
+                let passcode = json!({ "passcode": "2718281" });
+                alice.run("app.set_passcode", passcode).await;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            again = Engine::new(_dir.path(), secret.clone());
-        }
-        let engine = again.unwrap();
-        let state = engine.dispatch("app.start", json!({})).await.unwrap();
-        assert_eq!(state["phase"], "signed_out");
-        assert_eq!(state["has_passcode"], false);
-        assert!(!_dir.path().join("leaving").exists());
-        assert!(!_dir.path().join("session").exists());
+            let leaves = alice.engine.dispatch("account.logout", json!({}));
+            let cut = tokio::time::timeout(Duration::from_millis(1), leaves).await;
+            assert!(cut.is_err(), "it was done too quickly for this test");
+            (alice._dir, alice.secret)
+        });
+        // The app is closed, and all of it ends at once.
+        first.shutdown_timeout(Duration::from_secs(10));
+        run().block_on(async {
+            let engine = Engine::new(dir.path(), secret).unwrap();
+            let state = engine.dispatch("app.start", json!({})).await.unwrap();
+            assert_eq!(state["phase"], "signed_out");
+            assert_eq!(state["has_passcode"], false);
+            assert!(!dir.path().join("leaving").exists());
+            assert!(!dir.path().join("session").exists());
+        });
     }
 }

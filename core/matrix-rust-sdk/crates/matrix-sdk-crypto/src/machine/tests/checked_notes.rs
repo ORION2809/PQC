@@ -542,7 +542,8 @@ async fn test_only_who_he_was_before_is_still_him() {
     }
 
     // Somebody who knew the new one all along doesn't take in whom another device had taken for him.
-    let hears = laptop.machine.know_as(bob.user(), &name, true, since + 1, false, &[false_one]);
+    let false_ones = [false_one];
+    let hears = laptop.machine.know_as(bob.user(), &name, true, since + 1, false, &false_ones);
     hears.await.unwrap();
     assert_eq!(known(&laptop).await.1, [first]);
 }

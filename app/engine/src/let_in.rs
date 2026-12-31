@@ -352,9 +352,10 @@ struct Book {
     /// meanwhile that they're out.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     taking_out: BTreeMap<OwnedUserId, (u64, bool)>,
-    /// Those of them of whom it isn't sure that the server took them out and the others heard of it.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    half_out: BTreeSet<OwnedUserId>,
+    /// Those of them of whom it isn't sure that the server took them out and the others heard of it, with the
+    /// time at which they had come.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    half_out: BTreeMap<OwnedUserId, Option<u64>>,
     /// Those whom somebody let in who was gone by the time this device heard of it. That's good enough
     /// for this device, but not for saying it to the others.
     #[serde(default)]
@@ -1230,6 +1231,8 @@ async fn may_set(room: &Room, user: &UserId, what: StateEventType) -> bool {
 /// Returns what [`take_back`] needs if the server doesn't do it.
 pub(crate) async fn put_out(room: &Room, user: &UserId) -> Result<Before> {
     let at = about_now(room, user).await;
+    let there = room.get_member_no_sync(user).await?;
+    let came = there.as_ref().and_then(since);
     let mut before = Before::default();
     change(room, |book| {
         before = Before {
@@ -1245,7 +1248,7 @@ pub(crate) async fn put_out(room: &Room, user: &UserId) -> Result<Before> {
         }
         book.words.put_out(user);
         let user = user.to_owned();
-        book.half_out.insert(user.clone());
+        book.half_out.insert(user.clone(), came);
         book.out_here.insert(user.clone(), Out { user, at, often });
         // The newest ones are enough, and a message shouldn't get long.
         while book.out_here.len() > MOST_OUT {
@@ -1370,7 +1373,7 @@ async fn finish_taking_out(active: &Arc<Active>, room: &Room) -> Result<()> {
     }
     // Somebody can have let them in again since, here or elsewhere.
     learn(room).await?;
-    for user in half.half_out {
+    for (user, came) in half.half_out {
         let place = (room.room_id().to_owned(), user.clone());
         if active
             .taking_out
@@ -1386,7 +1389,9 @@ async fn finish_taking_out(active: &Arc<Active>, room: &Room) -> Result<()> {
         let is_there = !["leave", "ban"].contains(&what.as_str());
         let book: Book = load(&client, &key(room)).await?;
         let went = book.out_here.get(&user).map_or(0, |out| out.at);
-        if book.words.has(&user) || is_there && since > went {
+        // They went and came again. Without the time from then, only somebody who came later did so for sure.
+        let is_new = came.map_or(since > went, |came| since != came);
+        if book.words.has(&user) || is_there && is_new {
             change(room, |book| {
                 book.half_out.remove(&user);
             })
