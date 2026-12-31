@@ -33,11 +33,12 @@ export function Settings({ onClose }: { onClose: () => void }) {
   const profile = useProfile(page === 'main')
   const [mine, next] = [useStore(version), useStore(newer)]
   const [leaving, setLeaving] = useState(false)
-  const [unsent, setUnsent] = useState(false)
+  const [lost, setLost] = useState<{ unsent: number; keys_behind: boolean } | null>(null)
   /** What waits for a connection goes with the account, and nobody would know. */
   const leave = async () => {
-    const waiting = await run<{ unsent: number }>('account.unsent').catch(() => ({ unsent: 0 }))
-    setUnsent(waiting.unsent > 0 || unsentFiles.size > 0 || Object.keys(unsentVoices.get()).length > 0)
+    const waiting = await run<{ unsent: number; keys_behind: boolean }>('account.unsent').catch(() => null)
+    const files = unsentFiles.size + Object.keys(unsentVoices.get()).length
+    setLost(waiting && { ...waiting, unsent: waiting.unsent + files })
     setLeaving(true)
   }
   const pages: Record<Page, () => ReactNode> = {
@@ -85,7 +86,9 @@ export function Settings({ onClose }: { onClose: () => void }) {
           setLeaving(false)
         }}>
           <p>Your chats go from this device. When you sign in again, your recovery key or another device opens the messages that the server still has. Older ones don’t come back.</p>
-          {unsent && <p className="warning">Something you wrote hasn’t been sent yet. It would be lost.</p>}
+          {!lost && <p className="warning">Nacre couldn’t look whether something you wrote still waits here. It would be lost.</p>}
+          {Boolean(lost?.unsent) && <p className="warning">Something you wrote hasn’t been sent yet. It would be lost.</p>}
+          {lost?.keys_behind && <p className="warning">The server hasn’t taken the keys of your newest messages yet. If this is your only device, nobody could open those again.</p>}
           {state.has_passcode && <p>App lock goes off as well. Turn it on again after you sign in.</p>}
         </Confirm>
       )}
@@ -156,7 +159,9 @@ function ProtectionPage() {
   const checks: [boolean | null, string, string][] = [
     [protection.device_approved, 'This device is approved', 'Only approved devices get keys.'],
     [protection.recovery_known === false ? null : protection.recovery, 'You have a recovery key', 'It brings your messages to a new device.'],
-    [protection.backup, 'Your message keys are backed up', 'The backup is locked with a key that only your devices and your recovery key hold.'],
+    [protection.backup && !protection.backup_shared && !protection.backup_late, 'Your message keys are backed up', protection.backup && protection.backup_shared
+      ? 'A device that you removed knows the key of your backup. Make a new recovery key under Account, and it’s locked with another one.'
+      : protection.backup && protection.backup_late ? 'The server doesn’t take the newest ones right now. Nacre tries again every minute.' : 'The backup is locked with a key that only your devices and your recovery key hold.'],
     [state.has_passcode, 'App lock is on', 'Nacre asks for your passcode, and makes whoever guesses wait. Against someone who copies the device, only a long one helps.'],
     // Only when it goes wrong. There's nothing to turn on.
     ...(protection.certificate_shown === false ? [[false, 'Others can see your security keys', 'Your server doesn’t show your security keys to others. New contacts can’t write to you until it does.'] as [boolean, string, string]] : []),
@@ -209,12 +214,15 @@ type Device = { id: string; name: string | null; last_seen: number | null; this:
 
 /** Whoever adds a device to someone's account reads everything from then on. So its owner is asked. */
 export function NewDevices() {
-  const { new_devices: added = [], phase } = useStore(app)
+  const { new_devices: all = [], phase, password_waits: waits } = useStore(app)
+  // One that was about to be removed comes first: everybody still writes to it.
+  const cut = all.filter((device) => device.cut)
+  const added = cut.length ? cut : all
   const which = added.map((device) => device.mark).join()
   const [page, setPage] = useState<'devices' | 'account' | null>(null)
   /** Looked at, but not answered. The next start asks again, and another device does at once. */
   const [later, setLater] = useState('')
-  const [quiet] = useQuiet(phase === 'ready' && which ? which : null)
+  const [quiet] = useQuiet(phase === 'ready' && (which || waits) ? which || 'password' : null)
   const calling = usePart(call, (now) => now?.small === false)
   if (phase !== 'ready') return null
   if (page) {
@@ -225,9 +233,31 @@ export function NewDevices() {
     )
   }
   // Over a call nobody could hang up or mute any more. It's asked afterwards.
-  if (!which || !quiet || later === which || calling) return null
+  if (!quiet || calling) return null
+  if (waits && (!which || later === which)) return (
+    <Dialog title="Is your password changed?" footer={
+      <>
+        <Button look="plain" onClick={() => attempt(run('account.leave_password'))}>Leave it</Button>
+        <Button look="main" onClick={() => setPage('account')}>Change it</Button>
+      </>
+    }>
+      <p>Something came in between when you changed it. If it’s still the old one, whoever knows that can sign in. Change it once more to be sure.</p>
+    </Dialog>
+  )
+  if (!which || later === which) return null
   const one = added.length === 1
   const there = added.filter((device) => !device.gone)
+  if (cut.length) return (
+    <Dialog title={one ? 'This device isn’t removed yet' : 'These devices aren’t removed yet'} footer={
+      <>
+        <Button look="plain" onClick={() => attempt(run('trust.know_devices', { devices: added.map((device) => device.mark) }))}>Keep {one ? 'it' : 'them'}</Button>
+        <Button look="main" onClick={() => setPage('devices')}>Remove {one ? 'it' : 'them'}</Button>
+      </>
+    }>
+      {added.map((device) => <Row key={device.mark} icon={Laptop} title={device.name || 'Unnamed device'} />)}
+      <p>Something came in between when you removed {one ? 'it' : 'them'}. {one ? 'It' : 'They'} can still read your chats, so remove {one ? 'it' : 'them'} again.</p>
+    </Dialog>
+  )
   return (
     <Dialog title={one ? 'Did you add this device?' : 'Did you add these devices?'} footer={
       <>
@@ -239,6 +269,27 @@ export function NewDevices() {
       {there.length
         ? <p>{one ? 'It' : 'They'} can read your chats. If you don’t know {one ? 'it' : 'one of them'}, remove it, then change your password and your recovery key.</p>
         : <p>{one ? 'It' : 'They'} could read your chats. If you don’t know {one ? 'it' : 'one of them'}, change your password and your recovery key.</p>}
+    </Dialog>
+  )
+}
+
+/** Nobody can check any more whom the old identity had blocked. To say nothing would let them all write again. */
+export function BlockedBefore() {
+  const { blocked_before: people = [], phase } = useStore(app)
+  const [quiet] = useQuiet(phase === 'ready' && people.length ? people.join() : null)
+  const calling = usePart(call, (now) => now?.small === false)
+  if (phase !== 'ready' || !people.length || !quiet || calling) return null
+  const one = people.length === 1
+  const answer = (keep: string[]) => attempt(run('people.keep_blocked', { shown: people, people: keep }))
+  return (
+    <Dialog title={one ? 'Keep this person blocked?' : 'Keep these people blocked?'} footer={
+      <>
+        <Button look="plain" onClick={() => answer([])}>Unblock</Button>
+        <Button look="main" onClick={() => answer(people)}>Keep blocked</Button>
+      </>
+    }>
+      <div className="people">{people.map((user) => <PersonRow key={user} person={{ user_id: user, name: null, avatar: null }} />)}</div>
+      <p>Your server says you had blocked {one ? 'them' : 'them all'}. This device can’t check that. You can unblock anyone later in Settings.</p>
     </Dialog>
   )
 }

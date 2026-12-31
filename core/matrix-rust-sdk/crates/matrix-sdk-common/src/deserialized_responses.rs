@@ -2182,7 +2182,7 @@ mod tests {
                 "type": "m.room.message", "event_id": "$a", "sender": "@a:b",
                 "origin_server_ts": ts, "content": { "msgtype": "m.text", "body": "a" },
             }));
-            let now = MilliSecondsSinceUnixEpoch(uint!(1_000_000_000));
+            let now = MilliSecondsSinceUnixEpoch(ruma::uint!(1_000_000_000));
             let raw = raw.unwrap().cast_unchecked();
             let event = TimelineEvent::from_plaintext_with_max_timestamp(raw, now);
             u64::from(event.timestamp().unwrap().get())

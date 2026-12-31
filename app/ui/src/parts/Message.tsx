@@ -4,7 +4,8 @@ import { flushSync } from 'react-dom'
 import { run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, isOnlyEmoji, length, machine, membership, profileChange, size, thumbnail, shortName } from '../format'
 import { callWords, setting } from '../notes'
-import { hold as keep, mediaUrl, plays, quietSince, silence, useMedia, useNotHere, VoiceRecorder } from '../media'
+import { DRAWN_SMALL, hold as keep, mediaUrl, playUrl, plays, quietSince, silence, useMedia, useNotHere, VoiceRecorder } from '../media'
+import { shownName } from '../pictures'
 import { direction, elsewhere, fileName, links, pieces, plainName, steady } from '../names'
 import { attempt, say } from '../store'
 import { openLink, saveFile } from '../system'
@@ -45,11 +46,11 @@ const PROBLEMS: Record<string, string> = {
 /** The name of a person, or another one for them, with the address if someone could take them for somebody else. */
 export type Called = (user: string, name?: string | null) => string
 
-export function Note({ item, me, nameOf, called, title }: { item: Item; me: string; nameOf: (user: string) => string; called: Called; title: string }) {
+export function Note({ item, me, nameOf, called, title, timer }: { item: Item; me: string; nameOf: (user: string) => string; called: Called; title: string; timer?: number | null }) {
   if (item.kind === 'profile') return <div className="note">{item.change === 'picture' ? `${nameOf(item.sender)} changed their picture` : profileChange(item)}</div>
   const by = item.sender === me ? 'You' : called(item.sender, item.name)
   const who = item.person === me ? 'You' : called(item.person ?? '', item.person_name)
-  return <div className="note">{item.kind === 'state' ? setting(item, by, (user) => (user === me ? 'you' : called(user)), title) : membership(item.change, who, by)}</div>
+  return <div className="note">{item.kind === 'state' ? setting(item, by, (user) => (user === me ? 'you' : called(user)), title, timer) : membership(item.change, who, by)}</div>
 }
 
 type Props = {
@@ -370,7 +371,7 @@ function SavedAs({ file, sent }: { file: FileInfo; sent: boolean }) {
 
 /** Large files take a while on a slow line, and nobody would know that something happens. */
 const beingSaved = new Set<string>()
-export async function save(file: FileInfo) {
+export async function save(file: FileInfo, shown = false) {
   const key = JSON.stringify(file.source)
   const words = `Loading “${fileName(file.name)}”. That can take a moment.`
   if (beingSaved.has(key)) return say(words)
@@ -378,7 +379,10 @@ export async function save(file: FileInfo) {
   const slow = setTimeout(() => say(words), 1500)
   const url = await attempt(mediaUrl(file.source, file.info?.mimetype, file.info?.size))
   clearTimeout(slow)
-  if (url) await attempt(fetch(url).then((answer) => answer.blob()).then((bytes) => saveFile(file.name, bytes)))
+  if (url) await attempt((async () => {
+    const bytes = await (await fetch(url)).blob()
+    await saveFile(shown ? shownName(file.name, new Uint8Array(await bytes.slice(0, 1024).arrayBuffer())) : file.name, bytes)
+  })())
   beingSaved.delete(key)
 }
 
@@ -393,7 +397,7 @@ function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boo
   // Without a small picture the whole one is fetched. A large one only when someone asks for it.
   const waits = small ? smallAway : kind === 'image' && (away || !((file.info?.size ?? Infinity) <= 2e6))
   const shown = small ?? (kind === 'image' ? file.source : null)
-  const { url, failed, why } = useMedia(waits ? null : shown, small ? 'image/jpeg' : file.info?.mimetype, true, small ? file.info?.thumbnail_info?.size : file.info?.size, true)
+  const { url, failed, why } = useMedia(waits ? null : shown, small ? 'image/jpeg' : file.info?.mimetype, true, small ? file.info?.thumbnail_info?.size : file.info?.size, true, small ? DRAWN_SMALL : undefined)
   const [w, h] = [file.info?.w || 4, file.info?.h || 3]
   /** Damaged, or of a kind that this system doesn't know. */
   const [broken, setBroken] = useState<string | null>(null)
@@ -452,7 +456,7 @@ function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose
       onTouchStart={stay} onTouchMove={stay} onTouchEnd={stay} onMouseDown={stay} onDoubleClick={stay} onContextMenu={(event) => { stay(event); event.preventDefault() }}>
       <header onClick={(event) => event.stopPropagation()}>
         <span>{file.name}</span>
-        <button type="button" onClick={() => save(file)}>Save</button>
+        <button type="button" onClick={() => save(file, true)}>Save</button>
         <button type="button" onClick={onClose}>Close</button>
       </header>
       {url && !unknown ? kind === 'image' ? <div ref={stage} className="viewer-stage" data-large={Boolean(wide)} tabIndex={wide ? 0 : undefined}><img src={url} alt={file.name} onClick={closer} onError={() => setUnknown(true)} style={wide ? { width: wide } : undefined} /></div> : <video src={url} controls autoPlay playsInline onPlay={silence} onError={() => setUnknown(true)} /> : failed || unknown ? <p role="status">{NOT_SHOWN[why ?? ''] ?? 'Nacre can’t show this file. You can still save it.'}</p> : <span className="spinner" />}
@@ -486,7 +490,7 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
       loading.current = true
       setWaits(true)
       const interrupted = quietSince()
-      const url = await attempt(mediaUrl(file.source, file.info?.mimetype ?? 'audio/webm', file.info?.size))
+      const url = await attempt(playUrl(file.source, file.info?.mimetype ?? 'audio/webm', file.info?.size))
       loading.current = false
       setWaits(false)
       if (!url || !here.current || interrupted()) return

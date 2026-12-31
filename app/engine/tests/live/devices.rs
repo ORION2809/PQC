@@ -112,13 +112,6 @@ async fn a_new_password_that_is_cut_short_leaves_nobody_else_in() {
     laptop
         .run("trust.unlock_recovery", json!({ "recovery_key": recovery }))
         .await;
-    let changed = AtomicBool::new(false);
-    between.set(move |request| {
-        changed.fetch_or(request.ends_with("/account/password"), Ordering::SeqCst);
-        let late = changed.load(Ordering::SeqCst) && request.contains("/delete_devices");
-        late.then_some((403, json!({ "errcode": "M_FORBIDDEN", "error": "Not now" })))
-    });
-
     let wrong = json!({ "old": "not this one", "new": "another horse battery 43", "sign_out_others": true });
     let wrong = phone
         .engine
@@ -126,6 +119,17 @@ async fn a_new_password_that_is_cut_short_leaves_nobody_else_in() {
         .await;
     assert_eq!(wrong.unwrap_err().code, "wrong_password");
     assert_eq!(laptop.run("app.state", json!({})).await["phase"], "ready");
+
+    // The new password is shown to the server once before, to hear whether it takes it.
+    let (asked, changed) = (AtomicBool::new(false), AtomicBool::new(false));
+    between.set(move |request| {
+        let removes = request.contains("/delete_devices");
+        asked.fetch_or(removes, Ordering::SeqCst);
+        let changes = request.ends_with("/account/password") && asked.load(Ordering::SeqCst);
+        changed.fetch_or(changes, Ordering::SeqCst);
+        let late = removes && changed.load(Ordering::SeqCst);
+        late.then_some((403, json!({ "errcode": "M_FORBIDDEN", "error": "Not now" })))
+    });
 
     let args =
         json!({ "old": PASSWORD, "new": "another horse battery 43", "sign_out_others": true });
@@ -295,9 +299,20 @@ async fn after_a_removed_device_a_new_one_is_asked_about_at_once() {
     tokio::time::sleep(crate::Duration::from_secs(3)).await;
     let blocked = new.run("people.blocked", json!({})).await;
     assert_eq!(blocked["people"], json!([]), "it knows it already");
+    // Nor does it get to read what the phone writes meanwhile.
+    let room = crate::group(&phone, &[]).await;
+    let send = |text: &str| json!({ "room": room, "text": text });
+    phone.run("timeline.send", send("Too early")).await;
+    phone.sees(&room, "Too early").await;
+    tokio::time::sleep(crate::Duration::from_secs(3)).await;
+    let list = new.run("timeline.open", json!({ "room": room })).await;
+    let read = crate::find(list["items"].as_array().unwrap(), "Too early");
+    assert!(read.is_none(), "{read:?}");
 
     let known = json!({ "devices": [state["new_devices"][0]["mark"]] });
     phone.run("trust.know_devices", known).await;
+    phone.run("timeline.send", send("For all of mine")).await;
+    new.sees(&room, "For all of mine").await;
     new.until("whom she blocked", "people.blocked", json!({}), |list| {
         list["people"] == json!([carol])
     })

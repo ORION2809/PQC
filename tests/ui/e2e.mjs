@@ -908,7 +908,7 @@ await step(['C4'], 'Mention and forward', async () => {
   await T.locator('.mention', { hasText: '@Tomás Reyes' }).waitFor()
   await menu(mira, 'blue pot', 'Forward')
   await M.getByRole('dialog').locator('.person', { hasText: 'Tomás' }).click()
-  await M.getByText('Forwarded to').waitFor()
+  await M.getByText('On its way to').waitFor()
 })
 await step(['V2', 'P5'], 'A group call with three people, in grid and speaker view', async () => {
   // Which keys Mira's app gives to the part that decrypts.
@@ -1003,10 +1003,10 @@ await step(['U4'], 'Notifications hide what was written, unless they’re allowe
   await close(ines)
   await mira.say('Bring the long rope')
   await until(() => I.evaluate(() => window.notes.some((note) => note.includes('Bring the long rope'))), 'the text didn’t show after it was allowed').catch(async (error) => { throw new Error(`${error.message}: ${await I.evaluate(() => JSON.stringify([window.notes, document.visibilityState]))}`) })
-  // Deleted words leave the notification, too.
+  // Deleted words leave the notification, too. If the message before them is still unread, that one takes their place.
   await menu(mira, 'Bring the long rope', 'Delete for everyone')
   await mira.button('Delete').click()
-  await until(() => I.evaluate(() => window.gone.some((words) => words.includes('Bring the long rope'))), 'the notification still shows a deleted message').catch(async (error) => { throw new Error(`${error.message}: ${await I.evaluate(() => JSON.stringify([window.notes, window.gone]))}`) })
+  await until(() => I.evaluate(() => [...window.gone, ...window.notes.slice(0, -1)].some((words) => words.includes('Bring the long rope'))), 'the notification still shows a deleted message').catch(async (error) => { throw new Error(`${error.message}: ${await I.evaluate(() => JSON.stringify([window.notes, window.gone]))}`) })
   await I.evaluate(() => { delete document.hasFocus })
 })
 await step(['C7', 'P5'], 'Someone removed from the group gets nothing that is written later', async () => {

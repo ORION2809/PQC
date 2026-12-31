@@ -437,6 +437,11 @@ impl Engine {
             }
         }
         // Not here, or what ends meanwhile would wait for it.
+        // One's own first: only this device sees to those.
+        at_the_server.sort_by_key(|(_, _, ending)| !ending.own);
+        // Those of others in parts, so that one's own that are over meanwhile don't wait for all of them.
+        let own = at_the_server.partition_point(|(_, _, ending)| ending.own);
+        at_the_server.truncate(own + 50);
         if !at_the_server.is_empty()
             && let Ok(turn) = active.endings.server.clone().try_lock_owned()
         {
@@ -499,7 +504,13 @@ impl Engine {
                 Err(error) => return (!is_final(&error)).then_some(TRY_AGAIN),
             }
         }
-        match delete_on_the_server(room, id, false, &ending.edits, ending.taken_back).await {
+        // Somebody can change a message thousands of times and leave it to others to delete all of that. The
+        // server forgets the rest by itself.
+        let edits = match ending.own {
+            true => &ending.edits[..],
+            false => &ending.edits[..ending.edits.len().min(20)],
+        };
+        match delete_on_the_server(room, id, false, edits, ending.taken_back).await {
             Ok(true) => None,
             Err(error) if is_final(&error) => None,
             Ok(false) => Some(TRY_AGAIN),
@@ -556,7 +567,7 @@ impl Active {
         if !ending.taken_back {
             crate::ended::remember(&self.client, id, ending.at).await;
         }
-        self.forget_files_of(id).await;
+        let are_gone = self.forget_files_of(id).await;
         self.drop_what_waits_for(room, id).await;
         for edit in edits_of(room, id).await? {
             if !ending.edits.contains(&edit) {
@@ -566,7 +577,7 @@ impl Active {
         let mut events = ending.edits.clone();
         events.push(id.to_owned());
         self.empty_copies(room, &events).await?;
-        ending.emptied = true;
+        ending.emptied = are_gone;
         Ok(())
     }
 
@@ -698,7 +709,7 @@ impl Active {
                 self.forget_files_of(id).await;
             }
             // An answer that didn't get here says nothing about what the server did.
-            Err(error) if error.code == "offline" && before.is_none() => {
+            Err(error) if error.may_have_worked() && before.is_none() => {
                 rest.if_begun = true;
                 self.put_ending(id, Some(rest)).await;
             }
@@ -773,16 +784,17 @@ impl Active {
         self.with_endings(async |all| all.get(id).cloned()).await
     }
 
-    async fn change_endings(&self, change: impl FnOnce(&mut Kept)) {
+    /// Returns whether all of it is saved.
+    async fn change_endings(&self, change: impl FnOnce(&mut Kept)) -> bool {
         self.with_endings(async |all| {
             change(all);
-            all.save(&self.client).await;
+            all.save(&self.client).await
         })
-        .await;
+        .await
     }
 
-    pub(crate) async fn save_endings(&self) {
-        self.change_endings(|_| ()).await;
+    pub(crate) async fn save_endings(&self) -> bool {
+        self.change_endings(|_| ()).await
     }
 
     async fn with_endings<T>(&self, with: impl AsyncFnOnce(&mut Kept) -> T) -> T {

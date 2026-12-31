@@ -82,7 +82,7 @@ export function Home() {
       if (!open.invited) had.current = open
     } else if (list && room && had.current?.id === room) {
       openRoom.set(null)
-      if (!leaving.has(room)) say(had.current.direct ? `The chat with ${had.current.name} was deleted on another device.` : `You’re no longer in ${had.current.name}.`)
+      if (!leaving.has(room)) say(had.current.direct ? `You’re no longer in the chat with ${had.current.name}.` : `You’re no longer in ${had.current.name}.`)
     }
   }, [open, again, list, room])
   return (

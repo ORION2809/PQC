@@ -178,6 +178,10 @@ impl GroupSessionManager {
     pub async fn forget(&self, room_id: &RoomId) -> StoreResult<()> {
         self.sessions.sessions_being_shared.write().retain(|_, one| one.room_id() != room_id);
         self.sessions.sessions.write().remove(room_id);
+        #[cfg(feature = "post-quantum")]
+        for session in self.store.get_inbound_group_sessions_by_room_id(room_id).await? {
+            self.store.forget_copies(room_id, session.session_id()).await?;
+        }
         self.store.delete_room_keys(room_id).await?;
 
         Ok(())

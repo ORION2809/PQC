@@ -16,6 +16,8 @@ nowhere else, and never the same as the recovery key.
 
 All chats with their pictures and files, keys and settings. This is where the history lives. Everything but the theme and similar settings is
 encrypted with a secret from the system's own key storage. Signing out deletes it.
+A copy of the app's folder that a backup program made before that can still be opened on the same computer, by whoever
+uses the same account of the system there, unless app lock was on.
 
 There is one exception. While somebody looks at a large picture or video on an Android phone, from about 40 MB on, the
 part of the system that shows the page can write it to the app's own folder unencrypted. Other apps can't read
@@ -24,6 +26,12 @@ that folder, and the file goes when it's closed.
 Notifications only say that there's something new. Whoever lets them show names and messages gives these
 words to the system. Windows and macOS keep them until they're cleared there, also when the message is
 deleted or the person signs out. On Linux and on phones the app takes them back, also when it's locked.
+
+Pictures of people and groups that this device has shown stay on it, encrypted, until the person signs out, also when the chat
+with them is deleted.
+
+Before a photo or a film goes out, the app takes away what a camera wrote into it, like the place, or asks. It doesn't look into
+other files: a document can name its author, and a song or a recording that isn't an MP4 where it's from.
 
 ## On the chat server
 
@@ -36,8 +44,9 @@ who is writing in which chat at the moment, about how large each file is,
 when, how much and from which of their devices someone sends, who deleted something and when, who calls whom and when, who compared emoji
 with whom, and IP addresses for as long as the server's settings say. Also each person's own lists: whom they
 blocked, or had blocked once, and when, which chats are for two and with whom, which they muted, pinned, archived or marked unread,
-and what they type to find a person. The server can't mute or block anybody in someone's name: these lists are signed. But it
-could say that a message was read on another device, and then this one shows no notification for it. And for each device its kind of system, when it was used last, and with which other
+whether they switched read receipts off, and what they type to find a person. The server can't mute or block anybody in someone's name: these lists are signed. But it
+could say that a message was read on another device, and then this one shows no notification for it. In the same way it could
+say that somebody has read what it never gave them: “Read” is the server's word, and only an answer proves more. And for each device its kind of system, when it was used last, and with which other
 devices it exchanged keys.
 
 The names of someone's devices can be read by everyone with an account on the same server.
@@ -46,7 +55,8 @@ The names of someone's devices can be read by everyone with an account on the sa
 
 A server set up with [hosting/](../hosting) deletes messages and files 30 days after they were sent,
 whether everyone has them or not. The devices keep theirs. The nightly copies of the database are two
-days old at most, so after 32 days nothing that anyone sent is left, in any copy.
+days old at most, so after 32 days nothing that anyone sent is left, in any copy. If no new copy can be made, because the disk
+is full for example, the newest one stays until there is one, and two weeks at most.
 
 Who was in which call and when, and the names, descriptions and pictures that a chat had before, go with
 the messages of that time.

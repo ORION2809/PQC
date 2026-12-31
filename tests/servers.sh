@@ -40,7 +40,7 @@ cd "$dir/synapse"
     --generate-config --report-stats=no > /dev/null
 # Some computers for tests have no IPv6.
 [ -e /proc/net/if_inet6 ] || [ "$(uname)" != Linux ] || sed -i '/- ::1$/d' homeserver.yaml
-start synapse "$python" -m synapse.app.homeserver -c homeserver.yaml -c "$repo/tests/synapse-extra.yaml"
+PYTHONPATH="$repo/hosting/server" start synapse "$python" -m synapse.app.homeserver -c homeserver.yaml -c "$repo/tests/synapse-extra.yaml"
 
 cat > "$dir/livekit.yaml" <<YAML
 port: 7880

@@ -27,6 +27,7 @@ mod gone;
 mod http;
 mod keys;
 mod let_in;
+mod lists;
 mod memory;
 mod missing;
 mod names;
@@ -44,11 +45,11 @@ mod trust;
 pub mod vault;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -96,6 +97,8 @@ struct Inner {
     proven: std::sync::Mutex<Option<Instant>>,
     /// The server has no identity of this account and doesn't take the one that this device holds.
     identity_refused: AtomicBool,
+    /// How often in a row the newest keys couldn't be put into the backup.
+    backup_failed: AtomicUsize,
     /// The server is being asked whether an ended session is over for good.
     asking: AtomicBool,
     /// An account that may have been made, though no answer said so.
@@ -128,13 +131,27 @@ pub(crate) struct Active {
     /// Something of the backup didn't work out, and `watch_trust` goes on with it.
     pub backup_behind: Arc<tokio::sync::Notify>,
     pub own_devices: Mutex<()>,
+    /// How many removals of the user's other devices wait for the server's answer.
+    pub removing: Arc<std::sync::atomic::AtomicUsize>,
+    pub tries: Arc<devices::Tries>,
+    /// The app was closed the last time that the user changed the password, and nobody knows whether it's
+    /// changed.
+    pub password_waits: AtomicBool,
+    /// Whom the user is taking out of which chat right now.
+    pub taking_out: std::sync::Mutex<HashSet<(OwnedRoomId, OwnedUserId)>>,
+    /// The other devices are being told what this one knows.
+    pub telling: Mutex<()>,
+    /// The chats in which somebody has to look at who belongs there.
+    pub people_changed: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<OwnedRoomId>>,
     /// The user blocked somebody, or the server has another list of blocked people.
     pub blocked: Arc<tokio::sync::Notify>,
     /// Something was muted or archived here.
     pub aside: Arc<tokio::sync::Notify>,
+    /// Or on another device.
+    pub aside_is_new: AtomicBool,
     pub files: files::Files,
     pub gone: gone::GoneChats,
-    pub missing: keys::Missing,
+    pub missing: Arc<keys::Missing>,
     /// One reaction is given after the other. How often each was given.
     pub reacting: tokio::sync::Mutex<HashMap<String, u64>>,
     /// Whoever changes a draft that is kept takes turns.
@@ -192,6 +209,7 @@ impl Engine {
             short_passcode: AtomicBool::new(false),
             proven: std::sync::Mutex::new(None),
             identity_refused: AtomicBool::new(false),
+            backup_failed: AtomicUsize::new(0),
             asking: AtomicBool::new(false),
             unfinished: Default::default(),
             code_kept: Default::default(),

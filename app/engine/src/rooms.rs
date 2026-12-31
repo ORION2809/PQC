@@ -28,7 +28,7 @@ use matrix_sdk::{
         api::error::ErrorKind,
         assign,
         events::{
-            AnySyncStateEvent, StateEventType,
+            AnySyncStateEvent, StateEventType, TimelineEventType,
             room::{avatar::ImageInfo, member::MembershipState, power_levels::UserPowerLevel},
             tag::{TagInfo, TagName},
         },
@@ -439,18 +439,36 @@ impl Engine {
                 must_not_be_blocked(client, &user).await?;
                 self.must_be_reachable(&active, &user).await?;
                 let room = self.room(&active, &room)?;
+                may_be_so_many(room.active_members_count())?;
                 // First, or the others would hear of someone whom nobody let in.
                 if other_person(&room).await.is_none() {
                     let_in::let_in(&room, std::slice::from_ref(&user)).await?;
                     match let_in::tell(&room).await {
-                        Err(error) if error.code == "offline" => return Err(error),
+                        Err(error) if error.code == "offline" => {
+                            let_in::nobody_asked(&room, &user).await?;
+                            return Err(error);
+                        }
+                        // An app from before made the group. Everybody else would be asked about them.
+                        Err(error) if error.code == "forbidden" => {
+                            let_in::nobody_came(&room, &user).await;
+                            return Err(Error::new(
+                                "forbidden",
+                                "An older version of the app made this group, and in it only admins can add people. That changes once an admin opens it with the newest version.",
+                            ));
+                        }
                         Err(error) => {
                             tracing::warn!("The others can't hear who was let in: {error}")
                         }
                         Ok(()) => (),
                     }
                 }
-                room.invite_user_by_id(&user).await?;
+                let invited = room.invite_user_by_id(&user).await.map_err(Error::from);
+                if let Err(error) = &invited
+                    && !error.may_have_worked()
+                {
+                    let_in::nobody_came(&room, &user).await;
+                }
+                invited?;
                 active.spawn(async move { timer::say_again(&room).await });
                 done()
             }
@@ -459,7 +477,7 @@ impl Engine {
                 let RoomArg { room } = parse(args)?;
                 let room = self.room(&active, &room)?;
                 members(&room).await?;
-                let people = let_in::strangers_by_now(&room).await?;
+                let people = let_in::strangers_to_ask_about(&room).await?;
                 Some(json!({ "people": people }))
             }
             "rooms.they_belong" => {
@@ -476,22 +494,37 @@ impl Engine {
             "rooms.remove" => {
                 let RoomUser { room, user } = parse(args)?;
                 let room = self.room(&active, &room)?;
-                if let Err(error) = room.kick_user(&user, None).await {
-                    let error = Error::from(error);
-                    // Only the answer can have got lost, and "again" isn't allowed then.
-                    if !["offline", "forbidden"].contains(&error.code)
-                        || !let_in::is_out(&room, &user).await
-                    {
-                        return Err(error);
-                    }
+                // First: the server decides when its answer comes, and the app can end before that. The
+                // others have to hear of it all the same.
+                let going = let_in::Going::begin(&active, &room, &user);
+                let before = let_in::put_out(&room, &user).await?;
+                self.look_at_call(&active, &room).await;
+                let mut removed = room.kick_user(&user, None).await.map_err(Error::from);
+                // Only the answer can have got lost, and "again" isn't allowed then.
+                if let Err(error) = &removed
+                    && ["offline", "forbidden"].contains(&error.code)
+                    && let_in::is_out(&room, &user).await
+                {
+                    removed = Ok(());
                 }
-                // At once. The app can end before anything else is done.
-                let_in::put_out(&room, &user).await?;
+                if let Err(error) = &removed
+                    && !error.may_have_worked()
+                {
+                    let_in::take_back(&room, &user, before).await?;
+                    self.look_at_call(&active, &room).await;
+                    return Err(error.clone());
+                }
                 // The news of it takes a moment. A message that is sent meanwhile would still have a
                 // key that this person has, so the server is asked who is left before the next one.
                 room.mark_members_missing();
                 self.call_goes_on_without(&active, &room).await;
-                active.spawn(async move { let_in::tell_who_was_taken_out(&room, &user).await });
+                let is_out = removed.is_ok();
+                active.spawn(async move {
+                    // Until that's through, the next look at the chat doesn't take it for cut short.
+                    let _going = going;
+                    let_in::tell_who_was_taken_out(&room, &user, is_out).await;
+                });
+                removed?;
                 done()
             }
             "rooms.set_role" => {
@@ -642,6 +675,19 @@ impl Engine {
                         }
                     });
                 }
+                done()
+            }
+            // After starting over only the server says who was blocked. The user looked at them.
+            "people.keep_blocked" => {
+                #[derive(Deserialize)]
+                struct Keep {
+                    /// Whom the user was asked about.
+                    shown: Vec<OwnedUserId>,
+                    people: Vec<OwnedUserId>,
+                }
+                let Keep { shown, people } = parse(args)?;
+                crate::blocked::answer(&active, &shown, &people).await?;
+                self.emit("app.state", self.state().await?);
                 done()
             }
             "people.blocked" => {
@@ -1248,12 +1294,25 @@ fn too_many_at_once(error: Error, people: usize) -> Error {
     )
 }
 
+/// Everybody says in one piece whom they let in, and the server takes no more than 64 KB. Beyond that nobody
+/// new would get a key any more.
+const MOST_PEOPLE: u64 = 400;
+
+fn may_be_so_many(others: u64) -> Result<()> {
+    if others < MOST_PEOPLE {
+        return Ok(());
+    }
+    let words = format!("A group can have up to {MOST_PEOPLE} people.");
+    Err(Error::new("bad_request", words))
+}
+
 async fn create(
     client: &Client,
     name: Option<String>,
     topic: Option<String>,
     people: Vec<OwnedUserId>,
 ) -> Result<(Room, bool)> {
+    may_be_so_many(people.len() as u64)?;
     let user = client.user_id().map(ToOwned::to_owned);
     let same = |lost: &Lost| lost.user == user && lost.name == name && lost.people == people;
     let lost = LOST
@@ -1954,14 +2013,33 @@ async fn name_it_later(room: Room, name: String) {
 }
 
 const FOR_TWO: &str = "nacre.for_two.";
+/// Before the name of somebody whom only the server's list said it.
+const SHOWN: &str = "~";
 
 /// Remember whom this chat is with, now that something is sent to it. Later
 /// the server can't make a group of it, or put someone else in their place.
 pub(crate) async fn remember_contact(room: &Room) -> Result<()> {
-    match other_person(room).await {
-        Some(contact) => is_with(room, &contact).await,
-        None => is_a_group(room).await,
+    match (remembered(room).await?, other_person(room).await) {
+        (Some(_), _) => Ok(()),
+        // Only the server's list said so.
+        (None, Some(contact)) => remember(room, &format!("{SHOWN}{contact}")).await,
+        (None, None) => is_a_group(room).await,
     }
+}
+
+/// Returns whether it's a chat for two, as far as this device knows.
+pub(crate) async fn note_if_for_two(room: &Room) -> Result<bool> {
+    Ok(match remembered(room).await? {
+        Some(Known::Group) => false,
+        Some(_) => true,
+        None => match contact(room) {
+            Some(contact) if !let_in::knows_people(room).await? => {
+                remember(room, &format!("{SHOWN}{contact}")).await?;
+                true
+            }
+            _ => false,
+        },
+    })
 }
 
 /// Remember that this isn't a chat for two. The server could say later that it's one, with somebody of
@@ -1976,15 +2054,48 @@ async fn is_with(room: &Room, contact: &UserId) -> Result<()> {
     remember(room, contact.as_str()).await
 }
 
-async fn remember(room: &Room, with: &str) -> Result<()> {
-    if remembered(room).await?.is_none() {
-        let key = format!("{FOR_TWO}{}", room.room_id());
-        room.client()
-            .state_store()
-            .set_custom_value(key.as_bytes(), with.as_bytes().to_vec())
-            .await?;
+/// What another device of this user should know about it: whom a chat for two is with, and nobody for a group.
+pub(crate) async fn known_with(room: &Room) -> Result<Option<String>> {
+    Ok(match remembered(room).await? {
+        Some(Known::ForTwo(contact)) => Some(contact.into()),
+        Some(Known::Group) => Some(String::new()),
+        Some(Known::Shown(_)) | None => None,
+    })
+}
+
+/// A device that has just come has only the server's list to go by, and another one knows better. What this
+/// one knows by itself stands.
+pub(crate) async fn hear_with(client: &Client, room: &RoomId, with: &str) -> Result<()> {
+    if !with.is_empty() && UserId::parse(with).is_err() {
+        return Ok(());
+    }
+    if matches!(
+        remembered_of(client, room).await?,
+        None | Some(Known::Shown(_))
+    ) {
+        write_down(client, room, with).await?;
     }
     Ok(())
+}
+
+async fn write_down(client: &Client, room: &RoomId, with: &str) -> Result<()> {
+    let key = format!("{FOR_TWO}{room}");
+    let store = client.state_store();
+    store
+        .set_custom_value(key.as_bytes(), with.as_bytes().to_vec())
+        .await?;
+    Ok(())
+}
+
+async fn remember(room: &Room, with: &str) -> Result<()> {
+    match remembered(room).await? {
+        None => write_down(&room.client(), room.room_id(), with).await,
+        // It's known here by itself from now on.
+        Some(Known::Shown(_)) if !with.starts_with(SHOWN) => {
+            write_down(&room.client(), room.room_id(), with).await
+        }
+        _ => Ok(()),
+    }
 }
 
 /// That chat is deleted. Whoever is asked to it again says anew whom it's with.
@@ -1999,13 +2110,18 @@ pub(crate) async fn forget_contact(client: &Client, room: &RoomId) -> Result<()>
 
 enum Known {
     ForTwo(OwnedUserId),
+    /// The same, but only the server's list said so then.
+    Shown(OwnedUserId),
     Group,
 }
 
 /// What this device wrote down about whom the chat is with.
 async fn remembered(room: &Room) -> Result<Option<Known>> {
-    let key = format!("{FOR_TWO}{}", room.room_id());
-    let client = room.client();
+    remembered_of(&room.client(), room.room_id()).await
+}
+
+async fn remembered_of(client: &Client, room: &RoomId) -> Result<Option<Known>> {
+    let key = format!("{FOR_TWO}{room}");
     let saved = client
         .state_store()
         .get_custom_value(key.as_bytes())
@@ -2014,21 +2130,27 @@ async fn remembered(room: &Room) -> Result<Option<Known>> {
         .and_then(|saved| String::from_utf8(saved).ok())
         .and_then(|saved| match &*saved {
             "" => Some(Known::Group),
-            contact => UserId::parse(contact).ok().map(Known::ForTwo),
+            contact => match contact.strip_prefix(SHOWN) {
+                Some(shown) => UserId::parse(shown).ok().map(Known::Shown),
+                None => UserId::parse(contact).ok().map(Known::ForTwo),
+            },
         }))
 }
 
 /// The other person of a chat for two. The server's word on it counts only for a chat of which this
 /// device knows nothing yet.
 async fn with_whom(room: &Room) -> Result<Option<OwnedUserId>> {
-    Ok(match remembered(room).await? {
-        Some(Known::ForTwo(contact)) => Some(contact),
-        Some(Known::Group) => None,
-        None => match contact(room) {
-            Some(_) if let_in::knows_people(room).await? => None,
-            contact => contact,
-        },
-    })
+    let shown = match remembered(room).await? {
+        Some(Known::ForTwo(contact)) => return Ok(Some(contact)),
+        Some(Known::Group) => return Ok(None),
+        Some(Known::Shown(contact)) => Some(contact),
+        None => contact(room),
+    };
+    // Of a group this device knows who belongs in it, and of a chat for two nobody says so.
+    match shown {
+        Some(_) if let_in::knows_people(room).await? => Ok(None),
+        shown => Ok(shown),
+    }
 }
 
 /// The other person of a chat for two.
@@ -2582,6 +2704,33 @@ async fn was_meant(room: &Room, user: &UserId, own: &EventId) -> Option<bool> {
         one = before;
     }
     Some(false)
+}
+
+/// An app from before there were words made the group, and in it only admins can say whom they let in. An
+/// admin's new app puts that right.
+pub(crate) async fn let_everyone_say(room: &Room) -> Result<()> {
+    let Ok(levels) = room.power_levels().await else {
+        return Ok(());
+    };
+    let people = TimelineEventType::from(let_in::PEOPLE);
+    let own = room.own_user_id();
+    if levels.events.contains_key(&people)
+        || !levels.user_can_send_state(own, StateEventType::RoomPowerLevels)
+    {
+        return Ok(());
+    }
+    let mut now = newest_roles(room).await?;
+    let events = now
+        .as_object_mut()
+        .map(|list| list.entry("events").or_insert(json!({})))
+        .and_then(Value::as_object_mut);
+    let Some(events) = events.filter(|events| !events.contains_key(let_in::PEOPLE)) else {
+        return Ok(());
+    };
+    events.insert(let_in::PEOPLE.to_owned(), 0.into());
+    room.send_state_event_raw("m.room.power_levels", "", now)
+        .await?;
+    Ok(())
 }
 
 async fn newest_roles(room: &Room) -> Result<Value> {

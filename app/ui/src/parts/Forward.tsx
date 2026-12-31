@@ -2,7 +2,7 @@ import { Search } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { people } from '../format'
 import { code, run } from '../engine'
-import { mediaUrl, stillOf, toBase64 } from '../media'
+import { mediaUrl, sentOn, stillOf, toBase64 } from '../media'
 import { folded } from '../names'
 import { app, attempt, forwardLeft, rooms, say, useStore } from '../store'
 import type { Item } from '../types'
@@ -14,6 +14,8 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
   const here = useRef(true)
+  /** They heard that it may say where it was made, and chose the chat once more. */
+  const heard = useRef(false)
   useEffect(() => { here.current = true; return () => void (here.current = false) }, [])
   // Somebody took it back, or its time was over, while the person looks for the chat.
   const stands = item.kind === 'message'
@@ -33,7 +35,12 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
         await run('timeline.send', { room, text: item.text, forwarded: true })
       } else {
         const { info, name: file, source, waveform } = item.file
-        const bytes = await fetch(await mediaUrl(source, info?.mimetype)).then((answer) => answer.blob())
+        const { file: bytes, clean } = await sentOn(await fetch(await mediaUrl(source, info?.mimetype)).then((answer) => answer.blob()))
+        if (!clean && !heard.current) {
+          heard.current = true
+          say(`“${file}” may say where and with what it was made. Choose the chat again to send it as it is.`)
+          return false
+        }
         await run('timeline.send_file', { room, name: file, mime: info?.mimetype ?? 'application/octet-stream', data: await toBase64(bytes), caption: item.text, width: info?.w, height: info?.h, duration: info?.duration, waveform: waveform?.map((level) => level / 1024), ...(await stillOf(bytes)), forwarded: true })
       }
       // The engine closes it by itself later on. The person can be in that chat by now.
@@ -43,7 +50,7 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
     if (locked || (!sent && app.get().phase === 'locked')) forwardLeft()
     setBusy(null)
     if (sent) {
-      say(`Forwarded to ${name}`)
+      say(`On its way to ${name}`)
       // Someone can have closed this one and opened the next.
       if (here.current) onClose()
     }

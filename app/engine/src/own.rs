@@ -11,30 +11,33 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     pin::pin,
-    sync::Arc,
+    sync::{Arc, LazyLock},
+    time::Duration,
 };
 
 use futures_util::StreamExt;
 use matrix_sdk::{
-    Client, RoomMemberships, ToDeviceMessage,
+    Client, RoomMemberships, RoomState, ToDeviceMessage,
     encryption::identities::Device,
     event_cache::Deletion,
     ruma::{
-        MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedRoomId, OwnedUserId, UserId,
+        MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedRoomId, OwnedUserId, RoomId, UserId,
         events::AnyToDeviceEventContent, serde::Raw,
     },
 };
-use matrix_sdk_base::crypto::CollectStrategy;
+use matrix_sdk_base::crypto::{CollectStrategy, KnownAs};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Mutex;
 
 use crate::{
-    Active, Engine, Result, blocked,
+    Active, Engine, Result, aside, blocked,
     clock::there,
     devices,
     disappearing::{internal, now},
-    let_in, timer, trust,
+    let_in,
+    lists::{Doubts, Hearsay, List},
+    rooms, timer, trust,
 };
 
 const KIND: &str = "io.github.orion2809.known";
@@ -42,18 +45,101 @@ const KIND: &str = "io.github.orion2809.known";
 const ASK: &str = "io.github.orion2809.known_ask";
 /// Since when the others are to be asked, until they were.
 const ASK_SINCE: &[u8] = b"nacre.own.ask_since";
+/// This device has just come, and the others may not have told it everything yet.
+const NEW: &[u8] = b"nacre.own.new";
+/// The choice about receipts, while there's a device that hasn't heard it.
+const RECEIPTS_UNHEARD: &[u8] = b"nacre.own.receipts_unheard";
+const UNHEARD: &[u8] = b"nacre.own.unheard";
 const RECEIPTS: &[u8] = b"nacre.own.receipts";
+/// Which other device said so.
+const RECEIPTS_BY: &[u8] = b"nacre.own.receipts_by";
+/// What was deleted in chats that this device doesn't have.
+const EARLY: &[u8] = b"nacre.own.early_deletions";
+static EARLY_TURN: Mutex<()> = Mutex::const_new(());
+const MOST_EARLY: usize = 4000;
 const DAY: u64 = 24 * 60 * 60 * 1000;
+/// A new device hears what was deleted since then.
+const LONG_AGO: u64 = 400 * DAY;
 const KEY: &[u8] = b"nacre.own.known";
 /// The devices that were told.
 const TOLD: &[u8] = b"nacre.own.told";
 /// The server takes 64 KB for one message, and encrypted it's a third longer.
 const AT_ONCE: usize = 200;
+/// Each of these says through which devices it came.
+const HEARSAY_AT_ONCE: usize = 10;
 /// Each has a signature with it.
 const DELETIONS_AT_ONCE: usize = 80;
 
 /// As whom somebody is known: the fingerprint of their identity.
 type Who = BTreeMap<OwnedUserId, String>;
+
+/// The same with how a device came to know it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "AsWritten", into = "AsWritten")]
+struct AsWhom {
+    name: String,
+    /// The user decided it, and otherwise the device just saw them first.
+    by_user: bool,
+    /// In milliseconds since 1970.
+    since: u64,
+    /// The user compared the pictures with them.
+    checked: bool,
+    /// Their identities from before of which the user said that it's still them.
+    earlier: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum AsWritten {
+    Whole(String, bool, u64, bool, Vec<String>),
+    First(String, bool, u64, bool),
+    /// Until 31 December 2026.
+    Name(String),
+}
+
+impl From<AsWritten> for AsWhom {
+    fn from(written: AsWritten) -> Self {
+        let (name, by_user, since, checked, earlier) = match written {
+            AsWritten::Whole(name, by_user, since, checked, earlier) => {
+                (name, by_user, since, checked, earlier)
+            }
+            AsWritten::First(name, by_user, since, checked) => {
+                (name, by_user, since, checked, Vec::new())
+            }
+            AsWritten::Name(name) => (name, false, u64::MAX, false, Vec::new()),
+        };
+        Self {
+            name,
+            by_user,
+            since,
+            checked,
+            earlier,
+        }
+    }
+}
+
+impl From<AsWhom> for AsWritten {
+    fn from(one: AsWhom) -> Self {
+        if one.earlier.is_empty() {
+            return Self::First(one.name, one.by_user, one.since, one.checked);
+        }
+        Self::Whole(one.name, one.by_user, one.since, one.checked, one.earlier)
+    }
+}
+
+impl AsWhom {
+    /// What the user decided counts more than what a device saw first. Of two decisions the later one counts,
+    /// and of two first looks the earlier one: the server can show a new device somebody else.
+    fn counts_more_than(&self, other: &Self) -> bool {
+        match (self.by_user, other.by_user) {
+            (true, true) => self.since > other.since,
+            (false, false) => self.since < other.since,
+            (by_user, _) => by_user,
+        }
+    }
+}
+
+type People = BTreeMap<OwnedUserId, AsWhom>;
 
 /// Whether others see what this user has read. The last word counts, on whatever device it was said.
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -63,13 +149,25 @@ struct Receipts {
     at: u64,
 }
 
+/// Which device said it, by its mark, and when this one heard it.
+#[derive(Clone, Serialize, Deserialize)]
+struct SaidBy(String, u64);
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Known {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    people: Who,
+    people: People,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    blocked: blocked::People,
+    blocked: List,
+    /// What is muted or archived.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    aside: List,
+    /// The same, as this device only heard it, with who told it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    blocked_heard: Hearsay,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    aside_heard: Hearsay,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     groups: BTreeMap<OwnedRoomId, let_in::Known>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -85,26 +183,51 @@ struct Known {
     devices: BTreeSet<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     receipts: Option<Receipts>,
+    /// Whom the chats for two are with, and nobody for the groups.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    with: BTreeMap<OwnedRoomId, String>,
     /// The chats that this user deleted, and when.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     gone: BTreeMap<OwnedRoomId, u64>,
     /// The messages that whoever wrote them deleted, with their signatures.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     deletions: BTreeMap<OwnedRoomId, Vec<Deletion>>,
+    /// What belongs together was sent at this time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    round: Option<u64>,
+    /// That was everything, so many parts with this one. The app there can be closed while it still reads
+    /// the rest, and the server can keep one of them to itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parts: Option<usize>,
+}
+
+/// With a last one that says how many there are.
+fn as_one_round(mut parts: Vec<Known>) -> Vec<Known> {
+    parts.push(Known {
+        parts: Some(parts.len() + 1),
+        ..Known::default()
+    });
+    let round = Some(now());
+    parts.iter_mut().for_each(|part| part.round = round);
+    parts
 }
 
 fn in_parts<K: Ord, V>(all: BTreeMap<K, V>) -> Vec<BTreeMap<K, V>> {
+    in_parts_of(AT_ONCE, all)
+}
+
+fn in_parts_of<K: Ord, V>(most: usize, all: BTreeMap<K, V>) -> Vec<BTreeMap<K, V>> {
     let mut parts = Vec::new();
     let mut all = all.into_iter().peekable();
     while all.peek().is_some() {
-        parts.push(all.by_ref().take(AT_ONCE).collect());
+        parts.push(all.by_ref().take(most).collect());
     }
     parts
 }
 
 /// The people in this user's chats whose identity they went on with. Not those whom the others in a group
 /// know as somebody else.
-async fn contacts(client: &Client) -> Result<Who> {
+async fn contacts(client: &Client) -> Result<People> {
     let (mut all, mut unclear) = (BTreeSet::new(), BTreeSet::new());
     for room in client.joined_rooms() {
         let there = room.members_no_sync(RoomMemberships::ACTIVE).await?;
@@ -113,15 +236,28 @@ async fn contacts(client: &Client) -> Result<Who> {
         unclear.extend(let_in::known_otherwise(&room, there.clone()).await?);
         all.extend(there);
     }
-    let mut who = Who::new();
+    let mut who = People::new();
     for user in all.difference(&unclear) {
-        let identity = client.encryption().get_user_identity(user).await?;
-        let identity = identity.filter(|identity| !identity.needs_approval());
-        if let Some(name) = identity.and_then(|identity| identity.fingerprint()) {
-            who.insert(user.clone(), name);
+        if let Some(known) = known_here(client, user).await? {
+            who.insert(user.clone(), known);
         }
     }
     Ok(who)
+}
+
+async fn known_here(client: &Client, user: &UserId) -> Result<Option<AsWhom>> {
+    let identity = client.encryption().get_user_identity(user).await?;
+    let identity = identity.filter(|identity| !identity.needs_approval());
+    Ok(identity.and_then(|identity| {
+        let (by_user, since, checked) = identity.known_since()?;
+        Some(AsWhom {
+            name: identity.fingerprint()?,
+            by_user,
+            since,
+            checked,
+            earlier: identity.earlier_to_tell(),
+        })
+    }))
 }
 
 /// Tell the user's other devices which ones were removed. The server could keep that to itself, and
@@ -145,16 +281,27 @@ pub(crate) async fn tell_who_is_out(client: &Client) -> Result<()> {
     Ok(())
 }
 
+fn about(room: &RoomId, group: Vec<let_in::Known>) -> impl Iterator<Item = Known> {
+    group.into_iter().map(move |part| Known {
+        groups: BTreeMap::from([(room.to_owned(), part)]),
+        ..Known::default()
+    })
+}
+
 /// Everything that a new device should know, in parts that fit into a message.
 async fn all(client: &Client) -> Result<Vec<Known>> {
     let mut parts = Vec::new();
-    for out in in_parts(devices::who_is_out(client).await?) {
+    let mut out = in_parts(devices::who_is_out(client).await?).into_iter();
+    // Those that are left go together with those that were removed, so that nobody hears only the one.
+    let some = out.next().unwrap_or_default();
+    for out in out {
         parts.push(Known {
             out,
             ..Known::default()
         });
     }
     parts.push(Known {
+        out: some,
         devices: devices::seen_here(client).await?,
         distrusted: client
             .encryption()
@@ -170,24 +317,38 @@ async fn all(client: &Client) -> Result<Vec<Known>> {
             ..Known::default()
         });
     }
-    for blocked in in_parts(blocked::all(client).await?) {
-        parts.push(Known {
-            blocked,
-            ..Known::default()
-        });
-    }
-    let mut timers = BTreeMap::new();
+    parts.extend(lists(client).await?);
+    let (mut timers, mut with) = (BTreeMap::new(), BTreeMap::new());
     for room in client.joined_rooms() {
         let id = room.room_id().to_owned();
-        if let Some(said) = timer::said(&room).await? {
-            timers.insert(id.clone(), said);
+        if let Some(known) = rooms::known_with(&room).await? {
+            with.insert(id.clone(), known);
         }
-        if let Some(group) = let_in::known(&room).await? {
-            parts.push(Known {
-                groups: BTreeMap::from([(id, group)]),
-                ..Known::default()
-            });
+        match timer::said(&room).await {
+            Ok(said) => timers.extend(said.map(|said| (id.clone(), said))),
+            Err(error) => tracing::warn!("How long messages stay can't be read: {error}"),
         }
+        match let_in::known(&room, true).await {
+            Ok((group, _)) => parts.extend(about(&id, group)),
+            // This one waits. The rest doesn't.
+            Err(error) => {
+                tracing::info!("A new device hears later who belongs in a group: {error}");
+                if let Err(error) = let_in::tell_all_again(&room).await {
+                    tracing::warn!("What this device knows about a group can't be read: {error}");
+                }
+                change_unheard(client, |all| {
+                    all.groups.insert(id, now());
+                    all.only = None;
+                })
+                .await?;
+            }
+        }
+    }
+    for with in in_parts(with) {
+        parts.push(Known {
+            with,
+            ..Known::default()
+        });
     }
     for timers in in_parts(timers) {
         parts.push(Known {
@@ -210,6 +371,11 @@ pub(crate) async fn tell_new_ones(
     let mut names: BTreeSet<_> = devices.iter().map(|device| devices::mark(device)).collect();
     let told: Option<BTreeSet<String>> = match store.get_custom_value(TOLD).await? {
         Some(told) => Some(serde_json::from_slice(&told)?),
+        // This device isn't new, only its app is. None of them has heard anything from it, nor it from them.
+        None if store.get_custom_value(NEW).await?.is_none() => {
+            note_absence(client, now().saturating_sub(LONG_AGO)).await?;
+            Some(BTreeSet::new())
+        }
         None => None,
     };
     if told.is_none() {
@@ -259,8 +425,89 @@ pub(crate) async fn note_absence(client: &Client, since: u64) -> Result<()> {
     Ok(())
 }
 
+#[derive(Serialize, Deserialize)]
+struct New {
+    since: u64,
+    asked: u8,
+    /// How many parts were read, by who sent them and when.
+    #[serde(default)]
+    read: BTreeMap<String, usize>,
+    /// Others were there before it.
+    #[serde(default)]
+    has_others: bool,
+}
+
+/// Whether others know better than this one. The first device of an account knows best, and if the server
+/// hides them from a new one, that one asks the user a little more.
+pub(crate) async fn is_new(client: &Client) -> Result<bool> {
+    let new = client.state_store().get_custom_value(NEW).await?;
+    let Some(new) = new else { return Ok(false) };
+    Ok(serde_json::from_slice::<New>(&new)?.has_others)
+}
+
+/// One more part was read. Once a device has said everything, and all of it has come, this one isn't new
+/// any more.
+async fn note_part(client: &Client, by: &str, round: u64, parts: Option<usize>) -> Result<()> {
+    let store = client.state_store();
+    let new = store.get_custom_value(NEW).await?;
+    let Some(mut new) = new.and_then(|new| serde_json::from_slice::<New>(&new).ok()) else {
+        return Ok(());
+    };
+    let read = new.read.entry(format!("{by} {round}")).or_default();
+    *read += 1;
+    if parts.is_some_and(|parts| *read >= parts) {
+        store.remove_custom_value(NEW).await?;
+        return Ok(());
+    }
+    store
+        .set_custom_value(NEW, serde_json::to_vec(&new)?)
+        .await?;
+    Ok(())
+}
+
+/// This device was approved just now. The others tell it by themselves what they know, once each. If the
+/// app is closed before it has read that, nobody says it again.
+pub(crate) async fn has_just_come(client: &Client, has_others: bool) -> Result<()> {
+    let new = serde_json::to_vec(&New {
+        since: now(),
+        asked: 0,
+        read: BTreeMap::new(),
+        has_others,
+    })?;
+    client.state_store().set_custom_value(NEW, new).await?;
+    Ok(())
+}
+
+/// So long they have for it.
+const BY_THEMSELVES: u64 = 2 * 60 * 1000;
+/// One with an older app never says that it's through.
+const ASKS_WHEN_NEW: u8 = 4;
+
+async fn ask_if_new(client: &Client) -> Result<()> {
+    let store = client.state_store();
+    let new = store.get_custom_value(NEW).await?;
+    let Some(mut new) = new.and_then(|new| serde_json::from_slice::<New>(&new).ok()) else {
+        return Ok(());
+    };
+    let waits = now().abs_diff(new.since);
+    if new.asked >= ASKS_WHEN_NEW || waits > NOBODY_THERE {
+        store.remove_custom_value(NEW).await?;
+    } else if waits > BY_THEMSELVES * (u64::from(new.asked) + 1)
+        && !trust::devices_to_tell(client).await?.is_empty()
+    {
+        note_absence(client, now().saturating_sub(LONG_AGO)).await?;
+        new.asked += 1;
+        store
+            .set_custom_value(NEW, serde_json::to_vec(&new)?)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Ask the user's other devices, if that's still to be done.
 pub(crate) async fn ask_what_happened(client: &Client) -> Result<()> {
+    ask_if_new(client).await?;
+    hear_early_deletions(client).await?;
     let store = client.state_store();
     let Some(since) = store.get_custom_value(ASK_SINCE).await? else {
         return Ok(());
@@ -347,6 +594,16 @@ async fn answer(client: &Client, message: &ToDeviceMessage) -> Result<()> {
     // Their clocks differ a little, and what was just on its way then may never have come.
     let since = since.saturating_sub(DAY);
     let mut parts = all(client).await?;
+    parts.extend(gone_since(client, since).await?);
+    for part in as_one_round(parts) {
+        send(client, vec![&by], &part).await?;
+    }
+    Ok(())
+}
+
+/// The chats that this user deleted since then, and the messages that whoever wrote them deleted.
+async fn gone_since(client: &Client, since: u64) -> Result<Vec<Known>> {
+    let mut parts = Vec::new();
     for gone in in_parts(crate::gone::since(client, since).await?) {
         parts.push(Known {
             gone,
@@ -365,10 +622,42 @@ async fn answer(client: &Client, message: &ToDeviceMessage) -> Result<()> {
             }
         }
     }
-    for part in parts {
-        send(client, vec![&by], &part).await?;
+    Ok(parts)
+}
+
+/// Whom the user blocked, and what they muted or archived.
+async fn lists(client: &Client) -> Result<Vec<Known>> {
+    let mut parts = vec![Known {
+        receipts: said_about_receipts(client).await?,
+        ..Known::default()
+    }];
+    let (people, heard) = blocked::all(client).await?;
+    for blocked in in_parts(people) {
+        parts.push(Known {
+            blocked,
+            ..Known::default()
+        });
     }
-    Ok(())
+    for blocked_heard in in_parts_of(HEARSAY_AT_ONCE, heard) {
+        parts.push(Known {
+            blocked_heard,
+            ..Known::default()
+        });
+    }
+    let (marks, heard) = aside::all(client).await?;
+    for aside in in_parts(marks) {
+        parts.push(Known {
+            aside,
+            ..Known::default()
+        });
+    }
+    for aside_heard in in_parts_of(HEARSAY_AT_ONCE, heard) {
+        parts.push(Known {
+            aside_heard,
+            ..Known::default()
+        });
+    }
+    Ok(parts)
 }
 
 async fn said_about_receipts(client: &Client) -> Result<Option<Receipts>> {
@@ -376,33 +665,109 @@ async fn said_about_receipts(client: &Client) -> Result<Option<Receipts>> {
     Ok(said.map(|said| serde_json::from_slice(&said)).transpose()?)
 }
 
-/// Nothing if nobody has said it on any device yet.
-pub(crate) async fn receipts(client: &Client) -> Result<Option<bool>> {
-    Ok(said_about_receipts(client).await?.map(|said| said.on))
+/// With when that was said. Nothing if nobody has said it on any device yet.
+pub(crate) async fn receipts(client: &Client) -> Result<Option<(bool, u64)>> {
+    let said = said_about_receipts(client).await?;
+    Ok(said.map(|said| (said.on, said.at)))
+}
+
+async fn hear_receipts_from(client: &Client, said: Receipts, by: &str) -> Result<bool> {
+    let before = said_about_receipts(client).await?;
+    let is_news = hear_receipts(client, said.on, said.at).await?;
+    let now = said_about_receipts(client).await?;
+    if now.map(|now| now.at) != before.map(|before| before.at) {
+        let by = serde_json::to_vec(&SaidBy(by.to_owned(), there()))?;
+        client
+            .state_store()
+            .set_custom_value(RECEIPTS_BY, by)
+            .await?;
+    }
+    Ok(is_news)
+}
+
+/// A device was removed. If somebody who has it could have said that others see what the user has read, they don't.
+/// Returns whether that's news.
+pub(crate) async fn doubt_receipts(client: &Client, doubts: &Doubts) -> Result<bool> {
+    let by = client.state_store().get_custom_value(RECEIPTS_BY).await?;
+    let by = by.and_then(|by| serde_json::from_slice::<SaidBy>(&by).ok());
+    let said = said_about_receipts(client).await?;
+    let (Some(SaidBy(by, heard)), Some(Receipts { on: true, .. })) = (by, said) else {
+        return Ok(false);
+    };
+    if !doubts.is_about(&by, heard) {
+        return Ok(false);
+    }
+    set_receipts(client, false).await?;
+    Ok(true)
+}
+
+/// Another device said so. Returns whether that's news.
+pub(crate) async fn hear_receipts(client: &Client, on: bool, at: u64) -> Result<bool> {
+    let before = said_about_receipts(client).await?;
+    // The clock of a device that is ahead doesn't settle it for good.
+    let said = Receipts {
+        on,
+        at: at.min(there()),
+    };
+    if before.is_some_and(|before| before.at >= said.at) {
+        return Ok(false);
+    }
+    let saved = serde_json::to_vec(&said)?;
+    client
+        .state_store()
+        .set_custom_value(RECEIPTS, saved)
+        .await?;
+    Ok(before.is_none_or(|before| before.on != on))
 }
 
 pub(crate) async fn set_receipts(client: &Client, on: bool) -> Result<()> {
-    let receipts = Receipts { on, at: there() };
+    let store = client.state_store();
+    // First, should the app be closed in between.
+    store.set_custom_value(RECEIPTS_UNHEARD, vec![1]).await?;
+    let before = said_about_receipts(client).await?;
+    let before = before.map_or(0, |before| before.at.saturating_add(1));
+    let receipts = Receipts {
+        on,
+        at: there().max(before),
+    };
     let known = serde_json::to_vec(&receipts)?;
-    client
-        .state_store()
-        .set_custom_value(RECEIPTS, known)
-        .await?;
+    store.set_custom_value(RECEIPTS, known).await?;
+    store.remove_custom_value(RECEIPTS_BY).await?;
+    tell_about_receipts(client).await
+}
+
+/// Until all of them have it. Without a connection none does, and they'd go on as before.
+pub(crate) async fn tell_about_receipts(client: &Client) -> Result<()> {
+    let store = client.state_store();
+    if store.get_custom_value(RECEIPTS_UNHEARD).await?.is_none() {
+        return Ok(());
+    }
+    let receipts = said_about_receipts(client).await?;
     let known = Known {
-        receipts: Some(receipts),
+        receipts,
         ..Known::default()
     };
     let devices = trust::devices_to_tell(client).await?;
-    if !devices.is_empty() {
-        send(client, devices.iter().collect(), &known).await?;
+    let missed = match devices.is_empty() {
+        true => Vec::new(),
+        false => send(client, devices.iter().collect(), &known).await?,
+    };
+    let now = said_about_receipts(client).await?;
+    if missed.is_empty() && now.map(|now| now.at) == receipts.map(|said| said.at) {
+        store.remove_custom_value(RECEIPTS_UNHEARD).await?;
     }
     Ok(())
 }
 
 /// Those that didn't get all of it.
+///
+/// The server knows what the user deleted before that, and only the older devices know that it was. It could
+/// show it to the new one.
 async fn tell(client: &Client, devices: &[&Device]) -> Result<BTreeSet<OwnedDeviceId>> {
     let mut missed = BTreeSet::new();
-    for part in all(client).await? {
+    let mut parts = all(client).await?;
+    parts.extend(gone_since(client, now().saturating_sub(LONG_AGO)).await?);
+    for part in as_one_round(parts) {
         missed.extend(send(client, devices.to_vec(), &part).await?);
     }
     Ok(missed)
@@ -419,6 +784,11 @@ async fn send_as(
     kind: &str,
     content: &impl Serialize,
 ) -> Result<Vec<OwnedDeviceId>> {
+    // The server can have taken its time with what was sent before this.
+    let (devices, not) = devices::may_hear(client, devices).await?;
+    if devices.is_empty() {
+        return Ok(not);
+    }
     let content: Raw<AnyToDeviceEventContent> = Raw::new(content)?.cast_unchecked();
     let strategy = CollectStrategy::IdentityBasedStrategy;
     let missed = client
@@ -431,46 +801,288 @@ async fn send_as(
             missed.len()
         );
     }
-    Ok(missed.into_iter().map(|(_, device)| device).collect())
+    let missed = missed.into_iter().map(|(_, device)| device);
+    Ok(missed.chain(not).collect())
 }
 
 /// The user went on with somebody's new identity here, so all their devices do.
 pub(crate) async fn tell_about(client: &Client, user: &UserId) -> Result<()> {
-    let identity = client.encryption().get_user_identity(user).await?;
-    let identity = identity.filter(|identity| !identity.needs_approval());
-    let Some(name) = identity.and_then(|identity| identity.fingerprint()) else {
-        return Ok(());
+    note_about(client, user).await?;
+    tell_what_is_unheard(client).await
+}
+
+/// The other devices have to hear about this person, also if the app is closed before they do.
+pub(crate) async fn note_about(client: &Client, user: &UserId) -> Result<()> {
+    change_unheard(client, |all| {
+        all.people.insert(user.to_owned(), now());
+        all.only = None;
+    })
+    .await
+    .map(drop)
+}
+
+/// This device knows more about who belongs in a group. The others hear it encrypted once a device of this
+/// user was removed, because they don't believe their own signed words any more then.
+pub(crate) async fn tell_about_group(client: &Client, room: &RoomId) -> Result<()> {
+    change_unheard(client, |all| {
+        all.groups.insert(room.to_owned(), now());
+        all.only = None;
+    })
+    .await?;
+    tell_soon(client);
+    Ok(())
+}
+
+/// The user blocked somebody, or muted or archived a chat. Once a device of theirs was removed, the others don't
+/// believe what is signed about that in the account.
+pub(crate) async fn tell_about_lists(client: &Client) -> Result<()> {
+    note_lists(client).await?;
+    tell_soon(client);
+    Ok(())
+}
+
+/// The others hear it when the app starts, if not before.
+pub(crate) async fn note_lists(client: &Client) -> Result<()> {
+    let note = |all: &mut Unheard| {
+        all.lists = Some(now());
+        all.only = None;
     };
-    let devices = trust::devices_to_tell(client).await?;
-    if devices.is_empty() {
+    change_unheard(client, note).await.map(drop)
+}
+
+/// The same about all of them.
+pub(crate) async fn tell_about_all_groups(client: &Client) -> Result<()> {
+    let mut groups = Vec::new();
+    for room in client.joined_rooms() {
+        let_in::tell_all_again(&room).await?;
+        groups.push(room.room_id().to_owned());
+    }
+    change_unheard(client, |all| {
+        all.groups
+            .extend(groups.into_iter().map(|room| (room, now())));
+        all.lists = Some(now());
+        all.only = None;
+    })
+    .await?;
+    tell_soon(client);
+    Ok(())
+}
+
+/// Whatever else is new in the next two seconds goes with it.
+fn tell_soon(client: &Client) {
+    static WAITING: LazyLock<std::sync::Mutex<BTreeSet<Option<aside::Account>>>> =
+        LazyLock::new(Default::default);
+    let own = aside::account(client);
+    if !WAITING.lock().expect("not poisoned").insert(own.clone()) {
+        return;
+    }
+    let client = client.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        WAITING.lock().expect("not poisoned").remove(&own);
+        if let Err(error) = tell_what_is_unheard(&client).await {
+            tracing::info!("The other devices hear later who belongs in a group: {error}");
+        }
+    });
+}
+
+/// What not all of the user's devices have heard yet, and since when.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Unheard {
+    /// Whom the user accepted or compared here.
+    #[serde(default)]
+    people: BTreeMap<OwnedUserId, u64>,
+    /// The groups of which this device knows more than before.
+    #[serde(default)]
+    groups: BTreeMap<OwnedRoomId, u64>,
+    /// Whom the user blocked, or what they muted or archived.
+    #[serde(default)]
+    lists: Option<u64>,
+    /// Those that missed it. The others have it.
+    #[serde(default)]
+    only: Option<BTreeSet<OwnedDeviceId>>,
+}
+
+async fn change_unheard(client: &Client, change: impl FnOnce(&mut Unheard)) -> Result<Unheard> {
+    static TURN: Mutex<()> = Mutex::const_new(());
+    let _turn = TURN.lock().await;
+    let store = client.state_store();
+    let before = store.get_custom_value(UNHEARD).await?;
+    let before = before.and_then(|before| serde_json::from_slice::<Unheard>(&before).ok());
+    let before = before.unwrap_or_default();
+    let mut all = before.clone();
+    change(&mut all);
+    if all != before {
+        store
+            .set_custom_value(UNHEARD, serde_json::to_vec(&all)?)
+            .await?;
+    }
+    Ok(all)
+}
+
+/// Until all of them have it, also if the app is closed before that. Without it they'd ask the user once more.
+pub(crate) async fn tell_what_is_unheard(client: &Client) -> Result<()> {
+    // Two at once would each say all of it.
+    static TURN: Mutex<()> = Mutex::const_new(());
+    let _turn = TURN.lock().await;
+    // One that never comes back isn't told for ever.
+    let lately = |at: u64| now().abs_diff(at) < 30 * DAY;
+    let all = change_unheard(client, |all| {
+        all.people.retain(|_, at| lately(*at));
+        all.groups.retain(|_, at| lately(*at));
+        all.lists = all.lists.filter(|at| lately(*at));
+    })
+    .await?;
+    if all.people.is_empty() && all.groups.is_empty() && all.lists.is_none() {
         return Ok(());
     }
-    let known = Known {
-        people: Who::from([(user.to_owned(), name)]),
-        ..Known::default()
-    };
-    send(client, devices.iter().collect(), &known).await?;
+    let mut parts = Vec::new();
+    let mut people = People::new();
+    for user in all.people.keys() {
+        if let Some(as_whom) = known_here(client, user).await? {
+            people.insert(user.clone(), as_whom);
+        }
+    }
+    for people in in_parts(people) {
+        parts.push(Known {
+            people,
+            ..Known::default()
+        });
+    }
+    if all.lists.is_some() {
+        parts.extend(lists(client).await?);
+    }
+    let mut devices = trust::devices_to_tell(client).await?;
+    let (mut later, mut told) = (BTreeSet::new(), Vec::new());
+    for id in all.groups.keys().filter(|_| !devices.is_empty()) {
+        let room = client.get_room(id);
+        let Some(room) = room.filter(|room| room.state() == RoomState::Joined) else {
+            continue;
+        };
+        match let_in::known(&room, false).await {
+            Ok((group, now)) => {
+                parts.extend(about(id, group));
+                told.push((room, now));
+            }
+            Err(error) => {
+                tracing::info!("The other devices hear later who belongs in a group: {error}");
+                later.insert(id.clone());
+            }
+        }
+    }
+    if let Some(only) = &all.only {
+        devices.retain(|device| only.contains(device.device_id()));
+    }
+    let mut missed = BTreeSet::new();
+    if !devices.is_empty() {
+        for known in parts {
+            missed.extend(send(client, devices.iter().collect(), &known).await?);
+        }
+    }
+    // If only some were asked this time, the others may not know the newest of it.
+    if missed.is_empty() && all.only.is_none() && !devices.is_empty() {
+        for (room, told) in told {
+            let_in::was_told(&room, told).await?;
+        }
+    }
+    change_unheard(client, |now| {
+        if missed.is_empty() && all.only.is_some() {
+            // The others may not know the newest of it.
+            now.only = None;
+        } else if missed.is_empty() {
+            now.people
+                .retain(|user, at| all.people.get(user) != Some(at));
+            now.groups
+                .retain(|room, at| later.contains(room) || all.groups.get(room) != Some(at));
+            now.lists = now.lists.filter(|at| all.lists != Some(*at));
+        } else if *now == all && later.is_empty() {
+            now.only = Some(missed);
+        }
+    })
+    .await?;
     Ok(())
 }
 
 /// As whom another device of this user knows people.
 pub(crate) async fn load(client: &Client) -> Result<Who> {
+    let told = told(client).await?.into_iter();
+    Ok(told.map(|(user, known)| (user, known.name)).collect())
+}
+
+/// Only what counts more than what this device knows itself.
+async fn told(client: &Client) -> Result<People> {
     let saved = client.state_store().get_custom_value(KEY).await?;
     let saved = saved.map(|saved| serde_json::from_slice(&saved));
     Ok(saved.transpose()?.unwrap_or_default())
+}
+
+static TOLD_TURN: Mutex<()> = Mutex::const_new(());
+
+async fn change_told(client: &Client, change: impl FnOnce(&mut People)) -> Result<()> {
+    let _turn = TOLD_TURN.lock().await;
+    let mut all = told(client).await?;
+    let before = all.clone();
+    change(&mut all);
+    if all != before {
+        let all = serde_json::to_vec(&all)?;
+        client.state_store().set_custom_value(KEY, all).await?;
+    }
+    Ok(())
 }
 
 /// More people than anybody knows. The device that says it can be the one that is about to be removed,
 /// and this is read whenever something is sent.
 const MOST_PEOPLE: usize = 10_000;
 
-fn take_in_people(all: &mut Who, more: Who) {
-    for (user, name) in more {
-        let is_known = all.contains_key(&user);
-        if name.len() <= 100 && (is_known || all.len() < MOST_PEOPLE) {
-            all.insert(user, name);
+fn take_in_people(all: &mut People, more: People) {
+    for (user, known) in more {
+        let counts = match all.get(&user) {
+            Some(before) => known.counts_more_than(before),
+            None => all.len() < MOST_PEOPLE,
+        };
+        let is_short = known.earlier.len() <= 10
+            && std::iter::once(&known.name)
+                .chain(&known.earlier)
+                .all(|name| name.len() <= 100);
+        if is_short && counts {
+            all.insert(user, known);
         }
     }
+}
+
+/// This device can have seen somebody else first where another one knows better. From then on that's
+/// somebody new, whom the user hasn't accepted. To be called when either comes: what the other one knows, or
+/// what the server shows.
+pub(crate) async fn compare(client: &Client, people: &[OwnedUserId]) -> Result<()> {
+    let told = told(client).await?;
+    let (mut known, mut known_better) = (Vec::new(), Vec::new());
+    for user in people {
+        let Some(one) = told.get(user) else { continue };
+        let encryption = client.encryption();
+        let (name, earlier) = (&one.name, &one.earlier);
+        let answer = encryption.know_as(user, name, one.by_user, one.since, one.checked, earlier);
+        match answer.await? {
+            KnownAs::KnownBetterHere => {
+                tracing::warn!("The server may have shown another device somebody else for {user}");
+                known_better.push((user, one));
+                continue;
+            }
+            KnownAs::SomebodyElseIsShown => {
+                tracing::warn!("The server showed this device somebody else for {user}");
+            }
+            KnownAs::TheSame | KnownAs::NobodyYet => (),
+        }
+        known.push(user.clone());
+    }
+    change_told(client, |all| {
+        for (user, one) in known_better {
+            if all.get(user) == Some(one) {
+                all.remove(user);
+            }
+        }
+    })
+    .await?;
+    let_in::unlearn(client, &known).await
 }
 
 /// What the page has to hear about.
@@ -482,7 +1094,6 @@ struct News {
 }
 
 async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
-    static TURN: Mutex<()> = Mutex::const_new(());
     let client = &active.client;
     let Some(by) = trust::own_device_of(client, &message).await else {
         tracing::warn!("Somebody else says what this user knows");
@@ -494,14 +1105,14 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
     let mut news = News::default();
     let people: Vec<_> = known.people.keys().cloned().collect();
     if !people.is_empty() {
-        let _turn = TURN.lock().await;
-        let mut all = load(client).await?;
-        take_in_people(&mut all, known.people);
-        let all = serde_json::to_vec(&all)?;
-        client.state_store().set_custom_value(KEY, all).await?;
+        change_told(client, |all| take_in_people(all, known.people)).await?;
+        compare(client, &people).await?;
     }
-    if !known.out.is_empty() {
-        devices::are_out(active, known.out).await?;
+    let mut out = known.out;
+    // Whoever has it could say that it's out only since now. No device says that about itself.
+    out.remove(by.device_id());
+    if !out.is_empty() {
+        devices::are_out(active, out).await?;
     }
     if let Some(name) = &known.distrusted {
         devices::distrust_key(client, name).await?;
@@ -509,41 +1120,41 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
     if !known.devices.is_empty() {
         devices::heard(active, devices::mark(&by), known.devices).await?;
     }
-    if !known.blocked.is_empty() {
-        blocked::hear(active, &known.blocked).await?;
+    let by_whom = devices::mark(&by);
+    if !known.blocked.is_empty() || !known.blocked_heard.is_empty() {
+        blocked::hear(active, &by_whom, &known.blocked, &known.blocked_heard).await?;
+    }
+    if !known.aside.is_empty() || !known.aside_heard.is_empty() {
+        aside::hear(active, &by_whom, &known.aside, &known.aside_heard).await?;
+    }
+    for (room, with) in known.with {
+        rooms::hear_with(client, &room, &with).await?;
     }
     for (room, group) in known.groups {
         let_in::hear(client, &room, group).await?;
+        // Somebody may not be a stranger any more.
+        if let Some(changed) = active.people_changed.get() {
+            let _ = changed.send(room);
+        }
     }
     for (room, said) in known.timers {
         timer::hear(client, &room, said).await?;
     }
-    if let Some(said) = known.receipts {
-        let before = said_about_receipts(client).await?;
-        // The clock of a device that is ahead doesn't settle it for good.
-        let said = Receipts {
-            at: said.at.min(there()),
-            ..said
-        };
-        if before.is_none_or(|before| before.at < said.at) {
-            let saved = serde_json::to_vec(&said)?;
-            let store = client.state_store();
-            store.set_custom_value(RECEIPTS, saved).await?;
-            news.receipts = Some(said.on);
-        }
+    if let Some(said) = known.receipts
+        && hear_receipts_from(client, said, &by_whom).await?
+    {
+        news.receipts = Some(said.on);
+        active.aside.notify_one();
     }
-    // Of others there's nothing here that has to go.
-    let gone = known.gone.into_iter();
-    let gone: Vec<_> = gone
-        .filter(|(room, _)| client.get_room(room).is_some())
-        .collect();
-    if !gone.is_empty() {
-        active.note_what_is_gone(gone).await?;
+    // Also of those that aren't here: the server could show one a little later.
+    if !known.gone.is_empty() {
+        active.note_what_is_gone(known.gone).await?;
         news.gone = true;
     }
     if let Some(cache) = client.event_cache() {
         for (room, deletions) in known.deletions {
             let Some(room) = client.get_room(&room) else {
+                keep_for_later(client, room, deletions).await?;
                 continue;
             };
             for deletion in deletions {
@@ -552,8 +1163,68 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
             }
         }
     }
+    if let Some(round) = known.round {
+        note_part(client, &devices::mark(&by), round, known.parts).await?;
+    }
     news.people = people;
     Ok(news)
+}
+
+type Early = BTreeMap<OwnedRoomId, Vec<Deletion>>;
+
+/// Of chats that aren't here yet. The list of them can come after what another device says.
+async fn keep_for_later(
+    client: &Client,
+    room: OwnedRoomId,
+    deletions: Vec<Deletion>,
+) -> Result<()> {
+    let _turn = EARLY_TURN.lock().await;
+    let store = client.state_store();
+    let early = store.get_custom_value(EARLY).await?;
+    let early = early.and_then(|early| serde_json::from_slice::<Early>(&early).ok());
+    let mut early = early.unwrap_or_default();
+    if early.values().map(Vec::len).sum::<usize>() + deletions.len() > MOST_EARLY {
+        tracing::warn!(
+            "Another device knows of too many deleted messages in chats that aren't here"
+        );
+        return Ok(());
+    }
+    early.entry(room).or_default().extend(deletions);
+    store
+        .set_custom_value(EARLY, serde_json::to_vec(&early)?)
+        .await?;
+    Ok(())
+}
+
+async fn hear_early_deletions(client: &Client) -> Result<()> {
+    let _turn = EARLY_TURN.lock().await;
+    let store = client.state_store();
+    let early = store.get_custom_value(EARLY).await?;
+    let early = early.and_then(|early| serde_json::from_slice::<Early>(&early).ok());
+    let (Some(mut early), Some(cache)) = (early, client.event_cache()) else {
+        return Ok(());
+    };
+    let here: Vec<_> = early
+        .keys()
+        .filter_map(|room| client.get_room(room))
+        .collect();
+    if here.is_empty() {
+        return Ok(());
+    }
+    for room in here {
+        for deletion in early.remove(room.room_id()).unwrap_or_default() {
+            let heard = cache.hear_of_deletion(&room, deletion).await;
+            heard.map_err(internal)?;
+        }
+    }
+    if early.is_empty() {
+        store.remove_custom_value(EARLY).await?;
+    } else {
+        store
+            .set_custom_value(EARLY, serde_json::to_vec(&early)?)
+            .await?;
+    }
+    Ok(())
 }
 
 impl Engine {
@@ -615,6 +1286,37 @@ mod tests {
     }
 
     #[test]
+    fn a_new_device_doesnt_know_better() {
+        let bob = UserId::parse("@bob:localhost").unwrap();
+        let known = |name: &str, by_user, since| {
+            let name = name.to_owned();
+            let one = AsWhom {
+                name,
+                by_user,
+                since,
+                checked: false,
+                earlier: vec![],
+            };
+            People::from([(bob.clone(), one)])
+        };
+        let mut all = known("real", false, 1000);
+        let mut hears = |more: People| {
+            take_in_people(&mut all, more);
+            all[&bob].name.clone()
+        };
+        assert_eq!(hears(known("false", false, 2000)), "real");
+        assert_eq!(hears(known("first", false, 500)), "first");
+        // He started over, and the user went on with that.
+        assert_eq!(hears(known("new", true, 3000)), "new");
+        assert_eq!(hears(known("first", false, 500)), "new");
+        assert_eq!(hears(known("before", true, 2500)), "new");
+        assert_eq!(hears(known("newer", true, 4000)), "newer");
+        // As it was written before.
+        let old: People = serde_json::from_str(r#"{ "@bob:localhost": "old" }"#).unwrap();
+        assert_eq!(hears(old), "newer");
+    }
+
+    #[test]
     fn what_is_known_goes_in_parts_and_all_of_it() {
         let all: BTreeMap<_, _> = (0..2 * AT_ONCE + 1).map(|one| (one, ())).collect();
         let parts = in_parts(all.clone());
@@ -626,7 +1328,14 @@ mod tests {
         // About the longest that somebody's address and fingerprint get here.
         let people = (0..AT_ONCE).map(|number| {
             let user = format!("@somebody{number:050}:152-67-174-226.sslip.io");
-            (UserId::parse(user).unwrap(), "f".repeat(64))
+            let known = AsWhom {
+                name: "f".repeat(64),
+                by_user: false,
+                since: 1_798_724_629_844,
+                checked: true,
+                earlier: vec![],
+            };
+            (UserId::parse(user).unwrap(), known)
         });
         let known = Known {
             people: people.collect(),

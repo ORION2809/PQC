@@ -27,6 +27,91 @@ use super::Context;
 use super::e2ee;
 use crate::{store::BaseStateStore, utils::RawStateEventWithKeys};
 
+/// State that every member of a room may write. The server only looks at keys
+/// that begin with an address, so one member could write a new entry each
+/// second. All of them are kept, and read again with each message.
+#[cfg(feature = "post-quantum")]
+mod limits {
+    use std::collections::HashMap;
+
+    use ruma::{
+        RoomId,
+        events::{AnySyncStateEvent, StateEventType},
+    };
+    use tracing::warn;
+
+    use crate::{
+        deserialized_responses::RawAnySyncOrStrippedState,
+        store::{BaseStateStore, Result as StoreResult, StateStore},
+        utils::RawStateEventWithKeys,
+    };
+
+    /// Each device has one that it uses again.
+    pub(super) const MOST_CALLS: usize = 100;
+    /// In bytes.
+    const LONGEST_CALL: usize = 8 * 1024;
+    const PEOPLE: &str = "io.github.orion2809.people";
+
+    #[derive(Default)]
+    pub(super) struct Limits {
+        /// The keys of the entries about calls that are known, by who wrote them.
+        calls: Option<HashMap<String, Vec<String>>>,
+    }
+
+    impl Limits {
+        pub(super) async fn is_fine(
+            &mut self,
+            event: &RawStateEventWithKeys<AnySyncStateEvent>,
+            room: &RoomId,
+            store: &BaseStateStore,
+        ) -> StoreResult<bool> {
+            let is_call = event.event_type == StateEventType::CallMember;
+            if !is_call && event.event_type.to_string() != PEOPLE {
+                return Ok(true);
+            }
+            let sender = event.raw.get_field::<String>("sender").ok().flatten();
+            let Some(sender) = sender else { return Ok(false) };
+            let key = &event.state_key;
+            let is_theirs = *key == sender || is_call && key.starts_with(&format!("_{sender}_"));
+            if !is_theirs || (is_call && event.raw.json().get().len() > LONGEST_CALL) {
+                warn!(?room, "Somebody wrote something into a room that nobody needs");
+                return Ok(false);
+            }
+            if !is_call {
+                return Ok(true);
+            }
+            if self.calls.is_none() {
+                self.calls = Some(known(room, store).await?);
+            }
+            let all = self.calls.get_or_insert_default().entry(sender).or_default();
+            if all.contains(key) {
+                return Ok(true);
+            }
+            if all.len() >= MOST_CALLS {
+                warn!(?room, "Somebody was in calls with too many devices");
+                return Ok(false);
+            }
+            all.push(key.clone());
+            Ok(true)
+        }
+    }
+
+    async fn known(
+        room: &RoomId,
+        store: &BaseStateStore,
+    ) -> StoreResult<HashMap<String, Vec<String>>> {
+        let mut all = HashMap::<String, Vec<String>>::new();
+        for event in store.get_state_events(room, StateEventType::CallMember).await? {
+            let RawAnySyncOrStrippedState::Sync(event) = event else { continue };
+            let field = |name| event.get_field::<String>(name).ok().flatten();
+            if let (Some(sender), Some(key)) = (field("sender"), field("state_key")) {
+                all.entry(sender).or_default().push(key);
+            }
+        }
+        Ok(all)
+    }
+}
+
 /// Collect [`AnySyncStateEvent`].
 pub mod sync {
     use std::collections::BTreeSet;
@@ -103,7 +188,14 @@ pub mod sync {
     where
         U: NewUsers,
     {
+        #[cfg(feature = "post-quantum")]
+        let mut limits = super::limits::Limits::default();
         for mut raw_event in raw_events {
+            // Not part of the upstream SDK: anybody may write these, and as many as they like.
+            #[cfg(feature = "post-quantum")]
+            if !limits.is_fine(&raw_event, &room_info.room_id, state_store).await? {
+                continue;
+            }
             match (&raw_event.event_type, raw_event.state_key.as_str()) {
                 (StateEventType::RoomMember, _) => {
                     room_info.handle_state_event(&mut raw_event);
@@ -1304,5 +1396,49 @@ mod tests {
         assert_eq!(room.topic().unwrap(), "this is the test topic in the timeline");
 
         Ok(())
+    }
+
+    #[cfg(feature = "post-quantum")]
+    #[async_test]
+    async fn test_nobody_fills_a_room_with_entries_about_calls() {
+        use ruma::{events::StateEventType, serde::Raw};
+        use serde_json::json;
+
+        use super::limits::MOST_CALLS;
+        use crate::store::StateStore;
+
+        let client = logged_in_base_client(None).await;
+        let room_id = room_id!("!r");
+        let entry = |sender: &str, key: String, length: usize| {
+            Raw::new(&json!({
+                "type": "org.matrix.msc3401.call.member", "sender": sender, "state_key": key,
+                "event_id": format!("$e{}", key.len()), "origin_server_ts": 1,
+                "content": { "application": "a".repeat(length) },
+            }))
+            .unwrap()
+            .cast_unchecked()
+        };
+        let mut builder = SyncResponseBuilder::new();
+        for round in 0..2 {
+            let mut all = vec![
+                entry("@bob:b.c", "_@bob:b.c_ONE_m.call".to_owned(), 10),
+                entry("@eve:b.c", "_@bob:b.c_TWO_m.call".to_owned(), 10),
+                entry("@eve:b.c", "anything".to_owned(), 10),
+                entry("@bob:b.c", "_@bob:b.c_LONG_m.call".to_owned(), 20_000),
+            ];
+            all.extend((0..80).map(|n| entry("@eve:b.c", format!("_@eve:b.c_{round}x{n}_m.call"), 10)));
+            let room = JoinedRoomBuilder::new(room_id).add_state_bulk(all);
+            let response = builder.add_joined_room(room).build_sync_response();
+            client.receive_sync_response(response).await.unwrap();
+        }
+
+        let kept = client.state_store().get_state_events(room_id, StateEventType::CallMember).await;
+        let kept = kept.unwrap();
+        assert_eq!(kept.len(), MOST_CALLS + 1);
+        let of_bob = client.state_store();
+        let of_bob = of_bob
+            .get_state_event(room_id, StateEventType::CallMember, "_@bob:b.c_ONE_m.call")
+            .await;
+        assert!(of_bob.unwrap().is_some());
     }
 }

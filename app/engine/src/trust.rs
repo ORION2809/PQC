@@ -57,6 +57,10 @@ pub(crate) struct Protection {
     pub recovery_known: bool,
     /// Room keys are backed up, encrypted with a symmetric key.
     pub backup: bool,
+    /// A device that was removed knows the key of it.
+    pub backup_shared: bool,
+    /// The server hasn't taken the newest keys for a while.
+    pub backup_late: bool,
     /// The server hasn't refused to show this device's certificate to others.
     pub certificate_shown: bool,
     /// The keys that new conversations start with.
@@ -138,6 +142,8 @@ const STRANGER_AGAIN: [Duration; 6] = [
     Duration::from_secs(30),
 ];
 
+/// So many tries, one a minute, until the app says that the newest keys aren't in the backup.
+const LATE: usize = 5;
 const BACKUP_KEY_EVENT: &str = "io.github.orion2809.backup_key";
 /// Such keys from other devices, until the server let this one use one of them.
 const NEW_BACKUP_KEY: &[u8] = b"nacre.new_backup_keys";
@@ -380,12 +386,18 @@ async fn send_backup_key(
 ) -> Result<Vec<OwnedDeviceId>> {
     let backup = client.encryption().symmetric_backup();
     let name = SymmetricBackup::name(key);
+    let (devices, not) = crate::devices::may_hear(client, devices).await?;
+    if devices.is_empty() {
+        return Ok(not);
+    }
     let own = client.device_id().into_iter();
     let who = own.chain(devices.iter().map(|device| device.device_id()));
     // Before it's sent. It can get there although this device hears of an error.
     backup
         .note_who_has(&name, who.map(ToString::to_string))
         .await?;
+    // One of them can have been removed in between, and then nobody else would look at this note.
+    crate::devices::distrust_what_they_have(client).await?;
     let message = BackupKey {
         key: key.to_base64().to_string(),
         over: backup.given_up_to_tell().await?,
@@ -398,7 +410,8 @@ async fn send_backup_key(
         .encryption()
         .encrypt_and_send_raw_to_device(devices, BACKUP_KEY_EVENT, content, strategy)
         .await?;
-    Ok(missed.into_iter().map(|(_, device)| device).collect())
+    let missed = missed.into_iter().map(|(_, device)| device);
+    Ok(missed.chain(not).collect())
 }
 
 /// Which devices got the key of the backup from this one, and of which.
@@ -460,8 +473,11 @@ pub(crate) async fn give_backup_key(client: &Client, devices: &[&Device]) -> Res
     Ok(missed.is_empty())
 }
 
-/// One question for the pictures after the other.
-static ASKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// One question for the pictures after the other. The last one, and which of the user's own devices it was
+/// for.
+static ASKING: tokio::sync::Mutex<Option<(String, Option<OwnedDeviceId>)>> =
+    tokio::sync::Mutex::const_new(None);
+
 /// There as long as a new recovery key was made and nobody said that they have it.
 const NEW_RECOVERY: &[u8] = b"nacre.recovery.new";
 
@@ -740,6 +756,7 @@ impl Engine {
                 let backup = encryption.symmetric_backup();
                 // First of all, since nobody asks for the recovery key again once the device is
                 // approved. Without the backup's key the older messages would stay closed.
+                let was_there = !matches!(in_time(backup.server_backup()).await, Ok(Ok(None)));
                 let enabled = in_time(backup.enable_from(&store)).await?;
                 let has_backup = match enabled.map_err(Error::from) {
                     Ok(has_backup) => has_backup,
@@ -764,15 +781,18 @@ impl Engine {
                     }
                     whole_backup(client).await
                 };
+                let mut came = has_backup && was_there;
                 let restored = match timeout(Duration::from_secs(120), restoring).await {
                     Ok(Ok(count)) => count,
                     // It's tried again, see `bring_history`.
                     Ok(Err(error)) => {
                         tracing::warn!("The backup didn't come: {error}");
+                        came = false;
                         0
                     }
                     Err(_) => {
                         tracing::warn!("The backup didn't arrive in time");
+                        came = false;
                         0
                     }
                 };
@@ -782,7 +802,7 @@ impl Engine {
                 // This one works, whatever became of a new one.
                 let _ = client.state_store().remove_custom_value(NEW_RECOVERY).await;
                 self.emit("app.state", self.state().await?);
-                Some(json!({ "restored": restored, "locked": locked }))
+                Some(json!({ "restored": restored, "locked": locked, "came": came }))
             }
             // Someone lost their recovery key and every approved device. They get
             // a new identity, and can't read what was written before. Everyone
@@ -966,7 +986,8 @@ impl Engine {
                         "user": user, "identity": identity, "again": told != identity,
                         // It didn't change here. The others in the group know somebody else, or another
                         // device of this user does.
-                        "otherwise": !self.identity_changed(client, &user).await?,
+                        "otherwise": !self.identity_changed(client, &user).await?
+                            || crate::let_in::is_told_otherwise(client, &user).await?,
                         "own_device": crate::own::load(client).await?.contains_key(&user),
                     }));
                 }
@@ -983,14 +1004,23 @@ impl Engine {
             // `trust.changed` said about it, so that nothing newer gets accepted with it.
             "trust.accept_identity" => {
                 let Shown { user, identity } = parse(args)?;
-                let accepted = encryption
+                let shown = encryption
                     .get_user_identity(&user)
                     .await?
-                    .ok_or_else(|| Error::not_found("person"))?
-                    .pin_if_shown(&identity)
-                    .await?;
+                    .ok_or_else(|| Error::not_found("person"))?;
+                // First, or the app could end between the two, and the others in a group would go on to know
+                // somebody else.
+                if shown.name().as_ref() == Some(&identity) {
+                    crate::let_in::accept_identity(client, &user, &identity).await?;
+                }
+                // So whom they let in stays. Not on a device that others know better than: there the one from
+                // before can have been somebody else whom the server showed it.
+                let is_the_same = !crate::own::is_new(client).await?;
+                let accepted = shown.pin_if_shown(&identity, is_the_same).await?;
                 if accepted {
-                    crate::let_in::accepted_identity(client, &user, &identity).await?;
+                    if let Err(error) = crate::own::note_about(client, &user).await {
+                        tracing::warn!("The other devices may not hear of a new identity: {error}");
+                    }
                     forget_told(client, &user).await;
                     // Whoever said it wants to go on writing, and doesn't wait for the server.
                     let (engine, account) = (self.clone(), Arc::downgrade(&active));
@@ -1031,7 +1061,12 @@ impl Engine {
                 }
                 // Pressed twice, or once more while nothing showed yet. A second question would end
                 // the first one.
-                let _turn = ASKING.lock().await;
+                let mut asked = ASKING.lock().await;
+                let is_the_last = |id: &str| {
+                    asked
+                        .as_ref()
+                        .is_some_and(|last| *last == (id.to_owned(), device.clone()))
+                };
                 let flows = active.verifications.lock().await.clone();
                 for (id, flow) in flows {
                     let Flow::Request(request) = flow else {
@@ -1041,7 +1076,8 @@ impl Engine {
                         continue;
                     }
                     match request.state() {
-                        VerificationRequestState::Created { .. } => (),
+                        VerificationRequestState::Created { .. }
+                            if user != own || is_the_last(&id) => {}
                         // They have asked already, so this is a yes.
                         VerificationRequestState::Requested { .. } if user != own => {
                             request
@@ -1073,7 +1109,7 @@ impl Engine {
                         return Err(nobody());
                     }
                 }
-                let request = match device.filter(|_| user == own) {
+                let request = match device.clone().filter(|_| user == own) {
                     Some(device) => {
                         let device = encryption.get_device(&own, &device).await?;
                         let device = device.ok_or_else(|| Error::not_found("device"))?;
@@ -1081,7 +1117,9 @@ impl Engine {
                     }
                     None => identity.request_verification_to_devices(methods).await?,
                 };
-                Some(json!({ "flow": self.follow_request(&active, request).await }))
+                let flow = self.follow_request(&active, request).await;
+                *asked = Some((flow.clone(), device));
+                Some(json!({ "flow": flow }))
             }
             "trust.verify_accept" => {
                 let FlowArg { flow } = parse(args)?;
@@ -1153,6 +1191,13 @@ impl Engine {
         false
     }
 
+    async fn tell_state(&self) {
+        match self.state().await {
+            Ok(state) => self.emit("app.state", state),
+            Err(error) => tracing::warn!("The interface shows an older state: {error}"),
+        }
+    }
+
     pub(crate) async fn protection(&self, client: &Client) -> Result<Protection> {
         let encryption = client.encryption();
         let device = encryption.get_own_device().await?;
@@ -1179,6 +1224,12 @@ impl Engine {
             recovery: recovery.unwrap_or(false),
             recovery_known: recovery.is_some(),
             backup,
+            backup_shared: encryption
+                .symmetric_backup()
+                .distrusted_key()
+                .await?
+                .is_some(),
+            backup_late: self.0.backup_failed.load(Ordering::Relaxed) >= LATE,
             certificate_shown: !encryption
                 .own_certificate_refused()
                 .await
@@ -1191,12 +1242,15 @@ impl Engine {
     /// would have none otherwise until they get the new recovery key.
     async fn share_backup_key(&self, client: &Client) {
         let encryption = client.encryption();
-        let (Ok(Some(key)), Ok(devices)) = (
+        let (Ok(Some(key)), Ok(mut devices), Ok(unheard)) = (
             encryption.symmetric_backup().key().await,
             devices_to_tell(client).await,
+            crate::devices::unheard(client).await,
         ) else {
             return;
         };
+        // Those get it once another one says that it knows them, see `give_backup_key`.
+        devices.retain(|device| !unheard(&crate::devices::mark(device)));
         if devices.is_empty() {
             return;
         }
@@ -1365,8 +1419,16 @@ impl Engine {
         crate::devices::distrust_what_they_have(client).await?;
         // A removed device could get its own key here through one that only passes it on: it made that
         // before it was removed, and gave it to another one. So it takes no other's place.
+        // An app from before doesn't say that it made it.
         if !one.made && known.is_some() {
-            return Ok(false);
+            if !crate::devices::who_is_out(client).await?.is_empty() || known.as_ref() == Some(&key)
+            {
+                return Ok(false);
+            }
+            // The backup here can be over a moment later, because that one is made anew.
+            if backup.is_enabled().await? {
+                return Ok(true);
+            }
         }
         if !one.made && is_any_made {
             return Ok(true);
@@ -1532,6 +1594,17 @@ impl Engine {
         // With another identity of ours, nobody is checked any more. That's no change of theirs.
         if let Err(error) = client.encryption().go_on_with_known_people().await {
             tracing::warn!("Contacts may look as if they had changed: {error}");
+        }
+        // Nobody can read any more what this user said in the groups as somebody else.
+        if let Ok(active) = self.active().await {
+            // And what the user had muted couldn't be read before.
+            active.aside.notify_one();
+            active.blocked.notify_one();
+            if let Some(changed) = active.people_changed.get() {
+                for room in client.joined_rooms() {
+                    let _ = changed.send(room.room_id().to_owned());
+                }
+            }
         }
         // What was written here before waits for nothing else.
         client.send_queue().try_again_as_verified().await;
@@ -1768,6 +1841,10 @@ impl Engine {
                     let device = sas.other_device().device_id();
                     let signed = is_signed(&account, sas.other_user_id(), Some(device)).await;
                     if signed && let Some(active) = account.upgrade() {
+                        let user = sas.other_user_id();
+                        if let Err(error) = crate::own::note_about(&active.client, user).await {
+                            tracing::warn!("The other devices may not hear of this: {error}");
+                        }
                         forget_told(&active.client, sas.other_user_id()).await;
                         let (engine, user) = (self.clone(), sas.other_user_id().to_owned());
                         let account = account.clone();
@@ -1885,10 +1962,19 @@ impl Engine {
                     };
                     let _turn = active.backup.lock().await;
                     match backup.upload().await {
-                        Ok(0) => (),
-                        Ok(count) => engine.emit("trust.backed_up", json!({ "count": count })),
+                        Ok(count) => {
+                            if count > 0 {
+                                engine.emit("trust.backed_up", json!({ "count": count }));
+                            }
+                            if engine.0.backup_failed.swap(0, Ordering::Relaxed) >= LATE {
+                                engine.tell_state().await;
+                            }
+                        }
                         Err(error) => {
                             tracing::warn!("The backup is behind: {error}");
+                            if engine.0.backup_failed.fetch_add(1, Ordering::Relaxed) + 1 == LATE {
+                                engine.tell_state().await;
+                            }
                             wait = Duration::from_secs(60);
                         }
                     }
@@ -1985,6 +2071,12 @@ impl Engine {
             }
             while let Some(change) = changes.next().await {
                 let people: Vec<_> = change.new.keys().chain(change.changed.keys()).collect();
+                if let Some(active) = account.upgrade() {
+                    let people: Vec<_> = people.iter().map(|user| (*user).clone()).collect();
+                    if let Err(error) = crate::own::compare(&active.client, &people).await {
+                        tracing::warn!("Who somebody is wasn't compared: {error}");
+                    }
+                }
                 engine.emit("trust.identities", json!({ "people": people }));
                 // Compared on another device. What waited here for that goes now.
                 let changed: Vec<_> = change.changed.keys().cloned().collect();

@@ -37,6 +37,7 @@ use crate::{
 
 const EVENT: &str = "io.github.orion2809.chat_deleted";
 const STORE_KEY: &[u8] = b"nacre.gone";
+const MOST_GONE: usize = 5000;
 const BEFORE_KEY: &[u8] = b"nacre.gone_before";
 /// An answer that left the server before the chat was deleted can bring it back for a moment.
 const LATE: u64 = 60 * 60 * 1000;
@@ -115,9 +116,10 @@ async fn all(client: &Client) -> All {
 /// what was deleted could come back.
 async fn for_sure(client: &Client) -> Result<All> {
     let saved = client.state_store().get_custom_value(STORE_KEY).await?;
-    let mut gone: All = saved
-        .and_then(|saved| serde_json::from_slice(&saved).ok())
-        .unwrap_or_default();
+    let mut gone: All = match saved {
+        Some(saved) => serde_json::from_slice(&saved)?,
+        None => All::default(),
+    };
     let now = now();
     gone.retain(|_, one| one.counts(now));
     Ok(gone)
@@ -528,6 +530,10 @@ impl Active {
     ) -> Result<()> {
         self.change_gone(|gone| {
             for (room, at) in all {
+                // More than anybody deletes.
+                if gone.len() >= MOST_GONE {
+                    break;
+                }
                 gone.entry(room).or_insert(Gone {
                     // A clock that is ahead doesn't reach into the future.
                     at: at.min(there()),
@@ -671,6 +677,14 @@ impl Active {
                 tracing::warn!("Keys of a deleted chat stay for now: {error}");
             }
         }
+        // The server can hold a key back for as long as it likes.
+        let gone = all(client).await;
+        for id in all_before(client).await?.into_keys() {
+            let back = client.get_room(&id).is_some() || there.joined_rooms.contains(&id);
+            if !back && !gone.contains_key(&id) {
+                self.forget_late_keys(&id).await?;
+            }
+        }
         Ok(changed)
     }
 
@@ -715,10 +729,19 @@ impl Active {
         let (client, room) = (self.client.clone(), room.clone());
         self.spawn(async move {
             tokio::time::sleep(ASKED_BACK).await;
-            if client.get_room(&room).is_some() || !all(&client).await.contains_key(&room) {
+            if client.get_room(&room).is_some() {
                 return;
             }
             for key in keys {
+                // It can be in there already: whatever comes goes to the backup a moment later. That goes
+                // first, or nobody would know any more that there's something left to do.
+                let backup = client.encryption().symmetric_backup();
+                if let Err(error) = backup.forget_session(&room, &key).await {
+                    tracing::warn!(
+                        "A late key of a deleted chat stays in the backup for now: {error}"
+                    );
+                    continue;
+                }
                 if let Err(error) = client.encryption().forget_room_key(&room, &key).await {
                     tracing::warn!("A late key of a deleted chat stays for now: {error}");
                 }

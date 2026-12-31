@@ -16,7 +16,7 @@
 
 use std::{
     borrow::Borrow,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     future::Future,
     ops::Deref,
     sync::Arc,
@@ -2636,23 +2636,51 @@ impl Room {
                         let mut others = members;
                         others.retain(|user| user != self.own_user_id());
                         let asked = self.client.encryption().reach_users(&others).await;
-                        if let Err(error @ Error::Http(_)) = asked
-                            && error.as_client_api_error().is_none()
+                        let left_out = match asked {
+                            Ok(left_out) => left_out,
+                            Err(error @ Error::Http(_))
+                                if error.as_client_api_error().is_none() =>
+                            {
+                                return Err(error);
+                            }
+                            // The server refused to say more.
+                            Err(_) => {
+                                let others = others.iter().map(Deref::deref);
+                                self.client.encryption().who_has_no_session(others).await?
+                            }
+                        };
+                        if let Some(say) = self.client.inner.left_out.get()
+                            && !left_out.is_empty()
                         {
-                            return Err(error);
+                            say(self.clone(), left_out);
                         }
                     }
                 };
 
                 #[cfg(not(feature = "post-quantum"))]
-                let response = self.share_room_key().await;
+                let response = self.share_room_key(None).await;
                 // Look again afterwards: someone may have come in between.
                 #[cfg(feature = "post-quantum")]
                 let response = async {
                     self.ask_send_guard(None).await?;
                     // The connection can have broken in between, and then this was the wait for
                     // the news. The same goes for the guard after the key was shared.
-                    for _ in 0..3 {
+                    let mut has_it_right = false;
+                    // In a large group, two or three people who come and go all the time could keep
+                    // everybody from writing. So the last tries are among those who were there from
+                    // the beginning.
+                    let mut were_there = BTreeSet::new();
+                    let mut went = 0;
+                    for number in 0..6 {
+                        let there = self.client.state_store();
+                        let there =
+                            there.get_user_ids(self.room_id(), RoomMemberships::ACTIVE).await?;
+                        if number == 0 {
+                            were_there.extend(there);
+                        } else {
+                            were_there.retain(|user| there.contains(user));
+                        }
+                        let only = (went > 1).then_some(&were_there);
                         if self.query_keys_for_untracked_or_dirty_users(&mut no_answer).await? {
                             self.ask_send_guard(None).await?;
                             let members = self.client.state_store();
@@ -2662,12 +2690,22 @@ impl Room {
                             let members = members.iter().map(Deref::deref);
                             self.client.claim_one_time_keys(members).await?;
                         }
-                        self.share_room_key().await?;
+                        self.share_room_key(only).await?;
                         self.ask_send_guard(None).await?;
+                        has_it_right = self.nobody_else_has_the_key().await?;
+                        if !has_it_right {
+                            went += 1;
+                            continue;
+                        }
                         let changed = self.members_to_ask_for().await?;
                         if changed.iter().all(|member| no_answer.contains(member)) {
                             break;
                         }
+                    }
+                    if !has_it_right {
+                        use matrix_sdk_base::store::QueueWedgeError::GenericApiError;
+                        let msg = crate::send_queue::TRY_AGAIN.to_owned();
+                        return Err(Error::SendQueueWedgeError(Box::new(GenericApiError { msg })));
                     }
                     Ok(())
                 }
@@ -2695,10 +2733,11 @@ impl Room {
     /// Panics if the client isn't logged in.
     #[cfg(feature = "e2e-encryption")]
     #[instrument(skip_all)]
-    async fn share_room_key(&self) -> Result<()> {
+    async fn share_room_key(&self, only: Option<&BTreeSet<OwnedUserId>>) -> Result<()> {
         self.ensure_room_joined()?;
 
-        let requests = self.client.base_client().share_room_key(self.room_id()).await?;
+        let base = self.client.base_client();
+        let requests = base.share_room_key_among(self.room_id(), only).await?;
 
         for request in requests {
             let response = self.client.send_to_device(&request).await?;
@@ -2723,6 +2762,30 @@ impl Room {
             use matrix_sdk_base::store::QueueWedgeError::GenericApiError;
             Error::SendQueueWedgeError(Box::new(GenericApiError { msg }))
         })
+    }
+
+    /// Whether only those have the key of the next message who are in the room
+    /// now. While it was shared, the server could show somebody else there for
+    /// a moment, and the user could remove a device of their own. If so, the
+    /// key is thrown away.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn nobody_else_has_the_key(&self) -> Result<bool> {
+        let there =
+            self.client.state_store().get_user_ids(self.room_id(), RoomMemberships::ACTIVE).await?;
+        let there: HashSet<_> = there.into_iter().collect();
+        let out = self.client.encryption().who_is_kept_out().await?;
+        let olm = self.client.olm_machine().await;
+        let olm = olm.as_ref().ok_or(Error::NoOlmMachine)?;
+        let has_it = olm.who_has_room_key(self.room_id()).await;
+        let is_wrong = |(user, device): &(OwnedUserId, ruma::OwnedDeviceId)| {
+            !there.contains(user) || (user == self.own_user_id() && out.contains(device))
+        };
+        if !has_it.iter().any(is_wrong) {
+            return Ok(true);
+        }
+        warn!(room_id = ?self.room_id(), "Somebody who isn't there any more got the key");
+        olm.discard_room_key(self.room_id()).await?;
+        Ok(false)
     }
 
     /// Don't send a message that nobody else in the room could open.
@@ -5426,6 +5489,59 @@ mod tests {
             mocks::{MatrixMockServer, RoomRelationsResponseTemplate},
         },
     };
+
+    /// The server shows somebody in the room for just as long as it takes to share the key.
+    #[cfg(feature = "post-quantum")]
+    #[async_test]
+    async fn test_whoever_was_there_for_a_moment_doesnt_keep_the_key() {
+        use ruma::{room_id, user_id};
+        use serde_json::json;
+
+        let server = MatrixMockServer::new().await;
+        server.mock_crypto_endpoints_preset().await;
+        server.mock_send_to_device().expect_any_access_token().ok().mount().await;
+        let (alice, bob) = server.set_up_alice_and_bob_for_encryption().await;
+        // Nobody without an identity gets a key.
+        for one in [&bob, &alice] {
+            one.encryption().bootstrap_cross_signing(None).await.unwrap();
+        }
+        let (own, bob) = (alice.user_id().unwrap(), bob.user_id().unwrap());
+        let room_id = room_id!("!a:example.org");
+        let f = EventFactory::new().room(room_id).sender(user_id!("@alice:example.org"));
+        let room = JoinedRoomBuilder::new(room_id)
+            .add_state_event(f.room_encryption())
+            .add_state_event(f.member(own).membership(MembershipState::Join))
+            .add_state_event(f.member(bob).membership(MembershipState::Join));
+        let room = server.sync_room(&alice, room).await;
+
+        alice.encryption().request_user_identity(bob).await.unwrap().unwrap();
+        alice.claim_one_time_keys([bob].into_iter()).await.unwrap();
+        room.share_room_key(None).await.unwrap();
+        assert!(room.nobody_else_has_the_key().await.unwrap());
+        let who_has_it = async || {
+            let olm = alice.olm_machine().await;
+            olm.as_ref().unwrap().who_has_room_key(room_id).await
+        };
+        assert!(who_has_it().await.iter().any(|(user, _)| user == bob));
+
+        let gone = json!({
+            "type": "m.room.member", "state_key": bob, "sender": bob, "event_id": "$gone",
+            "origin_server_ts": 2, "content": { "membership": "leave" },
+            "unsigned": { "redacted_because": {
+                "type": "m.room.redaction", "sender": bob, "event_id": "$because",
+                "origin_server_ts": 3, "content": {}, "redacts": "$gone",
+            } },
+        });
+        let gone = ruma::serde::Raw::new(&gone)
+            .unwrap()
+            .cast_unchecked::<ruma::events::AnySyncTimelineEvent>();
+        let news = JoinedRoomBuilder::new(room_id).add_timeline_event(gone);
+        server.sync_room(&alice, news).await;
+        assert!(!room.nobody_else_has_the_key().await.unwrap());
+        // The next message has another key.
+        room.share_room_key(None).await.unwrap();
+        assert!(who_has_it().await.iter().all(|(user, _)| user != bob));
+    }
 
     #[cfg(all(feature = "sqlite", feature = "e2e-encryption"))]
     #[async_test]

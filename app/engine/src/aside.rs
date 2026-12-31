@@ -3,10 +3,15 @@
 //! The server keeps both for the account, and so it could mute a chat in the user's name: a message or
 //! a call would come in, and nobody would hear of it. So the user signs which ones they are, as with
 //! those whom they blocked. Each device keeps its own copy, and only the user's own word changes that.
+//!
+//! They also tell each other the same encrypted, see [`crate::lists`].
+//!
+//! Whether others see what the user has read is written into the account too, for somebody who has lost their only
+//! device.
 
 use std::{
-    collections::{BTreeMap, HashMap},
-    sync::{Arc, LazyLock, RwLock},
+    collections::HashMap,
+    sync::{Arc, LazyLock, RwLock, atomic::Ordering},
     time::Duration,
 };
 
@@ -19,27 +24,32 @@ use matrix_sdk::{
         serde::Raw,
     },
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify};
 
-use crate::{Active, Engine, Result, let_in::right_now, rooms};
+use crate::{
+    Active, Engine, Result, clock,
+    let_in::right_now,
+    lists::{Book, Doubts, Hearsay, LONG_AGO, List, Since},
+    own, rooms,
+};
 
 const KEY: &[u8] = b"nacre.aside";
+/// The same with who told this device. The other one is from before that was noted.
+const HEARD: &[u8] = b"nacre.aside.heard";
 /// In the account, signed.
 const KIND: &str = "io.github.orion2809.aside";
 /// People sign what they say about a room. This is about many.
 const NOWHERE: &str = "!aside:nacre";
 /// Not again and again, if the server doesn't take it.
 const SEND_AGAIN: Duration = Duration::from_secs(20);
+const LONGEST: Duration = Duration::from_secs(60 * 60);
 /// When there was no connection, or this device can't sign yet.
 const TRY_AGAIN: Duration = Duration::from_secs(60);
-/// Clocks differ so much at most.
-const AHEAD: u64 = 10 * 60 * 1000;
 /// More than anybody has.
 const MOST: usize = 10_000;
-/// Before anything that was signed.
-const LONG_AGO: u64 = 1;
+/// So often before the pauses get longer.
+const AT_FIRST: u32 = 5;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum What {
@@ -47,15 +57,8 @@ pub(crate) enum What {
     Archived,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-struct Since {
-    on: bool,
-    at: u64,
-}
-
-/// By what it is and the chat. What was ever set stays, so that every device knows what was said last.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-struct Marks(BTreeMap<String, Since>);
+/// On, once the user doesn't want others to see what they have read. That's only in the account.
+const RECEIPTS_OFF: &str = "receipts off";
 
 fn name(room: &RoomId, what: What) -> String {
     match what {
@@ -64,42 +67,21 @@ fn name(room: &RoomId, what: What) -> String {
     }
 }
 
-impl Marks {
-    fn is(&self, room: &RoomId, what: What) -> bool {
-        self.0.get(&name(room, what)).is_some_and(|one| one.on)
-    }
-
-    fn say(&mut self, room: &RoomId, what: What, on: bool, now: u64) {
-        let known = self.0.get(&name(room, what)).copied();
-        if known.is_some_and(|known| known.on == on) || known.is_none() && !on {
-            return;
-        }
-        let known = known.filter(|known| known.at <= now.saturating_add(AHEAD));
-        let at = known.map_or(now, |known| now.max(known.at.saturating_add(1)));
-        self.0.insert(name(room, what), Since { on, at });
-    }
-
-    /// What was said last counts, and nothing from a time to come. At the same moment on two devices:
-    /// rather heard.
-    fn take_in(&mut self, others: &Self, now: u64) {
-        let counts = |one: &&Since| one.at <= now.saturating_add(AHEAD);
-        for (name, one) in &others.0 {
-            let known = self.0.get(name).filter(counts);
-            if self.0.len() >= MOST && !self.0.contains_key(name) {
-                continue;
-            }
-            if counts(&one) && known.is_none_or(|known| (known.at, !known.on) < (one.at, !one.on)) {
-                self.0.insert(name.clone(), *one);
-            }
-        }
-    }
+/// At the same moment on two devices: rather heard.
+fn nothing() -> Book {
+    Book::new(false, MOST)
 }
 
 /// Of each account that is open, so that the list of chats needn't ask the disk for each of them.
-static HELD: LazyLock<RwLock<HashMap<Account, Marks>>> = LazyLock::new(Default::default);
-type Account = (OwnedUserId, OwnedDeviceId);
+static HELD: LazyLock<RwLock<HashMap<Account, List>>> = LazyLock::new(Default::default);
+pub(crate) type Account = (OwnedUserId, OwnedDeviceId);
 
-fn account(client: &Client) -> Option<Account> {
+/// To be called when an account is closed.
+pub(crate) fn forget(account: &Account) {
+    HELD.write().expect("not poisoned").remove(account);
+}
+
+pub(crate) fn account(client: &Client) -> Option<Account> {
     Some((client.user_id()?.to_owned(), client.device_id()?.to_owned()))
 }
 
@@ -109,25 +91,39 @@ pub(crate) fn is(room: &Room, what: What) -> bool {
     };
     let held = HELD.read().expect("not poisoned");
     let marks = held.get(&account);
-    marks.is_some_and(|marks| marks.is(room.room_id(), what))
+    let mark = marks.and_then(|marks| marks.get(&name(room.room_id(), what)));
+    mark.is_some_and(|mark| mark.on)
 }
 
-async fn load(client: &Client) -> Result<Option<Marks>> {
-    let saved = client.state_store().get_custom_value(KEY).await?;
-    let saved = saved.map(|saved| serde_json::from_slice(&saved));
-    Ok(saved.transpose()?)
+async fn load(client: &Client) -> Result<Option<Book>> {
+    let store = client.state_store();
+    if let Some(book) = store.get_custom_value(HEARD).await? {
+        return Ok(Some(serde_json::from_slice(&book)?));
+    }
+    let Some(before) = store.get_custom_value(KEY).await? else {
+        return Ok(None);
+    };
+    let mut book = nothing();
+    for (name, since) in serde_json::from_slice::<List>(&before)? {
+        if name != RECEIPTS_OFF {
+            book.set(&name, since);
+        }
+    }
+    Ok(Some(book))
 }
 
-async fn change(client: &Client, change: impl FnOnce(&mut Marks)) -> Result<Marks> {
+/// Returns what counts now.
+async fn change(client: &Client, change: impl FnOnce(&mut Book)) -> Result<List> {
     static TURN: Mutex<()> = Mutex::const_new(());
     let _turn = TURN.lock().await;
     let before = load(client).await?;
-    let mut marks = before.clone().unwrap_or_default();
-    change(&mut marks);
-    if before.as_ref() != Some(&marks) {
-        let saved = serde_json::to_vec(&marks)?;
-        client.state_store().set_custom_value(KEY, saved).await?;
+    let mut book = before.clone().unwrap_or_else(nothing);
+    change(&mut book);
+    if before.as_ref() != Some(&book) {
+        let saved = serde_json::to_vec(&book)?;
+        client.state_store().set_custom_value(HEARD, saved).await?;
     }
+    let marks = book.list(right_now());
     if let Some(account) = account(client) {
         let mut held = HELD.write().expect("not poisoned");
         held.insert(account, marks.clone());
@@ -138,37 +134,53 @@ async fn change(client: &Client, change: impl FnOnce(&mut Marks)) -> Result<Mark
 /// To be called when an account is opened, before any news come.
 pub(crate) async fn start(client: &Client) -> Result<()> {
     let is_new = load(client).await?.is_none();
-    let mut before = Marks::default();
+    let mut before = Vec::new();
     if is_new {
         // From before this was signed. A device that has just signed in has no chats yet.
         for room in client.joined_rooms() {
             let tags = room.tags().await?.unwrap_or_default();
             let mode = room.cached_user_defined_notification_mode();
-            let muted = mode == Some(RoomNotificationMode::Mute);
-            before.say(room.room_id(), What::Muted, muted, LONG_AGO);
-            let archived = tags.contains_key(&rooms::archived());
-            before.say(room.room_id(), What::Archived, archived, LONG_AGO);
+            if mode == Some(RoomNotificationMode::Mute) {
+                before.push(name(room.room_id(), What::Muted));
+            }
+            if tags.contains_key(&rooms::archived()) {
+                before.push(name(room.room_id(), What::Archived));
+            }
         }
     }
-    change(client, |marks| marks.take_in(&before, right_now())).await?;
+    change(client, |book| {
+        for name in &before {
+            book.say(name, true, LONG_AGO);
+        }
+    })
+    .await?;
     Ok(())
 }
 
 /// The user says so. Their other devices hear of it as soon as the server does.
 pub(crate) async fn set(active: &Active, room: &RoomId, what: What, on: bool) -> Result<()> {
-    change(&active.client, |marks| {
-        marks.say(room, what, on, right_now())
-    })
-    .await?;
+    // Before it as well, should the app be closed in between.
+    own::note_lists(&active.client).await?;
+    let name = name(room, what);
+    change(&active.client, |book| book.say(&name, on, right_now())).await?;
+    own::tell_about_lists(&active.client).await?;
     active.aside.notify_one();
     Ok(())
 }
 
-/// What the account has, if this user signed it.
-async fn there(client: &Client) -> Result<Option<Marks>> {
+/// What the account has.
+#[derive(Default)]
+struct There {
+    /// If this user signed it.
+    signed: Option<List>,
+    /// Nobody can tell whose it is, for example because the user has started over since.
+    unsigned: Option<List>,
+}
+
+async fn there(client: &Client) -> Result<There> {
     let kind = GlobalAccountDataEventType::from(KIND);
     let Some(content) = client.account().fetch_account_data(kind).await? else {
-        return Ok(None);
+        return Ok(There::default());
     };
     let content: Value = content.deserialize_as_unchecked()?;
     let (Some(words), Some(signature), Some(own)) = (
@@ -176,14 +188,69 @@ async fn there(client: &Client) -> Result<Option<Marks>> {
         content["signature"].as_str(),
         client.user_id(),
     ) else {
-        return Ok(None);
+        return Ok(There::default());
     };
     let place = RoomId::parse(NOWHERE).expect("this is one");
     let encryption = client.encryption();
-    if !encryption.are_words_of(own, &place, words, signature).await {
-        return Ok(None);
+    let marks = serde_json::from_str(words).ok();
+    Ok(
+        match encryption.are_words_of(own, &place, words, signature).await {
+            true => There {
+                signed: marks,
+                unsigned: None,
+            },
+            false => There {
+                signed: None,
+                unsigned: marks,
+            },
+        },
+    )
+}
+
+/// For another device of this user. First what the user said here, then what this device only heard.
+pub(crate) async fn all(client: &Client) -> Result<(List, Hearsay)> {
+    let book = load(client).await?.unwrap_or_else(nothing);
+    Ok(book.to_tell(right_now()))
+}
+
+/// Another device of this user says this.
+pub(crate) async fn hear(active: &Active, by: &str, said: &List, hearsay: &Hearsay) -> Result<()> {
+    let doubts = crate::devices::doubts(&active.client).await?;
+    let now = clock::there();
+    change_and_say(active, |book| book.hear(by, said, hearsay, &doubts, now)).await
+}
+
+/// A device was removed, by the user on this one (`is_here`) or on another one.
+pub(crate) async fn doubt(active: &Active, doubts: &Doubts, is_here: bool) -> Result<()> {
+    change_and_say(active, |book| {
+        // Rather heard than muted, if nobody is left who says so.
+        book.doubt(doubts, right_now());
+        if is_here {
+            book.confirm(right_now());
+        }
+    })
+    .await?;
+    active.aside.notify_one();
+    Ok(())
+}
+
+async fn change_and_say(active: &Active, how: impl FnOnce(&mut Book)) -> Result<()> {
+    let client = &active.client;
+    let before = load(client)
+        .await?
+        .unwrap_or_else(nothing)
+        .list(right_now());
+    if change(client, how).await? != before {
+        active.aside_is_new.store(true, Ordering::Relaxed);
+        active.aside.notify_one();
     }
-    Ok(serde_json::from_str(words).ok())
+    Ok(())
+}
+
+/// What the page has to hear about.
+struct News {
+    chats: bool,
+    receipts: Option<bool>,
 }
 
 enum Done {
@@ -194,28 +261,61 @@ enum Done {
 }
 
 /// Take what the user's other devices said, and see that the server has the same.
-async fn settle(client: &Client) -> Result<(Done, bool)> {
-    let there = there(client).await?;
-    let before = load(client).await?.unwrap_or_default();
-    let marks = change(client, |marks| {
-        if let Some(there) = &there {
-            marks.take_in(there, right_now());
+async fn settle(client: &Client) -> Result<(Done, News)> {
+    let There { signed, unsigned } = there(client).await?;
+    let before = load(client).await?.unwrap_or_else(nothing);
+    let before = before.list(right_now());
+    // Whoever has a device that was removed can go on signing this. The others say it encrypted then.
+    let is_any_out = crate::devices::is_any_out(client).await?
+        || !crate::devices::on_their_way_out(client).await?.is_empty();
+    let device = client.encryption().get_own_device().await?;
+    let is_approved = device.is_some_and(|device| device.is_cross_signed_by_owner());
+    let heard_at = clock::there();
+    let mut marks = change(client, |book| {
+        if let Some(there) = signed.as_ref().filter(|_| !is_any_out) {
+            let mut there = there.clone();
+            there.remove(RECEIPTS_OFF);
+            book.see(&there, heard_at);
         }
     })
     .await?;
-    let is_news = marks != before;
-    if there.as_ref() == Some(&marks) {
+    let mut is_news = News {
+        chats: marks != before,
+        receipts: None,
+    };
+    // The devices tell each other that encrypted. From the account it's only for whoever has none that could, also
+    // if nobody can tell any more that it was the user's choice: with it others can only see less.
+    let sees_nothing = signed
+        .as_ref()
+        .or(unsigned.as_ref())
+        .and_then(|marks| marks.get(RECEIPTS_OFF))
+        .is_some_and(|off| off.on);
+    let is_unknown = own::receipts(client).await?.is_none();
+    if sees_nothing
+        && is_unknown
+        && is_approved
+        && own::hear_receipts(client, false, LONG_AGO).await?
+    {
+        is_news.receipts = Some(false);
+    }
+    if let Some((on, at)) = own::receipts(client).await? {
+        // By the clocks of two devices it can be at two times.
+        let there = signed.as_ref().and_then(|marks| marks.get(RECEIPTS_OFF));
+        let at = there.filter(|off| off.on != on).map_or(at, |off| off.at);
+        marks.insert(RECEIPTS_OFF.to_owned(), Since { on: !on, at });
+    }
+    if signed.as_ref() == Some(&marks) {
         return Ok((Done::Same, is_news));
     }
-    if there.is_none() && marks.0.is_empty() {
+    if signed.is_none() && marks.is_empty() {
         // Until this device is approved it can't tell whose words the server has.
-        let own = client.user_id();
-        let own = match own {
-            Some(own) => client.encryption().get_user_identity(own).await?,
-            None => None,
-        };
-        let approved = own.is_some_and(|own| own.is_verified());
-        return Ok((if approved { Done::Same } else { Done::Later }, is_news));
+        let done = if is_approved { Done::Same } else { Done::Later };
+        return Ok((done, is_news));
+    }
+    // Another device signed something else, so it may have missed what this one said, and won't believe the
+    // account either.
+    if is_any_out && signed.is_some() {
+        own::tell_about_lists(client).await?;
     }
     let words = serde_json::to_string(&marks)?;
     let place = RoomId::parse(NOWHERE).expect("this is one");
@@ -245,20 +345,36 @@ impl Engine {
         let said = active.aside.clone();
         let mut approved = active.client.encryption().verification_state();
         active.spawn(async move {
+            let mut sent = 0;
             loop {
                 let Some(active) = weak.upgrade() else { return };
                 let settled = settle(&active.client).await;
-                if matches!(settled, Ok((_, true)))
+                if let Ok((_, news)) = &settled
+                    && let Some(on) = news.receipts
+                {
+                    engine.emit("account.receipts", json!({ "on": on }));
+                }
+                let is_heard = active.aside_is_new.swap(false, Ordering::Relaxed);
+                if is_heard && let Ok(Some((on, _))) = own::receipts(&active.client).await {
+                    engine.emit("account.receipts", json!({ "on": on }));
+                }
+                if (is_heard || settled.as_ref().is_ok_and(|(_, news)| news.chats))
                     && let Ok(list) = rooms::room_list(&active).await
                 {
                     engine.emit("rooms.list", list);
                 }
                 drop(active);
                 let wait = match settled {
-                    Ok((Done::Same, _)) => Duration::MAX,
+                    Ok((Done::Same, _)) => {
+                        sent = 0;
+                        Duration::MAX
+                    }
                     Ok((Done::Sent, _)) => {
-                        // Not again at once, whatever the server answers to that.
-                        let _ = tokio::time::timeout(SEND_AGAIN, said.notified()).await;
+                        // Not again at once, whatever the server answers to that. Whoever has a removed
+                        // device, or an older app, could go on writing something else.
+                        let pause = SEND_AGAIN * 2_u32.pow(sent.max(AT_FIRST).min(13) - AT_FIRST);
+                        sent += 1;
+                        let _ = tokio::time::timeout(LONGEST.min(pause), said.notified()).await;
                         continue;
                     }
                     Ok((Done::Later, _)) => TRY_AGAIN,
@@ -278,37 +394,5 @@ impl Engine {
                 let _ = tokio::time::timeout(wait, anything).await;
             }
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use matrix_sdk::ruma::room_id;
-
-    use super::*;
-
-    #[test]
-    fn what_was_said_last_counts() {
-        let (one, now) = (room_id!("!one:x"), 1_000_000);
-        let mut phone = Marks::default();
-        phone.say(one, What::Muted, true, now);
-        assert!(phone.is(one, What::Muted) && !phone.is(one, What::Archived));
-        let mut laptop = phone.clone();
-        laptop.say(one, What::Muted, false, now + 5);
-        phone.take_in(&laptop, now + 6);
-        assert!(!phone.is(one, What::Muted));
-        // The server shows an older one once more, or one from a time to come.
-        let mut old = Marks::default();
-        old.say(one, What::Muted, true, now);
-        phone.take_in(&old, now + 7);
-        assert!(!phone.is(one, What::Muted));
-        let mut later = Marks::default();
-        later.say(one, What::Muted, true, now + 2 * AHEAD);
-        phone.take_in(&later, now + 7);
-        assert!(!phone.is(one, What::Muted));
-        // That nothing was ever set is no word.
-        let mut nothing = Marks::default();
-        nothing.say(one, What::Archived, false, now);
-        assert_eq!(nothing, Marks::default());
     }
 }

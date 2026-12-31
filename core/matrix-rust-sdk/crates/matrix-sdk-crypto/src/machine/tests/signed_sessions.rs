@@ -789,6 +789,34 @@ async fn test_a_message_that_was_opened_twice_does_no_harm() {
     assert_eq!(alice.proofs_of(&bob).await, [SessionProof::MlDsa]);
 }
 
+/// The server hands out the first message of a session, enough others for the
+/// app to forget that session, and the first one again, all in one answer.
+#[async_test]
+async fn test_a_message_comes_twice_in_one_answer() {
+    let (alice, bob) = both().await;
+    let (account, to) = (bob.account().await, bob.device_of(&alice).await);
+    let key = account.ml_dsa_65_key().unwrap();
+    let signatures = |key: &Raw<_>| {
+        let key: Value = key.deserialize_as_unchecked().unwrap();
+        key["signatures"][alice.user().as_str()].as_object().unwrap().len()
+    };
+    let mut events = Vec::new();
+    for number in 0..52 {
+        let (_, _, keys) = alice.account().await.keys_for_upload();
+        let keys = keys.into_iter().filter(|(_, key)| signatures(key) == 2).collect();
+        let mut session =
+            account.create_outbound_session(&to, &keys, account.device_keys()).unwrap();
+        let content = json!({ "number": number });
+        let content =
+            session.encrypt_and_sign(&to, CALL_KEY, content, None, Some(&key)).await.unwrap();
+        events.push(event(bob.user(), &content));
+    }
+    events.push(events[0].clone());
+    let events: Vec<_> = alice.sync(events).await.into_iter().map(opened).collect();
+    assert!(events[..52].iter().all(|event| event.is_some()));
+    assert_eq!(events[52], None);
+}
+
 #[async_test]
 async fn test_only_so_many_messages_wait() {
     require_certificates();
@@ -802,7 +830,8 @@ async fn test_only_so_many_messages_wait() {
     bob.show_to(&alice, true).await;
     let events = alice.machine.receive_waiting_messages(&settings()).await.unwrap();
     assert_eq!(events.len(), 100);
-    assert_eq!(opened(events[0].clone()).unwrap()["content"]["number"], 20);
+    // She had nothing to do with him, so the first ones wait and no later one takes their place.
+    assert_eq!(opened(events[0].clone()).unwrap()["content"]["number"], 0);
 }
 
 /// Alice and Bob with older apps, and a session in each direction.
@@ -1018,4 +1047,31 @@ async fn test_a_store_from_a_copy_sends_over_new_sessions() {
     assert_eq!(alice.sessions_with(&bob).await.len(), before + 1);
     assert!(!alice.open_session_with(&bob).await);
     assert!(bob.read(alice.write(&bob, CALL_KEY, json!({})).await).await.is_some());
+}
+
+/// The server gives out Bob's fallback key once more, and keeps the first
+/// message that Alice sent with it. Bob forgets the session after many others,
+/// and still has that key.
+#[async_test]
+async fn test_a_first_message_opens_only_once() {
+    let (alice, bob) = both().await;
+    let (id, request) =
+        alice.machine.get_missing_sessions([bob.user()].into_iter()).await.unwrap().unwrap();
+    let algorithm = &request.one_time_keys[bob.user()][bob.machine.device_id()];
+    let (_, _, fallback_keys) = bob.account().await.keys_for_upload();
+    let key = fallback_keys.into_iter().find(|(id, _)| id.algorithm() == *algorithm).unwrap();
+    let keys = BTreeMap::from([(bob.machine.device_id().to_owned(), BTreeMap::from([key]))]);
+    let response = ClaimResponse::new(BTreeMap::from([(bob.user().to_owned(), keys)]));
+    alice.machine.mark_request_as_sent(&id, &response).await.unwrap();
+
+    let message = alice.write(&bob, CALL_KEY, json!({ "number": 1 })).await;
+    assert!(bob.read(message.clone()).await.is_some());
+    let forgotten_sessions = bob.sessions_with(&alice).await;
+    assert_eq!(forgotten_sessions.len(), 1);
+    let key = alice.machine.identity_keys().curve25519.to_base64();
+    bob.machine.store().get_sessions(&key).await.unwrap().unwrap().lock().await.clear();
+    let changes = Changes { forgotten_sessions, ..Default::default() };
+    bob.machine.store().save_changes(changes).await.unwrap();
+    assert!(bob.sessions_with(&alice).await.is_empty());
+    assert!(bob.read(message).await.is_none());
 }

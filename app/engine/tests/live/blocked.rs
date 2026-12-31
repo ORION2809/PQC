@@ -23,6 +23,13 @@ async fn on_the_server(hand: &ByHand, blocked: &[&str]) -> Value {
     }
 }
 
+/// It says nothing to the others any more.
+async fn is_gone(device: &Device) {
+    let passcode = json!({ "passcode": "2718281" });
+    device.run("app.set_passcode", passcode).await;
+    device.run("app.lock", json!({})).await;
+}
+
 async fn put(hand: &ByHand, list: &Value) {
     let place = format!("user/{}/account_data/m.ignored_user_list", hand.user);
     hand.ask("PUT", &place, list.clone()).await;
@@ -113,6 +120,133 @@ async fn a_new_device_signs_nothing_that_only_the_server_says() {
     tokio::time::sleep(Duration::from_secs(6)).await;
     has_blocked(&laptop, &[]).await;
     has_blocked(&alice, &[]).await;
+}
+
+/// One of Alice's devices is removed, and could go on signing. The server shows her laptop only an old list.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_removal_the_devices_say_it_to_each_other() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let ((phone, alice_id, recovery), (_bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let carol = "@carol:pqc.localhost";
+    let hand = ByHand::new(&server, &alice_id).await;
+    let block = |user: &str, on: bool| json!({ "user": user, "on": on });
+    phone.run("people.block", block(carol, true)).await;
+    let old = on_the_server(&hand, &[carol]).await;
+    let signs_in = async |server: &str| {
+        let device = Device::new().await;
+        let sign_in = json!({ "server": server, "username": alice_id, "password": PASSWORD });
+        device.run("account.login", sign_in).await;
+        let key = json!({ "recovery_key": recovery });
+        device.run("trust.unlock_recovery", key).await;
+        has_blocked(&device, &[carol]).await;
+        device
+    };
+    let laptop = signs_in(&line.address).await;
+    let lost = signs_in(&server).await;
+    let id = lost.run("app.state", json!({})).await["device_id"].clone();
+    let is_there = |list: &Value| {
+        let all = list["devices"].as_array().unwrap();
+        all.iter().any(|one| one["id"] == id)
+    };
+    for one in [&phone, &laptop] {
+        one.until("the lost one", "trust.devices", json!({}), is_there)
+            .await;
+    }
+    let remove = json!({ "device": id, "password": PASSWORD });
+    phone.run("trust.remove_device", remove).await;
+    // From now on only those hear anything that she says are hers.
+    let asked = |state: &Value| !state["new_devices"].as_array().unwrap().is_empty();
+    let state = phone
+        .until("the question", "app.state", json!({}), asked)
+        .await;
+    let marks = state["new_devices"].as_array().unwrap().iter();
+    let known = json!({ "devices": marks.map(|one| &one["mark"]).collect::<Vec<_>>() });
+    phone.run("trust.know_devices", known).await;
+    laptop
+        .until("that it's out", "trust.devices", json!({}), |list| {
+            !is_there(list)
+        })
+        .await;
+
+    line.set(move |request| {
+        let asks =
+            request.starts_with("GET") && request.contains("/account_data/m.ignored_user_list");
+        asks.then(|| (200, old.clone()))
+    });
+    phone.run("people.block", block(&bob_id, true)).await;
+    phone.run("people.block", block(carol, false)).await;
+    has_blocked(&laptop, &[&bob_id]).await;
+    // The old list was signed, but it's older.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    has_blocked(&laptop, &[&bob_id]).await;
+    laptop.run("people.block", block(&bob_id, false)).await;
+    has_blocked(&phone, &[]).await;
+}
+
+/// Alice had blocked Bob, lost everything and starts over. Nobody can check her old words any more, so she's
+/// asked, and until then the server's list stays as it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_starts_over_is_asked_whom_they_had_blocked() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, recovery), (_bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let hand = ByHand::new(&server, &alice_id).await;
+    let block = json!({ "user": bob_id, "on": true });
+    alice.run("people.block", block).await;
+    let off = json!({ "on": false });
+    alice.run("account.set_receipts", off).await;
+    on_the_server(&hand, &[&bob_id]).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    is_gone(&alice).await;
+
+    // With the recovery key a new device can check it, and asks nothing.
+    let tablet = Device::new().await;
+    let sign_in = json!({ "server": server, "username": alice_id, "password": PASSWORD });
+    tablet.run("account.login", sign_in).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let unlock = json!({ "recovery_key": recovery });
+    tablet.run("trust.unlock_recovery", unlock).await;
+    tablet
+        .until("the list", "people.blocked", json!({}), |said| {
+            said["people"] == json!([bob_id])
+        })
+        .await;
+    let state = tablet.run("app.state", json!({})).await;
+    assert_eq!(state["blocked_before"], json!([]));
+    let before = on_the_server(&hand, &[&bob_id]).await;
+    is_gone(&tablet).await;
+
+    let phone = Device::new().await;
+    let sign_in = json!({ "server": server, "username": alice_id, "password": PASSWORD });
+    phone.run("account.login", sign_in).await;
+    phone
+        .run("trust.start_over", json!({ "password": PASSWORD }))
+        .await;
+    phone.run("trust.create_recovery", json!({})).await;
+    phone
+        .until("the question", "app.state", json!({}), |state| {
+            state["blocked_before"] == json!([bob_id])
+        })
+        .await;
+    assert_eq!(on_the_server(&hand, &[&bob_id]).await, before);
+    // Nobody can check either whether she wanted others to see what she has read. Then rather not.
+    phone
+        .until("her choice", "account.receipts", json!({}), |answer| {
+            answer["on"] == false
+        })
+        .await;
+    let keep = json!({ "shown": [bob_id], "people": [bob_id] });
+    phone.run("people.keep_blocked", keep).await;
+    has_blocked(&phone, &[&bob_id]).await;
+    let state = phone.run("app.state", json!({})).await;
+    assert_eq!(state["blocked_before"], json!([]));
+    let start = Instant::now();
+    while on_the_server(&hand, &[&bob_id]).await == before {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
 }
 
 /// The server puts a chat into the archive and mutes it, so that nobody hears of it any more. Only the user can,

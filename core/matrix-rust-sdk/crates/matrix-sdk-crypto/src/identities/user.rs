@@ -35,7 +35,7 @@ use serde_json::Value;
 use tracing::{error, info};
 
 #[cfg(feature = "post-quantum")]
-use super::certificate::{Fingerprint, HybridIdentity, Note};
+use super::certificate::{Fingerprint, HybridIdentity, Note, Told};
 #[cfg(feature = "experimental-x509-identity-verification")]
 use crate::x509::X509Verifier;
 use crate::{
@@ -198,12 +198,63 @@ impl UserIdentity {
         hybrid.fingerprint().map(vodozemac::base64_encode)
     }
 
+    /// Whether the user decided that this is them, and otherwise this device
+    /// just saw them first, since when, in milliseconds since 1970, and whether
+    /// they compared it. Nothing if they're known as nobody yet, or only by a
+    /// note.
+    #[cfg(feature = "post-quantum")]
+    pub fn known_since(&self) -> Option<(bool, u64, bool)> {
+        let hybrid = match self {
+            UserIdentity::Own(u) => u.inner.hybrid(),
+            UserIdentity::Other(u) => u.inner.hybrid(),
+        };
+        hybrid.known_since().map(|known| (known.by_user, known.since.get().into(), known.checked))
+    }
+
+    /// As whom this device knows them, whomever the server shows, in the way of
+    /// [`UserIdentity::fingerprint`].
+    #[cfg(feature = "post-quantum")]
+    pub fn known_as(&self) -> Option<String> {
+        let hybrid = match self {
+            UserIdentity::Own(u) => u.inner.hybrid(),
+            UserIdentity::Other(u) => u.inner.hybrid(),
+        };
+        hybrid.known_as().map(vodozemac::base64_encode)
+    }
+
+    /// Their identities from before of which the user said, here or on another
+    /// device, that it's still the same person.
+    #[cfg(feature = "post-quantum")]
+    pub fn earlier(&self) -> Vec<String> {
+        let hybrid = match self {
+            UserIdentity::Own(u) => u.inner.hybrid(),
+            UserIdentity::Other(u) => u.inner.hybrid(),
+        };
+        hybrid.earlier().iter().map(vodozemac::base64_encode).collect()
+    }
+
+    /// The same for the user's other devices, without what only a note says, like
+    /// [`UserIdentity::known_since`].
+    #[cfg(feature = "post-quantum")]
+    pub fn earlier_to_tell(&self) -> Vec<String> {
+        let hybrid = match self {
+            UserIdentity::Own(u) => u.inner.hybrid(),
+            UserIdentity::Other(u) => u.inner.hybrid(),
+        };
+        let known = hybrid.known_since().map(|known| known.earlier).unwrap_or_default();
+        known.iter().map(vodozemac::base64_encode).collect()
+    }
+
     /// Accept the identity of another user if it's still the one that was shown.
     /// See [`OtherUserIdentity::pin_if_shown`].
-    pub async fn pin_if_shown(&self, shown: &str) -> Result<bool, CryptoStoreError> {
+    pub async fn pin_if_shown(
+        &self,
+        shown: &str,
+        is_the_same: bool,
+    ) -> Result<bool, CryptoStoreError> {
         match self {
             UserIdentity::Own(_) => Ok(false),
-            UserIdentity::Other(u) => u.pin_if_shown(shown).await,
+            UserIdentity::Other(u) => u.pin_if_shown(shown, is_the_same).await,
         }
     }
 
@@ -531,7 +582,14 @@ impl OtherUserIdentity {
     /// the server can replace it between the comparison and the pinning.
     /// Returns `false`, and changes nothing, if the identity is another one by
     /// now.
-    pub async fn pin_if_shown(&self, shown: &str) -> Result<bool, CryptoStoreError> {
+    ///
+    /// `is_the_same` says that it's still the person from before, so what they
+    /// said then goes on to count. See [`UserIdentity::earlier`].
+    pub async fn pin_if_shown(
+        &self,
+        shown: &str,
+        is_the_same: bool,
+    ) -> Result<bool, CryptoStoreError> {
         let store = self.verification_machine.store.inner();
         let _guard = store.identities_lock.lock().await;
         let Some(UserIdentityData::Other(now)) = store.get_user_identity(self.user_id()).await?
@@ -542,6 +600,10 @@ impl OtherUserIdentity {
             return Ok(false);
         }
         let current = Self { inner: now, ..self.clone() };
+        if is_the_same {
+            #[cfg(feature = "post-quantum")]
+            current.inner.hybrid.write().pin_as_the_same();
+        }
         if current.is_verified() {
             current.pin_current_master_key().await?;
         } else {
@@ -1138,8 +1200,46 @@ impl OtherUserIdentityData {
     /// `true` if that changed anything.
     #[cfg(feature = "post-quantum")]
     pub(crate) fn take_in(&self, note: &Note) -> bool {
+        self.pin_with(|hybrid| hybrid.take_in(note))
+    }
+
+    /// See [`HybridIdentity::doubt_notes`]. Returns `true` if that changed
+    /// anything.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn doubt_notes(&self, since: ruma::MilliSecondsSinceUnixEpoch) -> bool {
         let mut hybrid = self.hybrid.write();
-        let (before, changed) = (hybrid.clone(), hybrid.take_in(note));
+        let Some(master_key) = hybrid.doubt_notes(since) else { return false };
+        if let Some(master_key) = master_key {
+            *self.pinned_master_key.write() = master_key;
+        }
+        if !self.has_other_master_key() {
+            // All that we knew of them was from notes, so it's as if we saw them now.
+            hybrid.pin_first(false);
+        }
+        self.previously_verified.store(hybrid.was_compared(), Ordering::SeqCst);
+
+        true
+    }
+
+    /// See [`HybridIdentity::known_as`].
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn known_as(&self) -> Option<Fingerprint> {
+        self.hybrid.read().known_as()
+    }
+
+    /// Another device of ours knows them by this fingerprint. Returns `true` if
+    /// that changed anything.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn told(&self, by: Told) -> bool {
+        self.pin_with(|hybrid| hybrid.told(self.user_id(), by))
+    }
+
+    #[cfg(feature = "post-quantum")]
+    fn pin_with(&self, change: impl FnOnce(&mut HybridIdentity) -> bool) -> bool {
+        let mut hybrid = self.hybrid.write();
+        let before = hybrid.clone();
+        let changed = change(&mut hybrid);
+        hybrid.keep_master_key(&self.pinned_master_key.read());
 
         let is_pinned = hybrid.fingerprint().is_some() && !hybrid.has_pin_violation();
         if changed && is_pinned {
@@ -2329,18 +2429,18 @@ pub(crate) mod tests {
         assert_ne!(first, second);
 
         // What was shown is the first one, but it's the second by now.
-        assert!(!shown.pin_if_shown(&first).await.unwrap());
+        assert!(!shown.pin_if_shown(&first, true).await.unwrap());
         assert!(identity().await.identity_needs_user_approval());
 
         // The identity changes once more after it was shown. The new one stays,
         // and isn't replaced by the old copy.
         answer(DataSet::key_query_with_identity_a()).await;
-        assert!(!shown.pin_if_shown(&second).await.unwrap());
+        assert!(!shown.pin_if_shown(&second, true).await.unwrap());
         assert_eq!(key(&identity().await), first);
 
         answer(DataSet::key_query_with_identity_b()).await;
         identity().await.mark_as_previously_verified().await.unwrap();
-        assert!(shown.pin_if_shown(&second).await.unwrap());
+        assert!(shown.pin_if_shown(&second, true).await.unwrap());
         let accepted = identity().await;
         assert!(!accepted.identity_needs_user_approval());
         assert!(!accepted.has_verification_violation());

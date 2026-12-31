@@ -32,10 +32,10 @@ pub use account::{Account, OlmMessageHash, PickledAccount, StaticAccountData};
 pub(crate) use account::SessionType;
 pub(crate) use account::{OlmDecryptionInfo, note_used_session};
 pub use group_sessions::{
-    BackedUpRoomKey, EncryptionSettings, ExportedRoomKey, ForwarderData, InboundGroupSession,
-    KnownSenderData, OutboundGroupSession, OutboundGroupSessionEncryptionResult,
-    PickledInboundGroupSession, PickledOutboundGroupSession, SenderData, SenderDataType,
-    SessionCreationError, SessionExportError, SessionKey, ShareInfo,
+    BackedUpRoomKey, EncryptionSettings, ExportedRoomKey, ForwarderData, FromBackup,
+    InboundGroupSession, KnownSenderData, OutboundGroupSession,
+    OutboundGroupSessionEncryptionResult, PickledInboundGroupSession, PickledOutboundGroupSession,
+    SenderData, SenderDataType, SessionCreationError, SessionExportError, SessionKey, ShareInfo,
 };
 pub(crate) use group_sessions::{
     Marks, ShareState,

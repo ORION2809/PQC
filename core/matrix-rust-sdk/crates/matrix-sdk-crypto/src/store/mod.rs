@@ -1728,10 +1728,39 @@ impl Store {
     #[cfg(feature = "post-quantum")]
     pub async fn import_from_symmetric_backup(
         &self,
-        sessions: Vec<InboundGroupSession>,
+        mut sessions: Vec<InboundGroupSession>,
         backup_version: &str,
+        key: &str,
     ) -> Result<RoomKeyImportResult> {
+        let at = MilliSecondsSinceUnixEpoch::now();
+        for session in &mut sessions {
+            session.came_from_backup(crate::olm::FromBackup { key: key.to_owned(), at });
+        }
         self.import_sessions_impl(sessions.into_iter(), Some(backup_version), |_, _| {}).await
+    }
+
+    /// Somebody else had the key with that name since then, and could write into that backup whatever
+    /// they like about who sent a room key. So what the ones say that were restored from there later
+    /// doesn't count any more, and doesn't go into another backup either. Returns how many there are.
+    #[cfg(feature = "post-quantum")]
+    pub async fn doubt_senders_from_backup(
+        &self,
+        key: &str,
+        since: MilliSecondsSinceUnixEpoch,
+    ) -> Result<usize> {
+        // Some are kept a second time, as somebody else's.
+        self.note_doubted_backup(key, since).await?;
+        let is_doubtful = |session: &InboundGroupSession| {
+            session.from_backup().is_some_and(|from| from.key == key && from.at >= since)
+                && !session.is_doubted()
+        };
+        let mut sessions = self.get_inbound_group_sessions().await?;
+        sessions.retain(is_doubtful);
+        for session in &mut sessions {
+            session.doubt_sender();
+        }
+        self.save_inbound_group_sessions(&sessions).await?;
+        Ok(sessions.len())
     }
 
     async fn import_sessions_impl(

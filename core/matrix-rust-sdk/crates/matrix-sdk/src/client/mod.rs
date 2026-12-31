@@ -195,6 +195,13 @@ pub type SendGuard = Box<
         + Sync,
 >;
 
+/// Gets the room, and those in it for whom the server handed over no key when a
+/// message went out.
+///
+/// See [`Client::say_who_was_left_out`].
+#[cfg(feature = "post-quantum")]
+pub type LeftOut = Box<dyn Fn(Room, Vec<OwnedUserId>) + Send + Sync>;
+
 /// Enum controlling if a loop running callbacks should continue or abort.
 ///
 /// This is mainly used in the [`sync_with_callback`] method, the return value
@@ -514,6 +521,10 @@ pub(crate) struct ClientInner {
     #[cfg(feature = "post-quantum")]
     pub(crate) send_guard: std::sync::OnceLock<SendGuard>,
 
+    /// See [`Client::say_who_was_left_out`].
+    #[cfg(feature = "post-quantum")]
+    pub(crate) left_out: std::sync::OnceLock<LeftOut>,
+
     /// See [`Client::say_with_every_message`].
     #[cfg(feature = "post-quantum")]
     pub(crate) said_with_every_message:
@@ -613,6 +624,8 @@ impl ClientInner {
             media_fetcher: RwLock::new(media_fetcher),
             #[cfg(feature = "post-quantum")]
             send_guard: Default::default(),
+            #[cfg(feature = "post-quantum")]
+            left_out: Default::default(),
             #[cfg(feature = "post-quantum")]
             said_with_every_message: Default::default(),
             #[cfg(feature = "unstable-msc4426")]
@@ -4802,6 +4815,14 @@ impl Client {
     #[cfg(feature = "post-quantum")]
     pub fn set_send_guard(&self, guard: SendGuard) {
         let _ = self.inner.send_guard.set(guard);
+    }
+
+    /// Call this whenever a message goes out while somebody in the room has no
+    /// device that could open it, because the server didn't hand over a key.
+    /// The others get the message all the same. Only the first one counts.
+    #[cfg(feature = "post-quantum")]
+    pub fn say_who_was_left_out(&self, say: LeftOut) {
+        let _ = self.inner.left_out.set(say);
     }
 
     /// Put this into the content of every message from now on, inside the

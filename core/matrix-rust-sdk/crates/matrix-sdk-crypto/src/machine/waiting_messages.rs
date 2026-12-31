@@ -47,27 +47,65 @@ const MESSAGES: &str = "messages-from-unknown-devices";
 /// they go for whoever has the most.
 const MESSAGES_PER_USER: usize = 100;
 const MESSAGES_IN_ALL: usize = 1000;
-
+/// The same in bytes. All of them are written down anew with each one that comes.
+const BYTES_PER_USER: usize = 1280 * 1024;
+const BYTES_IN_ALL: usize = 4 * 1024 * 1024;
+/// A room key takes about a quarter of this. Only our own devices have more to say.
+const LONGEST: usize = 32 * 1024;
 /// For as long as a server keeps messages.
 const DAYS: u64 = 30;
 
+/// Whether this one waits as well.
+///
+/// Somebody who shares no chat with us can have invited us, weeks ago, and has a key for each day
+/// since then. Of those the first ones wait and later ones don't push them out, so that nobody
+/// keeps us writing.
+fn take_in(rest: &mut Vec<WaitingMessage>, mut message: WaitingMessage) -> bool {
+    let of_sender = |other: &WaitingMessage| other.sender == message.sender;
+    let theirs = rest.iter().filter(|other| of_sender(other));
+    let mut count = theirs.clone().count();
+    let mut bytes = message.len() + theirs.clone().map(WaitingMessage::len).sum::<usize>();
+    // Asking for the first one's device made us look after them.
+    let is_stranger = message.from_a_stranger || theirs.clone().any(|other| other.from_a_stranger);
+    if is_stranger && (count >= MESSAGES_PER_USER || bytes > BYTES_PER_USER) {
+        warn!(sender = ?message.sender, "A stranger sends too many messages");
+        return false;
+    }
+    while count >= MESSAGES_PER_USER || bytes > BYTES_PER_USER {
+        let Some(oldest) = rest.iter().position(of_sender) else { break };
+        bytes -= rest.remove(oldest).len();
+        count -= 1;
+    }
+    message.from_a_stranger = is_stranger;
+    rest.push(message);
+    true
+}
+
 /// Many names with many messages each don't push out the few of someone else.
 fn make_room(rest: &mut Vec<WaitingMessage>) {
-    if rest.len() <= MESSAGES_IN_ALL {
+    let mut bytes: usize = rest.iter().map(WaitingMessage::len).sum();
+    if rest.len() <= MESSAGES_IN_ALL && bytes <= BYTES_IN_ALL {
         return;
     }
     warn!("Too many messages from unknown devices");
 
-    let mut counts = BTreeMap::<OwnedUserId, usize>::new();
-    for message in rest.iter() {
-        *counts.entry(message.sender.clone()).or_default() += 1;
+    // The sizes of each person's messages, the oldest last.
+    let mut sizes = BTreeMap::<OwnedUserId, Vec<usize>>::new();
+    for message in rest.iter().rev() {
+        sizes.entry(message.sender.clone()).or_default().push(message.len());
     }
+    let mut left = rest.len();
     let mut going = BTreeMap::<OwnedUserId, usize>::new();
-    for _ in MESSAGES_IN_ALL..rest.len() {
-        if let Some((user, count)) = counts.iter_mut().max_by_key(|(_, count)| **count) {
-            *count -= 1;
-            *going.entry(user.clone()).or_default() += 1;
-        }
+    while left > MESSAGES_IN_ALL || bytes > BYTES_IN_ALL {
+        let by_number = left > MESSAGES_IN_ALL;
+        let much =
+            |sizes: &Vec<usize>| if by_number { sizes.len() } else { sizes.iter().sum::<usize>() };
+        let Some((user, sizes)) = sizes.iter_mut().max_by_key(|(_, sizes)| much(sizes)) else {
+            break;
+        };
+        bytes -= sizes.pop().unwrap_or(0);
+        left -= 1;
+        *going.entry(user.clone()).or_default() += 1;
     }
     rest.retain(|message| match going.get_mut(&message.sender) {
         Some(more) if *more > 0 => {
@@ -84,9 +122,16 @@ pub(super) struct WaitingMessage {
     sender_key: Curve25519PublicKey,
     since: MilliSecondsSinceUnixEpoch,
     event: Raw<AnyToDeviceEvent>,
+    /// We had nothing to do with its sender when it came.
+    #[serde(default)]
+    from_a_stranger: bool,
 }
 
 impl WaitingMessage {
+    fn len(&self) -> usize {
+        self.event.json().get().len()
+    }
+
     fn is_too_old(&self) -> bool {
         let age = self.since.to_system_time().and_then(|since| since.elapsed().ok());
         age.is_some_and(|age| age > Duration::from_secs(DAYS * 24 * 60 * 60))
@@ -184,12 +229,20 @@ impl OlmMachine {
             Err(error) => error!(?error, "Couldn't look up the device that sent a message"),
         }
 
+        let is_own = event.sender == *self.user_id();
+        if raw_event.json().get().len() > LONGEST && !is_own {
+            warn!(sender = ?event.sender, "A message is too long to wait for its sender's device");
+            return true;
+        }
+
         debug!(sender = ?event.sender, "A message has to wait for its sender's device");
+        let from_a_stranger = !is_own && !self.is_tracked(cache, &event.sender).await;
         self.inner.new_waiting_messages.lock().await.push(WaitingMessage {
             sender: event.sender.clone(),
             sender_key: content.sender_key,
             since: MilliSecondsSinceUnixEpoch::now(),
             event: raw_event.clone(),
+            from_a_stranger,
         });
 
         let key_query_manager = &self.inner.identity_manager.key_query_manager;
@@ -201,6 +254,12 @@ impl OlmMachine {
         }
 
         true
+    }
+
+    async fn is_tracked(&self, cache: &StoreCache, user: &UserId) -> bool {
+        let key_query_manager = &self.inner.identity_manager.key_query_manager;
+        let synced = key_query_manager.synced(cache).await;
+        synced.is_ok_and(|synced| synced.tracked_users().contains(user))
     }
 
     /// Does the owner's identity vouch for the device with this key?
@@ -226,19 +285,17 @@ impl OlmMachine {
             return;
         }
 
+        let mut is_any_new = false;
         for message in new {
             let rest = &mut waiting.rest;
-            let of_sender = |other: &WaitingMessage| other.sender == message.sender;
-            if rest.iter().filter(|other| of_sender(other)).count() >= MESSAGES_PER_USER {
-                if let Some(oldest) = rest.iter().position(of_sender) {
-                    rest.remove(oldest);
-                }
-            }
-            rest.push(message);
+            is_any_new |= take_in(rest, message);
             // Not each time, but before counting takes long.
             if rest.len() >= 2 * MESSAGES_IN_ALL {
                 make_room(rest);
             }
+        }
+        if !is_any_new {
+            return;
         }
         make_room(&mut waiting.rest);
 
@@ -277,6 +334,7 @@ mod tests {
             sender_key: Curve25519PublicKey::from_bytes([1; 32]),
             since: MilliSecondsSinceUnixEpoch::now(),
             event: Raw::new(&serde_json::json!({ "number": number })).unwrap().cast_unchecked(),
+            from_a_stranger: false,
         };
         let mut rest = vec![message("bob", 0), message("bob", 1)];
         for name in 0..20 {
@@ -294,5 +352,51 @@ mod tests {
         assert_eq!((of("bob"), of("carol")), (vec![0, 1], vec![0]));
         // The newest ones of the others stay.
         assert_eq!(of("junk7").last(), Some(&(MESSAGES_PER_USER - 1)));
+    }
+
+    #[test]
+    fn test_of_a_stranger_only_the_first_messages_wait() {
+        let message = |number: usize, from_a_stranger: bool| WaitingMessage {
+            sender: UserId::parse("@eve:localhost").unwrap(),
+            sender_key: Curve25519PublicKey::from_bytes([1; 32]),
+            since: MilliSecondsSinceUnixEpoch::now(),
+            event: Raw::new(&number).unwrap().cast_unchecked(),
+            from_a_stranger,
+        };
+        let numbers = |rest: &[WaitingMessage]| {
+            let all = rest.iter().map(|message| message.event.json().get().parse().unwrap());
+            all.collect::<Vec<usize>>()
+        };
+        let mut rest = vec![];
+        // Only the first one comes while nobody has asked for their devices yet.
+        let taken = (0..200).filter(|&number| take_in(&mut rest, message(number, number == 0)));
+        assert_eq!(taken.count(), MESSAGES_PER_USER);
+        assert_eq!(numbers(&rest), (0..MESSAGES_PER_USER).collect::<Vec<_>>());
+
+        // Of others the newest ones.
+        let mut rest = vec![];
+        assert!((0..200).all(|number| take_in(&mut rest, message(number, false))));
+        assert_eq!(numbers(&rest), (100..200).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn test_long_messages_do_not_push_out_someone_else() {
+        let message = |sender: &str, length: usize| WaitingMessage {
+            sender: UserId::parse(format!("@{sender}:localhost")).unwrap(),
+            sender_key: Curve25519PublicKey::from_bytes([1; 32]),
+            since: MilliSecondsSinceUnixEpoch::now(),
+            event: Raw::new(&"a".repeat(length)).unwrap().cast_unchecked(),
+            from_a_stranger: false,
+        };
+        let mut rest = vec![message("bob", 10)];
+        for name in 0..20 {
+            rest.extend((0..10).map(|_| message(&format!("junk{name}"), LONGEST)));
+        }
+
+        make_room(&mut rest);
+
+        assert!(rest.iter().map(WaitingMessage::len).sum::<usize>() <= BYTES_IN_ALL);
+        assert!(rest.len() > 100);
+        assert_eq!(rest[0].sender.localpart(), "bob");
     }
 }

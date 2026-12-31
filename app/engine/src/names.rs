@@ -171,25 +171,47 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
     let Some(own) = client.user_id() else {
         return Ok(());
     };
-    let saved = client.state_store().get_custom_value(KEY).await?;
-    let names: Names = saved
-        .and_then(|saved| serde_json::from_slice(&saved).ok())
-        .unwrap_or_default();
+    let mut saved = client.state_store().get_custom_value(KEY).await;
+    // It can fail for a moment. Then everybody's name would be the server's word again.
+    for _ in 0..20 {
+        let Err(error) = &saved else { break };
+        tracing::warn!("The names of people couldn't be read: {error}");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        saved = client.state_store().get_custom_value(KEY).await;
+    }
+    let names: Names = match saved? {
+        Some(saved) => serde_json::from_slice(&saved)?,
+        None => Names::default(),
+    };
     if let Some(said) = names.get(own) {
         said.say(client);
     }
     let mut heard = HEARD.write().expect("not poisoned");
-    heard.insert(own.to_owned(), names);
+    // What came while this was read stays.
+    heard.entry(own.to_owned()).or_insert(names);
     Ok(())
+}
+
+/// To be called when an account is closed.
+pub(crate) fn forget(own: &UserId) {
+    HEARD.write().expect("not poisoned").remove(own);
+    OF_GROUPS.write().expect("not poisoned").remove(own);
 }
 
 async fn note(client: &Client, user: &UserId, said: Said) -> Result<bool> {
     let Some(own) = client.user_id() else {
         return Ok(false);
     };
+    // As long as the list couldn't be read, nothing is written over it.
+    if !HEARD.read().expect("not poisoned").contains_key(own) {
+        start(client).await?;
+    }
     let (_, news) = {
         let mut heard = HEARD.write().expect("not poisoned");
-        let names = heard.entry(own.to_owned()).or_default();
+        // The account was closed in between.
+        let Some(names) = heard.get_mut(own) else {
+            return Ok(false);
+        };
         let is_news = hear(names, user, said, there());
         // Nearly always it's what everyone knows, and the list holds all people ever heard of.
         (is_news, is_news.then(|| names.clone()))
@@ -282,6 +304,12 @@ pub(crate) async fn is_from_them(client: &Client, info: &EncryptionInfo) -> bool
     let encryption = client.encryption();
     let identity = encryption.get_user_identity(&info.sender).await;
     if !matches!(identity, Ok(Some(identity)) if !identity.needs_approval()) {
+        return false;
+    }
+    if !matches!(
+        crate::let_in::is_told_otherwise(client, &info.sender).await,
+        Ok(false)
+    ) {
         return false;
     }
     let Some(device) = &info.sender_device else {

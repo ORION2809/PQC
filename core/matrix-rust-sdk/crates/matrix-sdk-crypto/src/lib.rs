@@ -112,7 +112,7 @@ pub use identities::{
     OwnUserIdentityData, UserDevices, UserIdentity, UserIdentityData,
 };
 #[cfg(feature = "post-quantum")]
-pub use machine::checked_notes::CHECKED_NOTE_PREFIX;
+pub use machine::checked_notes::{CHECKED_NOTE_PREFIX, KnownAs};
 pub use machine::deletions::{SIGNED_DELETIONS, has_signature};
 pub use machine::{
     BootstrapCrossSigningError, CrossSigningBootstrapRequests, EncryptionSyncChanges, OlmMachine,

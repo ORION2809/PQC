@@ -381,8 +381,9 @@ export function Approve() {
         setBusy(true)
         setProblem(null)
         try {
-          const { restored, locked } = await run<Unlocked>('trust.unlock_recovery', { recovery_key: key })
+          const { restored, locked, came } = await run<Unlocked>('trust.unlock_recovery', { recovery_key: key })
           if (locked) say('Approved, but the server’s backup doesn’t open with this key. Older messages stay closed here.', 'error')
+          else if (came === false) say('Approved, but the server didn’t hand over the backup of your messages. Nacre asks again when you open a chat.', 'error')
           else say(restored ? 'Approved. The messages that the server still has are back.' : 'Approved.')
         } catch (error) {
           setProblem(words(error))
@@ -432,8 +433,8 @@ function SignOut() {
   )
 }
 
-/** `locked`: the server has a backup that this key doesn’t open. */
-interface Unlocked { restored: number; locked: boolean }
+/** `locked`: the server has a backup that this key doesn’t open. `came`: false if the server had none now, or didn’t hand it over. */
+interface Unlocked { restored: number; locked: boolean; came?: boolean }
 
 /** This device was approved but never got the key of the backup. A new recovery key would lock what's in there for good. */
 function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpened: () => void; onLost: () => void }) {
@@ -459,9 +460,10 @@ function OldBackup({ onClose, onOpened, onLost }: { onClose: () => void; onOpene
         <Button look="main" busy={busy} disabled={!key.trim()} onClick={async () => {
           setBusy(true)
           try {
-            const { locked } = await run<Unlocked>('trust.unlock_recovery', { recovery_key: key })
+            const { locked, came } = await run<Unlocked>('trust.unlock_recovery', { recovery_key: key })
             if (!locked) {
-              say('Your older messages are back.')
+              if (came === false) say('That’s the right key, but the server didn’t hand over the backup. Nacre asks again when you open a chat.', 'error')
+              else say('Your older messages are back.')
               return onOpened()
             }
             failed('The server’s backup doesn’t open with this key.')
@@ -539,8 +541,8 @@ export function StartOver({ seen, lost, onClose }: { seen?: boolean; lost?: bool
     }>
       {seen
         ? <p>Your messages stay on this device, and a new backup is made with a new key. Your other devices have to be approved again with the new recovery key.</p>
-        : <p>You keep your account and your chats, but nobody can bring back the messages from before. Your backup is deleted, and your other devices have to be approved again.</p>}
-      <p>Everyone you write with is told that your security identity changed. Tell them yourself too, so that they know it was you.</p>
+        : <p>You keep your account and your chats, but nobody can bring back the messages from before. Your backup is deleted, and your other devices have to be approved again. Chats that were muted or archived aren’t any more.</p>}
+      <p>Everyone you write with is told that your security identity changed. Tell them yourself too, so that they know it was you. Whoever you compared pictures with counts as not verified again.</p>
       <Field label="Your password" error={problem}>
         {(id) => <input id={id} type="password" value={password} onChange={(event) => { setPassword(event.target.value); setProblem(null) }} autoComplete="current-password" autoFocus />}
       </Field>

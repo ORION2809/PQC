@@ -253,6 +253,18 @@ pub(crate) async fn collect_recipients_for_share_strategy(
     }
 
     let own_identity = store.get_user_identity(store.user_id()).await?.and_then(|i| i.into_own());
+    let gets_room_keys = store.who_gets_room_keys().await?;
+    // Not part of the upstream SDK: whether the user knows this device of theirs.
+    let only_known_ones = |user_id: &UserId, mut devices: RecipientDevicesForUser| {
+        if user_id == store.user_id() {
+            let (known, others): (Vec<_>, Vec<_>) =
+                devices.allowed_devices.into_iter().partition(&gets_room_keys);
+            devices.allowed_devices = known;
+            let others = others.into_iter().map(|device| (device, WithheldCode::Unverified));
+            devices.denied_devices_with_code.extend(others);
+        }
+        devices
+    };
 
     // Get the recipient and withheld devices, based on the collection strategy.
     match share_strategy {
@@ -269,6 +281,7 @@ pub(crate) async fn collect_recipients_for_share_strategy(
                     #[cfg(feature = "experimental-x509-identity-verification")]
                     store.x509_verifier(),
                 );
+                let recipient_devices = only_known_ones(user_id, recipient_devices);
                 update_recipients_for_user(&mut result, outbound, user_id, recipient_devices);
             }
         }
@@ -310,6 +323,7 @@ pub(crate) async fn collect_recipients_for_share_strategy(
                         unsigned_devices_of_verified_users.insert(user_id.to_owned(), devices);
                     }
                     ErrorOnVerifiedUserProblemResult::Devices(recipient_devices) => {
+                        let recipient_devices = only_known_ones(user_id, recipient_devices);
                         update_recipients_for_user(
                             &mut result,
                             outbound,
@@ -372,6 +386,7 @@ pub(crate) async fn collect_recipients_for_share_strategy(
                     user_devices,
                     &device_owner_identity,
                 );
+                let recipient_devices = only_known_ones(user_id, recipient_devices);
 
                 update_recipients_for_user(&mut result, outbound, user_id, recipient_devices);
             }
@@ -393,6 +408,7 @@ pub(crate) async fn collect_recipients_for_share_strategy(
                     #[cfg(feature = "experimental-x509-identity-verification")]
                     store.x509_verifier(),
                 );
+                let recipient_devices = only_known_ones(user_id, recipient_devices);
 
                 update_recipients_for_user(&mut result, outbound, user_id, recipient_devices);
             }

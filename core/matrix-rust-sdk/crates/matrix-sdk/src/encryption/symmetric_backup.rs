@@ -13,7 +13,7 @@ use matrix_sdk_base::crypto::backups::symmetric::{
     ALGORITHM, SECRET_NAME, SymmetricBackupError, SymmetricBackupKey,
 };
 use ruma::{
-    OwnedRoomId, RoomId,
+    MilliSecondsSinceUnixEpoch, OwnedRoomId, RoomId, UInt,
     api::{
         client::backup::{
             RoomKeyBackup, add_backup_keys, create_backup_version, delete_backup_keys_for_room,
@@ -141,6 +141,11 @@ struct State {
     /// Versions with older keys. They go once this one holds everything.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     old: Vec<String>,
+    /// The name of the key that this one took the place of. It's saved together
+    /// with the new one, or a device that is closed in between would go on to
+    /// take the old key for a good one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gives_up: Option<String>,
     /// Another device made a newer version, and this one lacks its key.
     #[serde(default)]
     replaced: bool,
@@ -269,7 +274,7 @@ impl SymmetricBackup {
     /// message with its key, at any time. So the order counts, and not the
     /// server's word.
     pub async fn given_up(&self) -> Result<Vec<String>> {
-        let mut all = self.names(OVER_KEY).await?;
+        let mut all = self.given_up_here().await?;
         all.extend(self.heard_over().await?.into_values().flatten());
         Ok(all)
     }
@@ -278,7 +283,7 @@ impl SymmetricBackup {
     /// ones count most there. Those that are known here from itself come last, and
     /// of the others as many from each device: one of them may have said a lot.
     pub async fn given_up_to_tell(&self) -> Result<Vec<String>> {
-        let mut all = self.names(OVER_KEY).await?;
+        let mut all = self.given_up_here().await?;
         all.reverse();
         let mut heard: Vec<_> =
             self.heard_over().await?.into_values().map(|names| names.into_iter().rev()).collect();
@@ -298,9 +303,16 @@ impl SymmetricBackup {
         Ok(all)
     }
 
+    async fn given_up_here(&self) -> Result<Vec<String>> {
+        let mut all = self.names(OVER_KEY).await?;
+        let last = self.state().await?.and_then(|state| state.gives_up.clone());
+        all.extend(last.filter(|name| !all.contains(name)));
+        Ok(all)
+    }
+
     async fn heard_over(&self) -> Result<BTreeMap<String, Vec<String>>> {
         let value = self.client.state_store().get_custom_value(HEARD_OVER_KEY).await?;
-        Ok(value.and_then(|value| serde_json::from_slice(&value).ok()).unwrap_or_default())
+        Ok(value.map(|value| serde_json::from_slice(&value)).transpose()?.unwrap_or_default())
     }
 
     /// Whether this key was given up.
@@ -453,7 +465,7 @@ impl SymmetricBackup {
 
     async fn all_who_have(&self) -> Result<WhoHas> {
         let value = self.client.state_store().get_custom_value(WHO_HAS_KEY).await?;
-        Ok(value.and_then(|value| serde_json::from_slice(&value).ok()).unwrap_or_default())
+        Ok(value.map(|value| serde_json::from_slice(&value)).transpose()?.unwrap_or_default())
     }
 
     /// The devices that have the key with that name, as far as this one knows.
@@ -468,6 +480,28 @@ impl SymmetricBackup {
         let all = self.all_who_have().await?;
         let theirs = all.into_iter().filter(|(_, these)| !these.is_disjoint(out));
         self.add_names(DISTRUSTED_KEY, theirs.map(|(name, _)| name).collect()).await
+    }
+
+    /// What came from a backup whose key one of these devices has, and only after
+    /// that one was removed, says nothing any more about who sent it. `out` is
+    /// when they were removed, in milliseconds since 1970 and by the clock of
+    /// this device.
+    ///
+    /// Another device of the user can know of it long before this one, which has
+    /// taken everything from there by then.
+    pub async fn doubt_what_they_wrote(&self, out: &BTreeMap<String, u64>) -> Result<usize> {
+        let distrusted = self.names(DISTRUSTED_KEY).await?;
+        let mut doubted = 0;
+        for (name, devices) in self.all_who_have().await? {
+            let since = devices.iter().filter_map(|device| out.get(device)).min();
+            let Some(since) = since.filter(|_| distrusted.contains(&name)) else { continue };
+            let since = (*since).try_into().unwrap_or(UInt::MAX);
+            let olm = self.client.olm_machine().await;
+            let olm = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?;
+            let since = MilliSecondsSinceUnixEpoch(since);
+            doubted += olm.store().doubt_senders_from_backup(&name, since).await?;
+        }
+        Ok(doubted)
     }
 
     async fn is_trusted(&self, state: &State) -> Result<bool> {
@@ -651,7 +685,10 @@ impl SymmetricBackup {
         }
         let olm = self.client.olm_machine().await;
         let olm = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?;
-        let result = olm.store().import_from_symmetric_backup(sessions, &version).await?;
+        let result = olm
+            .store()
+            .import_from_symmetric_backup(sessions, &version, &name_of(&state.key))
+            .await?;
         info!(imported = result.imported_count, total = result.total_count, "Backup restored");
         Ok(result.imported_count)
     }
@@ -685,8 +722,10 @@ impl SymmetricBackup {
         }
         let olm = self.client.olm_machine().await;
         let olm = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?;
-        let result =
-            olm.store().import_from_symmetric_backup(vec![session], &state.version).await?;
+        let result = olm
+            .store()
+            .import_from_symmetric_backup(vec![session], &state.version, &name_of(&state.key))
+            .await?;
         Ok(result.imported_count > 0)
     }
 
@@ -701,6 +740,9 @@ impl SymmetricBackup {
             left.push(state.version.clone());
             left.extend(state.old.iter().cloned());
             self.save_left_versions(&left).await?;
+            if let Some(name) = state.gives_up.clone() {
+                self.add_names(OVER_KEY, vec![name]).await?;
+            }
             self.give_up(&state.key).await?;
             let _turn = TURN.lock().await;
             self.client.state_store().remove_custom_value(STATE_KEY).await?;
@@ -849,6 +891,10 @@ impl SymmetricBackup {
         let olm = self.client.olm_machine().await;
         let olm = olm.as_ref().ok_or(crate::Error::NoOlmMachine)?;
         olm.store().reset_backup_state().await?;
+        // The one from before that, if this device was closed then.
+        if let Some(name) = self.state().await?.and_then(|state| state.gives_up.clone()) {
+            self.add_names(OVER_KEY, vec![name]).await?;
+        }
         let given = Zeroizing::new(key.to_base64().to_string());
         let before = {
             let _turn = TURN.lock().await;
@@ -862,6 +908,10 @@ impl SymmetricBackup {
                 version,
                 next: None,
                 old,
+                gives_up: before
+                    .as_ref()
+                    .filter(|before| before.key != *given)
+                    .map(|before| name_of(&before.key)),
                 replaced: false,
                 made_here,
                 with_senders: true,
@@ -869,7 +919,7 @@ impl SymmetricBackup {
             self.save(&state).await?;
             before.map(|before| before.key.clone())
         };
-        // After that, or a device that is closed in between would have no key.
+        // Now that the new one is saved, or a device that is closed in between would have none.
         if let Some(before) = before.map(Zeroizing::new)
             && before != given
         {
@@ -910,7 +960,16 @@ fn is_not_found(error: &crate::HttpError) -> bool {
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
+    use matrix_sdk_base::crypto::{
+        olm::{InboundGroupSession, SenderData},
+        types::EventEncryptionAlgorithm,
+    };
     use matrix_sdk_test::async_test;
+    use ruma::{device_id, room_id, user_id};
+    use vodozemac::{
+        Curve25519PublicKey, Ed25519SecretKey,
+        megolm::{GroupSession, SessionConfig},
+    };
 
     use super::*;
     use crate::test_utils::mocks::MatrixMockServer;
@@ -985,6 +1044,11 @@ mod tests {
             backup.enable_with_key(key).await.unwrap();
         }
         assert!(backup.is_over(&one).await.unwrap());
+        // Also if the app was closed right after it had saved the new one.
+        client.state_store().remove_custom_value(OVER_KEY).await.unwrap();
+        assert!(backup.is_over(&one).await.unwrap() && !backup.is_over(&two).await.unwrap());
+        assert_eq!(backup.given_up_to_tell().await.unwrap(), [name_of(&one.to_base64())]);
+        backup.give_up(&one.to_base64()).await.unwrap();
         let name = |number: usize| format!("{number:0>43}");
         let names = |from| (from..from + 5 * MOST_NAMES).map(name).collect();
         backup.note_given_up("THIEF", names(0)).await.unwrap();
@@ -1043,6 +1107,75 @@ mod tests {
             backup.note_who_has(&other, out("LOST")).await.unwrap();
         }
         assert_eq!(backup.who_has(&SymmetricBackup::name(&two)).await.unwrap(), out("PHONE"));
+    }
+
+    /// A new device takes what is in the backup, and hears only then that
+    /// somebody else could write to it since another device was removed.
+    #[async_test]
+    async fn test_what_a_removed_device_could_have_written_names_no_sender() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let backup = client.encryption().symmetric_backup();
+        let room = room_id!("!a:localhost");
+        let session = || {
+            let sender = SenderData::sender_unverified(
+                user_id!("@bob:localhost"),
+                device_id!("BOB"),
+                Ed25519SecretKey::new().public_key(),
+            );
+            InboundGroupSession::new(
+                Curve25519PublicKey::from_bytes([1; 32]),
+                Ed25519SecretKey::new().public_key(),
+                room,
+                &GroupSession::new(SessionConfig::version_1()).session_key(),
+                sender,
+                None,
+                EventEncryptionAlgorithm::MegolmV1AesSha2,
+                None,
+                false,
+            )
+            .unwrap()
+        };
+        let (theirs, other) = (session(), session());
+        let (one, two) = (SymmetricBackupKey::new(), SymmetricBackupKey::new());
+        let olm = client.olm_machine().await;
+        let store = olm.as_ref().unwrap().store();
+        for (key, session) in [(&one, &theirs), (&two, &other)] {
+            let name = SymmetricBackup::name(key);
+            let sessions = vec![session.clone()];
+            store.import_from_symmetric_backup(sessions, "1", &name).await.unwrap();
+        }
+        let says_who = async |session: &InboundGroupSession| {
+            let now = store.get_inbound_group_session(room, session.session_id()).await;
+            !now.unwrap().unwrap().sender_data.should_recalculate()
+        };
+        let out = |at: u64| BTreeMap::from([("LOST".to_owned(), at)]);
+        let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
+        let day = 24 * 60 * 60 * 1000;
+
+        // Nobody knows yet that the removed one had that key.
+        assert_eq!(backup.doubt_what_they_wrote(&out(now - day)).await.unwrap(), 0);
+        let has = ["PHONE", "LOST"].map(str::to_owned);
+        backup.note_who_has(&SymmetricBackup::name(&one), has).await.unwrap();
+        let lost = BTreeSet::from(["LOST".to_owned()]);
+        backup.distrust_what_they_have(&lost).await.unwrap();
+        // It was still the user's when this one took the keys.
+        assert_eq!(backup.doubt_what_they_wrote(&out(now + day)).await.unwrap(), 0);
+        assert!(says_who(&theirs).await);
+
+        assert_eq!(backup.doubt_what_they_wrote(&out(now - day)).await.unwrap(), 1);
+        assert!(!says_who(&theirs).await && says_who(&other).await);
+        assert_eq!(backup.doubt_what_they_wrote(&out(now - day)).await.unwrap(), 0);
+        // In another backup it says nothing more about them either.
+        let kept = store.get_inbound_group_session(room, theirs.session_id()).await;
+        let sealed = two.seal(&kept.unwrap().unwrap()).await;
+        let opened = two.open(room, theirs.session_id(), &sealed).unwrap();
+        assert!(opened.has_been_imported() && opened.from_backup().is_none());
+
+        // The same key from a device that got it from Bob.
+        let name = SymmetricBackup::name(&two);
+        store.import_from_symmetric_backup(vec![theirs.clone()], "2", &name).await.unwrap();
+        assert!(says_who(&theirs).await);
     }
 
     /// What takes a while doesn't bring the key back that was in use before.

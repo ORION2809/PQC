@@ -120,6 +120,7 @@ impl SymmetricBackupKey {
         let mut pickle = session.pickle().await;
         // Whether a session is backed up is only known to the device.
         pickle.backed_up = false;
+        pickle.from_backup = None;
 
         let mut plaintext =
             Zeroizing::new(serde_json::to_vec(&pickle).expect("A room key is always valid JSON"));

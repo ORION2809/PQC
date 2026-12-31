@@ -21,8 +21,8 @@ use matrix_sdk_common::deserialized_responses::{
 };
 use matrix_sdk_test::async_test;
 use ruma::{
-    EventId, RoomId, UserId, device_id, event_id, events::room::message::RoomMessageEventContent,
-    room_id, serde::Raw, user_id,
+    EventId, MilliSecondsSinceUnixEpoch, RoomId, UserId, device_id, event_id,
+    events::room::message::RoomMessageEventContent, room_id, serde::Raw, uint, user_id,
 };
 use serde_json::{Value, json};
 use vodozemac::Ed25519Keypair;
@@ -417,4 +417,53 @@ async fn test_a_message_that_went_out_twice_has_two_names() {
         assert_eq!(tried(&another, &format!("c:{number}")).await.len(), 1);
     }
     assert_eq!(tried(&one, "d:0").await, ["d:0"]);
+}
+
+/// Whoever has a removed device could write into the backup, and say there that
+/// their session is Bob's.
+#[async_test]
+async fn test_a_copy_from_a_doubted_backup_says_nothing_about_its_owner() {
+    let bob = person(user_id!("@bob:localhost")).await;
+    let eve = person(user_id!("@eve:localhost")).await;
+    let machine = OlmMachine::new(alice(), device_id!("DEVICE")).await;
+    receive(&machine, session_sent_by(&eve, &eve, false).await).await;
+    let store = machine.store();
+    let forged = vec![session_sent_by(&eve, &bob, true).await];
+    store.import_from_symmetric_backup(forged, "1", "key").await.unwrap();
+
+    let content = encrypt(&eve, "Hello").await;
+    let as_bob = event(&content, bob.user_id(), "$one");
+    assert_eq!(read(&machine, &as_bob).await.unwrap(), "Hello");
+    let long_ago = MilliSecondsSinceUnixEpoch(uint!(1));
+    let later = MilliSecondsSinceUnixEpoch(MilliSecondsSinceUnixEpoch::now().0 + uint!(60_000));
+    store.doubt_senders_from_backup("key", later).await.unwrap();
+    store.doubt_senders_from_backup("another", long_ago).await.unwrap();
+    assert!(read(&machine, &as_bob).await.is_ok());
+    store.doubt_senders_from_backup("key", long_ago).await.unwrap();
+    assert!(read(&machine, &as_bob).await.is_err());
+    assert!(read(&machine, &event(&content, eve.user_id(), "$two")).await.is_ok());
+}
+
+/// The copies of a session's key open the same messages.
+#[async_test]
+async fn test_a_forgotten_key_takes_its_copies_along() {
+    let bob = person(user_id!("@bob:localhost")).await;
+    let eve = person(user_id!("@eve:localhost")).await;
+    for whole_room in [false, true] {
+        let machine = OlmMachine::new(alice(), device_id!("DEVICE")).await;
+        let session = session_sent_by(&bob, &bob, false).await;
+        receive(&machine, session_sent_by(&bob, &eve, false).await).await;
+        receive(&machine, session.clone()).await;
+        let copy = async |owner: &OlmMachine| {
+            machine.store().session_from_owner(&session, owner.user_id()).await.unwrap()
+        };
+        assert!(copy(&bob).await.is_some() && copy(&eve).await.is_some());
+
+        if whole_room {
+            machine.forget_room_keys(room()).await.unwrap();
+        } else {
+            assert!(machine.forget_room_key(room(), session.session_id()).await.unwrap());
+        }
+        assert!(copy(&bob).await.is_none() && copy(&eve).await.is_none());
+    }
 }

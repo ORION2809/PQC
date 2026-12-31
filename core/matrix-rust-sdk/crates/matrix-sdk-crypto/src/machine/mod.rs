@@ -1581,6 +1581,14 @@ impl OlmMachine {
         self.inner.group_session_manager.invalidate_group_session(room_id).await
     }
 
+    /// Not part of the upstream SDK: the devices that have the key of the next
+    /// message to this room, or are about to get it.
+    #[cfg(feature = "post-quantum")]
+    pub async fn who_has_room_key(&self, room_id: &RoomId) -> Vec<(OwnedUserId, OwnedDeviceId)> {
+        let session = self.inner.group_session_manager.outbound_session(room_id).await;
+        session.map(|session| session.who_has_it()).unwrap_or_default()
+    }
+
     /// Not part of the upstream SDK: forget all keys of the messages of a room.
     ///
     /// For a room that the user deleted. Its messages are gone then, but the
@@ -1597,6 +1605,8 @@ impl OlmMachine {
         if self.is_room_key_in_use(room_id, session_id).await {
             return Ok(false);
         }
+        #[cfg(feature = "post-quantum")]
+        self.store().forget_copies(room_id, session_id).await?;
         self.inner.store.delete_room_key(room_id, session_id).await?;
         Ok(true)
     }
@@ -2137,6 +2147,18 @@ impl OlmMachine {
             }
             Err(DecryptToDeviceError::FromDehydratedDevice) => return None,
         };
+
+        // The store hears of those in this answer only at the end of it.
+        #[cfg(feature = "post-quantum")]
+        if changes.message_hashes.iter().any(|known| known.hash == decrypted.message_hash.hash) {
+            warn!("An Olm message came twice in one answer");
+            return Some(ProcessedToDeviceEvent::UnableToDecrypt {
+                encrypted_event: raw_event,
+                utd_info: ToDeviceUnableToDecryptInfo {
+                    reason: ToDeviceUnableToDecryptReason::DecryptionFailure,
+                },
+            });
+        }
 
         #[cfg(feature = "post-quantum")]
         let new_with = matches!(decrypted.session, SessionType::New(_))

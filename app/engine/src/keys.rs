@@ -13,7 +13,7 @@ use std::{
 use matrix_sdk::{
     Room,
     deserialized_responses::{TimelineEvent, TimelineEventKind},
-    ruma::OwnedRoomId,
+    ruma::{OwnedRoomId, OwnedUserId, UserId},
 };
 use matrix_sdk_ui::timeline::{EncryptedMessage, MsgLikeKind, TimelineItem, TimelineItemContent};
 use tokio::sync::Semaphore;
@@ -32,30 +32,34 @@ const WAITS: [Duration; 4] = [
 const FORGOTTEN: Duration = Duration::from_secs(24 * 60 * 60);
 /// Someone who started over has thousands of messages that nothing opens any more.
 const AT_MOST: usize = 300;
+/// One person's messages leave room for those of others.
+const FROM_ONE: usize = 100;
 
 pub(crate) struct Missing {
-    asked: Mutex<HashMap<(OwnedRoomId, String), Instant>>,
+    /// With who sent the message, until the key is there.
+    asked: Mutex<HashMap<(OwnedRoomId, String), (Instant, Option<OwnedUserId>)>>,
     /// Not all at once.
-    turns: Arc<Semaphore>,
+    turns: Semaphore,
 }
 
 impl Default for Missing {
     fn default() -> Self {
         Self {
             asked: Mutex::default(),
-            turns: Arc::new(Semaphore::new(2)),
+            turns: Semaphore::new(2),
         }
     }
 }
 
 /// The key that is missing for this message.
-fn missing(item: &TimelineItem) -> Option<&str> {
-    let TimelineItemContent::MsgLike(message) = item.as_event()?.content() else {
+fn missing(item: &TimelineItem) -> Option<(&UserId, &str)> {
+    let event = item.as_event()?;
+    let TimelineItemContent::MsgLike(message) = event.content() else {
         return None;
     };
     match &message.kind {
         MsgLikeKind::UnableToDecrypt(EncryptedMessage::MegolmV1AesSha2 { session_id, .. }) => {
-            Some(session_id)
+            Some((event.sender(), session_id))
         }
         _ => None,
     }
@@ -68,8 +72,8 @@ impl Active {
         room: &Room,
         items: impl Iterator<Item = &'a Arc<TimelineItem>>,
     ) {
-        for session in items.filter_map(|item| missing(item)) {
-            self.look_for_key(room, session);
+        for (sender, session) in items.filter_map(|item| missing(item)) {
+            self.look_for_key(room, sender, session);
         }
     }
 
@@ -80,37 +84,49 @@ impl Active {
         if let TimelineEventKind::UnableToDecrypt { utd_info, .. } = &event.kind
             && let Some(session) = &utd_info.session_id
             && let Some(sent) = event.timestamp()
+            && let Some(sender) = event.sender()
             && now().saturating_sub(sent.get().into()) < A_DAY
         {
-            self.look_for_key(room, session);
+            self.look_for_key(room, &sender, session);
         }
     }
 
-    fn look_for_key(&self, room: &Room, session: &str) {
+    fn look_for_key(&self, room: &Room, sender: &UserId, session: &str) {
         let key = (room.room_id().to_owned(), session.to_owned());
         {
             let mut asked = self.missing.asked.lock().expect("not poisoned");
-            asked.retain(|_, since| since.elapsed() < FORGOTTEN);
-            if asked.len() >= AT_MOST || asked.contains_key(&key) {
+            asked.retain(|_, (since, _)| since.elapsed() < FORGOTTEN);
+            let from_them = asked
+                .values()
+                .filter(|(_, from)| from.as_deref() == Some(sender));
+            let from_them = from_them.count();
+            let is_much = from_them >= FROM_ONE && sender != room.own_user_id();
+            if asked.len() >= AT_MOST || is_much || asked.contains_key(&key) {
                 return;
             }
-            asked.insert(key.clone(), Instant::now());
+            asked.insert(key.clone(), (Instant::now(), Some(sender.to_owned())));
         }
         let backup = self.client.encryption().symmetric_backup();
-        let turns = self.missing.turns.clone();
+        let missing = self.missing.clone();
         self.spawn(async move {
-            let (room, session) = key;
+            let (room, session) = &key;
             for wait in WAITS {
                 tokio::time::sleep(wait).await;
                 // Without a connection nobody knows whether the backup has it.
                 for later in std::iter::repeat_n(60, 60).chain(std::iter::repeat_n(900, 90)) {
-                    let Ok(turn) = turns.acquire().await else {
+                    let Ok(turn) = missing.turns.acquire().await else {
                         return;
                     };
-                    let found = backup.restore_one(&room, &session).await;
+                    let found = backup.restore_one(room, session).await;
                     drop(turn);
                     match found.map_err(Error::from) {
-                        Ok(true) => return,
+                        Ok(true) => {
+                            let mut asked = missing.asked.lock().expect("not poisoned");
+                            if let Some((_, from)) = asked.get_mut(&key) {
+                                *from = None;
+                            }
+                            return;
+                        }
                         Ok(false) => break,
                         Err(error) => {
                             tracing::info!("The backup didn't give a key: {error}");

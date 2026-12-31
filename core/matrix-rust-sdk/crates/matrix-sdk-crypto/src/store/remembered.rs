@@ -16,13 +16,16 @@
 //! sessions themselves: which message came as which event, and everyone who
 //! vouched for a session.
 
-use std::{cmp::Ordering, collections::BTreeMap};
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet},
+};
 
-use ruma::{EventId, RoomId, TransactionId, UserId};
+use ruma::{EventId, MilliSecondsSinceUnixEpoch, RoomId, TransactionId, UserId};
 use sha2::{Digest, Sha256};
 use vodozemac::base64_encode;
 
-use super::{CryptoStoreError, Result, Store};
+use super::{Result, Store};
 use crate::olm::{InboundGroupSession, PickledInboundGroupSession};
 
 /// How many messages of a session are remembered in one place.
@@ -55,6 +58,16 @@ fn owner_key(room_id: &RoomId, session_id: &str, owner: &UserId) -> String {
     let parts = [room_id.as_bytes(), session_id.as_bytes(), owner.as_bytes()];
     key("megolm-session-owner", &parts)
 }
+
+/// The names of the copies that [`Store::remember_other_owner`] made.
+fn copies_key(room_id: &RoomId, session_id: &str) -> String {
+    key("megolm-session-copies", &[room_id.as_bytes(), session_id.as_bytes()])
+}
+
+const DOUBTED_BACKUPS: &str = "io.github.orion2809.doubted_backups";
+
+/// By the names of their keys.
+type DoubtedBackups = BTreeMap<String, MilliSecondsSinceUnixEpoch>;
 
 impl Store {
     /// Remember which event a message came as. Returns `false` if it came as
@@ -234,6 +247,7 @@ impl Store {
             if is_better {
                 let pickle = serde_json::to_vec(&session.pickle().await)?;
                 let key = owner_key(session.room_id(), session.session_id(), &owner);
+                self.note_copy(session.room_id(), session.session_id(), &key).await?;
                 self.set_custom_value(&key, pickle).await?;
             }
         }
@@ -251,7 +265,58 @@ impl Store {
         let key = owner_key(session.room_id(), session.session_id(), owner);
         let Some(pickle) = self.get_custom_value(&key).await? else { return Ok(None) };
         let pickle: PickledInboundGroupSession = serde_json::from_slice(&pickle)?;
+        let mut session = InboundGroupSession::from_pickle(pickle)?;
+        let since = match session.from_backup() {
+            Some(from) => self.doubted_backups().await?.get(&from.key).copied(),
+            None => None,
+        };
+        if since.is_some_and(|since| session.from_backup().is_some_and(|from| from.at >= since)) {
+            session.doubt_sender();
+        }
 
-        InboundGroupSession::from_pickle(pickle).map(Some).map_err(CryptoStoreError::from)
+        Ok(Some(session))
+    }
+
+    /// The backups that somebody else could write to, and since when. See
+    /// [`Self::doubt_senders_from_backup`].
+    async fn doubted_backups(&self) -> Result<DoubtedBackups> {
+        let saved = self.get_custom_value(DOUBTED_BACKUPS).await?;
+        Ok(saved.map(|saved| serde_json::from_slice(&saved)).transpose()?.unwrap_or_default())
+    }
+
+    pub(super) async fn note_doubted_backup(
+        &self,
+        name: &str,
+        since: MilliSecondsSinceUnixEpoch,
+    ) -> Result<()> {
+        let mut all = self.doubted_backups().await?;
+        let known = all.entry(name.to_owned()).or_insert(since);
+        *known = since.min(*known);
+        self.set_custom_value(DOUBTED_BACKUPS, serde_json::to_vec(&all)?).await
+    }
+
+    /// The copies of a session have to go with it.
+    async fn note_copy(&self, room_id: &RoomId, session_id: &str, copy: &str) -> Result<()> {
+        let key = copies_key(room_id, session_id);
+        let mut all = self.copies(&key).await?;
+        if all.insert(copy.to_owned()) {
+            self.set_custom_value(&key, serde_json::to_vec(&all)?).await?;
+        }
+        Ok(())
+    }
+
+    async fn copies(&self, key: &str) -> Result<BTreeSet<String>> {
+        let saved = self.get_custom_value(key).await?;
+        Ok(saved.map(|saved| serde_json::from_slice(&saved)).transpose()?.unwrap_or_default())
+    }
+
+    /// Forget what others have passed on as theirs of this session. Its key
+    /// opens the same messages.
+    pub(crate) async fn forget_copies(&self, room_id: &RoomId, session_id: &str) -> Result<()> {
+        let key = copies_key(room_id, session_id);
+        for copy in self.copies(&key).await? {
+            self.remove_custom_value(&copy).await?;
+        }
+        self.remove_custom_value(&key).await
     }
 }

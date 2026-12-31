@@ -1001,6 +1001,8 @@ mod tests {
         let inner = updates.inner.read().unwrap();
         assert_eq!(inner.last_index_per_reader.len(), 3);
         assert!(inner.len() < 10, "{} updates in memory", inner.len());
+        // They go only after this, and need the same lock for it.
+        drop(inner);
         drop((as_vector, order_tracker));
     }
 }

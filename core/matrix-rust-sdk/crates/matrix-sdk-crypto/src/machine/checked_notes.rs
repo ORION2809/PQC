@@ -29,7 +29,7 @@
 //! Only the user's own approved devices have the seed. The server can hold a
 //! note back or show an older one, but it can't make one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chacha20poly1305::{
     KeyInit as _, XChaCha20Poly1305, XNonce,
@@ -38,7 +38,7 @@ use chacha20poly1305::{
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use rand::Rng;
-use ruma::{OwnedUserId, UserId, serde::Raw};
+use ruma::{MilliSecondsSinceUnixEpoch, OwnedUserId, UInt, UserId, serde::Raw};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -49,7 +49,7 @@ use zeroize::Zeroizing;
 use super::OlmMachine;
 use crate::{
     UserIdentityData,
-    identities::certificate::Note,
+    identities::certificate::{Fingerprint, HybridIdentity, Note, Told},
     store::{
         Result as StoreResult,
         types::{Changes, IdentityChanges},
@@ -140,6 +140,19 @@ impl NoteKeys {
     }
 }
 
+/// What became of the word of another device on who somebody is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KnownAs {
+    /// This device knows nobody by that address yet.
+    NobodyYet,
+    /// This device goes by it, and the server shows the same one.
+    TheSame,
+    /// This device goes by it from now on, and the server shows somebody else.
+    SomebodyElseIsShown,
+    /// What this device knows counts more, and stays.
+    KnownBetterHere,
+}
+
 /// Whose notes have to be looked at. When the app starts that's everyone.
 #[derive(Debug)]
 pub(crate) struct NotesToLookAt {
@@ -220,6 +233,9 @@ impl OlmMachine {
             note
         });
 
+        // One that was removed can still write notes, and nothing in them says whose they are.
+        // The others tell us what they know by themselves, see `know_as`.
+        let is_any_out = !self.store().who_is_kept_out(self.user_id()).await?.is_empty();
         let store = self.store().crypto_store();
         let ours = {
             let _guard = store.identities_lock.lock().await;
@@ -229,6 +245,7 @@ impl OlmMachine {
             };
 
             if let Some(note) = &theirs
+                && !is_any_out
                 && identity.take_in(note)
             {
                 info!(?user, "Another device knew more about an identity");
@@ -266,10 +283,12 @@ impl OlmMachine {
             sent.remove(user);
         }
         // It doesn't matter who wrote it when, as long as it says the same.
-        let Some(ours) = ours.filter(|ours| !theirs.is_some_and(|note| note.says_the_same(ours)))
-        else {
-            return Ok(None);
+        let is_news = |ours: &Note| match &theirs {
+            Some(theirs) if is_any_out => HybridIdentity::is_news_for(ours, theirs),
+            Some(theirs) => !theirs.says_the_same(ours),
+            None => true,
         };
+        let Some(ours) = ours.filter(is_news) else { return Ok(None) };
         // The server may not show it to us at once.
         if sent.get(user).is_some_and(|note| note.says_the_same(&ours)) {
             return Ok(None);
@@ -278,6 +297,98 @@ impl OlmMachine {
         sent.insert(user.to_owned(), ours);
 
         Ok(Some(content))
+    }
+
+    /// Another device of this user knows this person by that fingerprint, as
+    /// [`UserIdentity::fingerprint`] and [`UserIdentity::known_since`] say it.
+    /// What the user decided counts more than what a device just saw first. Of
+    /// two decisions the later one counts, and of two first looks the earlier
+    /// one. If somebody else is shown here than the one who counts, they count
+    /// as changed from now on. `checked` says that the user compared them there,
+    /// and `earlier` is what [`UserIdentity::earlier`] says there.
+    ///
+    /// [`UserIdentity::fingerprint`]: crate::UserIdentity::fingerprint
+    /// [`UserIdentity::known_since`]: crate::UserIdentity::known_since
+    /// [`UserIdentity::earlier`]: crate::UserIdentity::earlier
+    pub async fn know_as(
+        &self,
+        user: &UserId,
+        fingerprint: &str,
+        by_user: bool,
+        since: u64,
+        checked: bool,
+        earlier: &[String],
+    ) -> StoreResult<KnownAs> {
+        let read = |one: &str| Fingerprint::try_from(base64_decode(one).ok()?).ok();
+        let Some(fingerprint) = read(fingerprint) else {
+            return Ok(KnownAs::NobodyYet);
+        };
+        let since = MilliSecondsSinceUnixEpoch(since.try_into().unwrap_or(UInt::MAX));
+        let store = self.store().crypto_store();
+        let _guard = store.identities_lock.lock().await;
+        let Some(UserIdentityData::Other(identity)) = store.get_user_identity(user).await? else {
+            return Ok(KnownAs::NobodyYet);
+        };
+        let was_changed = identity.has_pin_violation();
+        let is_news = identity.told(Told {
+            fingerprint,
+            by_user,
+            since,
+            checked,
+            earlier: earlier.iter().filter_map(|one| read(one)).collect(),
+        });
+        let answer = if identity.known_as() != Some(fingerprint) {
+            match identity.known_as() {
+                Some(_) => KnownAs::KnownBetterHere,
+                None => KnownAs::NobodyYet,
+            }
+        } else if identity.has_pin_violation() && !was_changed {
+            KnownAs::SomebodyElseIsShown
+        } else {
+            KnownAs::TheSame
+        };
+        if !is_news {
+            return Ok(answer);
+        }
+        let changed = vec![identity.into()];
+        store
+            .save_changes(Changes {
+                identities: IdentityChanges { changed, ..Default::default() },
+                ..Default::default()
+            })
+            .await?;
+        Ok(answer)
+    }
+
+    /// A device of this user was removed at this time, by the clock of this one.
+    /// What the notes have said since then doesn't count. Returns whose
+    /// identity we know otherwise now.
+    pub async fn doubt_notes(
+        &self,
+        since: MilliSecondsSinceUnixEpoch,
+    ) -> StoreResult<Vec<OwnedUserId>> {
+        let store = self.store().crypto_store();
+        let mut people: BTreeSet<_> =
+            store.checked_notes.lock().await.seen.keys().cloned().collect();
+        people.extend(store.load_tracked_users().await?.into_iter().map(|user| user.user_id));
+
+        let _guard = store.identities_lock.lock().await;
+        let mut changed = Vec::new();
+        let mut who = Vec::new();
+        for user in people {
+            if let Some(UserIdentityData::Other(identity)) = store.get_user_identity(&user).await?
+                && identity.doubt_notes(since)
+            {
+                changed.push(identity.into());
+                who.push(user);
+            }
+        }
+        if !changed.is_empty() {
+            let identities = IdentityChanges { changed, ..Default::default() };
+            store.save_changes(Changes { identities, ..Default::default() }).await?;
+        }
+
+        Ok(who)
     }
 
     /// The note about this person couldn't be sent.

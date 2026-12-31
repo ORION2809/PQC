@@ -506,6 +506,7 @@ fn collect_sessions(
             room_id: RoomId::parse(session.room_id)?,
             imported: session.imported,
             backed_up: session.backed_up,
+            from_backup: None,
             history_visibility: None,
             shared_history: false,
             algorithm: RustEventEncryptionAlgorithm::MegolmV1AesSha2,

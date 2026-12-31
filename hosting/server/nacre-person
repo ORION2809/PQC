@@ -67,6 +67,7 @@ def nobody():
 
 
 nobody()
+asked = False
 try:
     now = int(time.time() * 1000)
     at.execute("INSERT INTO users (name, creation_ts, admin) VALUES (%s, %s, 1)", (operator, now // 1000))
@@ -80,6 +81,7 @@ try:
         "password": ("reset_password", {"new_password": password, "logout_devices": False}),
         "remove": ("deactivate", {"erase": True}),
     }[what]
+    asked = what == "remove"
     ask = http.client.HTTPConnection("127.0.0.1", 8008, timeout=240)
     head = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     ask.request("POST", f"/_synapse/admin/v1/{way}/{quote(user, safe='')}", json.dumps(body), head)
@@ -87,11 +89,14 @@ try:
     said = answer.read().decode(errors="replace")
     if answer.status != 200:
         sys.exit(f"Synapse didn't do it: {answer.status} {said[:300]}")
-    # With such a proof somebody gets tickets for calls for up to an hour.
-    if what == "remove":
-        at.execute("DELETE FROM open_id_tokens WHERE user_id = %s", (user,))
 finally:
-    nobody()
+    # With such a proof somebody gets tickets for calls for up to an hour. For an account with many chats
+    # Synapse takes longer than anybody waits here, and goes on without that.
+    try:
+        if asked:
+            at.execute("DELETE FROM open_id_tokens WHERE user_id = %s", (user,))
+    finally:
+        nobody()
 
 if what == "password":
     print(f"The new password of {user}: {password}")

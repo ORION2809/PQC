@@ -388,6 +388,7 @@ struct ByHand {
     server: String,
     user: String,
     token: String,
+    device: String,
 }
 
 impl ByHand {
@@ -396,6 +397,7 @@ impl ByHand {
             server: server.to_owned(),
             user: user.to_owned(),
             token: String::new(),
+            device: String::new(),
         };
         let login = json!({
             "type": "m.login.password", "password": PASSWORD,
@@ -403,6 +405,7 @@ impl ByHand {
         });
         let answer = one.ask("POST", "login", login).await;
         one.token = answer["access_token"].as_str().unwrap().to_owned();
+        one.device = answer["device_id"].as_str().unwrap().to_owned();
         one
     }
 
@@ -2626,9 +2629,12 @@ async fn a_call_that_starts_later_calls_nobody_away() {
     let mut events = alice.engine.events();
     hand.ask(
         "PUT",
-        &format!("rooms/{room}/state/org.matrix.msc3401.call.member/_{bob_id}_OTHER_m.call"),
+        &format!(
+            "rooms/{room}/state/org.matrix.msc3401.call.member/_{bob_id}_{}_m.call",
+            hand.device
+        ),
         json!({
-            "device_id": "OTHER", "created_ts": hour_ago, "io.github.orion2809.call": "another",
+            "device_id": hand.device, "created_ts": hour_ago, "io.github.orion2809.call": "another",
         }),
     )
     .await;
@@ -3610,7 +3616,7 @@ async fn a_deletion_that_was_cut_short_is_finished_at_the_next_start() {
     panic!("the edit is still on the server, or the message still shows");
 }
 
-/// Everyone in a chat may write call entries, and could write over someone else's twice, so that the
+/// Without our own rules on the server, everyone in a chat could write over someone else's call entry twice, so that the
 /// server no longer says what stood there. Whoever comes later would never see that person.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_entry_in_a_call_that_was_written_over_comes_back() {
@@ -3631,7 +3637,8 @@ async fn an_entry_in_a_call_that_was_written_over_comes_back() {
         "rooms/{room}/state/org.matrix.msc3401.call.member/_{bob_id}_{}_m.call",
         phone.as_str().unwrap()
     );
-    let hand = ByHand::new(&server, &carol_id).await;
+    // The server refuses it to anybody else.
+    let hand = ByHand::new(&server, &bob_id).await;
     for number in [1, 2] {
         hand.ask("PUT", &entry, json!({ "x": number })).await;
     }
@@ -4073,8 +4080,12 @@ mod calls;
 mod devices;
 #[path = "live/forger.rs"]
 mod forger;
+#[path = "live/fresh.rs"]
+mod fresh;
 #[path = "live/guards.rs"]
 mod guards;
+#[path = "live/halfway.rs"]
+mod halfway;
 #[path = "live/missing.rs"]
 mod missing;
 #[path = "live/names.rs"]
@@ -4192,4 +4203,45 @@ async fn whoever_is_blocked_takes_their_invitations_along() {
     let list = waiting(2).await;
     let left = list["rooms"].as_array().unwrap();
     assert!(left.iter().all(|room| room["name"] != "Four"));
+}
+
+/// Somebody signs out on a computer that others use as well, and closes the app at once.
+#[test]
+fn a_sign_out_that_is_cut_short_counts() {
+    let Some(server) = server() else { return };
+    let run = || tokio::runtime::Runtime::new().unwrap();
+    for has_passcode in [false, true] {
+        let first = run();
+        let (dir, secret) = first.block_on(async {
+            let (alice, _, _) = register(&server, "alice").await;
+            if has_passcode {
+                let passcode = json!({ "passcode": "2718281" });
+                alice.run("app.set_passcode", passcode).await;
+            }
+            let leaves = alice.engine.dispatch("account.logout", json!({}));
+            let cut = tokio::time::timeout(Duration::from_millis(1), leaves).await;
+            assert!(cut.is_err(), "it was done too quickly for this test");
+            (alice._dir, alice.secret)
+        });
+        first.shutdown_timeout(Duration::from_secs(10));
+        // When the app is closed, all of it ends at once. Here something holds on to the folder, so it goes on
+        // with a copy of it.
+        let copy = tempfile::tempdir().unwrap();
+        let done = std::process::Command::new("cp")
+            .arg("-r")
+            .arg(dir.path().join("."))
+            .arg(copy.path())
+            .status();
+        assert!(done.unwrap().success());
+        assert!(copy.path().join("leaving").exists());
+        let dir = copy;
+        run().block_on(async {
+            let engine = Engine::new(dir.path(), secret).unwrap();
+            let state = engine.dispatch("app.start", json!({})).await.unwrap();
+            assert_eq!(state["phase"], "signed_out");
+            assert_eq!(state["has_passcode"], false);
+            assert!(!dir.path().join("leaving").exists());
+            assert!(!dir.path().join("session").exists());
+        });
+    }
 }

@@ -4,6 +4,7 @@ import { inCall, leaveCall } from './call'
 import { inUse } from './media'
 import { canLock } from './phase'
 import { app, lockAfter, refresh, ringing, unsaved } from './store'
+import { whenHidden } from './system'
 import type { AppState } from './types'
 
 let locking: Promise<unknown> = Promise.resolve()
@@ -53,8 +54,9 @@ export function useAutoLock(state: AppState) {
       const late = Date.now() - last > after || performance.now() - ran > after || Date.now() < last - 60_000
       // The call comes back or ends a moment after waking up. It locks as soon as it's over then.
       if (slept && late) due = true
-      // Whoever calls would hear it ring on, and nothing here would. It's over after 45 seconds.
-      const over = !inCall() && (due || (late && !ringing.get().length))
+      // Whoever calls would hear it ring on, and nothing here would. It's over after 45 seconds. But one
+      // call after the other keeps nothing open.
+      const over = !inCall() && (due || (late && (!ringing.get().length || Date.now() - last > after + 90_000)))
       if (over) void lockNow().catch(() => {})
       // Whoever speaks into a voice message or listens to one touches nothing meanwhile. A computer
       // that slept in the middle of that has locked by now.
@@ -74,11 +76,14 @@ export function useAutoLock(state: AppState) {
     const events = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const
     events.forEach((name) => addEventListener(name, used, { passive: true, capture: true }))
     document.addEventListener('visibilitychange', check)
+    // It can be opened again from the Dock at any time, by whoever sits there then.
+    const shown = whenHidden(() => { if (!inCall()) void lockNow().catch(() => {}) })
     const timer = setInterval(check, 1_000)
     return () => {
       events.forEach((name) => removeEventListener(name, used, { capture: true }))
       document.removeEventListener('visibilitychange', check)
       clearInterval(timer)
+      shown()
     }
   }, [on])
 }

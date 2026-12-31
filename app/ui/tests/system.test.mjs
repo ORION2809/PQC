@@ -5,9 +5,8 @@ import { test } from 'node:test'
 // The sources name each other without an ending, as the build expects it.
 registerHooks({ resolve: (name, from, next) => next(/^\.\.?\/[^.]*$/.test(name) && from.parentURL?.includes('/src/') ? `${name}.ts` : name, from) })
 
-const PLACE = 'C:\\Users\\mira\\Downloads\\notes.exe'
 /** The app on another system. Each asks what it is when it starts. */
-async function on(userAgent, maxTouchPoints = 0, takes = true) {
+async function on(userAgent, maxTouchPoints = 0, takes = true, saves = 7) {
   const asked = []
   const define = (name, value) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true })
   define('window', globalThis)
@@ -20,23 +19,23 @@ async function on(userAgent, maxTouchPoints = 0, takes = true) {
     transformCallback: () => 1,
     invoke: async (command, args) => {
       if (command !== 'plugin:event|listen') asked.push([command, args])
-      return command === 'plugin:dialog|save' ? PLACE : command !== 'copy_secret' || takes
+      return command === 'save_begin' ? saves : command !== 'copy_secret' || takes
     },
   })
   return { asked, copied, commands: () => asked.map(([command]) => command), ...(await import(`../src/system.ts?${encodeURIComponent(userAgent + maxTouchPoints)}`)) }
 }
 const [WINDOWS, MAC, LINUX, IPHONE] = ['Windows NT 10.0; Win64; x64', 'Macintosh; Intel Mac OS X 10_15_7', 'X11; Linux x86_64', 'iPhone; CPU iPhone OS 18_0 like Mac OS X']
 
-test('A saved file says that it came from elsewhere, once it’s there', async () => {
-  for (const system of [WINDOWS, MAC]) {
+test('The shell asks where a file goes, and gets it in parts', async () => {
+  for (const system of [WINDOWS, MAC, LINUX, IPHONE]) {
     const { saveFile, commands, asked } = await on(system)
-    assert.ok(await saveFile('notes.exe', new Blob(['MZ'])))
-    assert.deepEqual(commands(), ['plugin:dialog|save', 'plugin:fs|write_file', 'came_from_elsewhere'])
-    assert.deepEqual(asked.at(-1)[1], { path: PLACE })
+    assert.ok(await saveFile('notes.exe', new Blob(['M'.repeat(2 ** 20), 'Z'])))
+    assert.deepEqual(commands(), ['save_begin', 'save_part', 'save_part', 'save_end'])
+    assert.deepEqual([asked[0][1], asked[1][1].length, asked[2][1], asked[3][1]], [{ name: 'notes.exe' }, 2 ** 20, new Uint8Array([90]), { number: 7 }])
   }
-  const linux = await on(LINUX)
-  await linux.saveFile('notes.txt', new Blob(['hello']))
-  assert.deepEqual(linux.commands(), ['plugin:dialog|save', 'plugin:fs|write_file'])
+  const { saveFile, commands } = await on(LINUX, 0, true, null)
+  assert.equal(await saveFile('notes.txt', new Blob(['hello'])), false)
+  assert.deepEqual(commands(), ['save_begin'])
 })
 
 test('The system is told not to keep the recovery key, and the key is copied all the same if it can’t be', async () => {

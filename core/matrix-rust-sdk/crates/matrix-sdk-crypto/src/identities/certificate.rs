@@ -200,6 +200,25 @@ pub(crate) struct HybridIdentity {
     /// When it was pinned.
     #[serde(default = "epoch")]
     since: MilliSecondsSinceUnixEpoch,
+    /// Those that were pinned before, of which the user said that this is still
+    /// the same person. The newest one is the last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier: Vec<Fingerprint>,
+    /// Something of this comes from a note, and nobody else has said it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    noted: Option<Noted>,
+}
+
+/// Every device that was ever approved can write notes, also after it was
+/// removed. So we keep what we knew without them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Noted {
+    /// When the last one of them was taken in here.
+    at: MilliSecondsSinceUnixEpoch,
+    before: Box<HybridIdentity>,
+    /// The Ed25519 key that was pinned then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    master_key: Option<MasterPubkey>,
 }
 
 fn epoch() -> MilliSecondsSinceUnixEpoch {
@@ -220,6 +239,21 @@ pub(crate) enum Checked {
     Yes,
 }
 
+/// How many identities of one person from before are kept.
+const MOST_EARLIER: usize = 3;
+
+/// As whom another device of ours knows somebody.
+#[derive(Clone, Debug)]
+pub(crate) struct Told {
+    pub(crate) fingerprint: Fingerprint,
+    pub(crate) by_user: bool,
+    pub(crate) since: MilliSecondsSinceUnixEpoch,
+    /// The user compared it there, with the keys of both kinds.
+    pub(crate) checked: bool,
+    /// See [`HybridIdentity::earlier`].
+    pub(crate) earlier: Vec<Fingerprint>,
+}
+
 /// What one of our devices tells the others about the identity of someone. It's
 /// sealed, see [`OlmMachine::exchange_checked_note`].
 ///
@@ -231,6 +265,8 @@ pub(crate) struct Note {
     checked: Checked,
     by_user: bool,
     since: MilliSecondsSinceUnixEpoch,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier: Vec<Fingerprint>,
 }
 
 impl Note {
@@ -256,6 +292,8 @@ impl HybridIdentity {
             checked: Checked::No,
             by_user: false,
             since: epoch(),
+            earlier: Vec::new(),
+            noted: None,
         }
     }
 
@@ -335,6 +373,17 @@ impl HybridIdentity {
         self.pin_as(true);
     }
 
+    /// The same, and the user says that it's still the person from before.
+    pub(crate) fn pin_as_the_same(&mut self) {
+        let mut earlier = std::mem::take(&mut self.earlier);
+        earlier.extend(self.pinned);
+        earlier.retain(|one| Some(*one) != self.fingerprint);
+        let too_many = earlier.len().saturating_sub(MOST_EARLIER);
+        earlier.drain(..too_many);
+        self.pin_as(true);
+        self.earlier = earlier;
+    }
+
     /// Accept the first certificate without asking. If they compared pictures
     /// before, that goes on to count: the key that they compared has signed the
     /// certificate.
@@ -351,8 +400,11 @@ impl HybridIdentity {
         self.classical &= self.pinned.is_none() && self.fingerprint.is_none();
         if self.pinned != self.fingerprint {
             self.checked = Checked::No;
+            // Whoever compares pictures says who this is, and not who the one before was.
+            self.earlier.clear();
         }
         self.pinned = self.fingerprint;
+        self.noted = None;
         self.by_user = by_user;
         // Later than anything that was decided before, even if a clock is wrong.
         self.since = MilliSecondsSinceUnixEpoch::now()
@@ -391,27 +443,136 @@ impl HybridIdentity {
             checked: self.checked,
             by_user: self.by_user,
             since: self.since,
+            earlier: self.earlier.clone(),
         })
     }
 
-    /// Take in what another device of ours knows. Returns `true` if that changed
-    /// anything.
+    /// A device of ours says as whom it knows them, and nothing else. It counts
+    /// as in [`Self::take_in`]: a device that has just come, and to which the
+    /// server showed somebody else, doesn't change what an older one knows.
+    ///
+    /// Unlike with a note, we know which device says it, and that it wasn't
+    /// removed. So it stays when a note doesn't count any more.
+    pub(crate) fn told(&mut self, user: &UserId, by: Told) -> bool {
+        let before = self.clone();
+        let note = Note {
+            user: user.to_owned(),
+            fingerprint: by.fingerprint,
+            checked: if by.checked { Checked::Yes } else { Checked::No },
+            by_user: by.by_user,
+            since: by.since,
+            earlier: by.earlier,
+        };
+
+        self.weigh(&note);
+        if let Some(noted) = &mut self.noted {
+            noted.before.weigh(&note);
+            let known = &noted.before;
+            if (known.pinned, known.checked, known.by_user)
+                == (self.pinned, self.checked, self.by_user)
+            {
+                // What a note said besides goes with it.
+                self.earlier = known.earlier.clone();
+                self.noted = None;
+            }
+        }
+
+        *self != before
+    }
+
+    /// Who they are for us, whomever the server shows.
+    pub(crate) fn known_as(&self) -> Option<Fingerprint> {
+        self.pinned
+    }
+
+    /// Since when somebody is known by this fingerprint, and whether the user
+    /// decided it. Nothing if we have that from a note alone: our word counts
+    /// more than one.
+    pub(crate) fn known_since(&self) -> Option<Told> {
+        let known = self.noted.as_ref().map_or(self, |noted| &noted.before);
+        let fingerprint = known.pinned.filter(|_| known.pinned == self.pinned)?;
+
+        Some(Told {
+            fingerprint,
+            by_user: known.by_user,
+            since: known.since,
+            checked: known.checked == Checked::Yes,
+            earlier: known.earlier.clone(),
+        })
+    }
+
+    /// Those that were pinned before, of which the user said that it's still the
+    /// same person. Also if only a note says so.
+    pub(crate) fn earlier(&self) -> &[Fingerprint] {
+        &self.earlier
+    }
+
+    /// Take in what the note of another device of ours says. Returns `true` if
+    /// that changed anything. See [`Self::weigh`].
+    pub(crate) fn take_in(&mut self, note: &Note) -> bool {
+        let mut before = self.clone();
+        if !self.weigh(note) {
+            return false;
+        }
+        let (before, master_key) = match before.noted.take() {
+            Some(noted) => (noted.before, noted.master_key),
+            None => (Box::new(before), None),
+        };
+        self.noted = Some(Noted { at: MilliSecondsSinceUnixEpoch::now(), before, master_key });
+
+        true
+    }
+
+    /// This master key was pinned before a note said anything.
+    pub(crate) fn keep_master_key(&mut self, pinned: &MasterPubkey) {
+        if let Some(noted) = &mut self.noted {
+            noted.master_key.get_or_insert_with(|| pinned.clone());
+        }
+    }
+
+    /// A device was removed at this time, so what notes have said since then
+    /// doesn't count. Returns the master key that was pinned before them, if
+    /// that changed anything.
+    pub(crate) fn doubt_notes(
+        &mut self,
+        since: MilliSecondsSinceUnixEpoch,
+    ) -> Option<Option<MasterPubkey>> {
+        let noted = self.noted.take_if(|noted| noted.at >= since)?;
+        *self = Self { fingerprint: self.fingerprint, ..*noted.before };
+
+        Some(noted.master_key)
+    }
+
+    /// Would this note change what the other one says?
+    pub(crate) fn is_news_for(note: &Note, other: &Note) -> bool {
+        let mut known = Self::new();
+        known.weigh(other);
+        known.weigh(note)
+    }
+
+    /// Weigh what we know against what another device of ours knows, and keep
+    /// what counts more. Returns `true` if that changed anything.
     ///
     /// What the user decided counts more than what a device just saw first. Of
     /// two decisions the later one counts, and of two first looks the earlier
     /// one. A device that has seen no certificate yet waits for its own first
     /// look, as it may have to carry over a comparison.
-    pub(crate) fn take_in(&mut self, note: &Note) -> bool {
+    fn weigh(&mut self, note: &Note) -> bool {
         let before = self.clone();
+        // Nothing was decided in days to come. Of two first looks the earlier one counts anyway.
+        let since = match note.by_user {
+            true => note.since.min(MilliSecondsSinceUnixEpoch::now()),
+            false => note.since,
+        };
 
         if self.pinned == Some(note.fingerprint) {
             self.checked = self.checked.max(note.checked);
             self.by_user |= note.by_user;
         } else if match (note.by_user, self.by_user && self.pinned.is_some()) {
             // The fingerprints are there so that two devices always agree.
-            (true, true) => (note.since, Some(note.fingerprint)) > (self.since, self.pinned),
+            (true, true) => (since, Some(note.fingerprint)) > (self.since, self.pinned),
             (false, false) => match self.pinned {
-                Some(pinned) => (note.since, note.fingerprint) < (self.since, pinned),
+                Some(pinned) => (since, note.fingerprint) < (self.since, pinned),
                 None => !self.classical,
             },
             (note, _) => note,
@@ -420,7 +581,12 @@ impl HybridIdentity {
             self.classical = false;
             self.checked = note.checked;
             self.by_user = note.by_user;
-            self.since = note.since;
+            self.since = since;
+            // The one that this device knew until now is only among them if the other one says so:
+            // the server can have shown it somebody else. And a device that knew the right one all
+            // along doesn't take in whom another one had taken for them.
+            let earlier = note.earlier.iter().rev().take(MOST_EARLIER).rev();
+            self.earlier = earlier.copied().collect();
         }
 
         *self != before

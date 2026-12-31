@@ -6,19 +6,23 @@ import { fileName } from './names'
 export const APPLE_TOUCH = /iPhone|iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
 export const PHONE = /Android/.test(navigator.userAgent) || APPLE_TOUCH
 const WINDOWS = /Windows/.test(navigator.userAgent)
+const COMPUTER = inApp && !PHONE
 /** Closing the window ends the app. On a Mac only the window goes. */
-export const ENDS_WITH_WINDOW = inApp && !PHONE && !/Macintosh/.test(navigator.userAgent)
+export const ENDS_WITH_WINDOW = COMPUTER && !/Macintosh/.test(navigator.userAgent)
 
 /** Asks the shell of a computer to do something. */
 export const inShell = async (what: 'in_call' | 'close_app', args?: Record<string, unknown>) => {
-  if (inApp && !PHONE) await import('@tauri-apps/api/core').then(({ invoke }) => invoke(what, args)).catch(() => {})
+  if (COMPUTER) await import('@tauri-apps/api/core').then(({ invoke }) => invoke(what, args)).catch(() => {})
 }
-/** Someone closes the window in the middle of a call. */
-export const whenClosed = (ask: () => void) => {
-  if (!ENDS_WITH_WINDOW) return () => {}
-  const stop = import('@tauri-apps/api/event').then(({ listen }) => listen('close_asked', ask))
+const when = (what: string, happens: () => void) => {
+  if (!COMPUTER) return () => {}
+  const stop = import('@tauri-apps/api/event').then(({ listen }) => listen(what, happens))
   return () => void stop.then((over) => over(), () => {})
 }
+/** Someone closes the window in the middle of a call. */
+export const whenClosed = (ask: () => void) => when('close_asked', ask)
+/** On a Mac its window was closed, and the app goes on. */
+export const whenHidden = (then: () => void) => when('window_hidden', then)
 
 /** Android lets a call use a Bluetooth headset only if the person allows it. It asks when one is connected. */
 export const headsetAllowed = () => new Promise<void>((done) => {
@@ -31,20 +35,25 @@ export const headsetAllowed = () => new Promise<void>((done) => {
 export const whyNotSaved = (error: unknown) =>
   /os error (28|112|122)\b|no space|not enough space/i.test(String((error as Error)?.message ?? error)) ? 'There isn’t enough room there, so the file isn’t complete. Save it somewhere else.' : 'The file couldn’t be saved there, or not all of it. Try another place.'
 
+/** On Android everything goes over to the app as text, about four letters for each byte. A film at once would need more memory than a phone gives. */
+const PART = 2 ** 20
+
 /** Save bytes where the person says. False when they changed their mind. */
 export async function saveFile(name: string, bytes: Blob): Promise<boolean> {
   if (inApp) {
-    const [{ save }, { writeFile }] = await Promise.all([import('@tauri-apps/plugin-dialog'), import('@tauri-apps/plugin-fs')])
-    const place = await save({ defaultPath: fileName(name) })
-    if (!place) return false
+    // The shell asks where, and keeps that to itself. See its saving.rs.
+    const { invoke } = await import('@tauri-apps/api/core')
     try {
-      if (/Android/.test(navigator.userAgent)) await writeInParts(place, bytes)
-      else await writeFile(place, new Uint8Array(await bytes.arrayBuffer()))
+      const number = await invoke<number | null>('save_begin', { name: fileName(name) })
+      if (number === null) return false
+      for (let at = 0; at < bytes.size; at += PART) {
+        const part = new Uint8Array(await bytes.slice(at, at + PART).arrayBuffer())
+        await invoke('save_part', part, { headers: { number: String(number) } })
+      }
+      await invoke('save_end', { number })
     } catch (error) {
       throw { code: 'disk', message: whyNotSaved(error) }
     }
-    // Windows and a Mac then ask before they start a program that somebody sent.
-    if (/Windows|Mac OS/.test(navigator.userAgent)) await (await import('@tauri-apps/api/core')).invoke('came_from_elsewhere', { path: place })
     return true
   }
   const link = document.createElement('a')
@@ -53,22 +62,6 @@ export async function saveFile(name: string, bytes: Blob): Promise<boolean> {
   link.click()
   setTimeout(() => URL.revokeObjectURL(link.href), 1000)
   return true
-}
-
-/** On Android everything goes over to the app as text, about four letters for each byte. A film at once would need more memory than a phone gives. */
-async function writeInParts(place: string, bytes: Blob) {
-  const { open } = await import('@tauri-apps/plugin-fs')
-  const file = await open(place, { read: false, write: true, create: true, truncate: true })
-  try {
-    for (let at = 0; at < bytes.size; ) {
-      const part = new Uint8Array(await bytes.slice(at, at + 2 ** 20).arrayBuffer())
-      const written = await file.write(part)
-      if (!written) throw new Error('Nothing more could be written.')
-      at += written
-    }
-  } finally {
-    await file.close()
-  }
 }
 
 /** Windows can keep a picture of every window for its own search, and other programs can take one too. Linux has no way to ask for less. */

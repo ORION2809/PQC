@@ -23,8 +23,8 @@ use std::{
 };
 
 use ruma::{
-    DeviceKeyAlgorithm, OwnedRoomId, RoomId, events::room::history_visibility::HistoryVisibility,
-    serde::JsonObject,
+    DeviceKeyAlgorithm, MilliSecondsSinceUnixEpoch, OwnedRoomId, RoomId,
+    events::room::history_visibility::HistoryVisibility, serde::JsonObject,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
@@ -218,12 +218,24 @@ pub struct InboundGroupSession {
     /// Was this room key backed up to the server.
     backed_up: Arc<AtomicBool>,
 
+    /// The backup that this room key came from, if it did.
+    from_backup: Option<FromBackup>,
+
     /// Whether this [`InboundGroupSession`] can be shared with users who are
     /// invited to the room in the future, allowing access to history, as
     /// defined in [MSC3061].
     ///
     /// [MSC3061]: https://github.com/matrix-org/matrix-spec-proposals/pull/3061
     shared_history: bool,
+}
+
+/// Where a room key was restored from, and when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FromBackup {
+    /// The name of the backup's key.
+    pub key: String,
+    /// By the clock of this device.
+    pub at: MilliSecondsSinceUnixEpoch,
 }
 
 /// Not part of the upstream SDK. No message that an app writes comes near this.
@@ -315,6 +327,7 @@ impl InboundGroupSession {
             imported: false,
             algorithm: encryption_algorithm.into(),
             backed_up: AtomicBool::new(false).into(),
+            from_backup: None,
             shared_history,
         })
     }
@@ -410,6 +423,7 @@ impl InboundGroupSession {
             room_id: self.room_id().to_owned(),
             imported: self.imported,
             backed_up: self.backed_up(),
+            from_backup: self.from_backup.clone(),
             history_visibility: self.history_visibility.as_ref().clone(),
             algorithm: (*self.algorithm).to_owned(),
             shared_history: self.shared_history,
@@ -489,6 +503,7 @@ impl InboundGroupSession {
             room_id,
             imported,
             backed_up,
+            from_backup,
             history_visibility,
             algorithm,
             shared_history,
@@ -511,6 +526,7 @@ impl InboundGroupSession {
             first_known_index,
             room_id,
             backed_up: AtomicBool::from(backed_up).into(),
+            from_backup,
             algorithm: algorithm.into(),
             imported,
             shared_history,
@@ -542,6 +558,30 @@ impl InboundGroupSession {
     /// opposed to being directly received as an `m.room_key` event.
     pub fn has_been_imported(&self) -> bool {
         self.imported
+    }
+
+    /// The backup that it was restored from, if it was.
+    pub fn from_backup(&self) -> Option<&FromBackup> {
+        self.from_backup.as_ref()
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn came_from_backup(&mut self, from: FromBackup) {
+        self.from_backup = Some(from);
+    }
+
+    /// What this session says about its sender doesn't count, now or later: whoever wrote it into the
+    /// backup could say what they like. A copy that came another way takes its place.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn doubt_sender(&mut self) {
+        self.sender_data =
+            SenderData::UnknownDevice { legacy_session: false, owner_check_failed: true };
+        self.imported = true;
+    }
+
+    #[cfg(feature = "post-quantum")]
+    pub(crate) fn is_doubted(&self) -> bool {
+        self.imported && self.sender_data.should_recalculate()
     }
 
     /// Check if the [`InboundGroupSession`] is better than the given other
@@ -774,6 +814,9 @@ pub struct PickledInboundGroupSession {
     /// Flag remembering if the session has been backed up.
     #[serde(default)]
     pub backed_up: bool,
+    /// The backup that the session was restored from, if it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_backup: Option<FromBackup>,
     /// History visibility of the room when the session was created.
     pub history_visibility: Option<HistoryVisibility>,
     /// The algorithm of this inbound group session.
@@ -850,6 +893,7 @@ impl HistoricRoomKey {
             imported: true,
             algorithm: algorithm.to_owned().into(),
             backed_up: AtomicBool::from(false).into(),
+            from_backup: None,
             shared_history: true,
         })
     }
@@ -892,6 +936,7 @@ impl TryFrom<&ExportedRoomKey> for InboundGroupSession {
             imported: true,
             algorithm: algorithm.to_owned().into(),
             backed_up: AtomicBool::from(false).into(),
+            from_backup: None,
             shared_history: *shared_history,
         })
     }
@@ -925,6 +970,7 @@ impl From<&ForwardedMegolmV1AesSha2Content> for InboundGroupSession {
             imported: true,
             algorithm: EventEncryptionAlgorithm::MegolmV1AesSha2.into(),
             backed_up: AtomicBool::from(false).into(),
+            from_backup: None,
             shared_history: false,
         }
     }
@@ -954,6 +1000,7 @@ impl From<&ForwardedMegolmV2AesSha2Content> for InboundGroupSession {
             imported: true,
             algorithm: EventEncryptionAlgorithm::MegolmV1AesSha2.into(),
             backed_up: AtomicBool::from(false).into(),
+            from_backup: None,
             shared_history: false,
         }
     }

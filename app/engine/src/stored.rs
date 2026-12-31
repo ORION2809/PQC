@@ -140,9 +140,11 @@ impl Engine {
                         engine.look_at_all_of(&active, &room).await;
                     }
                 }
-                active.save_endings().await;
-                for room in &unseen {
-                    cache.has_seen_stored_events(room).await;
+                // Otherwise the next start looks at them again.
+                if active.save_endings().await {
+                    for room in &unseen {
+                        cache.has_seen_stored_events(room).await;
+                    }
                 }
             }
             loop {
@@ -155,7 +157,10 @@ impl Engine {
                             for event in &events {
                                 deleted.extend(engine.look_at(&active, &room, event).await);
                             }
-                            active.save_endings().await;
+                            // Without that the next start looks at it again.
+                            if !active.save_endings().await {
+                                continue;
+                            }
                             if !deleted.is_empty() {
                                 let (cache, strong) = (cache.clone(), active);
                                 let active = weak.clone();

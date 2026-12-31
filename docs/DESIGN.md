@@ -222,9 +222,14 @@ signature: base64(0x01 || master ML-DSA key || self-signing ML-DSA key || identi
 signed:    M("words about a room"; user, hash of the identity statement (8a), room, words)
 ```
 
+What a user writes into their own account for their other devices has one more part, `heard`: a list of people with
+the keys they had, and for each of `people` in order which of those they're known by, as in `,,0,0.2`. Whoever has none
+there is known without anybody's word. The user's other devices take nothing from a note without it. If one of those
+turns out to be somebody else, whoever is there only by their word is out again.
+
 The identity part is the one of a certificate (8a), so whoever knows the person's identity can check the words
 without having seen the device that signed them, also years later. An identity that changed and wasn't looked at doesn't count.
-The server takes 64 KB of it, which is enough for groups of more than 400 people. Everyone passes on what the others say,
+The server takes 64 KB of it, which is enough for the 400 people that a group can have. Everyone passes on what the others say,
 but nothing about people who were never seen in the group: a member could make up so many that no one's words would fit.
 
 Each device keeps a book of who belongs in each group:
@@ -240,11 +245,27 @@ Each device keeps a book of who belongs in each group:
 - Whoever is named without a fingerprint isn't believed to be in, and nobody says it of others: an address alone is
   only what the server showed. Such a person counts as nobody's until somebody who knows them says so.
 - Whoever went can have said a moment before whom they let in, and that counts, for those who were in the group or invited
-  when this device heard that they went. It brings in nobody who comes later.
+  when this device heard that they went. Who that was is settled once. It brings in nobody who comes later, and is looked for
+  a day at most.
+- Whoever was in the group before and is named again counts once they're there. Whoever isn't there, and was named only by
+  people who are out by now, is out as well. Nobody passes on a name before that person is there, except whom they let in
+  themselves.
+- The numbers count as they are, up to 2^40, in whatever order they come. A limit that hangs on what a device knows already would
+  let a member raise them in steps that everyone present accepts, and all would be strangers for whoever joins later.
+- What only the person whose invitation was accepted says about who is out, and may not decide, counts on this device and
+  isn't passed on.
 - Which chats are for two is a list on the server. A device writes down that a chat is a group when it makes one, accepts
   an invitation to one or writes there, and a chat with a book is one. After that the list can't turn it into a chat for two,
   where nobody looks who let somebody in.
-- The book stands in the account too, signed in the same way, for one's other devices.
+- The book stands in the account too, signed in the same way, for one's other devices. With it stand the fingerprints of
+  those by whose word somebody is in it (`heard`). A new device could have taken somebody else for one of them, so another device
+  that knows them better leaves such a note out and writes its own. Once a device of the user was removed, neither
+  this note nor the user's own words in the group count any more, because that device can sign them too. The others then tell each
+  other what is in their books encrypted, all of it when they hear of the removal and after that each time that something is new
+  there, until all have it. With it goes who is in there only by others' word, and as whom the device knows those: another
+  one that knows them as somebody else leaves that part out.
+- When a device hears from an older one that somebody is another person than the one it saw, whom that one brought in goes out
+  of its book again, and everybody's words are read once more.
 - The groups that a device had before this began with everyone who was in them.
 
 If someone is in the group and not in the book, nothing is sent there and no call key goes to them, until the user
@@ -274,7 +295,8 @@ Such words, and the two kinds below, count from an approved device of an identit
 somebody shows a new identity, they keep the name that they had. A device that the user removed has nothing to say any more.
 A group's name could be swapped with another one's as well, and what was meant for one would go to the other. So whoever
 gives a group its name signs that too, as `named` in the words above, if they may name it.
-It also counts from whoever's invitation this user accepted: they pass on what an admin said who may have left since.
+It also counts from whoever's invitation this user accepted, as long as nobody has said one who may: they pass on what an admin
+said who may have left since. This user doesn't pass that on. A name has 255 letters at most.
 And when nobody who may name the group says its name any more, another admin's app does.
 Pictures of people and groups lie on the server for everyone to see. So the name comes with
 `"picture": {"url", "hash"}`, the SHA-256 of the file, and `pictured` in the signed words is the same for a group.
@@ -370,7 +392,8 @@ Only devices signed by their owner's identity receive keys (the SDK's identity-b
 strategy). A changed identity stops sending until the user accepts it.
 
 A device that someone removes from their account keeps that signature. The device that removed it gives it
-nothing any more, neither keys nor secrets, whatever the server says about it later. It also tells the
+nothing any more, neither keys nor secrets, whatever the server says about it later. That begins when the server says yes,
+and also when its answer doesn't come or the app is closed before it: only a plain no leaves things as they were. It also tells the
 user's other devices, encrypted (`io.github.orion2809.known`, 8a), and once more whenever it starts, and
 they do the same. If the server still shows the device an hour later, each of them asks the user whether
 it's theirs. If the user says so, it's one of them again, so whoever has a stolen device can't use this to shut out the
@@ -381,7 +404,7 @@ Whoever holds such a device also keeps the keys of the identity that were on it.
 another device under a new name, and sign what an account says about itself (6c, 8a, 8d). So once a device was removed,
 the app asks about every new one at once and not an hour later, and tells it nothing (8a) before the user has said that it's theirs.
 Until then it isn't believed either: a new key for the backup from it waits, and what it says about deleted chats, removed devices and
-people doesn't count. The answer is for the key that the question was about, not for the device's name. A device that was there for a
+people doesn't count. The user's other devices give it no keys of messages either. The answer is for the key that the question was about, not for the device's name. A device that was there for a
 while and is gone again is still asked about, and one that comes after it doesn't begin a new hour. A new device takes the
 ones that it finds for known, but only until an older one tells it which ones that has seen.
 The removed device also has the key of the backup. Whatever comes after its removal goes there under the same key, until the user
@@ -397,7 +420,12 @@ to the backup meanwhile, and it's looked at once more right before room keys fro
 devices that have it. So each device sees by itself that a removed one has a key, also a newer one than the device had that removed it.
 What another device says about removed devices and old keys is limited in number and form, and a time that is still to come
 counts as now: the one that says so can be the one that is about to be removed.
-A new device that opens the backup before it has heard who was removed can't know better.
+A new device that opens the backup before it has heard who was removed can't know better. So each key remembers which backup it
+came from and when. Once the device hears that somebody else could write there since then, those keys say nothing any more about
+who sent them, here and in the next backup; a copy that comes another way does. The same goes for the notes about people (8a): a removed
+device still has the keys that seal them. So a device that knows of a removal takes in no more of them, and takes back what they
+have said since; what the others know they say themselves, encrypted. And a device that was there before this one gets
+the key of a new backup only once a device that speaks to this one knows it.
 Only a new identity ends all of this for good. That a device was once compared with pictures ends with the identity, too: a
 device counts by itself only from the comparison until its owner has another identity, and gets none of the new private keys. A backup key that another device sent is thrown away then, too, if it still waits.
 
@@ -547,15 +575,17 @@ itself or that another device of the user has sealed. These are in the account's
 - **The server** can hold a note back or show an older one. It can't make one, change one, or put one in
   another's place. It sees how many there are and when they change, and no names.
 
-Only the user's own approved devices have the seed that these keys come from. Who makes a new identity
+Only devices that the user approved have the seed that these keys come from. One that was removed keeps it, so after a removal
+the notes don't count any more (see above). Who makes a new identity
 begins with new notes.
 
 **What a server could still do with that** is to keep all of it from a new device, or show it an older state that the user
 signed once: somebody else as a contact, or somebody in a group who was taken out since. So as soon as a device sees a
 new approved one of the same user, it sends that one `io.github.orion2809.known`, encrypted for it: the fingerprints
-of the user's contacts, who belongs in each group (6c), whom the user blocked (8d), how long messages stay (6c) and which
-devices were removed (8). If the
-server shows the new device other people than that, the app asks before anything is sent. If the server gives no key for the new
+of the user's contacts, who belongs in each group (6c), whom each chat for two is with, whom the user blocked (8d), how long messages stay (6c), which
+devices were removed (8), and which chats and messages were deleted in the last 400 days. If the
+server shows the new device other people than that, they count as changed: the app asks before anything is sent, and what they
+write from then on stays closed until the user has said that it's them. If the server gives no key for the new
 device, the other one tries again until it could tell it. What stays: until an older
 device has been online once more, and for whoever has only one, the server's word is all there is.
 
@@ -580,10 +610,10 @@ accepted. Such a deletion waits on the device, and then the message goes.
 Next to the content of each event, inside the encryption, stands `"io.github.orion2809.signed_deletions": true`.
 For such an event only a deletion with its sender's signature counts. That of a member who may delete what
 others wrote doesn't: who may is what the server says, and it could make such a member up. They can still
-clear away a disappearing message whose time is over, because no app shows it any more. The mark is left out
-while another approved device of the sender shows no certificate: that one has an older app, which couldn't
-delete the message for the others. Events without the mark are treated as before: a deletion counts if it
-comes in the name of the sender, or of a member who may delete messages.
+clear away a disappearing message whose time is over, because no app shows it any more. Every approved device
+sets the mark, also if another one of the sender has an older app that can't sign deletions yet. Events
+without the mark are from such an app: a deletion counts if it comes in the name of the sender, or of a member
+who may delete messages.
 
 A server that forgets messages after a while keeps a deletion of a forgotten one to itself, and all devices
 still have the message. So the app asks whether the server has the message, and if not, it sends the deletion
@@ -666,7 +696,8 @@ whom it blocks. A list without a signature counts nowhere. Lists from before thi
 such a list take it over from their own disk, and sign it.
 
 Which chats are muted or archived goes the same way, as `io.github.orion2809.aside` for the place `!aside:nacre`. The push rules
-and tags are still set, for other apps, but nobody goes by them here.
+and tags are still set, for other apps, but nobody goes by them here. Whether read receipts are off is in there too, for somebody
+who signs in on a new device and has no other one left.
 
 ## 8e. Notes in a chat
 

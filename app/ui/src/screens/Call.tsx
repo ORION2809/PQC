@@ -331,7 +331,7 @@ function FullCall({ now }: { now: Call }) {
             <p className="call-words" aria-hidden>{statusWords(now) || clock}</p>
             {/* Without a picture nothing else says why it's quiet. */}
             <p className="call-quiet" role="status">
-              {main?.muted ? <><MicOff size={15} aria-hidden /> {nameIn(now, main)} is muted</> : main && !main.open && now.status === 'on' ? 'Waiting for the key…' : main?.weak ? <><WifiOff size={15} aria-hidden /> {nameIn(now, main)} has a weak connection</> : null}
+              {main?.other ? `The security identity of ${nameIn(now, main)} changed` : main?.away ? `${nameIn(now, main)} is in the call, but not connected` : main?.muted ? <><MicOff size={15} aria-hidden /> {nameIn(now, main)} is muted</> : main && !main.open && now.status === 'on' ? 'Waiting for the key…' : main?.weak ? <><WifiOff size={15} aria-hidden /> {nameIn(now, main)} has a weak connection</> : main && !now.direct ? `With ${nameIn(now, main)}` : null}
             </p>
           </div>
         ) : focus ? (
@@ -372,7 +372,7 @@ function Tile({ seat, track, large, contain }: { seat: Seat; track: Track | null
   return (
     <div className={`tile ${large ? 'large' : ''}`} data-speaking={seat.speaking} data-user={seat.user} data-identity={seat.identity}>
       {track && (seat.open || seat.me) ? <Picture track={track} mirror={seat.me && !contain} contain={contain} /> : <Avatar name={name} seed={seat.user} size={large ? 120 : 64} />}
-      {seat.away ? <span className="tile-wait">Not connected</span> : !seat.open && !seat.me && <span className="tile-wait">{offline ? 'You’re offline, trying again…' : 'Waiting for the key…'}</span>}
+      {seat.other ? <span className="tile-wait">Security identity changed</span> : seat.away ? <span className="tile-wait">Not connected</span> : !seat.open && !seat.me && <span className="tile-wait">{offline ? 'You’re offline, trying again…' : 'Waiting for the key…'}</span>}
       <span className="tile-name">{seat.muted && <MicOff size={13} aria-label="Muted" />}{seat.weak && <WifiOff size={13} aria-label="Weak connection" />}{name}</span>
     </div>
   )
@@ -399,7 +399,9 @@ function Picture({ track, mirror, contain }: { track: Track; mirror?: boolean; c
 
 function SmallCall({ now }: { now: Call }) {
   const clock = useClock(now.since)
-  const picture = now.seats.find((seat) => !seat.me && seat.open && (seat.screen || seat.camera))
+  const others = now.seats.filter((seat) => !seat.me)
+  const only = !now.direct && others.length === 1 ? ` · ${nameIn(now, others[0])}` : ''
+  const picture = others.find((seat) => seat.open && (seat.screen || seat.camera))
   // Lists leave room for it at their end.
   useEffect(() => {
     document.documentElement.toggleAttribute('data-small-call', true)
@@ -409,7 +411,7 @@ function SmallCall({ now }: { now: Call }) {
     <div className="small-call" data-testid="small-call">
       <button type="button" className="small-call-main" onClick={() => call.set({ ...now, small: false })}><span className="unseen">Open the call</span>
         {picture ? <Picture track={(picture.screen ?? picture.camera)!} /> : <Avatar name={now.name} seed={now.contact ?? now.room} url={now.avatar} size={38} />}
-        <span><b>{now.name}</b><small>{statusWords(now) || clock}</small></span>
+        <span><b>{now.name}</b><small>{statusWords(now) || clock}{only}</small></span>
         <Maximize2 size={16} aria-hidden />
       </button>
       <Round icon={now.mic ? <Mic size={18} /> : <MicOff size={18} />} label={now.mic ? 'Mute' : 'Unmute'} on={!now.mic} onClick={() => setMic(!now.mic)} />

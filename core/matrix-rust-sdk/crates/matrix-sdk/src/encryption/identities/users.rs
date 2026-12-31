@@ -512,8 +512,15 @@ impl UserIdentity {
     /// Accept this user's identity if it's still the one that was shown, by its
     /// [`UserIdentity::name`]. Returns `false`, and changes nothing, if the
     /// identity is another one by now.
-    pub async fn pin_if_shown(&self, shown: &str) -> Result<bool, CryptoStoreError> {
-        self.inner.pin_if_shown(shown).await
+    ///
+    /// `is_the_same` says that it's still the person from before, see
+    /// [`UserIdentity::earlier`].
+    pub async fn pin_if_shown(
+        &self,
+        shown: &str,
+        is_the_same: bool,
+    ) -> Result<bool, CryptoStoreError> {
+        self.inner.pin_if_shown(shown, is_the_same).await
     }
 
     /// What tells this identity from another one of the same person.
@@ -526,6 +533,33 @@ impl UserIdentity {
     #[cfg(feature = "post-quantum")]
     pub fn fingerprint(&self) -> Option<String> {
         self.inner.fingerprint()
+    }
+
+    /// Whether the user decided that this is them, or this device just saw them
+    /// first, since when, in milliseconds since 1970, and whether they compared
+    /// it.
+    #[cfg(feature = "post-quantum")]
+    pub fn known_since(&self) -> Option<(bool, u64, bool)> {
+        self.inner.known_since()
+    }
+
+    /// As whom this device knows them, whomever the server shows.
+    #[cfg(feature = "post-quantum")]
+    pub fn known_as(&self) -> Option<String> {
+        self.inner.known_as()
+    }
+
+    /// Their identities from before of which the user said, here or on another
+    /// device, that it's still the same person.
+    #[cfg(feature = "post-quantum")]
+    pub fn earlier(&self) -> Vec<String> {
+        self.inner.earlier()
+    }
+
+    /// The same for the user's other devices, without what only a note says.
+    #[cfg(feature = "post-quantum")]
+    pub fn earlier_to_tell(&self) -> Vec<String> {
+        self.inner.earlier_to_tell()
     }
 
     /// Get the public part of the Master key of this user identity.

@@ -4,7 +4,7 @@ import { travelled } from './format'
 import { CallLayer } from './screens/Call'
 import { Home } from './screens/Home'
 import { Approve, Closed, Damaged, Lock, Recovery, SignInAgain, Welcome } from './screens/Start'
-import { NewDevices } from './screens/Settings'
+import { BlockedBefore, NewDevices } from './screens/Settings'
 import { VerificationDialog } from './screens/Verify'
 import { Confirm, Mark, Toasts } from './parts/basics'
 import { Boundary, Failed } from './parts/Boundary'
@@ -60,6 +60,7 @@ export function App() {
       <Boundary instead={() => null}><Closing /></Boundary>
       <Boundary instead={() => null}><VerificationDialog /></Boundary>
       <Boundary instead={() => null}><NewDevices /></Boundary>
+      <Boundary instead={() => null}><BlockedBefore /></Boundary>
       <Toasts />
     </>
   )
@@ -69,7 +70,7 @@ export function App() {
 function Closing() {
   const on = usePart(call, Boolean)
   const [asked, setAsked] = useState(false)
-  useEffect(() => void inShell('in_call', { on: on && !asked }), [on, asked])
+  useEffect(() => void inShell('in_call', { on, asked }), [on, asked])
   useEffect(() => whenClosed(() => setAsked(true)), [])
   // The question was about the call that is over.
   useEffect(() => { if (!on) setAsked(false) }, [on])

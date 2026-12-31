@@ -99,6 +99,33 @@ export function cleaned(bytes: Uint8Array): Uint8Array<ArrayBuffer> | null {
   }
 }
 
+/** Whether a photo holds more than what is needed to draw it, like the place, or a film behind it. Such a one is drawn anew. */
+export function saysMore(bytes: Uint8Array): boolean {
+  if (kindOf(bytes) !== 'jpeg') return false
+  for (let at = 2; at + 4 <= bytes.length; ) {
+    const mark = bytes[at + 1]
+    if (bytes[at] !== 0xff) return true
+    // From here on it's the picture itself, up to its end.
+    if (mark === 0xda) return bytes[bytes.length - 2] !== 0xff || bytes[bytes.length - 1] !== 0xd9 || new TextDecoder('latin1').decode(bytes.subarray(at)).includes('\xff\xd9\xff\xd8') || lettersIn(bytes.subarray(at), 'ftyp')
+    const says = letters(bytes, at + 4, 11)
+    const plain = mark === 0xe0 ? /^JF(IF|XX)\0/.test(says) : mark === 0xe2 ? says === 'ICC_PROFILE' : mark === 0xee ? says.startsWith('Adobe') : mark !== 0xfe && !(mark >= 0xe0 && mark <= 0xef)
+    if (!plain) return true
+    at += 2 + view(bytes).getUint16(at + 2)
+  }
+  return true
+}
+const lettersIn = (bytes: Uint8Array, words: string) => new TextDecoder('latin1').decode(bytes).includes(words)
+
+const ENDINGS: Partial<Record<Exclude<Kind, null>, string>> = {
+  jpeg: 'jpg|jpeg|jpe|jfif', png: 'png|apng', gif: 'gif', webp: 'webp', bmp: 'bmp|dib', heif: 'heic|heif|hif|avif|avifs', tiff: 'tif|tiff', mp4: 'mp4|m4v|mov|m4a|m4b|qt|3gp|3g2|3gpp', webm: 'webm|mkv|weba|mka',
+}
+/** The name for something that was shown as a picture, a film or a sound. With another ending the system would open it as something else, for example as a program. */
+export function shownName(name: string, bytes: Uint8Array): string {
+  const kind = kindOf(bytes)
+  const endings = kind && ENDINGS[kind]
+  return !endings || new RegExp(`\\.(${endings})$`, 'i').test(name) ? name : `${name}.${endings.split('|')[0]}`
+}
+
 /** Redrawing one of these would leave its first picture only. */
 export function moves(bytes: Uint8Array): boolean {
   const kind = kindOf(bytes)
@@ -181,7 +208,16 @@ export function cleanVideo(bytes: Uint8Array): boolean {
   }
 }
 
+// What stands in a film anyway. Some cameras write the place into parts of their own, and nobody knows them all.
+const FILM_PARTS = 'ftyp styp sidx ssix pdin moov moof mdat mfra wide free skip udta meta uuid'.split(' ')
+const MOOV_PARTS = 'mvhd trak iods mvex ctab free skip udta meta uuid'.split(' ')
+const TRACK_PARTS = 'tkhd tref trgr edts mdia tapt clip matt load imap txas free skip udta meta uuid'.split(' ')
+const MEDIA_PARTS = 'mdhd hdlr minf elng free skip udta meta uuid'.split(' ')
+const PIECE_PARTS = ['mfhd', 'traf']
+const TRAF_PARTS = 'tfhd tfdt trun sbgp sgpd subs saiz saio senc'.split(' ')
+
 function cleanMp4(bytes: Uint8Array): boolean {
+  const known = (all: Box[], parts: string[]) => all.every(({ name }) => parts.includes(name))
   const empty = ({ at, start, end }: Box) => {
     bytes.set([...'free'].map((letter) => letter.charCodeAt(0)), at + 4)
     bytes.fill(0, start, end)
@@ -195,6 +231,11 @@ function cleanMp4(bytes: Uint8Array): boolean {
   const inside = boxes(bytes, film.start, film.end)
   // An old way to pack this part, which hides what is in it.
   if (inside.some(({ name }) => name === 'cmov')) return false
+  if (!known(top, FILM_PARTS) || !known(inside, MOOV_PARTS)) return false
+  for (const { start, end } of top.filter(({ name }) => name === 'moof')) {
+    const piece = boxes(bytes, start, end)
+    if (!known(piece, PIECE_PARTS) || !piece.every(({ name, start, end }) => name !== 'traf' || known(boxes(bytes, start, end), TRAF_PARTS))) return false
+  }
   for (const track of inside.filter(({ name }) => name === 'trak')) {
     const parts = boxes(bytes, track.start, track.end)
     about(parts)
@@ -202,12 +243,13 @@ function cleanMp4(bytes: Uint8Array): boolean {
     const media = parts.find(({ name }) => name === 'mdia')
     const within = media ? boxes(bytes, media.start, media.end) : []
     const kind = within.find(({ name }) => name === 'hdlr')
-    if (!media || !kind) return false
+    if (!media || !kind || !known(parts, TRACK_PARTS) || !known(within, MEDIA_PARTS)) return false
     const holds = letters(bytes, kind.start + 8)
     const says = new TextDecoder('latin1').decode(bytes.subarray(media.start, media.end))
     if (!['vide', 'soun', 'tmcd'].includes(holds) && !(holds === 'meta' && /mebx/.test(says) && !/location|gps/i.test(says))) return false
     undate(parts)
     undate(within)
+    about(within)
     // The name that a camera or a program gives to a track.
     bytes.fill(0, Math.min(kind.end, kind.start + 24), kind.end)
   }

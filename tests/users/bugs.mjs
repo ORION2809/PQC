@@ -8944,7 +8944,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       line.mutes = /\/join(\/|\?|$)/; const at = Date.now(); seen.first = (await ask(phone, 'rooms.accept', { room })).code ?? 'done'; line.mutes = null; seen.took = Date.now() - at; seen.lost = line.counts.unanswered
       seen.next = (await ask(phone, 'rooms.accept', { room })).code ?? 'done'; await wait(4000); const now = (await phone.rooms()).find((one) => one.id === room); Object.assign(seen, { direct: now?.direct, contact: now?.contact === ann.owner.user })
       seen.sent = (await ask(phone, 'timeline.send', { room, text: 'here I am', mentions: [] })).error ?? 'fine'; seen.came = Boolean(await until(async () => (await ask(ann, 'timeline.open', { room })).items?.some((one) => one.text === 'here I am'), 15_000))
-      return { there: seen.first === 'done' ? null : !seen.direct || !seen.contact || !seen.came, seen }
+      return { there: !seen.lost ? null : !seen.direct || !seen.contact || !seen.came, seen }
     },
   },
   B660: {
@@ -9021,7 +9021,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const notes = () => ann.page.evaluate(() => window.notes.length), at = Date.now(), words = (text) => ({ content: { kind: 'message', type: 'text', text, mentions: [], edited: false }, sender: '@ben:pqc.localhost', name: 'Ben', own: false, twin: false })
       await says({}); await wait(300); await ann.page.evaluate(() => { document.hasFocus = () => true; window.dispatchEvent(new Event('online')) }); await wait(300); await says({ [pair]: { unread: 1, at, preview: words('one') }, [second]: { unread: 1, at, preview: words('two') } }); await wait(1500); seen.woke = await notes()
       await says({}); await wait(6000); await says({}); await wait(300); const before = await notes(), last = (await ann.rooms()).find((one) => one.id === pair).at
-      await ann.page.evaluate(() => { document.hasFocus = () => false }); await says({ [pair]: { unread: 1, at: last } }); await wait(6500); seen.closed = await notes() - before; await says({ [pair]: { unread: 1, at: at + 9000, preview: words('late key') } }); await wait(6000)
+      await ann.page.evaluate(() => { document.hasFocus = () => false }); await says({ [pair]: { unread: 1, at: last } }); await wait(6500); seen.closed = await notes() - before; seen.row = await ann.page.locator(`.chat-row[data-room="${pair}"]`).first().innerText(); await says({ [pair]: { unread: 1, at: at + 9000, preview: words('late key') } }); await wait(6000)
       seen.then = await ann.page.evaluate((before) => window.notes.slice(before).map((one) => [one.body, one.silent]), before); await ann.page.evaluate(() => { delete document.hasFocus }); await ann.reload()
       return { there: seen.closed === 1 ? seen.woke !== 0 || seen.then.filter(([, silent]) => !silent).length !== 1 : null, seen }
     },

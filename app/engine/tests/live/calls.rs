@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use tokio::sync::broadcast::Receiver;
 
-use crate::{Device, Duration, forger::Liar, group, register, server};
+use crate::{Between, Device, Duration, forger::Liar, group, register, server};
 
 /// What the server does with the encrypted messages from one person to a device.
 #[derive(Default)]
@@ -176,4 +176,66 @@ async fn whoever_comes_again_gets_a_new_key_whatever_the_server_says() {
     // Asking for the same visit again brings the same one.
     alice.run("calls.ask_key", ask).await;
     assert_eq!(keys(&mut heard, &bobs, 3).await, new);
+}
+
+/// Alice takes Bob out of the chat in the middle of a call. The server answers that, and then nothing more that
+/// has to do with keys. What she says after that isn't for him all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_was_taken_out_hears_nothing_more_whatever_the_server_answers() {
+    let Some(server) = server() else { return };
+    if std::env::var("NACRE_CALL_SERVICE").is_err() {
+        eprintln!("NACRE_CALL_SERVICE isn't set, so this test is skipped");
+        return;
+    }
+    let line = Between::new(&server).await;
+    let ((alice, _, _), (bob, bob_id, _), (carol, carol_id, _)) = tokio::join!(
+        register(&line.address, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol")
+    );
+    let room = group(&alice, &[(&bob, &bob_id), (&carol, &carol_id)]).await;
+    let join = json!({ "room": room });
+    let mut heard = alice.engine.events();
+    let own = alice.run("calls.join", join.clone()).await["identity"].clone();
+    for one in [&bob, &carol] {
+        one.run("calls.join", join.clone()).await;
+    }
+    alice
+        .until("all three", "calls.members", join.clone(), |call| {
+            call["members"].as_array().unwrap().len() == 3
+        })
+        .await;
+    let before = keys(&mut heard, &own, 8).await;
+    line.set(|request| {
+        let later =
+            json!({ "errcode": "M_LIMIT_EXCEEDED", "error": "", "retry_after_ms": 86_400_000 });
+        let is_for_keys = ["/sendToDevice/", "/keys/", "/members"];
+        let is_for_keys = is_for_keys.iter().any(|part| request.contains(part));
+        is_for_keys.then_some((429, later))
+    });
+    let remove = json!({ "room": room, "user": bob_id });
+    let (_, new) = tokio::join!(alice.run("rooms.remove", remove), keys(&mut heard, &own, 9));
+    assert!(!new.is_empty(), "she goes on with the key that Bob has");
+    assert_ne!(new.last(), before.last());
+}
+
+/// Everyone goes to another call that began at the same moment, or somebody answers. If nobody is there any
+/// more, this person hasn't called anybody.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_that_is_over_rings_nobody() {
+    let Some(server) = server() else { return };
+    if std::env::var("NACRE_CALL_SERVICE").is_err() {
+        eprintln!("NACRE_CALL_SERVICE isn't set, so this test is skipped");
+        return;
+    }
+    let ((alice, _, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    let mut heard = bob.engine.events();
+    let join = json!({ "room": room, "call": "over", "rings": false });
+    let joined = alice.engine.dispatch("calls.join", join).await;
+    assert_eq!(joined.unwrap_err().code, "call_over");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let mut all = std::iter::from_fn(|| heard.try_recv().ok());
+    assert!(all.all(|event| event.event != "calls.ringing"));
 }

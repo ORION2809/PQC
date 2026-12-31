@@ -22,7 +22,7 @@ mod sender_data;
 pub(crate) mod sender_data_finder;
 
 pub use forwarder_data::ForwarderData;
-pub use inbound::{InboundGroupSession, PickledInboundGroupSession};
+pub use inbound::{FromBackup, InboundGroupSession, PickledInboundGroupSession};
 pub(crate) use outbound::{Marks, ShareState};
 pub use outbound::{
     EncryptionSettings, OutboundGroupSession, OutboundGroupSessionEncryptionResult,

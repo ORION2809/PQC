@@ -35,6 +35,8 @@ pub(crate) async fn notify<R: Runtime>(
 ) -> Result<()> {
     let mut builder = notification.builder();
     builder.data = options;
+    // Nacre: only what is new now. One for later would go on after the lock and after signing out.
+    builder.data.schedule = None;
     builder.show()
 }
 

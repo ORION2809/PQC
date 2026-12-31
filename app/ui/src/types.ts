@@ -6,6 +6,10 @@ export type Protection = {
   /** `false` until the server has told what the account has. */
   recovery_known?: boolean
   backup: boolean
+  /** A device that was removed knows its key. */
+  backup_shared?: boolean
+  /** The server hasn't taken the newest keys for some minutes. */
+  backup_late?: boolean
   /** False once the server has refused to show this device's certificate to others. */
   certificate_shown: boolean
   key_exchange: string
@@ -30,7 +34,11 @@ export type AppState = {
   key_gone?: boolean
   connection?: 'online' | 'connecting' | 'offline'
   /** Approved an hour ago or earlier, and the user hasn't said yet that they know them. */
-  new_devices?: { id: string; mark: string; name: string | null; at: number; gone?: boolean }[]
+  /** After starting over: whom this person had blocked, as only the server says. */
+  blocked_before?: string[]
+  /** The app was closed while the password was being changed. */
+  password_waits?: boolean
+  new_devices?: { id: string; mark: string; name: string | null; at: number; gone?: boolean; cut?: boolean }[]
 }
 
 export type Content = {

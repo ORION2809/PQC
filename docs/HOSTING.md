@@ -99,7 +99,8 @@ starts `nacre-update`, which does the first setup the same way as every later up
   that was. This shows who takes the most room:
   `sudo -u synapse psql synapse -c 'select user_id, pg_size_pretty(sum(media_length)) from local_media_repository group by 1 order by sum(media_length) desc limit 5'`
 - **Backups:** a copy of the database every night in `/var/backups/nacre`, kept for two days. Older ones
-  would keep old messages alive. `sudo nacre-restore` goes back to the newest one, see
+  would keep old messages alive. If no new one can be made, the newest stays for two weeks, and
+  `sudo nacre-check` says so. `sudo nacre-restore` goes back to the newest one, see
   [Going back to a copy](#going-back-to-a-copy) before you do it in any other way.
 - **Tried:** the workflow [Server](../.github/workflows/server.yml) runs the file on a clean Arm
   machine that has only an inner address, as in a cloud, and then the whole test from the outside.
@@ -180,6 +181,9 @@ names, times and passwords on the way to the server from being read later.
 Start from [tests/synapse-extra.yaml](../tests/synapse-extra.yaml) and change this:
 
 - Remove every `rc_...` line. Those switch the limits off for the tests.
+- Keep the module `nacre_events.Events`, and start Synapse with `PYTHONPATH` set to the folder that
+  [nacre_events.py](../hosting/server/nacre_events.py) is in. Without it one member can make a chat too
+  large for all the others.
 - Replace `enable_registration_without_verification` with e-mail, tokens or a single sign-on.
 - Keep `max_event_delay_duration`. Without it a phone that loses its connection stays in the call.
 - Keep `federation_domain_whitelist: []` for a closed server. Other Matrix servers only help when
@@ -224,7 +228,8 @@ copy, make the folder and write the line before the first setup, since that star
 
 What people sent after the copy was made stays on the devices that got it. New accounts and new chats
 since then are gone, and those people have to start again. A password that was changed since then is the
-old one again. A device that was removed since then is back, perhaps with its sign-in: remove it again.
+old one again. A device that was removed since then is back, perhaps with its sign-in: remove it again. Whoever started
+over since then has to do it once more, or their contacts go on with the identity from before.
 
 ### Moving to another machine
 

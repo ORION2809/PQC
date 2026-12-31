@@ -43,6 +43,8 @@ export type Seat = {
   /** The chat says that this device is in the call, and gets everybody's key. But it isn't connected, or the media
    *  server doesn't say so. */
   away?: boolean
+  /** Whoever is there isn't the person whom this user knows by that name, as far as anyone can tell. Nothing of theirs plays. */
+  other?: boolean
 }
 export type Call = {
   room: string
@@ -117,6 +119,8 @@ class Keys extends BaseKeyProvider {
 let members = new Set<string>()
 /** Those of them that aren't connected, for longer than it takes to come in. */
 let away = new Set<string>()
+/** And those whose security identity isn't the one that this person knows. */
+let changed = new Set<string>()
 const belongs = (participant: RemoteParticipant) => members.has(participant.identity)
 
 let live: { room: Room; keys: Keys; worker: Worker; voices: Voices; undecodable: Set<string>; rebuilt: boolean } | null = null
@@ -141,6 +145,12 @@ function retire(newest: Key) {
   known = known.filter((one) => !all.includes(one))
   if (live && call.get()?.call === newest.call) for (const { index } of all) void live.keys.drop(newest.identity, index)
 }
+/** Somebody turned out to be another person than the one whom the user knows. Nothing more is played with their keys. */
+function silence(identity: string) {
+  const theirs = known.filter((one) => one.identity === identity)
+  known = known.filter((one) => one.identity !== identity)
+  if (live) for (const { index } of theirs) void live.keys.drop(identity, index)
+}
 /** Whose key didn't arrive. Messages can get lost, and then we ask for the key again. */
 const missing = new Map<string, object>()
 async function askFor(identity: string) {
@@ -156,11 +166,13 @@ async function askFor(identity: string) {
   }
 }
 
-type Members = { room: string; call: string | null; members: { identity: string; user: string }[] }
+type Members = { room: string; call: string | null; members: { identity: string; user: string; fine?: boolean }[] }
 listen('calls.members', ({ room, call: running, members: all }: Members) => {
   const now = call.get()
   if (now?.room === room) {
     members = new Set(all.map((one) => one.identity))
+    changed = new Set(all.filter((one) => one.fine === false).map((one) => one.identity))
+    changed.forEach(silence)
     if (all.some(({ identity }) => !now.names[userOf(identity)])) void nameThem(room)
     look()
   }
@@ -173,13 +185,15 @@ let right: string | null = null
 /** Two people started at the same moment. Everyone goes to the older call. */
 function follow(now: Call) {
   if (!right || right === now.call || now.status === 'connecting') return
-  void joinCall({ ...now, id: now.room }, wanted.camera, { mic: wanted.mic, rings: false }).catch((error) => say(words(error), 'error'))
+  void joinCall({ ...now, id: now.room }, wanted.camera, { mic: wanted.mic, rings: false, into: right }).catch((error) => say(words(error), 'error'))
 }
-listen('calls.declined', ({ room, event, by }: { room: string; event: string; by: string }) => {
+listen('calls.declined', ({ room, event, by, me }: { room: string; event: string; by: string; me?: boolean }) => {
   // The other one called at the same moment, and gave that up to come into this call.
   // Or the one who called says once more that they gave up an earlier ring.
   if (ring && event !== ring) return
   const now = call.get()
+  // Somebody else in a chat for two is there only by the server's word.
+  if (now?.direct && now.contact && by !== now.contact && !me) return
   // Or it's word of a call that the other one gave up before, while this device calls back.
   if (!ring && now?.status === 'connecting') return
   if (now?.room === room && now.direct && now.seats.length < 2) {
@@ -219,11 +233,12 @@ function seat(participant: Participant): Seat {
     camera: track(Track.Source.Camera),
     screen: track(Track.Source.ScreenShare),
     weak: participant.connectionQuality === ConnectionQuality.Poor || participant.connectionQuality === ConnectionQuality.Lost,
+    other: changed.has(participant.identity),
     open: participant.isLocal || (keyed(participant.identity) && [...participant.trackPublications.values()].every((one) => one.isEncrypted) && !live?.undecodable.has(participant.identity) && !missing.has(participant.identity)),
   }
 }
 
-const missingSeat = (identity: string): Seat => ({ identity, user: userOf(identity), me: false, speaking: false, muted: true, camera: null, screen: null, weak: false, open: false, away: true })
+const missingSeat = (identity: string): Seat => ({ identity, user: userOf(identity), me: false, speaking: false, muted: true, camera: null, screen: null, weak: false, open: false, away: true, other: changed.has(identity) })
 
 /** Play the sound of those who are in the call and encrypt it, and of nobody else. */
 function sound(room: Room) {
@@ -252,8 +267,8 @@ function shownAsOff(room: Room) {
 /** How long someone who left, or whose name comes a moment later, can be connected without a word about it. */
 const PATIENCE = 30_000
 /**
- * Whoever is removed from a chat can keep their connection to the media server, or open it again. They have no
- * key, so they hear and see nothing, and they aren't shown. But they learn who is in the call.
+ * Whoever is removed from a chat can keep their connection to the media server, or open it again. They get no
+ * key, and they aren't shown. They learn who is in the call, and hear something only if somebody in it helps them.
  *
  * And somebody who is in the call can connect with one more device under another name. That one has the keys, if the
  * first one passes them on. What counts is how long each person was there like that, whatever name the device has.
@@ -269,7 +284,7 @@ function strangers(room: Room) {
     if (!stays) return
     const { user, isIn } = stays
     const who = call.get()?.names[user] ?? user
-    say(isIn ? `${who} is connected to this call with one more device, which isn’t shown here. It may hear and see everything.` : 'Someone who isn’t in this call is still connected to it. They hear and see nothing, only who is in it. A new call, once everyone has hung up, leaves them out.', 'error')
+    say(isIn ? `${who} is connected to this call with one more device, which isn’t shown here. It may hear and see everything.` : 'Someone who isn’t in this call is still connected to it. They see who is in it, and get no key from here. They hear something only if somebody in the call helps them. A new call, once everyone has hung up, leaves them out.', 'error')
   }
 }
 
@@ -337,8 +352,8 @@ function look() {
     const others = [...room.remoteParticipants.values()].filter(belongs)
     for (const { identity } of others) if (!keyed(identity)) void askFor(identity)
     const connected = [room.localParticipant, ...others].map(seat)
-    // As long as nobody is there, or in a chat for two the other one, the window says that it waits for them.
-    const missed = others.length > 0 ? [...away].filter((one) => members.has(one) && !connected.some((seat) => seat.identity === one)) : []
+    // They have the keys, and could listen under another name. Another device of this person counts only among others.
+    const missed = [...away].filter((one) => members.has(one) && !connected.some((seat) => seat.identity === one) && (!now.direct || userOf(one) !== userOf(room.localParticipant.identity)))
     const seats = [...connected, ...missed.map(missingSeat)]
     // In a chat for two, another device of the same person doesn't answer the call.
     const answered = now.direct ? others.some((one) => userOf(one.identity) !== userOf(room.localParticipant.identity)) : others.length > 0
@@ -373,8 +388,8 @@ const RINGS = 45_000
 
 let presses = 0
 
-/** `rings`: whether it may ring for the others if nobody is there. Not for someone who answers: they say which ring, as `answers`. */
-export async function joinCall(chat: Chat, video: boolean, { mic = true, rings = true, answers = null }: { mic?: boolean; rings?: boolean; answers?: Ringing | null } = {}) {
+/** `rings`: whether it may ring for the others if nobody is there. Not for someone who answers: they say which ring, as `answers`. `into`: the call that everyone goes to. */
+export async function joinCall(chat: Chat, video: boolean, { mic = true, rings = true, answers = null, into = null }: { mic?: boolean; rings?: boolean; answers?: Ringing | null; into?: string | null } = {}) {
   if (!isE2EESupported()) {
     throw { code: 'no_media_encryption', message: 'This system can’t encrypt calls, so Nacre doesn’t start one. Update it and try again.' }
   }
@@ -399,7 +414,7 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
   try {
     await before
     if (over()) return
-    const [ticket] = await Promise.all([run<Ticket>('calls.join', { room: chat.id, video, call: answers?.call, rings }), headsetAllowed()])
+    const [ticket] = await Promise.all([run<Ticket>('calls.join', { room: chat.id, video, call: answers?.call ?? into, rings }), headsetAllowed()])
     if (over()) return
     started = ticket.started ?? false
     call.set((now) => now && { ...now, calls: started })

@@ -73,14 +73,14 @@ export const theme = kept<Theme>('theme', 'system')
 /** The day it is. Whoever says “Today” somewhere looks at it, because the app can stay open for weeks. */
 export const today = new Store(new Date().toDateString())
 export const textSize = kept<number>('text-size', 1)
-export const notify = kept<{ on: boolean; show_content: boolean }>('notifications', { on: true, show_content: false })
+export const notify = kept<{ on: boolean; show_content: boolean }>('notifications', { on: true, show_content: false }, true)
 /** Android: keep a connection to the server while another app is in front. */
-export const stayConnected = kept<boolean>('stay-connected', true)
+export const stayConnected = kept<boolean>('stay-connected', true, true)
 /** Android: no pictures of the screen. Until someone chooses, it goes with the app lock. */
-export const shieldScreen = kept<boolean | null>('shield-screen', null)
+export const shieldScreen = kept<boolean | null>('shield-screen', null, true)
 /** The same on all devices of the person: the engine tells the others. */
-export const readReceipts = kept<boolean>('read-receipts', true)
-export const lockAfter = kept<number>('lock-after', 5)
+export const readReceipts = kept<boolean>('read-receipts', true, true)
+export const lockAfter = kept<number>('lock-after', 5, true)
 /** False from the moment a recovery key is made until the person showed that they kept it. */
 export const recoveryKept = new Store(true)
 // Not on the disk: the engine writes down when it begins, and says so after every start. Someone who closed the app
@@ -265,8 +265,8 @@ app.subscribe(() => {
 })
 /** Signing out. Without a connection the server doesn't hear of it, and the person has to know. */
 export async function signOut() {
-  const answer = await attempt(run<{ still_listed?: boolean } | null>('account.logout'))
-  if (answer?.still_listed) say('The server can’t be reached, so this device is still in your list. Remove it under Devices on another one.', 'error')
+  const answer = await attempt(run<{ still_listed?: boolean; asked?: boolean } | null>('account.logout'))
+  if (answer?.still_listed) say(answer.asked === false ? 'This device can still be in your list. Look under Devices on another one, and remove it there.' : 'The server can’t be reached, so this device is still in your list. Remove it under Devices on another one.', 'error')
 }
 /** What still waits in a chat that someone left goes along to the new one with them. An answer has nothing to answer there. */
 export function waitsThere(from: string, to: string) {
@@ -510,6 +510,12 @@ function applyChanges({ room, session, changes }: Changes) {
 // ----------------------------------------------------------------- events
 
 const states = inOrder()
+/** Who used the app here before leaves no settings behind. */
+function isSignedOut(state: AppState, before: AppState['phase']) {
+  // A try to sign in that didn't work says it once more. Then the address that was typed stays.
+  if (state.phase === 'signed_out' && before !== 'signed_out') ofAccount.forEach((clear) => clear(before === 'starting'))
+}
+
 listen('app.state', (state: AppState) => {
   if (!states.isNews(state.order)) return
   if (state.protection?.certificate_shown === false && app.get().protection?.certificate_shown !== false) say('Your server doesn’t show your security keys to others. New contacts can’t write to you.', 'error')
@@ -518,8 +524,7 @@ listen('app.state', (state: AppState) => {
   if (CLOSED.includes(state.phase)) forget()
   else if (state.phase === 'ready') void (rooms.get() ? ofThisAccount() : loadRooms())
   if (state.phase === 'signed_out') absences.set([])
-  // A try to sign in that didn't work says it once more. Then the address that was typed stays.
-  if (state.phase === 'signed_out' && before !== 'signed_out') ofAccount.forEach((clear) => clear(before === 'starting'))
+  isSignedOut(state, before)
 })
 listen('app.connection', connection.set)
 listen('account.absences', absences.set)
@@ -532,12 +537,8 @@ listen('trust.recovery_elsewhere', () => {
 })
 
 /** Who chose that. On a device that somebody else signs in to it doesn't count for them. */
-const receiptsOf = kept<string | null>('read-receipts-of', null)
-/** Who switched them off here, for when they sign in again. */
-const receiptsOffBy = kept<string[]>('read-receipts-off-by', [])
+const receiptsOf = kept<string | null>('read-receipts-of', null, true)
 function receiptsAre(on: boolean) {
-  const user = app.get().user_id
-  if (user) receiptsOffBy.set((all) => [...all.filter((one) => one !== user), ...(on ? [] : [user])])
   receiptsOf.set(app.get().user_id ?? null)
   readReceipts.set(on)
   // What was read without a connection hasn't been told yet, and now it isn't for others.
@@ -678,7 +679,8 @@ listen('trust.identities', ({ people }: { people?: string[] }) => {
   identities.set((n) => n + 1)
 })
 listen('calls.ringing', (ring: Ringing) => ringing.set((all) => [...all.filter((one) => one.room !== ring.room), ring]))
-listen('account.signed_out_by_server', () => say('The server signed this device out. Sign in again.', 'error'))
+listen('account.signed_out_by_server', ({ had_lock }: { had_lock?: boolean }) =>
+  say(`The server signed this device out. Sign in again${had_lock ? ', and turn the app lock on again in Settings' : ''}.`, 'error'))
 
 /** Goes up then, so that an answer to an earlier question isn't kept. */
 let life = 0
@@ -736,9 +738,7 @@ function ofThisAccount(again = false) {
   run<{ on: boolean | null }>('account.receipts').then(({ on }) => {
     if (mine !== life) return
     if (on !== null) return receiptsAre(on)
-    const off = receiptsOffBy.get().includes(app.get().user_id!)
-    if (!off && receiptsOf.get() && receiptsOf.get() !== app.get().user_id) return readReceipts.set(true)
-    if (off) receiptsAre(false)
+    if (receiptsOf.get() && receiptsOf.get() !== app.get().user_id) return readReceipts.set(true)
     if (!readReceipts.get()) return run('account.set_receipts', { on: false })
   }).catch(() => {})
 }
@@ -765,7 +765,11 @@ export async function refresh() {
   })
   if (!answer) return
   newPage = false
-  if (states.isNews(answer.order)) app.set(answer)
+  if (states.isNews(answer.order)) {
+    const before = app.get().phase
+    app.set(answer)
+    isSignedOut(answer, before)
+  }
   // Locked in the meantime, for example.
   const state = app.get()
   if (state.connection) connection.set(state.connection)

@@ -300,8 +300,21 @@ impl RoomSendQueue {
         let file_media_request = Media::make_local_file_media_request(&upload_file_txn);
 
         let MediaCacheResult { upload_thumbnail_txn, event_thumbnail_info, queue_thumbnail_info } =
-            RoomSendQueue::cache_media(&room, data, config.thumbnail.take(), &file_media_request)
-                .await?;
+            match RoomSendQueue::cache_media(
+                &room,
+                data,
+                config.thumbnail.take(),
+                &file_media_request,
+            )
+            .await
+            {
+                Ok(cached) => cached,
+                Err(err) => {
+                    // The file can be there already, and only the thumbnail not.
+                    self.forget_upload(&room, &upload_file_txn, None).await;
+                    return Err(err);
+                }
+            };
 
         // Create the content for the media event.
         let event_content = room
