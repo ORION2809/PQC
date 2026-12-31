@@ -9026,6 +9026,57 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: seen.closed === 1 ? seen.woke !== 0 || seen.then.filter(([, silent]) => !silent).length !== 1 : null, seen }
     },
   },
+  B668: {
+    words: 'The search shows 20 messages of a chat and says they’re the newest; it says “Nothing found” while it’s still catching up; its words go when the time zone changes; and what was edited stays after its time',
+    async run({ ann, ben, pair }, c) {
+      const seen = {}; await ask(ann, 'timeline.open', { room: pair }); await ask(ben, 'timeline.open', { room: pair }); await many(ben, pair, 25, 'kumquat')
+      seen.many = await until(async () => { const { results } = await ask(ann, 'timeline.search', { query: 'kumquat' }); return results?.length >= 25 && results.length }, 25_000) || (await ask(ann, 'timeline.search', { query: 'kumquat' })).results?.length
+      const room = await c.together(ann.owner, [ben.owner], 'For a day'); await ask(ann, 'rooms.change', { room, disappearing: 86_400 }); await wait(1500); await ask(ben, 'timeline.open', { room }); await ask(ben, 'timeline.send', { room, text: 'the persimmon is ripe', mentions: [] })
+      const mine = async () => (await ask(ben, 'timeline.open', { room })).items?.findLast((one) => /persimmon/.test(one.text) && one.event); const { event } = await until(mine, 15_000) || {}; if (!event) return { there: null, seen }
+      await ask(ben, 'timeline.edit', { room, event, text: 'the persimmon is very ripe', mentions: [] }); const hit = await until(async () => (await ask(ann, 'timeline.search', { query: 'very ripe' })).results?.[0], 15_000); seen.ends = Boolean(hit?.expires_at)
+      await ann.home(); const field = ann.page.getByLabel('Search chats and messages'), says = () => ann.page.locator('.list-scroll').innerText(), engine = await tamper(ann, { 'timeline.search': { ok: { results: [], behind: true } } })
+      await field.fill('quincequince'); await wait(3000); seen.early = /Nothing found/.test(await says()); await engine.honest(); seen.found = Boolean(await until(async () => /Nothing found/.test(await says()), 8000))
+      await ann.page.evaluate(() => { const { resolvedOptions } = Intl.DateTimeFormat.prototype; Intl.DateTimeFormat.prototype.resolvedOptions = function () { return { ...resolvedOptions.call(this), timeZone: 'Pacific/Apia' } } }); await wait(6000); seen.stands = await field.inputValue(); await ann.reload()
+      return { there: !hit ? null : seen.many < 25 || !seen.ends || seen.early || !seen.found || seen.stands !== 'quincequince', seen }
+    },
+  },
+  B669: {
+    words: 'A file that the server doesn’t have any more looks as if it was here, and a tap on it says “The server doesn’t know that.”',
+    async run({ ann, ben, pair }) {
+      const seen = {}, line = ann.engine.line, name = `Gone ${Date.now() % 10_000}.bin`; line.forgot = /\/media\/.*download/
+      try {
+        await ask(ben, 'timeline.open', { room: pair }); await ask(ben, 'timeline.send_file', { room: pair, name, mime: 'application/octet-stream', data: Buffer.alloc(20_000, 5).toString('base64') }); await ann.enter(pair)
+        const row = ann.page.locator('.message', { hasText: name }).last(); if (!await until(async () => await row.count(), 20_000)) return { there: null, seen: 'it didn’t come' }
+        seen.note = Boolean(await until(async () => /Not on this device/.test(await row.innerText()), 12_000)); await row.locator('.file').click(); await wait(2500); seen.says = (await ann.look()).toasts.map((one) => one.text)
+        return { there: !seen.note || !seen.says.some((one) => /has deleted this file/.test(one)), seen }
+      } finally { line.forgot = null }
+    },
+  },
+  B670: {
+    words: 'The app is closed while a file is on its way: it only comes a minute after the next start, and an hour later if that fails',
+    async run({ ann, ben, pair }) {
+      const seen = {}, line = ann.engine.line, name = `Later ${Date.now() % 10_000}.bin`; await ask(ann, 'timeline.open', { room: pair }); await ask(ben, 'timeline.open', { room: pair }); line.refuse = /\/media\/.*download/
+      const there = async () => (await ask(ann, 'timeline.open', { room: pair })).items?.find((one) => one.file?.name === name)
+      try { await ask(ben, 'timeline.send_file', { room: pair, name, mime: 'application/octet-stream', data: Buffer.alloc(30_000, 6).toString('base64') }); if (!await until(there, 20_000)) return { there: null, seen: 'it didn’t come' }; await wait(2500) } finally { line.refuse = null }
+      await ann.crash(); await until(async () => (await ann.look()).heading === 'home', 30_000); await wait(20_000); line.set('cut'); await wait(500)
+      try { const { file } = await until(there, 10_000) || {}; seen.here = !(await ask(ann, 'media.get', { source: file.source, size: file.info?.size })).error } finally { line.set('good') }
+      return { there: !seen.here, seen }
+    },
+  },
+  B671: {
+    words: 'Of two voice messages that still load, the second one that was tapped never plays; a film that loads while somebody calls plays over the ringing',
+    async run({ ann, ben }, c) {
+      const seen = {}, room = await c.together(ann.owner, [ben.owner], 'Loading'); for (let n = 0; n < 2; n++) { await c.move(ben, 'voice', { room, ms: 3000, away: false }); await wait(600) }
+      await ben.enter(room); await ben.page.getByTestId('files').setInputFiles(file(c, 'video', 'loading')); await ben.page.getByRole('dialog').getByRole('button', { name: 'Send', exact: true }).click(); await ann.enter(room)
+      const plays = ann.page.getByRole('button', { name: 'Play voice message' }), film = ann.page.locator('.picture-button[aria-label^="Open video"]').last(); if (!await until(async () => await plays.count() === 2 && await film.count(), 40_000)) return { there: null, seen: 'they didn’t come' }
+      await ann.page.evaluate(() => { window.sounds = []; const { Audio } = window; window.Audio = function (...args) { const one = new Audio(...args); window.sounds.push(one); return one } })
+      let engine = await tamper(ann, { 'media.get': { hold: true } }); await plays.nth(0).click(); await wait(200); await plays.nth(1).click(); await wait(400); await engine.honest(); await wait(1500)
+      seen.pause = await ann.page.locator('.sound button').evaluateAll((all) => all.map((one) => one.getAttribute('aria-label') === 'Pause')); await ann.page.evaluate(() => window.sounds.forEach((one) => one.pause()))
+      engine = await tamper(ann, { 'media.get': { hold: true } }); await film.click(); await wait(400); await ben.button('Voice call').first().click(); await ann.page.getByTestId('incoming').waitFor({ timeout: 20_000 }); await engine.honest(); await until(() => ann.page.locator('.viewer video').count(), 8000); await wait(1000)
+      seen.film = await ann.page.locator('.viewer video').evaluateAll((all) => all.map((one) => one.paused)); await ben.button('Leave the call').first().click(); await wait(1500); await ann.page.keyboard.press('Escape'); await wait(300)
+      return { there: seen.pause.length !== 2 || seen.film.length !== 1 ? null : !seen.pause[1] || seen.pause[0] || !seen.film[0], seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

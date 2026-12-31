@@ -846,7 +846,7 @@ function Timeline({ room, details, items, sure, told, atStart, writable, me, nam
         if (through) setLooked((n) => n + 1)
         else {
           wantedEvent.set(null)
-          if (!quietly) say('Older messages can’t be loaded right now.', 'error')
+          if (!quietly) say(connection.get() === 'online' ? 'Older messages can’t be loaded right now.' : 'You’re offline. That message shows once you’re back.', 'error')
         }
       })
       return () => void (current = false)

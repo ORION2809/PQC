@@ -255,6 +255,26 @@ impl LinkedChunkUpdateSender {
         }
     }
 
+    /// Whether the search index has yet to take something that is stored.
+    #[cfg(feature = "experimental-search")]
+    pub async fn is_index_behind(&self) -> bool {
+        self.unseen.rooms.lock().await.values().any(|batches| batches.index > 0)
+    }
+
+    /// The search index gets all events of these rooms once more, also if the
+    /// process ends before that.
+    #[cfg(feature = "experimental-search")]
+    pub async fn index_again(&self, all: Vec<OwnedRoomId>) {
+        let mut rooms = self.unseen.rooms.lock().await;
+        for room in &all {
+            rooms.entry(room.clone()).or_default().index += 1;
+        }
+        self.unseen.save(&rooms).await;
+        for room in all {
+            let _ = self.search_index_sender.send((room, Vec::new()));
+        }
+    }
+
     /// The rooms that weren't looked at when the process ended. The search
     /// index gets all of their events once more.
     ///

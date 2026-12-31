@@ -3,7 +3,7 @@ import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } fr
 import { Button, Cancel, Confirm, Dialog, Field, Mark, useHeld } from '../parts/basics'
 import { code, run, words } from '../engine'
 import { unlock } from '../lock'
-import { app, attempt, connection, kept, newRecovery, recoveryInSettings, recoveryKept, recoveryLater, refresh, rooms, say, signOut, usePart, useSecretOnScreen, useStore } from '../store'
+import { app, attempt, connection, kept, newRecovery, recoveryInSettings, recoveryKept, recoveryLater, refresh, rooms, say, signedOutByServer, signOut, usePart, useSecretOnScreen, useStore } from '../store'
 import { shortName } from '../format'
 import type { AppState } from '../types'
 import { clearCopy, clearOnReturn, copySecret, saveFile } from '../system'
@@ -87,6 +87,7 @@ export function Welcome() {
   useEffect(() => {
     if (problem) document.querySelector('.field-error')?.closest('.field, .field-error')?.scrollIntoView({ block: 'center' })
   }, [problem])
+  const out = useStore(signedOutByServer)
   const wrong = (codes: string[]) => (problem && codes.includes(problem.code) ? problem.text : null)
 
   async function submit(event: FormEvent) {
@@ -103,6 +104,7 @@ export function Welcome() {
         password,
         ...(creating && { name: name.trim() || undefined, invite_code: invite || undefined }),
       })
+      signedOutByServer.set(null)
       setPassword('')
       setAgain('')
     } catch (error) {
@@ -118,6 +120,11 @@ export function Welcome() {
       title={creating ? <>Private today, and <em>built to stay private.</em></> : 'Welcome back.'}
       lead={creating ? 'Messages and calls are encrypted against the computers of today and the quantum computers of tomorrow.' : 'Sign in, then approve this device with your recovery key or another device.'}
     >
+      {out && (
+        <p className="warning" role="alert">
+          The server signed this device out, so its chats were deleted here. Sign in again to get back what the server still has{out.had_lock ? ', and turn the app lock on again in Settings' : ''}. If you didn’t do that on another device, change your password.
+        </p>
+      )}
       <form onSubmit={submit} className="stack">
         <Field label="Server" hint="Where your account lives. Ask whoever runs it for the address." error={wrong(['bad_server'])}>
           {(id) => <input id={id} value={address} onChange={(e) => { setAddress(e.target.value); setNeedsInvite(false) }} placeholder="chat.example.org" autoCapitalize="none" autoCorrect="off" spellCheck={false} required />}
@@ -130,7 +137,7 @@ export function Welcome() {
         <Field label="Username" error={wrong(['name_taken', 'bad_name'])}>
           {(id) => <input id={id} value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} required />}
         </Field>
-        <Field label="Password" hint={creating ? 'At least 10 characters. It never opens your messages by itself.' : undefined} error={wrong(['weak_password', 'wrong_password'])}>
+        <Field label="Password" hint={creating ? 'At least 10 characters. It never opens your messages by itself, but whoever has it can sign out your devices, and those delete their chats.' : undefined} error={wrong(['weak_password', 'wrong_password'])}>
           {(id) => <input id={id} type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={creating ? 'new-password' : 'current-password'} minLength={creating ? 10 : 1} maxLength={creating ? 512 : undefined} required />}
         </Field>
         {creating && (
@@ -145,7 +152,7 @@ export function Welcome() {
         )}
         {problem && !known.includes(problem.code) && <p className="field-error" role="alert">{problem.text}</p>}
         <Button type="submit" look="main" wide busy={busy}>{creating ? 'Create account' : 'Sign in'}</Button>
-        {creating && <p className="small-print">Your messages live on your phone. The server keeps an encrypted copy for a while, then deletes it.</p>}
+        {creating && <p className="small-print">Your messages live on your devices. The server keeps an encrypted copy, for as long as whoever runs it wants.</p>}
       </form>
       <button type="button" className="link" disabled={busy} onClick={() => { setMode(creating ? 'login' : 'register'); setProblem(null) }}>
         {creating ? 'I already have an account' : 'Create a new account'}
@@ -250,7 +257,7 @@ export function Recovery({ onDone }: { onDone?: (made: boolean) => void }) {
           <Button onClick={() => attempt(saveFile('nacre-recovery-key.txt', new Blob([`Nacre recovery key\n\n${key}\n`], { type: 'text/plain' })))}><Download size={17} aria-hidden /> Save file</Button>
         </div>
         <Button look="main" wide onClick={() => setChecking(true)}>I kept it <ArrowRight size={17} aria-hidden /></Button>
-        <p className="small-print">{keeps}</p>
+        <p className="small-print">{keeps} The file isn’t locked: whoever opens it has your key.</p>
       </Frame>
     )
   }
@@ -374,7 +381,7 @@ export function Approve() {
   return (
     <Frame
       title="Approve this device."
-      lead={<>You’re signed in as {shortName(state.user_id ?? '')}. Until this device is approved, it can’t read or send anything, and the same goes for anyone who only has your password.</>}
+      lead={<>You’re signed in as {shortName(state.user_id ?? '')}. Until this device is approved, it can’t read or send anything. Whoever only has your password can’t read your messages either, but could start over in your name. Your contacts would be told.</>}
     >
       <form className="stack" onSubmit={async (event) => {
         event.preventDefault()

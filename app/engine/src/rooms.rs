@@ -187,7 +187,7 @@ impl Engine {
                     existing = Some(theirs);
                 }
                 // Begun when the connection broke off, and nobody heard whether it was made.
-                if existing.is_none() && begun(client).await.contains(&user) {
+                if existing.is_none() && begun(client).await?.contains(&user) {
                     existing = late_chat(client, &user).await?;
                 }
                 if existing.is_none() {
@@ -1029,18 +1029,20 @@ pub(crate) fn archived() -> TagName {
 /// then hears that it's one for two. If the app ends in between, nothing else would say so.
 const BEGUN: &[u8] = b"nacre.rooms.begun";
 
-async fn begun(client: &Client) -> Vec<OwnedUserId> {
-    let saved = client.state_store().get_custom_value(BEGUN).await;
-    let saved = saved.ok().flatten();
-    saved
-        .and_then(|saved| serde_json::from_slice(&saved).ok())
-        .unwrap_or_default()
+async fn begun(client: &Client) -> Result<Vec<OwnedUserId>> {
+    let saved = client.state_store().get_custom_value(BEGUN).await?;
+    let saved = saved.and_then(|saved| serde_json::from_slice(&saved).ok());
+    Ok(saved.unwrap_or_default())
 }
 
 async fn change_begun(client: &Client, change: impl FnOnce(&mut Vec<OwnedUserId>)) {
     static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = ONE.lock().await;
-    let mut all = begun(client).await;
+    // Written over, the others in it would be forgotten.
+    let Ok(mut all) = begun(client).await else {
+        tracing::warn!("Couldn't read who new chats are with");
+        return;
+    };
     change(&mut all);
     let all = serde_json::to_vec(&all).unwrap_or_default();
     if let Err(error) = client.state_store().set_custom_value(BEGUN, all).await {
@@ -1050,7 +1052,7 @@ async fn change_begun(client: &Client, change: impl FnOnce(&mut Vec<OwnedUserId>
 
 /// Finish what was cut short.
 pub(crate) async fn mark_begun_chats(client: Client, state: impl Fn() -> State) {
-    let mut people = begun(&client).await;
+    let mut people = begun(&client).await.unwrap_or_default();
     // The new room comes with the first news.
     for wait in [2, 5, 20, 60] {
         if people.is_empty() {
@@ -2139,7 +2141,7 @@ async fn remembered_of(client: &Client, room: &RoomId) -> Result<Option<Known>> 
 
 /// The other person of a chat for two. The server's word on it counts only for a chat of which this
 /// device knows nothing yet.
-async fn with_whom(room: &Room) -> Result<Option<OwnedUserId>> {
+pub(crate) async fn with_whom(room: &Room) -> Result<Option<OwnedUserId>> {
     let shown = match remembered(room).await? {
         Some(Known::ForTwo(contact)) => return Ok(Some(contact)),
         Some(Known::Group) => return Ok(None),
@@ -2206,7 +2208,7 @@ pub(crate) async fn came_after(
     if is_direct(room).await {
         return Ok(vec![]);
     }
-    let Some(message) = crate::disappearing::on_this_device(room, message).await else {
+    let Some(message) = crate::disappearing::here_for_sure(room, message).await? else {
         return Ok(vec![]);
     };
     // By the clock of this device until the server has given the message back.

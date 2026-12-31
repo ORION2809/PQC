@@ -8,7 +8,7 @@ This page has the details. These are the parts, and the tests run them on one co
 
 | Part | What it does | What it can see |
 |---|---|---|
-| Synapse 1.167.1, unmodified | Accounts, chats, encrypted files | Who talks to whom and when, never what |
+| Synapse 1.167.1, unmodified | Accounts, chats, encrypted files | Who talks to whom and when, and all names and pictures. No message, file or call |
 | PostgreSQL | Synapse's database. SQLite is for tests only | The same |
 | LiveKit 1.14.1, unmodified | Passes call media on | Who is in a call, sizes and timing, no picture or sound |
 | `nacre-call-token` (this repository) | Hands out call tickets to signed-in people | User name, device and a random call name |
@@ -178,9 +178,17 @@ names, times and passwords on the way to the server from being read later.
 
 ## Synapse
 
-Start from [tests/synapse-extra.yaml](../tests/synapse-extra.yaml) and change this:
+Take the settings that [settings.py](../hosting/server/settings.py) writes for a server of its own, and the ways in
+from the [Caddyfile](../hosting/server/Caddyfile) and [nginx.conf](../hosting/server/nginx.conf). Don't start from the
+settings for the tests: they switch the limits off. What matters most:
 
-- Remove every `rc_...` line. Those switch the limits off for the tests.
+- The proxy in front has to set `X-Forwarded-For` itself, and never pass on what a visitor sends. Synapse and the
+  ticket service count tries by it.
+- `retention`, `media_retention` and `forgotten_room_retention_period`: without them messages and files stay for good.
+- A log level of WARNING. Synapse's own one writes down who asked for what.
+- `password_config` with at least 10 characters, `user_ips_max_age`, and `presence` off.
+- Only the paths that the Caddyfile lets through. Nothing under `/_matrix/federation` or `/_synapse` has to be reached
+  from outside.
 - Keep the module `nacre_events.Events`, and start Synapse with `PYTHONPATH` set to the folder that
   [nacre_events.py](../hosting/server/nacre_events.py) is in. Without it one member can make a chat too
   large for all the others.

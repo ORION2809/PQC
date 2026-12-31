@@ -41,6 +41,12 @@ const REMOVED: &[u8] = b"nacre.own_devices.removed";
 const REMOVED_HERE: &[u8] = b"nacre.own_devices.removed_here";
 /// Since when, by the first word about it after the user last said that it's theirs.
 const SINCE: &[u8] = b"nacre.own_devices.out_since";
+/// Those that the user removed here, until this device has told the others what counts.
+const TO_CONFIRM: &[u8] = b"nacre.own_devices.to_confirm";
+/// All that the user ever knew, also those that signed out since.
+const EVER_CLEAR: &[u8] = b"nacre.own_devices.ever_clear";
+/// Nobody has had that many either.
+const MOST_CLEAR: usize = 1000;
 /// In milliseconds. Another device says when it removed one, by its own clock.
 const CLOCKS_DIFFER: u64 = 10 * 60 * 1000;
 /// Those that were there when this device began to look. Only the server said so.
@@ -312,6 +318,8 @@ pub(crate) async fn are_known(active: &Active, marks: &Marks) -> Result<()> {
     let mut since: Removed = load(client, SINCE).await?.unwrap_or_default();
     since.retain(|id, _| !ids.contains(id));
     put(client, SINCE, &since).await?;
+    // What these said until now wasn't believed, and they don't say it again by themselves.
+    crate::own::ask_for_all(client).await?;
     look_at_backup(client).await?;
     drop(turn);
     Ok(())
@@ -477,6 +485,10 @@ async fn finish_removing(active: &Active, these: &Begun, unclear: bool) -> Resul
             .filter_map(|(id, began)| Some((id.clone(), (*began)?))),
     );
     put(&active.client, REMOVED_HERE, &here).await?;
+    let mut to_confirm: BTreeSet<OwnedDeviceId> =
+        load(&active.client, TO_CONFIRM).await?.unwrap_or_default();
+    to_confirm.extend(ids.iter().cloned());
+    put(&active.client, TO_CONFIRM, &to_confirm).await?;
     let mut cut = cut(&active.client).await?;
     for id in &ids {
         match unclear {
@@ -485,7 +497,6 @@ async fn finish_removing(active: &Active, these: &Begun, unclear: bool) -> Resul
         };
     }
     put(&active.client, CUT, &cut).await?;
-    let at = to_sign();
     let backup = active.client.encryption().symmetric_backup();
     if let Some(key) = backup.key().await? {
         // Any approved device gets it, or had the recovery key.
@@ -494,7 +505,12 @@ async fn finish_removing(active: &Active, these: &Begun, unclear: bool) -> Resul
             .note_who_has(&SymmetricBackup::name(&key), ids)
             .await?;
     }
-    shut_out(active, &ids.iter().map(|id| (id.clone(), at)).collect()).await?;
+    // Not when the answer came: the server can hold that back, and what they said meanwhile would count.
+    let since = these.iter().map(|(id, began)| {
+        let began = began.map(crate::clock::at_the_server);
+        (id.clone(), began.unwrap_or(u64::MAX).min(to_sign()))
+    });
+    shut_out(active, &since.collect()).await?;
     change_removing(&active.client, |all| {
         all.retain(|id, _| !these.contains_key(id));
     })
@@ -614,8 +630,7 @@ async fn shut_out(active: &Active, new: &Removed) -> Result<()> {
         known.ask_about(&ids, now());
         save(client, known).await?;
     }
-    let known_before = removed(client).await?;
-    let mut all = known_before.clone();
+    let mut all = removed(client).await?;
     all.extend(new.clone());
     put(client, REMOVED, &all).await?;
     note_since(client, new).await?;
@@ -624,16 +639,21 @@ async fn shut_out(active: &Active, new: &Removed) -> Result<()> {
     }
     let mut doubts = doubts(client).await?;
     let here: Removed = load(client, REMOVED_HERE).await?.unwrap_or_default();
-    let mut is_here = false;
-    for id in new.keys().filter(|id| !known_before.contains_key(*id)) {
+    let mut to_confirm: BTreeSet<OwnedDeviceId> =
+        load(client, TO_CONFIRM).await?.unwrap_or_default();
+    let is_here = new.keys().any(|id| to_confirm.contains(id));
+    for id in new.keys().filter(|id| to_confirm.contains(*id)) {
         // What this device heard until the user removed it is fine, see `out_here`.
         if let Some(began) = here.get(id) {
-            is_here = true;
             let began = crate::clock::at_the_server(*began);
             doubts.out.insert(id.to_string(), began);
         }
     }
     doubt_lists(active, &doubts, is_here).await?;
+    if is_here {
+        to_confirm.retain(|id| !new.contains_key(id));
+        put(client, TO_CONFIRM, &to_confirm).await?;
+    }
     // What the user's devices said to each other signed until now doesn't count any more, and one of them may
     // not have read it yet.
     crate::own::tell_about_all_groups(client).await?;
@@ -672,15 +692,27 @@ pub(crate) async fn doubts(client: &Client) -> Result<Doubts> {
         let at = since.get(&id).copied().unwrap_or(at);
         (id, at)
     });
+    let mut clear: Marks = load(client, EVER_CLEAR).await?.unwrap_or_default();
     let known = saved(client).await?.unwrap_or_default();
-    let asked_about = known.0.into_iter().filter(|(_, since)| since.is_some());
+    for (mark, since) in known.0 {
+        match since {
+            Some(_) => clear.remove(&mark),
+            None => clear.insert(mark),
+        };
+    }
+    let own = client
+        .encryption()
+        .get_own_device()
+        .await
+        .map_err(internal)?;
+    clear.extend(own.map(|own| mark(&own)));
     Ok(Doubts {
         // Those without a time are from before it was noted.
         out: when
             .filter(|(_, at)| *at > 1)
             .map(|(id, at)| (id.to_string(), at.saturating_sub(CLOCKS_DIFFER)))
             .collect(),
-        unclear: asked_about.map(|(mark, _)| mark).collect(),
+        clear,
     })
 }
 
@@ -706,10 +738,6 @@ async fn note_since(client: &Client, all: &Removed) -> Result<bool> {
 async fn doubt_lists(active: &Active, doubts: &Doubts, is_here: bool) -> Result<()> {
     crate::blocked::doubt(active, doubts, is_here).await?;
     crate::aside::doubt(active, doubts, is_here).await?;
-    if crate::own::doubt_receipts(&active.client, doubts).await? {
-        active.aside_is_new.store(true, Ordering::Relaxed);
-        active.aside.notify_one();
-    }
     Ok(())
 }
 
@@ -776,12 +804,13 @@ fn names_of(ids: BTreeSet<OwnedDeviceId>) -> BTreeSet<String> {
 /// The devices that get nothing from here, and since when.
 pub(crate) async fn who_is_out(client: &Client) -> Result<Removed> {
     let ids = client.encryption().who_is_kept_out().await;
-    let since = removed(client).await?;
+    let removed = removed(client).await?;
+    let since: Removed = load(client, SINCE).await?.unwrap_or_default();
     let ids = ids.map_err(internal)?.into_iter();
     // Those without a time are from before it was noted.
     Ok(ids
         .map(|id| {
-            let at = since.get(&id).copied().unwrap_or(1);
+            let at = since.get(&id).or(removed.get(&id)).copied().unwrap_or(1);
             (id, at)
         })
         .collect())
@@ -836,6 +865,13 @@ pub(crate) async fn seen(client: &Client) -> Result<Vec<OwnedDeviceId>> {
 
 async fn save(client: &Client, known: &Known) -> Result<()> {
     put(client, KNOWN, known).await?;
+    let before: Marks = load(client, EVER_CLEAR).await?.unwrap_or_default();
+    let clear = known.0.iter().filter(|(_, since)| since.is_none());
+    let mut ever = before.clone();
+    ever.extend(clear.map(|(mark, _)| mark.clone()));
+    if ever != before && ever.len() <= MOST_CLEAR {
+        put(client, EVER_CLEAR, &ever).await?;
+    }
     say_who_gets_keys(client, known).await
 }
 
@@ -909,9 +945,6 @@ async fn look(active: &Active) -> Result<Option<Duration>> {
     }
     if let Err(error) = crate::own::tell_what_is_unheard(client).await {
         tracing::info!("The other devices hear later what this one knows: {error}");
-    }
-    if let Err(error) = crate::own::tell_about_receipts(client).await {
-        tracing::info!("The other devices hear later who sees what was read: {error}");
     }
     let unheard = unheard(client).await?;
     let mut heard = clear.clone();

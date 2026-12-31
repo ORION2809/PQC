@@ -83,8 +83,10 @@ write(
             "trusted_key_servers": [],
             "suppress_key_server_warning": True,
             "allow_public_rooms_without_auth": False,
-            # A name and picture are for people with an account here.
+            # A name and picture are for people who share a chat. Otherwise anybody with an account here could
+            # look up any address.
             "require_auth_for_profile_requests": True,
+            "limit_profile_requests_to_users_who_share_rooms": True,
             # For new passwords. The app asks for as many. Older ones go on working.
             "password_config": {"policy": {"enabled": True, "minimum_length": 10}},
             "encryption_enabled_by_default_for_room_type": "all",

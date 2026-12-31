@@ -599,15 +599,19 @@ mod every_way_to_hear_of_events {
 
         fn takes(&mut self, sender: &UserId) -> TimelineEvent {
             let n = self.events.len() + 1;
-            let event = EventFactory::new()
+            let event = self.event(sender, n, n as u64 * 1000);
+            self.events.push(event.clone());
+            event
+        }
+
+        fn event(&self, sender: &UserId, n: usize, at: u64) -> TimelineEvent {
+            EventFactory::new()
                 .room(self.room_id)
                 .sender(sender)
                 .text_msg(format!("{n}"))
                 .event_id(&EventId::parse(format!("${n} {}", self.seed)).unwrap())
-                .server_ts(MilliSecondsSinceUnixEpoch(UInt::new(n as u64 * 1000).unwrap()))
-                .into_event();
-            self.events.push(event.clone());
-            event
+                .server_ts(MilliSecondsSinceUnixEpoch(UInt::new(at).unwrap()))
+                .into_event()
         }
 
         /// All that is new since the last answer, or only the newest of it. An answer for a chat
@@ -727,9 +731,13 @@ mod every_way_to_hear_of_events {
                     }
                 }
                 3 | 4 => {
-                    let event = server.takes(&me);
-                    story.push(format!("I send {}", server.events.len()));
-                    unconfirmed.push(event);
+                    server.takes(&me);
+                    let n = server.events.len();
+                    // Our copy has the time at which the answer was here. On a slow line others
+                    // have written by then.
+                    let late = dice.below(4) as u64 * 1000 + 500;
+                    story.push(format!("I send {n}, and it takes {late}"));
+                    unconfirmed.push(server.event(&me, n, n as u64 * 1000 + late));
                 }
                 5 | 6 if !unconfirmed.is_empty() => {
                     let event = unconfirmed.remove(0);

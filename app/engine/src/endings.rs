@@ -25,6 +25,8 @@ type List = BTreeMap<OwnedEventId, Ending>;
 pub(crate) struct Kept {
     parts: BTreeMap<u8, List>,
     unsaved: BTreeSet<u8>,
+    /// These can't be read right now. What comes new into them is only in memory until the app starts again.
+    unread: BTreeSet<u8>,
 }
 
 /// The same for the same event, in every version of the app.
@@ -48,15 +50,18 @@ impl Kept {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 saved = client.state_store().get_custom_value(name).await;
             }
-            serde_json::from_slice::<List>(&saved.ok().flatten()?).ok()
+            let saved = saved.map_err(drop)?;
+            Ok::<_, ()>(saved.and_then(|saved| serde_json::from_slice::<List>(&saved).ok()))
         };
         let mut kept = Self::default();
         for part in 0..=u8::MAX {
-            if let Some(list) = read(&name_of(part)).await {
-                kept.parts.insert(part, list);
+            match read(&name_of(part)).await {
+                Ok(Some(list)) => drop(kept.parts.insert(part, list)),
+                Ok(None) => (),
+                Err(()) => drop(kept.unread.insert(part)),
             }
         }
-        if let Some(earlier) = read(STORE_KEY.as_bytes()).await {
+        if let Ok(Some(earlier)) = read(STORE_KEY.as_bytes()).await {
             for (id, ending) in earlier {
                 kept.insert(id, ending);
             }
@@ -73,6 +78,10 @@ impl Kept {
     /// Write what changed. Whatever couldn't be written is tried again the next time.
     pub(crate) async fn save(&mut self, client: &Client) -> bool {
         for part in std::mem::take(&mut self.unsaved) {
+            if self.unread.contains(&part) {
+                self.unsaved.insert(part);
+                continue;
+            }
             let store = client.state_store();
             let written = match self.parts.get(&part).filter(|list| !list.is_empty()) {
                 Some(list) => {

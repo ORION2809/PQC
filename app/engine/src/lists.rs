@@ -61,8 +61,9 @@ impl Heard {
 pub(crate) struct Doubts {
     /// The devices that were removed, and since when, by the server's clock.
     pub(crate) out: BTreeMap<String, u64>,
-    /// Those that the user hasn't said yes to, by their marks. Whoever has a removed one can approve more.
-    pub(crate) unclear: BTreeSet<String>,
+    /// Those that the user knows, by their marks, also from before. Whoever has a removed one can approve more, and
+    /// the server can hide these from this device.
+    pub(crate) clear: BTreeSet<String>,
 }
 
 impl Doubts {
@@ -71,7 +72,7 @@ impl Doubts {
         let id = who.split(' ').next().unwrap_or_default();
         let since = match (self.out.get(id), self.out.values().min()) {
             (Some(since), _) => Some(since),
-            (None, first) if who == ACCOUNT || self.unclear.contains(who) => first,
+            (None, first) if who == ACCOUNT || !self.clear.contains(who) => first,
             _ => None,
         };
         since.is_some_and(|since| heard >= *since)
@@ -111,7 +112,7 @@ impl Book {
 
     fn newest(&self, what: &str, now: u64) -> Option<(&str, &Heard)> {
         let all = self.all.get(what)?.iter();
-        let all = all.filter(|(_, one)| one.since.at <= now.saturating_add(AHEAD));
+        let all = all.filter(|(by, one)| *by == HERE || one.since.at <= now.saturating_add(AHEAD));
         all.max_by_key(|(by, one)| order(self.rather, by, one))
             .map(|(by, one)| (by.as_str(), one))
     }
@@ -194,6 +195,15 @@ impl Book {
         }
     }
 
+    /// The clock was ahead by days when the user said something here. The other devices wouldn't take that, and this
+    /// one wouldn't take what they say later.
+    pub(crate) fn settle_clock(&mut self, now: u64) {
+        let here = self.all.values_mut().filter_map(|all| all.get_mut(HERE));
+        for one in here.filter(|one| one.since.at > now.saturating_add(AHEAD)) {
+            one.since.at = now;
+        }
+    }
+
     /// The account has this, signed.
     pub(crate) fn see(&mut self, signed: &List, now: u64) {
         for (what, since) in signed {
@@ -265,7 +275,9 @@ mod tests {
     fn out(who: &str, at: u64) -> Doubts {
         Doubts {
             out: BTreeMap::from([(who.to_owned(), at)]),
-            unclear: BTreeSet::new(),
+            clear: ["phone", "laptop", "new itskey", "lost"]
+                .map(str::to_owned)
+                .into(),
         }
     }
 
@@ -310,8 +322,9 @@ mod tests {
         assert_eq!(book, Book::new(true, 100));
         // The clock here was ahead by days when the user said it.
         book.say("ann", true, 50 * NOW);
-        assert!(!book.is("ann", NOW));
-        book.say("ann", true, NOW);
+        assert!(book.is("ann", NOW));
+        book.settle_clock(NOW);
+        assert_eq!(book.list(NOW)["ann"].at, NOW);
         book.say("ann", false, NOW + 1);
         assert!(!book.is("ann", NOW + 2));
     }
@@ -398,7 +411,7 @@ mod tests {
         let mut doubts = out("tablet", NOW + 40);
         laptop.doubt(&doubts, NOW + 70);
         assert!(!laptop.is("ann", NOW + 70));
-        doubts.unclear.insert("new itskey".to_owned());
+        doubts.clear.remove("new itskey");
         laptop.doubt(&doubts, NOW + 70);
         assert!(laptop.is("ann", NOW + 70));
     }

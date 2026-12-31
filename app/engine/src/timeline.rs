@@ -412,7 +412,7 @@ impl Engine {
                     forwarded,
                     reply_to.as_deref(),
                 )
-                .await;
+                .await?;
                 let content = match reply_to {
                     Some(event_id) => {
                         let reply = Reply {
@@ -958,7 +958,9 @@ impl Engine {
                     };
                     // It can have waited here while somebody deleted the message.
                     if ["m.replace", "m.annotation"].contains(&&*how)
-                        && disappearing::is_deleted_here(&room, &message).await
+                        && disappearing::here_for_sure(&room, &message)
+                            .await?
+                            .is_some_and(|message| disappearing::is_deleted(message.raw()))
                     {
                         return Err(Error::new(sent::NEWER, "That message was deleted."));
                     }
@@ -966,7 +968,7 @@ impl Engine {
                         nothing_newer_elsewhere(&room, &message).await?;
                         engine.nobody_came_since(&room, &message).await?;
                     }
-                    Ok(what_it_belongs_to(&room, &message, &how).await)
+                    what_it_belongs_to(&room, &message, &how).await
                 };
                 let fine: Result<_> = fine.await;
                 fine.map_err(|error| {
@@ -1253,7 +1255,7 @@ impl Engine {
                 args.forwarded,
                 args.reply_to.as_deref(),
             )
-            .await,
+            .await?,
             in_reply_to: args.reply_to,
             mentions: (!args.mentions.is_empty()).then(|| Mentions::with_user_ids(args.mentions)),
             ..Default::default()
@@ -1293,6 +1295,13 @@ impl Engine {
         };
         let mut results = Vec::new();
         let mut failed = false;
+        // Asked before: what comes in meanwhile may or may not be found.
+        let mut behind = false;
+        if let Some(cache) = active.client.event_cache() {
+            behind = cache.is_search_behind().await;
+            let all = rooms.iter().map(|room| room.room_id().to_owned());
+            cache.open_search_of(all.collect()).await;
+        }
         // Whether a chat has older ones that aren't shown.
         let mut more = false;
         for room in rooms {
@@ -1327,7 +1336,16 @@ impl Engine {
                 let sender = event.sender();
                 // A changed message stands in the chat under the name of the first one.
                 let id = changes(event.raw()).or_else(|| event.event_id().map(ToOwned::to_owned));
-                let ends = disappearing::expires_at(event.raw());
+                // An edit has no time of its own. The first one has it.
+                let first = match changes(event.raw()) {
+                    Some(first) => disappearing::on_this_device(&room, &first).await,
+                    None => None,
+                };
+                let timed = first.as_ref().unwrap_or(&event);
+                if disappearing::is_over(timed.raw()) {
+                    continue;
+                }
+                let ends = disappearing::expires_at(timed.raw());
                 let Some(content) = TimelineItemContent::from_event(&room, event.clone()).await
                 else {
                     continue;
@@ -1344,17 +1362,14 @@ impl Engine {
                 {
                     continue;
                 }
-                if found == 20 {
+                if found == MOST_HITS {
                     more = true;
                     break;
                 }
                 found += 1;
                 // It stands in the chat where the first one was written, also in time.
                 let mut at = at.get().into();
-                if let Some(first) = changes(event.raw())
-                    && let Some(first) = disappearing::on_this_device(&room, &first).await
-                    && let Some(written) = first.timestamp()
-                {
+                if let Some(written) = first.and_then(|first| first.timestamp()) {
                     at = written.get().into();
                 }
                 let hit = json!({
@@ -1395,7 +1410,7 @@ impl Engine {
             hit["room_name"] = json!(room_name);
             hits.push(hit);
         }
-        Ok(json!({ "results": hits, "more": more }))
+        Ok(json!({ "results": hits, "more": more, "behind": behind }))
     }
 }
 
@@ -1420,8 +1435,10 @@ async fn extra_content(
     shown: Option<u64>,
     forwarded: bool,
     reply_to: Option<&EventId>,
-) -> Option<Map<String, Value>> {
+) -> Result<Option<Map<String, Value>>> {
     let mut extra = Map::new();
+    // If it can't be read right now, only the server would say how long this message stays.
+    let said = timer::said(room).await?;
     let seconds = match shown {
         Some(seconds) => Some(seconds).filter(|seconds| *seconds > 0),
         None => rooms::disappearing(room).await,
@@ -1429,7 +1446,7 @@ async fn extra_content(
     if let Some(seconds) = seconds {
         extra.insert(EXPIRES_IN.to_owned(), seconds.into());
     }
-    if let Ok(Some(said)) = timer::said(room).await {
+    if let Some(said) = said {
         extra.insert(timer::TIMER.to_owned(), json!(said));
     }
     let out = crate::let_in::who_is_out(room).await;
@@ -1447,7 +1464,7 @@ async fn extra_content(
     }
     let salt = STANDARD.encode(&crate::vault::random_secret()[..16]);
     extra.insert(SALT.to_owned(), salt.into());
-    Some(extra)
+    Ok(Some(extra))
 }
 
 /// Inside the encrypted reply: a fingerprint of the message that it answers.
@@ -1997,13 +2014,17 @@ fn problem(error: &matrix_sdk::Error) -> &'static str {
 /// Goes into a change or a reaction before it's encrypted. The server names the messages, and could
 /// give one the name of another. And a change of a message that disappears has to go with it, also
 /// for someone who doesn't have the message itself.
-async fn what_it_belongs_to(room: &Room, message: &EventId, how: &str) -> Map<String, Value> {
+async fn what_it_belongs_to(
+    room: &Room,
+    message: &EventId,
+    how: &str,
+) -> Result<Map<String, Value>> {
     let mut more = Map::new();
-    let Some(message) = disappearing::on_this_device(room, message).await else {
-        return more;
+    let Some(message) = disappearing::here_for_sure(room, message).await? else {
+        return Ok(more);
     };
     if message.encryption_info().is_none() {
-        return more;
+        return Ok(more);
     }
     // An own message that went out more than once has a name for each time.
     let name = |field: &str| message.raw().get_field::<Value>(field).ok().flatten();
@@ -2019,14 +2040,17 @@ async fn what_it_belongs_to(room: &Room, message: &EventId, how: &str) -> Map<St
             None => end.saturating_sub(disappearing::now()),
         };
         // One second more, or it could be gone while the message still shows.
-        let left = (left / 1000 + 1).min(disappearing::LONGEST);
+        // No clock makes it stay longer than the message was meant to.
+        let whole = name("content").and_then(|content| content[EXPIRES_IN].as_u64());
+        let whole = whole.unwrap_or(0).min(disappearing::LONGEST);
+        let left = (left / 1000 + 1).min(whole.saturating_add(1));
         more.insert(EXPIRES_IN.to_owned(), left.into());
     }
     // The list of chats, the notices and the search only see the change.
     if how == "m.replace" && is_passed_on(message.raw()) {
         more.insert(FORWARDED.to_owned(), json!(true));
     }
-    more
+    Ok(more)
 }
 
 /// What an event says, in the few kinds that the interface draws.

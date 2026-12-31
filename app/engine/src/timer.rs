@@ -75,19 +75,23 @@ async fn said_in(client: &Client, room: &RoomId) -> Result<Option<Said>> {
 }
 
 async fn all_said(client: &Client, room: &RoomId) -> Vec<Said> {
+    all_for_sure(client, room).await.unwrap_or_default()
+}
+
+async fn all_for_sure(client: &Client, room: &RoomId) -> Result<Vec<Said>> {
     let key = format!("{ALL_SAID}{room}").into_bytes();
-    let saved = client.state_store().get_custom_value(&key).await;
-    let saved = saved.ok().flatten();
-    saved
-        .and_then(|saved| serde_json::from_slice(&saved).ok())
-        .unwrap_or_default()
+    let saved = client.state_store().get_custom_value(&key).await?;
+    let saved = saved.and_then(|saved| serde_json::from_slice(&saved).ok());
+    Ok(saved.unwrap_or_default())
 }
 
 /// Only what explains why something is gone, so nothing fails if it can't be saved.
 async fn keep(client: &Client, room: &RoomId, new: impl IntoIterator<Item = Said>) {
     static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = TURN.lock().await;
-    let mut all = all_said(client, room).await;
+    let Ok(mut all) = all_for_sure(client, room).await else {
+        return;
+    };
     let before = all.len();
     for said in new {
         if !all.iter().any(|one| one.at == said.at) {

@@ -669,8 +669,11 @@ fn may_have_arrived(error: &crate::Error) -> bool {
     match error {
         crate::Error::Http(error) => match &**error {
             HttpError::Reqwest(error) => !error.is_connect(),
-            // What refuses a request with words of its own didn't take it.
-            error => error.client_api_error_kind().is_none(),
+            // What refuses a request with words of its own didn't take it. An error in the middle
+            // of it is something else.
+            error => error.as_client_api_error().is_none_or(|answer| {
+                answer.error_kind().is_none() || answer.status_code.is_server_error()
+            }),
         },
         _ => false,
     }

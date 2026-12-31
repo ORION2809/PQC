@@ -196,6 +196,8 @@ async function line(ports, seed, port = 0) {
     if (me.mode === 'nokeys' && request.url.includes('/sendToDevice/')) { me.counts.lost++; request.resume(); return void answer.writeHead(200, { 'content-type': 'application/json' }).end('{}') }
     // Only what a test names never arrives.
     if (me.refuse?.test(request.url)) { me.counts.lost++; return request.destroy() }
+    // Or isn't there any more, as a file after 30 days.
+    if (me.forgot?.test(request.url)) { request.resume(); return void answer.writeHead(404, { 'content-type': 'application/json' }).end('{"errcode":"M_NOT_FOUND","error":"Not found"}') }
     // Or is never answered.
     if (me.hangs?.test(request.url)) return void me.counts.lost++
     // 'ill': the server's database is away. 'toofast': the server wants fewer requests.

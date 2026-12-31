@@ -34,11 +34,12 @@ export function Settings({ onClose }: { onClose: () => void }) {
   const [mine, next] = [useStore(version), useStore(newer)]
   const [leaving, setLeaving] = useState(false)
   const [lost, setLost] = useState<{ unsent: number; keys_behind: boolean } | null>(null)
+  // Files and voice messages that only this page knows of.
+  const [waits, setWaits] = useState(false)
   /** What waits for a connection goes with the account, and nobody would know. */
   const leave = async () => {
-    const waiting = await run<{ unsent: number; keys_behind: boolean }>('account.unsent').catch(() => null)
-    const files = unsentFiles.size + Object.keys(unsentVoices.get()).length
-    setLost(waiting && { ...waiting, unsent: waiting.unsent + files })
+    setLost(await run<{ unsent: number; keys_behind: boolean }>('account.unsent').catch(() => null))
+    setWaits(unsentFiles.size > 0 || Object.keys(unsentVoices.get()).length > 0)
     setLeaving(true)
   }
   const pages: Record<Page, () => ReactNode> = {
@@ -87,7 +88,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
         }}>
           <p>Your chats go from this device. When you sign in again, your recovery key or another device opens the messages that the server still has. Older ones don’t come back.</p>
           {!lost && <p className="warning">Nacre couldn’t look whether something you wrote still waits here. It would be lost.</p>}
-          {Boolean(lost?.unsent) && <p className="warning">Something you wrote hasn’t been sent yet. It would be lost.</p>}
+          {(Boolean(lost?.unsent) || waits) && <p className="warning">Something you wrote hasn’t been sent yet. It would be lost.</p>}
           {lost?.keys_behind && <p className="warning">The server hasn’t taken the keys of your newest messages yet. If this is your only device, nobody could open those again.</p>}
           {state.has_passcode && <p>App lock goes off as well. Turn it on again after you sign in.</p>}
         </Confirm>
@@ -144,7 +145,7 @@ function ProfilePage() {
         <p className="mono selectable">{user}</p>
         {profile?.avatar && <button type="button" className="link" disabled={busy} onClick={() => save({ picture: '' })}>Remove the picture</button>}
       </div>
-      <Field label="Name" hint="Your name and picture aren’t encrypted. The server and the people you write to can see them.">
+      <Field label="Name" hint="Your name and picture aren’t encrypted. The server and the people you share a chat with can see them.">
         {(id) => <input id={id} value={name} onChange={(event) => { typed.current++; setName(event.target.value) }} maxLength={60} />}
       </Field>
       <Button look="main" busy={busy} disabled={!name.trim() || name === profile?.name} onClick={() => save({ name })}>Save</Button>
@@ -160,7 +161,7 @@ function ProtectionPage() {
     [protection.device_approved, 'This device is approved', 'Only approved devices get keys.'],
     [protection.recovery_known === false ? null : protection.recovery, 'You have a recovery key', 'It brings your messages to a new device.'],
     [protection.backup && !protection.backup_shared && !protection.backup_late, 'Your message keys are backed up', protection.backup && protection.backup_shared
-      ? 'A device that you removed knows the key of your backup. Make a new recovery key under Account, and it’s locked with another one.'
+      ? 'A device that you removed knows the key of your backup. Make a new recovery key under Account, and it’s locked with another one. If that device was lost or stolen, choose “Someone saw my recovery key” there instead.'
       : protection.backup && protection.backup_late ? 'The server doesn’t take the newest ones right now. Nacre tries again every minute.' : 'The backup is locked with a key that only your devices and your recovery key hold.'],
     [state.has_passcode, 'App lock is on', 'Nacre asks for your passcode, and makes whoever guesses wait. Against someone who copies the device, only a long one helps.'],
     // Only when it goes wrong. There's nothing to turn on.
@@ -194,7 +195,7 @@ function ProtectionPage() {
         <h3>What the server can still see</h3>
         <ul className="bullets">
           <li>Your address, name and picture, the names of your devices, your internet address, and when you’re online.</li>
-          <li>Who is in which chat, the names of groups, and when messages are sent and how big they are.</li>
+          <li>Who is in which chat, the names, pictures and descriptions of groups, who is an admin, how long messages stay, and when messages are sent and how big they are.</li>
           <li>When there’s a call and who is in it.</li>
           <li>How far you’ve read, in which chat you’re writing, whom you blocked, and which chats you muted, pinned or archived.</li>
         </ul>
@@ -267,8 +268,8 @@ export function NewDevices() {
     }>
       {added.map((device) => <Row key={device.mark} icon={Laptop} title={device.name || 'Unnamed device'} hint={`${device.gone ? 'Signed out since. Came' : 'New since'} ${exactly(device.at)}`} />)}
       {there.length
-        ? <p>{one ? 'It' : 'They'} can read your chats. If you don’t know {one ? 'it' : 'one of them'}, remove it, then change your password and your recovery key.</p>
-        : <p>{one ? 'It' : 'They'} could read your chats. If you don’t know {one ? 'it' : 'one of them'}, change your password and your recovery key.</p>}
+        ? <p>{one ? 'It' : 'They'} can read your chats. If you don’t know {one ? 'it' : 'one of them'}, remove it. Then change your password and choose “Someone saw my recovery key”. Both are in Settings under Account.</p>
+        : <p>{one ? 'It' : 'They'} could read your chats. If you don’t know {one ? 'it' : 'one of them'}, change your password and choose “Someone saw my recovery key”. Both are in Settings under Account.</p>}
     </Dialog>
   )
 }
@@ -307,7 +308,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
   if (!list) return <span className="spinner" />
   return (
     <div className="stack">
-      <p>Remove any device you don’t know. If one isn’t approved, it can’t read your messages, but someone has your password.</p>
+      <p>Remove any device you don’t know. If one isn’t approved, it can’t read your messages, but someone has your password, and could sign out your devices. Those would delete their chats.</p>
       {[...list].sort((a, b) => Number(b.this) - Number(a.this)).map((device) => (
         <section className="card" key={device.id}>
           <Row
@@ -380,12 +381,12 @@ function ShieldSwitch() {
   if (!shieldScreenHere) return null
   return (
     <section className="card">
-      <Switch label="Shield the screen" hint={PHONE ? 'No screenshots, nothing to see in the list of open apps, and no presses through what another app lays over it.' : 'No screenshots of this window and no recordings, by you, by other programs or by the system. When you share your screen, others don’t see it.'} on={on} onChange={shieldScreen.set} />
+      <Switch label="Shield the screen" hint={PHONE ? 'No screenshots, nothing to see in the list of open apps, and no presses through what another app lays over it.' : 'Asks the system to keep this window out of screenshots, recordings and screen sharing. Newer versions of macOS don’t always do that, so look before you share your screen.'} on={on} onChange={shieldScreen.set} />
     </section>
   )
 }
 
-const UNHEARD = 'While it’s locked, no messages or calls reach this device. They’re there when you unlock it.'
+const UNHEARD = 'While it’s locked, no messages or calls reach this device. When you unlock it, you get what the server still has, and see which calls you missed.'
 
 function LockPage() {
   const { has_passcode: on, short_passcode: short } = useStore(app)
@@ -561,11 +562,11 @@ function AccountPage() {
         <Field label="Password now" error={problem?.code === 'wrong_password' ? 'That isn’t your password.' : null}>{(id) => <input id={id} type="password" value={old} onChange={(event) => setOld(event.target.value)} autoComplete="current-password" required />}</Field>
         <Field label="New password" hint="At least 10 characters." error={problem && !['wrong_password', 'different'].includes(problem.code) ? problem.text : null}>{(id) => <input id={id} type="password" value={next} onChange={(event) => setNext(event.target.value)} autoComplete="new-password" minLength={10} maxLength={512} required />}</Field>
         <Field label="Again" error={problem?.code === 'different' ? problem.text : null}>{(id) => <input id={id} type="password" value={again} onChange={(event) => setAgain(event.target.value)} autoComplete="new-password" required />}</Field>
-        <Switch label="Sign out my other devices" hint="Turn this on if someone may know your password. Those devices clear everything they hold." on={others} onChange={setOthers} />
+        <Switch label="Sign out my other devices" hint="Turn this on if someone may know your password. Those devices clear everything they hold once they’re online. If one was stolen, also choose “Someone saw my recovery key”." on={others} onChange={setOthers} />
         <Button type="submit" busy={busy}>Change password</Button>
       </form>
       <section className="card">
-        <Row icon={KeyRound} title="Make a new recovery key" hint="The old one stops working." onClick={() => setAsking('proof')} />
+        <Row icon={KeyRound} title="Make a new recovery key" hint="The old one stops working. If someone may have seen it, choose the next one instead." onClick={() => setAsking('proof')} />
         <Row icon={KeyRound} title="Someone saw my recovery key" hint="Get a new security identity as well. Your contacts are told." onClick={() => setAsking('seen')} />
         <Row icon={Trash2} title="Delete account" danger onClick={() => setAsking('delete')} />
       </section>

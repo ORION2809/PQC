@@ -239,8 +239,21 @@ fn to_front(app: &AppHandle) {
 pub fn run() {
     #[cfg(target_os = "linux")]
     memory::stays_here();
-    // Only this app's own words, and never what someone wrote.
-    let filter = tracing_subscriber::EnvFilter::new("nacre_engine=warn,nacre_app=warn");
+    // With these another program could open a way into the page for debugging, past the app lock.
+    #[cfg(windows)]
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("WEBVIEW2_") {
+            // SAFETY: nothing else runs yet.
+            unsafe { std::env::remove_var(name) }
+        }
+    }
+    // Only this app's own words, and never what someone wrote. Warnings can name who is in a chat or a call, and on
+    // a computer they'd stay in its log after signing out.
+    let mut filter = "nacre_engine=error,nacre_app=warn";
+    if cfg!(debug_assertions) {
+        filter = "nacre_engine=warn,nacre_app=warn";
+    }
+    let filter = tracing_subscriber::EnvFilter::new(filter);
     // Nobody writes anything there that isn't made up.
     #[cfg(feature = "test-driver")]
     let filter = tracing_subscriber::EnvFilter::new("warn");

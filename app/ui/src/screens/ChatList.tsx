@@ -5,7 +5,7 @@ import { run } from '../engine'
 import { gist, OVER, shortName, when } from '../format'
 import { around, direction, folded } from '../names'
 import { missedCall } from '../notes'
-import { app, attempt, connection, leftOver, ofAccount, openChat, openRoom, readReceipts, rooms, stillWaits, today, typing, useOne, useStore } from '../store'
+import { searched, app, attempt, connection, leftOver, ofAccount, openChat, openRoom, readReceipts, rooms, stillWaits, today, typing, useOne, useStore } from '../store'
 import type { Content, RoomSummary } from '../types'
 import { sameNames, whose, wrote } from '../whose'
 import type { Sheet } from './Home'
@@ -26,12 +26,14 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
   const state = useStore(app)
   useStore(today)
   const [filter, setFilter] = useState<Filter>('all')
-  const [query, setQuery] = useState('')
+  // Not only here: the whole screen can be made anew while the words stand in the field.
+  const query = useStore(searched)
+  const setQuery = searched.set
   const [menu, setMenu] = useState<{ room: RoomSummary; x: number; y: number } | null>(null)
   const openMenu = useCallback((room: RoomSummary, x: number, y: number) => setMenu({ room, x, y }), [])
   const open = useStore(openRoom)
   const wanted = useDeferredValue(query.trim().toLowerCase())
-  const { found, more, failed, short } = useSearch(wanted)
+  const { found, more, failed, short, slow } = useSearch(wanted)
 
   const allInvites = list?.filter((room) => room.invited) ?? []
   // Nobody can fill the whole list. The next ones come up as these are answered.
@@ -137,7 +139,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
             if (yes) await attempt(run('people.block', { user: blocking.user_id, on: true }))
             setBlocking(null)
           }}>
-            <p>{blocking.user_id} invited you more than once. After you block them, you won’t see messages, invitations or calls from them, and the invitations that are still here go away.</p>
+            <p>{blocking.user_id} invited you more than once. After you block them, you won’t see messages or invitations from them, they can’t call you, and the invitations that are still here go away.</p>
             <p>They aren’t told that you blocked them. You can unblock them in Settings.</p>
           </Confirm>
         )}
@@ -150,6 +152,7 @@ export function ChatList({ onSheet }: { onSheet: (sheet: Sheet) => void }) {
             ))}
           </ul>
         )}
+        {wanted && slow && !found && <p className="note">Searching your messages…</p>}
         {wanted && found && found.length > 0 && (
           <>
             <h2 className="list-heading">Messages</h2>
@@ -184,13 +187,13 @@ const isNamed = (room: RoomSummary) => !room.direct && !room.muted && (room.ment
 const isUnread = (room: RoomSummary) => room.unread > 0 || room.marked_unread || isNamed(room) || missedCall(room) !== null
 
 /** `null` as long as nobody knows. Then nobody can say that nothing was found. */
-function useSearch(query: string): { found: Found[] | null; more: boolean; failed: boolean; short: boolean } {
+function useSearch(query: string): { found: Found[] | null; more: boolean; failed: boolean; short: boolean; slow: boolean } {
   const [answer, setAnswer] = useState<{ query: string; results: Found[]; more?: boolean; failed?: boolean }>({ query: '', results: [] })
   const [tick, again] = useState(0)
   const list = useStore(rooms)
   /** The newest words, when the engine may be asked for them next, and whether it's still looking. */
-  const words = useRef({ query, due: 0, busy: false, again: false })
-  if (words.current.query !== query) words.current = { query, due: 0, busy: false, again: false }
+  const words = useRef({ query, due: 0, busy: false, again: false, tries: 0 })
+  if (words.current.query !== query) words.current = { query, due: 0, busy: false, again: false, tries: 0 }
   const [round, nextRound] = useState(0)
   // One letter finds everything, but one Chinese character is a word, and so is an emoji.
   const short = query.length < 2 && query < '\u0900'
@@ -203,11 +206,18 @@ function useSearch(query: string): { found: Found[] | null; more: boolean; faile
     // Messages come, are changed and deleted while the words still stand in the field.
     const wait = setTimeout(async () => {
       mine.busy = true
-      const found = await run<{ results: Found[]; more?: boolean }>('timeline.search', { query }).catch(() => null)
+      const found = await run<{ results: Found[]; more?: boolean; behind?: boolean }>('timeline.search', { query }).catch(() => null)
       mine.busy = false
       // Not at each message: whoever leaves a word standing in the field would keep the device at work.
       mine.due = Date.now() + 5000
       if (words.current !== mine) return
+      // The newest messages aren't in the index yet, or after an update many. “Nothing found” would be wrong.
+      const waits = Boolean(found?.behind) && ++mine.tries < 20
+      if (waits) {
+        mine.due = Date.now() + 1500
+        nextRound((n) => n + 1)
+        if (!found!.results.length) return void (mine.again = false)
+      }
       setAnswer((before) => (found ? { query, ...found } : { ...(before.query === query ? before : { query, results: [] }), failed: true }))
       if (!found) mine.due = Date.now() + 5000
       if (mine.again || !found) nextRound((n) => n + 1)
@@ -224,7 +234,15 @@ function useSearch(query: string): { found: Found[] | null; more: boolean; faile
     const wait = setTimeout(() => again((n) => n + 1), Math.min(next - Date.now() + 50, 2 ** 31 - 1))
     return () => clearTimeout(wait)
   }, [next, tick])
-  return useMemo(() => ({ short, found: short ? [] : answer.query === query ? results : null, more: Boolean(!short && answer.more), failed: Boolean(!short && answer.query === query && answer.failed) }), [query, answer, results])
+  const open = !short && answer.query !== query
+  const [slow, setSlow] = useState(false)
+  useEffect(() => {
+    setSlow(false)
+    if (!open) return
+    const wait = setTimeout(() => setSlow(true), 1000)
+    return () => clearTimeout(wait)
+  }, [query, open])
+  return useMemo(() => ({ short, slow, found: short ? [] : answer.query === query ? results : null, more: Boolean(!short && answer.more), failed: Boolean(!short && answer.query === query && answer.failed) }), [query, answer, results, slow])
 }
 
 const rowsOf = (pane: HTMLElement | null) => [...(pane?.querySelectorAll<HTMLElement>('.list-scroll .chat-row') ?? [])]

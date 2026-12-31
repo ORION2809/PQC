@@ -1,3 +1,4 @@
+# Only for the tests. It switches the limits off, so never use it for a real server: see hosting/server/settings.py.
 enable_registration: true
 enable_registration_without_verification: true
 suppress_key_server_warning: true
