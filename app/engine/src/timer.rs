@@ -119,6 +119,22 @@ pub(crate) async fn set(room: &Room, seconds: u64) -> Result<()> {
     Ok(())
 }
 
+/// For somebody who is asked back. They still know what was said when they were taken out, and can't
+/// read what was said while they were away. Without it their messages would go after the old time, for
+/// everybody.
+pub(crate) async fn say_again(room: &Room) {
+    let Ok(Some(said)) = said(room).await else {
+        return;
+    };
+    if !may_set_it_here(room).await {
+        return;
+    }
+    let told = room.send_raw(NEW_TIMER, json!({ TIMER: &said }));
+    if let Err(error) = crate::error::soon(told).await {
+        tracing::info!("Somebody who was asked back hears how long messages stay later: {error}");
+    }
+}
+
 /// Look at what messages say about it. Only who may set it is believed.
 pub(crate) async fn read<'a>(
     room: &Room,
@@ -161,6 +177,12 @@ async fn may_set(room: &Room, user: &UserId) -> bool {
     }
     let levels = room.power_levels().await.ok();
     levels.is_some_and(|all| all.user_can_send_state(user, StateEventType::from(DISAPPEARING)))
+}
+
+async fn may_set_it_here(room: &Room) -> bool {
+    let levels = room.power_levels().await.ok();
+    let setting = StateEventType::from(DISAPPEARING);
+    levels.is_some_and(|all| all.user_can_send_state(room.own_user_id(), setting))
 }
 
 /// The setting as it stands on the server.

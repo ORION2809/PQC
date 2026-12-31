@@ -6,7 +6,7 @@ import { inApp } from './engine'
 import { unmarked } from './names'
 import { hasPassed } from './shown'
 import { app, notify, openOrShow, openRoom, recoveryKept, ringing, rooms, Store } from './store'
-import { APPLE_TOUCH, closeWindows, inView, PHONE } from './system'
+import { APPLE_TOUCH, closeWindows, inView, isCovered, PHONE } from './system'
 import type { AppState, RoomSummary } from './types'
 
 /** Whether the system shows what this app reports. A phone only does once the person allowed it. */
@@ -107,7 +107,7 @@ function follow(room: string) {
   openOrShow(room)
 }
 
-const isForNow = (room: RoomSummary) => !room.muted && !room.preview?.own && room.preview?.content.kind !== 'blocked' && !(inView() && openRoom.get() === room.id)
+const isForNow = (room: RoomSummary) => !room.muted && !room.preview?.own && room.preview?.content.kind !== 'blocked' && !(inView() && openRoom.get() === room.id && !isCovered())
 
 /** How long a chat that was just heard keeps still. After that the newest message speaks for all that came meanwhile. */
 const PAUSE = 4000

@@ -410,3 +410,8 @@ The owner asked for no questions on this work, so each choice is logged here wit
 | 406 | The user's other devices hear whom they accepted or compared until all have it | With one failed sending the next device asked again, and asking again is what a forger would do too |
 | 407 | When a note stops counting, the Ed25519 key that was pinned before it counts again, not only the certificate | The person before the note would have looked like a new one, and the false one like a known one |
 | 408 | Times that other devices tell about a removal are compared by the clock here | Where the two clocks differ, notes that were written after the removal could still count |
+| 409 | Whoever invites somebody says once more, inside the encryption, how long messages stay (`say_again` in timer.rs) | Somebody who was taken out and is asked back can't read what was said meanwhile, and the server's word alone may only make messages go earlier. Their messages went after the old time, for everybody |
+| 410 | “Make admin” asks first, and an admin can give the role up as long as there's another one | It was one touch, and mostly nobody could take it back |
+| 411 | A chat behind a photo, the settings or, on a phone, its details isn't being read | The others saw “Read” for what nobody had seen. The same holds under a call already |
+| 412 | Files that go out stop only when the person closes their window | “Back”, or a warning in place of the text box, stopped them without a word. Decision 258 says the same of a call |
+| 413 | A chat with somebody who was blocked without a connection goes once there is one | Blocking works without a connection, and the window promises that the chat goes |

@@ -751,6 +751,10 @@ async fn newest(room: &Room, user: &UserId) -> Option<u64> {
     ["leave", "ban"].contains(&what.as_str()).then_some(time)
 }
 
+pub(crate) async fn is_out(room: &Room, user: &UserId) -> bool {
+    newest(room, user).await.is_some()
+}
+
 /// Whether they're in the chat, as the server says it now, and since when.
 async fn their_place(room: &Room, user: &UserId) -> Option<(String, u64)> {
     let mut ask = get_state_event_for_key::v3::Request::new(

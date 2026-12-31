@@ -1522,6 +1522,9 @@ impl Engine {
                 }
                 if matches!(now, SyncState::Running) {
                     client.send_queue().set_enabled(true).await;
+                    // Known before somebody sends a file, or that one would have to wait for it.
+                    let asks = client.clone();
+                    tokio::spawn(async move { drop(asks.load_or_fetch_max_upload_size().await) });
                     if let Some(active) = weak.upgrade() {
                         let (there, account) = (engine.clone(), weak.clone());
                         active.spawn(async move {

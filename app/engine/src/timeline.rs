@@ -266,6 +266,9 @@ struct SendFile {
     /// Base64 of the file.
     data: String,
     caption: Option<String>,
+    /// Who is named in the caption.
+    #[serde(default)]
+    mentions: Vec<OwnedUserId>,
     reply_to: Option<OwnedEventId>,
     width: Option<u32>,
     height: Option<u32>,
@@ -654,6 +657,8 @@ impl Engine {
                 Some(json!({ "data": STANDARD.encode(bytes) }))
             }
             // Which files aren't on this device and only come when someone asks.
+            // How large a file can be, if that's known by now.
+            "media.limit" => Some(json!(longest_file(&active.client).await)),
             "media.waiting" => Some(json!(active.files_for_later().await)),
             _ => None,
         })
@@ -1166,13 +1171,9 @@ impl Engine {
         let bytes = decode(&std::mem::take(&mut args.data))?;
         let size = u32::try_from(bytes.len()).ok().map(UInt::from);
         // Without a connection the file waits like any message, and the server has the last word.
-        let client = timeline.room().client();
-        let limit = client.load_or_fetch_max_upload_size();
-        let limit = tokio::time::timeout(Duration::from_secs(5), limit).await;
-        let limit = match limit {
-            Ok(Ok(limit)) => u64::from(limit),
-            _ => u64::MAX,
-        };
+        let limit = longest_file(&timeline.room().client())
+            .await
+            .unwrap_or(u64::MAX);
         // What goes up is a little longer, so that the server doesn't see the real size.
         if matrix_sdk::encryption::padded_size(bytes.len()) as u64 > limit {
             let megabytes = limit / 1024 / 1024;
@@ -1238,6 +1239,7 @@ impl Engine {
             )
             .await,
             in_reply_to: args.reply_to,
+            mentions: (!args.mentions.is_empty()).then(|| Mentions::with_user_ids(args.mentions)),
             ..Default::default()
         };
         let source = AttachmentSource::Data {
@@ -1368,6 +1370,13 @@ impl Engine {
 
 /// How much of a chat one search looks at, at most.
 const PAGES: usize = 10;
+
+/// In bytes, as the server says it. Nobody waits long for that.
+async fn longest_file(client: &matrix_sdk::Client) -> Option<u64> {
+    let limit = client.load_or_fetch_max_upload_size();
+    let limit = tokio::time::timeout(Duration::from_secs(1), limit).await;
+    limit.ok()?.ok().map(u64::from)
+}
 
 /// What goes into a message besides its words. All of it is encrypted with them.
 ///

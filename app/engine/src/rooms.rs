@@ -191,16 +191,7 @@ impl Engine {
                 let room = match existing {
                     Some(room) => {
                         // Whoever begins it again looks for it in the list from now on.
-                        if aside::is(&room, What::Archived) {
-                            let _ = room.remove_tag(archived()).await;
-                            let id = room.room_id();
-                            match aside::set(&active, id, What::Archived, false).await {
-                                Ok(()) => self.emit("rooms.list", room_list(&active).await?),
-                                Err(error) => {
-                                    tracing::info!("A chat stays in the archive: {error}");
-                                }
-                            }
-                        }
+                        self.out_of_the_archive(&active, &room).await?;
                         room
                     }
                     None => {
@@ -266,6 +257,8 @@ impl Engine {
                     answer => answer?,
                 };
                 active.is_back(&room).await?;
+                // They could have archived it before they were taken out.
+                self.out_of_the_archive(&active, &room).await?;
                 let (engine, account) = (self.clone(), Arc::downgrade(&active));
                 active.spawn(async move {
                     let Some(user) = user else { return };
@@ -430,6 +423,7 @@ impl Engine {
                     let_in::nobody_came(&room, &user).await;
                 }
                 invited?;
+                active.spawn(async move { timer::say_again(&room).await });
                 done()
             }
             // The people in this group whom nobody let in who belongs there.
@@ -458,7 +452,14 @@ impl Engine {
                 // others have to hear of it all the same.
                 let before = let_in::put_out(&room, &user).await?;
                 self.look_at_call(&active, &room).await;
-                let removed = room.kick_user(&user, None).await.map_err(Error::from);
+                let mut removed = room.kick_user(&user, None).await.map_err(Error::from);
+                // Only the answer can have got lost, and "again" isn't allowed then.
+                if let Err(error) = &removed
+                    && ["offline", "forbidden"].contains(&error.code)
+                    && let_in::is_out(&room, &user).await
+                {
+                    removed = Ok(());
+                }
                 if let Err(error) = &removed
                     && !error.may_have_worked()
                 {
@@ -747,6 +748,18 @@ impl Engine {
                 engine.look_for_deleted(&active).await;
             }
         });
+    }
+
+    async fn out_of_the_archive(&self, active: &Arc<Active>, room: &Room) -> Result<()> {
+        if !aside::is(room, What::Archived) {
+            return Ok(());
+        }
+        let _ = room.remove_tag(archived()).await;
+        match aside::set(active, room.room_id(), What::Archived, false).await {
+            Ok(()) => self.emit("rooms.list", room_list(active).await?),
+            Err(error) => tracing::info!("A chat stays in the archive: {error}"),
+        }
+        Ok(())
     }
 
     /// Somebody set how long messages stay.
@@ -1387,6 +1400,14 @@ pub(crate) async fn is_from_blocked(room: &Room) -> bool {
     }
     let from = room.invite_details().await.ok();
     match from.map(|invite| invite.inviter_id) {
+        Some(user) => room.client().is_user_ignored(&user).await,
+        None => false,
+    }
+}
+
+/// A chat for two with someone who is blocked.
+pub(crate) async fn is_with_blocked(room: &Room) -> bool {
+    match other_person(room).await {
         Some(user) => room.client().is_user_ignored(&user).await,
         None => false,
     }

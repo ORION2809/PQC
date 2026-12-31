@@ -1,6 +1,6 @@
 import { ArrowDown, ArrowLeft, Info, Phone, ShieldAlert, ShieldCheck, Shield, Video, WifiOff } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Avatar, Button, Dots, Empty, IconButton, Mark, measured } from '../parts/basics'
+import { Avatar, Button, Dots, Empty, IconButton, layers, Mark, measured } from '../parts/basics'
 import { Boundary } from '../parts/Boundary'
 import { Composer, type Editing } from '../parts/Composer'
 import { Busy, type Called, MessageRow, Note } from '../parts/Message'
@@ -9,7 +9,7 @@ import { run } from '../engine'
 import { countsAsUnread, gist, isBubble, people, day, keysOf, withDays, OVER, shortName, shownState, exactly } from '../format'
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
-import { inView, OPEN_WINDOWS } from '../system'
+import { inView, isCovered, OPEN_WINDOWS } from '../system'
 import { type Absence, absences, answerOf, app, attempt, cameAsleep, chats, connection, draftOf, identities, keepAnswer, keepDraft, lastSleep, loadOlder, markRead, NEW_AT_MOST, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
@@ -178,7 +178,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
         ) : chat.problem ? (
           <div className="timeline"><Empty title="This chat didn’t open">{chat.problem}</Empty></div>
         ) : (
-          <Timeline room={room} items={chat.items} atStart={chat.atStart} writable={writable} me={me} nameOf={nameOf} called={called} same={same} timer={info?.disappearing} onEdit={setEditing} />
+          <Timeline room={room} details={details} items={chat.items} atStart={chat.atStart} writable={writable} me={me} nameOf={nameOf} called={called} same={same} timer={info?.disappearing} onEdit={setEditing} />
         )}
         {room.over ? (
           <p ref={measured} className="blocked">{OVER} You can read it until you delete it.</p>
@@ -405,9 +405,20 @@ function withoutSetup(items: Item[], direct: boolean) {
   })
 }
 
-function Timeline({ room, items, atStart, writable, me, nameOf, called, same, timer, onEdit }: { room: RoomSummary; items: Item[]; atStart: boolean; writable: boolean; me: string; nameOf: (user: string) => string; called: Called; same: Set<string>; timer?: number | null; onEdit: (editing: Editing) => void }) {
+function Timeline({ room, details, items, atStart, writable, me, nameOf, called, same, timer, onEdit }: { room: RoomSummary; details: boolean; items: Item[]; atStart: boolean; writable: boolean; me: string; nameOf: (user: string) => string; called: Called; same: Set<string>; timer?: number | null; onEdit: (editing: Editing) => void }) {
   const box = useRef<HTMLDivElement>(null)
-  const covered = usePart(call, (now) => now?.small === false)
+  const inCall = usePart(call, (now) => now?.small === false)
+  // Looked at right after everything is drawn, and again when a window opens or closes.
+  const layer = useStore(layers)
+  const [behind, setBehind] = useState(isCovered)
+  useEffect(() => {
+    const look = () => setBehind(isCovered())
+    look()
+    const narrow = matchMedia('(max-width: 760px)')
+    narrow.addEventListener('change', look)
+    return () => narrow.removeEventListener('change', look)
+  }, [layer, details])
+  const covered = inCall || behind
   const [missed, setMissed] = useState(0)
   const [, tick] = useState(0)
   /** A row stays the same one, with the window that is open on it or the sound that it plays, when it gets another
@@ -561,7 +572,7 @@ function Timeline({ room, items, atStart, writable, me, nameOf, called, same, ti
     // When the last one has disappeared, an older one of theirs can be the last now. One that isn't sent yet has the time of this device.
     const wrote = last?.own && keyOf(last) !== lastBefore.current && (last.state !== 'sent' || last.at >= (newestBefore.current?.at ?? 0))
     if (wrote) setNewFrom(undefined)
-    else if (newestBefore.current && news.length && !away.current && (!inView() || (cameAsleep(news[0].at) && slept.current !== lastSleep()))) {
+    else if (newestBefore.current && news.length && !away.current && (!inView() || covered || (cameAsleep(news[0].at) && slept.current !== lastSleep()))) {
       away.current = true
       // What came meanwhile can arrive in parts, and the first one has the line.
       slept.current = lastSleep()
@@ -586,7 +597,7 @@ function Timeline({ room, items, atStart, writable, me, nameOf, called, same, ti
 
   useEffect(() => {
     const read = () => {
-      // Nobody reads a chat under a call that covers it.
+      // Nobody reads a chat under a call that covers it, or behind a photo or the settings.
       if (covered) return
       if (!inView()) return
       // They want to see an older message, and are about to be taken there.

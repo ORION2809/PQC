@@ -59,7 +59,7 @@ export function Home() {
 
   const here = list?.find((one) => one.id === room)
   // Someone else took us out of the chat that is open.
-  const had = useRef<{ id: string; name: string } | null>(null)
+  const had = useRef<{ id: string; name: string; direct: boolean } | null>(null)
   // Whoever is asked back into a chat finds the question in the list, and can't write until then. Right
   // after they accepted, the list can still say that they're invited.
   const again = Boolean(here?.invited && had.current?.id === room)
@@ -73,7 +73,7 @@ export function Home() {
       if (!open.invited) had.current = open
     } else if (list && room && had.current?.id === room) {
       openRoom.set(null)
-      if (!leaving.has(room)) say(`You’re no longer in ${had.current.name}.`)
+      if (!leaving.has(room)) say(had.current.direct ? `You’re no longer in the chat with ${had.current.name}.` : `You’re no longer in ${had.current.name}.`)
     }
   }, [open, again, list, room])
   return (
