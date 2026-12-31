@@ -1110,10 +1110,13 @@ const BUGS = {
       // Now and then a message gets through long before the news do.
       fay.engine.line.set('nonews')
       const texts = async (one) => (await run(one, 'timeline.open', {})).items?.map((item) => item.text ?? item.kind) ?? []
-      const arrived = await until(async () => (await texts(cleo)).includes('written without a connection'), 60_000)
+      const came = async () => (await texts(cleo)).includes('written without a connection')
+      // It may also wait until the news say who let the new person in. Then it goes by itself.
+      const early = await until(came, 25_000); if (!early) fay.engine.line.set('good')
+      const arrived = early || await until(came, 40_000)
       const open = await until(async () => (await texts(ben)).includes('written without a connection'), 8000)
       fay.engine.line.set('good')
-      return { there: !open, seen: { arrived: Boolean(arrived), ben: (await texts(ben)).slice(-3) } }
+      return { there: !open, seen: { early: Boolean(early), arrived: Boolean(arrived), ben: (await texts(ben)).slice(-3), fay: (await run(fay, 'timeline.open', {})).items?.slice(-1).map((one) => [one.text, one.state, one.error]) } }
     },
   },
   B55: {
