@@ -246,6 +246,8 @@ the app shows a name, whatever the server says. Whoever gives themselves a new n
 nothing else in it, so that the others know it before the next message. Until somebody has written something, their name is the server's word.
 A group's name could be swapped with another one's as well, and what was meant for one would go to the other. So whoever
 gives a group its name signs that too, as `named` in the words above, if they may name it.
+It also counts from whoever's invitation this user accepted: they pass on what an admin said who may have left since.
+And when nobody who may name the group says its name any more, another admin's app does.
 Pictures of people and groups lie on the server for everyone to see. So the name comes with
 `"picture": {"url", "hash"}`, the SHA-256 of the file, and `pictured` in the signed words is the same for a group.
 The app shows no other file, or the first letters of the name if the server gives one. Until somebody has said what they look
