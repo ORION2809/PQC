@@ -4759,18 +4759,20 @@ impl Client {
 
     /// Wait until the server has told this client about its rooms, and whose
     /// devices have changed, at some point after the given one. These come over
-    /// two connections.
+    /// two connections. Without a moment, it's enough that both have answered
+    /// since they began or last broke.
     ///
     /// After a break the client doesn't know who has joined a room meanwhile,
     /// or who has a new device or identity. A message that goes out before that
     /// can never be opened there.
-    pub async fn heard_after(&self, moment: Instant) {
+    pub async fn heard_after(&self, moment: Option<Instant>) {
+        let is_new = |heard: Option<Instant>| {
+            heard.is_some_and(|heard| moment.is_none_or(|moment| heard > moment))
+        };
         loop {
             let beat = self.inner.sync_beat.listen();
             let (rooms, devices) = *self.inner.heard.lock().unwrap();
-            if rooms.is_some_and(|heard| heard > moment)
-                && devices.is_some_and(|heard| heard > moment)
-            {
+            if is_new(rooms) && is_new(devices) {
                 return;
             }
             beat.await;

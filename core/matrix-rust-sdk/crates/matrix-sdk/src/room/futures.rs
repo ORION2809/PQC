@@ -932,9 +932,10 @@ async fn ensure_room_encryption_ready(room: &Room) -> Result<()> {
     // Note we do it all the time, because we might have sync'd members before
     // sending a message (so didn't enter the above branch), but could have not
     // query their keys ever.
-    room.query_keys_for_untracked_or_dirty_users().await?;
+    let mut no_answer = Default::default();
+    room.query_keys_for_untracked_or_dirty_users(&mut no_answer).await?;
 
-    room.preshare_room_key().await?;
+    room.preshare_room_key(no_answer).await?;
 
     Ok(())
 }

@@ -1,5 +1,5 @@
 /** What the interface knows, kept current by the engine's events. */
-import { shortName } from './format'
+import { countsAsUnread, shortName } from './format'
 import { useSyncExternalStore } from 'react'
 import { type Change, changed } from './changes'
 import { listen, run, words } from './engine'
@@ -260,7 +260,9 @@ const NEW_AT_MOST = 300
 const NEW_WAITS = 1500
 async function loadNew(room: string) {
   const { unread = 0 } = rooms.get()?.find((one) => one.id === room) ?? {}
-  const others = () => chats.get()[room]?.items.filter((item) => item.event && !item.own).length ?? 0
+  // Only what the number of unread messages counts. Who came, who has a new name and who is in a call
+  // would make it stop too early, and then the first new message isn't found.
+  const others = () => chats.get()[room]?.items.filter((item) => item.event && countsAsUnread(item) && !(item.expires_at && item.expires_at <= Date.now())).length ?? 0
   const until = Date.now() + NEW_WAITS
   if (unread > NEW_AT_MOST) return
   while (others() < unread && !chats.get()[room]?.atStart && Date.now() < until) {

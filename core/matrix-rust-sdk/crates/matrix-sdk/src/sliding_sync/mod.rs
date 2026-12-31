@@ -796,23 +796,26 @@ impl SlidingSync {
         let summaries = self.send_sync_request(request, request_config, position_guard).await?;
 
         self.inner.asks_at_once.store(false, Ordering::Relaxed);
-        // The connection for encryption alone has no lists, and says nothing about rooms.
-        let about_rooms = !self.inner.lists.read().await.is_empty();
-        {
-            let now = Some(ruma::time::Instant::now());
-            let mut heard = self.inner.client.inner.heard.lock().unwrap();
-            if about_rooms {
-                heard.0 = now;
-            }
-            if self.is_e2ee_enabled() {
-                heard.1 = now;
-            }
-        }
+        self.note_heard(Some(ruma::time::Instant::now())).await;
 
         // Notify a new sync was received.
         self.inner.client.inner.sync_beat.notify(usize::MAX);
 
         Ok(summaries)
+    }
+
+    /// Not part of the upstream SDK: see [`Client::heard_after()`]. `None` is for
+    /// a connection that broke, or begins.
+    async fn note_heard(&self, at: Option<ruma::time::Instant>) {
+        // The connection for encryption alone has no lists, and says nothing about rooms.
+        let about_rooms = !self.inner.lists.read().await.is_empty();
+        let mut heard = self.inner.client.inner.heard.lock().unwrap();
+        if about_rooms {
+            heard.0 = at;
+        }
+        if self.is_e2ee_enabled() {
+            heard.1 = at;
+        }
     }
 
     /// Create a _new_ Sliding Sync sync loop.
@@ -833,6 +836,8 @@ impl SlidingSync {
         let mut pace = pace::Pace::new();
 
         stream! {
+            self.note_heard(None).await;
+
             loop {
                 debug!("Sync stream is running");
 
@@ -869,6 +874,8 @@ impl SlidingSync {
 
                             // Here, errors we **cannot** ignore, and that must stop the sync loop.
                             Err(error) => {
+                                self.note_heard(None).await;
+
                                 if error.client_api_error_kind() == Some(&ErrorKind::UnknownPos) {
                                     // The Sliding Sync session has expired. Let's reset `pos`.
                                     self.expire_session().await;
@@ -3136,23 +3143,30 @@ mod tests {
         let e2ee = assign!(http::request::E2EE::default(), { enabled: true });
         let keys = client.sliding_sync("keys")?.with_e2ee_extension(e2ee).build().await?;
         keys.sync_once().await?;
-        assert!(tokio::time::timeout(wait, client.heard_after(start)).await.is_err());
+        assert!(tokio::time::timeout(wait, client.heard_after(Some(start))).await.is_err());
 
         let all = SlidingSyncList::builder("all").sync_mode(SlidingSyncMode::new_growing(10));
         let rooms = client.sliding_sync("rooms")?.add_list(all).build().await?;
         rooms.sync_once().await?;
-        client.heard_after(start).await;
+        client.heard_after(Some(start)).await;
 
         // Who has a new device can't be seen in the rooms.
         let between = ruma::time::Instant::now();
         rooms.sync_once().await?;
-        assert!(tokio::time::timeout(wait, client.heard_after(between)).await.is_err());
+        assert!(tokio::time::timeout(wait, client.heard_after(Some(between))).await.is_err());
         keys.sync_once().await?;
-        client.heard_after(between).await;
+        client.heard_after(Some(between)).await;
 
         // That was before the next break.
         let later = ruma::time::Instant::now();
-        assert!(tokio::time::timeout(wait, client.heard_after(later)).await.is_err());
+        assert!(tokio::time::timeout(wait, client.heard_after(Some(later))).await.is_err());
+
+        // Without another break nobody waits. A connection that breaks says so by itself.
+        client.heard_after(None).await;
+        drop(_mock_guard);
+        let mut stream = pin!(keys.sync());
+        assert!(stream.next().await.unwrap().is_err());
+        assert!(tokio::time::timeout(wait, client.heard_after(None)).await.is_err());
         Ok(())
     }
 

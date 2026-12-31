@@ -509,7 +509,8 @@ if (phone === 'android') {
       if (screen) shown = [...screen.matchAll(/ text="([^"]+)"/g)].map(([, text]) => text).join(' | ')
       return pressed && screen && !right
     }, 'Android doesn’t ask where to save it', 120_000).catch((error) => { throw new Error(`${error.message}: pressed ${pressed} times, and the screen says ${shown}`) })
-    const place = () => adb('find /sdcard -name "long-film.bin" 2> /dev/null; true').trim().split('\n')[0]
+    // With the stroke at the end: it's a link, and `find` doesn't follow one that it begins with.
+    const place = () => adb('find /sdcard/ -name "long-film.bin" 2> /dev/null; true').trim().split('\n')[0]
     const sum = createHash('sha256').update(film).digest('hex')
     await until(async () => place() && adb('sha256sum', `'${place()}'`).startsWith(sum), 'the film isn’t whole', 120_000).catch((error) => { throw new Error(`${error.message}: pressed ${pressed} times, ${place() ? adb('ls', '-l', `'${place()}'`) : `no such file, and the screen said ${shown}`}`) })
     adb('rm', `'${place()}'`)

@@ -100,6 +100,18 @@ impl From<Option<SignatureUploadRequest>> for X509SignatureUploadRequest {
     }
 }
 
+/// See [`IdentityManager::build_direct_key_query()`].
+#[cfg(feature = "post-quantum")]
+#[derive(Debug, Default)]
+struct DirectQueries {
+    on_their_way: BTreeMap<OwnedTransactionId, SequenceNumber>,
+
+    /// Regular queries that were on their way when a direct one was answered.
+    /// If their answers still come, they can be older than what's known by
+    /// then, so these users are asked for again.
+    overtaken: BTreeSet<OwnedTransactionId>,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct IdentityManager {
     /// Servers that have previously appeared in the `failures` section of a
@@ -117,6 +129,11 @@ pub(crate) struct IdentityManager {
 
     /// Details of the current "in-flight" key query request, if any
     keys_query_request_details: Arc<Mutex<Option<KeysQueryRequestDetails>>>,
+
+    /// Not part of the upstream SDK: "out-of-band" key queries that may say
+    /// that their users are up to date.
+    #[cfg(feature = "post-quantum")]
+    direct_queries: Arc<Mutex<DirectQueries>>,
 
     /// The current X.509 signature re-upload request, if any.
     ///
@@ -178,6 +195,8 @@ impl IdentityManager {
             impersonatable,
             failures: Default::default(),
             keys_query_request_details: keys_query_request_details.into(),
+            #[cfg(feature = "post-quantum")]
+            direct_queries: Default::default(),
             #[cfg(feature = "experimental-x509-identity-verification")]
             x509_signature_upload_request: Arc::new(Mutex::new(
                 X509SignatureUploadRequest::Unknown,
@@ -298,6 +317,25 @@ impl IdentityManager {
             })
         };
 
+        #[cfg(feature = "post-quantum")]
+        let (sequence_number, was_overtaken) = {
+            let mut direct = self.direct_queries.lock().await;
+            let was_overtaken = direct.overtaken.remove(request_id);
+            if let Some(sequence_number) = direct.on_their_way.remove(request_id) {
+                if let Some(details) = &*self.keys_query_request_details.lock().await {
+                    direct.overtaken.extend(details.request_ids.iter().cloned());
+                    while direct.overtaken.len() > 64 {
+                        direct.overtaken.pop_first();
+                    }
+                }
+                (Some(sequence_number), was_overtaken)
+            } else {
+                (sequence_number, was_overtaken)
+            }
+        };
+        #[cfg(feature = "post-quantum")]
+        let sequence_number = sequence_number.filter(|_| !was_overtaken);
+
         if let Some(sequence_number) = sequence_number {
             let cache = self.store.cache().await?;
             self.key_query_manager
@@ -308,6 +346,13 @@ impl IdentityManager {
                     sequence_number,
                 )
                 .await?;
+        }
+
+        #[cfg(feature = "post-quantum")]
+        if was_overtaken {
+            let cache = self.store.cache().await?;
+            let users = response.device_keys.keys().map(Deref::deref);
+            self.receive_device_changes(&cache, users).await?;
         }
 
         if enabled!(Level::DEBUG) {
@@ -1092,6 +1137,26 @@ impl IdentityManager {
         // that requires lots of users to be up-to-date we may need to rethink
         // this.
         (TransactionId::new(), KeysQueryRequest::new(users.into_iter().map(|u| u.to_owned())))
+    }
+
+    /// Not part of the upstream SDK: the same, but whoever is in the answer
+    /// counts as up to date afterwards, unless they changed again meanwhile.
+    #[cfg(feature = "post-quantum")]
+    pub(crate) async fn build_direct_key_query(
+        &self,
+        users: Vec<OwnedUserId>,
+    ) -> StoreResult<(OwnedTransactionId, KeysQueryRequest)> {
+        let cache = self.store.cache().await?;
+        let (_, sequence_number) =
+            self.key_query_manager.synced(&cache).await?.users_for_key_query().await;
+        let request_id = TransactionId::new();
+        let mut direct = self.direct_queries.lock().await;
+        // Those without an answer aren't told here.
+        while direct.on_their_way.len() >= 32 {
+            direct.on_their_way.pop_first();
+        }
+        direct.on_their_way.insert(request_id.clone(), sequence_number);
+        Ok((request_id, KeysQueryRequest::new(users.into_iter())))
     }
 
     /// Return the current signature upload request, if any, needed for updating
@@ -2209,6 +2274,54 @@ pub(crate) mod tests {
         let devices = manager.store.get_user_devices(user_id()).await.unwrap();
         assert_eq!(devices.devices().count(), 1);
         assert_eq!(devices.devices().next().unwrap().device_id(), "LVWOVGOXME");
+    }
+
+    /// Whoever was asked for directly counts as up to date, unless something
+    /// newer or older can still be on its way.
+    #[cfg(feature = "post-quantum")]
+    #[async_test]
+    async fn test_direct_key_query() {
+        let manager = manager_test_helper(user_id(), device_id()).await;
+        let mark = async || {
+            let cache = manager.store.cache().await.unwrap();
+            let queries = manager.key_query_manager.synced(&cache).await.unwrap();
+            queries.mark_user_as_changed(user_id()).await.unwrap();
+        };
+        let is_known = async || {
+            let cache = manager.store.cache().await.unwrap();
+            let queries = manager.key_query_manager.synced(&cache).await.unwrap();
+            queries.users_for_key_query().await.0.is_empty()
+        };
+        let ask = async || {
+            let request = manager.build_direct_key_query(vec![user_id().to_owned()]).await;
+            let (id, request) = request.unwrap();
+            assert!(request.device_keys.contains_key(user_id()));
+            id
+        };
+        let answer = async |id: &TransactionId| {
+            manager.receive_keys_query_response(id, &own_key_query()).await.unwrap();
+        };
+
+        mark().await;
+        let direct = ask().await;
+        assert!(!is_known().await);
+        answer(&direct).await;
+        assert!(is_known().await);
+
+        // Another change while the request is on its way.
+        mark().await;
+        let direct = ask().await;
+        mark().await;
+        answer(&direct).await;
+        assert!(!is_known().await);
+
+        // The answer of a regular request that was sent earlier comes last.
+        let regular = manager.users_for_key_query().await.unwrap();
+        let direct = ask().await;
+        answer(&direct).await;
+        assert!(is_known().await);
+        answer(regular.keys().next().unwrap()).await;
+        assert!(!is_known().await);
     }
 
     #[async_test]

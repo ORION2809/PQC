@@ -70,3 +70,34 @@ test('dates stand in English in every language, with the order and the clock tha
   // Whoever has their device in English keeps it as it is.
   assert.deepEqual(format.english('en-IN'), ['en-IN', {}])
 })
+
+test('Days stand only before something, and once', () => {
+  const at = (day, hour) => new Date(2026, 11, day, hour).getTime()
+  const day = (id, at) => ({ id, at, kind: 'day' })
+  const item = (id, when) => ({ id, at: when, kind: 'message' })
+  const kinds = (items) => format.withDays(items, day).map(({ kind, id }) => (kind === 'day' ? id : `m${id}`))
+  assert.deepEqual(kinds([]), [])
+  assert.deepEqual(kinds([item(1, at(1, 23)), item(2, at(2, 0)), item(3, at(2, 9))]), ['day 2026-12-1', 'm1', 'day 2026-12-2', 'm2', 'm3'])
+  const twice = kinds([item(1, at(1, 9)), item(2, at(2, 9)), item(3, at(1, 10))])
+  assert.equal(new Set(twice).size, twice.length)
+})
+
+test('What counts as unread is what a person wrote', () => {
+  const one = (kind, own = false) => format.countsAsUnread({ kind, own })
+  for (const kind of ['message', 'undecryptable', 'unprotected', 'unsupported']) assert.ok(one(kind))
+  for (const kind of ['deleted', 'membership', 'state', 'profile', 'hidden', 'day']) assert.ok(!one(kind))
+  assert.ok(!one('message', true))
+})
+
+test('A picture made of letters takes whole signs', () => {
+  assert.equal(format.initials('🇮🇳 Team India'), '🇮🇳T')
+  assert.equal(format.initials('👨\u200d👩\u200d👧 Family'), '👨\u200d👩\u200d👧F')
+  assert.equal(format.initials('E\u0301mile'), 'E\u0301')
+  assert.equal(format.initials(''), '?')
+})
+
+test('A line names three people of many', () => {
+  const names = Array.from({ length: 60 }, (_, at) => `P${at}`)
+  for (const keys of ['older', 'needs_update', 'incomplete']) assert.ok(format.keysMissing(keys, names, false).length < 260, keys)
+  assert.match(format.keysMissing('older', names, false), /P0, P1, P2 and 57 others use/)
+})

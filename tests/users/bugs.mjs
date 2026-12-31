@@ -57,7 +57,7 @@ const tamper = async (g, rules) => {
 }
 const ask = (g, command, args = {}) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => ({ error: error.message })), [command, args])
 /** One person with two devices, of which one is away now and then. */
-const twoDevices = async (c) => { const lena = c.people.lena ?? await c.add('lena', ['phone', 'desktop']), [first, away] = lena.gadgets; return { lena, first, away } }
+const twoDevices = async (c) => { const lena = c.people.lotta ?? await c.add('lotta', ['phone', 'desktop']), [first, away] = lena.gadgets; return { lena, first, away } }
 /** Counts the connections to the media server that are open. `next` can make the next one fail. */
 const lines = async (g) => {
   await g.page.evaluate(() => {
@@ -4335,7 +4335,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B196: {
     words: 'When someone asks to compare pictures, the window for it takes the keyboard away from whoever is writing at that moment',
     async run({ ann, ben: joins, cleo }, c) {
-      const lena = c.people.lena ?? await c.add('lena', ['desktop']), ben = lena.gadgets[0]
+      const lena = c.people.leo ?? await c.add('leo', ['desktop']), ben = lena.gadgets[0]
       const room = await c.together(ann.owner, [lena], null)
       await ann.enter(room); await ann.field.fill('')
       await ben.enter(room); await ben.button('Chat details').click()
@@ -5473,7 +5473,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B331: {
     words: 'A message wasn’t sent because the contact’s identity had changed. The person compares the pictures on another device, and the message stays “Not sent” all the same',
     async run(_, c) {
-      const { lena, first, away } = await twoDevices(c), nils = c.people.nils ?? await c.add('nils', ['phone']), other = nils.gadgets[0], room = await c.together(lena, [nils])
+      const { lena, first, away } = await twoDevices(c), nils = c.people.noel ?? await c.add('noel', ['phone']), other = nils.gadgets[0], room = await c.together(lena, [nils])
       await until(async () => (await away.rooms())?.some((one) => one.id === room), 20_000); await away.enter(room); await wait(1000)
       const waits = () => away.page.locator('.warning.failed').count(), verified = async () => (await ask(first, 'trust.contact', { user: nils.user })).verified
       const press = (one, name, ms) => until(async () => (await one.button(name).count()) && one.button(name).first().click({ timeout: 2000 }).then(() => true, () => false), ms)
@@ -5495,7 +5495,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B336: {
     words: 'Someone writes without a connection. Meanwhile the contact signs in on a new device: it can’t open that message, because it goes out before the app has heard of that device',
     async run({ ann }, c) {
-      const pia = c.people.pia ?? await c.add('pia', ['phone']), room = await c.together(ann.owner, [pia]), seen = []
+      const pia = c.people.pax ?? await c.add('pax', ['phone']), room = await c.together(ann.owner, [pia]), seen = []
       try {
         await ann.enter(room); await many(ann, room, 1, 'before')
         for (const turn of [1, 2]) {
@@ -5511,6 +5511,82 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         }
         return { there: seen.includes(null) ? null : seen.some((one, at) => one !== `for the new one ${at + 1}`), seen }
       } finally { ann.engine.line.late = undefined; for (const one of [ann, ...pia.gadgets]) one.engine.line.set('good') }
+    },
+  },
+  B339: {
+    words: 'The connection breaks, and the contact signs in on a new device. Whoever writes as soon as the line is back writes something that the new device can’t open',
+    async run({ ben }, c) {
+      const quin = c.people.quin ?? await c.add('quin', ['phone']), room = await c.together(ben.owner, [quin])
+      try {
+        // Nothing was said before: the new device would find an older key in the backup.
+        await ben.enter(room); await wait(2500)
+        ben.engine.line.set('cut')
+        const other = await c.another(quin, 'small', `quin-new-${Date.now() % 1000}`)
+        for (const one of quin.gadgets) if (one !== other) one.engine.line.set('cut')
+        await ben.field.fill('the line is back'); ben.engine.line.late = { path: /\/sync\?/, body: /"conn_id":"encryption"/, ms: 1500 }
+        ben.engine.line.set('good'); await wait(50); await ben.button('Send').click()
+        await until(async () => { const mine = (await ben.messages()).at(-1); return mine?.text === 'the line is back' && ['sent', 'delivered', 'read'].includes(mine.state) }, 40_000)
+        await wait(3000); const got = (await ask(other, 'timeline.open', { room })).items?.at(-1)
+        return { there: got ? got.text !== 'the line is back' : null, seen: { got: got?.text ?? got?.kind ?? null } }
+      } finally { ben.engine.line.late = undefined; for (const one of [ben, ...quin.gadgets]) one.engine.line.set('good') }
+    },
+  },
+  B344: {
+    words: 'Someone chooses a new picture, and the server’s answer gets lost: everyone goes on seeing the old one, for good',
+    async run({ ann }, c) {
+      const { gadgets: [g] } = c.people.wim ?? await c.add('wim', ['phone']), room = await c.together(ann.owner, [g.owner])
+      const picture = (words) => ({ picture: Buffer.from(`${words} ${Date.now()}`).toString('base64'), mime: 'image/png' })
+      const seen = async () => (await ask(ann, 'rooms.list')).rooms?.find((one) => one.id === room)?.avatar ?? null
+      try {
+        await ask(g, 'account.set_profile', picture('first')); await ask(g, 'timeline.send', { room, text: 'my first picture' })
+        const { avatar: first } = await ask(g, 'account.profile')
+        if (!first || !(await until(async () => (await seen()) === first, 20_000))) return { there: null, seen: { first, ann: await seen() } }
+        g.engine.line.late = { path: /\/profile\/.*avatar_url/, ms: 100_000 }
+        const said = await ask(g, 'account.set_profile', picture('second')); g.engine.line.late = undefined
+        if (!said?.error) return { there: null, seen: 'the answer came' }
+        await wait(5000); await ask(g, 'timeline.send', { room, text: 'my second picture' }); await wait(4000)
+        const { avatar: second } = await ask(g, 'account.profile'), shown = await until(async () => (await seen()) === second, 15_000)
+        return { there: second === first ? null : !shown, seen: { first, second, ann: await seen() } }
+      } finally { g.engine.line.late = undefined }
+    },
+  },
+  B346: {
+    words: 'A group with many unread messages, and as many notes about its name or its people between them, opens at its end, and all of them count as read',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], 'Full of notes')
+      try {
+        await ben.enter(room); await wait(1500); await ben.home()
+        for (let at = 0; at < 110; at++) { await ask(ann, 'rooms.change', { room, name: `Full of notes ${at}` }); await ask(ann, 'timeline.send', { room, text: `news ${at}` }) }
+        const unread = async () => (await ask(ben, 'rooms.list')).rooms?.find((one) => one.id === room)?.unread
+        if (!(await until(async () => (await unread()) === 110, 30_000))) return { there: null, seen: { unread: await unread() } }
+        // Started again: only the newest are on the page, and the others load.
+        await ben.reload(); await ben.enter(room); await wait(3000)
+        const seen = await ben.page.evaluate(() => ({ line: !!document.querySelector('.new-line'), next: document.querySelector('.new-line')?.parentElement?.querySelector('.new-line ~ .message')?.innerText?.slice(0, 30) }))
+        return { there: !seen.line, seen: { ...seen, unread: await unread() } }
+      } finally { await ben.home().catch(() => {}) }
+    },
+  },
+  B354: {
+    words: 'Someone who deleted a group is asked back, and the first message stays closed for good: its key came before the invitation and was thrown away with the old chat',
+    async run({ ann, ben }, c) {
+      const { gadgets: [g] } = c.people.yuki ?? await c.add('yuki', ['phone'])
+      const room = await c.together(ann.owner, [ben.owner, g.owner], 'Asked back'), other = await c.together(ann.owner, [ben.owner, g.owner], 'Another one')
+      try {
+        await ask(ann, 'timeline.send', { room, text: 'before' }); await wait(2000)
+        await ask(g, 'rooms.leave', { room }); await wait(4000)
+        // The invitation is on its way for longer than the key.
+        g.engine.line.late = { path: /\/sync\?/, body: /"conn_id":"room-list"/, ms: 9000 }
+        await ask(ann, 'timeline.send', { room: other, text: 'so that it asks anew' }); await wait(1500); const asked = await ask(ann, 'rooms.invite', { room, user: g.owner.user })
+        await ask(ann, 'timeline.send', { room, text: 'welcome back' }); await wait(3000)
+        const here = async () => (await ask(g, 'rooms.list')).rooms?.find((one) => one.id === room), early = Boolean(await here())
+        // Whatever makes the app look for deleted chats.
+        await ask(g, 'rooms.leave', { room: other }); g.engine.line.late = undefined
+        if (!(await until(here, 30_000))) return { there: null, seen: { asked, early, came: false } }
+        const accepted = await ask(g, 'rooms.accept', { room })
+        const read = async () => ((await ask(g, 'timeline.open', { room })).items ?? []).filter((one) => ['message', 'undecryptable'].includes(one.kind)).map((one) => one.text ?? one.kind)
+        await until(async () => (await read()).length, 20_000); await wait(3000); const got = await read()
+        return { there: early || !got.length ? null : !got.includes('welcome back'), seen: { asked, early, accepted, got } }
+      } finally { g.engine.line.late = undefined }
     },
   },
   B332: {
@@ -5574,7 +5650,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         const lost = await make('withcode', 'firstcode'); g.engine.line.set('good')
         const again = lost === 'done' ? lost : await make('withcode', ' firstcode ')
         // The same for the last answer, when the account is made already.
-        const h = (await c.blank('jonas')).gadgets[0]
+        const h = (await c.blank('joost')).gadgets[0]
         const last = (invite_code) => h.page.evaluate((args) => window.ear.run('account.register', args).then(() => 'done', (error) => error.message), { server: h.engine.line.url, username: 'codelast', password: 'a good long one 2', invite_code })
         h.engine.line.set('unheard'); const unheard = await last('nextcode'); h.engine.line.set('good')
         const afterwards = unheard === 'done' ? unheard : await last('nextcode')
