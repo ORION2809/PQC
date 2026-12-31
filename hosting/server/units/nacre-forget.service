@@ -10,7 +10,7 @@ User=synapse
 # Not while an update or nacre-restore moves databases about. Only root may open that file, because
 # whoever holds it stops every update. So this service gets it opened.
 OpenFile=/run/nacre-update.lock:lock:append
-ExecStart=/bin/sh -c 'flock -w 7200 3 && exec /usr/local/bin/nacre-forget'
+ExecStart=/bin/sh -c 'flock -w 7200 3 && exec timeout 2h /usr/local/bin/nacre-forget'
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

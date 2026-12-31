@@ -31,7 +31,7 @@ old = now - int(days * 86_400_000)
 ROOM = "/var/lib/postgresql"
 
 # It holds the lock that updates wait for. So it doesn't wait for anything here for long.
-link = psycopg2.connect(dbname="synapse", host="/var/run/postgresql", options="-c lock_timeout=60s")
+link = psycopg2.connect(dbname="synapse", host="/var/run/postgresql", options="-c lock_timeout=60s -c statement_timeout=20min")
 with link, link.cursor() as at:
     at.execute("UPDATE local_media_repository SET last_access_ts = created_ts WHERE last_access_ts > created_ts")
 

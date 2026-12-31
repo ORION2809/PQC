@@ -226,7 +226,7 @@ log_min_error_statement = panic
 log_error_verbosity = terse
 CONF
 systemctl enable -q postgresql
-if ! cmp -s "$conf.part" "$conf"; then
+if ! as_postgres cmp -s "$conf.part" "$conf"; then
   as_postgres mv -f "$conf.part" "$conf"
   systemctl restart postgresql
   # What was written before that.
@@ -239,6 +239,8 @@ sql() { runuser -u postgres -- psql -qAt -v ON_ERROR_STOP=1 "$@"; }
 for _ in $(seq 30); do sql -c 'select 1' > /dev/null 2>&1 && break; sleep 1; done
 # No password: PostgreSQL knows the system user at the other end of its socket.
 [ "$(sql -c "select 1 from pg_roles where rolname = 'synapse'")" ] || sql -c 'create role synapse login'
+# What a break-in set for it would outlast every database.
+sql -c 'alter role synapse reset all'
 if [ ! "$(sql -c "select 1 from pg_database where datname = 'synapse'")" ]; then
   # An empty one would look like a server that lost everyone, and the nightly copies would become empty too.
   if [ -s /var/lib/nacre/version ]; then

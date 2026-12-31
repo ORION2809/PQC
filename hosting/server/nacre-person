@@ -16,7 +16,9 @@ import http.client
 import json
 import os
 import pwd
+import re
 import secrets
+import signal
 import sys
 import time
 from urllib.parse import quote
@@ -26,26 +28,68 @@ import psycopg2
 if os.geteuid() != 0:
     sys.exit("Only for root: sudo nacre-person")
 name = open("/etc/nacre/name").read().strip()
-# Not in the database, since a copy of that brings them back.
+# Not in the database, since a copy of that brings them back. `closed` holds those who did it themselves. Only the
+# database says so, and whoever breaks into Synapse can write that about everyone. So it's never the last word.
 os.umask(0o077)
-gone = open("/var/lib/nacre/removed", "a+")
+gone, closed = open("/var/lib/nacre/removed", "a+"), open("/var/lib/nacre/closed", "a+")
 synapse = pwd.getpwnam("synapse")
 os.setgroups([])
 os.setgid(synapse.pw_gid)
 os.setuid(synapse.pw_uid)
 os.chdir("/")
+# So that what is there for a moment only goes, also when the connection to this machine breaks off.
+for one in (signal.SIGHUP, signal.SIGTERM):
+    signal.signal(one, lambda *_: sys.exit("It broke off."))
 
 what, who, sure = (sys.argv[1:] + ["", "", ""])[:3]
-if what not in ("", "password", "remove", "again") or bool(who) != (what in ("password", "remove")):
+# The last two are for nacre-restore and nacre-update, and go with the name of a database.
+if what not in ("", "again", "password", "remove", "note", "shut") or bool(who) != (what not in ("", "again")):
     sys.exit(__doc__)
 
-link = psycopg2.connect(dbname="synapse", host="/var/run/postgresql")
+base = who if what in ("note", "shut") else "synapse"
+link = psycopg2.connect(
+    dbname=base, host="/var/run/postgresql", options="-c search_path=public -c statement_timeout=60s -c lock_timeout=20s"
+)
 link.autocommit = True
 at = link.cursor()
+
+
+# What stands in the database isn't always a name, and it's shown in a terminal of root.
+NAME = re.compile(r"@[A-Za-z0-9._=/+-]+:[A-Za-z0-9.:-]+")
+
+
+def listed(file):
+    """Who it names, and until when their account is meant. Someone new can have the name of one that no copy knew."""
+    file.seek(0)
+    lines = [line.split() for line in file]
+    return {line[1]: int(line[0]) for line in lines if len(line) == 2 and line[0].isdecimal() and NAME.fullmatch(line[1])}
+
+
+def back(file):
+    names = listed(file)
+    at.execute("SELECT name, creation_ts FROM users WHERE deactivated = 0 AND name = ANY(%s)", (list(names),))
+    return [one for one, since in at.fetchall() if since <= names[one]]
+
+
+if what == "note":
+    at.execute("SELECT name FROM users WHERE deactivated = 1")
+    known = listed(gone) | listed(closed)
+    for (one,) in at.fetchall():
+        if one not in known and NAME.fullmatch(one) and len(known) < 100_000:
+            known[one] = 0
+            print(int(time.time()), one, file=closed)
+    sys.exit()
+if what == "shut":
+    out = back(gone) + back(closed)
+    at.execute("UPDATE users SET password_hash = NULL WHERE name = ANY(%s)", (out,))
+    for table in ("access_tokens", "refresh_tokens", "open_id_tokens"):
+        at.execute(f"DELETE FROM {table} WHERE user_id = ANY(%s)", (out,))
+    sys.exit()
+
 at.execute("SELECT name FROM users WHERE deactivated = 0 AND admin = 0 ORDER BY creation_ts")
 people = [one for (one,) in at.fetchall()]
 if not what:
-    print("\n".join(people) or "Nobody has an account yet. sudo nacre-invite makes an invite code.")
+    print("\n".join(one if NAME.fullmatch(one) else ascii(one) for one in people) or "Nobody has an account yet. sudo nacre-invite makes an invite code.")
     sys.exit()
 
 # Synapse does this only for an administrator, and nobody on this server is one. So there is one for a
@@ -61,7 +105,7 @@ def nobody():
 
 def act(what, user):
     nobody()
-    asked = False
+    asked, before = False, gone.seek(0, os.SEEK_END)
     try:
         now = int(time.time() * 1000)
         at.execute("INSERT INTO users (name, creation_ts, admin) VALUES (%s, %s, 1)", (operator, now // 1000))
@@ -76,6 +120,10 @@ def act(what, user):
             "remove": ("deactivate", {"erase": True}),
         }[what]
         asked = what == "remove"
+        if asked:
+            # First, since Synapse goes on with it whatever happens to this program.
+            print(int(time.time()), user, file=gone, flush=True)
+            os.fsync(gone.fileno())
         ask = http.client.HTTPConnection("127.0.0.1", 8008, timeout=240)
         head = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
         ask.request("POST", f"/_synapse/admin/v1/{way}/{quote(user, safe='')}", json.dumps(body), head)
@@ -83,13 +131,13 @@ def act(what, user):
         said = answer.read().decode(errors="replace")
         if answer.status != 200:
             asked = False
+            gone.truncate(before)
             sys.exit(f"Synapse didn't do it: {answer.status} {said[:300]}")
     finally:
         # With such a proof somebody gets tickets for calls for up to an hour. For an account with many chats
         # Synapse takes longer than anybody waits here, and goes on without that.
         try:
             if asked:
-                print(int(time.time()), user, file=gone, flush=True)
                 at.execute("DELETE FROM open_id_tokens WHERE user_id = %s", (user,))
         finally:
             nobody()
@@ -97,13 +145,19 @@ def act(what, user):
 
 
 if what == "again":
-    gone.seek(0)
-    removed = {user: int(at) for at, user in map(str.split, gone)}
-    at.execute("SELECT name, creation_ts FROM users WHERE deactivated = 0 AND name = ANY(%s)", (list(removed),))
-    # Someone new can have the name of an account that no copy knew any more.
-    for user in [one for one, since in at.fetchall() if since <= removed[one]]:
-        act("remove", user)
-        print(f"{user} has no account any more.")
+    failed = 0
+    for user in back(gone):
+        try:
+            act("remove", user)
+            print(f"{user} has no account any more.")
+        except (Exception, SystemExit) as error:
+            failed = 1
+            print(f"{user}: {error}", file=sys.stderr)
+    if failed:
+        sys.exit("Not all of them are closed again. Once more: sudo nacre-person again")
+    if themselves := back(closed):
+        print("These had closed their account themselves. Nobody can sign in to it, but it's open until you remove it:")
+        print("\n".join(f"    sudo nacre-person remove {one}" for one in themselves))
     sys.exit()
 
 user = who if who.startswith("@") else f"@{who}:{name}"

@@ -167,7 +167,7 @@ before=$(restored)
 [ "$before" -gt 1700000000000 ] && echo "ok   and the apps can hear that the database went back"
 
 # Someone who goes after the copy was made, and a table that a broken-into Synapse left to stop every copy.
-as_synapse -c "insert into users (name, creation_ts, password_hash) values ('@back:$name', 1, 'x')" \
+as_synapse -c "insert into users (name, creation_ts, password_hash) values ('@back:$name', 1, 'x'), ('@self:$name', 1, 'x')" \
   -c 'create table public.mark (one text)' -c "insert into public.mark values ('before the copy')" \
   -c 'alter table public.mark enable row level security' -c 'alter table public.mark force row level security'
 nacre-backup
@@ -211,12 +211,18 @@ is "$(cat /srv/of-root)$(find /var/lib/nacre-build -mindepth 1)" secret "and not
 [ ! -e /tmp/bad-library ]
 as_synapse -c "update public.mark set one = 'after it'"
 nacre-person remove back --yes
-nacre-restore
+as_synapse -c "update users set deactivated = 1, password_hash = null where name = '@self:$name'"
+# And what a break-in left holds on to the database, and hides the tables from whoever puts it back.
+runuser -u postgres -- psql -qX -c 'alter role synapse set search_path = nowhere'
+as_synapse -c 'select pg_sleep(3600)' > /dev/null 2>&1 &
+nacre-restore | tee /tmp/said
 nacre-check
 has() { (cd / && runuser -u synapse -- psql -qAtX -d synapse -c "select count(*) from registration_tokens where token = '$1'"); }
 is "$(as_synapse -c 'select one from public.mark')" "before the copy" "nacre-restore goes back to the newest copy"
 is "$(has "$code")" 0 "with no invite code that somebody has used since"
 is "$(as_synapse -c "select deactivated, password_hash is null from users where name = '@back:$name'")" "1|t" "and nobody who was removed since"
+is "$(as_synapse -c "select password_hash is null from users where name = '@self:$name'") $(grep -c "remove @self:$name" /tmp/said)" "t 1" "whoever closed their account themselves can't sign in to it, and is named"
+is "$(as_synapse -c 'show search_path')" '"$user", public' "no setting of a break-in is left"
 [ "$(restored)" -gt "$before" ] && echo "ok   and says so"
 
 cd /

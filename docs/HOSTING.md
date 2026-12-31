@@ -237,7 +237,8 @@ copy, make the folder and write the line before the first setup, since that star
 What people sent after the copy was made stays on the devices that got it. New accounts and new chats
 since then are gone, and those people have to start again. A password that was changed since then is the
 old one again. A device that was removed since then is back, but its sign-in isn't: remove it again. An account that `nacre-person` closed since then
-is closed again at once, and invite codes from before don't count any more. Whoever started
+is closed again at once, and invite codes from before don't count any more. Who had closed theirs in the app can't sign
+in to it either, and `nacre-restore` names them, so that you can remove them. Whoever started
 over since then has to do it once more, or their contacts go on with the identity from before.
 
 ### Moving to another machine
@@ -250,8 +251,8 @@ sslip.io belongs to the old address.
    [above](#going-back-to-a-copy).
 2. Let both names (`/etc/nacre/name` and `/etc/nacre/turn-name`) lead to the new address, and do the first setup.
 3. Stop the old one, bring over a last copy of its database, and run `sudo nacre-restore` with it. Files that people
-   sent lie in `/var/lib/synapse`; bring them over as well. Bring `/var/lib/nacre/removed` before that: it says
-   which accounts were closed.
+   sent lie in `/var/lib/synapse`; bring them over as well. Bring `/var/lib/nacre/removed` and
+   `/var/lib/nacre/closed` before that: they say which accounts were closed.
 
 When only the address of a machine changed, `NACRE_IP` is enough. `nacre-check` says when calls look for the server at
 another address than the one it has.
