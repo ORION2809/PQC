@@ -614,6 +614,13 @@ fn is_recoverable(error: &crate::Error) -> bool {
     }
 }
 
+/// An upload of more bytes than this gets a new access token first.
+const TAKES_A_WHILE: usize = 2 * 1024 * 1024;
+
+/// How long redacting a cancelled event may take. The queue's store waits for
+/// it, and with it whatever is written meanwhile. It's tried again later.
+const REDACTS_WITHIN: Duration = Duration::from_secs(5);
+
 /// Redacts an event that the server says is ours, if it is.
 ///
 /// The server can name any event in its answer, and a redaction is signed: so
@@ -1529,6 +1536,15 @@ impl RoomSendQueue {
 
                     let progress = progress.unwrap_or_default();
 
+                    // Not part of the upstream SDK: the server looks at the access token
+                    // when the last byte is there. With one that is over by then, all of it
+                    // would go a second time.
+                    if data.len() > TAKES_A_WHILE
+                        && let Err(err) = room.client().refresh_access_token().await
+                    {
+                        debug!("no new access token before an upload: {err}");
+                    }
+
                     #[cfg(feature = "e2e-encryption")]
                     let media_source = if room.latest_encryption_state().await?.is_encrypted() {
                         trace!("upload will be encrypted (encrypted room)");
@@ -1666,8 +1682,8 @@ impl RoomSendQueue {
             }
         };
 
-        for transaction_id in transaction_ids {
-            if let Err(err) = self.unwedge_request(&transaction_id).await {
+        for (transaction_id, shown_as) in transaction_ids {
+            if let Err(err) = self.unwedge_request(&transaction_id, &shown_as).await {
                 warn!(%transaction_id, "error when unwedging a request: {err}");
             }
         }
@@ -1675,9 +1691,13 @@ impl RoomSendQueue {
 
     /// Clear a request's wedged status and wake the queue up so it's tried
     /// again.
+    ///
+    /// `shown_as` is the transaction id of the event that people see: for an
+    /// upload, it's the one of the event that the media belongs to.
     async fn unwedge_request(
         &self,
         transaction_id: &TransactionId,
+        shown_as: &TransactionId,
     ) -> Result<(), RoomSendQueueError> {
         self.inner
             .queue
@@ -1689,9 +1709,7 @@ impl RoomSendQueue {
         // request.
         self.inner.notifier.notify_one();
 
-        self.send_update(RoomSendQueueUpdate::RetryEvent {
-            transaction_id: transaction_id.to_owned(),
-        });
+        self.send_update(RoomSendQueueUpdate::RetryEvent { transaction_id: shown_as.to_owned() });
 
         Ok(())
     }
@@ -2031,11 +2049,11 @@ impl QueueStorage {
     }
 
     /// The transaction ids of the requests that were wedged for one kind of
-    /// reason.
+    /// reason, each with the one of the event that people see.
     async fn wedged_requests(
         &self,
         kind: Kind<'_>,
-    ) -> Result<Vec<OwnedTransactionId>, RoomSendQueueStorageError> {
+    ) -> Result<Vec<(OwnedTransactionId, OwnedTransactionId)>, RoomSendQueueStorageError> {
         Ok(self
             .store
             .lock()
@@ -2046,7 +2064,13 @@ impl QueueStorage {
             .await?
             .into_iter()
             .filter(|request| request.error.as_ref().is_some_and(kind))
-            .map(|request| request.transaction_id)
+            .map(|request| {
+                let shown_as = match request.kind {
+                    QueuedRequestKind::MediaUpload { related_to, .. } => related_to,
+                    _ => request.transaction_id.clone(),
+                };
+                (request.transaction_id, shown_as)
+            })
             .collect())
     }
 
@@ -2809,7 +2833,18 @@ impl QueueStorage {
                 }
             });
 
-        Ok(local_requests.chain(reactions_and_medias).collect())
+        // Not part of the upstream SDK, which puts all media behind the events, whatever
+        // was written first.
+        let mut echoes = local_requests.chain(reactions_and_medias).collect::<Vec<_>>();
+        echoes.sort_by_key(|echo| match &echo.content {
+            LocalEchoContent::Event { send_handle, .. }
+            | LocalEchoContent::Redaction { send_handle, .. } => Some(send_handle.created_at),
+            LocalEchoContent::React { .. } => None,
+        });
+        // A reaction needs what it's for to be there.
+        let first = echoes.partition_point(|echo| matches!(echo.content, LocalEchoContent::React { .. }));
+        echoes.rotate_left(first);
+        Ok(echoes)
     }
 
     /// Create a local echo for a gallery event.
@@ -3039,14 +3074,20 @@ impl QueueStorage {
                     let result = match parent_key {
                         #[cfg(feature = "post-quantum")]
                         SentRequestKey::Event { event_id, event, .. } => {
-                            redact_own_event(
+                            let redact = redact_own_event(
                                 &room,
                                 &event_id,
                                 &event,
                                 reason.as_deref(),
                                 transaction_id,
-                            )
-                            .await
+                            );
+                            match timeout(redact, REDACTS_WITHIN).await {
+                                Ok(result) => result,
+                                Err(_) => {
+                                    warn!("redacting a cancelled event takes too long");
+                                    return Ok(false);
+                                }
+                            }
                         }
                         parent_key => {
                             let Some(event_id) = parent_key.into_event_id() else {
@@ -3146,6 +3187,7 @@ impl QueueStorage {
                 self.handle_dependent_finish_upload(
                     client,
                     dependent_request.own_transaction_id.into(),
+                    dependent_request.created_at,
                     parent_key,
                     *local_echo,
                     file_upload,
@@ -3850,7 +3892,7 @@ impl SendHandle {
             }
         }
 
-        self.room.unwedge_request(&self.transaction_id).await
+        self.room.unwedge_request(&self.transaction_id, &self.transaction_id).await
     }
 
     /// Send a reaction to the event as soon as it's sent.

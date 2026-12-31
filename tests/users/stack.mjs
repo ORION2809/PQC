@@ -270,7 +270,11 @@ async function line(ports, seed, port = 0) {
       answer.on('close', () => { if (!mute) forward.destroy() })
       request.on('error', () => forward.destroy())
       if (me.late?.body) request.on('data', (part) => { asked += part })
-      request.pipe(forward)
+      if (/\/media\/.*\/upload(\?|$)/.test(request.url)) me.counts.uploads = (me.counts.uploads ?? 0) + 1
+      // `uploads`: so many bytes of a file go out in a second.
+      if (!me.uploads || !/\/media\/.*\/upload(\?|$)/.test(request.url)) return void request.pipe(forward)
+      request.on('data', (part) => { request.pause(); forward.write(part); setTimeout(() => request.resume(), part.length / me.uploads * 1000) })
+      request.on('end', () => forward.end())
     }, slow)
   })
   server.keepAliveTimeout = 60_000

@@ -490,6 +490,7 @@ impl PaginatedCache for Arc<RoomEventCacheInner> {
 
         // Update the store.
         state.propagate_changes().await?;
+        super::state::note_shape(&self.room_id, state.room_linked_chunk());
 
         // Run the post-processing: new events have been inserted, no receipt
         // event, but a new event might be acknowledged by a pending receipt, in

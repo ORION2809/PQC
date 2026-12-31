@@ -5,7 +5,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     pin::pin,
-    sync::Arc,
+    sync::{Arc, Weak},
     time::Duration,
 };
 
@@ -218,9 +218,26 @@ pub(crate) async fn are_known(active: &Active, marks: &Marks) -> Result<()> {
     let let_in = client.encryption().let_back_in(&ids).await;
     let_in.map_err(internal)?;
     drop(turn);
-    // They hear now what this device knows.
-    look(active).await?;
-    crate::own::tell_who_is_out(client).await
+    Ok(())
+}
+
+/// The ones that the user knows now hear what this device knows. Whoever answered doesn't wait for
+/// that: the question covers the whole app, and the line can hang.
+pub(crate) async fn tell_known(account: &Weak<Active>) -> Option<Arc<Active>> {
+    loop {
+        let active = account.upgrade()?;
+        let looked = look(&active).await;
+        let told = crate::own::tell_who_is_out(&active.client).await;
+        match (looked, told) {
+            (Ok(next), Ok(())) if next.is_none_or(|next| next > TELL_AGAIN) => return Some(active),
+            (Err(error), _) | (_, Err(error)) => {
+                tracing::warn!("The devices that are known now haven't heard everything: {error}");
+            }
+            _ => {}
+        }
+        drop(active);
+        tokio::time::sleep(TELL_AGAIN).await;
+    }
 }
 
 /// The devices that this one has seen, itself among them. It asks about the new ones by itself, so the

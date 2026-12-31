@@ -73,7 +73,7 @@ export async function check({ world, book, people, note, shots }) {
         continue
       }
       let { whole, how, list: messages } = await g.all()
-      if (!whole) add('history-won’t-load', 'The beginning of a chat never loads', { device: g.name, room: room.id, seen: { spinners: (await g.look()).spinners, messages: messages.length, asked: await g.askOlder(room.id), how } })
+      if (!whole) add('history-won’t-load', 'The beginning of a chat never loads', { device: g.name, room: room.id, seen: { ...(({ spinners, waiting, online, offline, status }) => ({ spinners, waiting, online, offline, status }))(await g.look()), line: g.engine?.line?.now?.(), messages: messages.length, asked: await g.askOlder(room.id), how } })
       // What is still on its way gets a minute and a half more.
       if (messages.some((one) => ['sending', 'waiting'].includes(one.state))) { await until(async () => !(await g.messages()).some((one) => ['sending', 'waiting'].includes(one.state)), 90_000, 1000); messages = await g.messages() }
       messages.readAt = book.now()
@@ -200,7 +200,7 @@ export async function check({ world, book, people, note, shots }) {
     for (const g of devices) {
       for (const message of shown.get(g).get(one.room)) {
         if (!mine.includes(message.event) || message.quiet) continue
-        if (one.gone?.has(message.event) && !shown.get(g).get(one.room).undecided && !left(one.room, g.owner.user, one.deleted?.at)) add('deleted-shows', 'A deleted message can still be read', { room: one.room, device: g.name, seen: { token: one.token, text: message.text.slice(0, 50) } })
+        if (one.gone?.has(message.event) && !shown.get(g).get(one.room).undecided && !left(one.room, g.owner.user, one.deleted?.at)) add('deleted-shows', 'A deleted message can still be read', { room: one.room, device: g.name, seen: { token: one.token, text: message.text.slice(0, 50), event: message.event, at: one.deleted?.at ?? one.at, sent: one.at } })
         // Its time runs from when the server got it, by the clock of the device that shows it.
         const waited = Math.max(0, (truth.get(one.room)?.find((sent) => sent.id === message.event)?.at ?? 0) - one.at)
         if (fate.kind === 'goes' && message.dies && (shown.get(g).get(one.room).readAt ?? book.now()) > fate.by + waited + 90_000) add('expired-shows', 'A message that should have disappeared can still be read', { room: one.room, device: g.name, seen: { token: one.token, event: message.event, shows: message.text.slice(0, 40), late: (shown.get(g).get(one.room).readAt ?? book.now()) - fate.by - waited, at: one.at, there: truth.get(one.room)?.find((sent) => sent.id === message.event)?.at, timers: book.held?.get(one.room) ?? book.timers.get(one.room), here: (await g.page.evaluate((room) => window.ear.run('rooms.info', { room }), one.room).catch(() => null))?.disappearing } })
@@ -257,6 +257,14 @@ export async function check({ world, book, people, note, shots }) {
     one.picture = `${one.check}-${g.name}.png`
     await g.shot(`${shots}/${one.picture}`)
     await g.home().catch(() => {})
+  }
+  // What the server told this device about the deletion, and about the message before.
+  for (const one of found.filter(({ check }) => check === 'deleted-shows').slice(0, 3)) {
+    const g = gadgets.find((other) => other.name === one.device)
+    const about = (truth.get(one.room) ?? []).filter((event) => event.id === one.seen.event || (event.content.redacts ?? event.redacts) === one.seen.event)
+    one.seen.server = about.map(({ id, type, at, depth, redacted }) => ({ id: id.slice(0, 7), type, after: at - one.seen.at, depth, redacted }))
+    one.seen.news = g.news?.(one.room, one.seen.at)
+    one.seen.told = await g.diagnose?.(one.room, one.seen.event).catch(() => null)
   }
   // Whether it's in what the device has stored, or only on its screen.
   for (const one of found.filter(({ check }) => ['missing', 'order'].includes(check)).slice(0, 3)) {

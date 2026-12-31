@@ -707,6 +707,13 @@ impl Active {
         self.saved::<CameWith>(key.as_bytes()).await.is_some()
     }
 
+    /// They were uploaded, and the message with them isn't sent after all.
+    pub(crate) async fn forget_cancelled_files(&self, message: &MessageType) {
+        for file in everything_in(message) {
+            self.forget_if_unclaimed(&file.source).await;
+        }
+    }
+
     /// Its message was deleted, or ended, while the file was on its way.
     async fn forget_if_unclaimed(&self, file: &MediaSource) {
         let _guard = self.files.owners.lock().await;

@@ -730,13 +730,19 @@ impl Engine {
                 }
                 let Mine { devices } = parse(args)?;
                 crate::devices::are_known(&active, &devices).await?;
-                // They may have missed the key of a new backup until now.
-                self.share_backup_key(client).await;
-                // Or this device has one from them that waited for this.
-                if let Err(error) = self.use_new_backup_key(&active).await {
-                    tracing::warn!("Didn't use a key for the backup: {error}");
-                }
                 self.emit("app.state", self.state().await?);
+                let (engine, account) = (self.clone(), Arc::downgrade(&active));
+                active.spawn(async move {
+                    let Some(account) = crate::devices::tell_known(&account).await else {
+                        return;
+                    };
+                    // They may have missed the key of a new backup until now.
+                    engine.share_backup_key(&account.client).await;
+                    // Or this device has one from them that waited for this.
+                    if let Err(error) = engine.use_new_backup_key(&account).await {
+                        tracing::warn!("Didn't use a key for the backup: {error}");
+                    }
+                });
                 done()
             }
             "trust.rename_device" => {
@@ -1185,6 +1191,10 @@ impl Engine {
         for round in 1..=20 {
             encryption.request_user_identity(&user).await?;
             if self.protection(client).await?.device_approved {
+                // With another identity of ours, nobody is checked any more. That's no change of theirs.
+                if let Err(error) = encryption.go_on_with_known_people().await {
+                    tracing::warn!("Contacts may look as if they had changed: {error}");
+                }
                 return Ok(());
             }
             // Right after signing in, the server may not have had the device's
@@ -1583,6 +1593,34 @@ impl Engine {
             }
         });
 
+        // What someone deleted with an identity that wasn't known here.
+        let (encryption, account) = (client.encryption(), weak.clone());
+        active.spawn(async move {
+            let Ok(changes) = encryption.user_identities_stream().await else {
+                return;
+            };
+            let mut changes = std::pin::pin!(changes);
+            loop {
+                // At the start too: the app can have ended before it looked, or its disk was full.
+                let Some(active) = account.upgrade() else {
+                    return;
+                };
+                let Some(cache) = active.client.event_cache().cloned() else {
+                    return;
+                };
+                cache.look_at_waiting_redactions(&active.client).await;
+                drop(active);
+                tokio::select! {
+                    change = changes.next() => if change.is_none() {
+                        return;
+                    },
+                    () = cache.redaction_waits() => {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                    }
+                }
+            }
+        });
+
         // Tell the interface when someone's identity or our own approval changes.
         let (engine, encryption) = (self.clone(), client.encryption());
         let account = weak.clone();
@@ -1593,12 +1631,6 @@ impl Engine {
             };
             let mut changes = std::pin::pin!(changes);
             while let Some(change) = changes.next().await {
-                // What someone deleted with an identity that wasn't known here.
-                if let Some(active) = account.upgrade()
-                    && let Some(cache) = active.client.event_cache()
-                {
-                    cache.look_at_waiting_redactions(&active.client).await;
-                }
                 let people: Vec<_> = change.new.keys().chain(change.changed.keys()).collect();
                 engine.emit("trust.identities", json!({ "people": people }));
                 // Compared on another device. What waited here for that goes now.

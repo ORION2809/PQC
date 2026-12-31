@@ -7076,6 +7076,97 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       } finally { await ann.reload() }
     },
   },
+  B496: {
+    words: 'A file needs so long on a slow line that the sign-in runs out meanwhile: all of it is uploaded a second time, and a long one never arrives',
+    async run({ ann, ben, pair }) {
+      const line = ann.engine.line, name = `film${Date.now() % 10000}.bin`
+      await ann.enter(pair); line.counts.uploads = 0; line.uploads = 75_000
+      try {
+        // The sign-in lasts 45 seconds here, and this takes 40. It has to be renewed just before.
+        void ask(ann, 'timeline.send_file', { room: pair, name, mime: 'application/octet-stream', data: Buffer.alloc(3_000_000, 7).toString('base64') })
+        const began = Date.now(), came = await until(async () => (await ben.rooms())?.find((one) => one.id === pair)?.preview?.content.file?.name === name, 150_000, 500)
+        return { there: !came || line.counts.uploads > 1, seen: { came: Boolean(came), uploads: line.counts.uploads, seconds: Math.round((Date.now() - began) / 1000), last: (await ben.rooms())?.find((one) => one.id === pair)?.preview?.content } }
+      } finally { line.uploads = 0 }
+    },
+  },
+  B497: {
+    words: 'A photo and then words about it are written without a connection. After the app is opened again, the words stand above the photo',
+    async run({ ann, pair }) {
+      const words = `the one on the left ${Date.now() % 10000}`, name = `pier${Date.now() % 10000}.bin`
+      await ann.enter(pair); await wait(1500); ann.engine.line.set('cut')
+      const order = async () => (await ask(ann, 'timeline.open', { room: pair })).items?.flatMap((one) => one.text === words ? 'words' : one.file?.name === name ? 'file' : []).join(' ')
+      let before, after
+      try {
+        await ask(ann, 'timeline.send_file', { room: pair, name, mime: 'application/octet-stream', data: Buffer.alloc(20_000, 7).toString('base64') }); await wait(500)
+        await ask(ann, 'timeline.send', { room: pair, text: words, mentions: [] }); await wait(1000); before = await order()
+        await ann.engine.kill(); await ann.engine.up(); await ann.reload(); await until(async () => (await ann.look()).heading === 'home', 60_000); await wait(1000)
+        after = await order()
+      } finally { ann.engine.line.set('good') }
+      return { there: before === 'file words' ? after !== before : null, seen: { before, after } }
+    },
+  },
+  B498: {
+    words: 'A message is changed while the line hangs, and the app is closed and opened again: the change goes out only minutes later',
+    async run({ ann, ben }, c) {
+      const room = await c.together(ann.owner, [ben.owner], `Hanging ${Date.now() % 1000}`), seen = {}
+      await ann.enter(room); await ben.enter(room)
+      for (const [name, waits] of [['at once', 300], ['tried', 6000], ['given up', 14_000]]) {
+        const text = `as it was, ${name}`; await ask(ann, 'timeline.send', { room, text, mentions: [] })
+        const event = (await until(async () => (await ask(ann, 'timeline.open', { room })).items?.find((one) => one.text === text && one.event), 15_000))?.event
+        if (!event) { seen[name] = 'not sent'; continue }
+        ann.engine.line.set('hang'); void ask(ann, 'timeline.edit', { room, event, text: `as it is, ${name}`, mentions: [] }); await wait(waits)
+        ann.engine.line.set('good'); await ann.engine.kill(); await wait(300); await ann.engine.up(); await ann.reload(); await until(async () => (await ann.look()).heading === 'home', 60_000)
+        const began = Date.now(), came = await until(async () => (await ben.messages()).some((one) => one.text === `as it is, ${name}`), 90_000, 300)
+        const mine = (await ask(ann, 'timeline.open', { room })).items?.find((one) => one.event === event)
+        seen[name] = [came ? Math.round((Date.now() - began) / 1000) : null, mine?.text, mine?.state]
+      }
+      // What the app hadn't written down yet can be gone.
+      return { there: Object.entries(seen).some(([name, one]) => name !== 'at once' && (!Array.isArray(one) || one[0] === null || one[0] > 30)), seen }
+    },
+  },
+  B499: {
+    words: 'Someone who was checked with pictures starts over and writes: the app says that this device doesn’t have the key for the message, though it only waits for a look at their new identity',
+    async run({ ann }, c) {
+      const finn = (await c.add(`finn${c.finns = (c.finns ?? 0) + 1}`, ['phone'])).gadgets[0], room = await c.together(ann.owner, [finn.owner]), seen = {}
+      const press = (one, name, ms) => until(async () => (await one.button(name).count()) && one.button(name).click({ timeout: 2000 }).then(() => true, () => false), ms)
+      await ann.enter(room); await wait(1000); await ann.page.locator('.conversation-title').click(); await ann.button('Verify').click(); await press(finn, 'Start', 20_000)
+      await until(async () => (await ann.page.getByTestId('emoji').count()) && (await finn.page.getByTestId('emoji').count()), 30_000)
+      await Promise.all([press(ann, 'They match', 5000), press(finn, 'They match', 5000)])
+      if (!await until(async () => (await ask(ann, 'trust.contact', { user: finn.owner.user })).verified, 30_000)) return { there: null, seen: 'they aren’t verified' }
+      for (const g of [ann, finn]) await press(g, 'Done', 10_000)
+      await ask(finn, 'trust.start_over', { password: 'correct horse battery 42' })
+      finn.owner.key = (await ask(finn, 'trust.create_recovery')).recovery_key; await ask(finn, 'trust.recovery_kept', { recovery_key: finn.owner.key })
+      await until(async () => await ann.page.getByRole('button', { name: 'I asked them' }).count(), 30_000)
+      seen.sent = await until(async () => { const said = await ask(finn, 'timeline.send', { room, text: 'it is still me', mentions: [] }); seen.refused = said.error; return !said.error }, 20_000, 1000)
+      // B501: finn’s own identity is new, not Ann’s.
+      if (/identity changed/.test(seen.refused)) return { there: true, seen }
+      const row = ann.page.locator('.message').last(); seen.says = await until(async () => { const text = await row.innerText({ timeout: 1000 }).catch(() => ''); return /key for this|still them/.test(text) && text }, 30_000)
+      if (!seen.says) return { there: null, seen: { ...seen, engine: (await ask(ann, 'timeline.open', { room })).items?.slice(-4).map((one) => [one.kind, one.type, one.change, one.why, one.text]) } }
+      await ann.page.getByRole('button', { name: 'I asked them' }).click(); seen.opens = Boolean(await until(async () => (await ann.messages()).some((one) => one.text === 'it is still me'), 30_000))
+      return { there: /key for this/.test(seen.says) || !seen.opens, seen }
+    },
+  },
+  B500: {
+    words: 'After a device was removed, the app asks about the others. On a hanging line it doesn’t take the answer, and the question covers the whole app',
+    async run(_, c) {
+      const rosa = c.people.rosa ?? await c.add('rosa', ['phone', 'desktop', 'tablet']), [phone, desktop, tablet] = rosa.gadgets, seen = {}
+      const asks = () => phone.page.getByRole('dialog', { name: /^Did you add / }).count(), known = async (g) => (await ask(g, 'trust.devices')).devices ?? []
+      const gone = (await known(tablet)).find((one) => one.this)?.id
+      await until(async () => (await known(phone)).filter((one) => one.approved).length === 3, 30_000)
+      seen.removed = (await ask(phone, 'trust.remove_device', { device: gone, password: 'correct horse battery 42' })).error ?? true
+      seen.asked = await until(asks, 20_000)
+      if (!seen.asked) return { there: null, seen }
+      phone.engine.line.set('hang')
+      try {
+        await phone.page.getByRole('button', { name: /^Yes, (it’s|they’re) mine$/ }).click()
+        seen.closed = Boolean(await until(async () => !(await asks()), 4000))
+      } finally { phone.engine.line.set('good') }
+      await wait(1000); seen.again = await asks()
+      // The other one hears of it, though the first try failed.
+      seen.says = (await phone.look()).toasts
+      return { there: !seen.closed || seen.again > 0 || seen.says.length > 0, seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

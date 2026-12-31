@@ -1653,6 +1653,22 @@ impl Encryption {
         Ok(olm.store().let_back_in(olm.user_id(), devices).await?)
     }
 
+    /// Not part of the upstream SDK: our own identity is another one now, and
+    /// nobody that was verified with the one before counts as verified any
+    /// more. Those who still have the identity that we knew didn't change, so
+    /// they don't need our approval again. They can be verified once more.
+    pub async fn go_on_with_known_people(&self) -> Result<(), Error> {
+        for user_id in self.tracked_users().await? {
+            if let Some(identity) = self.get_user_identity(&user_id).await?
+                && identity.lost_only_our_verification()
+            {
+                identity.withdraw_verification().await?;
+            }
+        }
+
+        Ok(())
+    }
+
     /// Get the E2EE identity of a user from the crypto store.
     ///
     /// Usually, we only have the E2EE identity of a user locally if the user is

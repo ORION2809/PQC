@@ -133,6 +133,8 @@ jobs:
         run: |
           node tests/users/public.mjs ~/round
           grep -E 'FATAL|AndroidRuntime|ANR in' ~/logcat.txt | cut -c1-240 | tail -30 || true
+          echo 'What the engine on the phone said:'
+          grep -E ' (WARN|ERROR) ' ~/logcat.txt | grep -E 'nacre|matrix_sdk' | grep -ivE 'token|eyJ|decrypt_room_event|segment_manager' | cut -c1-260 | tail -150 || true
           # What an app that stopped answering was doing: the machine's load, and where its main thread stood.
           grep -A22 'ANR in' ~/logcat.txt | cut -c1-200 | head -80 || true
           adb root > /dev/null && sleep 3 && adb shell 'for one in $(ls -t /data/anr | head -2); do echo "== $one"; grep -m1 -A45 "\"main\" prio" /data/anr/$one; done' | cut -c1-200 || true

@@ -2061,12 +2061,15 @@ impl<P: RoomDataProvider> TimelineController<P> {
 ///
 /// Not part of the upstream SDK, where a reply to a message that isn't in the
 /// timeline shows the words from before any edit.
-async fn newest_edit(room: &Room, event_id: &EventId) -> Option<TimelineEvent> {
+async fn newest_edit(
+    room: &Room,
+    event_id: &EventId,
+    original: &TimelineEvent,
+) -> Option<TimelineEvent> {
     let client = room.client();
     let (cache, _drop_guards) = client.event_cache()?.room(room.room_id()).await.ok()?;
     let filter = Some(vec![RelationType::Replacement]);
-    let (original, related) =
-        cache.find_event_with_relations(event_id, filter).await.ok()??;
+    let related = cache.find_event_relations(event_id, filter).await.ok()?;
     related.into_iter().rev().find(|edit| {
         check_validity_of_replacement_events(
             original.raw(),
@@ -2075,7 +2078,7 @@ async fn newest_edit(room: &Room, event_id: &EventId) -> Option<TimelineEvent> {
             edit.encryption_info().map(|info| &**info),
         )
         .is_ok()
-            && aggregations::was_meant_for(edit, &original)
+            && aggregations::was_meant_for(edit, original)
     })
 }
 
@@ -2113,6 +2116,7 @@ async fn fetch_replied_to_event<P: RoomDataProvider>(
     trace!("Fetching replied-to event");
     let res = match room.load_or_fetch_event(in_reply_to, None).await {
         Ok(timeline_event) => {
+            let edit = newest_edit(room, in_reply_to, &timeline_event).await;
             let state = state_lock.read().await;
 
             let replied_to_item =
@@ -2121,7 +2125,7 @@ async fn fetch_replied_to_event<P: RoomDataProvider>(
             if let Some(mut item) = replied_to_item {
                 // An edit can outlive the message for a moment, or arrive late.
                 if !item.content.is_redacted()
-                    && let Some(edit) = newest_edit(room, in_reply_to).await
+                    && let Some(edit) = edit
                     && let Ok(Some(edit)) =
                         EmbeddedEvent::try_from_timeline_event(edit, room, &state.meta).await
                 {

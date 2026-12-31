@@ -150,6 +150,30 @@ pub(super) fn note_news(room_id: &ruma::RoomId, from: &str, limited: bool, event
     );
 }
 
+/// The same, for how the events in memory stand after that.
+pub(super) fn note_shape(room_id: &ruma::RoomId, linked_chunk: &EventLinkedChunk) {
+    if !tracing::enabled!(target: "matrix_sdk::news", tracing::Level::DEBUG) {
+        return;
+    }
+    let short = |event: Option<&Event>| {
+        event.and_then(|event| Some(event.event_id()?.as_str().get(..7)?.to_owned()))
+    };
+    let chunks = linked_chunk.chunks().map(|chunk| {
+        let number = chunk.identifier().index();
+        match chunk.content() {
+            ChunkContent::Gap(_) => format!("{number} gap"),
+            ChunkContent::Items(events) => format!(
+                "{number} {}x{:?}-{:?}",
+                events.len(),
+                short(events.first()),
+                short(events.last())
+            ),
+        }
+    });
+    let chunks = chunks.collect::<Vec<_>>().join(", ").replace(['"'], "").replace("Some", "");
+    tracing::debug!(target: "matrix_sdk::news", %room_id, "now: {chunks}");
+}
+
 impl RoomEventCacheState {
     /// Create a new state, or reload it from storage if it's been enabled.
     ///
@@ -1041,6 +1065,7 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         }
 
         let timeline_event_diffs = self.room_linked_chunk.updates_as_vector_diffs();
+        note_shape(&self.state.room_id, &self.state.room_linked_chunk);
 
         Ok((has_new_gap, timeline_event_diffs))
     }

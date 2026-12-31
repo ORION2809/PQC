@@ -39,14 +39,17 @@ use matrix_sdk::{
     send_queue::SendHandle,
 };
 use matrix_sdk_base::{
-    crypto::olm::{BELONGS_TO, PLACE, PLACES},
+    crypto::{
+        olm::{BELONGS_TO, PLACE, PLACES},
+        types::events::UtdCause,
+    },
     store::{ComposerDraft, ComposerDraftType},
 };
 use matrix_sdk_ui::timeline::{
-    AttachmentConfig, AttachmentSource, EmbeddedEvent, EventSendState, EventTimelineItem,
-    MsgLikeKind, RoomExt, Timeline, TimelineDetails, TimelineEventItemId, TimelineEventShieldState,
-    TimelineEventShieldStateCode, TimelineItem, TimelineItemContent, TimelineItemKind,
-    TimelineReadReceiptTracking, VirtualTimelineItem,
+    AttachmentConfig, AttachmentSource, EmbeddedEvent, EncryptedMessage, EventSendState,
+    EventTimelineItem, MsgLikeKind, RoomExt, Timeline, TimelineDetails, TimelineEventItemId,
+    TimelineEventShieldState, TimelineEventShieldStateCode, TimelineItem, TimelineItemContent,
+    TimelineItemKind, TimelineReadReceiptTracking, VirtualTimelineItem,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -511,7 +514,16 @@ impl Engine {
                     return Ok(Some(json!({ "cancelled": true })));
                 }
                 let handle = self.send_handle(&timeline, &args).await?;
+                let id = args.id()?;
+                let items = timeline.items().await;
+                let item = items.iter().filter_map(|item| item.as_event());
+                let content = item
+                    .filter(|item| item.identifier() == id)
+                    .find_map(|item| Some(item.content().as_message()?.msgtype().clone()));
                 let cancelled = handle.abort().await.map_err(|error| not_noted(&error))?;
+                if cancelled && let Some(content) = content {
+                    active.forget_cancelled_files(&content).await;
+                }
                 Some(json!({ "cancelled": cancelled }))
             }
             "timeline.hush_reads" => {
@@ -1859,7 +1871,17 @@ pub(crate) fn content(content: &TimelineItemContent, reader: &Reader) -> Value {
                     value
                 }
                 MsgLikeKind::Redacted => json!({ "kind": "deleted" }),
-                MsgLikeKind::UnableToDecrypt(_) => json!({ "kind": "undecryptable" }),
+                MsgLikeKind::UnableToDecrypt(message) => {
+                    // The key is here. What's missing is this person's word on whoever wrote it.
+                    let asks = matches!(
+                        message,
+                        EncryptedMessage::MegolmV1AesSha2 {
+                            cause: UtdCause::VerificationViolation,
+                            ..
+                        }
+                    );
+                    json!({ "kind": "undecryptable", "why": asks.then_some("identity") })
+                }
                 _ => json!({ "kind": "unsupported" }),
             };
             if let Some(reply) = &message.in_reply_to {

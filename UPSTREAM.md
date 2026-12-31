@@ -200,6 +200,7 @@ Changed:
 - `crates/matrix-sdk/src/room/mod.rs`
 - `crates/matrix-sdk/src/search_index/mod.rs`
 - `crates/matrix-sdk/src/send_queue/mod.rs`
+- `crates/matrix-sdk/src/send_queue/upload.rs`
 - `crates/matrix-sdk/src/sliding_sync/builder.rs`
 - `crates/matrix-sdk/src/sliding_sync/mod.rs`
 - `crates/matrix-sdk/src/sync.rs`

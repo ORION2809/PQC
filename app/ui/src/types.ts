@@ -34,6 +34,8 @@ export type Content = {
   type?: string
   text?: string
   edited?: boolean
+  /** What keeps an undecryptable message closed, if it isn’t the key. */
+  why?: string | null
   forwarded?: boolean
   mentions?: string[]
   file?: FileInfo

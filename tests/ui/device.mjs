@@ -227,7 +227,7 @@ class Locator {
     for (const end = Date.now() + timeout * (process.env.NACRE_PHONE === 'ios' ? 3 : 1); ; await wait(200)) {
       if (await test().catch(() => false)) return
       if (Date.now() > end) {
-        const page = await this.page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ').slice(0, 300)).catch(() => null)
+        const page = await this.page.evaluate(() => { const all = document.body.innerText.replace(/\s+/g, ' '); return all.length > 500 ? `${all.slice(0, 150)} … ${all.slice(-350)}` : all }).catch(() => null)
         throw new Error(`${problem}: ${JSON.stringify(this.steps)} on the page “${page}”`)
       }
     }
