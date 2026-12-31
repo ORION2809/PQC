@@ -45,11 +45,11 @@ const PROBLEMS: Record<string, string> = {
 /** The name of a person, or another one for them, with the address if someone could take them for somebody else. */
 export type Called = (user: string, name?: string | null) => string
 
-export function Note({ item, me, nameOf, called }: { item: Item; me: string; nameOf: (user: string) => string; called: Called }) {
+export function Note({ item, me, nameOf, called, title }: { item: Item; me: string; nameOf: (user: string) => string; called: Called; title: string }) {
   if (item.kind === 'profile') return <div className="note">{item.change === 'picture' ? `${nameOf(item.sender)} changed their picture` : profileChange(item)}</div>
   const by = item.sender === me ? 'You' : called(item.sender, item.name)
   const who = item.person === me ? 'You' : called(item.person ?? '', item.person_name)
-  return <div className="note">{item.kind === 'state' ? setting(item, by, (user) => (user === me ? 'you' : called(user))) : membership(item.change, who, by)}</div>
+  return <div className="note">{item.kind === 'state' ? setting(item, by, (user) => (user === me ? 'you' : called(user)), title) : membership(item.change, who, by)}</div>
 }
 
 type Props = {
@@ -236,7 +236,7 @@ function Quoted({ quote, over, me, called, onJump }: { quote: Quote; over: boole
   return (
     <button type="button" className="quoted" onClick={() => (over ? say('That message has disappeared.') : onJump(quote.event))}>
       <b>{quote.own ? 'You' : (quote.sender ? called(quote.sender, quote.name) : (quote.name ?? 'Earlier message'))}</b>
-      <span dir={over ? undefined : direction(quote.content?.text)}>{over ? 'Message disappeared' : quote.content ? gist(quote.content, me) : 'Not loaded'}</span>
+      <span dir={over ? undefined : direction(quote.content?.text)}>{over ? 'Message disappeared' : quote.content ? `${gist(quote.content, me)}${quote.content.edited ? ' (edited)' : ''}` : 'Not loaded'}</span>
     </button>
   )
 }

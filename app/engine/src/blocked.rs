@@ -40,6 +40,8 @@ const SEND_AGAIN: Duration = Duration::from_secs(20);
 const TRY_AGAIN: Duration = Duration::from_secs(60);
 /// Clocks differ so much at most. Nobody can say something for days to come, or it couldn't be taken back.
 const AHEAD: u64 = 10 * 60 * 1000;
+/// More than anybody blocks. The server takes no list without end.
+const MOST: usize = 5_000;
 /// Before anything that was signed.
 const LONG_AGO: u64 = 1;
 
@@ -73,6 +75,10 @@ impl Book {
         for (user, since) in others {
             let known = self.people.get(user).filter(counts);
             if !counts(&since) {
+                continue;
+            }
+            // The device that says it can be the one that is about to be removed.
+            if self.people.len() >= MOST && !self.people.contains_key(user) {
                 continue;
             }
             // At the same moment on two devices: rather blocked.
@@ -141,7 +147,13 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
         let list = list.map(|list| list.deserialize()).transpose()?;
         let list = list.map(|list| list.ignored_users).unwrap_or_default();
         let people = from_before(list.into_keys());
-        change(client, |book| book.take_in(&people, right_now())).await?;
+        // Only this once, and never what the server shows to a device that has just signed in: that one
+        // would sign it, and then it would count on all the others.
+        change(client, |book| {
+            book.take_in(&people, right_now());
+            book.asked = true;
+        })
+        .await?;
     }
     Ok(())
 }
@@ -227,12 +239,9 @@ async fn settle(client: &Client) -> Result<Done> {
         return Ok(Done::Later);
     }
     let book = change(client, |book| {
-        match &there.signed {
-            Some(signed) => book.take_in(signed, right_now()),
-            None if !book.asked => book.take_in(&from_before(there.people.clone()), right_now()),
-            None => {}
+        if let Some(signed) = &there.signed {
+            book.take_in(signed, right_now());
         }
-        book.asked = true;
     })
     .await?;
     // Also if nobody was ever blocked. Then a new device of theirs sees that it's so.

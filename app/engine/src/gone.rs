@@ -29,6 +29,7 @@ use serde_json::Value;
 
 use crate::{
     Active, Engine, Error, Result,
+    aside::{self, What},
     clock::{there, to_sign},
     disappearing::{internal, is_deleted, now, sane},
     rooms, trust,
@@ -260,6 +261,9 @@ impl Active {
             .await;
         if let Err(error) = unmuted {
             tracing::info!("The account still has the rule of a deleted chat: {error}");
+        }
+        for what in [What::Muted, What::Archived] {
+            aside::set(self, room.room_id(), what, false).await?;
         }
         // And whoever is asked back later would find it in the archive, or at the top.
         let tags = room.tags().await.ok().flatten().unwrap_or_default();

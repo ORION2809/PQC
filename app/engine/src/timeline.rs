@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -1237,7 +1237,9 @@ impl Engine {
             let hits = room.search_messages(query.to_owned());
             // Hits can turn out to be over, or from someone who is blocked. Those don't count, but
             // in a huge chat it has to end some time.
-            let mut hits = std::pin::pin!(hits.take(10).flat_map(|page| {
+            let pages = AtomicUsize::new(0);
+            let mut hits = std::pin::pin!(hits.take(PAGES).flat_map(|page| {
+                pages.fetch_add(1, Ordering::Relaxed);
                 futures_util::stream::iter(match page {
                     Ok(page) => page.events.into_iter().map(Ok).collect(),
                     Err(error) => vec![Err(error)],
@@ -1263,10 +1265,16 @@ impl Engine {
                 // A changed message stands in the chat under the name of the first one.
                 let id = changes(event.raw()).or_else(|| event.event_id().map(ToOwned::to_owned));
                 let ends = disappearing::expires_at(event.raw());
-                let Some(content) = TimelineItemContent::from_event(&room, event).await else {
+                let Some(content) = TimelineItemContent::from_event(&room, event.clone()).await
+                else {
                     continue;
                 };
-                let content = self::content(&content, &reader);
+                let mut content = self::content(&content, &reader);
+                // Its words were in the index a moment ago.
+                if content["kind"] != "message" {
+                    continue;
+                }
+                content["forwarded"] = json!(is_passed_on(event.raw()));
                 if sender
                     .as_ref()
                     .is_some_and(|sender| reader.hides(sender, &content))
@@ -1278,16 +1286,23 @@ impl Engine {
                     break;
                 }
                 found += 1;
+                let (name, twin) = match &sender {
+                    Some(sender) => rooms::called(&room, sender).await,
+                    None => (None, false),
+                };
                 results.push(json!({
                     "room": room.room_id(),
                     "room_name": rooms::name(&room).await,
                     "event": id,
                     "sender": sender,
+                    "name": name,
+                    "twin": twin,
                     "at": disappearing::sane(at.get().into()),
                     "expires_at": ends,
                     "content": content,
                 }));
             }
+            more |= pages.load(Ordering::Relaxed) == PAGES;
         }
         // As on a full disk. "Nothing found" would be wrong.
         if failed && results.is_empty() {
@@ -1297,6 +1312,9 @@ impl Engine {
         Ok(json!({ "results": results, "more": more }))
     }
 }
+
+/// How much of a chat one search looks at, at most.
+const PAGES: usize = 10;
 
 /// What goes into a message besides its words. All of it is encrypted with them.
 ///
@@ -1703,9 +1721,13 @@ fn warning(shield: TimelineEventShieldState) -> Option<&'static str> {
 }
 
 fn is_forwarded(event: &EventTimelineItem) -> bool {
-    let first = event.original_json();
-    let first = first.and_then(|json| json.get_field::<Value>("content").ok().flatten());
-    first.is_some_and(|content| content[FORWARDED] == json!(true))
+    event.original_json().is_some_and(is_passed_on)
+}
+
+/// Whether whoever sent it says that somebody else wrote it.
+pub(crate) fn is_passed_on<T>(event: &Raw<T>) -> bool {
+    let content = event.get_field::<Value>("content").ok().flatten();
+    content.is_some_and(|content| content[FORWARDED] == json!(true))
 }
 
 /// What a change to the chat's settings says, so that the note about it can name it.
@@ -1929,13 +1951,16 @@ pub(crate) fn content(content: &TimelineItemContent, reader: &Reader) -> Value {
             "declined_by": declined_by,
         }),
         TimelineItemContent::ProfileChange(change) => {
+            // The server can write any words here as somebody's name, before or after. So it stands
+            // here only if they say themselves that they're called that.
             let name = change.displayname_change();
+            let new = name.and_then(|name| name.new.as_ref());
+            let theirs = names::heard_by(&reader.own, change.user_id());
             json!({
                 "kind": "profile",
                 "change": if name.is_some() { "name" } else { "picture" },
                 "person": change.user_id(),
-                "person_name": name.and_then(|name| name.new.as_ref()),
-                "old_name": name.and_then(|name| name.old.as_ref()),
+                "person_name": new.filter(|new| theirs.as_deref() == Some(new.trim())),
             })
         }
         _ => json!({ "kind": "unsupported" }),
@@ -1960,6 +1985,7 @@ fn quoted(event: &EmbeddedEvent, reader: &Reader) -> Value {
         {
             return json!({ "kind": "disappeared" });
         }
+        value["forwarded"] = json!(event.original_json.as_ref().is_some_and(is_passed_on));
     }
     if let Some(value) = value.as_object_mut() {
         value.remove("reply");

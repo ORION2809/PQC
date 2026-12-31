@@ -486,12 +486,21 @@ async fn change(room: &Room, change: impl FnOnce(&mut Book)) -> Result<Book> {
 
 /// The chat may not be here yet.
 impl Book {
+    /// The user says that these belong here, on this device or on another one of theirs. If they had
+    /// said themselves that they left, they can't do that again.
+    fn settle(&mut self) {
+        let words = &self.words;
+        self.stay
+            .extend(self.said_so.extract_if(.., |user| words.has(user)));
+    }
+
     /// What another device of this user knows. That one can have been removed a moment ago, or its
     /// clock can be wrong, so a time to come counts from it as little as from others: a name from the
     /// year 3000 would stay for good. One that's here already goes too.
     fn hear(&mut self, known: Known, now: u64, there: u64) {
         let Known { said, hosts } = known;
         self.words.take_in(&said.words.until(now));
+        self.settle();
         self.hosts.extend(hosts);
         let counts = |at: u64| at <= there + CLOCKS_DIFFER;
         if let Some(named) = said.named.filter(|one| counts(one.at)) {
@@ -878,6 +887,8 @@ async fn note_who_is_out(
                     continue;
                 }
                 book.said_so.insert(user.clone());
+            } else {
+                book.stay.remove(user);
             }
             // Whoever goes doesn't know how often others say that they came.
             if let Some(often) = often.filter(|_| user != sender) {
@@ -1046,7 +1057,11 @@ async fn learn_from(room: &Room, words: BTreeMap<OwnedUserId, Signed>) -> Result
         let again = user != own && said.only_about(&seen);
         said.words = said.words.said_by(&user, right_now());
         for out in said.words.outside.keys().cloned().collect::<Vec<_>>() {
-            if !book.counts_who_is_out(room, &user, &out).await {
+            // Of those of whom the user said that they belong here it's known that they say themselves
+            // that they left, and whoever believed them passes it on. An admin who takes one of them
+            // out says so in a message.
+            let is_settled = user != own && book.stay.contains(&out);
+            if is_settled || !book.counts_who_is_out(room, &user, &out).await {
                 said.words.outside.remove(&out);
             }
         }
@@ -1089,6 +1104,9 @@ async fn learn_from(room: &Room, words: BTreeMap<OwnedUserId, Signed>) -> Result
                 book.pictured_here = false;
             }
             book.words.take_in(&said.words);
+            if user == own {
+                book.settle();
+            }
             book.who.insert(place.clone(), said.who);
             if again {
                 book.read.remove(&place);
@@ -1664,10 +1682,8 @@ impl Engine {
         change(room, |book| {
             for user in &people {
                 book.words.let_in(user);
-                if book.said_so.remove(user) {
-                    book.stay.insert(user.clone());
-                }
             }
+            book.settle();
         })
         .await?;
         self.emit("trust.identities", json!({ "people": people }));
@@ -1703,10 +1719,12 @@ pub(crate) fn error(strangers: &[OwnedUserId]) -> Error {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use matrix_sdk::ruma::{OwnedUserId, UserId, user_id};
     use serde_json::json;
 
-    use super::{STEPS, Said, Words};
+    use super::{Book, CLOCKS_DIFFER, Known, Named, STEPS, Said, Words};
 
     #[test]
     fn whoever_went_is_out_until_somebody_lets_them_in_again() {
@@ -1848,6 +1866,31 @@ mod tests {
     }
 
     /// A member writes thousands of names into what they sign, and everyone would say them again.
+    /// Eve says that she left, on both devices, and the user answers on one of them.
+    #[test]
+    fn whoever_belongs_there_on_one_device_does_on_the_other() {
+        let eve = user_id!("@eve:x").to_owned();
+        let now = 1_000_000_000;
+        let mut laptop = Book::default();
+        laptop.words.let_in(&eve);
+        let mut phone = laptop.clone();
+        for book in [&mut phone, &mut laptop] {
+            book.words.left_at(&eve, now);
+            book.said_so.insert(eve.clone());
+        }
+        phone.words.let_in(&eve);
+        phone.settle();
+        assert!(phone.stay.contains(&eve) && phone.said_so.is_empty());
+        let said = Said {
+            words: phone.words.clone(),
+            ..Said::default()
+        };
+        let hosts = BTreeSet::new();
+        laptop.hear(Known { said, hosts }, now, now);
+        assert!(laptop.words.has(&eve));
+        assert!(laptop.stay.contains(&eve) && laptop.said_so.is_empty());
+    }
+
     #[test]
     fn an_own_device_says_nothing_about_tomorrow() {
         let ann = user_id!("@ann:x").to_owned();

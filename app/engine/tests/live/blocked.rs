@@ -89,6 +89,85 @@ async fn the_server_blocks_nobody_and_lets_nobody_through() {
     has_blocked(&alice, &[]).await;
 }
 
+/// The server says that Bob is blocked, just when Alice signs in on a laptop. That one can't know better.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_signs_nothing_that_only_the_server_says() {
+    let Some(server) = server() else { return };
+    let line = Between::new(&server).await;
+    let ((alice, alice_id, recovery), (_bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let hand = ByHand::new(&server, &alice_id).await;
+    on_the_server(&hand, &[]).await;
+    let list = json!({ "ignored_users": { &bob_id: {} } });
+    line.set(move |request| {
+        let asks =
+            request.starts_with("GET") && request.contains("/account_data/m.ignored_user_list");
+        asks.then(|| (200, list.clone()))
+    });
+    let laptop = Device::new().await;
+    let sign_in = json!({ "server": line.address, "username": alice_id, "password": PASSWORD });
+    laptop.run("account.login", sign_in).await;
+    laptop
+        .run("trust.unlock_recovery", json!({ "recovery_key": recovery }))
+        .await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    has_blocked(&laptop, &[]).await;
+    has_blocked(&alice, &[]).await;
+}
+
+/// The server puts a chat into the archive and mutes it, so that nobody hears of it any more. Only the user can,
+/// and then it's so on all their devices.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_mutes_no_chat() {
+    let Some(server) = server() else { return };
+    let ((alice, alice_id, recovery), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&server, "bob"));
+    let room = chat(&alice, &bob, &bob_id).await;
+    let hand = ByHand::new(&server, &alice_id).await;
+    let tag = format!("user/{}/rooms/{room}/tags/u.nacre.archived", hand.user);
+    hand.ask("PUT", &tag, json!({})).await;
+    let mute = json!({
+        "actions": [],
+        "conditions": [{ "kind": "event_match", "key": "room_id", "pattern": room }],
+    });
+    let rule = format!("pushrules/global/override/{room}");
+    hand.ask("PUT", &rule, mute).await;
+    let is = |list: &Value, muted: bool, archived: bool| {
+        let all = list["rooms"].as_array().unwrap();
+        all.iter()
+            .any(|one| one["id"] == *room && one["muted"] == muted && one["archived"] == archived)
+    };
+    bob.run("timeline.send", json!({ "room": room, "text": "Hello" }))
+        .await;
+    alice.sees(&room, "Hello").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let list = alice.run("rooms.list", json!({})).await;
+    assert!(is(&list, false, false), "{list:#}");
+
+    let laptop = Device::new().await;
+    let sign_in = json!({ "server": server, "username": alice_id, "password": PASSWORD });
+    laptop.run("account.login", sign_in).await;
+    laptop
+        .run("trust.unlock_recovery", json!({ "recovery_key": recovery }))
+        .await;
+    for what in ["rooms.mute", "rooms.archive"] {
+        alice.run(what, json!({ "room": room, "on": true })).await;
+    }
+    laptop
+        .until("a quiet chat", "rooms.list", json!({}), |list| {
+            is(list, true, true)
+        })
+        .await;
+    laptop
+        .run("rooms.mute", json!({ "room": room, "on": false }))
+        .await;
+    alice
+        .until("a chat that's heard", "rooms.list", json!({}), |list| {
+            is(list, false, true)
+        })
+        .await;
+}
+
 /// The app can't look at what she signed right now, and the server's own list says something else.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_servers_list_counts_at_no_time() {

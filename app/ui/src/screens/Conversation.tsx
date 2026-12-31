@@ -384,6 +384,8 @@ const visible = (now: number, direct: boolean) => (item: Item) =>
   // Your own you know, and in a group the pictures of others aren't news.
   !(item.kind === 'profile' && (item.own || (item.change === 'picture' && !direct))) &&
   !(item.kind === 'state' && !shownState(item.type)) &&
+  // A chat for two is called after the other one, whatever name the server puts there.
+  !(direct && ['m.room.name', 'm.room.avatar', 'm.room.topic'].includes(item.type ?? '')) &&
   !(item.expires_at && item.expires_at <= now)
 
 /** What the app does by itself while a chat is made isn't news to anyone. */
@@ -689,7 +691,7 @@ function Timeline({ room, items, atStart, writable, me, nameOf, called, same, on
           {drawn.map((item, place) => {
             const index = start + place
             if (item.kind === 'day') return <Day key={item.id} at={item.at} away={between(absent, shown[index - 1], shown[index + 1])} />
-            if (NOTES.includes(item.kind)) return <Note key={item.id} item={item} me={me} nameOf={nameOf} called={called} />
+            if (NOTES.includes(item.kind)) return <Note key={item.id} item={item} me={me} nameOf={nameOf} called={called} title={room.name} />
             const before = shown[index - 1]
             const after = shown[index + 1]
             const together = (other?: Item) => Boolean(other && other.sender === item.sender && isBubble(other) && Math.abs(other.at - item.at) < 300_000)

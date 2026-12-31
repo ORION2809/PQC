@@ -36,7 +36,8 @@ who is writing in which chat at the moment, about how large each file is,
 when, how much and from which of their devices someone sends, who deleted something and when, who calls whom and when, who compared emoji
 with whom, and IP addresses for as long as the server's settings say. Also each person's own lists: whom they
 blocked, or had blocked once, and when, which chats are for two and with whom, which they muted, pinned, archived or marked unread,
-and what they type to find a person. And for each device its kind of system, when it was used last, and with which other
+and what they type to find a person. The server can't mute or block anybody in someone's name: these lists are signed. But it
+could say that a message was read on another device, and then this one shows no notification for it. And for each device its kind of system, when it was used last, and with which other
 devices it exchanged keys.
 
 The names of someone's devices can be read by everyone with an account on the same server.

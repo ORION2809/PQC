@@ -40,7 +40,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    Active, Engine, Error, Result, done, ended, let_in, long,
+    Active, Engine, Error, Result,
+    aside::{self, What},
+    done, ended, let_in, long,
     names::{self, Picture},
     parse,
     timeline::{self, Reader},
@@ -422,6 +424,7 @@ impl Engine {
                 } else {
                     room.remove_tag(archived()).await?;
                 }
+                aside::set(&active, room.room_id(), What::Archived, on).await?;
                 done()
             }
             "rooms.mute" => {
@@ -437,6 +440,7 @@ impl Engine {
                     settings.delete_user_defined_room_rules(&room).await?;
                     known.clear_user_defined_notification_mode();
                 }
+                aside::set(&active, &room, What::Muted, on).await?;
                 self.emit("rooms.list", room_list(&active).await?);
                 done()
             }
@@ -1433,7 +1437,8 @@ async fn summary(room: &Room) -> Value {
     } else {
         None
     };
-    let muted = room.cached_user_defined_notification_mode() == Some(RoomNotificationMode::Mute);
+    // Not what the server says of it.
+    let muted = aside::is(room, What::Muted);
 
     let blocked = match &contact {
         Some(contact) => {
@@ -1468,7 +1473,7 @@ async fn summary(room: &Room) -> Value {
         "mentions": if over { 0 } else { room.num_unread_mentions() },
         "marked_unread": !over && room.is_marked_unread(),
         "pinned": tags.contains_key(&TagName::Favorite),
-        "archived": tags.contains_key(&archived()),
+        "archived": aside::is(room, What::Archived),
         "muted": muted,
         "in_call": !over && long("who is in a call", crate::calls::goes_on(room)).await,
         "people": room.active_members_count(),
@@ -1796,6 +1801,15 @@ async fn has_ended(room: &Room) -> bool {
 }
 
 /// Whether somebody else in this group has that name too, or whoever has it isn't there any more.
+/// What somebody in a chat is called, and whether somebody else there is called the same.
+pub(crate) async fn called(room: &Room, user: &UserId) -> (Option<String>, bool) {
+    let member = room.get_member_no_sync(user).await.ok().flatten();
+    let of_server = member.as_ref().and_then(|member| member.display_name());
+    let name = names::of(room, user, of_server);
+    let twin = user != room.own_user_id() && has_a_twin(room, user, name.as_deref()).await;
+    (name, twin)
+}
+
 async fn has_a_twin(room: &Room, user: &UserId, name: Option<&str>) -> bool {
     let Some(name) = name.filter(|_| room.active_members_count() > 2) else {
         return false;
@@ -1814,14 +1828,15 @@ async fn has_a_twin(room: &Room, user: &UserId, name: Option<&str>) -> bool {
 
 async fn preview(room: &Room) -> (Value, Option<u64>) {
     let recency = room.latest_event_timestamp().map(|at| at.get().into());
-    let (unprotected, edited, over) = match std::ops::Deref::deref(room).latest_event() {
+    let (unprotected, edited, forwarded, over) = match std::ops::Deref::deref(room).latest_event() {
         BaseLatest::Remote(event) => (
             event.encryption_info().is_none(),
             timeline::changes(event.raw()).is_some(),
+            timeline::is_passed_on(event.raw()),
             crate::disappearing::is_over(event.raw())
                 || crate::disappearing::edits_what_is_over(room, event.raw()).await,
         ),
-        _ => (false, false, false),
+        _ => (false, false, false, false),
     };
     let reader = Reader::of(room);
     let (value, at) = match RoomExt::latest_event(room).await {
@@ -1835,6 +1850,16 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
             let mut content = timeline::content(&content, &reader);
             if edited && content["kind"] == "message" {
                 content["edited"] = json!(true);
+            }
+            if forwarded && content["kind"] == "message" {
+                content["forwarded"] = json!(true);
+            }
+            if content["kind"] == "deleted"
+                && let BaseLatest::Remote(event) = std::ops::Deref::deref(room).latest_event()
+                && let Some(id) = event.event_id()
+                && !ended::is_proven(room, id).await
+            {
+                content["unproven"] = json!(true);
             }
             // Words that reached us without encryption are never shown.
             let over = over || content["kind"] == "deleted" && has_ended(room).await;

@@ -19,6 +19,7 @@ import {
 import MediaWorker from './media-worker?worker'
 import { code, listen, run, words } from './engine'
 import { hush, whyNot } from './media'
+import { whoStays } from './stays'
 import { attempt, kept, ringing, say, Store } from './store'
 import { shortName } from './format'
 import { type Key, userOf, withKey } from './keys'
@@ -251,23 +252,16 @@ const PATIENCE = 30_000
  * first one passes them on. What counts is how long each person was there like that, whatever name the device has.
  */
 function strangers(room: Room) {
-  const spent = new Map<string, number>()
-  let told = 0
+  const look = whoStays(PATIENCE)
   let before = Date.now()
   return () => {
     const passed = Math.min(Date.now() - before, 5000)
     before = Date.now()
     const there = new Set(room.state === 'connected' ? [...room.remoteParticipants.values()].filter((one) => !belongs(one)).map((one) => userOf(one.identity)) : [])
-    // It's forgotten as slowly as it adds up.
-    for (const [one, time] of spent) if (!there.has(one)) spent.set(one, Math.max(0, time - passed))
-    for (const one of there) spent.set(one, (spent.get(one) ?? 0) + passed)
-    const stays = [...spent].find(([, time]) => time > PATIENCE)
+    const stays = look(there, new Set([...members].map(userOf)), passed)
     if (!stays) return
-    // Once for each of them, and with new names again and again they don't get further than this.
-    spent.set(stays[0], -Infinity)
-    if (told++ >= 3) return
-    const isIn = [...members].some((one) => userOf(one) === stays[0])
-    const who = call.get()?.names[stays[0]] ?? stays[0]
+    const { user, isIn } = stays
+    const who = call.get()?.names[user] ?? user
     say(isIn ? `${who} is connected to this call with one more device, which isn’t shown here. It may hear and see everything.` : 'Someone who isn’t in this call is still connected to it. They hear and see nothing, only who is in it. A new call, once everyone has hung up, leaves them out.', 'error')
   }
 }

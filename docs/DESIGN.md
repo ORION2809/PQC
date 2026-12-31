@@ -386,7 +386,8 @@ and a device that has heard that its key is over closes nothing more with it, al
 A device says of the key that it gives to another one whether it made that key itself. One that is only passed on counts for a
 device that has none yet, and takes no other key's place: the removed device can have made it, and an honest one that hasn't heard
 of the removal would carry it on. That nothing is taken from a backup is remembered by the name of its key, whatever happens
-to the backup meanwhile, and it's looked at once more right before room keys from there come in.
+to the backup meanwhile, and it's looked at once more right before room keys from there come in. With a key goes the list of the
+devices that have it. So each device sees by itself that a removed one has a key, also a newer one than the device had that removed it.
 What another device says about removed devices and old keys is limited in number and form, and a time that is still to come
 counts as now: the one that says so can be the one that is about to be removed.
 A new device that opens the backup before it has heard who was removed can't know better.
@@ -653,8 +654,18 @@ blocked is signed too, right after the account is made.
 The server never sends what somebody did while it took them for blocked. When they're let through again, the app looks
 for what they changed or deleted meanwhile, once the server's list doesn't name them any more.
 
-What stays: a new device has only what the server shows it at first. That can be an older signed list, or one without a
-signature, which it takes once, because lists from before this version have none. The settings show whom it blocks.
+What stays: a new device has only what the server shows it at first, and that can be an older signed list. The settings show
+whom it blocks. A list without a signature counts nowhere. Lists from before this version have none, so the devices that have
+such a list take it over from their own disk, and sign it.
+
+Which chats are muted or archived goes the same way, as `io.github.orion2809.aside` for the place `!aside:nacre`. The push rules
+and tags are still set, for other apps, but nobody goes by them here.
+
+## 8e. Notes in a chat
+
+Who comes, goes, gets another name or changes the chat stands in events without encryption, so the server can write them in
+anybody's name. The app shows that something happened, but none of the words: a new name of the group only if that's what the
+group is called by its signed name (6c), and a new name of a person only if they say it themselves, encrypted.
 
 ## 9. No silent downgrade
 

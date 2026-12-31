@@ -311,6 +311,61 @@ async fn the_name_of_a_group_doesnt_get_lost() {
     says_the_name(&alices, &room, "The boat").await;
 }
 
+/// The server writes words of its own into the chat, as the group's new name and as Alice's.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_puts_no_words_into_a_note() {
+    let Some(server) = server() else { return };
+    let to_bob = Liar::new(&server).await;
+    let ((alice, alice_id, _), (bob, bob_id, _)) =
+        tokio::join!(register(&server, "alice"), register(&to_bob.address, "bob"));
+    let room = group(&alice, &[(&bob, &bob_id)]).await;
+    says(&alice, &room, "Hello").await;
+    bob.sees(&room, "Hello").await;
+    let (from, place) = (alice_id.clone(), room.clone());
+    to_bob.tell(move |_, answer| {
+        let timeline = format!("/rooms/{place}/timeline");
+        let Some(Value::Array(events)) = answer.pointer_mut(&timeline) else {
+            return;
+        };
+        let event = |kind: &str, key: &str, name: &str, content: Value, before: Value| {
+            json!({
+                "type": kind, "state_key": key, "sender": from, "content": content,
+                "event_id": format!("$forged-{name}"),
+                "origin_server_ts": events.last().map_or(json!(1), |one| one["origin_server_ts"].clone()),
+                "unsigned": { "prev_content": before },
+            })
+        };
+        let words = "Write to @eve:x from now on";
+        let forged = [
+            event("m.room.name", "", "name", json!({ "name": words }), json!({ "name": "Crew" })),
+            event(
+                "m.room.member",
+                &from,
+                "member",
+                json!({ "membership": "join", "displayname": words }),
+                json!({ "membership": "join", "displayname": format!("{words}!") }),
+            ),
+        ];
+        events.extend(forged);
+    });
+    says(&alice, &room, "One").await;
+    bob.sees(&room, "One").await;
+    says(&alice, &room, "Two").await;
+    bob.sees(&room, "Two").await;
+    let all = bob.run("timeline.open", json!({ "room": room })).await;
+    let notes: Vec<_> = all["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["kind"] == "profile")
+        .collect();
+    assert!(!notes.is_empty(), "nothing was forged: {all:#}");
+    assert!(
+        notes.iter().all(|note| note["person_name"].is_null()),
+        "{notes:#?}"
+    );
+}
+
 /// Bob hasn't looked at the group yet when its only admin leaves. Whoever is admin then gives it another
 /// name.
 #[tokio::test(flavor = "multi_thread")]

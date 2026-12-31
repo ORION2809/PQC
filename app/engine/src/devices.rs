@@ -12,7 +12,7 @@ use std::{
 use futures_util::StreamExt;
 use matrix_sdk::{
     Client,
-    encryption::identities::Device,
+    encryption::{identities::Device, symmetric_backup::SymmetricBackup},
     ruma::{DeviceId, DeviceKeyAlgorithm, OwnedDeviceId, UserId},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -228,7 +228,7 @@ pub(crate) async fn are_known(active: &Active, marks: &Marks) -> Result<()> {
         .filter(|(id, _)| ids.contains(id))
         .for_each(|(_, was)| *was = at.max(*was));
     put(client, REMOVED, &out).await?;
-    distrust_backup(client).await?;
+    look_at_backup(client).await?;
     drop(turn);
     Ok(())
 }
@@ -267,7 +267,15 @@ pub(crate) async fn heard(active: &Active, by: String, these: Marks) -> Result<(
     let turn = active.own_devices.lock().await;
     let client = &active.client;
     let mut all: BTreeMap<String, Marks> = load(client, HEARD).await?.unwrap_or_default();
-    all.entry(by).or_default().extend(these);
+    // Those that were removed since have said nothing. And nobody has so many.
+    let out = kept_out(client).await?;
+    all.retain(|by, _| !out.contains(<&DeviceId>::from(id_in(by))));
+    let known = all.entry(by).or_default();
+    for one in these.into_iter().filter(|one| one.len() <= 400) {
+        if known.len() < MOST_OUT {
+            known.insert(one);
+        }
+    }
     put(client, HEARD, &all).await?;
     drop(turn);
     look(active).await.map(drop)
@@ -295,8 +303,15 @@ pub(crate) async fn remove(
     remove.await?;
     let turn = active.own_devices.lock().await;
     let at = to_sign();
+    let backup = active.client.encryption().symmetric_backup();
+    if let Some(key) = backup.key().await? {
+        // Any approved device gets it, or had the recovery key.
+        let ids = ids.iter().map(ToString::to_string);
+        backup
+            .note_who_has(&SymmetricBackup::name(&key), ids)
+            .await?;
+    }
     shut_out(active, &ids.iter().map(|id| (id.clone(), at)).collect()).await?;
-    distrust_backup(&active.client).await?;
     drop(turn);
     let client = active.client.clone();
     active.spawn(async move {
@@ -332,16 +347,44 @@ async fn shut_out(active: &Active, new: &Removed) -> Result<()> {
     all.extend(new.clone());
     let all = serde_json::to_vec(&all)?;
     client.state_store().set_custom_value(REMOVED, all).await?;
-    Ok(())
+    distrust_what_they_have(client).await
 }
 
 /// Whoever has a device that was removed knows the key of the backup. With the server's help they can put
 /// keys there that say they're from a contact, and then write in that person's name. So nothing is taken
 /// from there until the user makes a new recovery key.
-async fn distrust_backup(client: &Client) -> Result<()> {
-    let is_any_out = !kept_out(client).await?.is_empty();
+///
+/// Other devices of this user hear the name of the key that this one has. If they have a newer one that
+/// the removed device got too, they know that by themselves.
+async fn look_at_backup(client: &Client) -> Result<()> {
+    distrust_what_they_have(client).await?;
     let backup = client.encryption().symmetric_backup();
-    Ok(backup.distrust(is_any_out).await?)
+    if let Some(key) = backup.key().await? {
+        let who = backup.who_has(&SymmetricBackup::name(&key)).await?;
+        if who.is_disjoint(&names_of(kept_out(client).await?)) {
+            backup.distrust(false).await?;
+        }
+    }
+    Ok(())
+}
+
+/// See [`SymmetricBackup::distrust_what_they_have`].
+pub(crate) async fn distrust_what_they_have(client: &Client) -> Result<()> {
+    let out = names_of(kept_out(client).await?);
+    let backup = client.encryption().symmetric_backup();
+    Ok(backup.distrust_what_they_have(&out).await?)
+}
+
+/// Another device of this user says that whoever was removed has the key with this name.
+pub(crate) async fn distrust_key(client: &Client, name: &str) -> Result<()> {
+    let backup = client.encryption().symmetric_backup();
+    let out = names_of(kept_out(client).await?);
+    backup.note_who_has(name, out).await?;
+    Ok(backup.distrust_key(name).await?)
+}
+
+fn names_of(ids: BTreeSet<OwnedDeviceId>) -> BTreeSet<String> {
+    ids.into_iter().map(|id| id.to_string()).collect()
 }
 
 /// The devices that get nothing from here, and since when.

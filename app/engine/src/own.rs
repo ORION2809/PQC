@@ -460,6 +460,19 @@ pub(crate) async fn load(client: &Client) -> Result<Who> {
     Ok(saved.transpose()?.unwrap_or_default())
 }
 
+/// More people than anybody knows. The device that says it can be the one that is about to be removed,
+/// and this is read whenever something is sent.
+const MOST_PEOPLE: usize = 10_000;
+
+fn take_in_people(all: &mut Who, more: Who) {
+    for (user, name) in more {
+        let is_known = all.contains_key(&user);
+        if name.len() <= 100 && (is_known || all.len() < MOST_PEOPLE) {
+            all.insert(user, name);
+        }
+    }
+}
+
 /// What the page has to hear about.
 #[derive(Default)]
 struct News {
@@ -483,16 +496,15 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
     if !people.is_empty() {
         let _turn = TURN.lock().await;
         let mut all = load(client).await?;
-        all.extend(known.people);
+        take_in_people(&mut all, known.people);
         let all = serde_json::to_vec(&all)?;
         client.state_store().set_custom_value(KEY, all).await?;
     }
-    if let Some(name) = &known.distrusted {
-        let backup = client.encryption().symmetric_backup();
-        backup.distrust_key(name).await?;
-    }
     if !known.out.is_empty() {
         devices::are_out(active, known.out).await?;
+    }
+    if let Some(name) = &known.distrusted {
+        devices::distrust_key(client, name).await?;
     }
     if !known.devices.is_empty() {
         devices::heard(active, devices::mark(&by), known.devices).await?;

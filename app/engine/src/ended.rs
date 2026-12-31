@@ -86,9 +86,12 @@ pub(crate) async fn mark(room: &Room, items: impl Iterator<Item = &mut Value>) {
         if item["reply"]["content"]["kind"] == "deleted"
             && let Some(event) = item["reply"]["event"].as_str()
             && let Ok(event) = OwnedEventId::try_from(event)
-            && let Some(end) = end_of(&room.client(), &event).await
         {
-            item["reply"]["expires_at"] = json!(end);
+            if let Some(end) = end_of(&room.client(), &event).await {
+                item["reply"]["expires_at"] = json!(end);
+            } else if !is_proven(room, &event).await {
+                item["reply"]["content"]["unproven"] = json!(true);
+            }
         }
         if item["kind"] != "deleted" {
             continue;
@@ -116,7 +119,7 @@ pub(crate) async fn mark(room: &Room, items: impl Iterator<Item = &mut Value>) {
 /// Whether more than the server says that a message was deleted. The app only takes the words off one
 /// that it had if that's right. Of one that came without them, only the signature of whoever wrote it
 /// says so.
-async fn is_proven(room: &Room, id: &EventId) -> bool {
+pub(crate) async fn is_proven(room: &Room, id: &EventId) -> bool {
     let Some(event) = on_this_device(room, id).await else {
         return false;
     };

@@ -37,13 +37,14 @@ export type Content = {
   /** What keeps an undecryptable message closed, if it isn’t the key. */
   why?: string | null
   forwarded?: boolean
+  /** Only the server says that it was deleted. */
+  unproven?: boolean
   mentions?: string[]
   file?: FileInfo
   reply?: Quote
   change?: string
   person?: string
   person_name?: string | null
-  old_name?: string | null
   video?: boolean
   declined_by?: string[]
 }

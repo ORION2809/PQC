@@ -368,6 +368,23 @@ fn create_index(
 }
 
 impl SearchIndexGuard<'_> {
+    /// The index of a room, whether or not it's open already.
+    fn open(&mut self, room_id: &RoomId) -> Result<&mut RoomIndex, IndexError> {
+        if !self.index_map.contains_key(room_id) {
+            let mut index = create_index(self.search_index_store_kind, room_id)?;
+            // The process can have ended before the words of deleted messages were gone from
+            // the files.
+            if let Err(error) = index.clean() {
+                warn!("Couldn't clean a search index: {error}");
+            }
+            if index.has_begun_anew() {
+                self.anew.notify_one();
+            }
+            self.index_map.insert(room_id.to_owned(), index);
+        }
+        Ok(self.index_map.get_mut(room_id).expect("index should exist"))
+    }
+
     /// Handle a [`RoomIndexOperation`] in the [`RoomIndex`] of a given
     /// [`RoomId`]
     ///
@@ -380,12 +397,7 @@ impl SearchIndexGuard<'_> {
         operation: RoomIndexOperation,
         room_id: &RoomId,
     ) -> Result<(), IndexError> {
-        if !self.index_map.contains_key(room_id) {
-            let index = create_index(self.search_index_store_kind, room_id)?;
-            self.index_map.insert(room_id.to_owned(), index);
-        }
-
-        let index = self.index_map.get_mut(room_id).expect("index should exist");
+        let index = self.open(room_id)?;
 
         index.execute(operation)
     }
@@ -418,12 +430,7 @@ impl SearchIndexGuard<'_> {
             return Ok(());
         }
 
-        if !self.index_map.contains_key(room_id) {
-            let index = create_index(self.search_index_store_kind, room_id)?;
-            self.index_map.insert(room_id.to_owned(), index);
-        }
-
-        let index = self.index_map.get_mut(room_id).expect("index should exist");
+        let index = self.open(room_id)?;
 
         index.bulk_execute(operations)
     }
@@ -443,15 +450,7 @@ impl SearchIndexGuard<'_> {
             return Ok(SearchResult { total_count: 0, events: Vec::new() });
         }
 
-        if !self.index_map.contains_key(room_id) {
-            let index = create_index(self.search_index_store_kind, room_id)?;
-            if index.has_begun_anew() {
-                self.anew.notify_one();
-            }
-            self.index_map.insert(room_id.to_owned(), index);
-        }
-
-        let index = self.index_map.get_mut(room_id).expect("index should exist");
+        let index = self.open(room_id)?;
 
         index.search(query, max_number_of_results, pagination_offset)
     }
@@ -755,6 +754,13 @@ async fn parse_timeline_event(
         return Ok(None);
     }
 
+    // The server can make up as many messages as it likes, and the real ones wouldn't be
+    // among the first that a search finds. What takes something away counts all the same.
+    #[cfg(feature = "post-quantum")]
+    let is_made_up = event.encryption_info().is_none();
+    #[cfg(not(feature = "post-quantum"))]
+    let is_made_up = false;
+
     let timestamp = event.timestamp();
 
     Ok(match event.raw().deserialize() {
@@ -764,11 +770,12 @@ async fn parse_timeline_event(
         }
         Ok(event) => match event {
             AnySyncTimelineEvent::MessageLike(event) => match event {
-                AnySyncMessageLikeEvent::RoomMessage(event) => {
-                    handle_room_message(event, timestamp, cache).await?
-                }
                 AnySyncMessageLikeEvent::RoomRedaction(event) => {
                     handle_room_redaction(event, timestamp, cache, redaction_rules).await?
+                }
+                _ if is_made_up => None,
+                AnySyncMessageLikeEvent::RoomMessage(event) => {
+                    handle_room_message(event, timestamp, cache).await?
                 }
                 AnySyncMessageLikeEvent::Sticker(event) => handle_sticker(event, timestamp),
                 AnySyncMessageLikeEvent::PollStart(event) => handle_poll_start(event, timestamp),
@@ -797,6 +804,7 @@ mod tests {
     use crate::test_utils::mocks::MatrixMockServer;
 
     #[cfg(feature = "experimental-search")]
+    #[cfg_attr(feature = "post-quantum", ignore = "only what was encrypted is indexed")]
     #[async_test]
     async fn test_search_index_size() {
         use super::SearchIndexStoreKind;
@@ -864,6 +872,7 @@ mod tests {
     }
 
     #[cfg(feature = "experimental-search")]
+    #[cfg_attr(feature = "post-quantum", ignore = "only what was encrypted is indexed")]
     #[async_test]
     async fn test_clear_deletes_the_room_indexes_only() {
         use super::{REINDEX_MARKER, SearchIndexStoreKind};
@@ -928,6 +937,7 @@ mod tests {
     }
 
     #[cfg(feature = "experimental-search")]
+    #[cfg_attr(feature = "post-quantum", ignore = "only what was encrypted is indexed")]
     #[async_test]
     async fn test_sync_message_is_indexed() {
         let mock_server = MatrixMockServer::new().await;
@@ -957,9 +967,28 @@ mod tests {
         assert_eq!(response.events[0].1, event_id, "event id doesn't match: {response:?}");
     }
 
+    /// The server can make up messages that push the real ones out of the results.
+    #[cfg(all(feature = "experimental-search", feature = "post-quantum"))]
+    #[async_test]
+    async fn test_nothing_that_came_without_encryption_is_indexed() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let message = EventFactory::new()
+            .text_msg("this is a sentence")
+            .sender(user_id!("@user_id:localhost"))
+            .into_raw_sync();
+        let room_id = room_id!("!room_id:localhost");
+        let room = server
+            .sync_room(&client, JoinedRoomBuilder::new(room_id).add_timeline_event(message))
+            .await;
+        crate::sleep::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(room.search("this", 5, None).await.unwrap().events.is_empty());
+    }
+
     /// The store can't be read for a moment while a message comes, because the
     /// disk is full.
     #[cfg(feature = "experimental-search")]
+    #[cfg_attr(feature = "post-quantum", ignore = "only what was encrypted is indexed")]
     #[async_test]
     async fn test_a_message_is_indexed_once_the_store_can_be_read() {
         use matrix_sdk_base::{
@@ -1002,6 +1031,7 @@ mod tests {
     }
 
     #[cfg(feature = "experimental-search")]
+    #[cfg_attr(feature = "post-quantum", ignore = "only what was encrypted is indexed")]
     #[async_test]
     async fn test_sync_media_message_is_indexed() {
         use ruma::owned_mxc_uri;
@@ -1057,6 +1087,7 @@ mod tests {
     }
 
     #[cfg(feature = "experimental-search")]
+    #[cfg_attr(feature = "post-quantum", ignore = "only what was encrypted is indexed")]
     #[async_test]
     async fn test_sync_sticker_and_poll_are_indexed() {
         use ruma::{events::room::ImageInfo, owned_mxc_uri};
@@ -1113,6 +1144,7 @@ mod tests {
     }
 
     #[cfg(feature = "experimental-search")]
+    #[cfg_attr(feature = "post-quantum", ignore = "only what was encrypted is indexed")]
     #[async_test]
     async fn test_sync_stable_poll_is_indexed() {
         use ruma::events::{
@@ -1165,6 +1197,7 @@ mod tests {
     }
 
     #[cfg(feature = "experimental-search")]
+    #[cfg_attr(feature = "post-quantum", ignore = "only what was encrypted is indexed")]
     #[async_test]
     async fn test_search_index_edit_ordering() {
         let room_id = room_id!("!room_id:localhost");
@@ -1252,6 +1285,7 @@ mod tests {
     }
 
     #[cfg(feature = "experimental-search")]
+    #[cfg_attr(feature = "post-quantum", ignore = "only what was encrypted is indexed")]
     #[async_test]
     async fn test_search_index_ignores_cross_sender_edit() {
         let room_id = room_id!("!room_id:localhost");

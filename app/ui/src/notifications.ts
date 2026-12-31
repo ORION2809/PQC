@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { call } from './call'
 import { gist } from './format'
+import { sameNames, whose, wrote } from './whose'
 import { inApp } from './engine'
 import { unmarked } from './names'
 import { hasPassed } from './shown'
@@ -131,7 +132,7 @@ function show(room: RoomSummary, me: string, quiet = false) {
   const body = room.invited
     ? 'New invitation'
     : show_content
-      ? gist(room.preview?.content, me, room.preview?.sender, room.preview?.name)
+      ? `${room.preview?.content.kind === 'message' ? wrote(room, room.preview) : ''}${gist(room.preview?.content, me, room.preview?.sender, room.preview?.name)}`
       : 'New message'
   const close = post(room, body, room.id, quiet)
   if (close) shown.set(room.id, { at: room.at ?? 0, close })
@@ -190,7 +191,9 @@ function showUnread(count: number) {
 function post(room: RoomSummary, body: string, tag: string, quiet = false): (() => void) | undefined {
   const { on, show_content } = notify.get()
   if (!on || !('Notification' in window) || Notification.permission !== 'granted') return
-  const title = show_content ? room.name : 'Nacre'
+  // Somebody can take the name of a person or a group that's in the list already.
+  const twin = show_content && sameNames(rooms.get() ?? []).has(room.contact ?? room.id)
+  const title = !show_content ? 'Nacre' : twin ? `${room.name} (${whose(room)})` : room.name
   // Without a name for the sound, Windows and a Mac show it in silence.
   const sound = !quiet && inApp && !PHONE && !LINUX && { sound: /Windows/.test(navigator.userAgent) ? 'Default' : 'NSUserNotificationDefaultSoundName' }
   const words = { body: LINUX ? unmarked(body) : body, tag, silent: quiet, ...sound }

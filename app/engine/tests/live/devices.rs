@@ -373,23 +373,16 @@ async fn a_key_of_a_removed_device_doesnt_take_the_backup_over() {
     assert_eq!(now["backup"], false, "it has the thief's key");
 }
 
-/// The server holds back the key that the tablet gives to the phone. The user removes a lost device and makes a
-/// new recovery key. Then the server brings out the old backup and that key.
-#[tokio::test(flavor = "multi_thread")]
-async fn no_old_key_takes_the_backup_over() {
-    let Some(server) = server() else { return };
-    let to_phone = Liar::new(&server).await;
-    let line = Between::new(&to_phone.address).await;
-    let (phone, alice_id, recovery) = register(&line.address, "alice").await;
-    let token = crate::token_of(&server, &alice_id).await;
-    let (_, old) = crate::ask(&server, &token, "/room_keys/version").await;
-    assert!(old["auth_data"].is_object(), "{old}");
-    let held = Arc::new(Mutex::new(Some(Vec::<Value>::new())));
-    let hold = held.clone();
-    let freed = Arc::new(Mutex::new(Vec::<Value>::new()));
-    let free = freed.clone();
+type Held = Arc<Mutex<Option<Vec<Value>>>>;
+
+/// A server that holds back what is for one device alone as long as the first one of these has a list, and passes on
+/// what is in the second one.
+fn holds(line: &Liar) -> (Held, Arc<Mutex<Vec<Value>>>) {
+    let held: Held = Arc::default();
+    let freed: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let (hold, free) = (held.clone(), freed.clone());
     let last = Mutex::new(Value::Null);
-    to_phone.tell(move |_, answer| {
+    line.tell(move |_, answer| {
         if answer["extensions"].is_object() {
             // Nothing is there when nothing came.
             let notes = &mut answer["extensions"]["to_device"];
@@ -408,6 +401,77 @@ async fn no_old_key_takes_the_backup_over() {
             }
         }
     });
+    (held, freed)
+}
+
+/// The tablet makes a new key for the backup and gives it to a device that is lost a moment later. The server keeps
+/// that from the phone, on which the user removes the lost one: it says that the older key isn't to be trusted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_device_can_have_a_key_that_nobody_told_the_phone_about() {
+    let Some(server) = server() else { return };
+    let to_phone = Liar::new(&server).await;
+    let ((phone, alice_id, recovery), (bob, _, _)) = tokio::join!(
+        register(&to_phone.address, "alice"),
+        register(&server, "bob")
+    );
+    let (tablet, _) = signs_in(&server, &alice_id, &recovery).await;
+    let (_lost, lost_id) = signs_in(&server, &alice_id, &recovery).await;
+    for one in [&phone, &tablet] {
+        one.until("all three", "trust.devices", json!({}), |list| {
+            list["devices"].as_array().unwrap().len() == 3
+        })
+        .await;
+    }
+    tokio::time::sleep(crate::Duration::from_secs(4)).await;
+    let (held, freed) = holds(&to_phone);
+    *held.lock().unwrap() = Some(Vec::new());
+    makes_recovery(&tablet).await;
+    tokio::time::sleep(crate::Duration::from_secs(3)).await;
+    let remove = json!({ "device": lost_id, "password": PASSWORD });
+    phone.run("trust.remove_device", remove).await;
+    tokio::time::sleep(crate::Duration::from_secs(2)).await;
+    let all = held.lock().unwrap().take().unwrap();
+    assert!(!all.is_empty());
+    freed.lock().unwrap().extend(all);
+    has_backup(&phone, true).await;
+    assert!(freed.lock().unwrap().is_empty(), "they never came");
+
+    // What only the backup has could be from the lost device. So it stays closed.
+    to_phone.tell(|_, answer| {
+        if let Some(notes) = answer.pointer_mut("/extensions/to_device/events") {
+            *notes = json!([]);
+        }
+    });
+    let room = crate::chat(&bob, &tablet, &alice_id).await;
+    let send = json!({ "room": room, "text": "It's me" });
+    bob.run("timeline.send", send).await;
+    tablet.sees(&room, "It's me").await;
+    tokio::time::sleep(crate::Duration::from_secs(4)).await;
+    phone
+        .until("the chat", "rooms.list", json!({}), |list| {
+            list.to_string().contains(&room)
+        })
+        .await;
+    let open = json!({ "room": room });
+    phone.run("timeline.open", open.clone()).await;
+    tokio::time::sleep(crate::Duration::from_secs(6)).await;
+    let all = phone.run("timeline.open", open).await;
+    assert!(!all["items"].to_string().contains("It's me"), "{all:#}");
+}
+
+/// The server holds back the key that the tablet gives to the phone. The user removes a lost device and makes a
+/// new recovery key. Then the server brings out the old backup and that key.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_old_key_takes_the_backup_over() {
+    let Some(server) = server() else { return };
+    let to_phone = Liar::new(&server).await;
+    let line = Between::new(&to_phone.address).await;
+    let (phone, alice_id, recovery) = register(&line.address, "alice").await;
+    let token = crate::token_of(&server, &alice_id).await;
+    let (_, old) = crate::ask(&server, &token, "/room_keys/version").await;
+    assert!(old["auth_data"].is_object(), "{old}");
+    let (held, freed) = holds(&to_phone);
+    *held.lock().unwrap() = Some(Vec::new());
     let (_tablet, _) = signs_in(&server, &alice_id, &recovery).await;
     tokio::time::sleep(crate::Duration::from_secs(5)).await;
     assert!(!held.lock().unwrap().as_ref().unwrap().is_empty());

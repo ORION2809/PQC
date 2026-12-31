@@ -20,9 +20,9 @@ test('An event can’t be named after something that every object has', () => {
 })
 
 test('A new name is told with the address', () => {
-  assert.equal(format.profileChange({ kind: 'profile', person: '@bob:x', old_name: 'Bob', person_name: 'Ann' }), 'Bob is now called Ann (@bob:x)')
-  assert.equal(format.profileChange({ kind: 'profile', person: '@bob:x', old_name: null, person_name: 'Ann' }), 'bob is now called Ann (@bob:x)')
-  assert.equal(format.profileChange({ kind: 'profile', person: '@bob:x', old_name: 'Bob', person_name: null }), 'Bob has no name any more (@bob:x)')
+  assert.equal(format.profileChange({ kind: 'profile', person: '@bob:x', person_name: 'Ann' }), 'bob is now called Ann (@bob:x)')
+  // What only the server says of it isn't quoted.
+  assert.equal(format.profileChange({ kind: 'profile', person: '@bob:x', person_name: null }), '@bob:x changed their name')
 })
 
 const [a, b, c, d] = ['a', 'b', 'c', 'd'].map((id) => ({ id }))
