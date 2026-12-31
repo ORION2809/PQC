@@ -148,7 +148,7 @@ export function demo(deliver: Deliver, scene: string) {
     phase, has_passcode: scene === 'locked' || phase === 'ready', user_id: phase === 'signed_out' ? undefined : ME, device_id: 'NACREDEMO1', server: 'https://harbour.example',
     protection: { identity: true, device_approved: true, recovery: true, backup: true, certificate_shown: true, key_exchange: 'X25519 and ML-KEM-1024 together' },
     connection: scene === 'offline' ? 'offline' : 'online',
-    new_devices: scene === 'added' ? [{ id: 'PHONE01', name: 'iPhone', at: Date.now() - 4_000_000 }] : [],
+    new_devices: scene === 'added' ? [{ id: 'PHONE01', mark: 'PHONE01 key', name: 'iPhone', at: Date.now() - 4_000_000 }] : [],
   }
   const rooms = () => (scene === 'empty' ? [] : Object.values(ROOMS))
   const timelines: Record<string, Item[]> = { '!tomas': tomasChat(), '!club': clubChat() }
@@ -166,7 +166,7 @@ export function demo(deliver: Deliver, scene: string) {
     if (scene === 'typing' || scene === 'chats') setTimeout(() => deliver('timeline.typing', { room: '!ines', people: [who('ines').user_id] }), 600)
     if (scene === 'typing') setTimeout(() => deliver('timeline.typing', { room: '!tomas', people: [who('tomas').user_id] }), 600)
     if (scene === 'verify') setTimeout(() => deliver('trust.verification', { flow: 'demo', user: who('tomas').user_id, own_device: false, incoming: false, step: 'compare', emoji: EMOJI } satisfies Verification), 500)
-    if (scene === 'incoming') setTimeout(() => deliver('calls.ringing', { room: '!ines', room_name: 'Ines Okafor', event: '$ring', from: who('ines').user_id, me: ME, video: true, until: now + 600_000, began: now }), 500)
+    if (scene === 'incoming') setTimeout(() => deliver('calls.ringing', { room: '!ines', room_name: 'Ines Okafor', event: '$ring', call: 'one', from: who('ines').user_id, me: ME, video: true, until: now + 600_000, began: now }), 500)
     if (scene === 'call') {
       const { call } = await import('./call')
       const seat = (key: string, more = {}) => ({ identity: `${key}:D1`, user: who(key).user_id, me: key === 'mira', speaking: false, muted: false, camera: null, screen: null, weak: false, open: true, ...more })

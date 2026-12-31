@@ -209,7 +209,7 @@ type Device = { id: string; name: string | null; last_seen: number | null; this:
 /** Whoever adds a device to someone's account reads everything from then on. So its owner is asked. */
 export function NewDevices() {
   const { new_devices: added = [], phase } = useStore(app)
-  const which = added.map((device) => device.id).join()
+  const which = added.map((device) => device.mark).join()
   const [page, setPage] = useState<'devices' | 'account' | null>(null)
   /** Looked at, but not answered. The next start asks again, and another device does at once. */
   const [later, setLater] = useState('')
@@ -224,15 +224,18 @@ export function NewDevices() {
   }
   if (!which || !quiet || later === which) return null
   const one = added.length === 1
+  const there = added.filter((device) => !device.gone)
   return (
     <Dialog title={one ? 'Did you add this device?' : 'Did you add these devices?'} footer={
       <>
-        <Button look="plain" className="danger-text" onClick={() => setPage('devices')}>No</Button>
-        <Button look="main" onClick={() => attempt(run('trust.know_devices', { devices: added.map((device) => device.id) }))}>{one ? 'Yes, it’s mine' : 'Yes, they’re mine'}</Button>
+        <Button look="plain" className="danger-text" onClick={() => setPage(there.length ? 'devices' : 'account')}>No</Button>
+        <Button look="main" onClick={() => attempt(run('trust.know_devices', { devices: added.map((device) => device.mark) }))}>{one ? 'Yes, it’s mine' : 'Yes, they’re mine'}</Button>
       </>
     }>
-      {added.map((device) => <Row key={device.id} icon={Laptop} title={device.name || 'Unnamed device'} hint={`New since ${exactly(device.at)}`} />)}
-      <p>{one ? 'It' : 'They'} can read your chats. If you don’t know {one ? 'it' : 'one of them'}, remove it, then change your password and your recovery key.</p>
+      {added.map((device) => <Row key={device.mark} icon={Laptop} title={device.name || 'Unnamed device'} hint={`${device.gone ? 'Signed out since. Came' : 'New since'} ${exactly(device.at)}`} />)}
+      {there.length
+        ? <p>{one ? 'It' : 'They'} can read your chats. If you don’t know {one ? 'it' : 'one of them'}, remove it, then change your password and your recovery key.</p>
+        : <p>{one ? 'It' : 'They'} could read your chats. If you don’t know {one ? 'it' : 'one of them'}, change your password and your recovery key.</p>}
     </Dialog>
   )
 }
@@ -280,7 +283,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
         await load()
       }}>
         <p>It’s signed out and clears its chats when it’s next online.</p>
-        <p>If it was lost or stolen, that isn’t enough, because its keys could be copied before. Also change your password, and choose “Someone saw my recovery key”. Both are in <button type="button" className="link" onClick={onAccount}>Settings, Account</button>.</p>
+        <p>If it was lost or stolen, that isn’t enough. Its keys could be copied before, and with them someone who controls your server goes on reading. Also change your password, and choose “Someone saw my recovery key”. Both are in <button type="button" className="link" onClick={onAccount}>Settings, Account</button>.</p>
       </OneField>}
     </div>
   )

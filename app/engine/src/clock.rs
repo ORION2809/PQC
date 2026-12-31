@@ -3,7 +3,10 @@
 //! Someone's clock can be wrong by minutes, or by hours with the wrong time zone. Their phone
 //! wouldn't ring then, and their disappearing messages would go at once or much too late.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use matrix_sdk::{Client, server_clock};
 
@@ -39,6 +42,32 @@ pub(crate) fn there_for_sure() -> Option<u64> {
     Some(now().saturating_add_signed(ahead))
 }
 
+/// The latest time that the server's clock showed, and when that was.
+static LATEST: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
+const LATEST_KEY: &[u8] = b"nacre.clock.latest";
+/// It isn't written down more often.
+const LATEST_EVERY: u64 = 5 * 60 * 1000;
+
+/// The time by the server's clock, for what is over once and for all then. A server could set its clock back,
+/// and what it kept for a day would be new again.
+pub(crate) fn there_at_least() -> u64 {
+    at_least(*LATEST.lock().expect("not poisoned")).max(there())
+}
+
+fn at_least(latest: Option<(u64, Instant)>) -> u64 {
+    // A device that sleeps may not count that time. Then this is a little too early.
+    latest.map_or(0, |(latest, at)| {
+        latest.saturating_add(at.elapsed().as_millis() as u64)
+    })
+}
+
+fn note_latest(there: u64) -> u64 {
+    let mut latest = LATEST.lock().expect("not poisoned");
+    let newest = at_least(*latest).max(there);
+    *latest = Some((newest, Instant::now()));
+    newest
+}
+
 fn surely(ahead: Option<i64>) -> Option<i64> {
     ahead.filter(|ahead| *ahead <= TOO_FAR)
 }
@@ -70,11 +99,19 @@ pub(crate) fn at_the_server(here: u64) -> u64 {
 
 /// Without a connection the last known difference counts.
 pub(crate) async fn start(client: &Client) {
+    // That was another server's.
+    *LATEST.lock().expect("not poisoned") = None;
     let saved = client.state_store().get_custom_value(STORE_KEY).await;
     if let Ok(Some(saved)) = saved
         && let Ok(saved) = serde_json::from_slice(&saved)
     {
         server_clock::start_with(saved);
+    }
+    let latest = client.state_store().get_custom_value(LATEST_KEY).await;
+    if let Ok(Some(latest)) = latest
+        && let Ok(latest) = serde_json::from_slice(&latest)
+    {
+        note_latest(latest);
     }
 }
 
@@ -82,8 +119,19 @@ pub(crate) fn watch(active: &Arc<Active>) {
     let client = active.client.clone();
     active.spawn(async move {
         let mut saved = None;
+        let mut latest_saved = 0;
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
+            if let Some(latest) = there_for_sure().map(note_latest)
+                && latest.saturating_sub(latest_saved) >= LATEST_EVERY
+            {
+                let bytes = latest.to_string().into_bytes();
+                let store = client.state_store();
+                let kept = store.set_custom_value_no_read(LATEST_KEY, bytes).await;
+                if kept.is_ok() {
+                    latest_saved = latest;
+                }
+            }
             let now = believed(server_clock::ahead());
             if server_clock::ahead().is_none()
                 || saved.is_some_and(|saved: i64| (saved - now).abs() < A_LITTLE)
@@ -121,6 +169,14 @@ mod tests {
         assert_eq!(surely(Some(1_200)), Some(1_200));
         assert_eq!(surely(Some(-TOO_FAR * 30)), Some(-TOO_FAR * 30));
         assert_eq!(surely(Some(TOO_FAR + 1)), None);
+    }
+
+    #[test]
+    fn the_time_doesnt_go_back() {
+        assert_eq!(at_least(None), 0);
+        let a_minute_ago = Instant::now() - Duration::from_secs(60);
+        let latest = at_least(Some((1_000_000, a_minute_ago)));
+        assert!((1_060_000..1_061_000).contains(&latest), "{latest}");
     }
 
     #[test]

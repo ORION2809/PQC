@@ -6790,6 +6790,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const yves = c.people.yves ?? await c.add('yves', ['desktop', 'phone']), [desk, phone] = yves.gadgets, room = await c.together(ann.owner, [yves], `Where we meet ${Date.now() % 1000}`), seen = {}
       await ask(desk, 'timeline.open', { room }); await desk.enter(room); await ask(desk, 'timeline.send', { room, text: 'We meet at seven', mentions: [] })
       const event = await until(async () => (await desk.messages()).findLast((one) => one.text === 'We meet at seven')?.event, 40_000)
+      if (!event) return { there: null, seen: { messages: (await desk.messages()).slice(-3), items: (await ask(desk, 'timeline.open', { room })).items?.slice(-3) } }
       await desk.menu(event, 'Edit'); await wait(300); await type(desk, 'We meet at seven in the gar'); await wait(300)
       const other = await c.together(yves, [ann.owner], 'Elsewhere'); await desk.enter(other); await wait(600)
       await ask(phone, 'timeline.open', { room }); await until(async () => (await ask(phone, 'timeline.open', { room })).items?.some((one) => one.event === event), 10_000)

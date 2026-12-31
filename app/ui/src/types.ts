@@ -26,7 +26,7 @@ export type AppState = {
   key_gone?: boolean
   connection?: 'online' | 'connecting' | 'offline'
   /** Approved an hour ago or earlier, and the user hasn't said yet that they know them. */
-  new_devices?: { id: string; name: string | null; at: number }[]
+  new_devices?: { id: string; mark: string; name: string | null; at: number; gone?: boolean }[]
 }
 
 export type Content = {
@@ -165,6 +165,7 @@ export type Ringing = {
   room: string
   room_name: string
   event: string
+  call: string
   from: string
   me: string
   video: boolean

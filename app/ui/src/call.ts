@@ -25,7 +25,7 @@ import { type Key, userOf, withKey } from './keys'
 import { twins } from './names'
 import { askNobodyElse, sendEvenly, Voices } from './quiet'
 import { headsetAllowed } from './system'
-import type { RoomInfo, RoomSummary } from './types'
+import type { Ringing, RoomInfo, RoomSummary } from './types'
 
 export type Seat = {
   identity: string
@@ -317,7 +317,7 @@ const RINGS = 45_000
 let presses = 0
 
 /** `rings`: whether it may ring for the others if nobody is there. Not for someone who answers: they say which ring, as `answers`. */
-export async function joinCall(chat: Chat, video: boolean, { mic = true, rings = true, answers = null }: { mic?: boolean; rings?: boolean; answers?: string | null } = {}) {
+export async function joinCall(chat: Chat, video: boolean, { mic = true, rings = true, answers = null }: { mic?: boolean; rings?: boolean; answers?: Ringing | null } = {}) {
   if (!isE2EESupported()) {
     throw { code: 'no_media_encryption', message: 'This system can’t encrypt calls, so Nacre doesn’t start one. Update it and try again.' }
   }
@@ -333,14 +333,14 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
   const over = () => turn !== mine
   starting = true
   started = false
-  ring = answers
+  ring = answers?.event ?? null
   right = null
   call.set({ room: chat.id, name: chat.name, avatar: chat.avatar, direct: chat.direct, contact: chat.contact, names: {}, call: '', status: 'connecting', since: null, mic, camera: video, screen: false, seats: [], small: false })
   try {
-    const [ticket] = await Promise.all([run<Ticket>('calls.join', { room: chat.id, video }), headsetAllowed()])
+    const [ticket] = await Promise.all([run<Ticket>('calls.join', { room: chat.id, video, call: answers?.call }), headsetAllowed()])
     if (over()) return
     started = ticket.started ?? false
-    ring = ticket.ring ?? answers
+    ring = ticket.ring ?? ring
     void run<RoomInfo>('rooms.info', { room: chat.id }).then(({ people }) => {
       if (over()) return
       const all = people.map((person) => ({ user: person.user_id, name: person.name ?? shortName(person.user_id) }))
@@ -494,6 +494,7 @@ async function connect(ticket: Ticket) {
   if (turn !== mine) throw { code: 'left', message: 'You hung up.' }
   const keys = new Keys()
   const worker = new MediaWorker()
+  if (heardBefore?.call === ticket.call && heardBefore.all) worker.postMessage({ kind: 'heard before', data: heardBefore.all })
   const room = new Room({
     encryption: { keyProvider: keys, worker },
     adaptiveStream: true,
@@ -732,9 +733,19 @@ async function drop() {
   if (!old) return
   // Leaving the page's room object also removes what plays sound.
   old.room.remoteParticipants.forEach((person) => person.trackPublications.forEach(({ track }) => track?.detach().forEach((element) => element.remove())))
+  // The server can break the connection whenever it likes. What was heard before that doesn't play again.
+  if (call.get()) heardBefore = { call: call.get()!.call, all: await heardBy(old.worker) ?? heardBefore?.all }
   await old.room.disconnect().catch(() => {})
   old.worker.terminate()
 }
+
+let heardBefore: { call: string; all: unknown } | null = null
+/** Which frames this worker let through. Not for long: a worker that hangs mustn't hold up the call. */
+const heardBy = (worker: Worker) => new Promise<unknown>((done) => {
+  worker.addEventListener('message', ({ data }) => data?.kind === 'heard' && done(data.data))
+  worker.postMessage({ kind: 'heard' })
+  setTimeout(done, 500)
+})
 
 async function hangUp() {
   turn++
@@ -743,6 +754,7 @@ async function hangUp() {
   starting = false
   recovering = false
   known = []
+  heardBefore = null
   missing.clear()
   members = new Set()
   call.set(null)

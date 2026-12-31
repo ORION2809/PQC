@@ -167,7 +167,7 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     // Behind the call nobody sees the chat, and on this person's other devices it would stand there as a
     // missed one. Whatever else is unread stays unread.
     if ((room.unread ?? 0) <= 1) void markRead(ring.room, { event: ring.event })
-    await attempt(joinCall(room, video, { rings: false, answers: ring.event }))
+    await attempt(joinCall(room, video, { rings: false, answers: ring }))
   }
   return (
     <dialog ref={box} tabIndex={-1} className="incoming" onFocus={({ relatedTarget: from }) => { if (from instanceof HTMLElement && !box.current?.contains(from)) wrote.current = from }} onCancel={(event) => event.preventDefault()} onKeyDown={(event) => event.key === 'Escape' && event.preventDefault()} role="alertdialog" aria-label={`Call from ${ring.room_name}`} data-testid="incoming">

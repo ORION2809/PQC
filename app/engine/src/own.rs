@@ -48,6 +48,9 @@ struct Known {
     /// The devices of this user that were removed, and when.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     out: BTreeMap<OwnedDeviceId, u64>,
+    /// The devices that this user has. The server may have shown a new one somebody else's.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    devices: BTreeSet<String>,
 }
 
 fn in_parts<K: Ord, V>(all: BTreeMap<K, V>) -> Vec<BTreeMap<K, V>> {
@@ -106,6 +109,10 @@ async fn all(client: &Client) -> Result<Vec<Known>> {
             ..Known::default()
         });
     }
+    parts.push(Known {
+        devices: devices::seen_here(client).await?,
+        ..Known::default()
+    });
     for people in in_parts(contacts(client).await?) {
         parts.push(Known {
             people,
@@ -223,10 +230,10 @@ pub(crate) async fn load(client: &Client) -> Result<Who> {
 async fn hear(active: &Active, message: ToDeviceMessage) -> Result<Vec<OwnedUserId>> {
     static TURN: Mutex<()> = Mutex::const_new(());
     let client = &active.client;
-    if !trust::is_from_own_device(client, &message).await {
+    let Some(by) = trust::own_device_of(client, &message).await else {
         tracing::warn!("Somebody else says what this user knows");
         return Ok(Vec::new());
-    }
+    };
     let Some(known) = message.raw.get_field::<Known>("content")? else {
         return Ok(Vec::new());
     };
@@ -240,6 +247,9 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<Vec<OwnedUser
     }
     if !known.out.is_empty() {
         devices::are_out(active, known.out).await?;
+    }
+    if !known.devices.is_empty() {
+        devices::heard(active, devices::mark(&by), known.devices).await?;
     }
     if !known.blocked.is_empty() {
         blocked::hear(active, &known.blocked).await?;

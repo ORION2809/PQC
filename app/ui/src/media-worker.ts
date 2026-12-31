@@ -7,15 +7,21 @@
  * the server could play again what someone said earlier in the call.
  */
 import 'livekit-client/e2ee-worker'
-import { Once, type Stamp, stampOf } from './frames'
+import { Once, onceMore, type Stamp, stampOf } from './frames'
 
 type Frame = { data: ArrayBuffer }
 type Pipe = { person: string; track: string }
 type Data = { participantIdentity: string; trackId: string; previousTrackId?: string; operation?: string; readableStream?: ReadableStream<Frame>; writableStream?: WritableStream<Frame> }
 type Transformer = { options: { kind: string } & Data; readable: ReadableStream<Frame>; writable: WritableStream<Frame> }
 
-const people = new Map<string, Once>()
+let people = new Map<string, Once>()
 const pipes = new Set<Pipe>()
+
+/**
+ * LiveKit finds what opens a line by the name of its track, and the media server gives the names. With one
+ * name for two lines, what one person says would play as the other's. So their own name is part of it here.
+ */
+const named = (person: string, track: string) => `${track} of ${person}`
 
 /** The stamp is behind the encrypted frame and counts only once the frame could be opened. */
 function guarded(pipe: Pipe, readable: ReadableStream<Frame>, writable: WritableStream<Frame>) {
@@ -47,18 +53,30 @@ function guarded(pipe: Pipe, readable: ReadableStream<Frame>, writable: Writable
 const SEALED = { encrypted: true, hasPacketTrailer: false }
 const page = self as unknown as { onmessage: (event: { data: { kind: string; data: Data } }) => void; onrtctransform?: (event: { transformer: Transformer }) => void }
 
+/** A line that was used before can carry someone else now. `null` if nobody can say which line is meant. */
+function used(before: string, person: string, track: string): string | null {
+  const lines = [...pipes].filter((pipe) => pipe.track === before)
+  if (new Set(lines.map((line) => line.person)).size > 1) return null
+  const name = named(lines[0]?.person ?? person, before)
+  for (const line of lines) Object.assign(line, { person, track })
+  return name
+}
+
 const onmessage = page.onmessage
 page.onmessage = ({ data: { kind, data } }) => {
+  // A new connection of the same call goes on from where the last one was.
+  if (kind === 'heard') return postMessage({ kind, data: people })
+  if (kind === 'heard before') return void (people = onceMore(data as unknown as Map<string, Once>))
+  const { participantIdentity: person, trackId: track } = data ?? {}
+  const own = { trackId: named(person, track) }
   if (kind === 'decode' && data.readableStream && data.writableStream) {
-    const { readable, writable } = guarded({ person: data.participantIdentity, track: data.trackId }, data.readableStream, data.writableStream)
-    data = { ...data, ...SEALED, readableStream: readable, writableStream: writable }
+    const { readable, writable } = guarded({ person, track }, data.readableStream, data.writableStream)
+    data = { ...data, ...SEALED, ...own, readableStream: readable, writableStream: writable }
   } else if (kind === 'setEncrypted' || (kind === 'updateCodec' && data.operation !== 'encode')) {
-    // A line that was used before can carry someone else now.
-    for (const pipe of pipes) {
-      if (pipe.track === (data.previousTrackId ?? data.trackId)) Object.assign(pipe, { person: data.participantIdentity, track: data.trackId })
-    }
-    data = { ...data, ...SEALED }
-  }
+    const previousTrackId = data.previousTrackId === undefined ? undefined : used(data.previousTrackId, person, track)
+    if (previousTrackId === null) return
+    data = { ...data, ...SEALED, ...own, previousTrackId }
+  } else if (kind === 'removeTransform') data = { ...data, ...own }
   onmessage({ data: { kind, data } })
 }
 
@@ -67,6 +85,7 @@ if (onrtctransform) {
   page.onrtctransform = ({ transformer }) => {
     const { options, readable, writable } = transformer
     if (options.kind !== 'decode') return onrtctransform({ transformer })
-    onrtctransform({ transformer: { options: { ...options, ...SEALED }, ...guarded({ person: options.participantIdentity, track: options.trackId }, readable, writable) } })
+    const { participantIdentity: person, trackId: track } = options
+    onrtctransform({ transformer: { options: { ...options, ...SEALED, trackId: named(person, track) }, ...guarded({ person, track }, readable, writable) } })
   }
 }
