@@ -684,8 +684,8 @@ async fn look(active: &Active) -> Result<Option<Duration>> {
     if let Err(error) = &told {
         tracing::warn!("A new device doesn't know yet what this one knows: {error}");
     }
-    if let Err(error) = crate::own::tell_about_people(client).await {
-        tracing::info!("The other devices hear later whom the user accepted: {error}");
+    if let Err(error) = crate::own::tell_what_is_unheard(client).await {
+        tracing::info!("The other devices hear later what this one knows: {error}");
     }
     if let Err(error) = crate::own::tell_about_receipts(client).await {
         tracing::info!("The other devices hear later who sees what was read: {error}");

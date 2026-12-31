@@ -243,9 +243,10 @@ Each device keeps a book of who belongs in each group:
   when this device heard that they went. Who that was is settled once. It brings in nobody who comes later, and is looked for
   a day at most.
 - Whoever was in the group before and is named again counts once they're there. Whoever isn't there, and was named only by
-  people who are out by now, is out as well.
-- A number far above what this device knows counts as less, and which of the two is larger stays. Otherwise a member could raise
-  them in steps that everyone present accepts, and all would be strangers for whoever joins later.
+  people who are out by now, is out as well. Nobody passes on a name before that person is there, except whom they let in
+  themselves.
+- The numbers count as they are, up to 2^40, in whatever order they come. A limit that hangs on what a device knows already would
+  let a member raise them in steps that everyone present accepts, and all would be strangers for whoever joins later.
 - What only the person whose invitation was accepted says about who is out, and may not decide, counts on this device and
   isn't passed on.
 - Which chats are for two is a list on the server. A device writes down that a chat is a group when it makes one, accepts
@@ -253,7 +254,9 @@ Each device keeps a book of who belongs in each group:
   where nobody looks who let somebody in.
 - The book stands in the account too, signed in the same way, for one's other devices. With it stand the fingerprints of
   those by whose word somebody is in it (`heard`). A new device could have taken somebody else for one of them, so another device
-  that knows them better leaves such a note out and writes its own. Once a device of the user was removed, no such note counts.
+  that knows them better leaves such a note out and writes its own. Once a device of the user was removed, neither
+  this note nor the user's own words in the group count any more, because that device can sign them too. The others then tell each
+  other what is in their books encrypted, each time that something is new there, until all have it.
 - When a device hears from an older one that somebody is another person than the one it saw, whom that one brought in goes out
   of its book again, and everybody's words are read once more.
 - The groups that a device had before this began with everyone who was in them.

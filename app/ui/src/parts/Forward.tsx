@@ -29,7 +29,7 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
       } else {
         const { info, name: file, source, waveform } = item.file
         const { file: bytes, clean } = await sentOn(await fetch(await mediaUrl(source, info?.mimetype)).then((answer) => answer.blob()))
-        if (!clean && item.type !== 'voice' && !heard.current) {
+        if (!clean && !heard.current) {
           heard.current = true
           say(`“${file}” may say where and with what it was made. Choose the chat again to send it as it is.`)
           return false

@@ -292,6 +292,8 @@ pub(crate) struct Files {
     waiting: Mutex<Option<Vec<Waiting>>>,
     fetched: Mutex<()>,
     owners: Mutex<()>,
+    /// Like STILL_HERE, for when not even that could be saved.
+    still_here: std::sync::Mutex<BTreeSet<OwnedEventId>>,
     turns: Semaphore,
 }
 
@@ -301,6 +303,7 @@ impl Default for Files {
             waiting: Default::default(),
             fetched: Default::default(),
             owners: Default::default(),
+            still_here: Default::default(),
             turns: Semaphore::new(2),
         }
     }
@@ -879,27 +882,37 @@ impl Active {
         self.save(key.as_bytes(), &OfMessage::Files(left_here))
             .await;
         let mut later = self.still_here().await;
-        if later.insert(message.to_owned()) {
-            self.save(STILL_HERE, &later).await;
-        }
+        later.insert(message.to_owned());
+        self.note_still_here(later).await;
         false
     }
 
     async fn still_here(&self) -> BTreeSet<OwnedEventId> {
-        self.saved(STILL_HERE).await.unwrap_or_default()
+        let mut all: BTreeSet<_> = self.saved(STILL_HERE).await.unwrap_or_default();
+        let here = self.files.still_here.lock().expect("not poisoned");
+        all.extend(here.iter().cloned());
+        all
+    }
+
+    async fn note_still_here(&self, all: BTreeSet<OwnedEventId>) {
+        self.save(STILL_HERE, &all).await;
+        *self.files.still_here.lock().expect("not poisoned") = all;
     }
 
     /// The files of messages that are gone, and that couldn't be removed with them.
     async fn forget_what_is_still_here(&self) {
         let before = self.still_here().await;
-        let mut now = before.clone();
-        for message in &before {
-            if self.forget_files_of(message).await {
-                now.remove(message);
+        let mut gone = BTreeSet::new();
+        for message in before {
+            if self.forget_files_of(&message).await {
+                gone.insert(message);
             }
         }
-        if now != before {
-            self.save(STILL_HERE, &now).await;
+        if !gone.is_empty() {
+            let _guard = self.files.owners.lock().await;
+            let mut left = self.still_here().await;
+            left.retain(|message| !gone.contains(message));
+            self.note_still_here(left).await;
         }
     }
 }

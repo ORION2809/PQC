@@ -292,7 +292,7 @@ export async function sentOn(file: Blob): Promise<{ file: Blob; clean: boolean }
   }
   if (kind === 'heif' || kind === 'tiff') return { file, clean: false }
   const without = cleaned(bytes)
-  return { file: without ? new Blob([without], { type: file.type }) : file, clean: true }
+  return { file: without ? new Blob([without], { type: file.type }) : file, clean: Boolean(without) || !['gif', 'png', 'webp'].includes(String(kind)) }
 }
 
 /** The small picture that goes along with a photo or a video. For one that is sent on it's drawn anew,

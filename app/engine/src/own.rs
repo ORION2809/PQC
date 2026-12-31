@@ -20,7 +20,7 @@ use matrix_sdk::{
     encryption::identities::Device,
     event_cache::Deletion,
     ruma::{
-        MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedRoomId, OwnedUserId, UserId,
+        MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedRoomId, OwnedUserId, RoomId, UserId,
         events::AnyToDeviceEventContent, serde::Raw,
     },
 };
@@ -46,8 +46,7 @@ const ASK_SINCE: &[u8] = b"nacre.own.ask_since";
 const NEW: &[u8] = b"nacre.own.new";
 /// The choice about receipts, while there's a device that hasn't heard it.
 const RECEIPTS_UNHEARD: &[u8] = b"nacre.own.receipts_unheard";
-/// Whom the user accepted or compared here, and since when, as long as not all of their devices have it.
-const PEOPLE_UNHEARD: &[u8] = b"nacre.own.people_unheard";
+const UNHEARD: &[u8] = b"nacre.own.unheard";
 const RECEIPTS: &[u8] = b"nacre.own.receipts";
 /// What was deleted in chats that this device doesn't have.
 const EARLY: &[u8] = b"nacre.own.early_deletions";
@@ -693,60 +692,116 @@ async fn send_as(
 /// The user went on with somebody's new identity here, so all their devices do.
 pub(crate) async fn tell_about(client: &Client, user: &UserId) -> Result<()> {
     change_unheard(client, |all| {
-        all.insert(user.to_owned(), now());
+        all.people.insert(user.to_owned(), now());
+        all.only = None;
     })
     .await?;
-    tell_about_people(client).await
+    tell_what_is_unheard(client).await
 }
 
-type Unheard = BTreeMap<OwnedUserId, u64>;
+/// This device knows more about who belongs in a group. The others hear it encrypted once a device of this
+/// user was removed, because they don't believe their own signed words any more then.
+pub(crate) async fn tell_about_group(client: &Client, room: &RoomId) -> Result<()> {
+    change_unheard(client, |all| {
+        all.groups.insert(room.to_owned(), now());
+        all.only = None;
+    })
+    .await?;
+    let client = client.clone();
+    tokio::spawn(async move {
+        if let Err(error) = tell_what_is_unheard(&client).await {
+            tracing::info!("The other devices hear later who belongs in a group: {error}");
+        }
+    });
+    Ok(())
+}
+
+/// What not all of the user's devices have heard yet, and since when.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Unheard {
+    /// Whom the user accepted or compared here.
+    #[serde(default)]
+    people: BTreeMap<OwnedUserId, u64>,
+    /// The groups of which this device knows more than before.
+    #[serde(default)]
+    groups: BTreeMap<OwnedRoomId, u64>,
+    /// Those that missed it. The others have it.
+    #[serde(default)]
+    only: Option<BTreeSet<OwnedDeviceId>>,
+}
 
 async fn change_unheard(client: &Client, change: impl FnOnce(&mut Unheard)) -> Result<Unheard> {
     static TURN: Mutex<()> = Mutex::const_new(());
     let _turn = TURN.lock().await;
     let store = client.state_store();
-    let before = store.get_custom_value(PEOPLE_UNHEARD).await?;
+    let before = store.get_custom_value(UNHEARD).await?;
     let before = before.and_then(|before| serde_json::from_slice::<Unheard>(&before).ok());
     let before = before.unwrap_or_default();
     let mut all = before.clone();
     change(&mut all);
     if all != before {
         store
-            .set_custom_value(PEOPLE_UNHEARD, serde_json::to_vec(&all)?)
+            .set_custom_value(UNHEARD, serde_json::to_vec(&all)?)
             .await?;
     }
     Ok(all)
 }
 
 /// Until all of them have it, also if the app is closed before that. Without it they'd ask the user once more.
-pub(crate) async fn tell_about_people(client: &Client) -> Result<()> {
+pub(crate) async fn tell_what_is_unheard(client: &Client) -> Result<()> {
     // One that never comes back isn't told for ever.
     let lately = |at: u64| now().abs_diff(at) < 30 * DAY;
-    let all = change_unheard(client, |all| all.retain(|_, at| lately(*at))).await?;
-    if all.is_empty() {
+    let all = change_unheard(client, |all| {
+        all.people.retain(|_, at| lately(*at));
+        all.groups.retain(|_, at| lately(*at));
+    })
+    .await?;
+    if all.people.is_empty() && all.groups.is_empty() {
         return Ok(());
     }
+    let mut parts = Vec::new();
     let mut people = People::new();
-    for user in all.keys() {
+    for user in all.people.keys() {
         if let Some(as_whom) = known_here(client, user).await? {
             people.insert(user.clone(), as_whom);
         }
     }
-    let devices = trust::devices_to_tell(client).await?;
-    if !devices.is_empty() {
-        for people in in_parts(people) {
-            let known = Known {
-                people,
+    for people in in_parts(people) {
+        parts.push(Known {
+            people,
+            ..Known::default()
+        });
+    }
+    for id in all.groups.keys() {
+        let Some(room) = client.get_room(id) else {
+            continue;
+        };
+        if let Some(group) = let_in::known(&room).await? {
+            parts.push(Known {
+                groups: BTreeMap::from([(id.clone(), group)]),
                 ..Known::default()
-            };
-            let missed = send(client, devices.iter().collect(), &known).await?;
-            if !missed.is_empty() {
-                return Ok(());
-            }
+            });
+        }
+    }
+    let mut devices = trust::devices_to_tell(client).await?;
+    if let Some(only) = &all.only {
+        devices.retain(|device| only.contains(device.device_id()));
+    }
+    let mut missed = BTreeSet::new();
+    if !devices.is_empty() {
+        for known in parts {
+            missed.extend(send(client, devices.iter().collect(), &known).await?);
         }
     }
     change_unheard(client, |now| {
-        now.retain(|user, at| all.get(user) != Some(at))
+        if missed.is_empty() {
+            now.people
+                .retain(|user, at| all.people.get(user) != Some(at));
+            now.groups
+                .retain(|room, at| all.groups.get(room) != Some(at));
+        } else if *now == all {
+            now.only = Some(missed);
+        }
     })
     .await?;
     Ok(())

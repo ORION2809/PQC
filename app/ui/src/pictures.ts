@@ -214,6 +214,7 @@ const MOOV_PARTS = 'mvhd trak iods mvex ctab free skip udta meta uuid'.split(' '
 const TRACK_PARTS = 'tkhd tref trgr edts mdia tapt clip matt load imap txas free skip udta meta uuid'.split(' ')
 const MEDIA_PARTS = 'mdhd hdlr minf elng free skip udta meta uuid'.split(' ')
 const PIECE_PARTS = ['mfhd', 'traf']
+const TRAF_PARTS = 'tfhd tfdt trun sbgp sgpd subs saiz saio senc'.split(' ')
 
 function cleanMp4(bytes: Uint8Array): boolean {
   const known = (all: Box[], parts: string[]) => all.every(({ name }) => parts.includes(name))
@@ -231,7 +232,10 @@ function cleanMp4(bytes: Uint8Array): boolean {
   // An old way to pack this part, which hides what is in it.
   if (inside.some(({ name }) => name === 'cmov')) return false
   if (!known(top, FILM_PARTS) || !known(inside, MOOV_PARTS)) return false
-  if (!top.filter(({ name }) => name === 'moof').every(({ start, end }) => known(boxes(bytes, start, end), PIECE_PARTS))) return false
+  for (const { start, end } of top.filter(({ name }) => name === 'moof')) {
+    const piece = boxes(bytes, start, end)
+    if (!known(piece, PIECE_PARTS) || !piece.every(({ name, start, end }) => name !== 'traf' || known(boxes(bytes, start, end), TRAF_PARTS))) return false
+  }
   for (const track of inside.filter(({ name }) => name === 'trak')) {
     const parts = boxes(bytes, track.start, track.end)
     about(parts)

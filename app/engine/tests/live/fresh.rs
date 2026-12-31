@@ -313,3 +313,81 @@ async fn whoever_removes_a_lost_phone_keeps_what_was_said() {
     let state = new.run("app.state", json!({})).await;
     assert_eq!(state["protection"]["backup_shared"], true);
 }
+
+/// The laptop goes on knowing who belongs in a group, also after another device was removed. The words that the
+/// phone signs on the server don't count any more then, because the removed one could have written them.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_removed_device_the_others_hear_who_is_in_a_group() {
+    the_laptop_hears_who_is_in_a_group(true).await;
+}
+
+/// Bob brought Alice in and goes. Whom her phone asks in after that belongs there on the laptop too, before
+/// they have come.
+#[tokio::test(flavor = "multi_thread")]
+async fn whom_the_other_device_asks_in_belongs_there() {
+    the_laptop_hears_who_is_in_a_group(false).await;
+}
+
+async fn the_laptop_hears_who_is_in_a_group(is_one_removed: bool) {
+    let Some(server) = server() else { return };
+    let ((phone, alice_id, recovery), (bob, _, _), (carol, carol_id, _), (dora, dora_id, _)) = tokio::join!(
+        register(&server, "alice"),
+        register(&server, "bob"),
+        register(&server, "carol"),
+        register(&server, "dora")
+    );
+    let laptop = signs_in(&server, &alice_id, &recovery).await;
+    if is_one_removed {
+        let lost = signs_in(&server, &alice_id, &recovery).await;
+        let id = lost.run("app.state", json!({})).await["device_id"].clone();
+        let is_there = |list: &Value| {
+            let all = list["devices"].as_array().unwrap();
+            all.iter().any(|one| one["id"] == id)
+        };
+        for one in [&phone, &laptop] {
+            one.until("the lost one", "trust.devices", json!({}), is_there)
+                .await;
+        }
+        let remove = json!({ "device": id, "password": PASSWORD });
+        phone.run("trust.remove_device", remove).await;
+        laptop
+            .until("that it's out", "trust.devices", json!({}), |list| {
+                !is_there(list)
+            })
+            .await;
+        sleep(Duration::from_secs(3)).await;
+    }
+
+    let room = group(&bob, &[(&phone, &alice_id), (&carol, &carol_id)]).await;
+    phone.run("timeline.open", json!({ "room": room })).await;
+    let known = "that nobody is a stranger";
+    for one in [&phone, &laptop] {
+        one.until(known, "rooms.strangers", json!({ "room": room }), |said| {
+            said["people"] == json!([])
+        })
+        .await;
+    }
+    sleep(Duration::from_secs(4)).await;
+    strangers(&laptop, &room, json!([])).await;
+    let send = |text: &str| json!({ "room": room, "text": text });
+    laptop.run("timeline.send", send("From my laptop")).await;
+    carol.sees(&room, "From my laptop").await;
+
+    bob.run("rooms.leave", json!({ "room": room })).await;
+    let args = json!({ "room": room });
+    for one in [&phone, &laptop] {
+        one.until("that Bob has left", "rooms.info", args.clone(), |info| {
+            info["people"].as_array().unwrap().len() == 2
+        })
+        .await;
+    }
+    let invite = json!({ "room": room, "user": dora_id });
+    phone.run("rooms.invite", invite).await;
+    crate::people::comes(&dora, &room).await;
+    sleep(Duration::from_secs(4)).await;
+    for one in [&phone, &laptop, &carol] {
+        strangers(one, &room, json!([])).await;
+    }
+    laptop.run("timeline.send", send("Hello Dora")).await;
+    dora.sees(&room, "Hello Dora").await;
+}
