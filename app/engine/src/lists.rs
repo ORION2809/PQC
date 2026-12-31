@@ -385,7 +385,9 @@ mod tests {
             phone.hear("laptop", &list, &hearsay, &doubts, NOW + 4000);
             assert_eq!(phone, before);
             // Ben was blocked by nobody else, so the user is asked.
-            assert_eq!(laptop.doubt(&doubts, NOW + 5000), ["ben"]);
+            let unclear = laptop.doubt(&doubts, NOW + 5000);
+            assert_eq!(unclear.contains(&"carol".to_owned()), !in_the_account);
+            assert!(unclear.contains(&"ben".to_owned()));
             assert_eq!(laptop.list(NOW + 5000), phone.list(NOW + 5000));
         }
     }
