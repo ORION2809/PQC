@@ -4,7 +4,10 @@
 //! encrypted. This module moves those room keys to and from the server, with
 //! the key backup API that every Matrix server has.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use matrix_sdk_base::crypto::backups::symmetric::{
     ALGORITHM, SECRET_NAME, SymmetricBackupError, SymmetricBackupKey,
@@ -643,7 +646,13 @@ impl SymmetricBackup {
         }
         let key = SymmetricBackupKey::from_base64(&state.key)?;
         let version = state.version.clone();
-        let backup = self.client.send(get_backup_keys::v3::Request::new(version.clone())).await?;
+        // All of it comes as one answer, and that takes long on a slow line.
+        let config = self.client.request_config().timeout(Duration::from_secs(10 * 60));
+        let backup = self
+            .client
+            .send(get_backup_keys::v3::Request::new(version.clone()))
+            .with_request_config(config)
+            .await?;
 
         let mut sessions = Vec::new();
         for (room_id, room) in &backup.rooms {

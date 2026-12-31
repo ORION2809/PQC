@@ -6,9 +6,9 @@
 //! devices stop showing it on time by themselves.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use matrix_sdk::{
@@ -88,11 +88,30 @@ pub(crate) struct Endings {
     changed: tokio::sync::Notify,
     /// What someone is taking back right now.
     at_work: std::sync::Mutex<HashSet<OwnedEventId>>,
+    /// Held while the server is asked to delete what has gone from here.
+    server: Arc<tokio::sync::Mutex<()>>,
+    /// When to ask it again.
+    again: std::sync::Mutex<HashMap<OwnedEventId, Instant>>,
 }
 
 impl Endings {
     fn is_at_work(&self, id: &EventId) -> bool {
         self.at_work.lock().expect("not poisoned").contains(id)
+    }
+
+    /// How long until the server is asked again, or nothing if it's time.
+    fn when(&self, id: &EventId) -> Option<Duration> {
+        let again = self.again.lock().expect("not poisoned");
+        let left = again.get(id)?.saturating_duration_since(Instant::now());
+        (!left.is_zero()).then_some(left)
+    }
+
+    fn note_when(&self, id: &EventId, again: Option<Duration>) {
+        let mut all = self.again.lock().expect("not poisoned");
+        match again {
+            Some(again) => drop(all.insert(id.to_owned(), Instant::now() + again)),
+            None => drop(all.remove(id)),
+        }
     }
 }
 
@@ -326,10 +345,11 @@ impl Engine {
     }
 
     /// Delete what is due. Returns how long to sleep.
-    async fn end_what_is_over(&self, active: &Active) -> Duration {
+    async fn end_what_is_over(&self, active: &Arc<Active>) -> Duration {
         let mut wait = Duration::from_secs(60 * 60);
         let mut gone = Vec::new();
         let mut due = Vec::new();
+        let mut at_the_server = Vec::new();
         // The list of chats goes by this device's clock alone, and has to hear when that is right.
         let mut tell = false;
         active
@@ -372,32 +392,10 @@ impl Engine {
                 gone.push(id);
                 continue;
             };
-            if ending.if_begun {
-                match room.event(&id, None).await {
-                    Ok(event) if is_deleted(event.raw()) => (),
-                    Ok(_) => {
-                        gone.push(id);
-                        continue;
-                    }
-                    Err(error) => {
-                        if is_final(&error.into()) {
-                            gone.push(id);
-                        } else {
-                            wait = wait.min(TRY_AGAIN);
-                        }
-                        continue;
-                    }
-                }
-            }
-            if !ending.emptied {
-                // Whatever the server says about the time later, or keeps back.
-                match active.empty_here(&room, &id, &mut ending).await {
-                    Ok(()) => {
-                        let ending = ending.clone();
-                        active
-                            .change_endings(|all| all.insert(id.clone(), ending))
-                            .await;
-                    }
+            // First everything goes from this device. The server can take half a minute for each.
+            if !ending.if_begun && !ending.emptied {
+                match active.empty_and_note(&room, &id, &mut ending).await {
+                    Ok(()) => (),
                     Err(error) => {
                         tracing::warn!("A message that is over is still here: {error}");
                         wait = wait.min(TRY_AGAIN);
@@ -405,26 +403,30 @@ impl Engine {
                     }
                 }
             }
-            if !ending.own {
-                let due = ending.at.saturating_add(GRACE);
-                if due > now() {
-                    wait = wait.min(Duration::from_millis(due - now()));
-                    continue;
-                }
-                if !self.may_step_in(&room, &id).await {
-                    gone.push(id);
-                    continue;
-                }
+            match active.endings.when(&id) {
+                Some(later) => wait = wait.min(later),
+                None => at_the_server.push((room, id, ending)),
             }
-            match delete_on_the_server(&room, &id, false, &ending.edits, ending.taken_back).await {
-                Ok(true) => gone.push(id),
-                Ok(false) => wait = wait.min(TRY_AGAIN),
-                Err(error) if is_final(&error) => gone.push(id),
-                Err(error) => {
-                    tracing::info!("A message couldn't be deleted yet: {error}");
-                    wait = wait.min(TRY_AGAIN);
+        }
+        // Not here, or what ends meanwhile would wait for it.
+        if !at_the_server.is_empty()
+            && let Ok(turn) = active.endings.server.clone().try_lock_owned()
+        {
+            let (engine, weak) = (self.clone(), Arc::downgrade(active));
+            active.spawn(async move {
+                let _turn = turn;
+                for (room, id, ending) in at_the_server {
+                    let Some(active) = weak.upgrade() else { return };
+                    let again = engine.end_at_the_server(&active, &room, &id, ending).await;
+                    active.endings.note_when(&id, again);
+                    if again.is_none() {
+                        active.change_endings(|all| all.remove(&id)).await;
+                    }
                 }
-            }
+                if let Some(active) = weak.upgrade() {
+                    active.look_at_endings();
+                }
+            });
         }
         if !gone.is_empty() {
             active
@@ -435,6 +437,47 @@ impl Engine {
             self.emit("rooms.list", list);
         }
         wait
+    }
+
+    /// Returns when to try again, or nothing once it's done.
+    async fn end_at_the_server(
+        &self,
+        active: &Active,
+        room: &Room,
+        id: &EventId,
+        mut ending: Ending,
+    ) -> Option<Duration> {
+        if ending.if_begun {
+            match room.event(id, None).await {
+                Ok(event) if is_deleted(event.raw()) => (),
+                Ok(_) => return None,
+                Err(error) => return (!is_final(&error.into())).then_some(TRY_AGAIN),
+            }
+            if !ending.emptied
+                && let Err(error) = active.empty_and_note(room, id, &mut ending).await
+            {
+                tracing::warn!("A message that is over is still here: {error}");
+                return Some(TRY_AGAIN);
+            }
+        }
+        if !ending.own {
+            let due = ending.at.saturating_add(GRACE);
+            if due > now() {
+                return Some(Duration::from_millis(due - now()));
+            }
+            if !self.may_step_in(room, id).await {
+                return None;
+            }
+        }
+        match delete_on_the_server(room, id, false, &ending.edits, ending.taken_back).await {
+            Ok(true) => None,
+            Err(error) if is_final(&error) => None,
+            Ok(false) => Some(TRY_AGAIN),
+            Err(error) => {
+                tracing::info!("A message couldn't be deleted yet: {error}");
+                Some(TRY_AGAIN)
+            }
+        }
     }
 
     /// Someone else's message that its own device hasn't deleted.
@@ -452,6 +495,32 @@ impl Engine {
 }
 
 impl Active {
+    /// This device's clock was set, or the server's was heard for the first time. What ends then can end
+    /// earlier. That it isn't over yet, the server's clock says anyway.
+    pub(crate) async fn reckon_endings_anew(&self) {
+        self.change_endings(|all| {
+            let earlier = |(id, ending): (&OwnedEventId, &Ending)| {
+                let at = crate::clock::here(ending.there?);
+                let ending = ending.clone();
+                (at < ending.at).then(|| (id.clone(), Ending { at, ..ending }))
+            };
+            for (id, ending) in all.iter().filter_map(earlier).collect::<Vec<_>>() {
+                all.insert(id, ending);
+            }
+        })
+        .await;
+        self.endings.changed.notify_one();
+    }
+
+    /// Empties it here, and remembers that it's done.
+    async fn empty_and_note(&self, room: &Room, id: &EventId, ending: &mut Ending) -> Result<()> {
+        self.empty_here(room, id, ending).await?;
+        let ending = ending.clone();
+        self.change_endings(|all| all.insert(id.to_owned(), ending))
+            .await;
+        Ok(())
+    }
+
     /// Take what a message said off this device, with its edits and files.
     async fn empty_here(&self, room: &Room, id: &EventId, ending: &mut Ending) -> Result<()> {
         if !ending.taken_back {

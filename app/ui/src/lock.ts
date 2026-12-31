@@ -3,7 +3,7 @@ import { run } from './engine'
 import { inCall, leaveCall } from './call'
 import { inUse } from './media'
 import { canLock } from './phase'
-import { app, lockAfter, refresh, unsaved } from './store'
+import { app, lockAfter, refresh, ringing, unsaved } from './store'
 import { whenHidden } from './system'
 import type { AppState } from './types'
 
@@ -54,7 +54,9 @@ export function useAutoLock(state: AppState) {
       const late = Date.now() - last > after || performance.now() - ran > after || Date.now() < last - 60_000
       // The call comes back or ends a moment after waking up. It locks as soon as it's over then.
       if (slept && late) due = true
-      const over = !inCall() && (due || late)
+      // Whoever calls would hear it ring on, and nothing here would. It's over after 45 seconds. But one
+      // call after the other keeps nothing open.
+      const over = !inCall() && (due || (late && (!ringing.get().length || Date.now() - last > after + 90_000)))
       if (over) void lockNow().catch(() => {})
       // Whoever speaks into a voice message or listens to one touches nothing meanwhile. A computer
       // that slept in the middle of that has locked by now.

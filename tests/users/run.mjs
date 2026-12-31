@@ -134,10 +134,14 @@ async function live(g, end) {
       await g.page.getByRole('button', { name: 'I kept it' }).click({ timeout: 2000 }).catch(() => {})
       await g.page.getByLabel('Last group').fill(key.split(' ').at(-1), { timeout: 2000 }).then(() => { g.owner.key = key }).catch(() => {})
       await g.button('Done').click({ timeout: 4000 }).catch(() => {})
+    // The move that signs a device in again was interrupted before it approved the device.
+    } else if (now.heading === 'Approve this device.' && g.owner.key && (g.approves = (g.approves ?? 0) + 1) % 8 === 0) {
+      await g.page.getByLabel('Recovery key').fill(g.owner.key, { timeout: 2000 }).catch(() => {})
+      await g.button('Approve with the key').click({ timeout: 4000 }).catch(() => {})
     } else if (now.heading && !['home', 'splash'].includes(now.heading)) {
       if ((g.lostFor = (g.lostFor ?? 0) + 1) > 20) {
         g.lostFor = 0
-        finding({ check: 'not-at-home', words: `The app shows “${now.heading}” instead of the chats`, device: g.name, seen: { line: g.engine.line.mode, online: now.online } })
+        finding({ check: 'not-at-home', words: `The app shows “${now.heading}” instead of the chats`, device: g.name, seen: { line: g.engine.line.mode, online: now.online, page: await g.page.locator('main, #root').first().innerText({ timeout: 2000 }).then((text) => text.replace(/\s+/g, ' ').slice(0, 500), () => null), busy: await g.page.locator('[aria-busy="true"]').count().catch(() => null), engine: g.said?.(/WARN|ERROR/) ?? null } })
         g.engine.line.set('good')
         await wait(1500)
         await g.reload().catch(() => {})

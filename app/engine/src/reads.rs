@@ -203,7 +203,7 @@ impl Engine {
             unread: total.saturating_sub(left),
             // Nobody knows here in which of them they were named.
             mentions: if left == 0 {
-                room.num_unread_mentions()
+                room.num_unread_mentions() + u64::from(rooms::has_missed_call(room).await)
             } else {
                 0
             },

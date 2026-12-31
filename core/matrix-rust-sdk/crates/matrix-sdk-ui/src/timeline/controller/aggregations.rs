@@ -604,10 +604,16 @@ pub(crate) struct Aggregations {
 }
 
 impl Aggregations {
-    /// Clear all the known aggregations from all the mappings.
+    /// Clear all the known aggregations from all the mappings, but for our own
+    /// ones that haven't been sent yet: only the send queue has those, and
+    /// nobody asks it again.
     pub fn clear(&mut self) {
-        self.related_events.clear();
-        self.inverted_map.clear();
+        self.related_events.retain(|_, all| {
+            all.retain(|one| one.is_local());
+            !all.is_empty()
+        });
+        let waiting: Vec<_> = self.related_events.values().flatten().map(|one| &one.own_id).collect();
+        self.inverted_map.retain(|own_id, _| waiting.contains(&own_id));
         self.pending_beacon_stops.clear();
     }
 

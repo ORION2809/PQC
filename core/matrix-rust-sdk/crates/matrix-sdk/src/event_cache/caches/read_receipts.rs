@@ -225,7 +225,9 @@ impl ReadReceiptsExt for ReadReceipts {
         }
 
         let mut has_notify = false;
-        let mut has_mention = false;
+        // A call names everybody, so that it rings. It names nobody in what somebody wrote, and once
+        // it's over the messages after it would seem to.
+        let mut has_mention = is_call(event.raw());
 
         let Some(actions) = event.push_actions() else {
             return;
@@ -526,7 +528,7 @@ where
             }
             // Try to find an implicit read receipt (i.e. an event sent by the
             // current user).
-            else if event.sender().as_deref() == Some(user_id) {
+            else if event.sender().as_deref() == Some(user_id) && shows_reading(event.raw()) {
                 trace!(implicit = %event_id, "found an implicit receipt; stopping search");
                 receipt = Some(event_id.to_owned());
             }
@@ -860,6 +862,42 @@ fn count_from(
     }
 
     Some(counts)
+}
+
+/// Whether somebody who sent this event had the messages before it in front of them.
+///
+/// Much goes out by itself, or from somewhere else in the app: a new name, a declined call, the
+/// deletion of a message whose time is over.
+pub fn shows_reading(event: &Raw<AnySyncTimelineEvent>) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Membership {
+        membership: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Before {
+        prev_content: Option<Membership>,
+    }
+
+    let kind = event.get_field::<String>("type").ok().flatten();
+    match kind.as_deref() {
+        Some(
+            "m.room.message" | "m.sticker" | "m.message" | "m.reaction" | "m.poll.start"
+            | "m.poll.response" | "m.poll.end" | "org.matrix.msc3381.poll.start"
+            | "org.matrix.msc3381.poll.response" | "org.matrix.msc3381.poll.end",
+        ) => true,
+        // What was said before somebody came isn't new to them. A new name is such an event too.
+        Some("m.room.member") => {
+            let before = event.get_field::<Before>("unsigned").ok().flatten();
+            let before = before.and_then(|unsigned| unsigned.prev_content?.membership);
+            before.as_deref() != Some("join")
+        }
+        _ => false,
+    }
+}
+
+fn is_call(event: &Raw<AnySyncTimelineEvent>) -> bool {
+    let kind = event.get_field::<String>("type").ok().flatten();
+    matches!(kind.as_deref(), Some("m.rtc.notification" | "org.matrix.msc4075.rtc.notification"))
 }
 
 /// Is the event worth marking a timeline as unread?
@@ -1467,6 +1505,31 @@ mod tests {
         assert!(receipt.is_none());
         // And there are no pending receipts.
         assert!(pending_receipts.is_empty());
+    }
+
+    #[test]
+    fn test_only_what_a_person_wrote_shows_that_they_read() {
+        use serde_json::json;
+
+        let shows = |event: serde_json::Value| {
+            super::shows_reading(&ruma::serde::Raw::new(&event).unwrap().cast_unchecked())
+        };
+        let member = |unsigned| {
+            json!({
+                "type": "m.room.member", "state_key": "@me:a.b",
+                "content": { "membership": "join" }, "unsigned": unsigned,
+            })
+        };
+
+        assert!(shows(json!({ "type": "m.room.message", "content": {} })));
+        assert!(shows(json!({ "type": "m.reaction", "content": {} })));
+        assert!(shows(member(json!({}))));
+        assert!(shows(member(json!({ "prev_content": { "membership": "invite" } }))));
+        assert!(!shows(member(json!({ "prev_content": { "membership": "join" } }))));
+        assert!(!shows(json!({ "type": "m.room.redaction", "content": {} })));
+        assert!(!shows(json!({ "type": "m.room.power_levels", "state_key": "", "content": {} })));
+        assert!(!shows(json!({ "type": "org.matrix.msc4310.rtc.decline", "content": {} })));
+        assert!(!shows(json!({ "type": "m.room.encrypted", "content": {} })));
     }
 
     #[test]

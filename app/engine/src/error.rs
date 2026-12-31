@@ -136,7 +136,10 @@ fn from_http(error: &matrix_sdk::HttpError) -> Error {
         }
         Some(ErrorKind::NotFound) => Error::new("not_found", "The server doesn’t know that."),
         Some(_) if is_in_trouble(error) => trouble(),
-        Some(kind) => answered(kind.errcode().as_str()),
+        Some(kind) => match kind.errcode().as_str() {
+            code if code.starts_with("M_PASSWORD_") => weak(code),
+            code => answered(code),
+        },
         // The server is started again, or down, and what stands before it says so.
         None if error.is_from_the_gate() => Error::new("offline", "The server can’t be reached."),
         // An answer that isn't Matrix isn't a lost connection: something in
@@ -167,6 +170,22 @@ fn says_full(words: &str) -> bool {
 }
 
 /// The server can write anything there, also a sentence that the app would then seem to say.
+/// What a server with rules of its own for passwords wants.
+fn weak(code: &str) -> Error {
+    let words = match code {
+        "M_PASSWORD_TOO_SHORT" => "The server wants a longer password.",
+        "M_PASSWORD_NO_DIGIT" => "The server wants a digit in the password.",
+        "M_PASSWORD_NO_UPPERCASE" => "The server wants a capital letter in the password.",
+        "M_PASSWORD_NO_LOWERCASE" => "The server wants a small letter in the password.",
+        "M_PASSWORD_NO_SYMBOL" => "The server wants a sign like ! or ? in the password.",
+        "M_PASSWORD_IN_DICTIONARY" => {
+            "Too many people use that password. The server wants another one."
+        }
+        _ => "The server wants a stronger password.",
+    };
+    Error::new("weak_password", words)
+}
+
 fn answered(code: &str) -> Error {
     let plain = |one: char| one.is_ascii_uppercase() || one.is_ascii_digit() || one == '_';
     let words = if code.len() <= 40 && code.chars().all(plain) {

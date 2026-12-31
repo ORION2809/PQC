@@ -31,6 +31,10 @@ pub(crate) const TIMER: &str = "io.github.orion2809.timer";
 const NEW_TIMER: &str = "io.github.orion2809.new_timer";
 /// Followed by the chat.
 const SAID: &str = "nacre.timer.";
+/// Followed by the chat. What was said there one after the other.
+const ALL_SAID: &str = "nacre.timers.";
+/// Nobody needs more to know why an old message is gone.
+const MOST_KEPT: usize = 40;
 /// More than this isn't believed, in milliseconds. A word from the future could never be changed.
 const CLOCKS_DIFFER: u64 = 10 * 60 * 1000;
 
@@ -43,6 +47,10 @@ pub(crate) struct Said {
 }
 
 impl Said {
+    pub(crate) fn is(&self, seconds: u64) -> bool {
+        self.seconds == seconds
+    }
+
     fn is_news(&self, before: Option<&Self>, now: u64) -> bool {
         self.at <= now.saturating_add(CLOCKS_DIFFER)
             && before.is_none_or(|before| before.at < self.at)
@@ -63,6 +71,48 @@ async fn said_in(client: &Client, room: &RoomId) -> Result<Option<Said>> {
     Ok(saved.and_then(|saved| serde_json::from_slice(&saved).ok()))
 }
 
+async fn all_said(client: &Client, room: &RoomId) -> Vec<Said> {
+    let key = format!("{ALL_SAID}{room}").into_bytes();
+    let saved = client.state_store().get_custom_value(&key).await;
+    let saved = saved.ok().flatten();
+    saved
+        .and_then(|saved| serde_json::from_slice(&saved).ok())
+        .unwrap_or_default()
+}
+
+/// Only what explains why something is gone, so nothing fails if it can't be saved.
+async fn keep(client: &Client, room: &RoomId, new: impl IntoIterator<Item = Said>) {
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = TURN.lock().await;
+    let mut all = all_said(client, room).await;
+    let before = all.len();
+    for said in new {
+        if !all.iter().any(|one| one.at == said.at) {
+            all.push(said);
+        }
+    }
+    if all.len() == before {
+        return;
+    }
+    all.sort_by_key(|said| said.at);
+    all.drain(..all.len().saturating_sub(MOST_KEPT));
+    if let Ok(all) = serde_json::to_vec(&all) {
+        let key = format!("{ALL_SAID}{room}").into_bytes();
+        let _ = client.state_store().set_custom_value(&key, all).await;
+    }
+}
+
+/// After how many seconds a message went that was written at this time, or zero if they stayed then.
+/// Nothing if this device doesn't know.
+pub(crate) async fn held_at(room: &Room, written: u64) -> Option<u64> {
+    held_in(&all_said(&room.client(), room.room_id()).await, written)
+}
+
+fn held_in(all: &[Said], written: u64) -> Option<u64> {
+    let last = all.iter().rev().find(|said| said.at <= written)?;
+    Some(last.seconds.min(LONGEST))
+}
+
 async fn note(room: &Room, said_now: Said) -> Result<bool> {
     hear(&room.client(), room.room_id(), said_now).await
 }
@@ -71,9 +121,11 @@ async fn note(room: &Room, said_now: Said) -> Result<bool> {
 pub(crate) async fn hear(client: &Client, room: &RoomId, said_now: Said) -> Result<bool> {
     static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = TURN.lock().await;
-    if !said_now.is_news(said_in(client, room).await?.as_ref(), there()) {
+    let before = said_in(client, room).await?;
+    if !said_now.is_news(before.as_ref(), there()) {
         return Ok(false);
     }
+    keep(client, room, before.into_iter().chain([said_now.clone()])).await;
     let said_now = serde_json::to_vec(&said_now)?;
     client
         .state_store()
@@ -151,14 +203,34 @@ pub(crate) async fn read<'a>(
     }
     let mut newest = said(room).await?;
     let mut is_news = false;
+    // Messages from before the last change say what held then. A new device has it only from them.
+    let known = all_said(&room.client(), room.room_id()).await;
+    let mut looked_at: Vec<u64> = known.iter().map(|said| said.at).collect();
+    let mut earlier = Vec::new();
     for (info, said) in all {
+        if newest.as_ref().is_some_and(|newest| said.at < newest.at) {
+            if !looked_at.contains(&said.at) {
+                looked_at.push(said.at);
+                if crate::names::is_from_them(&room.client(), info).await
+                    && may_set(room, &info.sender).await
+                {
+                    earlier.push(said);
+                }
+            }
+            continue;
+        }
         if said.is_news(newest.as_ref(), there())
             && crate::names::is_from_them(&room.client(), info).await
             && may_set(room, &info.sender).await
         {
-            newest = Some(said);
+            earlier.extend(newest.replace(said));
             is_news = true;
         }
+    }
+    if !earlier.is_empty() {
+        // Without the newest, an earlier one would seem to hold until now.
+        let all = earlier.into_iter().chain(newest.clone());
+        keep(&room.client(), room.room_id(), all).await;
     }
     match newest.filter(|_| is_news) {
         Some(said) => note(room, said).await,
@@ -240,11 +312,24 @@ pub(crate) async fn forget(room: &Room) {
         .state_store()
         .remove_custom_value(&key(room.room_id()))
         .await;
+    let all = format!("{ALL_SAID}{}", room.room_id()).into_bytes();
+    let _ = client.state_store().remove_custom_value(&all).await;
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{AtTheServer, Said, what_counts};
+    use super::{AtTheServer, Said, held_in, what_counts};
+
+    #[test]
+    fn an_old_message_went_after_the_time_of_then() {
+        let all = [(20, 100), (0, 200), (604_800, 300)];
+        let all = all.map(|(seconds, at)| Said { seconds, at });
+        assert_eq!(held_in(&all, 99), None);
+        assert_eq!(held_in(&all, 100), Some(20));
+        assert_eq!(held_in(&all, 250), Some(0));
+        assert_eq!(held_in(&all, 900), Some(604_800));
+        assert_eq!(held_in(&[], 900), None);
+    }
 
     #[test]
     fn the_server_alone_can_only_make_it_shorter() {

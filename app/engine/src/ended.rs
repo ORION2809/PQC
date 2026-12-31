@@ -87,7 +87,13 @@ pub(crate) async fn mark(room: &Room, items: impl Iterator<Item = &mut Value>) {
             && let Some(event) = item["reply"]["event"].as_str()
             && let Ok(event) = OwnedEventId::try_from(event)
         {
-            if let Some(end) = end_of(&room.client(), &event).await {
+            let mut end = end_of(&room.client(), &event).await;
+            if end.is_none()
+                && let Some(times) = times_of(room, &event).await
+            {
+                end = guess(&times, how_long(room, &times, &mut lasts).await);
+            }
+            if let Some(end) = end {
                 item["reply"]["expires_at"] = json!(end);
             } else if !is_proven(room, &event).await {
                 item["reply"]["content"]["unproven"] = json!(true);
@@ -103,10 +109,7 @@ pub(crate) async fn mark(room: &Room, items: impl Iterator<Item = &mut Value>) {
         let mut end = end_of(&room.client(), &event).await;
         if end.is_none() {
             // This device never saw the message.
-            if lasts.is_none() {
-                lasts = Some(rooms::disappearing(room).await);
-            }
-            end = guess(item, lasts.flatten());
+            end = guess(item, how_long(room, item, &mut lasts).await);
         }
         if let Some(end) = end {
             item["expires_at"] = json!(end);
@@ -114,6 +117,28 @@ pub(crate) async fn mark(room: &Room, items: impl Iterator<Item = &mut Value>) {
             item["unproven"] = json!(true);
         }
     }
+}
+
+/// How long messages stayed when this one was written, or else how long they stay now.
+async fn how_long(room: &Room, item: &Value, lasts: &mut Option<Option<u64>>) -> Option<u64> {
+    if let Some(written) = item["at"].as_u64()
+        && let Some(held) = crate::timer::held_at(room, written).await
+    {
+        return (held > 0).then_some(held);
+    }
+    if lasts.is_none() {
+        *lasts = Some(rooms::disappearing(room).await);
+    }
+    lasts.flatten()
+}
+
+/// When a message that an answer quotes was written and deleted.
+async fn times_of(room: &Room, id: &EventId) -> Option<Value> {
+    let event = on_this_device(room, id).await?;
+    let unsigned = event.raw().get_field::<Value>("unsigned").ok()??;
+    let deleted_at = unsigned["redacted_because"]["origin_server_ts"].as_u64()?;
+    let at = event.raw().get_field::<u64>("origin_server_ts").ok()??;
+    Some(json!({ "at": at, "deleted_at": deleted_at }))
 }
 
 /// Whether more than the server says that a message was deleted. The app only takes the words off one

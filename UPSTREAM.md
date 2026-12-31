@@ -145,6 +145,8 @@ Changed:
 - `crates/matrix-sdk-ui/src/sync_service.rs`
 - `crates/matrix-sdk-ui/src/timeline/controller/aggregations.rs`
 - `crates/matrix-sdk-ui/src/timeline/controller/mod.rs`
+- `crates/matrix-sdk-ui/src/timeline/controller/state.rs`
+- `crates/matrix-sdk-ui/src/timeline/controller/state_transaction.rs`
 - `crates/matrix-sdk-ui/src/timeline/event_handler.rs`
 - `crates/matrix-sdk-ui/src/timeline/event_item/content/reply.rs`
 - `crates/matrix-sdk-ui/src/timeline/futures.rs`

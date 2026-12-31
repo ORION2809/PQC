@@ -497,7 +497,7 @@ function AccountPage() {
         setBusy(false)
       }}>
         <Field label="Password now" error={problem?.code === 'wrong_password' ? 'That isn’t your password.' : null}>{(id) => <input id={id} type="password" value={old} onChange={(event) => setOld(event.target.value)} autoComplete="current-password" required />}</Field>
-        <Field label="New password" hint="At least 10 characters." error={problem && !['wrong_password', 'different'].includes(problem.code) ? problem.text : null}>{(id) => <input id={id} type="password" value={next} onChange={(event) => setNext(event.target.value)} autoComplete="new-password" minLength={10} required />}</Field>
+        <Field label="New password" hint="At least 10 characters." error={problem && !['wrong_password', 'different'].includes(problem.code) ? problem.text : null}>{(id) => <input id={id} type="password" value={next} onChange={(event) => setNext(event.target.value)} autoComplete="new-password" minLength={10} maxLength={512} required />}</Field>
         <Field label="Again" error={problem?.code === 'different' ? problem.text : null}>{(id) => <input id={id} type="password" value={again} onChange={(event) => setAgain(event.target.value)} autoComplete="new-password" required />}</Field>
         <Switch label="Sign out my other devices" hint="Turn this on if someone may know your password. Those devices clear everything they hold." on={others} onChange={setOthers} />
         <Button type="submit" busy={busy}>Change password</Button>

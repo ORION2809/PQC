@@ -23,12 +23,12 @@ const SAID = new Set(['timeline.send', 'timeline.send_file', 'timeline.edit'])
 const SET = new Set(['rooms.pin', 'rooms.mute', 'rooms.archive', 'rooms.mark_unread', 'rooms.change', 'rooms.set_role', 'people.block', 'account.set_profile', 'trust.rename_device'])
 
 /** Commands with the same queue go one after the other, and all others at once. */
-export function queueOf(command: string, args: { room?: string; user?: string; device?: string }): string | null {
+export function queueOf(command: string, args: { room?: string; user?: string; device?: string; event?: string | null; transaction?: string | null; key?: string }): string | null {
   if (SET.has(command)) return [command, args.room ?? '', args.user ?? args.device ?? ''].join(' ')
   if (!args.room) return null
   if (SAID.has(command)) return args.room
-  // Taking a reaction back waits for the server, and the engine gives one by itself. Messages don't wait for that.
-  if (command === 'timeline.react') return `react ${args.room}`
+  // Taking a reaction back waits for the server. Nothing else waits for that, no other reaction either.
+  if (command === 'timeline.react') return `react ${args.room} ${args.event ?? args.transaction ?? ''} ${args.key ?? ''}`
   // Drafts have a queue of their own: they're saved while a message is still on its way.
   return command === 'timeline.save_draft' ? `draft ${args.room}` : null
 }

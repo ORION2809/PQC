@@ -396,6 +396,20 @@ impl Engine {
                     });
                     client.send(request).await.map(drop).map_err(wrong_password)
                 };
+                // The server says whether it takes the new password before it asks for the old one. The
+                // other devices clear themselves when they're signed out, and that would be for nothing.
+                let mut is_changed = false;
+                if sign_out_others {
+                    let request = assign!(change_password::v3::Request::new(new.clone()), {
+                        logout_devices: false,
+                    });
+                    match client.send(request).await {
+                        Ok(_) => is_changed = true,
+                        Err(error) if error.as_uiaa_response().is_some() => (),
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                let old = if is_changed { new.clone() } else { old };
                 // First, because the app can be closed between the two, and then nobody would hear
                 // that whoever knew the old password is still in.
                 if sign_out_others {
@@ -687,6 +701,7 @@ impl Engine {
             "user_id": client.user_id(),
             "device_id": client.device_id(),
             "server": client.homeserver(),
+            "recovery_made": protection.phase() == "needs_recovery" && self.made_recovery(client).await,
             "protection": protection,
             "new_devices": crate::devices::to_ask_about(client).await?,
             "connection": connection_name(&active.sync.state().get()),
@@ -931,7 +946,19 @@ impl Engine {
             }
             let info = match error.as_uiaa_response() {
                 Some(info) if !last => info,
-                _ => return Err(error.into()),
+                _ => {
+                    return Err(match Error::from(error) {
+                        error if error.code == "forbidden" => Error::new(
+                            "no_new_accounts",
+                            "This server doesn’t let people make accounts. Ask whoever runs it for one.",
+                        ),
+                        error if error.code == "name_taken" => Error::new(
+                            "name_taken",
+                            "That username is taken. If it’s yours, sign in instead.",
+                        ),
+                        error => error,
+                    });
+                }
             };
             if code_given && info.auth_error.is_some() {
                 keep(None);
@@ -1254,6 +1281,7 @@ impl Engine {
             starting: Default::default(),
             listed: Default::default(),
             names: Default::default(),
+            renamed: Default::default(),
             may_have: Default::default(),
             reads: crate::reads::Reads::load(&client).await,
             tasks: Default::default(),
@@ -1527,6 +1555,7 @@ impl Engine {
                     let asks = client.clone();
                     tokio::spawn(async move { drop(asks.load_or_fetch_max_upload_size().await) });
                     if let Some(active) = weak.upgrade() {
+                        engine.bring_history(&active);
                         let (there, account) = (engine.clone(), weak.clone());
                         active.spawn(async move {
                             // It runs again a moment before the server's first answer, and only that

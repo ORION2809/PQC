@@ -387,8 +387,16 @@ impl Engine {
                         return Err(Error::new("forbidden", NOT_YOURS_TO_CHANGE));
                     }
                     timer::set(&room, seconds).await?;
-                    room.send_state_event_raw(DISAPPEARING, "", json!({ "seconds": seconds }))
-                        .await?;
+                    // From here on it holds. So this doesn't fail any more: the server hears of it as
+                    // soon as it can, and then the chat says it too.
+                    let setting = json!({ "seconds": seconds });
+                    let said = room.send_state_event_raw(DISAPPEARING, "", setting);
+                    if let Err(error) = crate::error::soon(said).await {
+                        if !error.is_for_now() {
+                            return Err(error);
+                        }
+                        active.spawn(say_how_long(room.clone(), seconds));
+                    }
                 }
                 done()
             }
@@ -539,6 +547,7 @@ impl Engine {
                 let Query { query } = parse(args)?;
                 let query = query.trim();
                 let mut people: Vec<Value> = Vec::new();
+                let mut more = false;
                 if let Some(user) = address(query) {
                     // A full address also finds people the directory hides.
                     match client.account().fetch_user_profile_of(&user).await {
@@ -581,7 +590,9 @@ impl Engine {
                         },
                     }
                 } else if !query.is_empty() {
-                    for user in client.search_users(query, 20).await?.results {
+                    let found = client.search_users(query, 50).await?;
+                    more = found.limited;
+                    for user in found.results {
                         if Some(&*user.user_id) != client.user_id() {
                             people.push(json!({
                                 "user_id": user.user_id,
@@ -591,7 +602,7 @@ impl Engine {
                         }
                     }
                 }
-                Some(json!({ "people": people }))
+                Some(json!({ "people": people, "more": more }))
             }
             "people.block" => {
                 #[derive(Deserialize)]
@@ -760,6 +771,35 @@ impl Engine {
         });
     }
 
+    fn watch_first_list(&self, active: &Arc<Active>) {
+        let (engine, account) = (self.clone(), Arc::downgrade(active));
+        let mut state = active.sync.room_list_service().state();
+        active.spawn(async move {
+            use matrix_sdk_ui::room_list_service::State;
+            let Some(true) = (match account.upgrade() {
+                Some(active) => Some(!has_list_come(&active).await),
+                None => None,
+            }) else {
+                return;
+            };
+            let mut now = state.get();
+            while !matches!(now, State::SettingUp | State::Running) {
+                match state.next().await {
+                    Some(next) => now = next,
+                    None => return,
+                }
+            }
+            let Some(active) = account.upgrade() else {
+                return;
+            };
+            let store = active.client.state_store();
+            let _ = store.set_custom_value(LIST_CAME, b"yes".to_vec()).await;
+            if let Ok(list) = room_list(&active).await {
+                engine.emit("rooms.list", list);
+            }
+        });
+    }
+
     async fn out_of_the_archive(&self, active: &Arc<Active>, room: &Room) -> Result<()> {
         if !aside::is(room, What::Archived) {
             return Ok(());
@@ -812,7 +852,7 @@ impl Engine {
                             }
                         }
                         if let Some(active) = weak.upgrade() {
-                            engine.somebody_has_a_name(&active).await;
+                            engine.somebody_has_a_name(&active);
                         }
                     });
                 }
@@ -820,6 +860,7 @@ impl Engine {
     }
 
     pub(crate) fn watch_rooms(&self, active: &Arc<Active>) {
+        self.watch_first_list(active);
         self.watch_muted(active);
         self.watch_timers(active);
         self.watch_deleted(active);
@@ -1354,6 +1395,16 @@ pub(crate) async fn room_list(active: &Active) -> Result<Value> {
     list(active, None).await
 }
 
+/// The first answer of the server with chats in it has come to this device. Until then an empty list
+/// means nothing.
+const LIST_CAME: &[u8] = b"nacre.list.came";
+
+async fn has_list_come(active: &Active) -> bool {
+    let store = active.client.state_store();
+    // If the disk can't say, it's as it was.
+    !matches!(store.get_custom_value(LIST_CAME).await, Ok(None))
+}
+
 /// Whether a message only failed once more to go out, for want of a connection.
 fn is_only_a_try(
     update: &RoomSendQueueUpdate,
@@ -1545,7 +1596,8 @@ async fn list(active: &Active, changed: Option<&BTreeSet<OwnedRoomId>>) -> Resul
     let mut rooms = chats;
     rooms.retain(|room| !room.is_null());
     rooms.sort_by_key(|room| std::cmp::Reverse(room["at"].as_u64().unwrap_or(0)));
-    Ok(json!({ "rooms": rooms, "order": order }))
+    let comes = rooms.is_empty() && !has_list_come(active).await;
+    Ok(json!({ "rooms": rooms, "order": order, "comes": comes }))
 }
 
 /// Whether the server has nothing more to say about a chat that this user was in. To whoever was
@@ -1664,14 +1716,10 @@ async fn summary(room: &Room) -> Value {
         _ => false,
     };
 
-    // A muted chat names nobody, so a call that nobody answered has to be found another way.
-    let missed = muted && !over && preview["content"]["kind"] == "call" && preview["own"] != true;
     let mentions = if over {
         0
-    } else if missed && is_after_what_was_read(room, at).await {
-        1
     } else {
-        room.num_unread_mentions()
+        room.num_unread_mentions() + u64::from(is_missed_call(room, &preview, at).await)
     };
 
     json!({
@@ -1699,6 +1747,22 @@ async fn summary(room: &Room) -> Value {
         "at": at.map(crate::disappearing::sane),
         "quiet": quiet,
     })
+}
+
+/// Whether the last thing in a chat is a call that nobody here has seen. It isn't one of the unread
+/// messages.
+async fn is_missed_call(room: &Room, preview: &Value, at: Option<u64>) -> bool {
+    let declined = preview["content"]["declined_by"].as_array();
+    preview["content"]["kind"] == "call"
+        && preview["own"] != true
+        && !declined.is_some_and(|all| all.iter().any(|user| *user == *room.own_user_id().as_str()))
+        && is_after_what_was_read(room, at).await
+        && !crate::calls::was_in_one_since(room, at.unwrap_or_default()).await
+}
+
+pub(crate) async fn has_missed_call(room: &Room) -> bool {
+    let (preview, at) = preview(room).await;
+    is_missed_call(room, &preview, at).await
 }
 
 async fn is_after_what_was_read(room: &Room, at: Option<u64>) -> bool {
@@ -1798,6 +1862,27 @@ async fn members_within(room: &Room, wait: Duration) -> Result<Vec<RoomMember>> 
         }
     }
     Ok(room.members_no_sync(RoomMemberships::ACTIVE).await?)
+}
+
+/// The people have said how long messages stay, and only the server's own setting is missing.
+async fn say_how_long(room: Room, seconds: u64) {
+    for wait in [2, 5, 10, 30, 60, 300, 900] {
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        // Somebody can have set it anew meanwhile.
+        if timer::said(&room)
+            .await
+            .ok()
+            .flatten()
+            .is_none_or(|said| !said.is(seconds))
+        {
+            return;
+        }
+        let said = room.send_state_event_raw(DISAPPEARING, "", json!({ "seconds": seconds }));
+        match crate::error::soon(said).await {
+            Err(error) if error.is_for_now() => (),
+            _ => return,
+        }
+    }
 }
 
 const FOR_TWO: &str = "nacre.for_two.";
@@ -1973,6 +2058,8 @@ async fn is_for_two(room: &Room) -> bool {
 pub(crate) async fn came_after(
     room: &Room,
     message: &matrix_sdk::ruma::EventId,
+    // Before it's asked once more, right before it goes out.
+    soon: bool,
 ) -> Result<Vec<OwnedUserId>> {
     if is_direct(room).await {
         return Ok(vec![]);
@@ -1982,7 +2069,11 @@ pub(crate) async fn came_after(
     };
     // By the clock of this device until the server has given the message back.
     let sent: u64 = message.timestamp().map_or(0, |at| at.get().into());
-    let people = members(room).await?.into_iter();
+    let people = match soon {
+        true => members_soon(room).await?,
+        false => members(room).await?,
+    };
+    let people = people.into_iter();
     let newer: BTreeMap<OwnedUserId, u64> = people
         .filter(|member| member.user_id() != room.own_user_id())
         .filter_map(|member| {
@@ -2555,7 +2646,14 @@ async fn which_admins_go(room: &Room) -> Result<Vec<OwnedUserId>> {
     let (list, there) = tokio::join!(newest_roles(room), room.client().send(there));
     let (list, there) = (list?, there?);
     let own = room.own_user_id();
-    let is_other = |user: &OwnedUserId| user != own && may_change_roles(&list, user);
+    // Whoever made the group may do everything, and in newer ones no list says so.
+    let members = members(room).await?;
+    let made_it = |user: &UserId| {
+        let known = members.iter().find(|member| member.user_id() == user);
+        known.is_some_and(|member| member.power_level() == UserPowerLevel::Infinite)
+    };
+    let is_other =
+        |user: &OwnedUserId| user != own && (may_change_roles(&list, user) || made_it(user));
     let admins: Vec<_> = there.joined.into_keys().filter(is_other).collect();
     if admins.is_empty() || !may_oneself(room, &list, GOES).await {
         return Ok(Vec::new());

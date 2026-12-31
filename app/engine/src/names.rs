@@ -11,7 +11,11 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    sync::{LazyLock, RwLock},
+    sync::{
+        Arc, LazyLock, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -375,14 +379,40 @@ pub(crate) fn is_that_picture(
     }
 }
 
+/// When the interface last heard that somebody has a new name.
+#[derive(Default)]
+pub(crate) struct Renamed {
+    is_coming: AtomicBool,
+    last: std::sync::Mutex<Option<Instant>>,
+}
+
 impl Engine {
     /// The interface shows it at once: in the list of chats, and to whoever looks at one.
-    pub(crate) async fn somebody_has_a_name(&self, active: &Active) {
-        self.emit("trust.identities", json!({ "people": [] }));
-        match crate::rooms::room_list(active).await {
-            Ok(list) => self.emit("rooms.list", list),
-            Err(error) => tracing::warn!("The list of chats has the old names: {error}"),
+    ///
+    /// A new device hears of everybody one after the other, and the list of all chats can take seconds.
+    /// So nobody waits for it, and it comes once for all who have a name since the last one.
+    pub(crate) fn somebody_has_a_name(&self, active: &Arc<Active>) {
+        const PAUSE: Duration = Duration::from_secs(3);
+        if active.renamed.is_coming.swap(true, Ordering::SeqCst) {
+            return;
         }
+        let (engine, weak) = (self.clone(), Arc::downgrade(active));
+        active.spawn(async move {
+            let last = weak
+                .upgrade()
+                .and_then(|active| *active.renamed.last.lock().expect("not poisoned"));
+            if let Some(last) = last {
+                tokio::time::sleep(PAUSE.saturating_sub(last.elapsed())).await;
+            }
+            let Some(active) = weak.upgrade() else { return };
+            active.renamed.is_coming.store(false, Ordering::SeqCst);
+            engine.emit("trust.identities", json!({ "people": [] }));
+            match crate::rooms::room_list(&active).await {
+                Ok(list) => engine.emit("rooms.list", list),
+                Err(error) => tracing::warn!("The list of chats has the old names: {error}"),
+            }
+            *active.renamed.last.lock().expect("not poisoned") = Some(Instant::now());
+        });
     }
 }
 

@@ -33,6 +33,8 @@ mod memory;
 mod outside;
 mod saving;
 mod secret;
+#[cfg(all(feature = "test-driver", target_os = "android"))]
+mod to_the_log;
 
 use nacre_engine::Engine;
 use serde_json::Value;
@@ -245,24 +247,33 @@ pub fn run() {
     #[cfg(debug_assertions)]
     let filter = tracing_subscriber::EnvFilter::try_from_env("NACRE_LOG").unwrap_or(filter);
     let words = tracing_subscriber::fmt().with_env_filter(filter);
-    // What an iPhone app says on its standard output doesn't get to whoever tests it.
-    #[cfg(all(feature = "test-driver", debug_assertions))]
-    if let Some(file) = std::env::var_os("NACRE_LOG_FILE").and_then(|file| {
-        // An iPhone app may write only into its own folders.
-        let own = std::env::temp_dir().join("nacre-engine.txt");
-        std::fs::File::create(file)
-            .or_else(|_| std::fs::File::create(own))
-            .ok()
-    }) {
-        words
-            .with_ansi(false)
-            .with_writer(std::sync::Mutex::new(file))
-            .init();
-    } else {
+    // Android throws away what an app says on its standard output.
+    #[cfg(all(feature = "test-driver", target_os = "android"))]
+    words
+        .with_ansi(false)
+        .with_writer(to_the_log::Log::default)
+        .init();
+    #[cfg(not(all(feature = "test-driver", target_os = "android")))]
+    {
+        // What an iPhone app says on its standard output doesn't get to whoever tests it.
+        #[cfg(all(feature = "test-driver", debug_assertions))]
+        if let Some(file) = std::env::var_os("NACRE_LOG_FILE").and_then(|file| {
+            // An iPhone app may write only into its own folders.
+            let own = std::env::temp_dir().join("nacre-engine.txt");
+            std::fs::File::create(file)
+                .or_else(|_| std::fs::File::create(own))
+                .ok()
+        }) {
+            words
+                .with_ansi(false)
+                .with_writer(std::sync::Mutex::new(file))
+                .init();
+        } else {
+            words.init();
+        }
+        #[cfg(not(all(feature = "test-driver", debug_assertions)))]
         words.init();
     }
-    #[cfg(not(all(feature = "test-driver", debug_assertions)))]
-    words.init();
 
     let context = tauri::generate_context!();
     #[cfg(debug_assertions)]

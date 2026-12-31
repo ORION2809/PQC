@@ -10,7 +10,7 @@ import { countsAsUnread, gist, isBubble, people, day, keysOf, withDays, OVER, sh
 import { twins } from '../names'
 import { goesInOrOut, howCallsEnded } from '../ended'
 import { inView, isCovered, OPEN_WINDOWS } from '../system'
-import { type Absence, absences, answerOf, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, keepAnswer, keepDraft, lastSleep, loadOlder, markRead, NEW_AT_MOST, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, wantedEvent } from '../store'
+import { type Absence, absences, answerOf, app, attempt, cameAsleep, chats, connection, draftOf, followed, identities, keepAnswer, keyNews, keepDraft, lastSleep, loadOlder, markRead, NEW_AT_MOST, openChat, openRoom, say, shorten, stillWaits, today, typing, useOne, usePart, useStore, waitingVoice, wantedEvent } from '../store'
 import type { Item, RoomInfo, RoomSummary } from '../types'
 import { Details } from './Details'
 
@@ -47,12 +47,25 @@ function useAsking<Answer>(question: () => Promise<Answer>, take: (answer: Answe
   }, [inOrder, now])
 }
 
+/** Goes up when there's news about the keys or names of somebody in this chat. What it leads to asks about
+ *  everyone in it, and with two thousand people that takes seconds on a phone. */
+function useKeyNews(info: RoomInfo | null) {
+  const [seen, setSeen] = useState(0)
+  const there = useRef<Set<string> | null>(null)
+  there.current = useMemo(() => info && new Set(info.people.map((person) => person.user_id)), [info])
+  useEffect(() => identities.subscribe(() => {
+    const about = keyNews.get()
+    if (!about.length || !there.current || about.some((user) => there.current!.has(user))) setSeen((n) => n + 1)
+  }), [])
+  return seen
+}
+
 export function useRoomInfo(room: string) {
   const [info, setInfo] = useState<RoomInfo | null>(null)
-  const seen = useStore(identities)
+  const seen = useKeyNews(info)
   const load = useAsking(() => run<RoomInfo>('rooms.info', { room }), setInfo)
   useEffect(() => void load(), [room, load, seen])
-  return [info, load] as const
+  return [info, load, seen] as const
 }
 
 /** `again`: it isn't the identity that the user was told about before, and maybe asked them about.
@@ -61,18 +74,16 @@ export function useRoomInfo(room: string) {
 type ChangedPerson = { user: string; identity: string; again: boolean; otherwise?: boolean; own_device?: boolean }
 
 /** People in the chat whose security identity changed and wasn't looked at yet. */
-function useChanged(room: string) {
+function useChanged(room: string, seen: number) {
   const [changed, setChanged] = useState<ChangedPerson[]>([])
-  const seen = useStore(identities)
   const ask = useAsking(() => run<{ people: ChangedPerson[] }>('trust.changed', { room }), ({ people }) => setChanged(people))
   useEffect(() => void ask(), [room, seen, ask])
   return changed
 }
 
 /** People in a group whom nobody let in who belongs there. Only the server says that they’re in it. */
-function useStrangers(room: string, membersSeen?: number) {
+function useStrangers(room: string, seen: number, membersSeen?: number) {
   const [strangers, setStrangers] = useState<string[]>([])
-  const seen = useStore(identities)
   const ask = useAsking(() => run<{ people: string[] }>('rooms.strangers', { room }), ({ people }) => setStrangers(people))
   useEffect(() => void ask(), [room, seen, membersSeen, ask])
   return strangers
@@ -82,7 +93,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
   const chat = useOne(chats, room.id)
   const me = useStore(app).user_id!
   const writing = (useOne(typing, room.id) ?? []).filter((person) => person !== me)
-  const [info, reload] = useRoomInfo(room.id)
+  const [info, reload, seen] = useRoomInfo(room.id)
   const inThisCall = usePart(call, (now) => now?.room === room.id)
   /** Whoever is in the call already wants to see it again, or to show themselves, and not to hang up. */
   function callHere(video: boolean) {
@@ -92,7 +103,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
     if (video && now && !now.camera && now.status !== 'connecting') void attempt(setCamera(true))
   }
   const online = useStore(connection)
-  const changed = useChanged(room.id)
+  const changed = useChanged(room.id, seen)
   const [details, setDetails] = useState(false)
   // Someone pressed the notification of this chat, and on a phone its details cover it.
   useEffect(() => followed.subscribe(() => { if (isCovered()) setDetails(false) }), [])
@@ -143,7 +154,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
   // and a chat that was accepted a moment ago isn't known as one for two yet.
   // Who goes in or out of a call changes nothing there.
   const memberEvents = chat?.items.filter((item) => NOTES.includes(item.kind) && !goesInOrOut(item)).length
-  const strangers = useStrangers(room.id, memberEvents)
+  const strangers = useStrangers(room.id, seen, memberEvents)
   /** Whether the text box is there, and not one of the lines that stand in its place below. */
   const writable = !room.over && !(room.contact && (room.blocked || room.left)) && !changed.length && !strangers.length && room.encrypted && !keys.nobody
   useEffect(() => void reload(), [memberEvents, room.direct, room.people, room.name, room.avatar, details, reload])
@@ -174,7 +185,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
           <IconButton icon={Info} label="Chat details" aria-pressed={details} onClick={() => setDetails(!details)} />
         </header>
         {online === 'offline' && <p className="offline in-chat"><WifiOff size={15} aria-hidden /> Offline. Messages are sent when you’re back.</p>}
-        {room.in_call && !inThisCall && <OngoingCall room={room} nameOf={called} />}
+        {room.in_call && !inThisCall && <OngoingCall room={room} many={(info?.people.length ?? 0) > 100} nameOf={called} />}
         {!chat || chat.loading ? (
           <div className="timeline loading"><span className="spinner" aria-label="Loading messages" /></div>
         ) : chat.problem ? (
@@ -302,14 +313,15 @@ const between = (all: Absence[], before?: Item, after?: Item) =>
 /** The same when nothing was written since. */
 const sinceThen = (all: Absence[], last?: Item) => (last ? all.findLast(({ to }) => last.at < to) : undefined)
 
-function OngoingCall({ room, nameOf }: { room: RoomSummary; nameOf: (user: string) => string }) {
+function OngoingCall({ room, many, nameOf }: { room: RoomSummary; many: boolean; nameOf: (user: string) => string }) {
   const [there, setThere] = useState<string[]>([])
   useEffect(() => {
     const look = () => run<{ members: { user: string }[] }>('calls.members', { room: room.id }).then(({ members }) => setThere([...new Set(members.map(({ user }) => user))]), () => {})
     void look()
-    const again = setInterval(look, 4000)
+    // Everyone in the group is looked at for that.
+    const again = setInterval(() => document.hidden || void look(), many ? 20_000 : 4000)
     return () => clearInterval(again)
-  }, [room.id])
+  }, [room.id, many])
   const names = there.slice(0, 2).map((user) => nameOf(user)).join(there.length > 2 ? ', ' : ' and ')
   return (
     <div className="ongoing">
@@ -610,12 +622,13 @@ function Timeline({ room, details, items, atStart, writable, me, nameOf, called,
       saidRead.current = arrived && keyOf(arrived)
       void markRead(room.id)
     }
-    read()
-    // Whoever marks the open chat as unread and comes back to the window later hasn't read it once more.
+    // Whoever marks the open chat as unread and comes back to the window later, or closes the settings
+    // that lay over it, hasn't read it once more.
     const back = () => {
       if (!(atEnd && !covered && !wanted && inView() && arrived && saidRead.current === keyOf(arrived))) return read()
       away.current = false
     }
+    back()
     addEventListener('focus', back)
     document.addEventListener('visibilitychange', back)
     return () => {

@@ -578,6 +578,12 @@ await step(['V1', 'V3', 'P5'], 'A voice call rings, is answered, becomes a video
   await wait(400)
   await picture('mira', '09-calling')
   await picture('tomas', '09-ringing')
+  // It rings for 45 seconds, and a picture of an iPhone can take longer than that on a busy Mac.
+  if (!(await T.getByTestId('incoming').count())) {
+    await mira.button('Leave the call').click()
+    await mira.button('Voice call').click()
+    await T.getByTestId('incoming').waitFor()
+  }
   await tomas.button('Answer').click()
   await M.getByTestId('call-protected').waitFor()
   await T.getByTestId('call-protected').waitFor()

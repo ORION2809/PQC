@@ -131,6 +131,8 @@ jobs:
       - name: What came out
         if: always()
         run: |
+          mkdir -p ~/round/world/logs
+          grep -a '/nacre *(' ~/logcat.txt | sed 's/^[^)]*): //' > ~/round/world/logs/engine-ravi-android.log || true
           node tests/users/public.mjs ~/round
           grep -E 'FATAL|AndroidRuntime|ANR in' ~/logcat.txt | cut -c1-240 | tail -30 || true
           echo 'What the engine on the phone said:'

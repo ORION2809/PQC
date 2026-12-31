@@ -4,11 +4,12 @@
 //! wouldn't ring then, and their disappearing messages would go at once or much too late.
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
 use matrix_sdk::{Client, server_clock};
+use tokio::sync::broadcast;
 
 use crate::{Active, disappearing::now};
 
@@ -115,10 +116,19 @@ pub(crate) async fn start(client: &Client) {
     }
 }
 
+/// Told when the difference between the clocks is another one than before.
+static SET: LazyLock<broadcast::Sender<()>> = LazyLock::new(|| broadcast::channel(4).0);
+
+pub(crate) fn changes() -> broadcast::Receiver<()> {
+    SET.subscribe()
+}
+
 pub(crate) fn watch(active: &Arc<Active>) {
     let client = active.client.clone();
+    let weak = Arc::downgrade(active);
     active.spawn(async move {
         let mut saved = None;
+        let mut used = ahead();
         let mut latest_saved = 0;
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -133,6 +143,14 @@ pub(crate) fn watch(active: &Arc<Active>) {
                 }
             }
             let now = believed(server_clock::ahead());
+            if (used - now).abs() >= A_LITTLE {
+                used = now;
+                // What ends was reckoned with the other difference.
+                if let Some(active) = weak.upgrade() {
+                    active.reckon_endings_anew().await;
+                }
+                let _ = SET.send(());
+            }
             if server_clock::ahead().is_none()
                 || saved.is_some_and(|saved: i64| (saved - now).abs() < A_LITTLE)
             {

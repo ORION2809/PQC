@@ -7,7 +7,10 @@ import { portrait } from '../media'
 import { byName, pieces } from '../names'
 import { attempt, identities, leaving, openChat, openRoom, say, stillWaits, useStore } from '../store'
 import type { Keys, Person, RoomInfo, RoomSummary } from '../types'
-import { NobodyYet, PersonRow, usePeople } from './NewChat'
+import { NobodyYet, PersonRow, Said, usePeople } from './NewChat'
+
+/** Each brings its picture along, and in a group of two thousand that's a day's worth of data. */
+const MANY = 60
 
 export function useContact(user: string | undefined) {
   const [contact, setContact] = useState<{ known: boolean; verified: boolean; changed: boolean; keys: Keys | null; compared_before: boolean } | null>(null)
@@ -24,6 +27,7 @@ export function useContact(user: string | undefined) {
 
 export function Details({ room, info, onChange, onClose }: { room: RoomSummary; info: RoomInfo | null; onChange: () => Promise<void>; onClose: () => void }) {
   const [asked, setAsked] = useState(false)
+  const [all, setAll] = useState(false)
   const [asking, show] = useState<null | 'leave' | Person | { blocks: Person } | { steps: Person } | 'block' | 'rename' | 'invite' | 'timer'>(null)
   /** Counts the windows, because the same one can be opened twice. */
   const opened = useRef(0)
@@ -55,6 +59,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
   }
 
   const gone = info.direct || room.over
+  const everyone = [...info.people].sort((a, b) => Number(b.admin) - Number(a.admin) || byName(a.name ?? shortName(a.user_id), b.name ?? shortName(b.user_id)))
   const change = async (args: object) => {
     const changed = await attempt(run('rooms.change', { room: room.id, ...args }).then(() => true))
     await onChange()
@@ -112,7 +117,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
 
         {other && (
           <section className="card">
-            <Checked contact={contact} name={other.name ?? shortName(other.user_id)} asked={asked} compare={async () => { setAsked(true); await attempt(run('trust.verify', { user: other.user_id })); setAsked(false) }} />
+            <Checked contact={contact} verified={other.verified} name={other.name ?? shortName(other.user_id)} asked={asked} compare={async () => { setAsked(true); await attempt(run('trust.verify', { user: other.user_id })); setAsked(false) }} />
           </section>
         )}
         <section className="card">
@@ -123,7 +128,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           <section>
             <h4>{people(info.people.length)}</h4>
             {info.can.invite && <Row icon={UserPlus} title="Add people" onClick={() => setAsking('invite')} />}
-            {[...info.people].sort((a, b) => Number(b.admin) - Number(a.admin) || byName(a.name ?? shortName(a.user_id), b.name ?? shortName(b.user_id))).map((person) => (
+            {everyone.slice(0, all ? undefined : MANY).map((person) => (
               <PersonRow
                 key={person.user_id}
                 person={person}
@@ -135,6 +140,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
                 }}
               />
             ))}
+            {!all && everyone.length > MANY && <Row title={`Show all ${everyone.length}`} onClick={() => setAll(true)} />}
           </section>
         )}
         <section className="card">
@@ -228,7 +234,9 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
 }
 
 /** Whether the user compared pictures with this person, and whether they can. */
-function Checked({ contact, name, asked, compare }: { contact: ReturnType<typeof useContact>; name: string; asked: boolean; compare: () => void }) {
+function Checked({ contact, verified, name, asked, compare }: { contact: ReturnType<typeof useContact>; verified?: boolean; name: string; asked: boolean; compare: () => void }) {
+  // The server can take some seconds. What this device knows already doesn't wait for it.
+  if (!contact && verified) return <Row icon={ShieldCheck} title="Verified" hint="You compared pictures with this person." />
   const keys = contact?.keys
   if (keys === 'needs_update' || keys === 'incomplete') {
     return <Row icon={ShieldAlert} title={keys === 'incomplete' ? 'Security keys incomplete' : 'Needs the new version'} hint={keysMissing(keys, [name], true)} />
@@ -273,6 +281,7 @@ function Invite({ room, already, onClose }: { room: string; already: Person[]; o
     <Dialog title="Add people" onClose={onClose}>
       <p>They see what is written from now on, not what was said before.</p>
       <div className="search"><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Name or @name:server" aria-label="Find people" autoFocus autoCapitalize="none" /></div>
+      <Said people={people ?? null} lost={lost} query={query} />
       <div className="people">
         <NobodyYet people={found} lost={lost} />
         {people?.map((person) => (

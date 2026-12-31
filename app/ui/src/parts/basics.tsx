@@ -64,11 +64,20 @@ export function IconButton({ icon: Icon, label, look = '', size = 20, busy, onCl
 
 export function Field({ label, hint, error, children }: { label: string; hint?: ReactNode; error?: string | null; children: (id: string) => ReactNode }) {
   const id = useId()
+  const said = Boolean(error || hint)
+  useLayoutEffect(() => {
+    const field = document.getElementById(id)
+    if (!field) return
+    field.toggleAttribute('aria-invalid', false)
+    if (error) field.setAttribute('aria-invalid', 'true')
+    if (said) field.setAttribute('aria-describedby', `${id}-said`)
+    else field.removeAttribute('aria-describedby')
+  }, [id, Boolean(error), said])
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
       {children(id)}
-      {error ? <p className="field-error" role="alert">{error}</p> : hint ? <p className="field-hint">{hint}</p> : null}
+      {error ? <p id={`${id}-said`} className="field-error" role="alert">{error}</p> : hint ? <p id={`${id}-said`} className="field-hint">{hint}</p> : null}
     </div>
   )
 }
@@ -161,6 +170,21 @@ export function Dialog({ title, onClose, children, wide, footer }: { title: stri
     if (!matchMedia('(pointer: coarse)').matches) (dialog.querySelector<HTMLElement>(FIELDS) ?? dialog.querySelector<HTMLElement>('.dialog-body'))?.focus()
     return shut
   }, [])
+  // The button that was pressed can go with the page it stood on, and then what is typed next goes nowhere.
+  const had = useRef<Element | null>(null)
+  useEffect(() => {
+    const dialog = box.current!
+    const note = (event: FocusEvent) => { had.current = event.target as Element }
+    dialog.addEventListener('focusin', note)
+    return () => dialog.removeEventListener('focusin', note)
+  }, [])
+  useEffect(() => {
+    const dialog = box.current!
+    if (!had.current || had.current.isConnected || (document.activeElement && document.activeElement !== document.body)) return
+    had.current = null
+    const field = wide || matchMedia('(pointer: coarse)').matches ? null : dialog.querySelector<HTMLElement>(FIELDS)
+    ;(field ?? dialog.querySelector<HTMLElement>('.dialog-body'))?.focus({ preventScroll: true })
+  })
   return (
     <dialog
       ref={box}
