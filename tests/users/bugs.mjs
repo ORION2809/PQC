@@ -80,6 +80,8 @@ const secondCamera = (g) => g.page.evaluate(() => {
     const stream = await open(id(wish.video) === 'second' ? { ...wish, video: { ...wish.video, deviceId: undefined } } : wish); window.opened.push(...stream.getTracks()); return stream
   }
 })
+/** Where the last messages of a chat are, for each of these devices. */
+const lastOf = (room, ...all) => Promise.all(all.map(async (g) => [g.name, ...((await ask(g, 'timeline.open', { room })).items ?? []).slice(-4).map((one) => [one.kind, one.text?.slice(0, 24), one.state, one.problem].filter(Boolean).join(' '))]))
 const pressing = (one, name, ms) => until(async () => (await one.button(name).count()) && one.button(name).first().click({ timeout: 2000 }).then(() => true, () => false), ms)
 /** Someone and their contact compare pictures. Says whether they count as checked then. */
 const compared = async (first, other, room) => {
@@ -3925,7 +3927,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         await ben.enter(pair); await ben.move('say', { room: pair, text: 'for the notification' })
         const came = Boolean(await until(() => ann.page.evaluate(() => window.notes.length), 15_000))
         await ann.page.evaluate(() => { document.hasFocus = () => true })
-        if (!came) return { there: null, seen: { look: await ann.look(), rows: await ann.rooms(), kept: await ann.page.evaluate(() => ({ ...localStorage, hidden: document.hidden, permission: window.Notification.permission })) } }
+        if (!came) return { there: null, seen: { chat: await lastOf(pair, ann, ben), look: await ann.look(), rows: await ann.rooms(), kept: await ann.page.evaluate(() => ({ ...localStorage, hidden: document.hidden, permission: window.Notification.permission })) } }
         await settings(ann, 'App lock')
         await ann.page.getByLabel('Passcode', { exact: true }).fill(code); await ann.page.getByLabel('Again').fill(code); await ann.button('Turn on').click()
         await ann.button('Lock now').waitFor(); on = true
@@ -7415,7 +7417,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await ann.home()
       try {
         await ann.page.evaluate(() => { document.hasFocus = () => false }); await ask(ben, 'timeline.send', { room: group, text: `for all ${n}`, mentions: [] }); await ask(ben, 'timeline.send', { room: pair, text: `for you ${n}`, mentions: [] })
-        const said = () => ann.page.evaluate(() => window.notes.map((one) => one.body)); if (!await until(async () => (await said()).filter((one) => one.includes(`${n}`)).length >= 2, 20_000)) return { there: null, seen: await said() }
+        const said = () => ann.page.evaluate(() => window.notes.map((one) => one.body)); if (!await until(async () => (await said()).filter((one) => one.includes(`${n}`)).length >= 2, 20_000)) return { there: null, seen: { said: await said(), chat: await lastOf(group, ann, ben), row: (await ann.rooms()).find((one) => one.id === group) } }
         seen.said = (await said()).filter((one) => one.includes(`${n}`))
         return { there: !seen.said.some((one) => /^Ben.*: for all/.test(one)) || !seen.said.some((one) => one === `for you ${n}`), seen }
       } finally { await ann.reload(); await ann.home() }
@@ -7454,7 +7456,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       await ann.home(); const field = ann.page.locator('.chat-list input[type=search]'), shown = () => ann.page.locator('.chat-list .list-heading + ul .preview').allInnerTexts()
       try {
         // Filled again before the answer is there, the search begins anew.
-        if (!await until(async () => { await field.fill(''); await field.fill(word); const at = Date.now(); const all = await until(async () => (await shown()).length >= 2, 8000); seen.ms = Date.now() - at; return all }, 45_000)) return { there: null, seen: { ...seen, shown: await shown(), engine: await ask(ann, 'timeline.search', { query: word }), chat: (await ask(ann, 'timeline.open', { room: group })).items?.slice(-3).map((one) => [one.kind, one.text?.slice(0, 20), one.sender]) } }
+        if (!await until(async () => { await field.fill(''); await field.fill(word); const at = Date.now(); const all = await until(async () => (await shown()).length >= 2, 8000); seen.ms = Date.now() - at; return all }, 45_000)) return { there: null, seen: { ...seen, shown: await shown(), engine: await ask(ann, 'timeline.search', { query: word }), chat: await lastOf(group, ann, ben) } }
         seen.shown = await shown()
         return { there: !seen.shown.some((one) => /^Ben.*: …/.test(one) && one.includes(word)) || !seen.shown.some((one) => one.includes(`plan-${word}.pdf`)), seen }
       } finally { await field.fill('') }
