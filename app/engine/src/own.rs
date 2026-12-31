@@ -15,7 +15,10 @@ use futures_util::StreamExt;
 use matrix_sdk::{
     Client, RoomMemberships, ToDeviceMessage,
     encryption::identities::Device,
-    ruma::{OwnedDeviceId, OwnedRoomId, OwnedUserId, events::AnyToDeviceEventContent, serde::Raw},
+    ruma::{
+        OwnedDeviceId, OwnedRoomId, OwnedUserId, UserId, events::AnyToDeviceEventContent,
+        serde::Raw,
+    },
 };
 use matrix_sdk_base::crypto::CollectStrategy;
 use serde::{Deserialize, Serialize};
@@ -218,6 +221,25 @@ async fn send(client: &Client, devices: Vec<&Device>, known: &Known) -> Result<V
         );
     }
     Ok(missed.into_iter().map(|(_, device)| device).collect())
+}
+
+/// The user went on with somebody's new identity here, so all their devices do.
+pub(crate) async fn tell_about(client: &Client, user: &UserId) -> Result<()> {
+    let identity = client.encryption().get_user_identity(user).await?;
+    let identity = identity.filter(|identity| !identity.needs_approval());
+    let Some(name) = identity.and_then(|identity| identity.fingerprint()) else {
+        return Ok(());
+    };
+    let devices = trust::devices_to_tell(client).await?;
+    if devices.is_empty() {
+        return Ok(());
+    }
+    let known = Known {
+        people: Who::from([(user.to_owned(), name)]),
+        ..Known::default()
+    };
+    send(client, devices.iter().collect(), &known).await?;
+    Ok(())
 }
 
 /// As whom another device of this user knows people.

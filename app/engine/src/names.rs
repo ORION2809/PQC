@@ -88,9 +88,23 @@ struct Said {
     /// Nothing if they never said it. Then it's the server's word.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     picture: Option<Picture>,
+    /// Since when each of the two, because one device can change the name while another one, which
+    /// hasn't heard of that, changes the picture. Older versions say one time for both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    picture_at: Option<u64>,
 }
 
 impl Said {
+    fn name_since(&self) -> u64 {
+        self.name_at.map_or(self.at, |at| at.min(self.at))
+    }
+
+    fn picture_since(&self) -> u64 {
+        self.picture_at.map_or(self.at, |at| at.min(self.at))
+    }
+
     fn say(&self, client: &Client) {
         client.say_with_every_message(NAME, json!(self));
     }
@@ -107,14 +121,34 @@ fn hear(names: &mut Names, user: &UserId, said: Said, now: u64) -> bool {
     if name.is_empty() || said.at > now.saturating_add(CLOCKS_DIFFER) {
         return false;
     }
+    let (name_at, picture_at) = (said.name_since(), said.picture_since());
     let picture = said.picture.filter(Picture::is_fine);
-    let before = names.get(user);
-    if before.is_some_and(|before| before.at >= said.at) {
-        return false;
+    let said = Said {
+        name_at: Some(name_at),
+        picture_at: picture.as_ref().map(|_| picture_at),
+        at: said.at,
+        name,
+        picture,
+    };
+    let Some(before) = names.get(user) else {
+        names.insert(user.to_owned(), said);
+        return true;
+    };
+    // Each of the two for itself: whoever changed only one of them may not know the other one yet.
+    let mut now = before.clone();
+    now.at = before.at.max(said.at);
+    now.name_at = Some(before.name_since());
+    now.picture_at = before.picture.as_ref().map(|_| before.picture_since());
+    if said.name_since() > before.name_since() {
+        now.name_at = said.name_at;
+        now.name = said.name;
     }
-    let is_news = before.is_none_or(|before| before.name != name || before.picture != picture);
-    let at = said.at;
-    names.insert(user.to_owned(), Said { name, at, picture });
+    if said.picture.is_some() && said.picture_at > now.picture_at {
+        now.picture_at = said.picture_at;
+        now.picture = said.picture;
+    }
+    let is_news = now.name != before.name || now.picture != before.picture;
+    names.insert(user.to_owned(), now);
     is_news
 }
 
@@ -163,9 +197,14 @@ pub(crate) async fn call_oneself(client: &Client, name: &str, is_new: bool) -> R
     if let Some(own) = client.user_id() {
         // A word of the server's doesn't count more than what another device said.
         let at = if is_new { now_or_later(own) } else { 1 };
-        let picture = said_by(own, own).and_then(|said| said.picture);
-        let name = name.to_owned();
-        note(client, own, Said { name, at, picture }).await?;
+        let said = Said {
+            name: name.to_owned(),
+            at,
+            picture: None,
+            name_at: None,
+            picture_at: None,
+        };
+        note(client, own, said).await?;
     }
     Ok(())
 }
@@ -180,14 +219,16 @@ pub(crate) async fn show_oneself(client: &Client, picture: Picture) -> Result<()
     let Some(own) = client.user_id() else {
         return Ok(());
     };
-    let name = match heard_by(own, own) {
-        Some(name) => Some(name),
-        None => client.account().get_display_name().await?,
+    let (name, name_at) = match said_by(own, own) {
+        Some(said) => (Some(said.name.clone()), said.name_since()),
+        None => (client.account().get_display_name().await?, 1),
     };
     let said = Said {
         name: name.unwrap_or_else(|| own.localpart().to_owned()),
         at: now_or_later(own),
         picture: Some(picture),
+        name_at: Some(name_at),
+        picture_at: None,
     };
     note(client, own, said).await?;
     Ok(())
@@ -331,7 +372,54 @@ mod tests {
             name: name.to_owned(),
             at,
             picture: None,
+            name_at: None,
+            picture_at: None,
         }
+    }
+
+    /// The phone has a new name, and the laptop, which hasn't heard of it, a new picture.
+    #[test]
+    fn a_new_picture_does_not_bring_the_old_name_back() {
+        let (ann, now) = (user_id!("@ann:x"), 100_000_000);
+        let face = Picture::of("mxc://x/face", b"a face");
+        let phone = said("Anna", 2000);
+        let laptop = Said {
+            picture: Some(face.clone()),
+            name_at: Some(1000),
+            ..said("Ann", 3000)
+        };
+        for order in [[&phone, &laptop], [&laptop, &phone]] {
+            let mut names = Names::new();
+            assert!(hear(&mut names, ann, said("Ann", 1000), now));
+            for one in order {
+                assert!(hear(&mut names, ann, one.clone(), now));
+            }
+            assert_eq!(names[ann].name, "Anna");
+            assert_eq!(names[ann].picture, Some(face.clone()));
+        }
+        // Nor does a new name bring the old picture back.
+        let mut names = Names::new();
+        let with = |name, at, picture, picture_at| Said {
+            picture: Some(picture),
+            picture_at,
+            ..said(name, at)
+        };
+        assert!(hear(
+            &mut names,
+            ann,
+            with("Ann", 1000, Picture::none(), None),
+            now
+        ));
+        assert!(hear(
+            &mut names,
+            ann,
+            with("Ann", 3000, face.clone(), None),
+            now
+        ));
+        let older = with("Anna", 4000, Picture::none(), Some(1000));
+        assert!(hear(&mut names, ann, older, now));
+        assert_eq!(names[ann].name, "Anna");
+        assert_eq!(names[ann].picture, Some(face));
     }
 
     #[test]

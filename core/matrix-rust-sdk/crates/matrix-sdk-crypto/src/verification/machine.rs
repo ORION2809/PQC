@@ -138,14 +138,23 @@ impl VerificationMachine {
     ) -> Result<DeviceData, CryptoStoreError> {
         let shown = shown.filter(|key| key.is_from(&device, flow_id.as_str()));
 
-        // What a certificate says counts more.
-        let (Some(shown), None) = (shown, device.hybrid()) else { return Ok(device) };
+        let Some(shown) = shown else { return Ok(device) };
         let ours = self.store.get_user_identity(self.own_user_id()).await?;
+        let Some(ours) = ours.and_then(|identity| identity.into_own()) else {
+            return Ok(device);
+        };
 
-        Ok(match ours.and_then(|identity| identity.into_own()) {
-            Some(ours) => shown.of_device(device, &ours),
-            None => device,
-        })
+        // What a certificate says counts more. But one for an identity that we had before says
+        // nothing about this one. The device has to be approved again then, and its key is still
+        // the one in there.
+        if device.hybrid().is_some_and(|known| {
+            Some(known.fingerprint) == ours.hybrid().fingerprint().copied()
+                || known.ml_dsa_key != *shown.key()
+        }) {
+            return Ok(device);
+        }
+
+        Ok(shown.of_device(device, &ours))
     }
 
     /// Whether a request waits until the device that sent it is known.

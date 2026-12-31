@@ -429,26 +429,35 @@ pub(super) mod waiting {
 
         /// Look again at the redactions that couldn't be checked when they
         /// came. Something about somebody's identity changed since.
+        ///
+        /// Whoever puts one aside has the room's events locked, and waits for its
+        /// turn. So nobody looks at the events here while it's their turn, or
+        /// both would wait for ever, and every chat with them.
         pub async fn look_at_waiting_redactions(&self, client: &Client) {
-            let _turn = TURN.lock().await;
-            let all = load(client).await;
-            if all.is_empty() {
-                return;
-            }
-            let count = all.len();
-            let mut still = Vec::new();
+            let all = {
+                let _turn = TURN.lock().await;
+                load(client).await
+            };
+            let mut settled = Vec::new();
             for one in all {
                 let waits = self.redact_now(client, &one).await.unwrap_or_else(|error| {
                     warn!("Couldn't look at a redaction again: {error}");
                     true
                 });
-                if waits && now() < one.since.saturating_add(LONGEST) {
-                    still.push(one);
+                if !waits || now() >= one.since.saturating_add(LONGEST) {
+                    settled.push((one.room, one.redaction));
                 }
             }
-            if still.len() != count {
-                save(client, &still).await;
+            if settled.is_empty() {
+                return;
             }
+            // Others can have come meanwhile.
+            let _turn = TURN.lock().await;
+            let mut all = load(client).await;
+            all.retain(|one| {
+                !settled.iter().any(|(room, id)| *room == one.room && *id == one.redaction)
+            });
+            save(client, &all).await;
         }
 
         /// Whether it still can't be said.
@@ -893,6 +902,46 @@ mod tests {
         assert_eq!(all.iter().filter(|one| one.sender == User::Alice).count(), 1);
         assert_eq!(all.last().unwrap().redaction.as_str(), format!("$bob{}", waiting::MOST + 4));
         assert!(serde_json::to_vec(&all).unwrap().len() < 1_000 * waiting::MOST);
+    }
+
+    /// What comes from the server is taken in with the events locked. If a
+    /// redaction is put aside then, while the app looks at those that wait, both
+    /// have to come to their end.
+    #[async_test]
+    async fn test_nobody_waits_for_ever_while_the_waiting_deletions_are_looked_at() {
+        let server = MatrixMockServer::new().await;
+        let (client, room) = room(&server).await;
+        let (cache, _drop_handles) =
+            client.event_cache().unwrap().room(room.room_id()).await.unwrap();
+        let deletion = |id: &str| {
+            let signature = format!("io.github.orion2809.deletion.1:{}", "A".repeat(86));
+            let event = serde_json::json!({
+                "type": "m.room.redaction", "event_id": id, "origin_server_ts": 2_000,
+                "sender": OwnedUserId::from(User::Bob), "redacts": "$message",
+                "content": { "redacts": "$message", "reason": signature },
+            });
+            Event::from_plaintext(Raw::from_json_string(event.to_string()).unwrap())
+        };
+        let target = || owned_event_id!("$message");
+        waiting::keep(&room, &deletion("$first"), target()).await;
+
+        let state = cache.state().write().await.unwrap();
+        let looking = tokio::spawn({
+            let client = client.clone();
+            async move { client.event_cache().unwrap().look_at_waiting_redactions(&client).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let within = std::time::Duration::from_secs(5);
+        tokio::time::timeout(within, waiting::keep(&room, &deletion("$second"), target()))
+            .await
+            .expect("the one waits for the other");
+        drop(state);
+        tokio::time::timeout(within, looking).await.expect("it goes on").unwrap();
+
+        // Nobody has the message, so the first one is settled. The second came later.
+        let all = waiting::load(&client).await;
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].redaction.as_str(), "$second");
     }
 
     /// The server gives what a redaction left of a message, and not always the

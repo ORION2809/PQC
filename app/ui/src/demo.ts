@@ -78,7 +78,7 @@ const picture = (name: string, w: number, h: number, text?: string) =>
   ({ kind: 'message', type: 'image', text, file: { source: { url: `demo://${name}` }, name: `${name}.jpg`, info: { mimetype: 'image/jpeg', size: 184_322, w, h, thumbnail_url: `demo://${name}` } } }) as Content
 
 function tomasChat(): Item[] {
-  const wave = Array.from({ length: 48 }, (_, i) => 0.2 + 0.7 * Math.abs(Math.sin(i / 2.3) * Math.cos(i / 7)))
+  const wave = Array.from({ length: 48 }, (_, i) => Math.round(1024 * (0.2 + 0.7 * Math.abs(Math.sin(i / 2.3) * Math.cos(i / 7)))))
   return [
     marker('start', days(3)),
     marker('day', days(3)),

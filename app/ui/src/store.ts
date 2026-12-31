@@ -191,24 +191,35 @@ export function keepChange(item: string, room: string, text: string, from: strin
   if (!CLOSED.includes(app.get().phase) && !gone.has(room)) halfChanged.set(item, { room, text, from })
 }
 type Answers = { reply_to?: string | null }
-export const unsentVoices = new Map<string, Ready & Answers>()
+type Voice = Ready & Answers
+/** Those that couldn't be sent, or that were interrupted, the oldest first. Each waits until it's sent or thrown away. */
+const unsentVoices = new Map<string, Voice[]>()
+export const waitingVoice = (room: string) => unsentVoices.get(room)?.[0] ?? null
+export function dropVoice(room: string, voice: Voice) {
+  const left = (unsentVoices.get(room) ?? []).filter((one) => one !== voice)
+  if (left.length) unsentVoices.set(room, left)
+  else unsentVoices.delete(room)
+}
+const letWait = (room: string, voice: Voice) => void unsentVoices.set(room, [...(unsentVoices.get(room) ?? []), voice])
 /** Files that someone chose, and hadn't sent yet when a call or a notification took them away from it. */
 export const unsentFiles = new Map<string, { files: File[]; caption: string; original: boolean } & Answers>()
-export async function sendVoice(room: string, voice: Ready & Answers, about: Answers & { disappearing?: number }) {
+export async function sendVoice(room: string, voice: Voice, about: Answers & { disappearing?: number }) {
   const now = life
-  unsentVoices.delete(room)
+  dropVoice(room, voice)
   const ready = { ...voice, reply_to: about.reply_to ?? voice.reply_to }
   const sent = await attempt(run('timeline.send_file', { room, ...about, ...ready }).then(() => true))
-  if (!sent && life === now) unsentVoices.set(room, ready)
+  if (!sent && life === now) letWait(room, ready)
   return sent
 }
 /** Files that were still going out when the app locked. How many, and nothing more: it's locked. */
 let leftByLock = 0
+let voicesLeft = 0
 export const leftBehind = (count: number) => void (leftByLock += count)
 app.subscribe(() => {
   const { phase } = app.get()
   if (phase === 'ready' && leftByLock) say(`${leftByLock === 1 ? 'One file wasn’t' : `${leftByLock} files weren’t`} sent, because the app locked. Choose ${leftByLock === 1 ? 'it' : 'them'} again.`, 'error')
-  if (phase === 'ready' || phase === 'signed_out') leftByLock = 0
+  if (phase === 'ready' && voicesLeft) say(voicesLeft === 1 ? 'A voice message wasn’t sent, because the app locked.' : `${voicesLeft} voice messages weren’t sent, because the app locked.`, 'error')
+  if (phase === 'ready' || phase === 'signed_out') leftByLock = voicesLeft = 0
 })
 /** Signing out. Without a connection the server doesn't hear of it, and the person has to know. */
 export async function signOut() {
@@ -218,10 +229,13 @@ export async function signOut() {
 /** Someone went to another chat, or answered a call, while they spoke. What they said waits in its chat. */
 export async function keepVoice(room: string, voice: VoiceRecorder, reply_to?: string | null) {
   const now = life
-  if (CLOSED.includes(app.get().phase) || voice.elapsed() < 1000) return void voice.cancel()
+  if (CLOSED.includes(app.get().phase) || voice.elapsed() < 1000) {
+    if (CLOSED.includes(app.get().phase) && voice.elapsed() >= 1000) voicesLeft++
+    return void voice.cancel()
+  }
   const ready = await voice.finish().catch(() => null)
   if (!ready || life !== now || gone.has(room)) return
-  unsentVoices.set(room, { ...ready, reply_to })
+  letWait(room, { ...ready, reply_to })
   say('Your voice message isn’t sent. It waits in its chat.')
 }
 export function keepDraft(room: string, text: string, wait = 600) {
@@ -566,6 +580,7 @@ function forget() {
   saving = null
   drafts.clear()
   answers.clear()
+  for (const waiting of unsentVoices.values()) voicesLeft += waiting.length
   unsentVoices.clear()
   unsentFiles.clear()
   halfChanged.clear()

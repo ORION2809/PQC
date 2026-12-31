@@ -304,6 +304,15 @@ impl SendQueue {
         .await;
     }
 
+    /// Not part of the upstream SDK: this device is verified now, so what it
+    /// couldn't send for want of that goes.
+    pub async fn try_again_as_verified(&self) {
+        self.unwedge_requests(&|error| {
+            matches!(error, QueueWedgeError::CrossVerificationRequired)
+        })
+        .await;
+    }
+
     /// Unwedge every request that was wedged for one kind of reason, in every
     /// room that has unsent requests.
     async fn unwedge_requests(&self, kind: Kind<'_>) {

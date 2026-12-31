@@ -279,6 +279,22 @@ async fn own_sender(client: &Client, message: &ToDeviceMessage) -> Option<Device
     device.ok()?.filter(|device| !device.is_blacklisted())
 }
 
+/// All the devices of this user go on with somebody whom they accepted or compared on this one.
+async fn tell_own_devices(account: &Weak<Active>, user: &UserId) {
+    for wait in [0, 10, 60, 300] {
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        let Some(active) = account.upgrade() else {
+            return;
+        };
+        match crate::own::tell_about(&active.client, user).await {
+            Ok(()) => return,
+            Err(error) => {
+                tracing::warn!("The other devices don't know a new identity yet: {error}");
+            }
+        }
+    }
+}
+
 /// The same, and nothing if the user still has to say whether that device is theirs.
 pub(crate) async fn own_device_of(client: &Client, message: &ToDeviceMessage) -> Option<Device> {
     let device = own_sender(client, message).await?;
@@ -848,6 +864,8 @@ impl Engine {
                         if let Err(error) = crate::let_in::tell_about(&active.client, &user).await {
                             tracing::warn!("The groups don't know a new identity yet: {error}");
                         }
+                        drop(active);
+                        tell_own_devices(&account, &user).await;
                     });
                 }
                 self.emit("trust.identities", json!({ "people": [user] }));
@@ -1070,8 +1088,9 @@ impl Engine {
             }
             used => used?,
         }
-        if known.is_none() {
-            // This device was approved with pictures. What was written before opens now.
+        if known.as_ref() != Some(&key) {
+            // This device was approved with pictures, or it had the key of the backup before. What
+            // was written until now opens.
             backup.restore().await?;
         }
         forget_waiting_key(client).await?;
@@ -1185,16 +1204,32 @@ impl Engine {
         });
     }
 
+    /// This device can have become one of the user's just now, by the recovery key or by pictures.
+    async fn go_on_if_approved(&self, active: &Active) {
+        match self.protection(&active.client).await {
+            Ok(protection) if protection.device_approved => {
+                self.go_on_as_approved(&active.client).await
+            }
+            _ => (),
+        }
+    }
+
+    async fn go_on_as_approved(&self, client: &Client) {
+        // With another identity of ours, nobody is checked any more. That's no change of theirs.
+        if let Err(error) = client.encryption().go_on_with_known_people().await {
+            tracing::warn!("Contacts may look as if they had changed: {error}");
+        }
+        // What was written here before waits for nothing else.
+        client.send_queue().try_again_as_verified().await;
+    }
+
     async fn see_own_approval(&self, client: &Client) -> Result<()> {
         let user = client.user_id().expect("signed in").to_owned();
         let encryption = client.encryption();
         for round in 1..=20 {
             encryption.request_user_identity(&user).await?;
             if self.protection(client).await?.device_approved {
-                // With another identity of ours, nobody is checked any more. That's no change of theirs.
-                if let Err(error) = encryption.go_on_with_known_people().await {
-                    tracing::warn!("Contacts may look as if they had changed: {error}");
-                }
+                self.go_on_as_approved(client).await;
                 return Ok(());
             }
             // Right after signing in, the server may not have had the device's
@@ -1428,6 +1463,7 @@ impl Engine {
                             if let Some(active) = account.upgrade() {
                                 engine.send_refused(&active, Some(&user)).await;
                             }
+                            tell_own_devices(&account, &user).await;
                         });
                     }
                     tell(if signed { "done" } else { "unsigned" }, json!({}));
@@ -1630,6 +1666,10 @@ impl Engine {
                 return;
             };
             let mut changes = std::pin::pin!(changes);
+            // The app can have ended right after this device was approved.
+            if let Some(active) = account.upgrade() {
+                engine.go_on_if_approved(&active).await;
+            }
             while let Some(change) = changes.next().await {
                 let people: Vec<_> = change.new.keys().chain(change.changed.keys()).collect();
                 engine.emit("trust.identities", json!({ "people": people }));
@@ -1649,16 +1689,20 @@ impl Engine {
                         }
                         let encryption = active.client.encryption();
                         let identity = encryption.get_user_identity(&user).await;
-                        if matches!(identity, Ok(Some(one)) if one.is_verified()) {
+                        // Accepted on another device counts here as well.
+                        if matches!(identity, Ok(Some(one)) if !one.needs_approval()) {
                             sending.send_refused(&active, Some(&user)).await;
                         }
                     }
                 });
                 drop(active);
-                if people.contains(&&own)
-                    && let Ok(state) = engine.state().await
-                {
-                    engine.emit("app.state", state);
+                if people.contains(&&own) {
+                    if let Some(active) = account.upgrade() {
+                        engine.go_on_if_approved(&active).await;
+                    }
+                    if let Ok(state) = engine.state().await {
+                        engine.emit("app.state", state);
+                    }
                 }
             }
         });
@@ -1673,6 +1717,13 @@ impl Engine {
             while let Some(change) = changes.next().await {
                 let people: Vec<_> = change.new.keys().chain(change.changed.keys()).collect();
                 if !people.is_empty() {
+                    if let Some(active) = account.upgrade()
+                        && people
+                            .iter()
+                            .any(|user| active.client.user_id() == Some(&***user))
+                    {
+                        engine.go_on_if_approved(&active).await;
+                    }
                     engine.emit("trust.identities", json!({ "people": people }));
                     // What was written to someone between two phones goes now, or to someone who
                     // has just updated the app.

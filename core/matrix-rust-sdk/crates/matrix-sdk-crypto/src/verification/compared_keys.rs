@@ -51,6 +51,9 @@ pub(crate) struct ComparedKeys {
     theirs: [u8; 32],
     their_fingerprint: Fingerprint,
     their_device: HybridDevice,
+    /// What the device had when this began: a certificate for the identity that
+    /// they had before this one. It's no reason to refuse the new one.
+    outdated: Option<Fingerprint>,
 }
 
 impl ComparedKeys {
@@ -61,6 +64,7 @@ impl ComparedKeys {
         our_fingerprint: Option<Fingerprint>,
         their_device: &DeviceData,
         their_identity: Option<&UserIdentityData>,
+        outdated: Option<Fingerprint>,
     ) -> Option<Self> {
         let their_fingerprint = their_identity?.fingerprint()?;
         let hybrid = their_device.hybrid()?.clone();
@@ -97,6 +101,7 @@ impl ComparedKeys {
             theirs: theirs.digest(),
             their_fingerprint,
             their_device: hybrid,
+            outdated,
         })
     }
 
@@ -118,7 +123,8 @@ impl ComparedKeys {
     pub(super) fn add_to(&self, device: &mut DeviceData) -> bool {
         let is_other = |hybrid: &HybridDevice| {
             hybrid.ml_dsa_key != self.their_device.ml_dsa_key
-                || hybrid.fingerprint != self.their_device.fingerprint
+                || (hybrid.fingerprint != self.their_device.fingerprint
+                    && Some(hybrid.fingerprint) != self.outdated)
         };
         if device.hybrid().is_some_and(is_other) {
             return false;
@@ -165,6 +171,10 @@ impl ShownKey {
             flow_id: content.transaction_id,
             key: MlDsa65PublicKey::from_base64(&content.key).ok()?,
         })
+    }
+
+    pub(super) fn key(&self) -> &MlDsa65PublicKey {
+        &self.key
     }
 
     pub(super) fn is_from(&self, device: &DeviceData, flow_id: &str) -> bool {

@@ -272,7 +272,9 @@ export async function prepare(file: File, original = false): Promise<{ ready: Re
  *  because the one that came with it can show something else. None for a picture that moves. */
 export async function stillOf(file: Blob): Promise<Partial<Ready>> {
   if (file.type.startsWith('video/')) return firstFrame(file).catch(() => ({}))
-  if (!file.type.startsWith('image/') || moves(new Uint8Array(await file.arrayBuffer()))) return {}
+  if (!file.type.startsWith('image/')) return {}
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  if (moves(bytes)) return sizeOf(bytes) ?? {}
   const picture = await createImageBitmap(file).catch(() => null)
   if (!picture) return {}
   try {
@@ -316,7 +318,11 @@ async function firstFrame(file: Blob): Promise<Partial<Ready>> {
 
 /** One sound at a time: the next one ends the one before. */
 let sounding: HTMLAudioElement | null = null
+let hushed = 0
+/** To ask before something plays that took a moment to load: does a call or a recording want silence since? */
+export const quietSince = () => { const then = hushed; return () => hushed !== then || VoiceRecorder.running > 0 }
 export const hush = () => {
+  hushed++
   sounding?.pause()
   document.querySelectorAll<HTMLVideoElement>('.viewer video').forEach((video) => video.pause())
 }
@@ -383,6 +389,8 @@ export class VoiceRecorder {
   }
 
   elapsed = () => (this.over || performance.now()) - this.started
+  /** Nothing is recorded any more. Without `cancel` or `finish` before, the microphone is gone. */
+  stopped = () => this.over > 0
 
   private ended: Promise<void> | null = null
   private end = () => (this.ended ??= this.stop())

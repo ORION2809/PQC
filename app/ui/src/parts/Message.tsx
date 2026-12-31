@@ -1,10 +1,10 @@
 import { Ban, Check, CheckCheck, Clock3, Copy, CornerUpLeft, FileText, Forward, Hourglass, LockKeyholeOpen, Pause, Pencil, Phone, PhoneMissed, Play, RotateCcw, ShieldAlert, SmilePlus, Trash2, TriangleAlert, UserRound, Video } from 'lucide-react'
-import { type MouseEvent, type ReactNode, memo, useEffect, useRef, useState } from 'react'
+import { type MouseEvent, type ReactNode, type SyntheticEvent, memo, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { run } from '../engine'
 import { clock, exactly, FILE_WORDS, gist, length, machine, membership, profileChange, size, thumbnail, shortName } from '../format'
 import { callWords, setting } from '../notes'
-import { hold as keep, mediaUrl, plays, silence, useMedia, useNotHere } from '../media'
+import { hold as keep, mediaUrl, plays, quietSince, silence, useMedia, useNotHere, VoiceRecorder } from '../media'
 import { direction, elsewhere, fileName, links, pieces, plainName, steady } from '../names'
 import { attempt, say } from '../store'
 import { openLink, saveFile } from '../system'
@@ -360,13 +360,15 @@ function Picture({ kind, file, away }: { kind: string; file: FileInfo; away: boo
   const waits = small ? smallAway : kind === 'image' && (away || !((file.info?.size ?? Infinity) <= 2e6))
   const shown = small ?? (kind === 'image' ? file.source : null)
   const { url, failed } = useMedia(waits ? null : shown, small ? 'image/jpeg' : file.info?.mimetype, true, small ? file.info?.thumbnail_info?.size : file.info?.size, true)
-  const { w = 4, h = 3 } = file.info ?? {}
+  const [w, h] = [file.info?.w || 4, file.info?.h || 3]
+  /** Damaged, or of a kind that this system doesn't know. */
+  const [broken, setBroken] = useState<string | null>(null)
   const width = Math.min(320, Math.max(150, (w / h) * 340))
-  const instead = url ? '' : failed ? 'Not shown' : waits ? `${FILE_WORDS[kind]}${file.info?.size ? `, ${size(file.info.size)}` : ''}` : ''
+  const instead = url && url !== broken ? '' : url || failed ? 'Not shown' : waits ? `${FILE_WORDS[kind]}${file.info?.size ? `, ${size(file.info.size)}` : ''}` : ''
   return (
     <>
       <button type="button" className="picture-button" style={{ width, aspectRatio: `${w} / ${h}` }} onClick={() => setOpen(true)} aria-label={`Open ${FILE_WORDS[kind].toLowerCase()} ${file.name}${kind === 'video' && file.info?.duration ? `, ${length(file.info.duration)}` : ''}${instead && `, ${instead}`}`}>
-        {url ? <img src={url} alt="" /> : instead ? <span className="picture-gone">{instead}</span> : !away && <span className="picture-wait" />}
+        {url && !instead ? <img src={url} alt="" onError={() => setBroken(url)} /> : instead ? <span className="picture-gone">{instead}</span> : !away && <span className="picture-wait" />}
         {kind === 'video' && <span className="play"><Play size={24} fill="currentColor" aria-hidden /></span>}
         {kind === 'video' && file.info?.duration && <span className="duration">{length(file.info.duration)}</span>}
       </button>
@@ -383,18 +385,24 @@ const NOT_SHOWN: Record<string, string> = {
   not_found: 'The server has deleted this file, and it isn’t on this device.',
 }
 
+const stay = (event: SyntheticEvent) => event.stopPropagation()
+
 function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose: () => void }) {
   const { url, failed, why } = useMedia(file.source, file.info?.mimetype, kind === 'image', file.info?.size)
   /** Not every system knows every kind of film. */
   const [unknown, setUnknown] = useState(false)
   const box = useRef<HTMLDialogElement>(null)
   useEffect(() => modal(box.current!), [])
+  /** Whoever clicks a photo twice opened it with the first click. The second one doesn't close it again. */
+  const opened = useRef(performance.now())
+  const tooSoon = () => performance.now() - opened.current < 400
   const stage = useRef<HTMLDivElement>(null)
   /** How wide it is while someone looks at it closely. */
   const [wide, setWide] = useState<number | null>(null)
   /** Closer to where they pressed, or back. A long screenshot gets as wide as the window. */
   function closer(event: MouseEvent<HTMLImageElement>) {
     event.stopPropagation()
+    if (tooSoon()) return
     if (wide) return setWide(null)
     const { left, top, width, height } = event.currentTarget.getBoundingClientRect()
     const { clientWidth, clientHeight } = stage.current!
@@ -405,13 +413,15 @@ function Viewer({ kind, file, onClose }: { kind: string; file: FileInfo; onClose
     stage.current!.scrollTo(x * times - clientWidth / 2, y * times - clientHeight / 2)
   }
   return (
-    <dialog ref={box} className="viewer" onCancel={onClose} onClick={(event) => (event.target as HTMLElement).tagName !== 'VIDEO' && onClose()} aria-label={file.name}>
+    <dialog ref={box} className="viewer" onCancel={onClose} onClick={(event) => (event.target as HTMLElement).tagName !== 'VIDEO' && !tooSoon() && onClose()} aria-label={file.name}
+      // It lies in the message for React, and what is done here isn't meant for that: no menu and no reply behind it.
+      onTouchStart={stay} onTouchMove={stay} onTouchEnd={stay} onMouseDown={stay} onDoubleClick={stay} onContextMenu={(event) => { stay(event); event.preventDefault() }}>
       <header onClick={(event) => event.stopPropagation()}>
         <span>{file.name}</span>
         <button type="button" onClick={() => save(file)}>Save</button>
         <button type="button" onClick={onClose}>Close</button>
       </header>
-      {url && !unknown ? kind === 'image' ? <div ref={stage} className="viewer-stage" data-large={Boolean(wide)} tabIndex={wide ? 0 : undefined}><img src={url} alt={file.name} onClick={closer} style={wide ? { width: wide } : undefined} /></div> : <video src={url} controls autoPlay playsInline onPlay={silence} onError={() => setUnknown(true)} /> : failed || unknown ? <p role="status">{NOT_SHOWN[why ?? ''] ?? 'Nacre can’t show this file. You can still save it.'}</p> : <span className="spinner" />}
+      {url && !unknown ? kind === 'image' ? <div ref={stage} className="viewer-stage" data-large={Boolean(wide)} tabIndex={wide ? 0 : undefined}><img src={url} alt={file.name} onClick={closer} onError={() => setUnknown(true)} style={wide ? { width: wide } : undefined} /></div> : <video src={url} controls autoPlay playsInline onPlay={silence} onError={() => setUnknown(true)} /> : failed || unknown ? <p role="status">{NOT_SHOWN[why ?? ''] ?? 'Nacre can’t show this file. You can still save it.'}</p> : <span className="spinner" />}
     </dialog>
   )
 }
@@ -423,7 +433,7 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
   /** Files from elsewhere don't say how long they are. */
   const [found, setFound] = useState(0)
   const total = file.info?.duration || found
-  const bars = file.waveform?.length ? file.waveform.slice(0, 120).map((level) => (level > 1 ? level / 1024 : level)) : Array.from({ length: 40 }, (_, index) => 0.25 + 0.2 * Math.sin(index))
+  const bars = file.waveform?.length ? file.waveform.slice(0, 120).map((level) => level / 1024) : Array.from({ length: 40 }, (_, index) => 0.25 + 0.2 * Math.sin(index))
   const loudest = Math.max(0.15, ...bars)
   const release = useRef(() => {})
   const here = useRef(false)
@@ -435,11 +445,13 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
   async function toggle() {
     // Whoever taps again because it takes a while would hear it twice.
     if (loading.current) return
+    if (!playing && VoiceRecorder.running) return say('You’re recording. Finish that first.')
     if (!audio.current) {
       loading.current = true
+      const interrupted = quietSince()
       const url = await attempt(mediaUrl(file.source, file.info?.mimetype ?? 'audio/webm', file.info?.size))
       loading.current = false
-      if (!url || !here.current) return
+      if (!url || !here.current || interrupted()) return
       release.current = keep(file.source)
       const player = (audio.current = new Audio(url))
       player.ontimeupdate = () => setAt(player.currentTime * 1000)
@@ -460,7 +472,10 @@ function Sound({ file, voice, sent }: { file: FileInfo; voice: boolean; sent: bo
   /** Whoever taps into the middle of one that doesn't play yet wants to hear it from there. */
   async function seek(part: number) {
     if (!audio.current) await toggle()
-    if (audio.current && total) audio.current.currentTime = part * (total / 1000)
+    if (!audio.current || !total) return
+    const { ended } = audio.current
+    audio.current.currentTime = part * (total / 1000)
+    if (ended) await toggle()
   }
   const sound = (
     <span className="sound">

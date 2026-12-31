@@ -26,7 +26,7 @@ export function ForwardDialog({ item, onClose }: { item: Item; onClose: () => vo
       } else {
         const { info, name: file, source, waveform } = item.file
         const bytes = await fetch(await mediaUrl(source, info?.mimetype)).then((answer) => answer.blob())
-        await run('timeline.send_file', { room, name: file, mime: info?.mimetype ?? 'application/octet-stream', data: await toBase64(bytes), caption: item.text, width: info?.w, height: info?.h, duration: info?.duration, waveform: waveform?.map((level) => (level > 1 ? level / 1024 : level)), ...(await stillOf(bytes)), forwarded: true })
+        await run('timeline.send_file', { room, name: file, mime: info?.mimetype ?? 'application/octet-stream', data: await toBase64(bytes), caption: item.text, width: info?.w, height: info?.h, duration: info?.duration, waveform: waveform?.map((level) => level / 1024), ...(await stillOf(bytes)), forwarded: true })
       }
       // The engine closes it by itself later on. The person can be in that chat by now.
       return true
