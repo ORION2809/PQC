@@ -1333,7 +1333,8 @@ pub(crate) async fn came_after(
     // The list of people is newer than the chat for a moment, when both just came.
     for wait in [0, 300, 1000] {
         tokio::time::sleep(Duration::from_millis(wait)).await;
-        let events = cache.stored_events(room.room_id()).await;
+        // Not `stored_events`, which come in no order.
+        let events = cache.newest_events(room.room_id(), usize::MAX).await;
         let events = events.map_err(crate::disappearing::internal)?;
         let place = events
             .iter()

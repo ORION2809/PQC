@@ -57,7 +57,7 @@ const tamper = async (g, rules) => {
 }
 const ask = (g, command, args = {}) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => ({ error: error.message })), [command, args])
 /** One person with two devices, of which one is away now and then. */
-const twoDevices = async (c) => { const lena = c.people.lena ?? await c.add('lena', ['phone', 'desktop']), [first, away] = lena.gadgets; return { lena, first, away } }
+const twoDevices = async (c) => { const lena = c.people.lotta ?? await c.add('lotta', ['phone', 'desktop']), [first, away] = lena.gadgets; return { lena, first, away } }
 /** Counts the connections to the media server that are open. `next` can make the next one fail. */
 const lines = async (g) => {
   await g.page.evaluate(() => {
@@ -4335,7 +4335,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B196: {
     words: 'When someone asks to compare pictures, the window for it takes the keyboard away from whoever is writing at that moment',
     async run({ ann, ben: joins, cleo }, c) {
-      const lena = c.people.lena ?? await c.add('lena', ['desktop']), ben = lena.gadgets[0]
+      const lena = c.people.leo ?? await c.add('leo', ['desktop']), ben = lena.gadgets[0]
       const room = await c.together(ann.owner, [lena], null)
       await ann.enter(room); await ann.field.fill('')
       await ben.enter(room); await ben.button('Chat details').click()
@@ -5473,7 +5473,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B331: {
     words: 'A message wasn’t sent because the contact’s identity had changed. The person compares the pictures on another device, and the message stays “Not sent” all the same',
     async run(_, c) {
-      const { lena, first, away } = await twoDevices(c), nils = c.people.nils ?? await c.add('nils', ['phone']), other = nils.gadgets[0], room = await c.together(lena, [nils])
+      const { lena, first, away } = await twoDevices(c), nils = c.people.noel ?? await c.add('noel', ['phone']), other = nils.gadgets[0], room = await c.together(lena, [nils])
       await until(async () => (await away.rooms())?.some((one) => one.id === room), 20_000); await away.enter(room); await wait(1000)
       const waits = () => away.page.locator('.warning.failed').count(), verified = async () => (await ask(first, 'trust.contact', { user: nils.user })).verified
       const press = (one, name, ms) => until(async () => (await one.button(name).count()) && one.button(name).first().click({ timeout: 2000 }).then(() => true, () => false), ms)
@@ -5495,7 +5495,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B336: {
     words: 'Someone writes without a connection. Meanwhile the contact signs in on a new device: it can’t open that message, because it goes out before the app has heard of that device',
     async run({ ann }, c) {
-      const pia = c.people.pia ?? await c.add('pia', ['phone']), room = await c.together(ann.owner, [pia]), seen = []
+      const pia = c.people.pax ?? await c.add('pax', ['phone']), room = await c.together(ann.owner, [pia]), seen = []
       try {
         await ann.enter(room); await many(ann, room, 1, 'before')
         for (const turn of [1, 2]) {
@@ -5592,7 +5592,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         const lost = await make('withcode', 'firstcode'); g.engine.line.set('good')
         const again = lost === 'done' ? lost : await make('withcode', ' firstcode ')
         // The same for the last answer, when the account is made already.
-        const h = (await c.blank('jonas')).gadgets[0]
+        const h = (await c.blank('joost')).gadgets[0]
         const last = (invite_code) => h.page.evaluate((args) => window.ear.run('account.register', args).then(() => 'done', (error) => error.message), { server: h.engine.line.url, username: 'codelast', password: 'a good long one 2', invite_code })
         h.engine.line.set('unheard'); const unheard = await last('nextcode'); h.engine.line.set('good')
         const afterwards = unheard === 'done' ? unheard : await last('nextcode')
