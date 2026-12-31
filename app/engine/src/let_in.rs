@@ -27,7 +27,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     pin::pin,
-    sync::{Arc, LazyLock},
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -685,16 +688,19 @@ pub(crate) async fn tell_who_was_taken_out(room: &Room, user: &UserId) {
             at,
             often: None,
         }),
+        &AtomicBool::default(),
     )
     .await;
 }
 
 /// This user goes.
-pub(crate) async fn tell_that_we_go(room: &Room) {
+///
+/// `heard` says whether that got out.
+pub(crate) async fn tell_that_we_go(room: &Room, heard: &AtomicBool) {
     let user = room.own_user_id().to_owned();
     let at = about_now(room, &user).await;
     let often = None;
-    tell_who_is_out(room, Out { user, at, often }).await;
+    tell_who_is_out(room, Out { user, at, often }, heard).await;
 }
 
 /// Tell the others, encrypted, that somebody is out of the group. The server could keep it to itself
@@ -704,14 +710,15 @@ pub(crate) async fn tell_that_we_go(room: &Room) {
 ///
 /// If the server shows them to this device too, nothing is sent to the chat, because they'd get the key.
 /// So it also goes to each device of the others.
-async fn tell_who_is_out(room: &Room, out: Out) {
+async fn tell_who_is_out(room: &Room, out: Out, heard: &AtomicBool) {
     if rooms::other_person(room).await.is_some() {
         return;
     }
     let to_the_chat = async {
         let told = room.send_raw(OUT, json!(out));
-        if let Err(error) = crate::error::soon(told).await {
-            tracing::warn!("The chat doesn't say that someone is out: {error}");
+        match crate::error::soon(told).await {
+            Ok(_) => heard.store(true, Ordering::Relaxed),
+            Err(error) => tracing::warn!("The chat doesn't say that someone is out: {error}"),
         }
     };
     let to_each = async {
@@ -733,7 +740,11 @@ async fn tell_who_is_out(room: &Room, out: Out) {
         for wait in [0, 5, 30, 120] {
             tokio::time::sleep(Duration::from_secs(wait)).await;
             let encryption = room.client().encryption();
+            let before = devices.len();
             crate::calls::send_to(&encryption, OUT, &content, &mut devices).await;
+            if devices.len() < before {
+                heard.store(true, Ordering::Relaxed);
+            }
             if devices.is_empty() {
                 break;
             }

@@ -2,7 +2,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -262,18 +265,20 @@ impl Engine {
                     ));
                 }
                 hand_over(&room).await;
+                let heard = AtomicBool::default();
                 if room.state() == RoomState::Joined {
                     // Nobody waits long for that.
-                    let told = let_in::tell_that_we_go(&room);
+                    let told = let_in::tell_that_we_go(&room, &heard);
                     let _ = tokio::time::timeout(Duration::from_secs(3), told).await;
                 }
                 // The others have heard it, and write no more until somebody who has said this is
                 // out. So a break in the middle must not leave this person in.
+                let began = Instant::now();
                 let mut left = active.delete_chat(&room).await;
-                for _ in 0..8 {
-                    if !left.as_ref().is_err_and(Error::is_for_now) {
-                        break;
-                    }
+                while heard.load(Ordering::Relaxed)
+                    && left.as_ref().is_err_and(Error::is_for_now)
+                    && began.elapsed() < LEAVES_FOR
+                {
                     tokio::time::sleep(Duration::from_secs(4)).await;
                     left = active.delete_chat(&room).await;
                 }
@@ -741,6 +746,7 @@ impl Engine {
                         None => return,
                     },
                     () = tokio::time::sleep(ALL_AGAIN), if only_some => all = true,
+                    () = CATCHES_UP.notified() => (),
                 }
                 tokio::time::sleep(Duration::from_millis(60)).await;
                 loop {
@@ -757,6 +763,7 @@ impl Engine {
                         Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                     }
                 }
+                changed.extend(CAUGHT_UP.lock().expect("not poisoned").drain(..));
                 let Some(active) = weak.upgrade() else { return };
                 all |= whole.elapsed() > ALL_AGAIN;
                 if all {
@@ -767,7 +774,6 @@ impl Engine {
                     Ok(list) => engine.emit("rooms.list", list),
                     Err(error) => tracing::warn!("Couldn't list the chats: {error}"),
                 }
-                only_some |= BEHIND.swap(false, std::sync::atomic::Ordering::Relaxed);
             }
         });
     }
@@ -1069,7 +1075,7 @@ async fn create(
     let lost = LOST
         .lock()
         .expect("not poisoned")
-        .take_if(|lost| same(lost));
+        .take_if(|lost| same(lost) && lost.at.elapsed() < MEANS_THE_SAME);
     if let Some(lost) = lost {
         let found = lost_group(client, &lost).await;
         if let Some(room) = found.inspect_err(|_| keep_lost(lost.clone()))? {
@@ -1101,6 +1107,7 @@ async fn create(
         name,
         people,
         before,
+        at: Instant::now(),
     };
     for _ in 0..40 {
         tokio::time::sleep(Duration::from_millis(250)).await;
@@ -1128,7 +1135,11 @@ struct Lost {
     people: Vec<OwnedUserId>,
     /// The chats that were there before.
     before: BTreeSet<OwnedRoomId>,
+    at: Instant,
 }
+
+/// Whoever makes a group with the same name and people later than this wants a second one.
+const MEANS_THE_SAME: Duration = Duration::from_secs(10 * 60);
 
 static LOST: std::sync::Mutex<Option<Lost>> = std::sync::Mutex::new(None);
 
@@ -1217,7 +1228,50 @@ pub(crate) async fn room_list(active: &Active) -> Result<Value> {
 const ALL_AGAIN: Duration = Duration::from_secs(20);
 /// After this long a chat stands in the list as it did before, and is looked at again soon.
 const LOOKS_FOR: Duration = Duration::from_secs(20);
-static BEHIND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// It goes on in the background for this long.
+const GOES_ON: Duration = Duration::from_secs(180);
+/// The chats that are looked at for longer than that right now, and those where it's done.
+static SLOW: std::sync::Mutex<BTreeSet<OwnedRoomId>> = std::sync::Mutex::new(BTreeSet::new());
+static CAUGHT_UP: std::sync::Mutex<Vec<OwnedRoomId>> = std::sync::Mutex::new(Vec::new());
+static CATCHES_UP: tokio::sync::Notify = tokio::sync::Notify::const_new();
+/// How long to go on trying to leave once the others have heard it.
+const LEAVES_FOR: Duration = Duration::from_secs(30);
+
+async fn look_at(room: &Room) -> Value {
+    let is_in = matches!(room.state(), RoomState::Joined | RoomState::Invited);
+    if !is_in && !is_over(room).await {
+        return Value::Null;
+    }
+    summary(room).await
+}
+
+/// One chat that can't be looked at must not keep the news of all others back. It stands in the list
+/// as it did, with the number of that look, until this one is done.
+async fn look_or(room: &Room, (then, before): &([u64; 2], Value)) -> (Value, Option<[u64; 2]>) {
+    let id = room.room_id();
+    let as_it_was = || (before.clone(), Some(*then));
+    if SLOW.lock().expect("not poisoned").contains(id) {
+        return as_it_was();
+    }
+    let looked = room.clone();
+    let mut look = tokio::spawn(async move { look_at(&looked).await });
+    match tokio::time::timeout(LOOKS_FOR, &mut look).await {
+        Ok(Ok(chat)) => return (chat, None),
+        Ok(Err(_)) => return as_it_was(),
+        Err(_) => (),
+    }
+    let id = id.to_owned();
+    SLOW.lock().expect("not poisoned").insert(id.clone());
+    tokio::spawn(async move {
+        if tokio::time::timeout(GOES_ON, &mut look).await.is_err() {
+            look.abort();
+        }
+        SLOW.lock().expect("not poisoned").remove(&id);
+        CAUGHT_UP.lock().expect("not poisoned").push(id);
+        CATCHES_UP.notify_one();
+    });
+    as_it_was()
+}
 
 /// How each chat stood in the list last, with the number of the look at it. Nothing stands there for
 /// one that the list leaves out.
@@ -1245,37 +1299,24 @@ async fn list(active: &Active, changed: Option<&BTreeSet<OwnedRoomId>>) -> Resul
         let id = room.room_id();
         let is_in = matches!(room.state(), RoomState::Joined | RoomState::Invited);
         if !is_in && gone.contains(id) {
-            return Value::Null;
+            return (Value::Null, None);
         }
         if let Some((_, chat)) = before.get(id)
             && changed.is_some_and(|changed| !changed.contains(id))
         {
-            return chat.clone();
+            return (chat.clone(), None);
         }
-        let look = async {
-            if !is_in && !is_over(room).await {
-                return Value::Null;
-            }
-            summary(room).await
-        };
-        // One chat that can't be looked at must not keep the news of all others back. It's looked at
-        // again with all of them.
         match last.get(id) {
-            Some((_, chat)) => match tokio::time::timeout(LOOKS_FOR, look).await {
-                Ok(chat) => chat,
-                Err(_) => {
-                    BEHIND.store(true, std::sync::atomic::Ordering::Relaxed);
-                    chat.clone()
-                }
-            },
-            None => look.await,
+            Some(last) => look_or(room, last).await,
+            None => (look_at(room).await, None),
         }
     });
-    let mut chats = join_all(looks).await;
+    let (mut chats, late): (Vec<_>, Vec<_>) = join_all(looks).await.into_iter().unzip();
     {
         let mut listed = active.listed.lock().expect("not poisoned");
-        for (room, chat) in rooms.iter().zip(&mut chats) {
+        for ((room, chat), late) in rooms.iter().zip(&mut chats).zip(late) {
             let id = room.room_id();
+            let order = late.unwrap_or(order);
             let looked =
                 !before.contains_key(id) || changed.is_none_or(|changed| changed.contains(id));
             // Someone else can have looked later, and be done already.
@@ -1506,7 +1547,7 @@ async fn members_within(room: &Room, wait: Duration) -> Result<Vec<RoomMember>> 
             Ok(Ok(Ok(()))) => drop(late.remove(room.room_id())),
             Ok(Ok(Err(error))) => {
                 let error = Error::from(error);
-                if error.code != "offline" {
+                if !error.is_for_now() {
                     return Err(error);
                 }
             }
@@ -1750,16 +1791,17 @@ async fn has_ended(room: &Room) -> bool {
 
 async fn preview(room: &Room) -> (Value, Option<u64>) {
     let recency = room.latest_event_timestamp().map(|at| at.get().into());
-    let (unprotected, over) = match std::ops::Deref::deref(room).latest_event() {
+    let (unprotected, edited, over) = match std::ops::Deref::deref(room).latest_event() {
         BaseLatest::Remote(event) => (
             event.encryption_info().is_none(),
+            timeline::changes(event.raw()).is_some(),
             crate::disappearing::is_over(event.raw())
                 || crate::disappearing::edits_what_is_over(room, event.raw()).await,
         ),
-        _ => (false, false),
+        _ => (false, false, false),
     };
     let reader = Reader::of(room);
-    match RoomExt::latest_event(room).await {
+    let (value, at) = match RoomExt::latest_event(room).await {
         LatestEventValue::Remote {
             timestamp,
             sender,
@@ -1767,7 +1809,10 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
             profile,
             content,
         } => {
-            let content = timeline::content(&content, &reader);
+            let mut content = timeline::content(&content, &reader);
+            if edited && content["kind"] == "message" {
+                content["edited"] = json!(true);
+            }
             // Words that reached us without encryption are never shown.
             let over = over || content["kind"] == "deleted" && has_ended(room).await;
             let content = if reader.hides(&sender, &content) {
@@ -1807,7 +1852,20 @@ async fn preview(room: &Room) -> (Value, Option<u64>) {
         }
         // On a new device nothing is known of a chat in which nobody wrote for a month. The server deleted it.
         _ => (Value::Null, recency.or(came_in(room).await)),
+    };
+    // Nothing that somebody wrote is here any more. A chat that was used yesterday isn't as old as
+    // the day on which this person came into it.
+    let of_nobody = ["membership", "profile", "state"];
+    let kind = value["content"]["kind"].as_str();
+    if kind.is_none_or(|kind| of_nobody.contains(&kind))
+        && let Some((sent, end)) = ended::newest_in(&room.client(), room.room_id()).await
+        && end <= crate::disappearing::now()
+        && at.is_none_or(|at| at < sent)
+    {
+        let gone = json!({ "own": false, "content": { "kind": "disappeared" } });
+        return (gone, Some(sent));
     }
+    (value, at)
 }
 
 /// When this person came into a chat.

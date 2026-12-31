@@ -1048,7 +1048,7 @@ impl Engine {
         let unreachable = match answer.map_err(Error::from) {
             Ok(users) => users,
             // The queue holds the message until there's a connection.
-            Err(error) if error.code == "offline" => return Ok(()),
+            Err(error) if error.is_for_now() => return Ok(()),
             // They came, and couldn't be saved.
             Err(error) if error.code == "disk_full" => return Err(error),
             Err(error) => {
@@ -1584,7 +1584,12 @@ fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
                 ("failed", Some(problem(error)))
             }
         }
-        Some(EventSendState::Sent { .. }) | None => ("sent", None),
+        // The others still have the old words.
+        Some(EventSendState::Sent { .. }) | None => match event.edit_send_state() {
+            Some(EventSendState::NotSentYet { .. }) => ("sending", None),
+            Some(EventSendState::SendingFailed { .. }) => ("waiting", None),
+            Some(EventSendState::Sent { .. }) | None => ("sent", None),
+        },
     };
     // With each new one the whole message goes to the interface again.
     let mut given = BTreeMap::<_, usize>::new();
@@ -1720,7 +1725,7 @@ fn setting(event: &Value) -> Value {
 }
 
 /// The message that this one changes, if it does.
-fn changes<T>(event: &Raw<T>) -> Option<OwnedEventId> {
+pub(crate) fn changes<T>(event: &Raw<T>) -> Option<OwnedEventId> {
     let content = event.get_field::<Value>("content").ok()??;
     let relation = &content["m.relates_to"];
     if relation["rel_type"] != "m.replace" {

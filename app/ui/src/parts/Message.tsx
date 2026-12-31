@@ -59,6 +59,8 @@ type Props = {
   direct: boolean
   /** The chat can only be read. */
   over: boolean
+  /** There's a text box now. While a question about someone stands in its place, nothing can be answered. */
+  writable: boolean
   me: string
   nameOf: (user: string) => string
   called: Called
@@ -81,7 +83,7 @@ type Props = {
 
 /** In a long chat only the rows that changed are drawn again, so every prop has to stay the same
  *  thing for as long as it says the same. */
-export const MessageRow = memo(function MessageRow({ item, room, direct, over, me, nameOf, called, firstOfGroup, lastOfGroup, twin, early, readBy, read, quoteOver, ended, onReply, onEdit, onJump }: Props) {
+export const MessageRow = memo(function MessageRow({ item, room, direct, over, writable, me, nameOf, called, firstOfGroup, lastOfGroup, twin, early, readBy, read, quoteOver, ended, onReply, onEdit, onJump }: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number; marked?: string; link?: string } | null>(null)
   const marked = useRef('')
   /** A phone shows no words beside the finger, so who reacted and who has read it stand in a menu too. */
@@ -100,6 +102,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
   const picture = isMessage && (item.type === 'image' || item.type === 'video')
   const canForward = isMessage && Boolean(item.event)
   const canAct = canForward && !over
+  const canAnswer = canAct && writable
 
   return (
     <div className="message" role="article" aria-label={`${item.own ? 'You' : name}, ${clock(item.at)}`} data-own={item.own} data-first={firstOfGroup} data-last={lastOfGroup} data-event={item.event ?? undefined} data-state={item.state}>
@@ -118,7 +121,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
             onMouseDown={({ clientX, clientY }) => { marked.current = onWord(clientX, clientY) ? getSelection()!.toString().trim() : '' }}
             {...hold}
             // On a word it marks that word, to copy it.
-            onDoubleClick={({ clientX, clientY }) => canAct && !onWord(clientX, clientY) && onReply(item)}
+            onDoubleClick={({ clientX, clientY }) => canAnswer && !onWord(clientX, clientY) && onReply(item)}
           >
             {item.forwarded && isMessage && <span className="forwarded"><Forward size={13} aria-hidden /> Forwarded</span>}
             {item.reply && <Quoted quote={item.reply} over={quoteOver} me={me} called={called} onJump={onJump} />}
@@ -133,7 +136,7 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
           {canAct && (
             <span className="message-tools">
               <IconButton icon={SmilePlus} label="React" size={17} onClick={(event) => setMenu(spot(event))} />
-              <IconButton icon={CornerUpLeft} label="Reply" size={17} onClick={() => onReply(item)} />
+              {writable && <IconButton icon={CornerUpLeft} label="Reply" size={17} onClick={() => onReply(item)} />}
             </span>
           )}
         </div>
@@ -170,12 +173,12 @@ export const MessageRow = memo(function MessageRow({ item, room, direct, over, m
             </div>
           )}
           entries={[
-            canAct ? { icon: CornerUpLeft, label: 'Reply', run: () => onReply(item) } : null,
+            canAnswer ? { icon: CornerUpLeft, label: 'Reply', run: () => onReply(item) } : null,
             menu.marked ? { icon: Copy, label: 'Copy selection', run: () => copy(menu.marked!) } : null,
             menu.link ? { icon: Copy, label: 'Copy link', run: () => copy(menu.link!) } : null,
             item.text ? { icon: Copy, label: 'Copy text', run: () => copy(item.text!) } : null,
             canForward ? { icon: Forward, label: 'Forward', run: () => setForwarding(true) } : null,
-            item.editable && item.type === 'text' && canAct ? { icon: Pencil, label: 'Edit', run: () => onEdit(item) } : null,
+            item.editable && item.type === 'text' && canAnswer ? { icon: Pencil, label: 'Edit', run: () => onEdit(item) } : null,
             item.own && item.event && !over ? { icon: Trash2, label: 'Delete for everyone', danger: true, run: () => setDeleting(true) } : null,
             !item.event ? { icon: Trash2, label: 'Don’t send', danger: true, run: () => void attempt(run('timeline.cancel', which)) } : null,
           ]}

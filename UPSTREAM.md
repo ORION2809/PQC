@@ -141,12 +141,14 @@ Changed:
 - `crates/matrix-sdk-ui/src/room_list_service/mod.rs`
 - `crates/matrix-sdk-ui/src/sync_service.rs`
 - `crates/matrix-sdk-ui/src/timeline/controller/aggregations.rs`
+- `crates/matrix-sdk-ui/src/timeline/controller/mod.rs`
 - `crates/matrix-sdk-ui/src/timeline/event_handler.rs`
 - `crates/matrix-sdk-ui/src/timeline/event_item/content/reply.rs`
 - `crates/matrix-sdk-ui/src/timeline/futures.rs`
 - `crates/matrix-sdk-ui/src/timeline/mod.rs`
 - `crates/matrix-sdk-ui/tests/integration/timeline/edit.rs`
 - `crates/matrix-sdk-ui/tests/integration/timeline/mod.rs`
+- `crates/matrix-sdk-ui/tests/integration/timeline/replies.rs`
 - `crates/matrix-sdk-ui/tests/integration/timeline/send_controls.rs`
 - `crates/matrix-sdk-ui/tests/integration/timeline/subscribe.rs`
 - `crates/matrix-sdk/Cargo.toml`

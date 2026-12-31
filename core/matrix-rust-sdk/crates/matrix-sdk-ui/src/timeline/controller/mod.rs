@@ -27,6 +27,7 @@ use futures_core::Stream;
 use futures_util::future::try_join_all;
 use imbl::{HashSet, Vector};
 use matrix_sdk::{
+    check_validity_of_replacement_events,
     deserialized_responses::{ThreadSummary, TimelineEvent},
     event_cache::{
         DecryptionRetryRequest, EventCache, EventFocusedCache, PaginationStatus, PinnedEventsCache,
@@ -2056,6 +2057,28 @@ impl<P: RoomDataProvider> TimelineController<P> {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// The newest valid edit of an event, as far as this device has it.
+///
+/// Not part of the upstream SDK, where a reply to a message that isn't in the
+/// timeline shows the words from before any edit.
+async fn newest_edit(room: &Room, event_id: &EventId) -> Option<TimelineEvent> {
+    let client = room.client();
+    let (cache, _drop_guards) = client.event_cache()?.room(room.room_id()).await.ok()?;
+    let filter = Some(vec![RelationType::Replacement]);
+    let (original, related) =
+        cache.find_event_with_relations(event_id, filter).await.ok()??;
+    related.into_iter().rev().find(|edit| {
+        check_validity_of_replacement_events(
+            original.raw(),
+            original.encryption_info().map(|info| &**info),
+            edit.raw(),
+            edit.encryption_info().map(|info| &**info),
+        )
+        .is_ok()
+            && aggregations::was_meant_for(edit, &original)
+    })
+}
+
 async fn fetch_replied_to_event<P: RoomDataProvider>(
     mut state_guard: RwLockWriteGuard<'_, TimelineState<P>>,
     state_lock: &RwLock<TimelineState<P>>,
@@ -2095,7 +2118,15 @@ async fn fetch_replied_to_event<P: RoomDataProvider>(
             let replied_to_item =
                 EmbeddedEvent::try_from_timeline_event(timeline_event, room, &state.meta).await?;
 
-            if let Some(item) = replied_to_item {
+            if let Some(mut item) = replied_to_item {
+                // An edit can outlive the message for a moment, or arrive late.
+                if !item.content.is_redacted()
+                    && let Some(edit) = newest_edit(room, in_reply_to).await
+                    && let Ok(Some(edit)) =
+                        EmbeddedEvent::try_from_timeline_event(edit, room, &state.meta).await
+                {
+                    item.content = edit.content;
+                }
                 TimelineDetails::Ready(Box::new(item))
             } else {
                 // The replied-to item is an aggregation, not a standalone item.

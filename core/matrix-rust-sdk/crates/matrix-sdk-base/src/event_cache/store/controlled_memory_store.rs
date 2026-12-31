@@ -65,6 +65,8 @@ pub struct ControlledMemoryStore {
     fail_relations: Arc<AtomicBool>,
     /// 0 is none, 1 the next one, and so on.
     save_that_fails: Arc<AtomicUsize>,
+    /// 0 is none, 1 the next one, and so on.
+    write_that_fails: Arc<AtomicUsize>,
     closed: Arc<AtomicBool>,
     write_started: Arc<Notify>,
     write_finished: Arc<Notify>,
@@ -118,6 +120,12 @@ impl ControlledMemoryStore {
         self.save_that_fails.store(good + 1, Ordering::SeqCst);
     }
 
+    /// Make one linked chunk write fail, after this many that work. `None` takes
+    /// that back.
+    pub fn fail_one_write_after(&self, good: Option<usize>) {
+        self.write_that_fails.store(good.map_or(0, |good| good + 1), Ordering::SeqCst);
+    }
+
     /// Whether calls to [`EventCacheStore::find_event_relations`] fail.
     pub fn fail_finding_relations(&self, fail: bool) {
         self.fail_relations.store(fail, Ordering::SeqCst);
@@ -163,7 +171,12 @@ impl EventCacheStore for ControlledMemoryStore {
             sleep(Duration::from_millis(10)).await;
         }
 
-        let result = if self.writes_failing.load(Ordering::SeqCst) {
+        let fails = self
+            .write_that_fails
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
+            == Ok(1);
+
+        let result = if fails || self.writes_failing.load(Ordering::SeqCst) {
             Err(EventCacheStoreError::backend(std::io::Error::other(
                 "the event cache store is failing on purpose",
             )))

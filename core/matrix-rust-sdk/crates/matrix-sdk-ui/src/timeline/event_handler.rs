@@ -788,6 +788,40 @@ impl<'a, 'o> TimelineEventHandler<'a, 'o> {
                 &edited_event_id,
                 EmbeddedEvent::from_timeline_item(&new_item),
             );
+        } else if matches!(self.ctx.flow, Flow::Remote { .. }) {
+            // The message isn't in the timeline, but answers to it can be, and
+            // they hold its words. Not part of the upstream SDK.
+            Self::forget_in_responses(self.meta, self.items, &edited_event_id);
+        }
+    }
+
+    /// Whoever shows the timeline asks for the details of the replied-to event
+    /// again.
+    fn forget_in_responses(
+        meta: &TimelineMetadata,
+        items: &mut ObservableItemsTransaction<'_>,
+        target_event_id: &EventId,
+    ) {
+        for reply_id in meta.replies.get(target_event_id).into_iter().flatten() {
+            let Some((index, item)) = items
+                .get_remote_event_by_event_id(reply_id)
+                .and_then(|meta| meta.timeline_item_index)
+                .and_then(|index| Some((index, items.get(index)?.clone())))
+            else {
+                continue;
+            };
+            let Some(event_item) = item.as_event() else { continue };
+            let Some(msglike) = event_item.content.as_msglike() else { continue };
+            let Some(in_reply_to) = msglike.in_reply_to.as_ref() else { continue };
+            if !matches!(in_reply_to.event, TimelineDetails::Ready(_)) {
+                continue;
+            }
+            let in_reply_to = InReplyToDetails {
+                event_id: in_reply_to.event_id.clone(),
+                event: TimelineDetails::Unavailable,
+            };
+            let content = TimelineItemContent::MsgLike(msglike.with_in_reply_to(in_reply_to));
+            items.replace(index, item.with_kind(event_item.with_content(content)));
         }
     }
 

@@ -538,7 +538,11 @@ impl fmt::Debug for RoomPagination {
 /// must have everything too, in the same order.
 #[cfg(all(test, not(target_family = "wasm")))]
 mod every_way_to_hear_of_events {
-    use matrix_sdk_base::{RoomState, deserialized_responses::TimelineEvent, sync::Timeline};
+    use matrix_sdk_base::{
+        RoomState, deserialized_responses::TimelineEvent,
+        event_cache::store::ControlledMemoryStore, store::StoreConfig, sync::Timeline,
+    };
+    use matrix_sdk_common::cross_process_lock::CrossProcessLockConfig;
     use matrix_sdk_test::{async_test, event_factory::EventFactory};
     use ruma::{EventId, MilliSecondsSinceUnixEpoch, RoomId, UInt, UserId, user_id};
 
@@ -549,7 +553,7 @@ mod every_way_to_hear_of_events {
         },
         LoadMoreEventsBackwardsOutcome, PaginatedCache,
     };
-    use crate::{Client, test_utils::client::MockClientBuilder};
+    use crate::{Client, event_cache::EventCacheError, test_utils::client::MockClientBuilder};
 
     struct Dice(u64);
 
@@ -604,6 +608,10 @@ mod every_way_to_hear_of_events {
     }
 
     async fn hears(cache: &RoomEventCache, timeline: Timeline) {
+        try_to_hear(cache, timeline).await.unwrap();
+    }
+
+    async fn try_to_hear(cache: &RoomEventCache, timeline: Timeline) -> Result<(), EventCacheError> {
         cache
             .handle_joined_room_update(
                 timeline,
@@ -613,7 +621,6 @@ mod every_way_to_hear_of_events {
                 Default::default(),
             )
             .await
-            .unwrap();
     }
 
     fn number_of(event: &TimelineEvent) -> &str {
@@ -626,7 +633,14 @@ mod every_way_to_hear_of_events {
     }
 
     /// What came of it, and what happened, when that isn't right.
-    async fn one_life(client: &Client, seed: u64) -> Option<String> {
+    ///
+    /// With a `disk`, a write to it fails now and then. The answer of the server
+    /// comes again after that.
+    async fn one_life(
+        client: &Client,
+        seed: u64,
+        disk: Option<&ControlledMemoryStore>,
+    ) -> Option<String> {
         let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         for _ in 0..5 {
             dice.below(2);
@@ -646,7 +660,24 @@ mod every_way_to_hear_of_events {
         let mut page: Option<(Option<String>, Vec<TimelineEvent>, Option<String>)> = None;
         let steps = 4 + dice.below(24);
 
+        // A piece of a chat holds 128 events. Some begin close to the end of one.
+        if disk.is_some() && dice.below(2) == 0 {
+            for _ in 0..(110 + dice.below(24)) {
+                server.takes(user_id!("@other:localhost"));
+            }
+            position = server.events.len();
+            story.push(format!("begins with {position}"));
+            hears(&cache, server.syncs(0, position, false).unwrap()).await;
+        }
+
         for _ in 0..steps {
+            if let Some(disk) = disk {
+                let good = (dice.below(4) == 0).then(|| dice.below(4));
+                if let Some(good) = good {
+                    story.push(format!("the disk fails after {good} writes"));
+                }
+                disk.fail_one_write_after(good);
+            }
             match dice.below(12) {
                 0..=2 => {
                     let count = 1 + dice.below(4);
@@ -663,7 +694,12 @@ mod every_way_to_hear_of_events {
                 5 | 6 if !unconfirmed.is_empty() => {
                     let event = unconfirmed.remove(0);
                     story.push(format!("I know I sent {}", number_of(&event)));
-                    cache.insert_sent_event_from_send_queue(event).await.unwrap();
+                    let result = cache.insert_sent_event_from_send_queue(event).await;
+                    if disk.is_some() && result.is_err() {
+                        story.push("it isn't saved".to_owned());
+                    } else {
+                        result.unwrap();
+                    }
                 }
                 7 if answer.is_none() => {
                     let (limit, opened) = ([1, 3, 3, 5][dice.below(4)], dice.below(4) == 0);
@@ -680,14 +716,25 @@ mod every_way_to_hear_of_events {
                         story.push("the answer gets lost".to_owned());
                     } else {
                         story.push(format!("the answer up to {end} is here"));
-                        position = end;
-                        if let Some(timeline) = timeline {
-                            hears(&cache, timeline).await;
+                        let again = timeline.clone();
+                        let result = match timeline {
+                            Some(timeline) => try_to_hear(&cache, timeline).await,
+                            None => Ok(()),
+                        };
+                        if disk.is_some() && result.is_err() {
+                            story.push("it isn't saved".to_owned());
+                            answer = Some((end, again));
+                        } else {
+                            result.unwrap();
+                            position = end;
                         }
                     }
                 }
                 10 if page.is_none() => {
-                    page = ask(&cache, &server, 2 + dice.below(4)).await;
+                    // An answer can be longer than all that sync told since, and go on into an
+                    // older gap.
+                    let limit = if dice.below(3) == 0 { 6 + dice.below(12) } else { 2 + dice.below(4) };
+                    page = ask(&cache, &server, limit).await;
                     story.push(format!(
                         "asked for older ones: {:?}",
                         page.as_ref().map(|(from, events, _)| (from, events.len()))
@@ -696,11 +743,15 @@ mod every_way_to_hear_of_events {
                 10 | 11 if page.is_some() => {
                     story.push("the older ones are here".to_owned());
                     let (from, events, next) = page.take().unwrap();
-                    cache
+                    let result = cache
                         .inner
                         .conclude_backwards_pagination_from_network(events, from, next)
-                        .await
-                        .unwrap();
+                        .await;
+                    if disk.is_some() && result.is_err() {
+                        story.push("they aren't saved".to_owned());
+                    } else {
+                        result.unwrap();
+                    }
                 }
                 11 => {
                     story.push("the memory is emptied".to_owned());
@@ -712,6 +763,9 @@ mod every_way_to_hear_of_events {
             story.push(format!("   {}", ids(&cache).await.join(" ")));
         }
 
+        if let Some(disk) = disk {
+            disk.fail_one_write_after(None);
+        }
         for event in unconfirmed {
             cache.insert_sent_event_from_send_queue(event).await.unwrap();
         }
@@ -801,9 +855,17 @@ mod every_way_to_hear_of_events {
                 .build()
                 .await,
         ];
+        let disk = ControlledMemoryStore::new();
+        let store = StoreConfig::new(CrossProcessLockConfig::SingleProcess)
+            .event_cache_store(disk.clone());
+        let with_a_bad_disk = MockClientBuilder::new(None)
+            .on_builder(|builder| builder.store_config(store))
+            .build()
+            .await;
         let mut wrong = Vec::new();
         for seed in seeds {
-            wrong.extend(one_life(&clients[seed as usize / 2 % 2], seed).await);
+            wrong.extend(one_life(&clients[seed as usize / 2 % 2], seed, None).await);
+            wrong.extend(one_life(&with_a_bad_disk, seed, Some(&disk)).await);
         }
         wrong.sort_by_key(|story| story.len());
         let missing = wrong.iter().filter(|story| story.starts_with("MISSING")).count();

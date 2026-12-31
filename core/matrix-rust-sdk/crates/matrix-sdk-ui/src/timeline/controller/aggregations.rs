@@ -41,7 +41,8 @@ use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 use as_variant::as_variant;
 use matrix_sdk::{
-    check_validity_of_replacement_events, deserialized_responses::EncryptionInfo,
+    check_validity_of_replacement_events,
+    deserialized_responses::{EncryptionInfo, TimelineEvent},
     send_queue::SendHandle,
 };
 use ruma::{
@@ -214,23 +215,43 @@ impl Aggregation {
     /// Take over whom the sender says it belongs to, from what they encrypted.
     #[cfg(feature = "post-quantum")]
     pub fn read_belongs_to(&mut self, event: Option<&Raw<AnySyncTimelineEvent>>) {
-        self.belongs_to = event.and_then(|event| {
-            #[derive(serde::Deserialize)]
-            #[serde(untagged)]
-            enum Names {
-                One(String),
-                Any(Vec<String>),
-            }
-            let mut content = event.get_field::<serde_json::Value>("content").ok()??;
-            let name = matrix_sdk_base::crypto::olm::BELONGS_TO;
-            match serde_json::from_value(content.get_mut(name)?.take()) {
-                Ok(Names::One(name)) => Some(vec![name]),
-                Ok(Names::Any(names)) => Some(names),
-                // Whoever says something else says that it belongs to nothing here.
-                Err(_) => Some(Vec::new()),
-            }
-        });
+        self.belongs_to = event.and_then(belongs_to);
     }
+}
+
+#[cfg(feature = "post-quantum")]
+fn belongs_to(event: &Raw<AnySyncTimelineEvent>) -> Option<Vec<String>> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Names {
+        One(String),
+        Any(Vec<String>),
+    }
+    let mut content = event.get_field::<serde_json::Value>("content").ok()??;
+    let name = matrix_sdk_base::crypto::olm::BELONGS_TO;
+    match serde_json::from_value(content.get_mut(name)?.take()) {
+        Ok(Names::One(name)) => Some(vec![name]),
+        Ok(Names::Any(names)) => Some(names),
+        // Whoever says something else says that it belongs to nothing here.
+        Err(_) => Some(Vec::new()),
+    }
+}
+
+/// The same as `Aggregation::is_meant_for`, for an edit of an event that isn't
+/// in the timeline.
+#[cfg(feature = "post-quantum")]
+pub(super) fn was_meant_for(edit: &TimelineEvent, original: &TimelineEvent) -> bool {
+    let Some(belongs_to) = belongs_to(edit.raw()) else { return true };
+    let place = original.encryption_info().and_then(|_| {
+        let place = matrix_sdk_base::crypto::olm::PLACE;
+        original.raw().get_field::<String>(place).ok().flatten()
+    });
+    place.is_none_or(|place| belongs_to.contains(&place))
+}
+
+#[cfg(not(feature = "post-quantum"))]
+pub(super) fn was_meant_for(_: &TimelineEvent, _: &TimelineEvent) -> bool {
+    true
 }
 
 /// Get the poll state from a given [`TimelineItemContent`].
