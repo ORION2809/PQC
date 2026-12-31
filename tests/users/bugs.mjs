@@ -92,7 +92,9 @@ const longChat = async (c, reader, writer, name, many, first = 'Hello', more = '
   const room = await c.together(writer.owner, [reader.owner], `${name} ${Date.now() % 1000}`)
   await ask(writer, 'timeline.open', { room }); await ask(writer, 'timeline.send', { room, text: first, mentions: [] }); await sayMany(writer, room, 'Idea', many, more)
   const began = Date.now()
-  if (!await until(async () => /^Idea/.test((await reader.rooms())?.find((one) => one.id === room)?.preview?.content.text ?? '') && (await reader.rooms()).find((one) => one.id === room).unread >= many, 100_000)) console.log(`     only ${(await reader.rooms())?.find((one) => one.id === room)?.unread} of ${many} came`)
+  // The last ten go out at once, in any order. The chat can be open here, and then nothing counts as unread.
+  const last = async () => Number((await reader.rooms())?.find((one) => one.id === room)?.preview?.content.text?.match(/^Idea.* (\d+)$/)?.[1] ?? 0)
+  if (!await until(async () => await last() > many - 10, 100_000)) console.log(`     only ${await last()} of ${many} came`)
   if (many > 300) console.log(`     ${many} messages in ${Math.round((Date.now() - began) / 1000)} s`)
   await reader.enter(room); await wait(800); if (await reader.page.locator('.to-end').count()) await reader.page.locator('.to-end').click().catch(() => {})
   await until(async () => !(await reader.rooms())?.find((one) => one.id === room)?.unread, 15_000); await reader.home()
@@ -7728,7 +7730,9 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         seen.said = Boolean(await until(async () => (await ann.look()).toasts.some((one) => /before your change was saved/.test(one.text ?? one)), 5000))
         return { there: !seen.said, seen }
       } finally {
-        await ann.reload(); await until(async () => ['home', 'Locked.'].includes((await ann.look()).heading), 20_000); if ((await ann.look()).heading === 'Locked.') await unlock(ann, code)
+        await ann.reload()
+        // With a passcode a new page is always locked. On a slow machine it takes a moment until it says so.
+        if (on && await until(async () => (await ann.look()).heading === 'Locked.', 40_000)) await unlock(ann, code)
         if (on) { await settings(ann, 'App lock'); await ann.button('Turn app lock off').click(); await ann.page.getByLabel('Your passcode').fill(code); await ann.button('Turn off').click(); await wait(1500) }
       }
     },
