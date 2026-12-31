@@ -16,7 +16,9 @@ use matrix_sdk::{
     Client, Room, RoomState, ToDeviceMessage,
     deserialized_responses::TimelineEvent,
     ruma::{
-        OwnedRoomId, api::client::membership::joined_rooms, events::AnyToDeviceEventContent,
+        OwnedEventId, OwnedRoomId,
+        api::client::membership::{forget_room, joined_rooms},
+        events::AnyToDeviceEventContent,
         serde::Raw,
     },
 };
@@ -27,7 +29,7 @@ use serde_json::Value;
 use crate::{
     Active, Engine, Error, Result,
     clock::there,
-    disappearing::{now, sane},
+    disappearing::{internal, now, sane},
     rooms, trust,
 };
 
@@ -39,6 +41,8 @@ const LATE: u64 = 60 * 60 * 1000;
 /// No word waits longer than this, whether it could be passed on or not.
 const LONGEST: u64 = 90 * 24 * 60 * 60 * 1000;
 
+/// The server hasn't taken this person out yet.
+const NOT_YET: u64 = u64::MAX;
 /// How often another device that can't be told is tried.
 const TRIES: u8 = 20;
 /// The word is repeated after these times, in milliseconds. An app that is closed right when it
@@ -65,6 +69,13 @@ struct Gone {
     /// The keys of its messages are in the backup on the server until this says so.
     #[serde(default)]
     unlocked: bool,
+}
+
+impl Gone {
+    /// It's from another device, and nothing has been done here yet.
+    fn is_news(&self) -> bool {
+        self.tell.is_none() && self.done.is_none()
+    }
 }
 
 /// Kept in the encrypted store.
@@ -159,7 +170,16 @@ impl Active {
 
     /// The person is in this chat again, so an older word about it doesn't count any more.
     pub(crate) async fn is_back(&self, room: &Room) -> Result<()> {
-        if all(&self.client).await.contains_key(room.room_id()) {
+        if let Some(gone) = all(&self.client).await.remove(room.room_id()) {
+            // It was deleted on another device, and this one hears of it only now. What was said
+            // until then goes here too, although the chat goes on.
+            if gone.is_news()
+                && let Err(error) = self.forget_until(room, gone.at).await
+            {
+                // It's looked at again, as long as the word is there.
+                tracing::warn!("What was deleted elsewhere is still here: {error}");
+                return Ok(());
+            }
             self.change_gone(|gone| drop(gone.remove(room.room_id())))
                 .await?;
         }
@@ -179,14 +199,18 @@ impl Active {
             at: there().max(self.newest(room).await),
             tell: Some(TRIES),
             told: 0,
-            next: 0,
+            // Nobody is told before it has worked here.
+            next: NOT_YET,
             done: None,
             unlocked: false,
         };
         // Before and after, because the app can be closed in between, and until it's left the server
         // still lists it.
         for left in [false, true] {
-            let (id, word) = (room.room_id().to_owned(), word.clone());
+            let (id, mut word) = (room.room_id().to_owned(), word.clone());
+            if left {
+                word.next = 0;
+            }
             self.change_gone(|gone| drop(gone.insert(id, word))).await?;
             if !left && room.state() != RoomState::Left {
                 room.leave().await?;
@@ -232,11 +256,66 @@ impl Active {
         self.change_gone(|gone| {
             if let Some(one) = gone.get_mut(id) {
                 one.done = Some(now());
+                if one.next == NOT_YET {
+                    one.next = 0;
+                }
                 until = Some(one.at);
             }
         })
         .await?;
-        let Some(until) = until else { return Ok(()) };
+        if let Some(until) = until {
+            self.remember_until(room, until).await?;
+        }
+        Ok(())
+    }
+
+    /// Everything that was said in a chat until then goes from this device, with its files, its
+    /// words in the search and its keys. What came later stays.
+    async fn forget_until(&self, room: &Room, at: u64) -> Result<()> {
+        let Some(cache) = self.client.event_cache() else {
+            return Ok(());
+        };
+        let id = room.room_id();
+        let is_old = |event: &TimelineEvent| {
+            let sent = event.timestamp().map(|sent| sane(sent.get().into()));
+            sent.is_some_and(|sent| sent <= at)
+        };
+        // They only open what goes now.
+        let encryption = self.client.encryption();
+        let mut keys = Vec::new();
+        for key in encryption.room_keys_here(id).await? {
+            let events = cache.stored_events_of_session(id, &key).await;
+            let events = events.map_err(internal)?;
+            if !events.is_empty() && events.iter().all(is_old) {
+                keys.push(key);
+            }
+        }
+        let mut old = cache.stored_events(id).await.map_err(internal)?;
+        old.retain(|event| is_message(event) && is_old(event));
+        for event in &old {
+            self.forget_all_of(event).await;
+        }
+        let old: Vec<OwnedEventId> = old
+            .iter()
+            .filter_map(|event| event.event_id().map(ToOwned::to_owned))
+            .collect();
+        // First, because an open chat hides what goes by that.
+        self.remember_until(room, at).await?;
+        self.empty_copies(room, &old).await?;
+        for key in keys {
+            // The other device took them out of the backup, unless it was from before that.
+            let backup = encryption.symmetric_backup();
+            if let Err(error) = backup.forget_session(id, &key).await {
+                tracing::info!("A key stays in the backup for now: {error}");
+            }
+            encryption.forget_room_key(id, &key).await?;
+        }
+        Ok(())
+    }
+
+    /// The server hands those messages out again. See `deleted_until`.
+    async fn remember_until(&self, room: &Room, until: u64) -> Result<()> {
+        let id = room.room_id();
         let _turn = self.gone.0.lock().await;
         // Without it the chat is gone all the same.
         let Ok(mut before) = all_before(&self.client).await else {
@@ -374,10 +453,38 @@ impl Active {
             let joined = there.joined_rooms.iter().any(|one| one == id);
             match (before, gone.contains_key(id)) {
                 // Joined again since then.
-                (_, true) if joined => self.is_back(&room).await?,
+                (_, true) if joined => {
+                    self.is_back(&room).await?;
+                    changed |= gone[id].is_news();
+                }
                 // Something was said there since. The word is about an earlier time.
                 (_, true) if self.goes_on_after(&room, gone[id].at).await => {
                     self.is_back(&room).await?;
+                    changed |= gone[id].is_news();
+                }
+                // Another device said no to it. A device that was away for long isn't told by the
+                // server. It forgets only what this person isn't asked to any more.
+                (RoomState::Invited, true) if gone[id].is_news() => {
+                    let ask = forget_room::v3::Request::new(id.to_owned());
+                    match client.send(ask).await {
+                        Ok(_) => {
+                            room.forget_here().await?;
+                            self.gone_now(&room).await?;
+                        }
+                        // They're asked to it, again or still.
+                        Err(error)
+                            if error
+                                .as_client_api_error()
+                                .is_some_and(|error| error.status_code.as_u16() == 400) =>
+                        {
+                            self.is_back(&room).await?;
+                        }
+                        Err(error) => {
+                            tracing::info!("An old invitation stays for now: {error}");
+                            continue;
+                        }
+                    }
+                    changed = true;
                 }
                 (RoomState::Joined | RoomState::Left | RoomState::Banned, true) => {
                     // Deleted here, and the app was closed before the server heard it.

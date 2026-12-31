@@ -9,6 +9,9 @@ cd /
 # The copy before last makes room first, but the newest one stays until there's a new one.
 newest=$(find "$to" -name 'synapse-*.dump' | sort | tail -1)
 find "$to" -name 'synapse-*.dump' -mmin +2100 ! -path "$newest" -delete
+# What nacre-update put aside goes, too. All this comes first, or it would take the room for a new copy.
+find /var/lib/nacre -maxdepth 1 -name 'before-update.dump*' -mtime +1 -delete
+runuser -u postgres -- psql -qX -c 'drop database if exists synapse_failed' 2> /dev/null || true
 # A copy that doesn't fit would fill the disk to the last bit, and stop everything for everyone.
 if ! (
   room=$(($(df --output=avail -k "$to" | tail -1) * 9 / 10))
@@ -21,6 +24,3 @@ if ! (
 fi
 mv "$to/part" "$to/synapse-$(date -u +%F).dump"
 find "$to" -name 'synapse-*.dump' -mmin +2100 -delete
-# What nacre-update put aside goes the same way.
-find /var/lib/nacre -maxdepth 1 -name 'before-update.dump*' -mtime +1 -delete
-runuser -u postgres -- psql -qX -c 'drop database if exists synapse_failed' 2> /dev/null

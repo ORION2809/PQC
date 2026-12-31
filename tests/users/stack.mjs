@@ -110,7 +110,7 @@ keys: {${livekit.key}: ${livekit.secret}}
     const wire = await line(ports, seed)
     const env = { ...world, NACRE_SHIM_OWN: own, NACRE_CALL_SERVICE: '', RUST_BACKTRACE: '1',
       // Who was given which key, for a message that somebody can't open.
-      RUST_LOG: process.env.RUST_LOG ?? 'warn,matrix_sdk::http_client=off,matrix_sdk::latest_events=off,matrix_sdk_crypto=info' }
+      RUST_LOG: process.env.RUST_LOG ?? 'warn,matrix_sdk::http_client=off,matrix_sdk::latest_events=off,matrix_sdk_crypto=info,matrix_sdk::news=debug' }
     const version = { bin, ui: process.env.NACRE_UI ?? join(REPO, 'app/ui/dist') }
     const up = async () => {
       start(`engine-${name}`, 'env', ['-u', 'NACRE_CALL_SERVICE', join(version.bin, 'nacre-bridge'), folder, version.ui, `127.0.0.1:${port}`], { env })
@@ -240,6 +240,7 @@ async function line(ports, seed, port = 0) {
       || (me.mode === 'lost' || me.mode === 'deaf') && !/GET/.test(request.method) && !/\/sync(\?|$)/.test(request.url) && `${request.method} ${request.url.split('?')[0]}`
     const slow = me.mode === 'slow' ? dice.between(300, 2500) : bad ? dice.between(0, 600) : 0
     const port = request.url.startsWith('/_nacre/call/') ? ports.tickets : ports.synapse
+    let asked = ''
     setTimeout(() => {
       const forward = http.request({ host: '127.0.0.1', port, path: request.url, method: request.method, headers: request.headers }, (from) => {
         if (mute) { me.counts.unanswered++; from.resume(); return answer.destroy() }
@@ -255,12 +256,13 @@ async function line(ports, seed, port = 0) {
           answer.writeHead(from.statusCode, from.headers); from.pipe(answer)
           // For whoever wants to see what the server said. Not before, or the device gets only the rest.
           if (me.heard) { const parts = []; from.on('data', (part) => parts.push(part)); from.on('end', () => me.heard?.(request, from, Buffer.concat(parts))) }
-        }, me.late?.path.test(request.url) ? me.late.ms : 0)
+        }, me.late?.path.test(request.url) && (me.late.body?.test(asked) ?? true) ? me.late.ms : 0)
         from.on('error', () => answer.destroy())
       })
       forward.on('error', () => answer.destroy())
       answer.on('close', () => { if (!mute) forward.destroy() })
       request.on('error', () => forward.destroy())
+      if (me.late?.body) request.on('data', (part) => { asked += part })
       request.pipe(forward)
     }, slow)
   })

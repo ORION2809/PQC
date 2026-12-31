@@ -55,6 +55,9 @@ const tamper = async (g, rules) => {
     say: (event, data) => g.page.evaluate(([event, data]) => window.ear.say(event, data), [event, data]),
   }
 }
+const ask = (g, command, args = {}) => g.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => ({ error: error.message })), [command, args])
+/** One person with two devices, of which one is away now and then. */
+const twoDevices = async (c) => { const lena = c.people.lena ?? await c.add('lena', ['phone', 'desktop']), [first, away] = lena.gadgets; return { lena, first, away } }
 /** Counts the connections to the media server that are open. `next` can make the next one fail. */
 const lines = async (g) => {
   await g.page.evaluate(() => {
@@ -2013,7 +2016,11 @@ const BUGS = {
       // Taking it away still works.
       if (mine.includes('Remove')) await ben.page.locator('.warning.failed').getByRole('button', { name: 'Remove' }).click()
       const gone = await until(async () => !(await ben.page.locator('.warning.failed').count()), 8000)
-      return { there: failed ? mine.includes('Try again') || !gone : null, seen: { out, mine, gone, now: (await ben.messages()).slice(-3).map((one) => [one.text, one.state]) } }
+      const now = (await ben.messages()).slice(-3).map((one) => [one.text, one.state])
+      // The tests after this one want him there.
+      await ask(ann, 'rooms.invite', { room: group, user: ben.owner.user }); await until(async () => (await ben.rooms()).find((one) => one.id === group)?.invited, 15_000); await ask(ben, 'rooms.accept', { room: group })
+      await until(async () => (await ask(ben, 'rooms.info', { room: group })).people?.length === 3, 15_000)
+      return { there: failed ? mine.includes('Try again') || !gone : null, seen: { out, mine, gone, now } }
     },
   },
   B93: {
@@ -5073,7 +5080,8 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
   B284: {
     words: 'Someone writes and leaves the chat right away: they can’t be blocked, and nothing shows their address',
     async run({ ann }, c) {
-      const eve = c.people.eve ?? await c.add('eve', ['phone'])
+      // Nobody who has a chat with her already.
+      const eve = c.people.gus ?? await c.add('gus', ['phone'])
       const room = await c.together(eve, [ann.owner]); await eve.gadgets[0].page.evaluate((room) => window.ear.run('timeline.send', { room, text: 'something nasty', mentions: [] }), room); await wait(1500)
       await eve.gadgets[0].page.evaluate((room) => window.ear.run('rooms.leave', { room }), room); await wait(3000)
       await ann.enter(room); await ann.button('Chat details').click(); await wait(1500)
@@ -5389,6 +5397,129 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         const rings = await until(async () => (await ben.look()).incoming, 15_000), going = (await ann.look()).call
         return { there: !rings || !going, seen: { rings: Boolean(rings), going, toasts: (await ann.look()).toasts.map((one) => one.text) } }
       } finally { await page.honest(); if ((await ann.look()).call) await ann.button('Leave the call').first().click().catch(() => {}); await until(async () => !(await ben.look()).incoming, 10_000) }
+    },
+  },
+  B325: {
+    words: 'Someone leaves a group on one device and is let back in, while their other device is away: there, everything from before can still be read',
+    async run({ ann, cleo }, c) {
+      const { lena, first, away } = await twoDevices(c), room = await c.together(ann.owner, [lena, cleo.owner], 'Left and back')
+      await c.move(cleo, 'say', { room, text: 'hello from cleo' }); await c.move(ann, 'say', { room, text: 'said long before' })
+      const has = async (g, text) => (await ask(g, 'timeline.open', { room })).items?.some((one) => one.text === text) === true
+      if (!(await until(async () => (await has(first, 'said long before')) && (await has(away, 'said long before')), 30_000))) return { there: null, seen: 'the message didn’t come' }
+      try {
+        away.engine.line.set('cut'); await wait(1500)
+        await ask(first, 'rooms.leave', { room }); await wait(1000); await ask(ann, 'rooms.invite', { room, user: lena.user })
+        if (!(await until(async () => (await first.rooms())?.find((one) => one.id === room)?.invited, 20_000))) return { there: null, seen: 'nobody asked them back' }
+        await ask(first, 'rooms.accept', { room }); await wait(1000); await c.move(ann, 'say', { room, text: 'welcome back' })
+        // She heard of all that, but didn't write anything meanwhile.
+        await c.move(cleo, 'say', { room, text: 'yes, welcome' })
+      } finally { away.engine.line.set('good') }
+      const came = await until(async () => (await has(away, 'welcome back')) && (await has(first, 'welcome back')), 40_000)
+      const gone = await until(async () => !(await has(away, 'said long before')), 15_000), opens = await until(async () => (await has(away, 'yes, welcome')) && (await has(first, 'yes, welcome')), 15_000)
+      return { there: came ? !gone || !opens || !(await has(away, 'welcome back')) : null, seen: { came: Boolean(came), gone: Boolean(gone), opens: Boolean(opens) } }
+    },
+  },
+  B328: {
+    words: 'The app is closed before a new recovery key was seen, and another device makes a newer one: the first device asks for a third one all the same, which makes the second worthless',
+    async run(_, c) {
+      const { lena, first, away } = await twoDevices(c), recovery = async () => (await ask(away, 'trust.protection')).recovery
+      for (const g of [first, away]) await ask(g, 'account.prove', { password: PASSWORD })
+      const [made] = [await ask(away, 'trust.create_recovery')]
+      if (!made.recovery_key || (await recovery())) return { there: null, seen: { made: made.error } }
+      await wait(3000); const newer = await ask(first, 'trust.create_recovery'); const kept = await ask(first, 'trust.recovery_kept', { recovery_key: newer.recovery_key })
+      if (kept.error) return { there: null, seen: { newer: newer.error, kept } }
+      lena.key = newer.recovery_key
+      const fine = await until(recovery, 20_000)
+      return { there: !fine, seen: { fine: Boolean(fine) } }
+    },
+  },
+  B329: {
+    words: 'A change of a message waits for the connection, and meanwhile the person changes it again on another device: later the older words take the place of the newer ones for everyone',
+    async run({ ann }, c) {
+      const { lena, first, away } = await twoDevices(c), room = await c.together(ann.owner, [lena], 'Changed twice')
+      await ask(first, 'timeline.send', { room, text: 'at five' })
+      const find = async (g, text) => (await ask(g, 'timeline.open', { room })).items?.find((one) => one.text === text)
+      const event = await until(async () => (await find(away, 'at five'))?.event, 30_000)
+      if (!event || !(await until(async () => (await find(first, 'at five'))?.event && find(ann, 'at five'), 20_000))) return { there: null, seen: 'the message didn’t come' }
+      try {
+        away.engine.line.set('cut'); await wait(1500); await ask(away, 'timeline.edit', { room, event, text: 'at six' }); await wait(2500)
+        await ask(first, 'timeline.edit', { room, event, text: 'at seven' })
+        if (!(await until(() => find(ann, 'at seven'), 20_000))) return { there: null, seen: 'the newer change didn’t come' }
+      } finally { away.engine.line.set('good') }
+      const older = await until(() => find(ann, 'at six'), 12_000), here = await until(() => find(away, 'at seven'), 12_000)
+      return { there: Boolean(older) || !here, seen: { older: Boolean(older), here: Boolean(here) } }
+    },
+  },
+  B330: {
+    words: 'Someone declines an invitation, and it stays for ever on their other device that wasn’t used for a while',
+    async run({ ann }, c) {
+      const { lena, first, away } = await twoDevices(c)
+      const made = await ask(ann, 'rooms.start_group', { name: 'No thanks', people: [lena.user] }), stays = await ask(ann, 'rooms.start_group', { name: 'Perhaps', people: [lena.user] })
+      const asked = async (g, { room }) => (await g.rooms())?.find((one) => one.id === room)?.invited
+      if (!(await until(async () => (await asked(first, made)) && (await asked(away, made)) && asked(away, stays), 30_000))) return { there: null, seen: { made, stays } }
+      await wait(1000); await away.engine.kill()
+      await ask(first, 'rooms.leave', { room: made.room }); await wait(2000)
+      await c.world.stopServer()
+      const db = new DatabaseSync(c.world.db); db.prepare('DELETE FROM sliding_sync_connections WHERE user_id = ?').run(lena.user); db.close()
+      await c.world.startServer(); await away.engine.up(); await away.reload(); await until(async () => (await away.look()).heading === 'home', 60_000)
+      await until(() => asked(away, stays), 20_000)
+      const gone = await until(async () => !(await asked(away, made)), 25_000)
+      return { there: !gone || !(await asked(away, stays)), seen: { gone: Boolean(gone), other: Boolean(await asked(away, stays)) } }
+    },
+  },
+  B331: {
+    words: 'A message wasn’t sent because the contact’s identity had changed. The person compares the pictures on another device, and the message stays “Not sent” all the same',
+    async run(_, c) {
+      const { lena, first, away } = await twoDevices(c), nils = c.people.nils ?? await c.add('nils', ['phone']), other = nils.gadgets[0], room = await c.together(lena, [nils])
+      await until(async () => (await away.rooms())?.some((one) => one.id === room), 20_000); await away.enter(room); await wait(1000)
+      const waits = () => away.page.locator('.warning.failed').count(), verified = async () => (await ask(first, 'trust.contact', { user: nils.user })).verified
+      const press = (one, name, ms) => until(async () => (await one.button(name).count()) && one.button(name).first().click({ timeout: 2000 }).then(() => true, () => false), ms)
+      try {
+        away.engine.line.set('cut'); await wait(400); await away.field.fill('are you there?'); await away.button('Send').click(); await wait(500)
+        await ask(other, 'trust.start_over', { password: PASSWORD }); nils.key = (await ask(other, 'trust.create_recovery')).recovery_key; await ask(other, 'trust.recovery_kept', { recovery_key: nils.key })
+      } finally { away.engine.line.late = { path: /\/sync\?/, body: /"conn_id":"encryption"/, ms: 1500 }; away.engine.line.set('good'); setTimeout(() => { away.engine.line.late = undefined }, 5000) }
+      if (!(await until(waits, 40_000))) return { there: null, seen: { went: (await ask(other, 'timeline.open', { room })).items?.some((one) => one.text === 'are you there?'), shows: (await away.messages()).slice(-2).map((one) => [one.text, one.state]), contact: await ask(away, 'trust.contact', { user: nils.user }), look: (await away.look()).changed } }
+      await first.enter(room); await other.enter(room); await wait(1500)
+      await first.page.evaluate((user) => window.ear.run('trust.verify', { user }), nils.user); await press(other, 'Start', 20_000)
+      await until(async () => (await first.page.getByTestId('emoji').count()) && other.page.getByTestId('emoji').count(), 30_000)
+      await Promise.all([press(first, 'They match', 5000), press(other, 'They match', 5000)])
+      if (!(await until(verified, 30_000))) return { there: null, seen: { says: (await first.look()).dialog } }
+      const came = await until(async () => (await ask(other, 'timeline.open', { room })).items?.some((one) => one.text === 'are you there?'), 25_000)
+      for (const g of [first, other]) await g.button('Done').click({ timeout: 2000 }).catch(() => {})
+      return { there: !came, seen: { came: Boolean(came), waits: await waits() } }
+    },
+  },
+  B336: {
+    words: 'Someone writes without a connection. Meanwhile the contact signs in on a new device: it can’t open that message, because it goes out before the app has heard of that device',
+    async run({ ann }, c) {
+      const pia = c.people.pia ?? await c.add('pia', ['phone']), room = await c.together(ann.owner, [pia]), seen = []
+      try {
+        await ann.enter(room); await many(ann, room, 1, 'before')
+        for (const turn of [1, 2]) {
+          for (const one of pia.gadgets) one.engine.line.set('good')
+          ann.engine.line.set('cut'); await wait(400); await ann.field.fill(`for the new one ${turn}`); await ann.button('Send').click(); await wait(500)
+          const other = await c.another(pia, 'small', `pia-new-${turn}-${Date.now() % 1000}`)
+          // The other devices would hand the key over later.
+          for (const one of pia.gadgets) if (one !== other) one.engine.line.set('cut')
+          ann.engine.line.late = { path: /\/sync\?/, body: /"conn_id":"encryption"/, ms: 1500 }; ann.engine.line.set('good')
+          const last = async () => (await ask(other, 'timeline.open', { room })).items?.at(-1)
+          await until(async () => { const mine = (await ann.messages()).at(-1); return mine?.text === `for the new one ${turn}` && ['sent', 'delivered', 'read'].includes(mine.state) }, 40_000)
+          await wait(3000); const got = await last(); seen.push(got?.text ?? got?.kind ?? null)
+        }
+        return { there: seen.includes(null) ? null : seen.some((one, at) => one !== `for the new one ${at + 1}`), seen }
+      } finally { ann.engine.line.late = undefined; for (const one of [ann, ...pia.gadgets]) one.engine.line.set('good') }
+    },
+  },
+  B332: {
+    words: 'Someone starts over without their recovery key and presses “Create recovery key” while the server is still slow: they’re asked for the password again, or read that the device isn’t approved',
+    async run(_, c) {
+      const { gadgets: [g] } = c.people.otto ?? await c.add('otto', ['phone']); let making
+      g.engine.line.heard = (request) => { if (/\/device_signing\/upload/.test(request.url)) making ??= ask(g, 'trust.create_recovery') }
+      try {
+        const began = await ask(g, 'trust.start_over', { password: PASSWORD }), made = await making
+        if (made?.recovery_key) { c.people.otto.key = made.recovery_key; await ask(g, 'trust.recovery_kept', { recovery_key: made.recovery_key }) }
+        return { there: began?.error || !making ? null : !made.recovery_key, seen: { began, made: made?.error ?? 'made' } }
+      } finally { g.engine.line.heard = undefined }
     },
   },
   B237: {
@@ -5724,7 +5855,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       const ask = (who, command, args) => who.page.evaluate(([command, args]) => window.ear.run(command, args).then((said) => said ?? 'done', (error) => ({ error: error.message })), [command, args])
       const { gadgets: [other, second] } = await c.add('kofi', ['phone', 'desktop'])
       const room = await c.together(ann.owner, [other.owner], 'Asked back')
-      const has = (g) => async () => (await g.rooms())?.some((one) => one.id === room)
+      const has = (g) => async () => (await g.rooms())?.some((one) => one.id === room), asked = []
       if (!(await until(has(second), 20_000))) return { there: null, seen: 'the second device doesn’t have the group' }
       try {
         for (const g of [other, second]) g.engine.line.heard = (request) => { if (/\/forget(\?|$)/.test(request.url)) asked.push(g.name) }

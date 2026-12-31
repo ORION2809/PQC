@@ -347,6 +347,7 @@ impl PaginatedCache for Arc<RoomEventCacheInner> {
         mut new_token: Option<String>,
     ) -> Result<Option<BackPaginationOutcome>> {
         let mut state = self.state.write().await?;
+        super::state::note_news(&self.room_id, "older", new_token.is_some(), &events);
 
         #[cfg(feature = "post-quantum")]
         let events = {

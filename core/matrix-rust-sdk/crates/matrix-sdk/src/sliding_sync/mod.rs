@@ -26,7 +26,10 @@ use std::{
     collections::{BTreeMap, btree_map::Entry},
     fmt::Debug,
     future::Future,
-    sync::{Arc, RwLock as StdRwLock},
+    sync::{
+        Arc, RwLock as StdRwLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -79,6 +82,10 @@ pub(super) struct SlidingSyncInner {
     /// Extra duration for the sliding sync request to timeout. This is added to
     /// the [`Self::poll_timeout`].
     network_timeout: Duration,
+
+    /// The next request is the first one after a break. Without a list it's
+    /// answered at once then, see [`Client::heard_after()`].
+    asks_at_once: AtomicBool,
 
     /// The storage key to keep this cache at and load it from.
     storage_key: String,
@@ -480,6 +487,12 @@ impl SlidingSync {
             // Start at `Default` in case there is zero list.
             let mut timeout = PollTimeout::Default;
 
+            // Not part of the upstream SDK: nobody has to wait here for the answer that
+            // nothing has changed.
+            if lists.is_empty() && self.inner.asks_at_once.load(Ordering::Relaxed) {
+                timeout = PollTimeout::None;
+            }
+
             for (name, list) in lists.iter() {
                 requests_lists.insert(name.clone(), list.next_request()?);
                 timeout = timeout.min(list.requires_timeout());
@@ -782,9 +795,18 @@ impl SlidingSync {
         // Send the request.
         let summaries = self.send_sync_request(request, request_config, position_guard).await?;
 
+        self.inner.asks_at_once.store(false, Ordering::Relaxed);
         // The connection for encryption alone has no lists, and says nothing about rooms.
-        if !self.inner.lists.read().await.is_empty() {
-            *self.inner.client.inner.heard.lock().unwrap() = Some(ruma::time::Instant::now());
+        let about_rooms = !self.inner.lists.read().await.is_empty();
+        {
+            let now = Some(ruma::time::Instant::now());
+            let mut heard = self.inner.client.inner.heard.lock().unwrap();
+            if about_rooms {
+                heard.0 = now;
+            }
+            if self.is_e2ee_enabled() {
+                heard.1 = now;
+            }
         }
 
         // Notify a new sync was received.
@@ -805,6 +827,7 @@ impl SlidingSync {
     #[instrument(name = "sync_stream", skip_all, fields(conn_id = self.inner.id, with_e2ee = self.is_e2ee_enabled()))]
     pub fn sync(&self) -> impl Stream<Item = Result<UpdateSummary, crate::Error>> + '_ {
         debug!("Starting sync stream");
+        self.inner.asks_at_once.store(true, Ordering::Relaxed);
 
         let mut internal_channel_receiver = self.inner.internal_channel.subscribe();
         let mut pace = pace::Pace::new();
@@ -3096,7 +3119,7 @@ mod tests {
     }
 
     #[async_test]
-    async fn test_only_a_sync_with_lists_brings_news_about_rooms() -> Result<()> {
+    async fn test_news_are_about_rooms_and_about_devices() -> Result<()> {
         let server = MockServer::start().await;
         let client = logged_in_client(Some(server.uri())).await;
         let _mock_guard = Mock::given(SlidingSyncMatcher)
@@ -3119,6 +3142,13 @@ mod tests {
         let rooms = client.sliding_sync("rooms")?.add_list(all).build().await?;
         rooms.sync_once().await?;
         client.heard_after(start).await;
+
+        // Who has a new device can't be seen in the rooms.
+        let between = ruma::time::Instant::now();
+        rooms.sync_once().await?;
+        assert!(tokio::time::timeout(wait, client.heard_after(between)).await.is_err());
+        keys.sync_once().await?;
+        client.heard_after(between).await;
 
         // That was before the next break.
         let later = ruma::time::Instant::now();

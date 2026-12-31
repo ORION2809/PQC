@@ -240,6 +240,14 @@ export class Gadget {
       return readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => /^\d{4}-/.test(line) && near(line)).slice(0, 40).map((line) => line.replace(/access_token=[^&\s]+/g, 'access_token=…').slice(11, 260))
     } catch { return [] }
   }
+  /** What the server told this device about a chat before and after a time, and in which order. */
+  news(room, at) {
+    try {
+      const told = readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => line.includes('matrix_sdk::news') && line.includes(room))
+      const from = told.findIndex((line) => Date.parse(line.slice(0, 27)) > at - 2000)
+      return from < 0 ? [] : told.slice(Math.max(0, from - 3), from + 14).map((line) => `${line.slice(11, 23)} ${/limited=(true)/.test(line) ? 'with a gap ' : ''}${line.replace(/.*matrix_sdk::news: /, '').replace(/ room_id=.*/, '').slice(0, 420)}`)
+    } catch { return [] }
+  }
   /** What the engine wrote down about one key: when it was given to somebody, with the message that carried it, and when it came. */
   keyStory(session, user) {
     try {
