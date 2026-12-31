@@ -14,7 +14,7 @@ use matrix_sdk::{
     Client, Room,
     notification_settings::RoomNotificationMode,
     ruma::{
-        OwnedUserId, RoomId,
+        OwnedDeviceId, OwnedUserId, RoomId,
         events::{AnyGlobalAccountDataEvent, GlobalAccountDataEventType},
         serde::Raw,
     },
@@ -96,11 +96,19 @@ impl Marks {
 }
 
 /// Of each account that is open, so that the list of chats needn't ask the disk for each of them.
-static HELD: LazyLock<RwLock<HashMap<OwnedUserId, Marks>>> = LazyLock::new(Default::default);
+static HELD: LazyLock<RwLock<HashMap<Account, Marks>>> = LazyLock::new(Default::default);
+type Account = (OwnedUserId, OwnedDeviceId);
+
+fn account(client: &Client) -> Option<Account> {
+    Some((client.user_id()?.to_owned(), client.device_id()?.to_owned()))
+}
 
 pub(crate) fn is(room: &Room, what: What) -> bool {
+    let Some(account) = account(&room.client()) else {
+        return false;
+    };
     let held = HELD.read().expect("not poisoned");
-    let marks = held.get(room.own_user_id());
+    let marks = held.get(&account);
     marks.is_some_and(|marks| marks.is(room.room_id(), what))
 }
 
@@ -120,9 +128,9 @@ async fn change(client: &Client, change: impl FnOnce(&mut Marks)) -> Result<Mark
         let saved = serde_json::to_vec(&marks)?;
         client.state_store().set_custom_value(KEY, saved).await?;
     }
-    if let Some(own) = client.user_id() {
+    if let Some(account) = account(client) {
         let mut held = HELD.write().expect("not poisoned");
-        held.insert(own.to_owned(), marks.clone());
+        held.insert(account, marks.clone());
     }
     Ok(marks)
 }

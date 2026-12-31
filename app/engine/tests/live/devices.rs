@@ -433,7 +433,9 @@ async fn a_removed_device_can_have_a_key_that_nobody_told_the_phone_about() {
     let all = held.lock().unwrap().take().unwrap();
     assert!(!all.is_empty());
     freed.lock().unwrap().extend(all);
-    has_backup(&phone, true).await;
+    // The server answers when there's something new.
+    writes(&phone).await;
+    tokio::time::sleep(crate::Duration::from_secs(6)).await;
     assert!(freed.lock().unwrap().is_empty(), "they never came");
 
     // What only the backup has could be from the lost device. So it stays closed.
