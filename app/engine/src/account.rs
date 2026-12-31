@@ -306,7 +306,8 @@ impl Engine {
             // Whether others see what this person has read. It's the same on all of their devices.
             "account.receipts" => {
                 let active = self.active().await?;
-                Some(json!({ "on": crate::own::receipts(&active.client).await? }))
+                let said = crate::own::receipts(&active.client).await?;
+                Some(json!({ "on": said.map(|(on, _)| on) }))
             }
             "account.set_receipts" => {
                 #[derive(serde::Deserialize)]
@@ -314,7 +315,9 @@ impl Engine {
                     on: bool,
                 }
                 let Choice { on } = parse(args)?;
-                crate::own::set_receipts(&self.active().await?.client, on).await?;
+                let active = self.active().await?;
+                crate::aside::set_receipts(&active, on).await?;
+                crate::own::set_receipts(&active.client, on).await?;
                 done()
             }
             "account.absences" => {

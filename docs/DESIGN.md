@@ -678,7 +678,8 @@ whom it blocks. A list without a signature counts nowhere. Lists from before thi
 such a list take it over from their own disk, and sign it.
 
 Which chats are muted or archived goes the same way, as `io.github.orion2809.aside` for the place `!aside:nacre`. The push rules
-and tags are still set, for other apps, but nobody goes by them here.
+and tags are still set, for other apps, but nobody goes by them here. Whether read receipts are off is in there too, for somebody
+who signs in on a new device and has no other one left.
 
 ## 8e. Notes in a chat
 

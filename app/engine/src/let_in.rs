@@ -94,7 +94,9 @@ const UNSURE: u64 = 2_000;
 const MOST_ASKED: usize = 20;
 /// Before the server is asked again about the same people whom nobody let in.
 const ASK_AGAIN: Duration = Duration::from_secs(5 * 60);
-/// The same if nobody's words came.
+/// So long the question who somebody is waits for an answer of the server.
+const WITHOUT_AN_ANSWER: Duration = Duration::from_secs(60);
+/// Before it is asked again if nobody's words came.
 const ASK_SOON: Duration = Duration::from_secs(20);
 /// How long each one leaves it to the others to say it, when somebody has gone whose words it was.
 const ONE_BY_ONE: Duration = Duration::from_secs(4);
@@ -746,7 +748,7 @@ pub(crate) async fn let_in(room: &Room, people: &[OwnedUserId]) -> Result<()> {
     // A group that's just being made has nobody who could have said anything.
     if known != Book::default() {
         let heard = async {
-            let said = ask_for_words(room, people).await?;
+            let said = ask_for_words(room, people).await?.unwrap_or_default();
             often = how_often(room, people, &said).await?;
             learn_from(room, said, None).await
         };
@@ -1326,11 +1328,11 @@ async fn own_note(room: &Room) -> Result<Option<Signed>> {
 /// The same as [`all_words`], from the server. News can take long on a bad connection, and a message goes
 /// through before them. Only those who may let somebody in are asked for.
 ///
-/// Whoever invited these strangers is asked about first.
+/// Whoever invited these strangers is asked about first. Nothing if the server gave no answer at all.
 async fn ask_for_words(
     room: &Room,
     strangers: &[OwnedUserId],
-) -> Result<BTreeMap<OwnedUserId, Signed>> {
+) -> Result<Option<BTreeMap<OwnedUserId, Signed>>> {
     let book: Book = load(&room.client(), &key(room)).await?;
     let levels = room.power_levels().await.ok();
     let there = room.members_no_sync(RoomMemberships::ACTIVE).await?;
@@ -1345,11 +1347,16 @@ async fn ask_for_words(
     });
     let hosts: BTreeSet<_> = hosts.map(|member| member.event().sender()).collect();
     who.sort_by_key(|user| !hosts.contains(user));
-    let asked = who.into_iter().take(MOST_ASKED).map(async |user| {
-        let signed = words_of(room, user).await?;
-        Some((user.to_owned(), signed))
-    });
-    Ok(join_all(asked).await.into_iter().flatten().collect())
+    let asked = who.into_iter().take(MOST_ASKED);
+    let asked = asked.map(async |user| (user.to_owned(), ask_for_words_of(room, user).await));
+    let answers = join_all(asked).await;
+    if !answers.is_empty() && answers.iter().all(|(_, answer)| answer.is_none()) {
+        return Ok(None);
+    }
+    let said = answers
+        .into_iter()
+        .filter_map(|(user, answer)| Some((user, answer?.ok()?)));
+    Ok(Some(said.collect()))
 }
 
 /// One that hangs doesn't take the others' answers along.
@@ -1651,8 +1658,26 @@ pub(crate) async fn strangers_in_time(room: &Room) -> Result<Vec<OwnedUserId>> {
 /// The same for somebody who can wait a moment: the word on someone new can come a little later than
 /// the news that they're there.
 pub(crate) async fn strangers_by_now(room: &Room) -> Result<Vec<OwnedUserId>> {
-    /// Who they are, since when, and when the server is asked about them again.
-    type Seen = (Vec<OwnedUserId>, Instant, Option<Instant>);
+    Ok(strangers_and_whether_asked(room).await?.0)
+}
+
+/// The same for the question whether they belong here. Without a connection nobody knows yet who let them
+/// in, and as nothing is sent then either, the question can wait. But not for ever: the server decides when it
+/// answers.
+pub(crate) async fn strangers_to_ask_about(room: &Room) -> Result<Vec<OwnedUserId>> {
+    let began = Instant::now();
+    loop {
+        let (strangers, was_asked) = strangers_and_whether_asked(room).await?;
+        if strangers.is_empty() || was_asked || began.elapsed() > WITHOUT_AN_ANSWER {
+            return Ok(strangers);
+        }
+        tokio::time::sleep(ON_ITS_WAY / 2).await;
+    }
+}
+
+async fn strangers_and_whether_asked(room: &Room) -> Result<(Vec<OwnedUserId>, bool)> {
+    /// Who they are, since when, when the server is asked about them again, and whether it answered.
+    type Seen = (Vec<OwnedUserId>, Instant, Option<Instant>, bool);
     type Known = HashMap<(OwnedUserId, OwnedRoomId), Seen>;
     static KNOWN: LazyLock<std::sync::Mutex<Known>> = LazyLock::new(Default::default);
     let known = || KNOWN.lock().expect("not poisoned");
@@ -1661,31 +1686,33 @@ pub(crate) async fn strangers_by_now(room: &Room) -> Result<Vec<OwnedUserId>> {
         let strangers = strangers(room).await?;
         if strangers.is_empty() {
             known().remove(&place);
-            return Ok(strangers);
+            return Ok((strangers, true));
         }
-        let (since, next) = match known().get(&place) {
-            Some((before, since, next)) if *before == strangers => (*since, *next),
-            _ => (Instant::now(), None),
+        let (since, next, mut was_asked) = match known().get(&place) {
+            Some((before, since, next, asked)) if *before == strangers => (*since, *next, *asked),
+            _ => (Instant::now(), None, false),
         };
         let ask =
             since.elapsed() >= ON_ITS_WAY / 5 && next.is_none_or(|next| Instant::now() > next);
-        let note = |next| known().insert(place.clone(), (strangers.clone(), since, next));
-        note(if ask {
-            Some(Instant::now() + ASK_SOON)
-        } else {
-            next
-        });
+        let note =
+            |next, asked| known().insert(place.clone(), (strangers.clone(), since, next, asked));
+        let soon = Some(Instant::now() + ASK_SOON);
+        note(if ask { soon } else { next }, was_asked);
         if ask {
             let said = ask_for_words(room, &strangers).await?;
-            if !said.is_empty() {
-                note(Some(Instant::now() + ASK_AGAIN));
+            was_asked |= said.is_some();
+            let said = said.unwrap_or_default();
+            if said.is_empty() {
+                note(soon, was_asked);
+            } else {
+                note(Some(Instant::now() + ASK_AGAIN), was_asked);
             }
             learn_from(room, said, None).await?;
             continue;
         }
         if since.elapsed() >= ON_ITS_WAY {
             say_why(room, &strangers).await;
-            return Ok(strangers);
+            return Ok((strangers, was_asked));
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }

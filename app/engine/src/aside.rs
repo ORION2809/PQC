@@ -3,6 +3,8 @@
 //! The server keeps both for the account, and so it could mute a chat in the user's name: a message or
 //! a call would come in, and nobody would hear of it. So the user signs which ones they are, as with
 //! those whom they blocked. Each device keeps its own copy, and only the user's own word changes that.
+//!
+//! Whether others see what the user has read is kept here too, for somebody who has lost their only device.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -23,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify};
 
-use crate::{Active, Engine, Result, let_in::right_now, rooms};
+use crate::{Active, Engine, Result, let_in::right_now, own, rooms};
 
 const KEY: &[u8] = b"nacre.aside";
 /// In the account, signed.
@@ -57,6 +59,9 @@ struct Since {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Marks(BTreeMap<String, Since>);
 
+/// On, once the user doesn't want others to see what they have read.
+const RECEIPTS_OFF: &str = "receipts off";
+
 fn name(room: &RoomId, what: What) -> String {
     match what {
         What::Muted => format!("muted {room}"),
@@ -70,13 +75,17 @@ impl Marks {
     }
 
     fn say(&mut self, room: &RoomId, what: What, on: bool, now: u64) {
-        let known = self.0.get(&name(room, what)).copied();
+        self.say_it(name(room, what), on, now);
+    }
+
+    fn say_it(&mut self, what: String, on: bool, now: u64) {
+        let known = self.0.get(&what).copied();
         if known.is_some_and(|known| known.on == on) || known.is_none() && !on {
             return;
         }
         let known = known.filter(|known| known.at <= now.saturating_add(AHEAD));
         let at = known.map_or(now, |known| now.max(known.at.saturating_add(1)));
-        self.0.insert(name(room, what), Since { on, at });
+        self.0.insert(what, Since { on, at });
     }
 
     /// What was said last counts, and nothing from a time to come. At the same moment on two devices:
@@ -150,7 +159,20 @@ pub(crate) async fn start(client: &Client) -> Result<()> {
             before.say(room.room_id(), What::Archived, archived, LONG_AGO);
         }
     }
+    if let Some((on, at)) = own::receipts(client).await? {
+        before.say_it(RECEIPTS_OFF.to_owned(), !on, at);
+    }
     change(client, |marks| marks.take_in(&before, right_now())).await?;
+    Ok(())
+}
+
+/// The user chose whether others see what they have read.
+pub(crate) async fn set_receipts(active: &Active, on: bool) -> Result<()> {
+    change(&active.client, |marks| {
+        marks.say_it(RECEIPTS_OFF.to_owned(), !on, right_now())
+    })
+    .await?;
+    active.aside.notify_one();
     Ok(())
 }
 
@@ -186,6 +208,12 @@ async fn there(client: &Client) -> Result<Option<Marks>> {
     Ok(serde_json::from_str(words).ok())
 }
 
+/// What the page has to hear about.
+struct News {
+    chats: bool,
+    receipts: Option<bool>,
+}
+
 enum Done {
     Same,
     Sent,
@@ -194,7 +222,7 @@ enum Done {
 }
 
 /// Take what the user's other devices said, and see that the server has the same.
-async fn settle(client: &Client) -> Result<(Done, bool)> {
+async fn settle(client: &Client) -> Result<(Done, News)> {
     let there = there(client).await?;
     let before = load(client).await?.unwrap_or_default();
     let marks = change(client, |marks| {
@@ -203,7 +231,15 @@ async fn settle(client: &Client) -> Result<(Done, bool)> {
         }
     })
     .await?;
-    let is_news = marks != before;
+    let mut is_news = News {
+        chats: marks != before,
+        receipts: None,
+    };
+    if let Some(off) = marks.0.get(RECEIPTS_OFF)
+        && own::hear_receipts(client, !off.on, off.at).await?
+    {
+        is_news.receipts = Some(!off.on);
+    }
     if there.as_ref() == Some(&marks) || there.is_none() && marks.0.is_empty() {
         return Ok((Done::Same, is_news));
     }
@@ -237,7 +273,12 @@ impl Engine {
             loop {
                 let Some(active) = weak.upgrade() else { return };
                 let settled = settle(&active.client).await;
-                if matches!(settled, Ok((_, true)))
+                if let Ok((_, news)) = &settled
+                    && let Some(on) = news.receipts
+                {
+                    engine.emit("account.receipts", json!({ "on": on }));
+                }
+                if settled.as_ref().is_ok_and(|(_, news)| news.chats)
                     && let Ok(list) = rooms::room_list(&active).await
                 {
                     engine.emit("rooms.list", list);

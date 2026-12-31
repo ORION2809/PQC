@@ -1798,7 +1798,7 @@ impl Encryption {
     pub async fn doubt_notes(&self, since: u64) -> Result<Vec<OwnedUserId>> {
         let since = since.try_into().unwrap_or(ruma::UInt::MAX);
         match self.client.olm_machine().await.as_ref() {
-            Some(olm) => Ok(olm.doubt_notes(ruma::MilliSecondsSinceUnixEpoch(since)).await?),
+            Some(olm) => Ok(olm.doubt_notes(MilliSecondsSinceUnixEpoch(since)).await?),
             None => Ok(vec![]),
         }
     }

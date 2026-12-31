@@ -328,3 +328,23 @@ async fn a_new_device_that_heard_nothing_asks_for_it() {
         })
         .await;
 }
+
+/// The phone was the only device, and it's lost. The new one goes by what was chosen there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_choice_about_receipts_outlives_the_only_device() {
+    let Some(server) = server() else { return };
+    let (phone, alice_id, recovery) = register(&server, "alice").await;
+    let off = json!({ "on": false });
+    phone.run("account.set_receipts", off).await;
+    let token = crate::token_of(&server, &alice_id).await;
+    let place = format!("/user/{alice_id}/account_data/io.github.orion2809.aside");
+    while crate::ask(&server, &token, &place).await.0 != 200 {
+        sleep(Duration::from_millis(300)).await;
+    }
+    drop(phone);
+    let new = signs_in(&server, &alice_id, &recovery).await;
+    new.until("the choice", "account.receipts", json!({}), |answer| {
+        answer["on"] == false
+    })
+    .await;
+}

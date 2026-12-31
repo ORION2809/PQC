@@ -489,11 +489,7 @@ listen('trust.recovery_elsewhere', () => {
 
 /** Who chose that. On a device that somebody else signs in to it doesn't count for them. */
 const receiptsOf = kept<string | null>('read-receipts-of', null)
-/** Who switched them off here, for when they sign in again. */
-const receiptsOffBy = kept<string[]>('read-receipts-off-by', [])
 function receiptsAre(on: boolean) {
-  const user = app.get().user_id
-  if (user) receiptsOffBy.set((all) => [...all.filter((one) => one !== user), ...(on ? [] : [user])])
   receiptsOf.set(app.get().user_id ?? null)
   readReceipts.set(on)
   // What was read without a connection hasn't been told yet, and now it isn't for others.
@@ -660,9 +656,7 @@ async function loadRooms() {
   run<{ on: boolean | null }>('account.receipts').then(({ on }) => {
     if (mine !== life) return
     if (on !== null) return receiptsAre(on)
-    const off = receiptsOffBy.get().includes(app.get().user_id!)
-    if (!off && receiptsOf.get() && receiptsOf.get() !== app.get().user_id) return readReceipts.set(true)
-    if (off) receiptsAre(false)
+    if (receiptsOf.get() && receiptsOf.get() !== app.get().user_id) return readReceipts.set(true)
     if (!readReceipts.get()) return run('account.set_receipts', { on: false })
   }).catch(() => {})
 }

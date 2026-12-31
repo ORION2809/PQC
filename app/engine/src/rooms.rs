@@ -429,7 +429,7 @@ impl Engine {
                 let RoomArg { room } = parse(args)?;
                 let room = self.room(&active, &room)?;
                 members(&room).await?;
-                let people = let_in::strangers_by_now(&room).await?;
+                let people = let_in::strangers_to_ask_about(&room).await?;
                 Some(json!({ "people": people }))
             }
             "rooms.they_belong" => {

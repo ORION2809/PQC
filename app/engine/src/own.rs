@@ -576,9 +576,29 @@ async fn said_about_receipts(client: &Client) -> Result<Option<Receipts>> {
     Ok(said.map(|said| serde_json::from_slice(&said)).transpose()?)
 }
 
-/// Nothing if nobody has said it on any device yet.
-pub(crate) async fn receipts(client: &Client) -> Result<Option<bool>> {
-    Ok(said_about_receipts(client).await?.map(|said| said.on))
+/// With when that was said. Nothing if nobody has said it on any device yet.
+pub(crate) async fn receipts(client: &Client) -> Result<Option<(bool, u64)>> {
+    let said = said_about_receipts(client).await?;
+    Ok(said.map(|said| (said.on, said.at)))
+}
+
+/// Another device said so. Returns whether that's news.
+pub(crate) async fn hear_receipts(client: &Client, on: bool, at: u64) -> Result<bool> {
+    let before = said_about_receipts(client).await?;
+    // The clock of a device that is ahead doesn't settle it for good.
+    let said = Receipts {
+        on,
+        at: at.min(there()),
+    };
+    if before.is_some_and(|before| before.at >= said.at) {
+        return Ok(false);
+    }
+    let saved = serde_json::to_vec(&said)?;
+    client
+        .state_store()
+        .set_custom_value(RECEIPTS, saved)
+        .await?;
+    Ok(before.is_none_or(|before| before.on != on))
 }
 
 pub(crate) async fn set_receipts(client: &Client, on: bool) -> Result<()> {
@@ -801,19 +821,10 @@ async fn hear(active: &Active, message: ToDeviceMessage) -> Result<News> {
     for (room, said) in known.timers {
         timer::hear(client, &room, said).await?;
     }
-    if let Some(said) = known.receipts {
-        let before = said_about_receipts(client).await?;
-        // The clock of a device that is ahead doesn't settle it for good.
-        let said = Receipts {
-            at: said.at.min(there()),
-            ..said
-        };
-        if before.is_none_or(|before| before.at < said.at) {
-            let saved = serde_json::to_vec(&said)?;
-            let store = client.state_store();
-            store.set_custom_value(RECEIPTS, saved).await?;
-            news.receipts = Some(said.on);
-        }
+    if let Some(said) = known.receipts
+        && hear_receipts(client, said.on, said.at).await?
+    {
+        news.receipts = Some(said.on);
     }
     // Also of those that aren't here: the server could show one a little later.
     if !known.gone.is_empty() {
