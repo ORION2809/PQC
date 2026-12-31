@@ -1,6 +1,7 @@
 package io.github.orion2809.nacre
 
 import android.Manifest
+import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -55,6 +56,15 @@ class MainActivity : TauriActivity() {
         // The plugin's own way to write it.
         val notification = intent?.getStringExtra("LocalNotficationObject") ?: return ""
         return runCatching { JSONObject(notification).getJSONObject("extra").getString("room") }.getOrDefault("")
+    }
+
+    /** From then on the page hears of a press from the plugin. */
+    private var pageAsked = false
+
+    /** Android ended the app in the background, and a notification brings its old screen back: the press comes after it. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (!pageAsked) chatOf(intent).let { if (it.isNotEmpty()) pressed = it }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -152,7 +162,17 @@ class MainActivity : TauriActivity() {
     inner class Screen {
         /** Which chat the person wants to see, or nothing. Only once. */
         @JavascriptInterface
-        fun pressed() = pressed.also { pressed = "" }
+        fun pressed() = pressed.also {
+            pressed = ""
+            pageAsked = true
+        }
+
+        /** Whether a notification of this kind would show. The person can turn off all of them or one kind in Android's settings. */
+        @JavascriptInterface
+        fun shows(kind: String): Boolean {
+            val manager = getSystemService(NotificationManager::class.java)
+            return manager.areNotificationsEnabled() && manager.getNotificationChannel(kind)?.importance != NotificationManager.IMPORTANCE_NONE
+        }
 
         @JavascriptInterface
         fun ready() = runOnUiThread {

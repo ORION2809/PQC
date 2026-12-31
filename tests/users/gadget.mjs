@@ -265,6 +265,12 @@ export class Gadget {
       return { given: given.slice(0, 8), missed: lines.filter((line) => /Can't find the room key/.test(line)).map((line) => line.slice(11, 19)).filter((at, k, all) => !k || k === all.length - 1), came: lines.filter((line) => /handle_key|m\.room_key/.test(line) && !/Can't find the room key/.test(line)).slice(0, 5).map((line) => [line.slice(11, 23), /message_index=\d+/.exec(line)?.[0], line.split('}: ').at(-1).slice(0, 90)]) }
     } catch { return null }
   }
+  /** What this device wrote down about a message from another device that carried a key. */
+  carried(message) {
+    try {
+      return readFileSync(this.engine.log, 'utf8').replace(/\u001b\[\d+m/g, '').split('\n').filter((line) => message && line.includes(message)).slice(0, 3).map((line) => `${line.slice(11, 23)} ${line.replace(/.*matrix_sdk/, 'matrix_sdk').slice(0, 260)}`)
+    } catch { return [] }
+  }
   /** What the engine wrote down about keys around a time, for a message that can't be opened. */
   aboutKeys(at) {
     try {

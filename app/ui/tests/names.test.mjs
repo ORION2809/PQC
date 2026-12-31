@@ -204,7 +204,7 @@ test('What stands right behind an address isn’t part of it', () => {
   for (const [text, wanted] of [
     [`[${A}](${A})`, [A, A]], ['[https://example.com](https://example.com)', ['https://example.com', 'https://example.com']],
     [`${A}😂`, [A]], [`${A}👍🏽❤️!`, [A]], [`${A}🇮🇳`, [A]], ['https://example.com/😂', ['https://example.com/😂']],
-    [`_${A}_`, [A]], [`~~${A}~~`, [A]], [`${A}_`, [`${A}_`]], [`${A},https://example.org`, [A, 'https://example.org']],
+    [`_${A}_`, [A]], [`${A}\u200e`, [A]], [`${A}\u200bNext`, [A]], [`~~${A}~~`, [A]], [`${A}_`, [`${A}_`]], [`${A},https://example.org`, [A, 'https://example.org']],
   ]) assert.deepEqual([...links(text)].map(({ link }) => link), wanted, text)
 })
 
@@ -220,6 +220,14 @@ test('A name can be picked behind a bracket, and where nobody writes spaces', ()
   const people = [{ user: '@anna:x', names: ['Anna'] }]
   assert.deepEqual(mentionedIn('你好@Anna', [], people), ['@anna:x'])
   assert.deepEqual(mentionedIn('mail@Anna', [], people), [])
+  // An account on another site.
+  assert.deepEqual(mentionedIn('https://video.example/@Anna and https://video.example/@anna/post', [], people), [])
+  assert.deepEqual(mentionedIn('@Jo/@Anna can you look', [], [...people, { user: '@jo:x', names: ['Jo'] }]).toSorted(), ['@anna:x', '@jo:x'])
+  const east = [{ user: '@kim:x', names: ['김민수'] }, { user: '@tanaka:x', names: ['田中'] }, ...people]
+  for (const [text, wanted, picked = []] of [
+    ['@김민수님 회의 있어요', ['@kim:x']], ['@田中さん、明日', ['@tanaka:x']], ['@Annaさん', ['@anna:x']], ['@김민수철 회의', []],
+    ['@김민수만 와요', ['@kim:x'], [{ user: '@kim:x', names: ['김민수'] }]], ['@Annabel', [], [{ user: '@anna:x', names: ['Anna'] }]],
+  ]) assert.deepEqual(mentionedIn(text, picked, east), wanted, text)
 })
 
 test('A message that was found shows the word that was looked for', () => {
@@ -228,4 +236,7 @@ test('A message that was found shows the word that was looked for', () => {
   assert.equal(around(text, 'ferry'), '…take the ferry, José said')
   assert.equal(around(text, 'jose'), '…the ferry, José said')
   assert.equal(around(text, 'nothing'), text)
+  assert.equal(around(text, '(ferry'), '…take the ferry, José said')
+  const chinese = `${'我们明天下午在图书馆门口见面然后一起坐车过去好吗'.repeat(3)}晚上去吃饭吧`
+  assert.match(around(chinese, '吃饭'), /^….{2,12}吃饭吧$/)
 })

@@ -406,6 +406,8 @@ pub(crate) fn is_that_picture(
 pub(crate) struct Renamed {
     is_coming: AtomicBool,
     last: std::sync::Mutex<Option<Instant>>,
+    /// Whoever makes the list. The next one begins after it.
+    turn: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Engine {
@@ -419,7 +421,9 @@ impl Engine {
             return;
         }
         let (engine, weak) = (self.clone(), Arc::downgrade(active));
+        let turn = active.renamed.turn.clone();
         active.spawn(async move {
+            let _turn = turn.lock().await;
             let last = weak
                 .upgrade()
                 .and_then(|active| *active.renamed.last.lock().expect("not poisoned"));

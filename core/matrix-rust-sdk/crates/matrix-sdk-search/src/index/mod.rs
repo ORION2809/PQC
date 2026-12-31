@@ -997,6 +997,10 @@ mod tests {
             // As a Mac writes the names of files, and as everybody else does.
             "\u{418}\u{306}од.pdf \u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}.docx カ\u{3099}イト\u{3099}.pdf",
             "чай 회의 バス",
+            // “Friend, bring water” has the end of the word in the next one.
+            "यार, पानी लाओ",
+            "बहुत प्यार, क्या बात है",
+            "alarm ⏰ ‼️ 1️⃣",
         ];
         let ids: Vec<_> = (0..texts.len())
             .map(|n| ruma::OwnedEventId::try_from(format!("$event_{n}:localhost")).unwrap())
@@ -1066,6 +1070,15 @@ mod tests {
             assert_eq!(found(typed), [7], "{typed}");
         }
         assert_eq!(found("🙂"), Vec::<usize>::new());
+        // A sign that joins two letters doesn't end a word.
+        assert_eq!(found("यार"), [11]);
+        for typed in ["प्यार", "प्या", "क्या"] {
+            assert_eq!(found(typed), [12], "{typed}");
+        }
+        assert_eq!(found("सम्बन्ध"), Vec::<usize>::new());
+        for typed in ["⏰", "‼️", "‼", "1"] {
+            assert_eq!(found(typed), [13], "{typed}");
+        }
         Ok(())
     }
 

@@ -5,7 +5,7 @@ import { code, run } from '../engine'
 import { people, disappearChoices, keysMissing, disappearWords, shortName } from '../format'
 import { portrait } from '../media'
 import { byName, pieces } from '../names'
-import { attempt, identities, leaving, openChat, openRoom, say, stillWaits, useStore } from '../store'
+import { attempt, identities, leaving, openChat, openRoom, say, underWay, stillWaits, useStore } from '../store'
 import type { Keys, Person, RoomInfo, RoomSummary } from '../types'
 import { NobodyYet, PersonRow, Said, usePeople } from './NewChat'
 
@@ -86,7 +86,7 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
     over()
   }
   const setRole = async (person: Person, admin: boolean) => {
-    await attempt(run('rooms.set_role', { room: room.id, user: person.user_id, admin }))
+    await underWay('Changing who is an admin…', run('rooms.set_role', { room: room.id, user: person.user_id, admin }))
     await onChange()
   }
 
@@ -154,14 +154,14 @@ export function Details({ room, info, onChange, onClose }: { room: RoomSummary; 
           { icon: MessageCircle, label: 'Send a message', run: async () => {
             // On a bad line they can be in another chat by the time there is one.
             const waits = stillWaits()
-            const made = await attempt(run<{ room: string }>('rooms.start_chat', { user: menu.person.user_id }))
+            const made = await underWay('Opening the chat…', run<{ room: string }>('rooms.start_chat', { user: menu.person.user_id }))
             if (made && waits()) void openChat(made.room)
           } },
-          { icon: ShieldCheck, label: 'Verify', run: () => void attempt(run('trust.verify', { user: menu.person.user_id })) },
+          { icon: ShieldCheck, label: 'Verify', run: () => void underWay(`Asking ${menu.person.name ?? shortName(menu.person.user_id)} to compare pictures…`, run('trust.verify', { user: menu.person.user_id })) },
           info.can.set_roles && !menu.person.role_stays ? { icon: Crown, label: menu.person.admin ? 'No longer admin' : 'Make admin', run: () => (menu.person.admin ? setRole(menu.person, false) : setAsking({ steps: menu.person })) } : null,
           info.can.remove && !menu.person.admin ? { icon: UserMinus, label: 'Remove from group', danger: true, run: () => setAsking(menu.person) } : null,
           menu.person.blocked
-            ? { icon: Ban, label: 'Unblock', run: async () => { await attempt(run('people.block', { user: menu.person.user_id, on: false })); await onChange() } }
+            ? { icon: Ban, label: 'Unblock', run: async () => { await underWay('Unblocking…', run('people.block', { user: menu.person.user_id, on: false })); await onChange() } }
             : { icon: Ban, label: 'Block', danger: true, run: () => setAsking({ blocks: menu.person }) },
         ]} />
       )}

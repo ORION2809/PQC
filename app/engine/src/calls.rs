@@ -83,6 +83,8 @@ const LOOK_EVERY: Duration = Duration::from_secs(10);
 const GONE_AFTER: Duration = Duration::from_secs(30);
 /// A call that is over must not hold up the next one.
 const LEAVE_WITHIN: Duration = Duration::from_secs(5);
+/// Whoever answers finds the call within this time, or it's over.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(4);
 const RING_FOR: Duration = Duration::from_secs(45);
 /// The ring can arrive before the chat says that there is a call.
 const RING_WAITS: Duration = Duration::from_secs(20);
@@ -109,6 +111,18 @@ fn stale_after() -> u64 {
         return short;
     }
     STALE_AFTER
+}
+
+/// What someone goes into who doesn't start a call.
+struct Answers {
+    /// Of the ring.
+    call: Option<String>,
+    /// Without this, a new call begins if nobody is there.
+    only: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -373,20 +387,19 @@ impl Engine {
                     video: bool,
                     /// Of a ring that is answered, or the one that everyone goes to.
                     call: Option<String>,
-                    /// Whether it may ring for the others if nobody is there. Not when the person didn't call.
+                    /// Not for someone who answers: if nobody is there any more, nobody is called.
                     #[serde(default = "yes")]
                     rings: bool,
                 }
-                fn yes() -> bool {
-                    true
-                }
-                let Join {
-                    room,
-                    video,
-                    call,
-                    rings,
-                } = parse(args)?;
-                Some(self.join_call(&active, &room, video, call, rings).await?)
+                let join: Join = parse(args)?;
+                let answers = Answers {
+                    call: join.call,
+                    only: !join.rings,
+                };
+                Some(
+                    self.join_call(&active, &join.room, join.video, answers)
+                        .await?,
+                )
             }
             // The chat said that a call goes on, but nobody is there.
             "calls.ring" => {
@@ -463,7 +476,20 @@ impl Engine {
                 let members = members.map(|one| {
                     json!({ "user": one.member.user, "device": one.member.device, "since": one.since })
                 });
-                Some(json!({ "call": call, "members": members.collect::<Vec<_>>() }))
+                let me = active.client.device_id();
+                let mut others = all.iter().filter(|one| {
+                    Some(&*one.member.user) != active.client.user_id()
+                        || Some(&*one.member.device) != me
+                });
+                // Where somebody who joins now would come to.
+                let running = others.clone().next().map(|one| one.call.clone());
+                let here = others
+                    .by_ref()
+                    .filter(|one| Some(&one.call) == call.as_ref());
+                Some(json!({
+                    "call": call, "running": running, "others": here.count(),
+                    "members": members.collect::<Vec<_>>(),
+                }))
             }
             "calls.decline" => {
                 #[derive(Deserialize)]
@@ -513,8 +539,7 @@ impl Engine {
         active: &Arc<Active>,
         room_id: &OwnedRoomId,
         video: bool,
-        answered: Option<String>,
-        may_ring: bool,
+        answers: Answers,
     ) -> Result<Value> {
         let room = self.room(active, room_id)?;
         let left = active.joining.left.load(Ordering::SeqCst);
@@ -533,12 +558,24 @@ impl Engine {
         // Right after hanging up, this device may still be listed in the last call.
         let mut all = everyone_in_calls(&room).await?;
         all.retain(|one| one.member != me);
+        // Word of who is in it can come a moment after the ring.
+        let until = Instant::now() + ANSWERS_WITHIN;
+        while answers.only && all.is_empty() {
+            if Instant::now() > until {
+                return Err(Error::new("call_over", "The call is over."));
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            still()?;
+            all = everyone_in_calls(&room).await?;
+            all.retain(|one| one.member != me);
+        }
         // Whoever answers a ring goes to whoever rang, whatever else the server shows there.
-        let answered = answered.filter(|call| all.iter().any(|one| one.call == *call));
+        let answered = answers
+            .call
+            .filter(|call| all.iter().any(|one| one.call == *call));
         let running = answered.or_else(|| all.first().map(|one| one.call.clone()));
         let others = running.as_deref().map(|call| of_call(&all, call));
-        // Otherwise it was over just now.
-        let starts = running.is_none() && may_ring;
+        let starts = running.is_none();
         let call = running.unwrap_or_else(random_name);
         let ticket = self.ticket(active, &room, &call, &me).await?;
 

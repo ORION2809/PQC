@@ -7,7 +7,7 @@ import { APPLE_TOUCH, shieldScreenHere, OPEN_WINDOWS } from './system'
 declare global {
   interface Window {
     /** Made by MainActivity.kt. */
-    NacreScreen?: { ready(): void; pressed(): string; dark(on: boolean): void; keep(call: boolean, connected: boolean, offline: boolean): void; expects(on: boolean): void; ring(on: boolean): void; awake?(on: boolean): void; fills?(on: boolean): void; headset?(): boolean; shield(on: boolean): void; guard?(on: boolean): void; copySecret(text: string): void }
+    NacreScreen?: { ready(): void; pressed(): string; shows?(kind: string): boolean; dark(on: boolean): void; keep(call: boolean, connected: boolean, offline: boolean): void; expects(on: boolean): void; ring(on: boolean): void; awake?(on: boolean): void; fills?(on: boolean): void; headset?(): boolean; shield(on: boolean): void; guard?(on: boolean): void; copySecret(text: string): void }
     nacreBars?: (top: number, bottom: number) => void
     nacreBack?: () => boolean
     nacreHeadset?: () => void

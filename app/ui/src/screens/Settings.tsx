@@ -154,9 +154,9 @@ function ProtectionPage() {
   const state = useStore(app)
   const protection = state.protection!
   const https = !/^http:/.test(state.server ?? '')
-  const checks: [boolean, string, string][] = [
+  const checks: [boolean | null, string, string][] = [
     [protection.device_approved, 'This device is approved', 'Only approved devices get keys.'],
-    [protection.recovery, 'You have a recovery key', 'It brings your messages to a new device.'],
+    [protection.recovery_known === false ? null : protection.recovery, 'You have a recovery key', 'It brings your messages to a new device.'],
     [protection.backup && !protection.backup_shared && !protection.backup_late, 'Your message keys are backed up', protection.backup && protection.backup_shared
       ? 'A device that you removed knows the key of your backup. Make a new recovery key under Account, and it’s locked with another one.'
       : protection.backup && protection.backup_late ? 'The server doesn’t take the newest ones right now. Nacre tries again every minute.' : 'The backup is locked with a key that only your devices and your recovery key hold.'],
@@ -172,11 +172,11 @@ function ProtectionPage() {
         {on < checks.length ? <ShieldAlert size={36} strokeWidth={1.6} aria-hidden /> : <ShieldCheck size={36} strokeWidth={1.6} aria-hidden />}
         <span>
           <b>{on === checks.length ? 'Everything is in place' : `${on} of ${checks.length} in place`}</b>
-          <small>{on === checks.length ? 'Your messages are protected against the computers of today and of tomorrow.' : 'Turn on what’s missing below for the full protection.'}</small>
+          <small>{on === checks.length ? 'Your messages are protected against the computers of today and of tomorrow.' : checks.every(([yes]) => yes !== false) ? 'The rest shows once the server has answered.' : 'Turn on what’s missing below for the full protection.'}</small>
         </span>
       </div>
       <section className="card">
-        {checks.map(([on, title, hint]) => <Row key={title} icon={on ? ShieldCheck : ShieldAlert} title={title} hint={hint} end={<small className={on ? 'good' : 'bad'}>{on ? 'Yes' : 'No'}</small>} />)}
+        {checks.map(([on, title, hint]) => <Row key={title} icon={on ? ShieldCheck : ShieldAlert} title={title} hint={hint} end={<small className={on ? 'good' : 'bad'}>{on ? 'Yes' : on === null ? 'Not known yet' : 'No'}</small>} />)}
       </section>
       <section>
         <h3>Safe against a future quantum computer</h3>
@@ -296,6 +296,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
   const [list, setList] = useState<Device[] | null>(null)
   const [removing, setRemoving] = useState<Device | null>(null)
   const [renaming, setRenaming] = useState<Device | null>(null)
+  const [approving, setApproving] = useState<string | null>(null)
   const load = useCallback(() => attempt(run<{ devices: Device[] }>('trust.devices')).then((answer) => answer && setList(answer.devices)), [])
   const seen = useStore(identities)
   // Whoever opened this without a connection sees the list once there is one.
@@ -314,7 +315,7 @@ function DevicesPage({ onAccount }: { onAccount: () => void }) {
           />
           <div className="card-actions">
             <Button look="plain" onClick={() => setRenaming(device)}>Rename</Button>
-            {!device.this && !device.approved && <Button look="plain" onClick={() => attempt(run('trust.verify', { device: device.id }))}>Approve</Button>}
+            {!device.this && !device.approved && <Button look="plain" busy={approving === device.id} onClick={async () => { setApproving(device.id); await attempt(run('trust.verify', { device: device.id })); setApproving(null) }}>Approve</Button>}
             {!device.this && <Button look="plain" className="danger-text" onClick={() => setRemoving(device)}>Remove</Button>}
           </div>
         </section>
@@ -425,6 +426,11 @@ function PasscodeForm({ changing, onDone }: { changing?: boolean; onDone: () => 
   const [problem, setProblem] = useState<{ code: string; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const old = ['wrong_passcode', 'wait'].includes(problem?.code ?? '')
+  const here = useRef(true)
+  useEffect(() => {
+    here.current = true
+    return () => void (here.current = false)
+  }, [])
   return (
     <form className="stack" onSubmit={async (event) => {
       event.preventDefault()
@@ -434,6 +440,8 @@ function PasscodeForm({ changing, onDone }: { changing?: boolean; onDone: () => 
         await run('app.set_passcode', { passcode: first, ...(changing && { current }) })
         onDone()
       } catch (error) {
+        // Whoever has left the page would believe that the new one counts.
+        if (!here.current) return say(changing ? `Your passcode is still the old one. ${words(error)}` : `App lock isn’t on. ${words(error)}`, 'error')
         setProblem({ code: code(error), text: words(error) })
         setBusy(false)
       }

@@ -70,10 +70,10 @@ export function Said({ people, lost, query, more }: { people: Person[] | null; l
   return <span className="unseen" role="status">{found}</span>
 }
 
-export function PersonRow({ person, end, onClick }: { person: Person; end?: React.ReactNode; onClick?: (event: React.MouseEvent<HTMLElement>) => void }) {
+export function PersonRow({ person, end, disabled, onClick }: { person: Person; end?: React.ReactNode; disabled?: boolean; onClick?: (event: React.MouseEvent<HTMLElement>) => void }) {
   const name = person.name ?? shortName(person.user_id)
   return (
-    <button type="button" className="person" onClick={onClick}>
+    <button type="button" className="person" disabled={disabled} onClick={onClick}>
       <Avatar name={name} seed={person.user_id} url={person.avatar} size={40} />
       <span><b>{name}</b><small>{person.user_id}</small></span>
       {end}
@@ -127,7 +127,7 @@ export function NewChat({ onClose }: { onClose: () => void }) {
     return (
       <Dialog title="Name the group" onClose={onClose} footer={
         <>
-          <Button look="plain" onClick={() => setNaming(false)}>Back</Button>
+          <Button look="plain" disabled={!!busy} onClick={() => setNaming(false)}>Back</Button>
           <Button look="main" disabled={!name.trim()} busy={busy === 'group'} onClick={create}>Create group</Button>
         </>
       }>
@@ -139,7 +139,7 @@ export function NewChat({ onClose }: { onClose: () => void }) {
   }
   return (
     <Dialog title={group ? 'New group' : 'New chat'} onClose={onClose} footer={group && (
-      <Button look="main" wide disabled={!group.length} onClick={() => setNaming(true)}>Next <ArrowRight size={17} aria-hidden /></Button>
+      <Button look="main" wide disabled={!group.length || !!busy} onClick={() => setNaming(true)}>Next <ArrowRight size={17} aria-hidden /></Button>
     )}>
       <div className="search">
         <Search size={17} aria-hidden />
@@ -155,13 +155,15 @@ export function NewChat({ onClose }: { onClose: () => void }) {
         </div>
       )}
       {problem && <p className="field-error" role="alert">{problem}</p>}
-      {!group && <Row icon={Users} title="New group" onClick={() => { setProblem(null); setGroup([]) }} />}
+      {!group && <Row icon={Users} title="New group" onClick={busy ? undefined : () => { setProblem(null); setGroup([]) }} />}
       <Said people={people} lost={lost} query={query} more={more} />
       <div className="people">
         {people?.map((person) => (
           <PersonRow
             key={person.user_id}
             person={person}
+            // A second one would be made without a word, or thrown away when the first is there.
+            disabled={!!busy && busy !== person.user_id}
             onClick={() => (group ? toggle(person) : go(person.user_id, 'rooms.start_chat', { user: person.user_id }))}
             end={busy === person.user_id ? <span className="spinner" /> : group?.some((one) => one.user_id === person.user_id) ? <Check size={18} className="accent-text" aria-label="Chosen" /> : null}
           />

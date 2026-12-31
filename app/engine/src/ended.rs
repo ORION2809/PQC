@@ -89,6 +89,7 @@ pub(crate) async fn mark(room: &Room, items: impl Iterator<Item = &mut Value>) {
         {
             let mut end = end_of(&room.client(), &event).await;
             if end.is_none()
+                && !was_open(room, &event).await
                 && let Some(times) = times_of(room, &event).await
             {
                 end = guess(&times, how_long(room, &times, &mut lasts).await);
@@ -107,8 +108,8 @@ pub(crate) async fn mark(room: &Room, items: impl Iterator<Item = &mut Value>) {
             continue;
         };
         let mut end = end_of(&room.client(), &event).await;
-        if end.is_none() {
-            // This device never saw the message.
+        // One that this device had open would have left its end here. Somebody took that one back.
+        if end.is_none() && !was_open(room, &event).await {
             end = guess(item, how_long(room, item, &mut lasts).await);
         }
         if let Some(end) = end {
@@ -139,6 +140,12 @@ async fn times_of(room: &Room, id: &EventId) -> Option<Value> {
     let deleted_at = unsigned["redacted_because"]["origin_server_ts"].as_u64()?;
     let at = event.raw().get_field::<u64>("origin_server_ts").ok()??;
     Some(json!({ "at": at, "deleted_at": deleted_at }))
+}
+
+/// Whether this device could read the message before it was deleted.
+async fn was_open(room: &Room, id: &EventId) -> bool {
+    let event = on_this_device(room, id).await;
+    event.is_some_and(|event| event.encryption_info().is_some())
 }
 
 /// Whether more than the server says that a message was deleted. The app only takes the words off one

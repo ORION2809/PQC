@@ -14,6 +14,7 @@ import {
   Room,
   RoomEvent,
   Track,
+  TrackEvent as Says,
   VideoPresets,
 } from 'livekit-client'
 import MediaWorker from './media-worker?worker'
@@ -25,7 +26,7 @@ import { shortName } from './format'
 import { type Key, userOf, withKey } from './keys'
 import { twins } from './names'
 import { askNobodyElse, sendEvenly, Voices } from './quiet'
-import { headsetAllowed } from './system'
+import { headsetAllowed, inView } from './system'
 import type { Ringing, RoomInfo, RoomSummary } from './types'
 
 export type Seat = {
@@ -73,8 +74,12 @@ export const inCall = () => call.get() !== null
 // Whoever is called hears the ring, and nobody in the call hears what someone else said before.
 // A ring for the call that this device is in is over. Left here, it would count as missed afterwards.
 const heard = () => {
-  const room = call.get()?.room
-  if (ringing.get().some((ring) => ring.room === room)) ringing.set((all) => all.filter((ring) => ring.room !== room))
+  const now = call.get(), rings = ringing.get().filter((ring) => ring.room === now?.room)
+  if (!now || !rings.length) return
+  ringing.set((all) => all.filter((ring) => ring.room !== now.room))
+  // The line of this one broke. For the others the call was over, and they call once more.
+  const again = rings.find((ring) => ring.call !== now.call && ring.until > Date.now())
+  if (again && now.status === 'reconnecting') void attempt(joinCall({ ...now, id: now.room }, wanted.camera, { mic: wanted.mic, rings: false, answers: again }))
 }
 ringing.subscribe(() => {
   heard()
@@ -319,6 +324,9 @@ async function hear(room: Room, voices: Voices) {
   while (live?.room === room) {
     watchStrangers()
     watchAbsent()
+    // Not in `look`: when a connection ends, the others go from it one after the other before it says so.
+    // One that LiveKit has mended by itself is made anew in a moment, and that asks what was before.
+    if (room.state === 'connected' && !live.rebuilt) alone = ![...room.remoteParticipants.values()].some(belongs)
     const off = shownAsOff(room)
     times = off ? times + 1 : 0
     if (off && times > 3) {
@@ -369,6 +377,8 @@ type Chat = Pick<RoomSummary, 'id' | 'name' | 'avatar' | 'direct' | 'contact'>
 let turn = 0
 /** The microphone and the camera of a new call aren't on yet. */
 let starting = false
+/** Nobody else was in the call when it was last connected. */
+let alone = true
 /** This device called. Otherwise it answered. */
 let started = false
 /** What rings on the others' devices, if this one called. */
@@ -385,20 +395,25 @@ export async function joinCall(chat: Chat, video: boolean, { mic = true, rings =
   }
   // Pressed twice.
   if (call.get()?.room === chat.id && call.get()?.status === 'connecting') return
-  // The last goodbye can take a while on a slow line, and nothing shows until it's through. Only the last press counts.
+  // Only the last press counts.
   const press = ++presses
-  if (call.get()) await leaveCall()
-  await leaving
+  if (call.get()) await goodbye()
   if (press !== presses) return
+  // The last goodbye can take a while on a slow line. Meanwhile the window stands there, and can be closed.
+  const before = leaving
   Object.assign(wanted, { mic, camera: video })
   const mine = ++turn
   const over = () => turn !== mine
   starting = true
+  alone = true
+  unsure = false
   started = false
   ring = answers?.event ?? null
   right = null
   call.set({ room: chat.id, name: chat.name, avatar: chat.avatar, direct: chat.direct, contact: chat.contact, names: {}, calls: rings && !answers, call: '', status: 'connecting', since: null, mic, camera: video, screen: false, seats: [], small: false })
   try {
+    await before
+    if (over()) return
     const [ticket] = await Promise.all([run<Ticket>('calls.join', { room: chat.id, video, call: answers?.call ?? into, rings }), headsetAllowed()])
     if (over()) return
     started = ticket.started ?? false
@@ -617,6 +632,29 @@ async function connect(ticket: Ticket) {
     if (mic && !wanted.mic) say('Your microphone went off, so the others don’t hear you.', 'error')
     if (camera && !wanted.camera) say('Your camera went off.', 'error')
   })
+  // The system can keep the microphone or the camera to itself, for example for a phone call or with a key of the laptop.
+  room.on(RoomEvent.LocalTrackPublished, ({ track }) => {
+    const what = track?.source === Track.Source.Microphone ? 'microphone' : track?.source === Track.Source.Camera ? 'camera' : null
+    if (!track || !what) return
+    let paused = false
+    track.on(Says.UpstreamPaused, () => {
+      if (paused || live?.room !== room || track.isMuted || !(what === 'camera' ? wanted.camera && inView() : wanted.mic)) return
+      paused = true
+      say(`Your system has turned the ${what} off, so the others don’t ${what === 'camera' ? 'see' : 'hear'} you.`, 'error')
+    })
+    track.on(Says.UpstreamResumed, () => {
+      if (paused && live?.room === room && !track.isMuted) say(`Your ${what} is on again.`)
+      paused = false
+    })
+  })
+  // A headset that was put away and taken out again. LiveKit has gone to the system's own by then.
+  room.on(RoomEvent.MediaDevicesChanged, async () => {
+    for (const kind of ['audioinput', 'audiooutput'] as const) {
+      const id = picked.get()[kind]
+      if (!id || room.getActiveDevice(kind) === id) continue
+      if ((await devices(kind)).some((one) => one.deviceId === id) && live?.room === room) await room.switchActiveDevice(kind, id).catch(() => {})
+    }
+  })
   room.on(RoomEvent.LocalTrackPublished, (track) => {
     const unmute = track.unmute.bind(track)
     const on = () => (track.source === Track.Source.Microphone ? wanted.mic : track.source === Track.Source.Camera && wanted.camera)
@@ -629,11 +667,16 @@ async function connect(ticket: Ticket) {
   let before: string[] = []
   room.on(RoomEvent.SignalReconnecting, () => {
     repairs = 0
+    if (live?.room === room && !alone) unsure = true
     void pictures(room).then((shown) => { before = [...shown.keys()] })
   })
   room.on(RoomEvent.Reconnected, () => {
+    lineIsBack()
     if (live?.room === room && live.rebuilt) void wait(1500).then(() => { if (live?.room === room) void recover() })
-    else void checkPictures(room, before)
+    else {
+      void checkPictures(room, before)
+      if (live?.room === room && unsure) void leaveWhenOver(room)
+    }
   })
   room.on(RoomEvent.TrackUnsubscribed, (track) => track.detach().forEach((element) => element.remove()))
   room.on(RoomEvent.EncryptionError, (error, participant) => {
@@ -681,6 +724,10 @@ const whileSwitching = <T>(work: Promise<T>) => {
 /** Repairs since the last break. A picture that stands still can also be the other side's fault. */
 let repairs = 0
 
+/** The line was gone, and the engine's own connection can hang for a minute more. A call or a message that came meanwhile
+ *  would wait for that. */
+const lineIsBack = () => void run('app.wake').catch(() => {})
+
 async function recover() {
   const now = call.get()
   if (recovering || !now || !live || now.status === 'connecting') return
@@ -701,6 +748,8 @@ async function joinAgain() {
   // Someone can hang up at any moment here, and begin another call.
   const mine = turn
   const over = () => turn !== mine
+  const wasAlone = alone && !unsure
+  unsure = !wasAlone
   for (const pause of [0, 1000, 3000, 6000, 10_000]) {
     call.set((value) => value && { ...value, status: 'reconnecting', seats: [] })
     await wait(pause)
@@ -712,6 +761,7 @@ async function joinAgain() {
       // It ends by itself when someone hangs up from here on.
       await connect(ticket)
       if (over()) return
+      lineIsBack()
       // The devices were allowed before, so a problem here isn't one of the connection.
       const without = await switchOn(live!.room)
       if (without.mic) wanted.mic = true
@@ -725,6 +775,7 @@ async function joinAgain() {
       void onceMore(live.room, without)
       // The other one can have left meanwhile, and this new connection never saw them.
       void endWhenAlone(live.room)
+      if (!wasAlone) void leaveWhenOver(live.room)
       return
     } catch (error) {
       if (over()) return
@@ -810,6 +861,32 @@ async function endWhenAlone(room: Room) {
   }
 }
 
+/** A laptop that slept comes back into a group's call that everybody has left, or left for another one. */
+async function leaveWhenOver(room: Room) {
+  await seeWhetherOver(room)
+  // One that broke once more in the meantime asks again.
+  if (live?.room === room) unsure = false
+}
+
+/** Nobody has looked yet whether the others are still there, after a break. */
+let unsure = false
+
+async function seeWhetherOver(room: Room) {
+  // Right after a break the news of who is in it are still on their way.
+  for (let times = 0; times < 4; times++) {
+    await wait(2000)
+    const now = call.get()
+    if (!now || now.direct || live?.room !== room || [...room.remoteParticipants.values()].some(belongs)) return
+    if (room.state !== ConnectionState.Connected) continue
+    const { others, running } = await run<{ others: number; running: string | null }>('calls.members', { room: now.room }).catch(() => ({ others: 1, running: null }))
+    if (live?.room !== room || others) continue
+    if (running && running !== now.call) return void attempt(joinCall({ ...now, id: now.room }, wanted.camera, { mic: wanted.mic, rings: false }))
+    if (times < 3) continue
+    say('The call ended while you were away.')
+    return leaveCall()
+  }
+}
+
 async function drop() {
   const old = live
   live = null
@@ -846,9 +923,13 @@ async function hangUp() {
 }
 
 let leaving: Promise<unknown> = Promise.resolve()
-export async function leaveCall() {
+/** Here it's over at once. `leaving` is when the server knows, too. */
+function goodbye() {
   leaving = run('calls.leave').catch(() => {})
-  await hangUp()
+  return hangUp()
+}
+export async function leaveCall() {
+  await goodbye()
   await leaving
 }
 
@@ -902,7 +983,7 @@ export async function setScreen(on: boolean) {
   const here = () => call.get()?.call === mine
   let tracks: LocalTrack[] = []
   try {
-    tracks = await room.localParticipant.createScreenTracks({ audio: true })
+    tracks = await room.localParticipant.createScreenTracks({ audio: { restrictOwnAudio: true } })
     if (!here()) return
     forgetShared()
     for (const { source, mediaStreamTrack } of tracks) shared.push({ source, track: mediaStreamTrack.clone() })
@@ -947,14 +1028,19 @@ async function shareAgain(room: Room) {
 export const canShareScreen = Boolean(navigator.mediaDevices?.getDisplayMedia) && !/Android|iPhone|iPad/.test(navigator.userAgent)
 
 export async function flipCamera() {
-  const camera = live?.room.localParticipant.getTrackPublication(Track.Source.Camera)?.videoTrack
-  if (!camera) return
+  const { room } = live ?? {}
+  const camera = room?.localParticipant.getTrackPublication(Track.Source.Camera)?.videoTrack
+  if (!room || !camera) return
+  const { resolution } = VideoPresets.h720
   const next = camera.mediaStreamTrack.getSettings().facingMode === 'user' ? 'environment' : 'user'
-  await camera.restartTrack({ facingMode: next }).then(() => { facing = next }, async (error) => {
+  await camera.restartTrack({ resolution, facingMode: next }).then(() => {
+    // Whoever has hung up since begins the next call with the usual one.
+    if (live?.room === room) facing = next
+  }, async (error) => {
+    if (live?.room !== room) return
     say(whyNot('camera', error), 'error')
     // The first one has been stopped for it.
-    const { room } = live ?? {}
-    if (room) await camera.restartTrack({ facingMode: next === 'user' ? 'environment' : 'user' }).catch(() => letGo(room, 'videoinput'))
+    await camera.restartTrack({ resolution, facingMode: next === 'user' ? 'environment' : 'user' }).catch(() => letGo(room, 'videoinput'))
   })
 }
 

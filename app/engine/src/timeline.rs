@@ -707,7 +707,10 @@ impl Engine {
             _ => None,
         });
         let draft = draft.map(|draft| draft.plain_text);
-        Ok(json!({ "items": items, "draft": draft, "answers": answers, "session": session }))
+        Ok(json!({
+            "items": items, "draft": draft, "answers": answers, "session": session,
+            "unread": room.num_unread_messages(),
+        }))
     }
 
     /// Starts to tell the interface what changes in a chat, and gives what is in it now.
@@ -1605,6 +1608,19 @@ fn new_items(diff: &VectorDiff<Arc<TimelineItem>>) -> Vec<&Arc<TimelineItem>> {
     }
 }
 
+/// How much of a file has gone out, in percent.
+fn uploaded(state: Option<&EventSendState>) -> Option<usize> {
+    let Some(EventSendState::NotSentYet {
+        progress: Some(progress),
+    }) = state
+    else {
+        return None;
+    };
+    let matrix_sdk::send_queue::AbstractProgress { current, total } = progress.progress;
+    // The words that go with it come after that.
+    (total > 0).then(|| (current.min(total) * 100 / total).min(99))
+}
+
 fn change(diff: VectorDiff<Arc<TimelineItem>>, reader: &Reader) -> Value {
     let one = |item: &Arc<TimelineItem>| item_json(item, reader);
     let all = |items: &dyn Fn() -> Vec<Value>| items();
@@ -1738,6 +1754,7 @@ fn event_json(event: &EventTimelineItem, reader: &Reader) -> Value {
         ),
         ("state", json!(state)),
         ("problem", json!(problem)),
+        ("uploaded", json!(uploaded(event.send_state()))),
         ("reactions", json!(reactions)),
         ("read_by", json!(read_by)),
         ("mentions_me", json!(event.is_highlighted())),
@@ -1962,6 +1979,10 @@ async fn what_it_belongs_to(room: &Room, message: &EventId, how: &str) -> Map<St
         // One second more, or it could be gone while the message still shows.
         let left = end.saturating_sub(disappearing::now()) / 1000 + 1;
         more.insert(EXPIRES_IN.to_owned(), left.into());
+    }
+    // The list of chats, the notices and the search only see the change.
+    if how == "m.replace" && is_passed_on(message.raw()) {
+        more.insert(FORWARDED.to_owned(), json!(true));
     }
     more
 }

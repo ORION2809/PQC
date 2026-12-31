@@ -5,7 +5,7 @@ import { Avatar, Button, Dialog, layers, letterOf } from '../parts/basics'
 import { call, type Call, canShareScreen, choose, chosen, devices, flipCamera, joinCall, leaveCall, type Seat, setCamera, setMic, setScreen } from '../call'
 import { listen, run } from '../engine'
 import { length } from '../format'
-import { app, attempt, connection, markRead, openChat, ringing, rooms, say, stopRinging, useStore } from '../store'
+import { app, attempt, connection, markRead, openChat, ringing, rooms, say, stopRinging, usePart, useStore } from '../store'
 import { endCall, showCall } from '../notifications'
 import { closeWindows, guardPresses, headsetAllowed, inView, OPEN_WINDOWS } from '../system'
 import type { Ringing, RoomInfo } from '../types'
@@ -13,6 +13,8 @@ import type { Ringing, RoomInfo } from '../types'
 export function CallLayer() {
   const now = useStore(call)
   const rings = useStore(ringing)
+  // Also when the call is made small meanwhile.
+  useRing(now?.status === 'waiting' && !now.since && now.direct && now.calls ? 'out' : null)
   return (
     <>
       {now && (now.small ? <SmallCall now={now} /> : <FullCall now={now} />)}
@@ -32,7 +34,8 @@ function useClock(since: number | null) {
 }
 
 /** A soft two-note ring, made here so that no file is needed. */
-function useRing(kind: 'in' | 'out' | null) {
+/** `knock`: somebody calls while a call is on. The full ring would lie over the voices. */
+function useRing(kind: 'in' | 'knock' | 'out' | null) {
   useEffect(() => {
     if (!kind) return
     // Android rings by itself: as loud as its ringtone is set, and not at all in a silent phone.
@@ -57,12 +60,13 @@ function useRing(kind: 'in' | 'out' | null) {
     const play = () => {
       const start = context.currentTime + 0.05
       if (kind === 'in') [659.3, 830.6, 987.8].forEach((one, index) => note(one, start + index * 0.18, 0.16))
+      else if (kind === 'knock') [659.3, 830.6].forEach((one, index) => note(one, start + index * 0.18, 0.04))
       else note(440, start, 0.05)
       // As long as it rings. Before the first tap on the page, a browser only answers with a warning.
       if (kind === 'in' && navigator.userActivation?.hasBeenActive !== false) navigator.vibrate?.([400, 250, 400])
     }
     play()
-    const timer = setInterval(play, kind === 'in' ? 2200 : 3000)
+    const timer = setInterval(play, { in: 2200, knock: 7000, out: 3000 }[kind])
     return () => {
       clearInterval(timer)
       if (kind === 'in' && navigator.userActivation?.hasBeenActive !== false) navigator.vibrate?.(0)
@@ -87,10 +91,11 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
       removeEventListener('focus', look)
     }
   }, [seen])
-  useRing(below || !seen ? null : 'in')
+  const busy = usePart(call, (now) => now !== null)
+  useRing(below || !seen ? null : busy ? 'knock' : 'in')
   useEffect(() => {
     const chat = () => rooms.get()?.find((one) => one.id === ring.room)
-    const tell = () => { const about = chat(); return Boolean(about && showCall(about, ring.video ? 'Video call' : 'Voice call')) }
+    const tell = () => { const about = chat(); return Boolean(about && showCall(about, ring.video ? 'Video call' : 'Voice call', true)) }
     if (tell()) setSeen(true)
     // It began on the screen, and goes on ringing behind another app or in the dark.
     const away = () => void (inView() || wasMissed || tell())
@@ -181,7 +186,15 @@ function Incoming({ ring, below }: { ring: Ringing; below: boolean }) {
     // Just after the start the list of chats can still be on its way.
     for (let tries = 0; !rooms.get() && tries < 50; tries++) await new Promise((then) => setTimeout(then, 100))
     const room = rooms.get()?.find((one) => one.id === ring.room)
+    // The caller can have given up at this moment. The call that is on needn't end for that.
+    let there = !call.get()
+    for (let tries = 0; !there && tries < 5; tries++) {
+      if (tries) await new Promise((then) => setTimeout(then, 400))
+      const { members } = await run<{ members: { user: string }[] }>('calls.members', { room: ring.room }).catch(() => ({ members: null }))
+      there = !members || members.some(({ user }) => user === ring.from)
+    }
     stopRinging(ring)
+    if (!there) return say('The call is over.')
     if (!room) return say('This call can’t be answered here.', 'error')
     // The call would be behind them.
     closeWindows()
@@ -246,28 +259,31 @@ function useCovering() {
   return box
 }
 
+/** What someone looks at stays when the call is made small and large again. */
+let view = { call: '', speaker: false, picked: null as string | null, order: [] as string[], loudest: null as string | null }
+
 function FullCall({ now }: { now: Call }) {
+  if (now.call !== view.call) view = { call: now.call, speaker: false, picked: null, order: [], loudest: null }
   const box = useCovering()
   const clock = useClock(now.since)
-  const [speakerView, setSpeakerView] = useState(false)
+  const [speakerView, setSpeakerView] = useState(view.speaker)
+  useEffect(() => void (view.speaker = speakerView), [speakerView])
   const [settings, setSettings] = useState(false)
-  useRing(now.status === 'waiting' && !now.since && now.direct && now.calls ? 'out' : null)
 
   // Someone writes "can you hear me?" while the call covers the chat.
   const unread = useStore(rooms)?.find((one) => one.id === now.room)?.unread ?? 0
   const others = now.seats.filter((seat) => !seat.me)
   const me = now.seats.find((seat) => seat.me)
   // Several can share at once. The newest screen of someone else is the large one, until another is picked.
-  const [picked, setPicked] = useState<string | null>(null)
-  const order = useRef<string[]>([])
+  const [picked, setPicked] = useState(view.picked)
+  useEffect(() => void (view.picked = picked), [picked])
   const screens = now.seats.filter((seat) => seat.screen)
-  const known = order.current.filter((one) => screens.some((seat) => seat.identity === one))
-  order.current = [...known, ...screens.map((seat) => seat.identity).filter((one) => !known.includes(one))]
-  const theirs = screens.filter((seat) => !seat.me).sort((a, b) => order.current.indexOf(b.identity) - order.current.indexOf(a.identity))
+  const known = view.order.filter((one) => screens.some((seat) => seat.identity === one))
+  view.order = [...known, ...screens.map((seat) => seat.identity).filter((one) => !known.includes(one))]
+  const theirs = screens.filter((seat) => !seat.me).sort((a, b) => view.order.indexOf(b.identity) - view.order.indexOf(a.identity))
   const sharing = theirs.find((seat) => seat.identity === picked) ?? theirs[0] ?? screens[0]
-  const loudest = useRef<string | null>(null)
-  loudest.current = others.find((seat) => seat.speaking)?.identity ?? loudest.current
-  const main = others.find((seat) => seat.identity === loudest.current) ?? others.find((seat) => !seat.away) ?? others[0]
+  view.loudest = others.find((seat) => seat.speaking)?.identity ?? view.loudest
+  const main = others.find((seat) => seat.identity === view.loudest) ?? others.find((seat) => !seat.away) ?? others[0]
   const anyPicture = now.seats.some((seat) => seat.camera || seat.screen)
   const focus = sharing ?? (speakerView || others.length === 1 ? main : undefined)
   const connected = others.filter((seat) => !seat.away)

@@ -110,6 +110,11 @@ export function say(text: string, tone: 'info' | 'error' = 'info') {
 }
 
 /** Run something from a button: a failure becomes a message. */
+/** For what a menu starts: it's closed by then, and on a slow line nothing would show that it's under way. */
+export async function underWay<T>(what: string, work: Promise<T>): Promise<T | undefined> {
+  const slow = window.setTimeout(() => say(what), 1500)
+  return attempt(work.finally(() => clearTimeout(slow)))
+}
 export async function attempt<T>(work: Promise<T>): Promise<T | undefined> {
   try {
     return await work
@@ -121,8 +126,9 @@ export async function attempt<T>(work: Promise<T>): Promise<T | undefined> {
 
 // ------------------------------------------------------------- open chats
 
-export type OpenChat = { items: Item[]; loading: boolean; atStart: boolean; draft: string; answers?: string | null; problem: string | null }
-const EMPTY: OpenChat = { items: [], loading: true, atStart: false, draft: '', problem: null }
+/** `sure`: the engine has said how many are new, for this visit. */
+export type OpenChat = { items: Item[]; loading: boolean; sure: boolean; atStart: boolean; draft: string; answers?: string | null; problem: string | null }
+const EMPTY: OpenChat = { items: [], loading: true, sure: false, atStart: false, draft: '', problem: null }
 export const chats = new Store<Record<string, OpenChat>>({})
 
 const patch = (room: string, change: Partial<OpenChat>) =>
@@ -207,14 +213,13 @@ let changesLeft = 0
 type Answers = { reply_to?: string | null }
 type Voice = Ready & Answers
 /** Those that couldn't be sent, or that were interrupted, the oldest first. Each waits until it's sent or thrown away. */
-const unsentVoices = new Map<string, Voice[]>()
-export const waitingVoice = (room: string) => unsentVoices.get(room)?.[0] ?? null
+export const unsentVoices = new Store<Record<string, Voice[]>>({})
+export const waitingVoice = (room: string) => unsentVoices.get()[room]?.[0] ?? null
+const voicesOf = (room: string, waiting: Voice[]) => unsentVoices.set(({ [room]: _, ...others }) => (waiting.length ? { ...others, [room]: waiting } : others))
 export function dropVoice(room: string, voice: Voice) {
-  const left = (unsentVoices.get(room) ?? []).filter((one) => one !== voice)
-  if (left.length) unsentVoices.set(room, left)
-  else unsentVoices.delete(room)
+  voicesOf(room, (unsentVoices.get()[room] ?? []).filter((one) => one !== voice))
 }
-const letWait = (room: string, voice: Voice) => void unsentVoices.set(room, [...(unsentVoices.get(room) ?? []), voice])
+const letWait = (room: string, voice: Voice) => voicesOf(room, [...(unsentVoices.get()[room] ?? []), voice])
 /** Files that someone chose, and hadn't sent yet when a call or a notification took them away from it. */
 export const unsentFiles = new Map<string, { files: File[]; caption: string; original: boolean } & Answers>()
 export async function sendVoice(room: string, voice: Voice, about: Answers & { disappearing?: number }) {
@@ -269,6 +274,17 @@ export async function keepVoice(room: string, voice: VoiceRecorder, reply_to?: s
   if (!ready || life !== now || gone.has(room)) return
   letWait(room, { ...ready, reply_to })
   say('Your voice message isn’t sent. It waits in its chat.')
+}
+/** Messages the engine didn't take, as they stand at the top of their chat's text box. `number`: in which order they were sent. */
+const refused = new Map<string, { number: number; words: string }[]>()
+/** What the text box says with one more of them in it. */
+export function putBack(room: string, one: { number: number; words: string }, now: string) {
+  const before = refused.get(room) ?? []
+  const top = before.map(({ words }) => words).join('\n')
+  const stands = top !== '' && (now === top || now.startsWith(`${top}\n`))
+  const all = [...(stands ? before : []), one].sort((a, b) => a.number - b.number)
+  refused.set(room, all)
+  return [...all.map(({ words }) => words), stands ? now.slice(top.length + 1) : now].filter(Boolean).join('\n')
 }
 export function keepDraft(room: string, text: string, wait = 600) {
   // The text box goes a moment after everything else.
@@ -326,6 +342,7 @@ export async function openChat(room: string, event: string | null = null) {
   if (!canOpen()) return void (tapped = room)
   // It's open already, and nothing else would take the mark off.
   if (openRoom.get() === room && rooms.get()?.find((one) => one.id === room)?.marked_unread) void markRead(room)
+  if (chats.get()[room]) patch(room, { sure: false })
   openRoom.set(room)
   wantedEvent.set(event)
   return load(room, false)
@@ -377,18 +394,20 @@ async function load(room: string, afresh: boolean) {
   try {
     // Changes to the new snapshot can arrive before the snapshot itself.
     if (!early.has(room)) early.set(room, [])
-    const { items, draft, answers, session } = await run<{ items: Item[]; draft: string | null; answers?: string | null; session: number }>('timeline.open', { room, afresh })
+    const { items, draft, answers, session, unread } = await run<{ items: Item[]; draft: string | null; answers?: string | null; session: number; unread: number }>('timeline.open', { room, afresh })
     // Opened twice in a row: the engine goes on with the newer one, whichever answer comes first.
     if (mine !== life || session < (sessions.get(room) ?? 0)) return
     sessions.set(room, session)
+    // The list of chats can be behind the messages, on a slow device by seconds. The first new one would count as read then.
+    rooms.set((all) => all && all.map((one) => (one.id === room && !one.over && one.unread < unread ? { ...one, unread } : one)))
     // Someone can be writing while a long chat starts again.
     const written = afresh ? {} : { draft: draft ?? '', answers }
-    patch(room, { items, loading: cold, ...written, problem: null, atStart: items.some((item) => item.kind === 'start') })
+    patch(room, { items, loading: cold, sure: true, ...written, problem: null, atStart: items.some((item) => item.kind === 'start') })
     if (items.filter((item) => item.event).length < 25) void loadOlder(room)
   } catch (error) {
     openedNow.delete(room)
     // What was read before stays readable.
-    if (mine === life) patch(room, chats.get()[room]?.items.length ? { loading: false } : { loading: false, problem: words(error) })
+    if (mine === life) patch(room, chats.get()[room]?.items.length ? { loading: false, sure: true } : { loading: false, sure: true, problem: words(error) })
   } finally {
     const others = opening.get(room)! - 1
     opening.set(room, others)
@@ -485,7 +504,7 @@ listen('app.state', (state: AppState) => {
   const before = app.get().phase
   app.set(state)
   if (CLOSED.includes(state.phase)) forget()
-  else if (state.phase === 'ready' && !rooms.get()) void loadRooms()
+  else if (state.phase === 'ready') void (rooms.get() ? ofThisAccount() : loadRooms())
   if (state.phase === 'signed_out') absences.set([])
   isSignedOut(state, before)
 })
@@ -549,7 +568,12 @@ listen('trust.unreachable', ({ room, people }: { room: string; people: string[] 
   news.forEach((user) => told.add(`${room} ${user}`))
   if (news.length) say(`${news.map(shortName).join(', ')} can’t read this yet: the server didn’t hand over a key for them.`, 'error')
 })
-listen('timeline.not_changed', ({ why }: { why: string }) => say(why === 'left' ? 'They have left this chat, so your change wasn’t sent.' : why === 'refused' ? 'The server didn’t take your change, so the message is as it was.' : 'Someone has joined since that message was sent, so your change wasn’t sent. Change it again if they may read it.', 'error'))
+listen('timeline.not_changed', ({ room, why }: { room: string; why: string }) => {
+  // By now they can be in another chat.
+  const name = rooms.get()?.find((one) => one.id === room)?.name
+  const there = name ? ` in ${name}` : ''
+  say(why === 'left' ? `They have left this chat, so your change${there} wasn’t sent.` : why === 'refused' ? `The server didn’t take your change${there}, so the message is as it was.` : `Someone has joined since that message was sent, so your change${there} wasn’t sent. Change it again if they may read it.`, 'error')
+})
 listen('rooms.not_sent', ({ name, waited }: { name: string; waited: number }) => say(`You left ${name} on another device. ${waited === 1 ? 'A message that waited here wasn’t sent' : `${waited} messages that waited here weren’t sent`}.`, 'error'))
 listen('app.missed_events', () => void refresh())
 /** Chats that went from this device. The text box of one goes a moment later, and keeps nothing any more. */
@@ -578,7 +602,8 @@ function forgetWordsOf(room: string) {
     clearTimeout(saving.timer)
     saving = null
   }
-  for (const kept of [drafts, answers, unsentVoices, unsentFiles, onItsWay, sessions, early]) kept.delete(room)
+  for (const kept of [drafts, answers, refused, unsentFiles, onItsWay, sessions, early]) kept.delete(room)
+  voicesOf(room, [])
   halfChanged.forEach((one, item) => one.room === room && halfChanged.delete(item))
   noteLeftOver(room, '')
   if (chats.get()[room]) chats.set(({ [room]: _, ...others }) => others)
@@ -600,6 +625,12 @@ listen('timeline.typing', ({ room, people }) => typing.set((all) => ({ ...all, [
 /** Nothing tells of the end while the line is broken. */
 connection.subscribe(() => { if (connection.get() === 'offline') typing.set({}) })
 let asksNext: Verification | null = null
+verification.subscribe(() => {
+  const next = asksNext
+  if (verification.get() || !next) return
+  asksNext = null
+  verification.set(next)
+})
 listen('trust.verification', (next: Verification) => {
   const now = verification.get()
   const over = (one: Verification) => ['done', 'unsigned', 'cancelled'].includes(one.step)
@@ -610,10 +641,11 @@ listen('trust.verification', (next: Verification) => {
     else if (asksNext?.flow === next.flow) asksNext = null
     return
   }
-  const waiting = asksNext
-  if (over(next)) asksNext = null
-  if (next.step === 'cancelled' && putAway.delete(next.flow)) return verification.set(waiting && waiting.flow !== next.flow ? waiting : null)
-  if (next.step === 'cancelled' && waiting && waiting.flow !== next.flow) return verification.set(waiting)
+  if (over(next) && asksNext?.flow === next.flow) asksNext = null
+  // The one that waits comes as soon as nothing stands there any more.
+  if (next.step === 'cancelled' && putAway.delete(next.flow)) return now && now.flow !== next.flow ? undefined : verification.set(null)
+  // After the pictures were there it's a warning, and stays until they've read it.
+  if (next.step === 'cancelled' && asksNext && now?.step !== 'compare') return verification.set(null)
   // Someone pressed “Start” on another device of theirs. It goes on there, so nothing has stopped.
   if (next.step === 'cancelled' && next.elsewhere) {
     if (now?.flow !== next.flow) return
@@ -638,8 +670,9 @@ function forget() {
   saving = null
   drafts.clear()
   answers.clear()
-  if (app.get().phase === 'locked') for (const waiting of unsentVoices.values()) voicesLeft += waiting.length
-  unsentVoices.clear()
+  refused.clear()
+  if (app.get().phase === 'locked') for (const waiting of Object.values(unsentVoices.get())) voicesLeft += waiting.length
+  unsentVoices.set({})
   if (app.get().phase === 'locked') for (const { files } of unsentFiles.values()) leftBehind(files.length)
   unsentFiles.clear()
   if (app.get().phase === 'locked') changesLeft += halfChanged.size
@@ -657,8 +690,8 @@ function forget() {
   openRoom.set(null)
   wantedEvent.set(null)
   typing.set({})
-  verification.set(null)
   asksNext = null
+  verification.set(null)
   ringing.set([])
   newRecovery.set({ busy: false, key: null })
 }
@@ -667,6 +700,15 @@ async function loadRooms() {
   const mine = life
   const list = await attempt(run<List>('rooms.list'))
   if (list && mine === life) listOf(list)
+  if (mine === life) ofThisAccount(true)
+}
+
+/** Whose account the settings below were asked for. The list of chats can be there earlier: it comes as soon as
+ *  somebody has signed in, and before they've approved the device. */
+let askedFor = -1
+function ofThisAccount(again = false) {
+  if (askedFor === life && !again) return
+  const mine = (askedFor = life)
   // What someone began to write shows in the list, also after a start or a lock.
   run<Record<string, string>>('timeline.drafts').then((kept) => mine === life && leftOver.set((all) => ({ ...kept, ...all })), () => {})
   run<Absence[]>('account.absences').then((all) => mine === life && absences.set(all), () => {})

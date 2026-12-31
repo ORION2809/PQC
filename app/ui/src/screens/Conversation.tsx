@@ -53,10 +53,18 @@ function useKeyNews(info: RoomInfo | null) {
   const [seen, setSeen] = useState(0)
   const there = useRef<Set<string> | null>(null)
   there.current = useMemo(() => info && new Set(info.people.map((person) => person.user_id)), [info])
+  /** Somebody who has just come can be heard of before the list of people has them. */
+  const early = useRef(new Set<string>())
   useEffect(() => identities.subscribe(() => {
     const about = keyNews.get()
     if (!about.length || !there.current || about.some((user) => there.current!.has(user))) setSeen((n) => n + 1)
+    else if (early.current.size < 1000) for (const user of about) early.current.add(user)
   }), [])
+  useEffect(() => {
+    if (![...early.current].some((user) => there.current?.has(user))) return
+    early.current.clear()
+    setSeen((n) => n + 1)
+  }, [info])
   return seen
 }
 
@@ -191,7 +199,7 @@ export function Conversation({ room }: { room: RoomSummary }) {
         ) : chat.problem ? (
           <div className="timeline"><Empty title="This chat didn’t open">{chat.problem}</Empty></div>
         ) : (
-          <Timeline room={room} details={details} items={chat.items} atStart={chat.atStart} writable={writable} me={me} nameOf={nameOf} called={called} same={same} timer={info?.disappearing} onEdit={setEditing} />
+          <Timeline room={room} details={details} items={chat.items} sure={chat.sure} atStart={chat.atStart} writable={writable} me={me} nameOf={nameOf} called={called} same={same} timer={info?.disappearing} onEdit={setEditing} />
         )}
         {room.over ? (
           <p ref={measured} className="blocked">{OVER} You can read it until you delete it.</p>
@@ -208,7 +216,8 @@ export function Conversation({ room }: { room: RoomSummary }) {
         ) : keys.nobody ? (
           <p ref={measured} className="blocked" role="alert" data-testid="keys-missing">{keys.lines.join(' ')}</p>
         ) : (
-          chat && !chat.loading && (
+          // Beside “didn’t open” its draft isn’t known, and an empty box would be kept over it.
+          chat && !chat.loading && !chat.problem && (
             <>
               {keys.lines.map((line) => <p key={line} className="keys-line">{line}</p>)}
               <Composer key={room.id} room={room} info={info} editing={editing} asItIs={asItIs} onEditing={setEditing} nameOf={nameOf} called={called} />
@@ -332,6 +341,7 @@ function OngoingCall({ room, many, nameOf }: { room: RoomSummary; many: boolean;
 }
 
 function Changed({ people, nameOf }: { people: ChangedPerson[]; nameOf: (user: string) => string }) {
+  const { busy, act } = useActs()
   const names = people.map(({ user }) => `${nameOf(user)} (${user})`).join(', ')
   const again = people.some((one) => one.again)
   const otherwise = !again && people.every((one) => one.otherwise)
@@ -346,16 +356,28 @@ function Changed({ people, nameOf }: { people: ChangedPerson[]; nameOf: (user: s
           : 'That happens when someone starts over with a new account identity. It would also happen if someone got in between you. Nothing is sent until you decide, and what they write now stays closed.'}</p>
         <div className="pair">
           {again
-            ? <Button onClick={() => people.forEach(({ user, identity }) => void attempt(run('trust.ask_again', { user, identity })))}>I’ll ask again</Button>
-            : <Button onClick={() => people.forEach(({ user, identity }) => void attempt(run('trust.accept_identity', { user, identity })))}>I asked them, it’s fine</Button>}
-          <Button look="main" onClick={() => attempt(run('trust.verify', { user: people[0].user }))}>Compare pictures</Button>
+            ? <Button busy={busy === 'say'} onClick={() => act('say', people.map(({ user, identity }) => run('trust.ask_again', { user, identity })))}>I’ll ask again</Button>
+            : <Button busy={busy === 'say'} onClick={() => act('say', people.map(({ user, identity }) => run('trust.accept_identity', { user, identity })))}>I asked them, it’s fine</Button>}
+          <Button look="main" busy={busy === 'do'} onClick={() => act('do', [run('trust.verify', { user: people[0].user })])}>Compare pictures</Button>
         </div>
       </div>
     </section>
   )
 }
 
+/** The buttons of a warning show that they're at it: on a slow line that takes a while. */
+function useActs() {
+  const [busy, setBusy] = useState<'say' | 'do' | null>(null)
+  const act = async (which: 'say' | 'do', all: Promise<unknown>[]) => {
+    setBusy(which)
+    await Promise.all(all.map(attempt))
+    setBusy(null)
+  }
+  return { busy, act }
+}
+
 function Strangers({ room, people, nameOf, mayRemove }: { room: string; people: string[]; nameOf: (user: string) => string; mayRemove: boolean }) {
+  const { busy, act } = useActs()
   const names = people.map((user) => `${nameOf(user)} (${user})`).join(', ')
   const one = people.length === 1
   return (
@@ -365,8 +387,8 @@ function Strangers({ room, people, nameOf, mayRemove }: { room: string; people: 
         <b>Nobody you know let {names} into this group.</b>
         <p>The server says that {one ? 'they’re' : 'they are all'} in it, but no member’s app confirms it, or their own app said that they left. It would also look like this if the server had put someone in. Nothing is sent until you decide. Ask someone from the group in person or on the phone.</p>
         <div className="pair">
-          <Button onClick={() => attempt(run('rooms.they_belong', { room, people }))}>I asked, {one ? 'they belong' : 'they all belong'} here</Button>
-          {mayRemove && <Button look="main" onClick={() => people.forEach((user) => void attempt(run('rooms.remove', { room, user })))}>Remove {one ? 'them' : 'them all'}</Button>}
+          <Button busy={busy === 'say'} onClick={() => act('say', [run('rooms.they_belong', { room, people })])}>I asked, {one ? 'they belong' : 'they all belong'} here</Button>
+          {mayRemove && <Button look="main" busy={busy === 'do'} onClick={() => act('do', people.map((user) => run('rooms.remove', { room, user })))}>Remove {one ? 'them' : 'them all'}</Button>}
         </div>
       </div>
     </section>
@@ -419,7 +441,7 @@ function withoutSetup(items: Item[], direct: boolean) {
   })
 }
 
-function Timeline({ room, details, items, atStart, writable, me, nameOf, called, same, timer, onEdit }: { room: RoomSummary; details: boolean; items: Item[]; atStart: boolean; writable: boolean; me: string; nameOf: (user: string) => string; called: Called; same: Set<string>; timer?: number | null; onEdit: (editing: Editing) => void }) {
+function Timeline({ room, details, items, sure, atStart, writable, me, nameOf, called, same, timer, onEdit }: { room: RoomSummary; details: boolean; items: Item[]; sure: boolean; atStart: boolean; writable: boolean; me: string; nameOf: (user: string) => string; called: Called; same: Set<string>; timer?: number | null; onEdit: (editing: Editing) => void }) {
   const box = useRef<HTMLDivElement>(null)
   const inCall = usePart(call, (now) => now?.small === false)
   // Looked at right after everything is drawn, and again when a window opens or closes.
@@ -481,15 +503,65 @@ function Timeline({ room, details, items, atStart, writable, me, nameOf, called,
   const arrived = shown.findLast((item) => item.event)
   const anchor = useRef<Place>({ height: 0, top: 0, rows: [] })
 
-  useLayoutEffect(() => {
-    if (begin < 0 || sought) return
+  /** To the line above the first new one, or to the end if all that is new fits on the screen. */
+  const toLine = () => {
     const view = box.current!
     view.scrollTop = view.scrollHeight
     const above = (view.querySelector('.new-line') ?? view).getBoundingClientRect().top - view.getBoundingClientRect().top
     if (above >= 0) return setAtEnd(true)
     view.scrollTop += above - 16
     setMissed(room.unread)
+  }
+  useLayoutEffect(() => {
+    if (begin >= 0 && !sought) toLine()
   }, [])
+  // The list of chats can be behind the messages, so the engine says once more how many are new.
+  // On a slow line the first new ones aren't here yet, or a hole is still being filled between them and what was here
+  // before. Whoever does nothing meanwhile is taken to the first one as soon as it's there. Until then nothing counts as read.
+  const opened = useRef({ unread: room.unread, last: last && keyOf(last), had: shown.filter(countsAsUnread).length }).current
+  const [unsure, setUnsure] = useState(() => !sought && opened.unread <= NEW_AT_MOST && (opened.unread > 0 || !sure))
+  const [lacks, setLacks] = useState(() => unsure && (!sure || (!atStart && opened.had < opened.unread)))
+  const [comes, setComes] = useState(0)
+  useEffect(() => {
+    if (!unsure) return
+    const view = box.current!
+    const done = () => setUnsure(false)
+    const wait = setTimeout(done, NEW_COMES_WITHIN)
+    const kinds = ['wheel', 'touchmove', 'keydown', 'pointerdown'] as const
+    for (const kind of kinds) view.addEventListener(kind, done, { passive: true })
+    return () => {
+      clearTimeout(wait)
+      for (const kind of kinds) view.removeEventListener(kind, done)
+      setLacks(false)
+    }
+  }, [unsure])
+  useEffect(() => {
+    if (!unsure || !sure) return
+    const at = shown.findIndex((item) => keyOf(item) === opened.last)
+    if (at < 0) return setUnsure(false)
+    const then = shown.slice(0, at + 1)
+    const more = lacks ? Math.max(0, room.unread - shown.slice(at + 1).filter(countsAsUnread).length - opened.unread) : 0
+    opened.unread += more
+    if (!opened.unread) return setUnsure(false)
+    const has = then.filter(countsAsUnread).length
+    if (has < opened.unread && !atStart) return void loadOlder(room.id)
+    setLacks(false)
+    if (has <= opened.had && !more) return
+    opened.had = has
+    const place = firstNew(then, opened.unread)
+    if (place < 0 || keyOf(shown[place]) === newFrom) return
+    gotTo.current = markOf(shown[place - 1]) ?? { key: '', at: 0 }
+    setNewFrom(keyOf(shown[place]))
+    setTop(keyOf(shown[Math.max(0, place - MORE)]))
+    setAtEnd(false)
+    setComes((n) => n + 1)
+  }, [items, atStart, unsure, sure])
+  useLayoutEffect(() => {
+    if (!comes) return
+    toLine()
+    // More is drawn above now, and what keeps the place would go back to the old one.
+    Object.assign(anchor.current, placeIn(box.current!))
+  }, [comes])
 
   // Keep the place: stay at the end for new messages, and don't jump when older ones are added
   // above, or the words at the beginning of the chat. Whatever comes there moves the first message.
@@ -563,7 +635,7 @@ function Timeline({ room, details, items, atStart, writable, me, nameOf, called,
   const readHere = useRef(() => {})
   readHere.current = () => {
     const view = box.current
-    if (!view || covered || !inView() || wantedEvent.get()) return
+    if (!view || covered || !inView() || wantedEvent.get() || lacks) return
     const end = view.getBoundingClientRect().bottom
     const row = [...view.querySelectorAll<HTMLElement>('.message[data-event]')].findLast((one) => one.getBoundingClientRect().bottom <= end + 4)
     const at = shown.findIndex((item) => item.event === row?.dataset.event)
@@ -585,7 +657,10 @@ function Timeline({ room, details, items, atStart, writable, me, nameOf, called,
     // Someone was away with the chat open, or the device slept. The first one that came meanwhile gets the line.
     // When the last one has disappeared, an older one of theirs can be the last now. One that isn't sent yet has the time of this device.
     const wrote = last?.own && keyOf(last) !== lastBefore.current && (last.state !== 'sent' || last.at >= (newestBefore.current?.at ?? 0))
-    if (wrote) setNewFrom(undefined)
+    if (wrote) {
+      setNewFrom(undefined)
+      setUnsure(false)
+    }
     else if (newestBefore.current && news.length && !away.current && (!inView() || covered || (cameAsleep(news[0].at) && slept.current !== lastSleep()))) {
       away.current = true
       // What came meanwhile can arrive in parts, and the first one has the line.
@@ -610,6 +685,7 @@ function Timeline({ room, details, items, atStart, writable, me, nameOf, called,
   useEffect(() => { if (atEnd) setMissed(0) }, [atEnd])
 
   useEffect(() => {
+    if (lacks) return
     const read = () => {
       // Nobody reads a chat under a call that covers it, or behind a photo or the settings.
       if (covered) return
@@ -635,7 +711,7 @@ function Timeline({ room, details, items, atStart, writable, me, nameOf, called,
       removeEventListener('focus', back)
       document.removeEventListener('visibilitychange', back)
     }
-  }, [arrived?.event, atEnd, room.id, covered, Boolean(wanted)])
+  }, [arrived?.event, atEnd, room.id, covered, Boolean(wanted), lacks])
 
   // Messages that disappear go when their time comes, also without news.
   const nextEnd = Math.min(...[...shown, ...[...inUse.current.values()].map(({ item }) => item)].flatMap((item) => [item.expires_at, item.reply?.expires_at]).filter((at): at is number => !!at && at > now))
@@ -885,6 +961,9 @@ function firstNew(shown: Item[], unread: number) {
   const first = shown.findLastIndex((item) => countsAsUnread(item) && !--left)
   return first < 0 ? shown.findIndex(countsAsUnread) : first
 }
+
+/** How long a chat that has begun at its end waits for the first of the new messages. */
+const NEW_COMES_WITHIN = 15_000
 
 /** What a message is called for good. Its `id` is another one after the chat was loaded anew. */
 const keyOf = (item: Item) => item.event ?? item.id

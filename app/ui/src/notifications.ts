@@ -20,7 +20,7 @@ export async function askSystem() {
     // The page still believes what was true when the app started. Asked now, it learns it without a question to the person.
     if (Notification.permission !== 'granted' && (await invoke('plugin:notification|is_permission_granted').catch(() => null))) await Notification.requestPermission()
   }
-  permitted.set('Notification' in window && Notification.permission === 'granted')
+  permitted.set('Notification' in window && Notification.permission === 'granted' && window.NacreScreen?.shows?.('messages') !== false)
 }
 
 export async function allowNotifications(): Promise<boolean> {
@@ -64,7 +64,8 @@ export function useNotifications(state: AppState) {
         // The newest was deleted, and the one before it still waits to be read.
         const older = room && !room.invited && room.unread > 0 && (room.at ?? 0) < one.at && room.preview?.content.kind === 'message' && isForNow(room)
         // The new one takes its place.
-        if (!older) takeBack(id)
+        // On a phone it would make itself heard, also when the person has just wiped the other one away.
+        if (!older || PHONE) takeBack(id)
         else if (notify.get().show_content) show(room, me, true)
         else one.at = room.at ?? 0
       }
@@ -116,7 +117,7 @@ export function useNotifications(state: AppState) {
     for (const [id, { room, body }] of [...calls]) {
       endCall(id)
       // It still rings, and this is all that says so. But not who it is.
-      if (state.phase === 'locked' && ringing.get().some((ring) => ring.room === id)) setTimeout(() => showCall({ ...room, name: 'Nacre' }, body), 300)
+      if (state.phase === 'locked' && ringing.get().some((ring) => ring.room === id)) setTimeout(() => showCall({ ...room, name: 'Nacre' }, body, true), 300)
     }
     // Without any names it means all of them, also those from before the app was started.
     if (PHONE && inApp) void remove([])
@@ -214,10 +215,12 @@ async function remove(tags: string[]) {
 
 /** Someone calls, or called and nobody answered. */
 /** Says whether anybody can see it. */
-export function showCall(room: RoomSummary, body: string): boolean {
+export function showCall(room: RoomSummary, body: string, rings = false): boolean {
   if (inView()) return true
   if (room.muted) return false
-  const close = post(room, body, `call ${room.id}`)
+  // Turned off in Android's settings: it would ring, and nothing would say why.
+  if (window.NacreScreen?.shows?.('calls') === false) return false
+  const close = post(room, body, `call ${room.id}`, false, rings)
   if (close) calls.set(room.id, { close, counted: false, room, body })
   return Boolean(close)
 }
@@ -241,7 +244,7 @@ function showUnread(count: number) {
 }
 
 /** Shows it, and gives back what takes it away again. */
-function post(room: RoomSummary, body: string, tag: string, quiet = false): (() => void) | undefined {
+function post(room: RoomSummary, body: string, tag: string, quiet = false, stays = false): (() => void) | undefined {
   const { on, show_content } = notify.get()
   if (!on || !('Notification' in window) || Notification.permission !== 'granted') return
   // Somebody can take the name of a person or a group that's in the list already.
@@ -261,7 +264,8 @@ function post(room: RoomSummary, body: string, tag: string, quiet = false): (() 
   }
   // The system knows it by a number, and gives the chat back when someone presses it. A phone wants a drawing of one color.
   const phone = PHONE && { icon: 'ic_stat_nacre', ...(APPLE_TOUCH && { sound: 'default' }), ...(sorted && { channelId: tag === room.id ? 'messages' : 'calls' }) }
-  const show = () => void new Notification(title, { ...words, id: number(tag), extra: { room: room.id }, ...phone } as NotificationOptions)
+  // While it rings, it can't be wiped away: nothing would be left there to end it with.
+  const show = () => void new Notification(title, { ...words, id: number(tag), extra: { room: room.id }, ...phone, ...(PHONE && stays && { ongoing: true }) } as NotificationOptions)
   // On Linux the older one of the same chat would stay next to it.
   if (LINUX) void remove([tag]).then(show)
   else show()

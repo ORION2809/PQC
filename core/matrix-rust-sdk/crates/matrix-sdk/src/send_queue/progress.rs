@@ -14,13 +14,13 @@
 
 //! Progress facilities for the media upload system.
 
-use std::ops::Add;
+use std::{ops::Add, time::Duration};
 
 use eyeball::SharedObservable;
 #[cfg(feature = "unstable-msc4274")]
 use matrix_sdk_base::store::AccumulatedSentMediaInfo;
 use matrix_sdk_base::{media::MediaRequestParameters, store::DependentQueuedRequestKind};
-use matrix_sdk_common::executor::spawn;
+use matrix_sdk_common::{executor::spawn, sleep::sleep};
 use ruma::{TransactionId, events::room::MediaSource};
 use tokio::sync::broadcast;
 use tracing::warn;
@@ -29,6 +29,9 @@ use crate::{
     Room, TransmissionProgress,
     send_queue::{QueueStorage, RoomSendQueue, RoomSendQueueStorageError, RoomSendQueueUpdate},
 };
+
+/// Not part of the upstream SDK: how often the progress of an upload is told.
+const PROGRESS_EVERY: Duration = Duration::from_millis(700);
 
 /// Progress of an operation in abstract units.
 ///
@@ -231,6 +234,9 @@ impl RoomSendQueue {
                     progress: estimate_media_upload_progress(progress, media_upload_info.bytes)
                         + media_upload_info.offsets,
                 });
+                // Not part of the upstream SDK: a large file goes out in thousands of parts. Word of
+                // each would push the other updates out of the channel, and draw the message anew.
+                sleep(PROGRESS_EVERY).await;
             }
         });
 
