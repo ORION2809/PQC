@@ -9716,6 +9716,19 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
       return { there: seen.before !== '' || !seen.said || !seen.after, seen }
     },
   },
+  B729: {
+    words: 'Somebody gets new keys during a call that is a small window: it lies over “Create recovery key”, and the button can’t be pressed',
+    async run({ ann, ben, pair }) {
+      const seen = {}, page = await tamper(ann, {}), size = (...to) => ann.app.evaluate(({ BrowserWindow }, to) => { const [one] = BrowserWindow.getAllWindows(), was = one.getContentSize(); one.setContentSize(...to); return was }, to)
+      await ann.enter(pair); const was = await size(760, 560)
+      try {
+        await ann.button('Video call').first().click(); await ben.button('Answer').first().click({ timeout: 30_000 }); await until(async () => (await ann.look()).call === 'on', 30_000); await ann.button('Make the call small').click(); await wait(500)
+        await page.say('app.state', { ...await ann.page.evaluate(() => window.ear.run('app.state')), phase: 'needs_recovery' }); const make = ann.button('Create recovery key'); await make.waitFor({ timeout: 8000 }); await wait(600)
+        for (const [name, wide, high] of [['usual', 760, 560], ['low', 760, 480], ['wide', 1200, 700], ['narrow', 420, 640]]) { await size(wide, high); await wait(500); await ann.page.locator('.start-panel').evaluate((one) => one.scrollTo(0, one.scrollHeight)); await wait(200); seen[name] = await make.evaluate((one) => { const box = one.getBoundingClientRect(); return [0.1, 0.5, 0.9].every((part) => one.contains(document.elementFromPoint(box.left + part * box.width, box.top + box.height / 2))) }) }
+      } finally { await size(...was); await ann.page.evaluate(() => window.ear.run('calls.leave')).catch(() => {}); await ann.reload(); if ((await ben.look()).call) await ben.button('Leave the call').first().click().catch(() => {}) }
+      return { there: Object.values(seen).some((one) => !one), seen }
+    },
+  },
 }
 
 const { values: options } = parseArgs({ options: { out: { type: 'string' }, only: { type: 'string' }, part: { type: 'string' }, offset: { type: 'string', default: '0' } } })

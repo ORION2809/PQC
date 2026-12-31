@@ -371,7 +371,10 @@ export class Gadget {
       const list = ((await this.rooms()) ?? []).filter((one) => !one.invited && one.archived === wanted.archived)
       const at = list.toSorted((a, b) => Number(b.pinned) - Number(a.pinned)).findIndex((one) => one.id === room)
       if (at < 0) return false
-      await this.page.locator('.chat-list .list-scroll > ul').first().locator('.chat-row').nth(at).click()
+      await this.page.locator('.chat-list .list-scroll > ul').first().locator('.chat-row').nth(at).click().catch(async (error) => {
+        const drawn = await this.page.locator('.chat-list').innerText().catch(() => ''), now = await this.look()
+        throw new Error(`${error.message.split('\n')[0]} | wanted line ${at} of ${list.length}: ${list.map((one) => one.name).join(', ')} | the list shows: ${drawn.replaceAll('\n', ' / ').slice(0, 500)} | ${now.heading} ${now.filter} ${now.title}`)
+      })
       if (await until(async () => { const seen = await this.look(); return seen.open && seen.room === room }, 1500, 60)) return true
       await this.home()
     }
