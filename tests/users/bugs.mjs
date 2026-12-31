@@ -4321,7 +4321,7 @@ const voices = async () => (await ben.page.evaluate((room) => window.ear.run('ti
         await wait(12_000)
         const seen = await ann.page.evaluate((room) => window.ear.run('timeline.open', { room }).then(({ items }) => items.find((one) => one.text === 'did you see this?')?.read_by), room)
         return { there: off && known ? Boolean(seen?.length) : null, seen: { off, known, seen, unread: await unread() } }
-      } finally { ben.engine.line.set('good'); await ben.page.evaluate(() => localStorage.removeItem('read-receipts')); await ben.reload() }
+      } finally { ben.engine.line.set('good'); await wait(1000); await ask(ben, 'account.set_receipts', { on: true }); await ben.page.evaluate(() => localStorage.removeItem('read-receipts')); await ben.reload() }
     },
   },
   B191: {
