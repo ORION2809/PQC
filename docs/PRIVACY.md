@@ -33,9 +33,11 @@ Readable: account names, display names and profile pictures, a hash of the passw
 chat with which role and who let them in, chat names, descriptions and pictures, how long messages last in a chat, read marks
 (with read receipts turned off, the server still has them and the people in the chat don't),
 who is writing in which chat at the moment, about how large each file is,
-when and how much someone sends, who deleted something and when, who calls whom and when, who compared emoji
+when, how much and from which of their devices someone sends, who deleted something and when, who calls whom and when, who compared emoji
 with whom, and IP addresses for as long as the server's settings say. Also each person's own lists: whom they
-blocked, or had blocked once, and when, which chats they muted, pinned, archived or marked unread, and what they type to find a person.
+blocked, or had blocked once, and when, which chats are for two and with whom, which they muted, pinned, archived or marked unread,
+and what they type to find a person. And for each device its kind of system, when it was used last, and with which other
+devices it exchanged keys.
 
 The names of someone's devices can be read by everyone with an account on the same server.
 

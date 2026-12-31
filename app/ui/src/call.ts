@@ -588,7 +588,7 @@ async function connect(ticket: Ticket) {
   gone()
   // Under someone else's name, LiveKit would send with their key, and we would be heard as them.
   if (room.localParticipant.identity !== ticket.identity) {
-    throw { message: 'The server gave this device someone else’s place in the call, so Nacre didn’t join.' }
+    throw { code: 'someone_elses_place', message: 'The server gave this device someone else’s place in the call, so Nacre didn’t join.' }
   }
   void hear(room, live.voices)
 }
